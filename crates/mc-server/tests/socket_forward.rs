@@ -1,15 +1,17 @@
-//! The socket layer forwards the client's packets 27 (player input) and 107 (creative menu slot) to the player's handler
-//! (D199: `netio.rs`'s list of the ids a logged-in connection passes on). A real client connection logs in through the
-//! handshake, the RSA key exchange and AES/CFB8, then sends the bytes of the two packets; the handler's effect is what is checked.
+//! The socket layer forwards the client's packets 27 (player input), 107 (creative menu slot) and 202 (player abilities) to
+//! the player's handler (D199: `netio.rs`'s list of the ids a logged-in connection passes on; it is now the handler's own
+//! `HANDLED_IDS`). A real client connection logs in through the handshake, the RSA key exchange and AES/CFB8, then sends the
+//! bytes of the packets; the handler's effect is what is checked.
 
 use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::entity::Entity;
-use mc_net::packets::{ClientReply, Key};
+use mc_net::packets::{ClientReply, Key, PlayerAbilities};
 use mc_net::packets_gen::{ClientStatus, Handshake};
 use mc_net::{In, JString, Out, Packet};
-use mc_server::netio::Listener;
+use mc_server::handler::HANDLED_IDS;
+use mc_server::netio::{is_queued, Listener};
 use mc_server::Server;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
@@ -223,4 +225,70 @@ fn creative_slot_and_player_input_packets_reach_the_handler() {
         }
         _ => panic!("the player"),
     }
+}
+
+/// The ids `Net::handle_incoming`'s dispatch arms handle, read from the source: the arms are the lines indented exactly 12
+/// spaces (`            10 => {`, `            101 => return ...`), up to the catch-all `other => panic!`.
+fn dispatch_arm_ids() -> Vec<u8> {
+    let src = include_str!("../src/handler.rs");
+    let body = &src[src.find("pub(crate) fn handle_incoming").expect("the dispatch")..];
+    let body = &body[..body.find("other => panic!").expect("the catch-all arm")];
+    let mut ids = Vec::new();
+    for line in body.lines() {
+        let Some(rest) = line.strip_prefix("            ") else { continue };
+        if rest.starts_with(' ') {
+            continue;
+        }
+        let Some((pats, _)) = rest.split_once("=>") else { continue };
+        for p in pats.split('|') {
+            if let Ok(id) = p.trim().parse::<u8>() {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+#[test]
+fn every_dispatch_arm_is_passed_to_the_tick() {
+    // HANDLED_IDS is the list the socket layer uses: it must be the dispatch's arms, no more, no fewer
+    let mut listed = HANDLED_IDS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(dispatch_arm_ids(), listed, "HANDLED_IDS (handler.rs) and the handle_incoming arms disagree");
+    for &id in HANDLED_IDS {
+        assert!(is_queued(id), "{id} is handled but not queued");
+    }
+    assert!(is_queued(202), "PlayerAbilities (flying) must reach the handler");
+    // the connection closing (255) is the socket layer's own case, and no other id is queued
+    assert!(!is_queued(255));
+    for id in 0..=254u8 {
+        assert_eq!(is_queued(id), HANDLED_IDS.contains(&id), "{id}");
+    }
+}
+
+#[test]
+fn player_abilities_flying_reaches_the_handler() {
+    let (mut server, mut listener, mut client, idx) = login();
+    let eid = server.net().players[idx].eid;
+    let flying = |server: &Server| match server.world.entity_map.get(&eid) {
+        Some(Entity::Player(p)) => p.abilities.flying,
+        _ => panic!("the player"),
+    };
+    let abilities = |flying: bool| PlayerAbilities { invulnerable: false, flying, allowFlying: true, creativeMode: true, flySpeed: 0.05, walkSpeed: 0.1 };
+    // a survival player may not fly: handlePlayerAbilities sets flying = packet.flying && canFly
+    client.send_packet(&abilities(true));
+    pump(&mut server, &mut listener, &mut client, 3);
+    assert!(!flying(&server), "a survival player cannot fly");
+    // a creative player's flying is kept
+    let t = server.net().ticks + 1;
+    server.set_game_mode_at(idx, t, 1);
+    pump(&mut server, &mut listener, &mut client, 1);
+    client.send_packet(&abilities(true));
+    pump(&mut server, &mut listener, &mut client, 3);
+    assert!(flying(&server), "the creative player's flying reached the handler");
+    client.send_packet(&abilities(false));
+    pump(&mut server, &mut listener, &mut client, 3);
+    assert!(!flying(&server), "the player stopped flying");
 }
