@@ -518,7 +518,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 132] = [
+const PLACEABLE_ITEMS: [i32; 163] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -538,6 +538,9 @@ const PLACEABLE_ITEMS: [i32; 132] = [
     // D217: note blocks, jukeboxes, spawners, enchanting tables, daylight sensors, pressure plates (wood, stone, gold, iron),
     // trapdoors and fence gates
     25, 84, 52, 116, 151, 70, 72, 147, 148, 96, 107,
+    // D22x: the remaining block ids (a /give of the block's own id; the items of most of them are other ids)
+    26, 34, 36, 51, 55, 59, 62, 63, 64, 68, 71, 83, 90, 92, 93, 94, 95, 104, 105, 115, 117, 118, 119, 127, 137, 140, 141,
+    142, 144, 149, 150,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
