@@ -24,7 +24,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D219 follow-up: dispenser arrows / throwables / dragon parts / creative arrows vs vehicles panics | porter | GCP | started 2026-10-15 |
 | D208 survivors (21) - stronger command oracles | porter | GCP | started 2026-10-15 |
 | PORT minecart variants (chest / furnace / hopper / TNT, named, items) | porter | vehicles.rs; GCP | started 2026-10-15 |
-| PORT block drops (drops.rs:187) + placement arms (mining.rs:1439) + named block entities | porter | GCP | started 2026-10-15 |
+| D221 every block id places (31 missing arms: beds, doors, signs, cake, repeaters, comparators, skull, ...); drops were already complete | porter | oracle_placeall identical; 10/12 mutants | merged, unverified |
 | PORT mob AI when a target / owner / mate left the world (multiplayer logoffs) | porter | mobs / pets / villagers / golems; GCP | started 2026-10-15 |
 | Oracle VM mutation reruns with the baseline gate | triage | D208 7/28, D196 21/28, D197 18/38, D193 33/48, D195 10/27, D194 17/24, D204 6/12, D210 14/20, D184 16/33 (89f16f7) | done |
 | PORT the Wither (building, entity, heads AI, skulls, death) | porter | Oracle VM | started 2026-10-15 |
