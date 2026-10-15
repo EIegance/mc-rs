@@ -236,6 +236,12 @@ def changed_paths(c):
     return out.split() if rc == 0 else []
 
 
+def screens_line(text):
+    """The verdict line of a screens.py run; cargo's stderr can follow it in the captured output."""
+    lines = [l.strip() for l in text.splitlines() if l.strip().startswith("SCREENS ")]
+    return lines[-1] if lines else last_line(text)
+
+
 def parse_screens(line):
     """-> (ok, total, failed names)"""
     m = re.match(r"SCREENS OK (\d+)/(\d+)", line)
@@ -253,14 +259,14 @@ def screens_pass(c, label, features):
         env["MCR_CLIENT_FEATURES"] = features
     screens = SCRIPTS / "screens.py"
     rc, out = c.run([sys.executable, "-I", screens, "all"], env=env)
-    ok, total, bad = parse_screens(last_line(out))
+    ok, total, bad = parse_screens(screens_line(out))
     if ok and rc == 0:
         return total
     if not bad:
-        raise Fail("screens", f"{label}: {last_line(out)}")
+        raise Fail("screens", f"{label}: {screens_line(out)}")
     c.say(f"[land] {label}: re-rendering {', '.join(bad)} on their own")
     rc, out2 = c.run([sys.executable, "-I", screens, "all", *bad], env=env)
-    ok2, _, bad2 = parse_screens(last_line(out2))
+    ok2, _, bad2 = parse_screens(screens_line(out2))
     if not (ok2 and rc == 0):
         raise Fail("screens", f"{label}: {', '.join(bad2 or bad)} differ" + (" (also on the re-render)" if bad2 else ""))
     c.flaky += [n for n in bad if n not in c.flaky]
