@@ -213,6 +213,7 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
         if let Some(s) = run.records.iter().find(|r| r.op == "xtickstate" && r.v(0).i() == t).cloned() {
             run.server.with_end(|w| {
                 if std::env::var("END_DEBUG").is_ok() { eprintln!("tick {t}: End chunks {} random {}", w.loaded_chunk_count(), w.random.internal_seed()); }
+                if std::env::var("END_DEBUG").is_ok() || w.scheduled_ticks().count() as i32 != s.v(2).i() { eprintln!("tick {t}: ticks {:?}", w.scheduled_ticks().collect::<Vec<_>>()); }
                 assert_eq!(w.scheduled_ticks().count() as i32, s.v(2).i(), "tick {t}: the End's pending scheduled ticks");
                 assert_eq!(w.random.internal_seed(), s.v(1).l(), "tick {t}: the End's World.random");
                 assert_eq!(w.random_tick_lcg, s.v(3).i(), "tick {t}: the End's randomTickLCG");
