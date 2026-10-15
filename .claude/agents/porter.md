@@ -23,6 +23,10 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - capture: `python -I tools/scripts/oracle.py -j 8 <suite>` (prints `deterministic` per suite)
 - your test: `python -I tools/scripts/testpar.py --profile release -k <oracle_x>`
 - regressions before you report: `python -I tools/scripts/testpar.py --profile release -p mc-server -p mc-core --no-doc`
+- HEAVY JOBS RUN ON THE GCP VM, not the user's PC (user, 2026-10-15): captures `python -I tools/scripts/remote.py capture
+  <suite...> --vm gcp -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --vm gcp -- --profile
+  release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm gcp`. Local:
+  editing, `cargo check`, one clippy at the end, GPU screenshot tests (`screens.py`). Never start CPU load generators locally.
 - big edits: write a Python edit script with the Write tool and run it (heredocs with backslashes or quotes break).
 
 ## Porting rules (learned the hard way)
