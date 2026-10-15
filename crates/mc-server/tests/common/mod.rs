@@ -208,6 +208,7 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
             Entity::Bat(m) => (m.living.pitch, Some(m.living.head_yaw)),
             Entity::Arrow(a) => (a.pitch, None),
             Entity::Thrown(a) => (a.pitch, None),
+            Entity::Bobber(a) => (a.pitch, None),
             Entity::Fireball(a) => (a.pitch, None),
             Entity::EnderEye(a) => (a.pitch, None),
             Entity::Minecart(a) => (a.pitch, None),

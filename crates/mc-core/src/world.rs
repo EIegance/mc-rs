@@ -57,6 +57,7 @@ mod fireworks;
 mod spawn_eggs;
 pub mod signs;
 mod projectiles;
+mod fishing;
 pub mod client_ticks;
 pub mod client_mobs;
 mod potions;
@@ -237,6 +238,9 @@ pub enum EntityEvent {
     RainChanged { begin: bool },
     /// `EntityMap.sendPacketToAll(entity, EntityAnimationPacket)`: the trackers and the player itself.
     Animation { entity: i32, action: i32 },
+    /// `LivingEntity.swingArm()`: `EntityMap.sendPacket(entity, EntityAnimationPacket(entity, 1))`, to the trackers only
+    /// (not to the player itself).
+    Swing { entity: i32 },
     /// `ServerPlayerEntity.addCritParticles(target)` (animation 6) or `addEnchantedCritParticles` (7) of the target, to
     /// the player's trackers and itself.
     CritAnimation { player: u64, target: i32, action: i32 },

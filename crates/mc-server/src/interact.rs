@@ -615,6 +615,16 @@ impl Net {
                     assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a boat with a menu open or an item in use is not ported");
                     self.send_menu_contents(world, idx);
                 }
+            } else if id == 346 {
+                // FishingRodItem.startUsing (the cast, or the line reeled in with the rod's wear), then
+                // ServerPlayerInteractionManager.useItem: a changed stack is stored and, with no item in use, the player's menu
+                // is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_fishing_rod(p));
+                self.drain_entity_events(world);
+                if used {
+                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a fishing rod with a menu open or an item in use is not ported");
+                    self.send_menu_contents(world, idx);
+                }
             } else if sword {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
             } else if milk {

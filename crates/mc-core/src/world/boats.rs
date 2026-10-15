@@ -471,7 +471,7 @@ impl World {
     }
 
     /// `World.containsLiquid(box, material)`: a block of the material whose surface reaches the box's bottom.
-    fn contains_liquid_material(&mut self, b: &Aabb, m: Material) -> bool {
+    pub(super) fn contains_liquid_material(&mut self, b: &Aabb, m: Material) -> bool {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));

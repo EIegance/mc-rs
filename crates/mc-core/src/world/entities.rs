@@ -267,6 +267,7 @@ impl World {
                 Entity::PrimedTnt(_) => "PrimedTnt",
                 Entity::Firework(_) => "Firework",
                 Entity::Thrown(_) => "Thrown",
+                Entity::Bobber(_) => "Bobber",
                 Entity::Arrow(_) => "Arrow",
                 Entity::Fireball(_) => "Fireball",
                 Entity::XpOrb(_) => "XpOrb",
@@ -618,6 +619,7 @@ impl World {
                 Entity::PrimedTnt(t) => self.tnt_tick(t),
                 Entity::Firework(f) => self.firework_tick(f),
                 Entity::Thrown(t) => self.thrown_tick(t),
+                Entity::Bobber(b) => self.bobber_tick(b),
                 Entity::Arrow(a) => self.arrow_tick(a),
                 Entity::Fireball(f) => self.fireball_tick(f),
                 Entity::XpOrb(o) => self.orb_tick(o),
@@ -651,6 +653,14 @@ impl World {
                     }
                 }
                 Entity::Thrown(t) => {
+                    if bad(t.pitch as f64) {
+                        t.pitch = t.last_pitch;
+                    }
+                    if bad(t.base.yaw as f64) {
+                        t.base.yaw = t.last_yaw;
+                    }
+                }
+                Entity::Bobber(t) => {
                     if bad(t.pitch as f64) {
                         t.pitch = t.last_pitch;
                     }
