@@ -655,11 +655,13 @@ pub struct World {
     /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
+    /// The last state of the players and mobs that left the world (the Java object a goal / a village / a fireball still
+    /// holds: `removed` as `setDead` left it, health, box and eye height intact, the position of its last tick).
+    /// Bounded: when it outgrows [`GHOST_LIMIT`] the oldest quarter is forgotten.
+    pub(super) ghosts: HashMap<u64, crate::entity::Entity>,
+    pub(super) ghost_order: std::collections::VecDeque<u64>,
     /// The display names of the mobs that left the world (the damage source of an arrow they shot names them; D222).
     pub(super) removed_names: HashMap<u64, &'static str>,
-    /// The body (position, eye height, box bottom, width) a removed living entity had: a goal that still holds the entity (a ranged
-    /// attack's target that died) reads it, as the Java object keeps its fields.
-    pub(super) removed_bodies: HashMap<u64, (f64, f64, f64, f32, f64, f32)>,
     /// `getEyeHeight()` of the entities that left the world (0 for what is not a living entity).
     pub(super) removed_eyes: HashMap<u64, f32>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
@@ -835,8 +837,9 @@ impl World {
             player_names: HashMap::new(),
             killer_random: None,
             removed_positions: HashMap::new(),
+            ghosts: HashMap::new(),
+            ghost_order: std::collections::VecDeque::new(),
             removed_names: HashMap::new(),
-            removed_bodies: HashMap::new(),
             removed_eyes: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,

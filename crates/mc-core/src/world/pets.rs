@@ -287,7 +287,7 @@ impl World {
 
     /// `squaredDistanceTo(other)` between the goal's mob and another living entity.
     pub(super) fn dist2_to(&self, e: &EntityBase, other: u64) -> f64 {
-        let (tx, ty, tz, ..) = self.target_body(other).expect("the entity a pet goal follows left the world: not ported");
+        let (tx, ty, tz, ..) = self.target_body(other).expect("the entity a pet goal follows was never in the world");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
         dx * dx + dy * dy + dz * dz
     }
@@ -435,7 +435,7 @@ impl World {
         match goal {
             Goal::FollowOwner { speed, owner, update_timer, .. } => {
                 let o = owner.expect("active with an owner");
-                let (ox, oy, oz, eye, min_y, _) = self.target_body(o).expect("an owner that left the world is not ported");
+                let (ox, oy, oz, eye, min_y, _) = self.target_body(o).expect("an owner that was never in the world");
                 look.look_at(ox, oy + eye as f64, oz, 10.0, ax.pitch_speed());
                 if !ax.tame.sitting {
                     *update_timer -= 1;

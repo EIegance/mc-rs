@@ -534,17 +534,26 @@ impl World {
     /// `entity.takeDamage(DamageSource.fireball(fireball, shooter), amount)`: the victim by kind. A ghast hit by a fireball
     /// whose shooter is a player takes 1000 (the kill-ghast-with-fireball achievement).
     fn fireball_damage_entity(&mut self, f: &FireballEntity, hid: u64, amount: f32) -> bool {
-        let shooter = f.shooter.map(|sid| match self.entity_map.get(&sid) {
-            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
-            _ => match self.removed_positions.get(&sid) {
-                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false, living: true },
-                None => panic!("a fireball whose shooter is gone is not ported"),
+        // (the shooter is a Java reference: a shooter that left the world - killed, despawned, a player who quit - is
+        // still the object `getAttacker()` returns, with its last position)
+        let shot = f.shooter.is_some();
+        let attacker = match f.shooter {
+            Some(sid) => match self.entity_or_ghost(sid) {
+                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
+                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+                Some(Entity::Bat(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+                _ => match self.removed_positions.get(&sid) {
+                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false, living: true },
+                    None => panic!("a fireball whose shooter was never in the world"),
+                },
             },
-        });
-        let Some(attacker) = shooter else { panic!("a fireball without a shooter hitting something is not ported") };
+            // `DamageSource.fireball(fireball, null)` is `ProjectileDamageSource("onFire", fireball, fireball)`: the fireball itself is
+            // the attacker (not a living one: no revenge target; the knockback away from it)
+            None => Attacker { id: f.base.id, x: f.base.x, y: f.base.y, z: f.base.z, player: false, living: false },
+        };
         match self.entity_map.get(&hid) {
             Some(Entity::Player(pl)) => {
+                assert!(shot, "a player hit by a fireball without a shooter (the damage source named onFire) is not ported");
                 let mut p = pl.clone();
                 let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Fireball { shooter: attacker.id, x: attacker.x, z: attacker.z }, amount);
                 self.entity_map.insert(hid, Entity::Player(p));
@@ -566,6 +575,7 @@ impl World {
                 hit
             }
             Some(Entity::Fireball(_)) => {
+                assert!(shot, "a fireball without a shooter hitting a fireball is not ported");
                 let Some(Entity::Fireball(mut other)) = self.entity_map.remove(&hid) else { unreachable!() };
                 let look = self.attacker_look_vector(attacker.id);
                 let hit = Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id));
@@ -578,12 +588,12 @@ impl World {
 
     /// The network id of an entity in the map (0 if gone).
     fn entity_network_id(&self, id: u64) -> i32 {
-        self.entity_map.get(&id).map_or(0, |e| e.base().network_id)
+        self.entity_or_ghost(id).map_or(0, |e| e.base().network_id)
     }
 
     /// `source.getAttacker().getLookVector()` of a living attacker (`LivingEntity.getLookVector(1.0F)`).
     fn attacker_look_vector(&self, id: u64) -> (f64, f64, f64) {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => Self::look_vector(p.base.yaw, p.living.pitch),
             Some(Entity::PathMob(m)) => Self::look_vector(m.base.yaw, m.living.pitch),
             other => panic!("the look vector of {other:?} is not ported"),
