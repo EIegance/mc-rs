@@ -649,7 +649,12 @@ impl World {
             Some(sid) => match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
                 Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
-                _ => panic!("an arrow whose shooter is gone is not ported"),
+                // a shooter that died, despawned or was unloaded keeps its last position (the arrow still holds the object; as for
+                // thrown items and fireballs); a shooter that was a player who left counts as a mob here (the kind is not kept)
+                _ => match w.removed_positions.get(&sid) {
+                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false },
+                    None => panic!("an arrow whose shooter is gone is not ported"),
+                },
             },
             None => panic!("an arrow without a shooter hitting a living entity is not ported"),
         };

@@ -562,8 +562,10 @@ impl Net {
         let tick = self.ticks;
         let players: Vec<i32> = self.tracked_mut(nid).players.key_list();
         for p in players {
-            let idx = self.player_by_network_id(p);
-            self.send(idx, tick, packet);
+            // (a viewer that left is still in the set until its body is removed: the packet goes nowhere)
+            if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
+                self.send(idx, tick, packet);
+            }
         }
     }
 
@@ -655,8 +657,9 @@ impl Net {
         self.tracker_send(nid, packet);
         if matches!(world.entity_map.get(&eid), Some(Entity::Player(_))) {
             let tick = self.ticks;
-            let idx = self.player_by_network_id(nid);
-            self.send(idx, tick, packet);
+            if let Some(idx) = self.players.iter().position(|q| q.network_id == nid) {
+                self.send(idx, tick, packet);
+            }
         }
     }
 
@@ -1044,8 +1047,19 @@ impl Net {
             }
             // onRemoved: every player tracking it is told
             for p in t.players.key_list() {
-                let idx = self.player_by_network_id(p);
-                self.players[idx].removed_entities.push(nid);
+                // (a viewer that left in the same tick has no connection any more: vanilla's packet goes to its closed handler)
+                if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
+                    self.players[idx].removed_entities.push(nid);
+                }
+            }
+        }
+    }
+
+    /// Takes a player that left the server out of every viewer set, without a packet (see `lost_connection`).
+    pub(crate) fn tracker_forget_viewer(&mut self, player: i32) {
+        for k in self.entity_map.entities.key_list() {
+            if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
+                t.players.remove(&player);
             }
         }
     }

@@ -1316,13 +1316,11 @@ impl World {
                 self.set_block_metadata(x, y, z, m, 2);
             }
             // CommandBlock.onPlaced: a named item names the block entity (the cast of a missing entity would throw)
-            137 => {
-                if crate::anvil::has_custom_hover_name(stack) {
-                    let name = mc_jvm::JString::from(crate::anvil::custom_hover_name(stack).expect("a name").as_str());
-                    match self.get_block_entity(x, y, z) {
-                        Some(crate::block_entity::BlockEntity::Command { name: n, .. }) => *n = name,
-                        other => panic!("a command block over {other:?} is not ported"),
-                    }
+            137 if crate::anvil::has_custom_hover_name(stack) => {
+                let name = mc_jvm::JString::from(crate::anvil::custom_hover_name(stack).expect("a name").as_str());
+                match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::Command { name: n, .. }) => *n = name,
+                    other => panic!("a command block over {other:?} is not ported"),
                 }
             }
             _ => {}

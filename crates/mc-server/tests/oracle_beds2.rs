@@ -6,5 +6,5 @@ mod stage;
 
 #[test]
 fn beds2_matches_oracle() {
-    stage::run_stage("worldbeds2.golden", 200, "beds2", |run, t| stage::compare_pstate(run, t));
+    stage::run_stage("worldbeds2.golden", 200, "beds2", stage::compare_pstate);
 }
