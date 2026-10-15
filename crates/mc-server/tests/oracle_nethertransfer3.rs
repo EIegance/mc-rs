@@ -13,7 +13,7 @@ use mc_core::entity::Entity;
 #[test]
 fn nethertransfer3_matches_oracle() {
     let mut kinds = std::collections::BTreeSet::new();
-    let (total, in_nether) = run_nether("worldnethertransfer3.golden", 330, &["built", "found", "cached", "cached"], &mut |run, _t| {
+    let (total, in_nether) = run_nether("worldnethertransfer3.golden", 330, &["built", "found", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached", "cached"], &mut |run, _t| {
         run.server.with_nether(|w| {
             for e in w.entity_map.values() {
                 if !e.base().removed {
@@ -32,5 +32,9 @@ fn nethertransfer3_matches_oracle() {
         });
     });
     eprintln!("nethertransfer3: kinds seen in the Nether {kinds:?}");
+    for k in ["thrown Snowball", "thrown EnderPearl", "thrown Potion", "thrown XpBottle", "arrow", "orb", "boat", "minecart", "firework"] {
+        assert!(kinds.contains(k), "no {k} reached the Nether: {kinds:?}");
+    }
+    assert!(!kinds.contains("falling"), "a falling block has no base tick: it stays");
     eprintln!("nethertransfer3: {total} packets in 330 ticks identical ({in_nether} ticks in the Nether)");
 }
