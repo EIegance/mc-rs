@@ -1229,6 +1229,7 @@ impl World {
             if op == crate::entity::HazardOp::EndPortal {
                 // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): the mob's tick ends in `animal_tick`
                 e.pending_dimension = Some(if self.dimension == 1 { 0 } else { 1 });
+                self.end_portal_snapshot = Some((e.clone(), l.clone()));
                 continue;
             }
             if op == crate::entity::HazardOp::Portal {
@@ -2471,7 +2472,11 @@ impl World {
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(1) from the end portal block it touched in its move: the mob as it is now goes over
             let mut old = c.clone();
+            if let Some((b, l)) = self.end_portal_snapshot.take() {
+                (old.base, old.living) = (b, l);
+            }
             old.base.dimension = to;
+            old.base.pending_dimension = None;
             self.pending_transfers.push((Entity::PathMob(old), to));
             c.base.removed = true;
         }
