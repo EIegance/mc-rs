@@ -21,6 +21,10 @@
   - The repo is at `~/mc-rs`, cloned from a git bundle (no GitHub access; refresh with `git bundle create /tmp/mcrs.bundle main` + scp + `git pull ~/mcrs.bundle main`).
   - `cloud_setup.sh -j 8 worldbowench worldboltmix worldthornsmm` was started with nohup at about 23:50 UTC; log in `~/setup.log`.
   - Next on the VM: when it finishes, run the 3 oracle tests, then `mutate.py tests/mutants/D203.py` (local result: 42 of 55 killed), fill in docs/CLOUD.md, and give testpar / verify / mutate a "run on the VM over SSH" mode for the heavy headless jobs (screenshots stay local).
+- **GCP VM:** `ssh -i ~/.ssh/gcp_build mc-rs-gcp@34.125.74.146`
+  - mc-rs-gcp, us-west4-b, n2-custom 48 vCPU / 64 GB, 250 GB disk (the quota maximum), Ubuntu 24.04. About $1.72/h from the user's $300 credit, which the user wants spent within about a week; budget alert set.
+  - It captures ALL oracle suites (~25 GB) and runs the full testpar plus mutation sweeps of the older slices (Haiku driver). The Oracle VM runs the D183-D217 mutation backlog (Haiku driver; results in docs/MUTANTS_VM.md).
+  - Both VMs get code via a git bundle + scp. Mojang files stay on the VMs, are never in git, and are never copied between machines.
 - **Next (ledger queue):**
   1. Verify and push acf4709.
   2. Finish the VM set-up.
