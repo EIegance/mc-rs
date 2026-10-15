@@ -2,8 +2,7 @@
 //! (`FallingBlockEntity.takeFallDamage`: the entities under it take `Math.min(floor((ceil(distance - 1)) * 2), 40)`, the
 //! anvil may break), and what an `ANVIL` / `FALLING_BLOCK` damage source does to the entities it meets.
 //!
-//! Not ported (panics): an anvil on an entity wearing a helmet (`takeDamageAndBreak`), mob kinds beyond the zombie, the
-//! skeleton, the creeper and the farm animals.
+//! Not ported (panics): an anvil on an entity wearing a helmet (`takeDamageAndBreak`).
 
 use super::*;
 use crate::entity::{Entity, FallingBlockEntity, MobKind, PlayerEntity};
@@ -72,29 +71,35 @@ impl World {
                 self.player_take_damage(&mut p, src, amount);
                 self.entity_map.insert(id, Entity::Player(p));
             }
+            // EnderDragonEntity.takeDamage is false (its parts are hurt in their own entries)
+            Entity::PathMob(m) if m.kind == MobKind::EnderDragon => {}
             Entity::PathMob(_) => {
+                // LivingEntity.takeDamage(source, amount) with the kind's override chain (DamageSource.ANVIL / FALLING_BLOCK
+                // have no attacker and no flags)
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
                 assert!(m.living.equipment[4].is_none(), "an anvil or a falling block on a mob wearing a helmet is not ported");
-                match m.kind {
-                    MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper => {
-                        let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, None);
-                        if hit {
-                            // MonsterEntity.takeDamage: the attacker is none, the walk target becomes none
-                            m.mob.walk_target = None;
-                            if m.kind == MobKind::Zombie {
-                                self.zombie_reinforcements(&mut m, None);
-                            }
-                        }
-                    }
-                    MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken => {
-                        // AnimalEntity.takeDamage: the flee cooldown, out of love
-                        m.fast_movement_cooldown = 60;
-                        m.in_love = 0;
-                        Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, None);
-                    }
-                    other => panic!("an anvil or a falling block on a {other:?} is not ported"),
-                }
+                self.pathmob_take_damage_src(&mut m, None, amount, false);
                 self.entity_map.insert(id, Entity::PathMob(m));
+            }
+            Entity::Bat(_) => {
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                assert!(b.living.equipment[4].is_none(), "an anvil or a falling block on a mob wearing a helmet is not ported");
+                Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), None);
+                self.entity_map.insert(id, Entity::Bat(b));
+            }
+            // MinecartEntity.takeDamage / BoatEntity.takeDamage: the swing and the damage (no attacker)
+            Entity::Minecart(_) => {
+                let Some(Entity::Minecart(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
+                self.minecart_take_damage(&mut m, amount, None);
+                self.entity_map.insert(id, Entity::Minecart(m));
+            }
+            Entity::Boat(_) => {
+                let Some(Entity::Boat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
+                self.boat_take_damage(&mut b, amount, None);
+                self.entity_map.insert(id, Entity::Boat(b));
+            }
+            Entity::Crystal(_) => {
+                self.crystal_take_damage(id);
             }
             Entity::Item(_) => {
                 let Some(Entity::Item(it)) = self.entity_map.get_mut(&id) else { unreachable!() };
@@ -109,8 +114,6 @@ impl World {
                 self.hanging_take_damage(&mut h, None);
                 self.entity_map.insert(id, Entity::Hanging(h));
             }
-            Entity::Minecart(_) | Entity::Boat(_) => panic!("an anvil or a falling block on a vehicle is not ported"),
-            Entity::Bat(_) => panic!("an anvil or a falling block on a bat is not ported"),
             // Entity.takeDamage: markDamaged
             _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
         }

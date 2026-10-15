@@ -5,7 +5,7 @@
 //! randomTickLCG, entities).
 
 use super::*;
-use mc_core::entity::{Entity, MobKind};
+use mc_core::entity::Entity;
 
 /// The first player's entity, in whichever dimension it is in.
 pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
@@ -23,16 +23,14 @@ pub fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
 /// A mob the probe made in the End with `Entities.create(kind, world)`, `setPositionAndAngles`, `initialize(null)` and
 /// `addEntity`.
 pub fn make_end_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, yaw: f32, init: bool) {
-    let k = match kind {
-        58 => MobKind::Enderman,
-        other => panic!("the probe made an entity of type {other} in the End, which is not ported"),
-    };
-    let mut m = w.new_animal(k, x, y, z);
-    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+    let mut e = super::make_mob(w, kind, x, y, z, yaw);
     if init {
-        w.initialize_mob(&mut m);
+        match &mut e {
+            Entity::PathMob(m) => w.initialize_mob(m),
+            _ => panic!("initializing a mob of type {kind} is not ported"),
+        }
     }
-    assert!(w.add_entity(Entity::PathMob(m)));
+    assert!(w.add_entity(e));
 }
 
 /// The `xdragon` records of tick `t` (the dragon's point, wings, flags and the parts' positions) against the End's dragon.
@@ -110,6 +108,11 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
                 Some(Entity::Player(p)) => p.inventory.items[slot] = Some(mc_core::item::ItemStack::new(id, count, dmg)),
                 _ => panic!("the player is not in its dimension"),
             });
+        }
+        // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
+        for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
+            run.server.world_edit_at(t, |w| super::add_probe_entity(w, kind, x, y, z, v, extra));
         }
         // crystals the probe made in the overworld (`setPositionAndAngles(x, y, z, yaw, 0)`, `addEntity`)
         for r in run.records.iter().filter(|r| r.op == "ocrystal" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

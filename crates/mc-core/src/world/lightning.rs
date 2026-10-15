@@ -271,7 +271,7 @@ impl World {
                             self.boat_take_damage(b, amount, None);
                         }
                         Entity::Minecart(m) => {
-                            self.minecart_take_damage(m, amount, None);
+                            self.minecart_take_damage_src(m, amount, None, super::vehicles::CartHit { fire: true, explosive: false });
                         }
                         _ => unreachable!(),
                     }

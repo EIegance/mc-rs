@@ -257,11 +257,7 @@ impl World {
                 item
             }
             328 | 342 | 343 | 407 | 408 => {
-                let variant = match item.id {
-                    328 => 0,
-                    342 => 1,
-                    other => panic!("dispensing the minecart item {other} is not ported"),
-                };
+                let variant = Self::minecart_item_variant(item.id);
                 let cx = x as f64 + 0.5 + (DX[f] as f32 * 1.125f32) as f64;
                 let cy = y as f64 + 0.5 + (DY[f] as f32 * 1.125f32) as f64;
                 let cz = z as f64 + 0.5 + (DZ[f] as f32 * 1.125f32) as f64;
@@ -275,8 +271,12 @@ impl World {
                     self.dispense_events(x, y, z, 1000, f);
                     return r;
                 };
-                assert!(item.nbt.is_none(), "a named minecart item is not ported");
-                let cart = self.new_minecart(variant, cx, cy + off, cz);
+                let mut cart = self.new_minecart(variant, cx, cy + off, cz);
+                if crate::anvil::has_custom_hover_name(&item) {
+                    if let Entity::Minecart(m) = &mut cart {
+                        m.custom_name = crate::anvil::custom_hover_name(&item);
+                    }
+                }
                 self.add_entity(cart);
                 item.size -= 1;
                 self.dispense_events(x, y, z, 1000, f);

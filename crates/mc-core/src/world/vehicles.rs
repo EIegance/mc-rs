@@ -31,6 +31,14 @@ pub(super) struct RiderInfo {
     pub yaw: f32,
 }
 
+/// What a minecart's `takeDamage(source, ..)` needs of the `DamageSource`: `isFire()` and `isExplosive()` (the drops of a
+/// furnace or TNT cart, and whether a TNT cart goes off).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CartHit {
+    pub fire: bool,
+    pub explosive: bool,
+}
+
 /// `AbstractRailBlock.isRail(block)`.
 pub fn is_rail(id: i32) -> bool {
     id == 66 || id == 27 || id == 28 || id == 157
@@ -490,18 +498,34 @@ impl World {
     fn minecart_move(&mut self, m: &mut MinecartEntity, dx: f64, dy: f64, dz: f64) {
         // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a ridden cart landing with a fall is not ported
         let had_fall = m.base.fall_distance > 0.0 && m.base.rider.is_some();
-        let (ops, fizz) = self.move_entity(&mut m.base, dx, dy, dz, false);
+        let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
         let _ = (had_fall, fizz);
         // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
         if m.base.landed_fall > 0.0 {
+            // TntMinecartEntity.takeFallDamage: from 3 blocks, it goes off with the distance squared over 100
+            if m.variant == 3 && m.base.landed_fall >= 3.0f32 {
+                let v = m.base.landed_fall / 10.0f32;
+                self.tnt_cart_explode(m, (v * v) as f64, None);
+            }
             if let Some(r) = m.base.rider {
                 self.rider_take_fall_damage(r, m.base.landed_fall);
             }
         }
         for op in ops {
             match op {
-                crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
+                crate::entity::HazardOp::Cactus => {
                     self.minecart_take_damage(m, 1.0, None);
+                }
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
+                }
+                crate::entity::HazardOp::Fire => {
+                    self.minecart_take_damage_src(m, 1.0, None, CartHit { fire: true, explosive: false });
                 }
                 other => panic!("a minecart meeting {other:?} is not ported"),
             }
@@ -669,9 +693,28 @@ impl World {
 
     /// `MinecartEntity.applySlowdown()` (a chest cart's: `InventoryMinecartEntity.applySlowdown`).
     fn minecart_apply_slowdown(&mut self, m: &mut MinecartEntity) {
-        if m.variant == 1 {
+        if m.variant == 2 {
+            // FurnaceMinecartEntity.applySlowdown, then MinecartEntity's
+            let mut d = m.push_x * m.push_x + m.push_z * m.push_z;
+            if d > 1.0E-4 {
+                d = crate::math_helper::sqrt_d(d) as f64;
+                m.push_x /= d;
+                m.push_z /= d;
+                let var3 = 0.05;
+                m.base.velocity_x *= 0.8f32 as f64;
+                m.base.velocity_y *= 0.0;
+                m.base.velocity_z *= 0.8f32 as f64;
+                m.base.velocity_x += m.push_x * var3;
+                m.base.velocity_z += m.push_z * var3;
+            } else {
+                m.base.velocity_x *= 0.98f32 as f64;
+                m.base.velocity_y *= 0.0;
+                m.base.velocity_z *= 0.98f32 as f64;
+            }
+        }
+        if matches!(m.variant, 1 | 5) {
             // 15 - InventoryMenu.getAnalogSignal(inventory): the comparator signal of the cart's contents
-            let signal = analog_signal(&m.items, 27, 64);
+            let signal = analog_signal(&m.items, m.items.len(), 64);
             let f = 0.98f32 + (15 - signal) as f32 * 0.001f32;
             m.base.velocity_x *= f as f64;
             m.base.velocity_y *= 0.0;
@@ -689,21 +732,28 @@ impl World {
 
     /// `MinecartEntity.tick()` on the server.
     pub(super) fn minecart_tick(&mut self, m: &mut MinecartEntity) {
-        // (World.tickEntity: lastYaw / lastPitch)
-        m.last_yaw = m.base.yaw;
-        m.last_pitch = m.pitch;
-        if m.damaged_timer > 0 {
-            m.damaged_timer -= 1;
+        if !self.portal_resume {
+            // (World.tickEntity: lastYaw / lastPitch)
+            m.last_yaw = m.base.yaw;
+            m.last_pitch = m.pitch;
+            if m.damaged_timer > 0 {
+                m.damaged_timer -= 1;
+            }
+            if m.damage > 0.0 {
+                m.damage -= 1.0;
+            }
+            if m.base.y < -64.0 {
+                self.minecart_remove(m);
+            }
+            // the portal step (the nether is allowed; a rider does not count)
+            if !self.empty_for_missing && Self::portal_step(&mut m.base, false) {
+                // Entity.changeDimension: the cart as it is now goes over, this one is removed
+                self.queue_dimension_change(Entity::Minecart(m.clone()));
+                m.base.removed = true;
+                return;
+            }
         }
-        if m.damage > 0.0 {
-            m.damage -= 1.0;
-        }
-        if m.base.y < -64.0 {
-            self.minecart_remove(m);
-        }
-        // the portal step (the nether is allowed; a rider does not count)
-        let change = Self::portal_step(&mut m.base, false);
-        assert!(!change, "a minecart changing dimension is not ported");
+        self.portal_resume = false;
         m.last_x = m.base.x;
         m.last_y = m.base.y;
         m.last_z = m.base.z;
@@ -720,17 +770,32 @@ impl World {
         if is_rail(id) {
             let meta = self.get_block_metadata(x, y, z);
             self.minecart_move_on_rail(m, x, y, z, max, accel, id, meta);
+            if m.variant == 2 {
+                Self::furnace_cart_after_rail(m);
+            }
             if id == 157 {
-                // onActivatorRail: nothing for a plain or chest cart
+                self.minecart_on_activator_rail(m, (meta & 8) != 0);
             }
         } else {
             self.minecart_move_off_rail(m, max);
         }
         let mut hz = Vec::new();
         self.check_block_collisions(&mut m.base, &mut hz);
-        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus)), "a minecart meeting {hz:?} is not ported");
-        for _ in hz {
-            self.minecart_take_damage(m, 1.0, None);
+        assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal)), "a minecart meeting {hz:?} is not ported");
+        for h in hz {
+            match h {
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => m.base.on_portal_block_collision(m.last_x, m.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Minecart(m.clone()));
+                    m.base.removed = true;
+                    return;
+                }
+                _ => {
+                    self.minecart_take_damage(m, 1.0, None);
+                }
+            }
         }
         m.pitch = 0.0;
         let var23 = m.last_x - m.base.x;
@@ -764,11 +829,142 @@ impl World {
                 m.base.rider = None;
             }
         }
+        match m.variant {
+            // FurnaceMinecartEntity.tick (after MinecartEntity.tick)
+            2 => {
+                if m.fuel > 0 {
+                    m.fuel -= 1;
+                }
+                if m.fuel <= 0 {
+                    m.push_x = 0.0;
+                    m.push_z = 0.0;
+                }
+                m.lit = m.fuel > 0;
+                if m.lit {
+                    // (the smoke particle is the client's; its draw is the cart's)
+                    m.random.next_int_bounded(4);
+                }
+            }
+            // TntMinecartEntity.tick
+            3 => {
+                if m.fuse_ticks > 0 {
+                    m.fuse_ticks -= 1;
+                } else if m.fuse_ticks == 0 {
+                    let d = m.base.velocity_x * m.base.velocity_x + m.base.velocity_z * m.base.velocity_z;
+                    self.tnt_cart_explode(m, d, None);
+                }
+                if m.base.colliding_horizontally {
+                    let d = m.base.velocity_x * m.base.velocity_x + m.base.velocity_z * m.base.velocity_z;
+                    if d >= 0.01f32 as f64 {
+                        self.tnt_cart_explode(m, d, None);
+                    }
+                }
+            }
+            // HopperMinecartEntity.tick
+            5 if !m.base.removed && m.hopper_enabled => {
+                m.transfer_cooldown -= 1;
+                if m.transfer_cooldown <= 0 {
+                    m.transfer_cooldown = 0;
+                    if self.hopper_cart_transfer(m) {
+                        m.transfer_cooldown = 4;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `FurnaceMinecartEntity.moveOnRail`, after `MinecartEntity`'s: the push direction follows the cart's velocity (or is
+    /// dropped when the cart goes against it).
+    fn furnace_cart_after_rail(m: &mut MinecartEntity) {
+        let mut d = m.push_x * m.push_x + m.push_z * m.push_z;
+        if d > 1.0E-4 && m.base.velocity_x * m.base.velocity_x + m.base.velocity_z * m.base.velocity_z > 0.001 {
+            d = crate::math_helper::sqrt_d(d) as f64;
+            m.push_x /= d;
+            m.push_z /= d;
+            if m.push_x * m.base.velocity_x + m.push_z * m.base.velocity_z < 0.0 {
+                m.push_x = 0.0;
+                m.push_z = 0.0;
+            } else {
+                m.push_x = m.base.velocity_x;
+                m.push_z = m.base.velocity_z;
+            }
+        }
+    }
+
+    /// `onActivatorRail(x, y, z, powered)`: a hopper cart is enabled while the rail is not powered; a TNT cart is primed by
+    /// a powered rail.
+    fn minecart_on_activator_rail(&mut self, m: &mut MinecartEntity, powered: bool) {
+        match m.variant {
+            5 => {
+                let enabled = !powered;
+                if enabled != m.hopper_enabled {
+                    m.hopper_enabled = enabled;
+                }
+            }
+            3 if powered && m.fuse_ticks < 0 => self.tnt_cart_prime(m),
+            _ => {}
+        }
+    }
+
+    /// `TntMinecartEntity.prime()` on a server: the fuse, the entity event 10, the fuse sound (at the cart's position
+    /// less its eye height).
+    fn tnt_cart_prime(&mut self, m: &mut MinecartEntity) {
+        m.fuse_ticks = 80;
+        self.entity_notify(EntityEvent::Status { entity: m.base.network_id, status: 10 });
+        self.entity_notify(EntityEvent::Sound {
+            name: "random.fuse",
+            x: m.base.x,
+            y: m.base.y - m.base.eye_height as f64,
+            z: m.base.z,
+            volume: 1.0f32,
+            pitch: 1.0f32,
+            except: None,
+        });
+    }
+
+    /// `TntMinecartEntity.explode(distance)`: power 4 and up to 7.5 with the speed, the cart is removed. (`distance` is
+    /// the squared speed.)
+    /// `attacker`: the player whose hit broke the cart; he is out of the world's entity map while his packet is handled, and
+    /// the blast reaches him all the same (a copy of him is put in for the explosion and taken back).
+    fn tnt_cart_explode(&mut self, m: &mut MinecartEntity, distance: f64, attacker: Option<&mut PlayerEntity>) {
+        let mut v = distance.sqrt();
+        if v > 5.0 {
+            v = 5.0;
+        }
+        let power = (4.0 + m.random.next_double() * 1.5 * v) as f32;
+        let before = self.cart_blast.replace(m.fuse_ticks > -1);
+        let mut away = attacker.filter(|p| !self.entity_map.contains_key(&p.base.id));
+        if let Some(p) = &away {
+            self.entity_map.insert(p.base.id, Entity::Player(Box::new((**p).clone())));
+        }
+        // the cart is hit by what its blast sets off (a chain that comes back to it): its copy in the world takes its state
+        // for that and gives it back
+        let synced = match self.entity_map.get_mut(&m.base.id) {
+            Some(Entity::Minecart(c)) => {
+                *c = m.clone();
+                true
+            }
+            _ => false,
+        };
+        self.explode(Some(m.base.id), m.base.x, m.base.y, m.base.z, power);
+        if synced {
+            if let Some(Entity::Minecart(c)) = self.entity_map.get(&m.base.id) {
+                *m = c.clone();
+            }
+        }
+        if let Some(p) = away.as_mut() {
+            if let Some(Entity::Player(hurt)) = self.entity_map.remove(&p.base.id) {
+                **p = *hurt;
+            }
+        }
+        self.cart_blast = before;
+        self.minecart_remove(m);
     }
 
     /// `MinecartEntity.remove()`: removed (a chest cart scatters its contents first, see [`World::minecart_remove_inventory`]).
     fn minecart_remove(&mut self, m: &mut MinecartEntity) {
-        if m.variant == 1 {
+        if matches!(m.variant, 1 | 5) {
             self.minecart_remove_inventory(m);
         }
         m.base.removed = true;
@@ -804,6 +1000,12 @@ impl World {
     /// `MinecartEntity.takeDamage(source, amount)` (a server): the swing and the damage; broken (dropped) by a creative
     /// player's hit at once or past 40. `creative`: the attacker is a creative-mode player.
     pub fn minecart_take_damage(&mut self, m: &mut MinecartEntity, amount: f32, attacker: Option<&mut PlayerEntity>) -> bool {
+        self.minecart_take_damage_src(m, amount, attacker, CartHit::default())
+    }
+
+    /// [`World::minecart_take_damage`] from a source with `isFire()` / `isExplosive()` as given.
+    pub fn minecart_take_damage_src(&mut self, m: &mut MinecartEntity, amount: f32, attacker: Option<&mut PlayerEntity>, src: CartHit) -> bool {
+        let mut attacker = attacker;
         let creative = attacker.as_ref().is_some_and(|a| a.abilities.creative_mode);
         if m.base.removed {
             return true;
@@ -817,12 +1019,12 @@ impl World {
         m.damage += amount * 10.0f32;
         if creative || m.damage > 40.0f32 {
             if let Some(r) = m.base.rider {
-                self.rider_remount(r, m.base.id, attacker);
+                self.rider_remount(r, m.base.id, attacker.as_deref_mut());
             }
             if creative && m.custom_name.is_none() {
                 self.minecart_remove(m);
             } else {
-                self.minecart_drop_items(m);
+                self.minecart_drop_items(m, src, attacker);
             }
         }
         true
@@ -850,17 +1052,20 @@ impl World {
         }
     }
 
-    /// `MinecartEntity.dropItems(source)`: removed, a minecart item dropped (`ChestMinecartEntity`: the contents, then a
-    /// chest).
-    fn minecart_drop_items(&mut self, m: &mut MinecartEntity) {
+    /// `MinecartEntity.dropItems(source)`: removed, a minecart item dropped (named like the cart); then the kind's: the
+    /// contents again (`InventoryMinecartEntity`: all emptied, the draws only) and a chest or a hopper block, a furnace
+    /// (unless the source is an explosion), a TNT block (likewise) and the explosion of a TNT cart.
+    fn minecart_drop_items(&mut self, m: &mut MinecartEntity, src: CartHit, attacker: Option<&mut PlayerEntity>) {
         // (InventoryMinecartEntity.dropItems -> MinecartEntity.dropItems -> remove(): the contents scatter in remove())
         self.minecart_remove(m);
-        assert!(m.custom_name.is_none(), "a named minecart is not ported");
-        let st = ItemStack::new(MINECART_ITEM, 1, 0);
+        let mut st = ItemStack::new(MINECART_ITEM, 1, 0);
+        if let Some(name) = &m.custom_name {
+            crate::anvil::set_name(&mut st, name);
+        }
         let base = m.base.clone();
         self.entity_drop_stack(&base, st, 0.0);
-        if m.variant == 1 {
-            // InventoryMinecartEntity.dropItems: the contents again (all emptied: the draws only), ChestMinecartEntity: a chest
+        if matches!(m.variant, 1 | 5) {
+            // InventoryMinecartEntity.dropItems: the contents again (all emptied: the draws only)
             for slot in 0..m.items.len() {
                 if m.items[slot].is_some() {
                     m.random.next_float();
@@ -868,7 +1073,25 @@ impl World {
                     m.random.next_float();
                 }
             }
-            self.entity_drop_stack(&base, ItemStack::new(54, 1, 0), 0.0);
+        }
+        match m.variant {
+            1 => self.entity_drop_stack(&base, ItemStack::new(54, 1, 0), 0.0),
+            5 => self.entity_drop_stack(&base, ItemStack::new(154, 1, 0), 0.0),
+            2 => {
+                if !src.explosive {
+                    self.entity_drop_stack(&base, ItemStack::new(61, 1, 0), 0.0);
+                }
+            }
+            3 => {
+                let speed = m.base.velocity_x * m.base.velocity_x + m.base.velocity_z * m.base.velocity_z;
+                if !src.explosive {
+                    self.entity_drop_stack(&base, ItemStack::new(46, 1, 0), 0.0);
+                }
+                if src.fire || src.explosive || speed >= 0.01f32 as f64 {
+                    self.tnt_cart_explode(m, speed, attacker);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -991,16 +1214,41 @@ impl World {
 
     // ---- interaction
 
-    /// `RideableMinecartEntity.interact(player)`: a player gets on (unless another player or a mob rides it).
+    /// `interact(player)` of the cart: a rideable one takes the player on (unless another player or a mob rides it); a chest
+    /// or hopper cart opens its menu; a furnace cart takes coal and is pushed away from the player; a TNT cart does nothing
+    /// (`Entity.interact`).
     pub fn minecart_interact(&mut self, p: &mut PlayerEntity, cart: u64) -> bool {
         let Some(Entity::Minecart(m)) = self.entity_map.get(&cart) else { return false };
-        if m.variant == 1 {
-            panic!("opening a chest minecart is not ported");
+        let (variant, rider) = (m.variant, m.base.rider);
+        match variant {
+            1 | 5 => {
+                self.entity_notify(EntityEvent::OpenCartMenu { player: p.base.id, cart, hopper: variant == 5 });
+                return true;
+            }
+            2 => {
+                // FurnaceMinecartEntity.interact: coal (charcoal too) in hand is burnt, 3600 ticks each
+                let sel = p.selected_slot as usize;
+                let coal = p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 263);
+                let Some(Entity::Minecart(m)) = self.entity_map.get_mut(&cart) else { return false };
+                if coal {
+                    if !p.abilities.creative_mode {
+                        let held = p.inventory.items[sel].as_mut().expect("the coal");
+                        held.size -= 1;
+                        if held.size == 0 {
+                            p.inventory.items[sel] = None;
+                        }
+                    }
+                    m.fuel += 3600;
+                }
+                m.push_x = m.base.x - p.base.x;
+                m.push_z = m.base.z - p.base.z;
+                return true;
+            }
+            // Entity.interact: false
+            3 => return false,
+            0 => {}
+            other => panic!("minecart variant {other} is not ported"),
         }
-        if m.variant != 0 {
-            panic!("minecart variant {} is not ported", m.variant);
-        }
-        let rider = m.base.rider;
         if let Some(r) = rider {
             if matches!(self.entity_map.get(&r), Some(Entity::Player(_))) && r != p.base.id {
                 return true;
@@ -1013,18 +1261,54 @@ impl World {
         true
     }
 
+    /// The slots of an inventory minecart (for a menu over it).
+    pub fn cart_inventory(&self, cart: u64) -> Option<Vec<Option<ItemStack>>> {
+        match self.entity_map.get(&cart) {
+            Some(Entity::Minecart(m)) if matches!(m.variant, 1 | 5) => Some(m.items.clone()),
+            _ => None,
+        }
+    }
+
+    /// Puts the slots of an inventory minecart back after a menu worked on them (`setItem` caps at 64).
+    pub fn cart_store_inventory(&mut self, cart: u64, items: &[Option<ItemStack>]) {
+        if let Some(Entity::Minecart(m)) = self.entity_map.get_mut(&cart) {
+            m.items = items
+                .iter()
+                .map(|s| {
+                    s.clone().map(|mut s| {
+                        if s.size > 64 {
+                            s.size = 64;
+                        }
+                        s
+                    })
+                })
+                .collect();
+        }
+    }
+
+    /// `MinecartItem.type` of a minecart item: the variant made.
+    pub(super) fn minecart_item_variant(id: i32) -> i32 {
+        match id {
+            MINECART_ITEM => 0,
+            342 => 1,
+            343 => 2,
+            407 => 3,
+            408 => 5,
+            other => panic!("the minecart item {other} is not ported"),
+        }
+    }
+
     /// `MinecartItem.useOn`: on a rail, a cart of the item's kind is added and the stack shrinks.
     pub fn minecart_item_use_on(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if is_rail(id) {
-            let variant = match stack.id {
-                MINECART_ITEM => 0,
-                342 => 1,
-                other => panic!("the minecart item {other} is not ported"),
-            };
+            let variant = Self::minecart_item_variant(stack.id);
             // (x + 0.5F: a float)
             let m = MinecartEntity::new(variant, (x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64, self.entity_randoms);
-            assert!(stack.nbt.is_none(), "a named minecart item is not ported");
+            let mut m = m;
+            if crate::anvil::has_custom_hover_name(stack) {
+                m.custom_name = crate::anvil::custom_hover_name(stack);
+            }
             self.add_entity(Entity::Minecart(m));
             stack.size -= 1;
             true

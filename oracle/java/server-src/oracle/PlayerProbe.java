@@ -222,11 +222,13 @@ final class PlayerProbe {
             }
         }
         if (item == null) return;
-        double dx = item.x - walker[0], dz = item.z - walker[2];
+        // (an item lying in a hole is below the player's reach: walk to the middle of the hole and down into it)
+        boolean low = item.y < walker[1] - 0.4;
+        double dx = (low ? Math.floor(item.x) + 0.5 : item.x) - walker[0], dz = (low ? Math.floor(item.z) + 0.5 : item.z) - walker[2];
         double d = Math.sqrt(dx * dx + dz * dz);
-        if (d < 0.3) return;
-        double step = Math.min(0.25, d);
-        double nx = walker[0] + dx / d * step, nz = walker[2] + dz / d * step, ny = walker[1];
+        if (!low && d < 0.3) return;
+        double step = d < 0.02 ? 0 : Math.min(0.25, d);
+        double nx = step == 0 ? walker[0] : walker[0] + dx / d * step, nz = step == 0 ? walker[2] : walker[2] + dz / d * step, ny = walker[1];
         net.minecraft.util.math.Box here = p.shape.moved(nx - p.x, ny - p.y, nz - p.z);
         if (!world.getBlockCollisions(here).isEmpty()) {
             ny += 0.5;
@@ -446,13 +448,38 @@ final class PlayerProbe {
             // the first grass / dirt column top 2 blocks away within reach (the drop must not land within pickup range)
             int px = net.minecraft.util.math.MathHelper.floor(p.x), py = net.minecraft.util.math.MathHelper.floor(p.y), pz = net.minecraft.util.math.MathHelper.floor(p.z);
             int[][] offs = {{2, 0}, {0, 2}, {-2, 0}, {0, -2}, {2, 1}, {1, 2}, {-2, 1}, {-1, 2}, {2, -1}, {-1, -2}};
+            if (variant.equals("place")) {
+                // (more columns to choose from: a flat 3x3 floor is needed, see below)
+                List<int[]> more = new ArrayList<int[]>(java.util.Arrays.asList(offs));
+                for (int r = 2; r <= 4; r++) {
+                    for (int ox = -r; ox <= r; ox++) {
+                        for (int oz = -r; oz <= r; oz++) {
+                            if (Math.max(Math.abs(ox), Math.abs(oz)) == r) more.add(new int[]{ox, oz});
+                        }
+                    }
+                }
+                offs = more.toArray(new int[0][]);
+            }
             int bx = 0, by = 0, bz = 0;
             for (int[] o : offs) {
                 int x = px + o[0], z = pz + o[1], y = py + 1;
                 while (y > 0 && world.getBlock(x, y, z) == 0) y--;
                 double dx = p.x - (x + 0.5), dy = p.y - (y + 0.5) + 1.5, dz = p.z - (z + 0.5);
                 int id = world.getBlock(x, y, z);
-                if ((id == 2 || id == 3) && dx * dx + dy * dy + dz * dz <= 30.0) {
+                // ("place" needs the drop to stay on the ground to be picked up: solid stone, dirt or grass under the hole)
+                // (and under the 3x3 around it, the drop is thrown up to 0.7 aside)
+                boolean floor = true;
+                if (variant.equals("place")) {
+                    for (int fx = -1; fx <= 1; fx++) {
+                        for (int fz = -1; fz <= 1; fz++) {
+                            int top = world.getBlock(x + fx, y, z + fz);
+                            int under = world.getBlock(x + fx, y - 1, z + fz);
+                            if (top == 0 || top == 8 || top == 9 || top == 10 || top == 11 || world.getBlock(x + fx, y + 1, z + fz) != 0
+                                    || under == 0 || under == 8 || under == 9 || under == 10 || under == 11) floor = false;
+                        }
+                    }
+                }
+                if ((id == 2 || id == 3) && floor && dx * dx + dy * dy + dz * dz <= 30.0) {
                     bx = x;
                     by = y;
                     bz = z;
@@ -520,6 +547,20 @@ final class PlayerProbe {
                 // empty hand; then a click in the air
                 int sx = net.minecraft.util.math.MathHelper.floor(startPos[0]), sy = net.minecraft.util.math.MathHelper.floor(startPos[1]),
                         sz = net.minecraft.util.math.MathHelper.floor(startPos[2]);
+                // (the player may stand on that spot by now, which refuses the placement: the first of the block and its
+                // neighbours on the same floor that is free and out of the player's way)
+                int[][] spots = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+                for (int[] o : spots) {
+                    int tx = sx + o[0], tz = sz + o[1];
+                    int below = world.getBlock(tx, sy - 1, tz);
+                    boolean clear = world.getBlock(tx, sy, tz) == 0 && (below == 1 || below == 2 || below == 3);
+                    boolean hit = Math.abs(p.x - (tx + 0.5)) < 0.9 && Math.abs(p.z - (tz + 0.5)) < 0.9 && p.y < sy + 1.0 && p.y + 1.9 > sy;
+                    if (clear && !hit) {
+                        sx = tx;
+                        sz = tz;
+                        break;
+                    }
+                }
                 lines.add("placeat i:" + sx + " i:" + sy + " i:" + sz);
                 queue(conn, lines, 100, use(sx, sy - 1, sz, 1, 3, 1, 0, 0.5F, 1.0F, 0.5F));
                 int qx = net.minecraft.util.math.MathHelper.floor(p.x), qy = net.minecraft.util.math.MathHelper.floor(p.y),

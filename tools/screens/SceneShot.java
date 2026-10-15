@@ -259,6 +259,18 @@ public final class SceneShot extends Minecraft {
             }
             this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
         }
+        // invitems=<slot>:<id>:<count>:<damage>,... (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part),
+        // for the inventory screens
+        if (scene.getProperty("invitems") != null) {
+            for (String it : scene.getProperty("invitems").split(",")) {
+                String[] f = it.trim().split(":");
+                int slot = Integer.parseInt(f[0]);
+                if (this.player.inventory.items[slot] == null) {
+                    this.player.inventory.items[slot] = new net.minecraft.item.ItemStack(Integer.parseInt(f[1]), f.length > 2 ? Integer.parseInt(f[2]) : 1,
+                        f.length > 3 ? Integer.parseInt(f[3]) : 0);
+                }
+            }
+        }
         // (debug=1 keeps the real GameGui: the F3 lines are its own)
         if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);
@@ -385,7 +397,14 @@ public final class SceneShot extends Minecraft {
             inventoryOpened = true;
             String[] m = inv.split(":");
             allowScreen = true;
-            this.openScreen(new PinnedInventory(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            if (scene.getProperty("creative") != null) {
+                // creative=<tab> (D22x): the creative screen (the player is in creative mode) at that tab instead of the survival inventory
+                this.interactionManager.setGameMode(WorldSettings.GameMode.CREATIVE);
+                Names.field(net.minecraft.client.gui.screen.game.inventory.CreativeInventoryScreen.class, "selectedTab").setInt(null, Integer.parseInt(scene.getProperty("creative").trim()));
+                this.openScreen(new PinnedCreative(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            } else {
+                this.openScreen(new PinnedInventory(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            }
             allowScreen = false;
         }
         if (particles == null) {
@@ -554,6 +573,22 @@ public final class SceneShot extends Minecraft {
         private final int pinX, pinY;
 
         PinnedInventory(net.minecraft.entity.living.player.PlayerEntity p, int x, int y) {
+            super(p);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The creative inventory screen with the mouse where the scene says. */
+    private static final class PinnedCreative extends net.minecraft.client.gui.screen.game.inventory.CreativeInventoryScreen {
+        private final int pinX, pinY;
+
+        PinnedCreative(net.minecraft.entity.living.player.PlayerEntity p, int x, int y) {
             super(p);
             this.pinX = x;
             this.pinY = y;

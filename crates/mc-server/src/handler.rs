@@ -98,6 +98,7 @@ impl Net {
             });
         }
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
+        assert!(!world.portal_change_pending, "a player changing dimension outside the server's tick is not ported");
         // (what the player's tick made the listeners see: sounds, pickups, entities)
         self.drain_entity_events(world);
         // ServerPlayerEntity.tickPlayer: the network-synced items (filled maps) send their update packets
@@ -462,6 +463,14 @@ impl Net {
                 }
                 return;
             }
+            202 => {
+                let mut p = mc_net::packets::PlayerAbilities::default();
+                p.read(&mut r).expect("a well-formed packet");
+                // handlePlayerAbilities: `abilities.flying = packet.isFlying() && abilities.canFly` (nothing else of the packet counts)
+                let eid = self.players[idx].eid;
+                with_player(world, eid, |_w, pl| pl.abilities.flying = p.flying && pl.abilities.allow_flying);
+                return;
+            }
             204 => {
                 let mut p = mc_net::packets::ClientSettings::default();
                 p.read(&mut r).expect("a well-formed packet");
@@ -497,7 +506,10 @@ impl Net {
                 if ch == "MC|Beacon" {
                     return self.beacon_payload(world, idx, p.data.as_deref());
                 }
-                if matches!(ch.as_str(), "MC|BEdit" | "MC|BSign" | "MC|AdvCdm") {
+                if ch == "MC|BEdit" || ch == "MC|BSign" {
+                    return self.book_payload(world, idx, p.data.as_deref(), ch == "MC|BSign");
+                }
+                if ch == "MC|AdvCdm" {
                     panic!("the {ch} plugin channel is not ported");
                 }
                 return;

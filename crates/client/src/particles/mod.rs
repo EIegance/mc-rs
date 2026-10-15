@@ -119,6 +119,22 @@ impl ParticleManager {
         [self.layers[0].len(), self.layers[1].len(), self.layers[2].len(), self.layers[3].len()]
     }
 
+    /// The live particles by kind name (a debug figure for the scripted checks).
+    pub fn kind_histogram(&self) -> String {
+        let mut h: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for p in self.layers.iter().flatten() {
+            let n = format!("{:?}", p.kind);
+            let n = n.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string();
+            *h.entry(n).or_default() += 1;
+        }
+        h.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(",")
+    }
+
+    /// The number of live "crit" particles (an arrow that is critical leaves them; a debug figure for the scripted checks).
+    pub fn crit_count(&self) -> usize {
+        self.layers.iter().flatten().filter(|p| matches!(p.kind, Kind::Crit { .. })).count()
+    }
+
     /// `ParticleManager.add(particle)`: into the layer of its kind, dropping the layer's oldest at the cap. Returns the
     /// particle's place (layer, index) for the caller that sets its colour after the add.
     pub fn add(&mut self, mut p: Particle) -> (usize, usize) {
@@ -440,6 +456,10 @@ impl ParticleManager {
         // (the audible events reach the sound engine through `game::audio::hear_logged`, D213; D207 had a second copy here)
         w.entity_add_log.clear();
         w.changed_blocks.clear();
+        // what the world's own tick asked of a client (an arrow's trail), made as the client's entity would have
+        for p in std::mem::take(&mut w.client_particles) {
+            self.try_add(w, p.name, p.pos.0, p.pos.1, p.pos.2, p.vel.0, p.vel.1, p.vel.2);
+        }
         for ev in events {
             match ev {
                 EntityEvent::WorldEvent { event, x, y, z, data, .. } => self.world_event(w, colors, event, x, y, z, data),

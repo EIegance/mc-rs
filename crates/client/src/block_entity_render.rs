@@ -227,9 +227,8 @@ fn render_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::ChestBlockEn
     let (x, y, z) = pos;
     let id = v.block(x, y, z);
     let var9 = v.meta(x, y, z);
-    if var9 == 0 {
-        panic!("a chest with metadata 0 (ChestBlock.updateState while rendering) is not ported");
-    }
+    // (`if (block instanceof ChestBlock && metadata == 0) updateState(world, ..)`: `ChestBlock.updateState` does nothing on a client world -
+    // `world.isMultiplayer`, the integrated server's too - so a chest the world generator made keeps metadata 0 and faces 0 / south)
     let same = |dx: i32, dz: i32| v.block(x + dx, y, z + dz) == id;
     let west = same(-1, 0);
     let east = same(1, 0);
@@ -397,14 +396,14 @@ fn render_sign(ctx: &mut Ctx, v: &View, lines: &[mc_jvm::JString; 4], pos: (i32,
 
 /// `SkullRenderer.render(x, y, z, metadata, rotation, skullType, name)` with `SkullModel` (a single 8 x 8 x 8 head).
 #[allow(clippy::too_many_arguments)]
-fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32, mut rotation: f32, skull_type: i32, name: &str) {
+pub(crate) fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32, mut rotation: f32, skull_type: i32, name: &str) {
     let (tex, humanoid) = match skull_type {
         1 => ("textures/entity/skeleton/wither_skeleton.png", false),
         2 => ("textures/entity/zombie/zombie.png", true),
         3 => {
-            if !name.is_empty() {
-                panic!("a player skull with a name (its skin download) is not ported");
-            }
+            // (a named head: `getHeadTextureLocation(name)` + `loadSkinTexture` download the owner's skin; offline accounts have
+            // no skin server, so the texture stays unloaded and the default skin shows - as for every remote player)
+            let _ = name;
             ("textures/entity/steve.png", false)
         }
         4 => ("textures/entity/creeper/creeper.png", false),

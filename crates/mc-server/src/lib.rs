@@ -26,7 +26,7 @@ pub mod console;
 pub mod interact;
 pub mod chat;
 pub mod commands;
-pub mod item_names;
+pub use mc_core::item_display_names as item_names;
 pub mod menu_net;
 pub mod respawn;
 

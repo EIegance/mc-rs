@@ -38,7 +38,7 @@ impl World {
 
     /// `ThrownEntity.tick` with `isMultiplayer`.
     fn thrown_client_tick(&mut self, t: &mut ThrownEntity, out: &mut Vec<ClientParticle>) {
-        self.thrown_base_tick(t);
+        let _ = self.thrown_base_tick(t);
         if t.shake > 0 {
             t.shake -= 1;
         }
@@ -119,7 +119,7 @@ impl World {
     /// `ArrowEntity.tick` with `isMultiplayer`: an entity it reaches cannot be hurt (`takeDamage` is false on a client), so the arrow
     /// turns back; a block it reaches holds it.
     fn arrow_client_tick(&mut self, a: &mut ArrowEntity, others: &[(u64, Aabb)], out: &mut Vec<ClientParticle>) {
-        self.arrow_base_tick(a);
+        let _ = self.arrow_base_tick(a);
         let pi_f = (std::f64::consts::PI as f32) as f64;
         if a.last_pitch == 0.0 && a.last_yaw == 0.0 {
             let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
@@ -320,7 +320,7 @@ impl World {
         f.base.velocity_z *= 1.15;
         f.base.velocity_y += 0.04;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
-        let _ = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let _ = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         let h = (f.base.velocity_x * f.base.velocity_x + f.base.velocity_z * f.base.velocity_z).sqrt() as f32;
         let pi_f = (std::f64::consts::PI as f32) as f64;
         f.base.yaw = (mc_jvm::strict_trig::atan2(f.base.velocity_x, f.base.velocity_z) * 180.0 / pi_f) as f32;

@@ -1,0 +1,23 @@
+# play-test 2: skulls worn on the head (SkullRenderer at 1.0625 in the head's transform): all five types on a zombie, a skeleton, a pigman and
+# players (a named head: the default skin)
+world=ents
+seed=1
+x=15.5
+y=5.62
+z=-4.0
+yaw=0
+pitch=6
+time=6000
+weather=clear
+wait=200
+e1=zombie 8.5 4 8.5 yaw=170 helmet=397 helmetdmg=0
+e2=zombie 11.0 4 8.5 yaw=180 helmet=397 helmetdmg=1
+e3=zombie 13.5 4 8.5 yaw=190 helmet=397 helmetdmg=2
+e4=zombie 16.0 4 8.5 yaw=180 helmet=397 helmetdmg=3
+e5=zombie 18.5 4 8.5 yaw=180 helmet=397 helmetdmg=4
+e6=skeleton 21.0 4 8.5 yaw=180 helmet=397 helmetdmg=4 held=261
+e7=player 9.5 4 5.0 yaw=170 helmet=397 helmetdmg=3
+e8=player 12.0 4 5.0 yaw=190 helmet=397 helmetdmg=1 chest=299 held=276
+e9=player 14.5 4 5.0 yaw=180 helmet=397 helmetdmg=0 sneak=1
+e10=pigman 17.0 4 5.0 yaw=180 helmet=397 helmetdmg=2 held=283
+e11=zombie 19.5 4 5.0 yaw=160 helmet=397 helmetdmg=4 baby=1

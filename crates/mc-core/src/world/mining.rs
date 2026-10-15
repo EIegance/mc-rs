@@ -552,7 +552,7 @@ pub fn is_placeable_item(id: i32) -> bool {
 /// places or plants something (seeds, carrots, potatoes, nether wart, sugar cane, string, cake, repeater, comparator,
 /// redstone, dye). Bone meal (dye 15) is `bone_meal_use_on`.
 pub fn is_item_use_on_ported(id: i32) -> bool {
-    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342 | 324 | 330 | 397 | 420)
+    is_placeable_item(id) || matches!(id, 295 | 361 | 362 | 372 | 391 | 392 | 338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 | 331 | 351 | 259 | 290..=294 | 328 | 342 | 343 | 407 | 408 | 324 | 330 | 397 | 420)
 }
 
 /// `BlockItem.getBlockMetadata(damage)` of a placed block item: the damage for the VariantBlockItems (planks, saplings,
@@ -1535,7 +1535,7 @@ impl World {
             // LeadItem.useOn
             420 => return self.lead_item_use_on(p, x, y, z),
             381 => return self.ender_eye_use_on(p, stack, x, y, z, face),
-            328 | 342 => return self.minecart_item_use_on(stack, x, y, z),
+            328 | 342 | 343 | 407 | 408 => return self.minecart_item_use_on(stack, x, y, z),
             321 | 389 => return self.decoration_item_use_on(p, stack, x, y, z, face),
             290..=294 => return self.hoe_use_on(p, stack, x, y, z, face),
             // PotionItem.useOn (false) and the glass bottle's Item.useOn: they act through startUsing only
@@ -1966,7 +1966,9 @@ impl World {
     /// `PlayerEntity.applyDamage`: a sword block (not ported), the armour (a mob's damage is reduced by it; none worn),
     /// absorption first, then - with `addFatigue(source.getExhaustion())` first - health.
     fn player_apply_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, mut damage: f32) {
-        if p.abilities.invulnerable {
+        // (`isInvulnerable()` is the entity's own flag: a creative player's abilities were already checked by `takeDamage`, which
+        // lets the void and /kill through - they reach here and kill)
+        if p.base.invulnerable {
             return;
         }
         // DamageSource.getExhaustion: 0.3F, 0 for a source that bypasses armour
@@ -2104,7 +2106,7 @@ pub fn use_not_ported(id: i32) -> bool {
         && !matches!(
             id,
         256..=259 | 262..=266 | 269..=271 | 273..=275 | 277..=281 | 284..=296 | 318 | 321 | 323..=324 | 328..=331 |
-        334 | 336..=343 | 345 | 347..=348 | 351..=356 | 358 | 359 | 361..=362 | 369..=372 | 376..=381 | 382 | 385 |
+        334 | 336..=343 | 345 | 347..=348 | 351..=356 | 358 | 359 | 361..=362 | 369..=372 | 376..=381 | 382 | 385 | 386 | 387 |
         388..=390 | 397 | 399 | 401..=408 | 417..=421 | 2256..=2267
             | 261 | 267 | 268 | 272 | 276 | 283 | 298..=317 | 335 | 332 | 344 | 368
         )

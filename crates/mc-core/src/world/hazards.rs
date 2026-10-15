@@ -212,9 +212,13 @@ impl World {
             // `portal_step_done`). Not sprinting.
             if self.portal_step_done {
                 self.portal_step_done = false;
-            } else {
-                let change = Self::portal_step(e, p_invulnerable);
-                assert!(!change, "a player changing dimension outside the server's tick is not ported");
+            } else if !self.is_multiplayer {
+                // (`!world.isMultiplayer && world instanceof ServerWorld`: a client of a server has no portal step at all)
+                // (the caller hoists the step before the tick; one that was not - a flag raised between the hoist and the base tick -
+                // leaves the change to the caller after the tick: `portal_change_pending`, the rest of that tick runs where it began)
+                if Self::portal_step(e, p_invulnerable) {
+                    self.portal_change_pending = true;
+                }
             }
             // Entity.baseTick: a sprinting entity out of the water spawns a block-crack particle over a block (nothing on a
             // server, but its two `nextFloat` for the position are drawn from the entity's Random)

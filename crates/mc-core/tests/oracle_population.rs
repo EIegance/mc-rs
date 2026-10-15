@@ -214,6 +214,49 @@ fn population_with_structures_matches_oracle_large_biomes() {
     eprintln!("population: {n} saved chunks identical (large biomes, with structures)");
 }
 
+/// Play-test 2 ("mostly sheep and the odd pig", "sheep colours: none or all the same") is the original's behaviour, not ours:
+/// with structures on, `MapGenVillage` / `MapGenScatteredFeature` call `world.setRandomSeed(regionX, regionZ, salt)` while the chunks
+/// around are generated, so `World.random` - which `performWorldGenSpawning` draws the species and the fleece colour from - restarts
+/// from the same seed for every chunk of a 32 x 32 region. The ORIGINAL server's own population (the golden: the animals it spawned,
+/// in order) shows it: in the default world 173 pigs, 56 chickens and 36 sheep but no cow (cows weigh 8 of 40), one coloured sheep
+/// in 36; in the large-biomes world every one of 12 sheep white. `population_with_structures_matches_oracle_*` above prove ours
+/// is the same animal for animal; this keeps the facts the notes were about in view, so nobody "fixes" the variety.
+#[test]
+fn the_originals_population_is_lopsided_and_so_is_ours() {
+    let count = |file: &str| {
+        let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+        let mut colours = std::collections::BTreeMap::<i32, usize>::new();
+        for r in load(file).iter().filter(|r| r.op == "worldentity") {
+            let name = match &r.tokens[0] {
+                mc_golden::Token::Word(w) => w.clone(),
+                other => panic!("entity name {other:?}"),
+            };
+            if name == "Sheep" {
+                *colours.entry(r.v(5).i()).or_default() += 1;
+            }
+            *kinds.entry(name).or_default() += 1;
+        }
+        (kinds, colours)
+    };
+    let (kinds, colours) = count("worlddefault.golden");
+    eprintln!("default (original server): {kinds:?}, sheep colours {colours:?}");
+    assert_eq!(kinds.get("Cow"), None, "no cow in the default world's whole spawn area");
+    assert!(kinds["Pig"] > kinds["Sheep"] * 4, "pigs outnumber sheep four to one although the sheep's weight is higher");
+    assert!(colours.values().sum::<usize>() - colours[&0] <= 1, "one coloured sheep at most among {colours:?}");
+    let (kinds, colours) = count("worldlarge.golden");
+    eprintln!("large biomes (original server): {kinds:?}, sheep colours {colours:?}");
+    assert_eq!(colours.keys().copied().collect::<Vec<_>>(), vec![0], "every sheep white");
+    assert!(kinds["Chicken"] > 5 * kinds["Pig"]);
+    // ours, animal for animal
+    let started = server::start_with(42, WorldGeneratorType::Default, true);
+    let mut ours = std::collections::BTreeMap::<&str, usize>::new();
+    for a in &started.world.spawned_animals {
+        *ours.entry(a.0).or_default() += 1;
+    }
+    let want = count("worlddefault.golden").0;
+    assert_eq!(ours.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(), want);
+}
+
 /// Seed 4 with structures: a mushroom island (mooshrooms), desert, ocean, plains (horses).
 #[test]
 fn population_with_structures_matches_oracle_seed4() {

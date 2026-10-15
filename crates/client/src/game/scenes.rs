@@ -518,6 +518,20 @@ impl Game {
                 self.end_portal_after_tick();
                 eprintln!("[travel] left the End: dimension {}", self.world.as_ref().map_or(99, |w| w.dimension));
             }
+            if a == 30 && std::env::var("MC_SANDBOX_END_DIE").is_ok_and(|v| v == "void") {
+                // off the island: 272, 192 is over the void (the death by falling out of the world)
+                self.pos = (272.5, 70.0, 192.5);
+                self.prev = self.pos;
+                self.sync_body();
+                eprintln!("[travel] teleported over the End's void");
+            }
+            if a == 30 && std::env::var("MC_SANDBOX_END_DIE").is_ok_and(|v| v != "void") {
+                // dying in the End (`/kill`'s damage); `MC_SANDBOX_RESPAWN=1` then presses Respawn
+                self.with_body(|w, b, _m| {
+                    w.player_take_damage(b, mc_core::world::mining::PlayerDamage::OutOfWorld, f32::MAX);
+                });
+                eprintln!("[travel] died in the End");
+            }
             if a < 100 {
                 // from the obsidian platform towards the island: the pillars, the crystals, the dragon
                 self.yaw = 90.0;
@@ -527,7 +541,7 @@ impl Game {
                 if a % 20 == 0 {
                     eprintln!("[travel] dragon {did} at {:.1} {:.1} {:.1}", dp.0, dp.1, dp.2);
                 }
-                if (100..112).contains(&a) && a % 2 == 0 {
+                if (100..112).contains(&a) && a % 2 == 0 && std::env::var("MC_SANDBOX_END_DIE").is_err() {
                     let body = self.world.as_ref().and_then(|w| mc_core::world::dragon_part_shape(w, mc_core::world::dragon_part_id(did, 1)));
                     if let Some((shape, _)) = body {
                         let c = ((shape.min_x + shape.max_x) / 2.0, (shape.min_y + shape.max_y) / 2.0, (shape.min_z + shape.max_z) / 2.0);

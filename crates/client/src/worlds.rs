@@ -210,6 +210,10 @@ pub struct SceneExtra {
     pub view: i32,
     /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).
     pub inventory: Option<(i32, i32)>,
+    /// `invitems=<slot>:<id>:<count>:<damage>,...` (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part).
+    pub inv_items: Vec<(usize, i32, i32, i32)>,
+    /// `creative=<tab>` (D22x, with `inventory=`): the creative screen at that tab instead of the survival inventory.
+    pub creative_tab: Option<i32>,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

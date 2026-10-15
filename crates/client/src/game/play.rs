@@ -84,12 +84,72 @@ impl Game {
             "sound" => self.play_sound(arg),
             "drop" | "xp" | "pick" => self.play_hands(kind, arg),
             "d210" => self.play_d210(arg),
+            "chestbreak" => self.play_chestbreak(arg),
             "pause" => self.play_pause(arg),
+            "save" => self.play_save(arg),
             _ => {
                 if self.age == 20 {
                     eprintln!("[play] unknown mode {mode}");
                 }
             }
+        }
+    }
+
+    /// `chestbreak:single|double|triple|plain` (play-test 2: breaking a chest with items crashed the client): chests (one, a double, a row of
+    /// three, or the same with metadata 0) filled with stacks, broken one by one by the left button, the world ticking on; prints what each
+    /// break did (`[chest]` lines) and `[chest] result PASS` when no `Not ported` message came up.
+    fn play_chestbreak(&mut self, arg: &str) {
+        match self.age {
+            20 => {
+                let Some((x0, g, z0)) = self.play_setup(45.0) else { return };
+                let cells: Vec<(i32, i32)> = match arg.split(',').next().unwrap_or("single") {
+                    "double" => vec![(x0, z0 + 2), (x0 + 1, z0 + 2)],
+                    "triple" => vec![(x0 - 1, z0 + 2), (x0, z0 + 2), (x0 + 1, z0 + 2)],
+                    _ => vec![(x0, z0 + 2)],
+                };
+                let meta0 = arg.contains("meta0");
+                if arg.contains("creative") {
+                    self.player.borrow_mut().creative = true;
+                    if let Some(b) = self.body.as_mut() {
+                        survival::set_mode(b, true);
+                    }
+                }
+                if let Some(w) = self.world.as_mut() {
+                    for &(x, z) in &cells {
+                        w.set_block_with_metadata(x, g + 1, z, 54, if meta0 { 0 } else { 3 }, 3);
+                        w.chest_set_item(x, g + 1, z, 0, ItemStack::new(4, 40, 0));
+                        w.chest_set_item(x, g + 1, z, 5, ItemStack::new(17, 3, 0));
+                        w.chest_set_item(x, g + 1, z, 13, ItemStack::new(276, 1, 17));
+                    }
+                }
+                self.scene_cells = cells;
+                eprintln!("[chest] {} chests at {x0} {} {z0}+2", self.scene_cells.len(), g + 1);
+            }
+            30 => {
+                if let Some(&(x, z)) = self.scene_cells.first() {
+                    let g = self.scene_anchor.map_or(64, |a| a.1);
+                    self.aim_block(x, g + 1, z, 1);
+                    self.break_block();
+                    eprintln!("[chest] broke the first at {x} {z}: block now {:?}", self.world.as_mut().map(|w| w.get_block(x, g + 1, z)));
+                }
+            }
+            40 => {
+                if self.scene_cells.len() > 1 {
+                    let g = self.scene_anchor.map_or(64, |a| a.1);
+                    let (x, z) = self.scene_cells[self.scene_cells.len() - 1];
+                    self.aim_block(x, g + 1, z, 1);
+                    self.break_block();
+                    eprintln!("[chest] broke the last at {x} {z}");
+                }
+            }
+            60 => {
+                let said = self.message.as_ref().map(|m| m.0.clone());
+                match said {
+                    Some(m) if m.contains("Not ported") => eprintln!("[chest] result FAIL: {m}"),
+                    _ => eprintln!("[chest] result PASS"),
+                }
+            }
+            _ => {}
         }
     }
 

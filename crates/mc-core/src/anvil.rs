@@ -196,6 +196,56 @@ fn is_blank(s: &Option<String>) -> bool {
     s.as_ref().is_none_or(|s| s.chars().all(|c| c.is_whitespace()))
 }
 
+/// `ItemStack.getHoverName()` of a stack without a custom name: `Item.getName(stack)`, the English name (the table is the
+/// recorded `getDisplayName`; the items that override `getName` are handled here or not ported).
+pub fn default_hover_name(s: &ItemStack) -> String {
+    match s.id {
+        // WrittenBookItem.getName: the title
+        387 => match s.nbt.as_ref().and_then(|t| t.get("title")) {
+            Some(Nbt::String(t)) => t.to_string(),
+            None => crate::item_display_names::display_name(s.id, s.metadata),
+            Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
+        },
+        373 => potion_name(s),
+        // SpawnEggItem.getName: "Spawn" and the entity's name (an unregistered metadata has none)
+        383 => {
+            let mut n = crate::lang_names::translate("item.monsterPlacer.name").trim().to_string();
+            if let Some(key) = crate::lang_names::entity_key(s.metadata) {
+                n = format!("{n} {}", crate::lang_names::translate(&format!("entity.{key}.name")));
+            }
+            n
+        }
+        // SkullItem.getName: a player head with an owner (the owner's name in "%s's Head")
+        397 if s.metadata == 3 && s.nbt.as_ref().is_some_and(|t| t.contains("SkullOwner")) => match s.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
+            Some(Nbt::String(o)) => crate::lang_names::translate("item.skull.player.name").replace("%s", &o.to_string()),
+            _ => panic!("ClassCastException: a SkullOwner that is not a string is not ported"),
+        },
+        _ => crate::item_display_names::display_name(s.id, s.metadata),
+    }
+}
+
+/// `PotionItem.getName(stack)`.
+fn potion_name(s: &ItemStack) -> String {
+    use crate::lang_names::{effect_key, translate, POTION_PREFIXES};
+    let meta = s.metadata;
+    if meta == 0 {
+        return translate("item.emptyPotion.name").trim().to_string();
+    }
+    let mut prefix = String::new();
+    if crate::potion::is_splash(meta) {
+        prefix = format!("{} ", translate("potion.prefix.grenade").trim());
+    }
+    assert!(!s.nbt.as_ref().is_some_and(|t| t.contains("CustomPotionEffects")), "the name of a potion with custom effects is not ported");
+    if let Some(first) = crate::potion::status_effects(meta).and_then(|e| e.first().cloned()) {
+        let key = effect_key(first.id).expect("NullPointerException: StatusEffect.BY_ID") ;
+        return format!("{prefix}{}", translate(&format!("{key}.postfix")).trim());
+    }
+    // PotionHelper.getPrefix: buildPotionId(metadata, 5, 4, 3, 2, 1)
+    let bit = |f: i32| i32::from(meta & (1 << f) != 0);
+    let idx = bit(5) << 4 | bit(4) << 3 | bit(3) << 2 | bit(2) << 1 | bit(1);
+    format!("{} {}", translate(POTION_PREFIXES[idx as usize]).trim(), translate("item.potion.name").trim())
+}
+
 /// The state `AnvilMenu` keeps besides its slots.
 #[derive(Clone, Debug, Default)]
 pub struct AnvilState {
@@ -300,10 +350,7 @@ pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<
         // `!itemName.equals(var1.getHoverName())`: the custom name, else the item's English name
         let equals = match custom_hover_name(var1) {
             Some(n) => n == name,
-            None => {
-                assert!(!crate::item_names::DEFAULT_NAMES.contains(&name.as_str()), "renaming an item to the name of an item (its own default name?) is not ported");
-                false
-            }
+            None => default_hover_name(var1) == name,
         };
         if !equals {
             var4 = if is_damageable(var1.id) { 7 } else { var1.size * 5 };

@@ -89,6 +89,9 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::Minecart(m) => match m.variant {
             0 => "MinecartRideable",
             1 => "MinecartChest",
+            2 => "MinecartFurnace",
+            3 => "MinecartTNT",
+            5 => "MinecartHopper",
             v => panic!("minecart variant {v} is not ported"),
         },
         Entity::Boat(_) => "Boat",
@@ -111,6 +114,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Player(p) => p.living.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
+        Entity::Firework(f) => f.pitch,
         _ => 0.0,
     }
 }
@@ -456,7 +460,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             if let Some(name) = m.custom_name.as_ref().filter(|n| !n.is_empty()) {
                 n.put("CustomName", Nbt::String(js(name)));
             }
-            if m.variant == 1 {
+            if matches!(m.variant, 1 | 5) {
                 // InventoryMinecartEntity.writeCustomNbt
                 let mut list = NbtList::new();
                 for (i, s) in m.items.iter().enumerate() {
@@ -468,6 +472,19 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                     }
                 }
                 n.put("Items", Nbt::List(list));
+            }
+            match m.variant {
+                // FurnaceMinecartEntity.writeCustomNbt
+                2 => {
+                    n.put("PushX", Nbt::Double(m.push_x));
+                    n.put("PushZ", Nbt::Double(m.push_z));
+                    n.put("Fuel", Nbt::Short(m.fuel as i16));
+                }
+                // TntMinecartEntity.writeCustomNbt
+                3 => n.put("TNTFuse", Nbt::Int(m.fuse_ticks)),
+                // HopperMinecartEntity.writeCustomNbt
+                5 => n.put("TransferCooldown", Nbt::Int(m.transfer_cooldown)),
+                _ => {}
             }
         }
         // BoatEntity.writeCustomNbt: nothing
@@ -673,7 +690,16 @@ impl World {
     /// constructor's `Math.random()` calls are made), then `readNbt`. None for an unknown id or a damaged tag. The caller
     /// adds it (`add_loaded_entity`).
     pub fn read_entity(&mut self, n: &NbtCompound) -> Option<Entity> {
-        let id = get_string(n, "id").ok()?.to_string();
+        let mut id = get_string(n, "id").ok()?.to_string();
+        // Entities.create: a pre-1.5 "Minecart" is a rideable, chest or furnace cart by its Type (any other Type stays unknown)
+        if id == "Minecart" {
+            match get_int(n, "Type").ok()? {
+                0 => id = "MinecartRideable".to_string(),
+                1 => id = "MinecartChest".to_string(),
+                2 => id = "MinecartFurnace".to_string(),
+                _ => {}
+            }
+        }
         assert!(!n.contains("Riding"), "an entity riding another (the Riding compound) is not ported");
         let seed = self.entity_randoms;
         let mut last = [0.0f64; 3];
@@ -699,6 +725,9 @@ impl World {
             }
             "FallingSand" => {
                 let mut f = FallingBlockEntity::new(0.0, 0.0, 0.0, 0, 0);
+                // new FallingBlockEntity(world): the base Entity's 0.6 x 1.8 and a yOffset of 0 (readNbt sets neither)
+                f.base.set_size(0.6, 1.8);
+                f.base.eye_height = 0.0;
                 f.random = mc_jvm::JavaRandom::new(seed);
                 let py = read_base(&mut f.base, &mut last, n)?;
                 f.block = if n.contains("TileID") { get_int(n, "TileID").ok()? } else { get_byte(n, "Tile").ok()? as i32 & 255 };
@@ -1065,8 +1094,14 @@ impl World {
                 }
                 (Entity::PathMob(m), py)
             }
-            "MinecartRideable" | "MinecartChest" => {
-                let variant = if id == "MinecartRideable" { 0 } else { 1 };
+            "MinecartRideable" | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" => {
+                let variant = match id.as_str() {
+                    "MinecartRideable" => 0,
+                    "MinecartChest" => 1,
+                    "MinecartFurnace" => 2,
+                    "MinecartTNT" => 3,
+                    _ => 5,
+                };
                 let mut m = crate::entity::MinecartEntity::bare(variant, seed);
                 let py = read_base(&mut m.base, &mut last, n)?;
                 // MinecartEntity.readCustomNbt
@@ -1074,16 +1109,34 @@ impl World {
                 if n.contains("CustomName") && !get_string(n, "CustomName").ok()?.to_string().is_empty() {
                     m.custom_name = Some(get_string(n, "CustomName").ok()?.to_string());
                 }
-                if variant == 1 {
+                if matches!(variant, 1 | 5) {
                     // InventoryMinecartEntity.readCustomNbt
-                    m.items = vec![None; 27];
+                    let size = if variant == 1 { 27 } else { 5 };
+                    m.items = vec![None; size];
                     for e in &get_list(n, "Items").ok()?.elements {
                         let Nbt::Compound(c) = e else { return None };
                         let slot = (get_byte(c, "Slot").ok()? as i32) & 255;
-                        if (0..27).contains(&slot) {
+                        if (0..size as i32).contains(&slot) {
                             m.items[slot as usize] = read_item_stack_pub(c).ok()?;
                         }
                     }
+                }
+                match variant {
+                    // FurnaceMinecartEntity.readCustomNbt
+                    2 => {
+                        m.push_x = get_double(n, "PushX").ok()?;
+                        m.push_z = get_double(n, "PushZ").ok()?;
+                        m.fuel = get_short(n, "Fuel").ok()? as i32;
+                    }
+                    // TntMinecartEntity.readCustomNbt
+                    3 => {
+                        if n.contains("TNTFuse") {
+                            m.fuse_ticks = get_int(n, "TNTFuse").ok()?;
+                        }
+                    }
+                    // HopperMinecartEntity.readCustomNbt
+                    _ if variant == 5 => m.transfer_cooldown = get_int(n, "TransferCooldown").ok()?,
+                    _ => {}
                 }
                 (Entity::Minecart(m), py)
             }

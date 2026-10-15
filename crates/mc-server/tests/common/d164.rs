@@ -71,16 +71,16 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
         // the mobs the probe placed, before their tick
         for r in run.records.iter().filter(|r| r.op == "mobat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
-            let mk = match kind {
-                54 => mc_core::entity::MobKind::Zombie,
-                90 => mc_core::entity::MobKind::Pig,
-                100 => mc_core::entity::MobKind::Horse,
-                other => panic!("placed entity {other} is not known"),
+            let e = {
+                let w = &mut run.server.world;
+                make_mob(w, kind, x, y, z, yaw)
             };
-            let w = &mut run.server.world;
-            let mut m = w.new_animal(mk, x, y, z);
-            mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(e, t));
+        }
+        // an entity of another kind the probe made (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
+        for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
+            run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
         }
         // horses the probe set up (D167): type, variant, tame, the attribute bases (negative: kept), the health
         for r in run.records.iter().filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

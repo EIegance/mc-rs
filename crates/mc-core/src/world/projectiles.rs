@@ -26,9 +26,15 @@ impl World {
     /// `Entity.baseTick` for an entity that is not an item: `checkWaterCollisions` (the box lowered by 0.4 and shrunk by
     /// 0.001; entering water, unless on the first tick, draws a splash: 2 floats for the sound, then per particle 3 and
     /// 2 floats), the fire timer, lava, the void.
-    pub(super) fn thrown_base_tick(&mut self, t: &mut ThrownEntity) {
-        t.last_pitch = t.pitch;
-        t.last_yaw = t.base.yaw;
+    pub(super) fn thrown_base_tick(&mut self, t: &mut ThrownEntity) -> bool {
+        if !self.portal_resume {
+            t.last_pitch = t.pitch;
+            t.last_yaw = t.base.yaw;
+            // the portal step: true when `changeDimension` is due (the caller carries the entity over)
+            if !self.empty_for_missing && Self::portal_step(&mut t.base, false) {
+                return true;
+            }
+        }
         let b = t.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, &mut t.base) {
             if !t.in_water && !t.base.first_tick {
@@ -84,11 +90,19 @@ impl World {
         }
         t.base.set_fire_flag(t.base.on_fire_timer > 0);
         t.base.first_tick = false;
+        false
     }
 
     /// `ThrownEntity.tick`.
     pub(super) fn thrown_tick(&mut self, t: &mut ThrownEntity) {
-        self.thrown_base_tick(t);
+        let (lx, lz) = (t.base.x, t.base.z);
+        if self.thrown_base_tick(t) {
+            // Entity.changeDimension: the throwable as it is now goes over, this object is removed
+            self.queue_dimension_change(Entity::Thrown(t.clone()));
+            t.base.removed = true;
+            return;
+        }
+        self.portal_resume = false;
         if t.shake > 0 {
             t.shake -= 1;
         }
@@ -139,7 +153,11 @@ impl World {
                 }
             }
         }
-        if hit_entity.is_some() || block_hit.is_some() {
+        // (a hit entity replaces the block hit; a nether portal block hit is no impact: the throwable flies on, in the portal)
+        let portal_hit = hit_entity.is_none() && block_hit.as_ref().is_some_and(|h| self.get_block(h.x, h.y, h.z) == 90);
+        if portal_hit {
+            t.base.on_portal_collision(lx, lz);
+        } else if hit_entity.is_some() || block_hit.is_some() {
             if let Some(hid) = hit_entity {
                 self.projectile_entity_hits += 1;
                 // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT); a
@@ -147,9 +165,6 @@ impl World {
                 if !matches!(t.kind, ThrownKind::Potion | ThrownKind::XpBottle) {
                     self.thrown_damage_entity(hid, thrower, t.kind);
                 }
-            } else {
-                let h = block_hit.as_ref().unwrap();
-                assert!(self.get_block(h.x, h.y, h.z) != 90, "a throwable entering a nether portal is not ported");
             }
             match t.kind {
                 ThrownKind::Snowball => {}
@@ -440,7 +455,14 @@ impl World {
 
     /// `ArrowEntity.tick`.
     pub(super) fn arrow_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
-        self.arrow_base_tick(a);
+        let (lx, lz) = (a.base.x, a.base.z);
+        if self.arrow_base_tick(a) {
+            // Entity.changeDimension: the arrow as it is now goes over, this object is removed
+            self.queue_dimension_change(Entity::Arrow(a.clone()));
+            a.base.removed = true;
+            return;
+        }
+        self.portal_resume = false;
         let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
         if a.last_pitch == 0.0 && a.last_yaw == 0.0 {
             let h = (a.base.velocity_x * a.base.velocity_x + a.base.velocity_z * a.base.velocity_z).sqrt() as f32;
@@ -607,6 +629,17 @@ impl World {
                 }
             }
         }
+        // (the server's `spawnParticle` is a no-op: a game that shows this world - the sandbox - takes the arrow's trail from here)
+        if a.critical && self.log_client_particles {
+            for i in 0..4 {
+                let k = i as f64;
+                self.client_particles.push(super::client_ticks::ClientParticle {
+                    name: "crit",
+                    pos: (a.base.x + a.base.velocity_x * k / 4.0, a.base.y + a.base.velocity_y * k / 4.0, a.base.z + a.base.velocity_z * k / 4.0),
+                    vel: (-a.base.velocity_x, -a.base.velocity_y + 0.2, -a.base.velocity_z),
+                });
+            }
+        }
         a.base.x += a.base.velocity_x;
         a.base.y += a.base.velocity_y;
         a.base.z += a.base.velocity_z;
@@ -629,6 +662,16 @@ impl World {
         a.base.yaw = a.last_yaw + (a.base.yaw - a.last_yaw) * 0.2f32;
         let mut drag = 0.99f32;
         if a.in_water {
+            if self.log_client_particles {
+                for _ in 0..4 {
+                    let q = 0.25f32 as f64;
+                    self.client_particles.push(super::client_ticks::ClientParticle {
+                        name: "bubble",
+                        pos: (a.base.x - a.base.velocity_x * q, a.base.y - a.base.velocity_y * q, a.base.z - a.base.velocity_z * q),
+                        vel: (a.base.velocity_x, a.base.velocity_y, a.base.velocity_z),
+                    });
+                }
+            }
             drag = 0.8f32;
         }
         a.base.velocity_x *= drag as f64;
@@ -639,23 +682,35 @@ impl World {
         a.base.set_position(x, y, z);
         let mut damage = Vec::new();
         self.check_block_collisions(&mut a.base, &mut damage); // damage does nothing to an arrow
-        assert!(!damage.contains(&crate::entity::HazardOp::Portal), "an arrow touching a nether portal is not ported");
-        assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an arrow touching an end portal block is not ported");
+        for op in damage {
+            match op {
+                // PortalBlock.onEntityCollision: Entity.onPortalCollision
+                crate::entity::HazardOp::Portal => a.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1) (the last thing the arrow's tick does)
+                    self.queue_end_portal_change(Entity::Arrow(a.clone()));
+                    a.base.removed = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `Entity.baseTick` for an arrow (as for throwables).
-    pub(super) fn arrow_base_tick(&mut self, a: &mut crate::entity::ArrowEntity) {
+    pub(super) fn arrow_base_tick(&mut self, a: &mut crate::entity::ArrowEntity) -> bool {
         let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.0, 0.0, 0.0, 0);
         std::mem::swap(&mut t.base, &mut a.base);
         std::mem::swap(&mut t.random, &mut a.random);
         t.in_water = a.in_water;
         t.pitch = a.pitch;
-        self.thrown_base_tick(&mut t);
+        let change = self.thrown_base_tick(&mut t);
         std::mem::swap(&mut t.base, &mut a.base);
         std::mem::swap(&mut t.random, &mut a.random);
         a.in_water = t.in_water;
         a.last_pitch = t.last_pitch;
         a.last_yaw = t.last_yaw;
+        change
     }
 
     /// `ArrowEntity` hitting entity `hid`: `target.takeDamage(DamageSource.arrow(arrow, shooter), amount)` and, when it

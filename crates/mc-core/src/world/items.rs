@@ -41,10 +41,9 @@ impl World {
                 continue;
             }
             if op == crate::entity::HazardOp::EndPortal {
-                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the item goes to the overworld's spawn
-                // (the rest of this object's tick is thrown away); in the overworld to the End (not ported)
-                assert!(self.dimension == 1, "an item entering the End is not ported");
-                self.pending_transfers.push((Entity::Item(it.clone()), 0));
+                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the item goes to the overworld's spawn,
+                // elsewhere to the End (the rest of this object's tick is thrown away)
+                self.queue_end_portal_change(Entity::Item(it.clone()));
                 it.base.removed = true;
                 return;
             }

@@ -283,6 +283,8 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
     /// menu (the player's entity id, the villager's).
     OpenTrader { player: u64, villager: u64 },
+    /// `InventoryMinecartEntity.interact(player)`: `openChestMenu(cart)`, or `openHopperMinecartMenu(cart)` for a hopper cart.
+    OpenCartMenu { player: u64, cart: u64, hopper: bool },
     /// `ServerPlayerEntity.openHorseMenu(horse, inventory)`: the server opens the horse menu (the player's entity id, the
     /// horse's).
     OpenHorseMenu { player: u64, horse: u64 },
@@ -381,6 +383,11 @@ pub struct World {
     /// Set by the network layer when it ran a player's portal step (and `changeDimension`) ahead of `tickPlayer`: the
     /// base tick skips its own.
     pub portal_step_done: bool,
+    /// A player's base tick found `changeDimension` due without the caller having hoisted the step (see `player_base_tick`): the caller
+    /// carries the change out after the tick.
+    pub portal_change_pending: bool,
+    /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
+    pub is_multiplayer: bool,
     /// `ServerWorld.portalForcer`.
     pub portal_forcer: portal::PortalForcer,
     /// Which paths the portal forcer took (statistics for the tests): "cached", "found", "built" (a site with room for
@@ -447,6 +454,10 @@ pub struct World {
     /// A client that only listens: the audible events (`Sound`, `WorldEvent`, `GlobalEvent`) are kept in [`World::heard`]
     /// (when `log_changes` is off; the server's tracker takes them otherwise).
     pub log_sounds: bool,
+    /// The client-side effects of the server's own tick (an arrow's trail: `world.spawnParticle` is a no-op on a server): kept in
+    /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
+    pub log_client_particles: bool,
+    pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
     pub heard: Vec<EntityEvent>,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
@@ -572,12 +583,17 @@ pub struct World {
     /// `Explosion.random` (`new Random()`, unseeded in vanilla: the fire an explosion starts is not reproducible; the oracle
     /// scenarios keep explosions away from solid ground so that it never rolls).
     pub explosion_random: JavaRandom,
+    /// The source of the explosion being made is a TNT minecart: whether it is primed (`isPrimed()`).
+    pub cart_blast: Option<bool>,
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
     /// Set while the rest of a transferred entity's tick runs (see [`World::resume_after_portal`]): its tick goes on after
     /// the portal step, without repeating what came before it.
     pub portal_resume: bool,
+    /// A mob's body and living state at the moment its move touched an end portal block (`Entity.changeDimension(1)` copies the
+    /// entity there, in the middle of the move; the port carries it over when the mob's tick ends).
+    pub end_portal_snapshot: Option<(crate::entity::EntityBase, crate::entity::LivingBase)>,
     /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
     pub end_portal_force_place: bool,
     /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
@@ -678,6 +694,12 @@ pub struct World {
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
     /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
     pub empty_for_missing: bool,
+    /// A client world's `Dimension.biomeSource` (no chunk source): `new BiomeSource(world)` over the settings' seed, which the client makes
+    /// 0 (`new WorldSettings(0L, ..)`); made on first use.
+    client_biome_source: Option<Box<crate::biome_source::BiomeSource>>,
+    /// The client's one shared `EmptyChunk(world, 0, 0)`: its biome bytes (255 = not computed yet) answer `getBiome` for every chunk that
+    /// has not arrived, each computed once from the biome source at the chunk-0 column of the same local coordinates.
+    empty_biomes: Box<[u8; 256]>,
     /// The shared state of the `FlowingLiquidBlock` objects (water 0, lava 1): `adjacentSources`, `spread`,
     /// `distanceToGap`. Fields of the static block objects in vanilla, so recursive ticks share them.
     liquid_adjacent_sources: [i32; 2],
@@ -733,6 +755,8 @@ impl World {
             yeets_water: false,
             dimension: 0,
             portal_step_done: false,
+            portal_change_pending: false,
+            is_multiplayer: false,
             portal_forcer: portal::PortalForcer::new(0),
             portal_log: Vec::new(),
             fall_immediately: false,
@@ -762,6 +786,8 @@ impl World {
             light_dirty: Vec::new(),
             log_changes: false,
             log_sounds: false,
+            log_client_particles: false,
+            client_particles: Vec::new(),
             heard: Vec::new(),
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
@@ -815,14 +841,18 @@ impl World {
             dropped_items: Vec::new(),
             assumed_loaded: Default::default(),
             empty_for_missing: false,
+            client_biome_source: None,
+            empty_biomes: Box::new([255; 256]),
             source: None,
             random: std::rc::Rc::new(JavaRandom::new(0)),
             torch_toggles: Vec::new(),
             torch_burnouts: 0,
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
+            cart_blast: None,
             pending_transfers: Vec::new(),
             portal_resume: false,
+            end_portal_snapshot: None,
             end_portal_force_place: false,
             end_portal_hit: false,
             projectile_entity_hits: 0,
@@ -1021,8 +1051,7 @@ impl World {
     }
 
     /// `getBiome(x, z)`: the loaded chunk's biome byte (`WorldChunk.getBiomeAt`; unregistered ids give PLAINS; a byte
-    /// of 255 is computed by the biome source and stored), else the biome source (no chunk is loaded). Without a
-    /// chunk source the biome-source fallbacks panic.
+    /// of 255 is computed by the biome source and stored), else the dimension's biome source (no chunk is loaded).
     pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
         // isChunkLoaded(x, 0, z): y 0 is in range
         if in_world(x, z) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
@@ -1030,23 +1059,50 @@ impl World {
             let mut id = self.loaded(x >> 4, z >> 4).biomes[col] as i32;
             if id == 255 {
                 let (cx, cz) = (x >> 4, z >> 4);
-                let b = self.biome_source_mut().get_biome((cx << 4) + (x & 15), (cz << 4) + (z & 15));
+                let b = self.biome_from_source((cx << 4) + (x & 15), (cz << 4) + (z & 15));
                 id = b.id;
                 self.loaded_mut(cx, cz).biomes[col] = (id & 0xFF) as u8;
             }
             return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
         }
-        self.biome_source_mut().get_biome(x, z)
+        if self.empty_for_missing {
+            // `ClientChunkCache.hasChunk` is always true and `getChunk` answers the shared `EmptyChunk(world, 0, 0)`: its `getBiomeAt` asks the
+            // source for the column of chunk 0 and keeps the answer for every missing chunk after
+            let col = ((z & 15) << 4 | (x & 15)) as usize;
+            let mut id = self.empty_biomes[col] as i32;
+            if id == 255 {
+                id = self.biome_from_source(x & 15, z & 15).id;
+                self.empty_biomes[col] = (id & 0xFF) as u8;
+            }
+            return Biome::by_id(id).unwrap_or_else(|| Biome::get(1));
+        }
+        self.biome_from_source(x, z)
     }
 
-    fn biome_source_mut(&mut self) -> &mut crate::biome_source::BiomeSource {
-        &mut self.source.as_mut().expect("getBiome needs the biome source (no chunk source)").generator.biome_source
+    /// `world.dimension.biomeSource.getBiome(x, z)`: the Nether's and the End's are `FixedBiomeSource`s (Hell, Sky); the overworld's is the
+    /// layered `BiomeSource`, the chunk source's on a server and the client's own (seed 0) without one.
+    fn biome_from_source(&mut self, x: i32, z: i32) -> &'static Biome {
+        match self.dimension {
+            -1 => Biome::get(crate::biome_layer::biome::HELL),
+            1 => Biome::get(crate::biome_layer::biome::THE_END),
+            _ => match self.source.as_mut() {
+                Some(s) => s.generator.biome_source.get_biome(x, z),
+                None => self
+                    .client_biome_source
+                    .get_or_insert_with(|| Box::new(crate::biome_source::BiomeSource::new(0, crate::biome_layer::WorldGeneratorType::Default)))
+                    .get_biome(x, z),
+            },
+        }
     }
 
     /// `getPrecipitationHeight(x, z)` -> `WorldChunk.getPrecipitationHeightAt`: computed lazily (cached until a
     /// block change at or above it resets it to -999): one above the highest block whose material blocks movement
     /// or is liquid, scanning down from the top of the highest section to y 1; -1 if none.
     pub fn get_precipitation_height(&mut self, x: i32, z: i32) -> i32 {
+        if self.empty_for_missing && !self.chunks.contains_key(&(x >> 4, z >> 4)) {
+            // the client's `EmptyChunk`: nothing blocks, nothing is liquid -> -1 (its map is only ever computed that way)
+            return -1;
+        }
         let c = self.loaded_mut(x >> 4, z >> 4);
         let (lx, lz) = (x & 15, z & 15);
         let col = (lx | lz << 4) as usize;
@@ -1794,8 +1850,9 @@ impl World {
             self.chest_on_added(id, wx, y, wz);
         }
         if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
-            // EndPortalBlock.onAdded: outside the overworld the block removes itself (nothing places it there but the dragon)
-            panic!("an end portal block placed outside the overworld by anything but the dragon is not ported");
+            // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
+            // exit portal, `forcePlace`, stays)
+            self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
         }
         if id == 50 {
             self.torch_on_added(50, wx, y, wz);
