@@ -139,6 +139,9 @@ pub enum Event {
     ArrowHit,
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
+    /// `handleEntityVelocity` (28) of the local player's own entity: its velocity is set (`lerpVelocity`), what the server's body
+    /// has after a blow or a blast - not added to the client's own motion.
+    OwnVelocity(f64, f64, f64),
     /// `handleExplosion` (60): the blast, the cells it destroyed and the change of the player's own velocity.
     Explosion { x: f64, y: f64, z: f64, power: f32, blocks: Vec<(i32, i32, i32)>, velocity: (f32, f32, f32) },
     /// `handleEntityPickup` (22) of an entity the client has: the entity as it was (`hidden`: its data had not arrived), and the
@@ -475,7 +478,12 @@ impl Remote {
             }
             28 => {
                 let p: EntityVelocity = raw.parse();
-                self.entities.velocity(p.id, (p.velocityX, p.velocityY, p.velocityZ));
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    // (`getEntity` finds `minecraft.player`)
+                    ev.push(Event::OwnVelocity(p.velocityX as f64 / 8000.0, p.velocityY as f64 / 8000.0, p.velocityZ as f64 / 8000.0));
+                } else {
+                    self.entities.velocity(p.id, (p.velocityX, p.velocityY, p.velocityZ));
+                }
             }
             29 => {
                 let p: RemoveEntities = raw.parse();

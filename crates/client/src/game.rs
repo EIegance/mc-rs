@@ -2412,7 +2412,8 @@ impl Game {
                 if dbg {
                     eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
                 }
-                if id != 0 && !(8..=11).contains(&id) && id != 51 && id != 90 {
+                if id != 0 && !(8..=11).contains(&id) && id != 51 {
+                    // (liquids and fire are not hit - `canRayTrace` - but a nether portal block is: its plane can be aimed at and mined)
                     // (the shape the outline draws: `Block.rayTrace`'s `updateShape` bounds, relative to the cell)
                     let sb = shapes.selection_box(id, x, y, z);
                     let b = [sb[0] - x as f64, sb[1] - y as f64, sb[2] - z as f64, sb[3] - x as f64, sb[4] - y as f64, sb[5] - z as f64];
