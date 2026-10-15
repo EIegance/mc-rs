@@ -4,7 +4,9 @@ One row per item: status (`todo` / `running <agent>` / `landed <sha>`), size, mo
 live in the file it names; write a full brief from `.claude/skills/slice/brief.md` when starting it.
 
 ## Running
-(none at handoff 2026-10-15 evening; landed today: enbt per-tick entity NBT + fly 400 ticks, D228-D240 survivors, land.py)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| R0 | Land the enbt merge: local main is ahead of origin (enbt branch merged, D252/D253). A GCP capture of the 245 enbt suites (all suites with `estate` lines + worldfly/n/w/s + worldlightstream) runs detached on GCP (`oracle.py -j 8 worldadventure ...`). Wait until `remote.py status --vm gcp` shows no oracle.py; check its output (`ls -dt ~/mcwt/jobs/capture-*` on the VM, or `remote.py attach <job>`) says deterministic for every suite; then `python -I tools/scripts/land.py` (verify --perf-layer --export, screens, push). If a suite is missing, `remote.py capture <suite> --vm gcp`. | S | coordinator (zero tokens while waiting) | running on GCP |
 
 ## Next
 | # | Item | Size | Model | Brief |
