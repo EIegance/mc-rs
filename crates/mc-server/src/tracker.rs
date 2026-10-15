@@ -537,6 +537,8 @@ pub struct Tracked {
     item_version: u32,
     /// A wolf's flags version the synced entry has seen.
     tame_version: u32,
+    /// A wolf's begging version the synced entry has seen.
+    beg_version: u32,
     /// An enderman's `angry` version the synced entry has seen.
     ender_version: u32,
     /// A bat's `roosting` version the synced entry has seen.
@@ -578,6 +580,14 @@ fn dv(v: f64) -> i32 {
 impl Net {
     fn tracked_mut(&mut self, nid: i32) -> &mut Tracked {
         self.entity_map.entities.get_mut(&nid).and_then(|t| t.as_mut()).expect("a tracked entity")
+    }
+
+    /// A probe that writes a data-watcher entry itself (`LivingEntity.setHealth` between ticks: the entry changed, so it is
+    /// dirty even if the tick puts the old value back) is replayed by the tests: the entry is marked dirty.
+    pub fn probe_mark_synced_dirty(&mut self, nid: i32, id: i32) {
+        if let Some(Some(t)) = self.entity_map.entities.get_mut(&nid) {
+            t.synced.mark_dirty(id);
+        }
     }
 
     fn player_by_network_id(&self, nid: i32) -> usize {
@@ -991,6 +1001,10 @@ impl Net {
             Entity::PathMob(m) => m.tame.flags_version,
             _ => 0,
         };
+        let beg_version = match e {
+            Entity::PathMob(m) => m.tame.begging_version,
+            _ => 0,
+        };
         let ender_version = match e {
             Entity::PathMob(m) => m.living.ender_angry_version,
             _ => 0,
@@ -1060,6 +1074,7 @@ impl Net {
             synced,
             item_version,
             tame_version,
+            beg_version,
             ender_version,
             bat_version,
             tracked_attrs,
@@ -1163,6 +1178,17 @@ impl Net {
                 // of the water) is in the packets (and still dirty for the next pass)
                 for (id, v) in current(&world.entity_map[&eid]) {
                     self.tracked_mut(nid).synced.update(id, v, false);
+                }
+                // (an item's or a rocket's entry is the entity's own stack object: it shows the stack as it is now, grown by a
+                // merge or not, whatever the last pass saw)
+                match &world.entity_map[&eid] {
+                    Entity::Item(it) => self.tracked_mut(nid).synced.set_silent(10, SyncedValue::Item(Some(net_item(&it.stack)))),
+                    Entity::Firework(f) => {
+                        if let Some(it) = &f.item {
+                            self.tracked_mut(nid).synced.set_silent(8, SyncedValue::Item(Some(net_item(it))));
+                        }
+                    }
+                    _ => {}
                 }
                 let e = &world.entity_map[&eid];
                 let pkt = self.create_add_packet(world, nid, e);
@@ -1435,6 +1461,11 @@ impl Net {
                 if m.tame.flags_version != t.tame_version {
                     t.tame_version = m.tame.flags_version;
                     t.synced.mark_dirty(16);
+                }
+                // WolfEntity.setBegging: begging stopped and started again since the last look (the goal's timer ran out and it restarted)
+                if m.tame.begging_version != t.beg_version {
+                    t.beg_version = m.tame.begging_version;
+                    t.synced.mark_dirty(19);
                 }
                 // EndermanEntity.setAngry: angry and calm again since the last look (a drowning hit, then the water)
                 if m.living.ender_angry_version != t.ender_version {

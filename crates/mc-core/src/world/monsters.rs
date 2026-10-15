@@ -417,6 +417,36 @@ impl World {
         }
     }
 
+    /// [`touch_saved_tags`](Self::touch_saved_tags) for what the oracle probe's per-tick `Entity.writeNbt` of every
+    /// entity but the players (`enbt`) leaves behind: the equipment of every mob and bat, the stack of every item entity.
+    pub fn touch_listed_tags(&mut self) {
+        let rename = |st: &mut Option<ItemStack>| {
+            if let Some(n) = st.as_mut().and_then(|s| s.nbt.as_mut()) {
+                n.name = mc_jvm::JString::from("tag");
+            }
+        };
+        for id in self.entity_order.clone() {
+            match self.entity_map.get_mut(&id) {
+                Some(Entity::PathMob(m)) if !m.base.removed => m.living.equipment.iter_mut().for_each(rename),
+                Some(Entity::Bat(m)) if !m.base.removed => m.living.equipment.iter_mut().for_each(rename),
+                Some(Entity::Item(it)) if !it.base.removed => {
+                    if let Some(n) = it.stack.nbt.as_mut() {
+                        n.name = mc_jvm::JString::from("tag");
+                    }
+                }
+                // the carts that hold items (chest, hopper, furnace: their inventory's slots)
+                Some(Entity::Minecart(m)) if !m.base.removed => m.items.iter_mut().for_each(rename),
+                // ItemFrameEntity.writeCustomNbt: the displayed item
+                Some(Entity::Hanging(h)) if !h.base.removed => {
+                    if let crate::entity::HangingKind::ItemFrame { item, .. } = &mut h.kind {
+                        rename(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `World.getMoonSize()`.
     pub(super) fn moon_size(&self) -> f32 {
         const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
@@ -666,7 +696,9 @@ impl World {
                         crate::entity::Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 },
                     ));
                     self.mob_add_random_equipment(m);
-                    m.living.equipment[0] = Some(ItemStack::new(261, 1, 0));
+                    // SkeletonEntity.addRandomEquipment: setEquipment(0, bow), which runs updateAttackType: both attack goals come off and
+                    // the projectile one goes on again, last
+                    Self::mob_set_equipment(m, 0, Some(ItemStack::new(261, 1, 0)));
                     self.mob_enchant_equipment(m);
                 }
                 let diff = self.local_difficulty(floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));

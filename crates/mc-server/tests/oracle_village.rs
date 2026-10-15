@@ -105,7 +105,7 @@ fn run_village(file: &str, ticks_wanted: usize, time_of_day: Option<i64>) {
                 }
             }
         }
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();

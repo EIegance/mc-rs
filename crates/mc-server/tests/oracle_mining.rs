@@ -61,7 +61,7 @@ fn mining_match_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         // the first player's state: position, velocity, fall distance, health, food, saturation, exhaustion (the
         // fatigue of the mined blocks: none for the shears branches and the snow layer)
         let s = &states[k];

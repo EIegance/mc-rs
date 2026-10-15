@@ -116,8 +116,16 @@ fn boltmix_matches_oracle() {
                     }
                 }
                 "health" => {
+                    let mut changed = None;
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        if p.living.health.to_bits() != r.v(1).f_bits() {
+                            changed = Some(p.base.network_id);
+                        }
                         p.living.health = r.v(1).f();
+                    }
+                    // (the probe's setHealth wrote the data watcher: dirty, even when the tick puts the old value back)
+                    if let Some(nid) = changed {
+                        run.server.net().probe_mark_synced_dirty(nid, 6);
                     }
                 }
                 other => unreachable!("{other}"),
@@ -126,7 +134,7 @@ fn boltmix_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some(eid) = second {
             let net = run.server.net();

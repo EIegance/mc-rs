@@ -173,6 +173,7 @@ abstract class ScenarioEnd extends Scenario {
                 es.append(" l:").append(((java.util.concurrent.atomic.AtomicLong) fSeed.get(rf.get(e))).get());
             }
             c.lines.add(es.toString());
+            EnbtProbe.record(c.lines, "xenbt", t, e);
             if (e instanceof net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity) {
                 // the dragon's own fields: its point, the wings, the flags, and the seven parts' positions
                 net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity dr = (net.minecraft.entity.living.mob.monster.boss.EnderDragonEntity) e;

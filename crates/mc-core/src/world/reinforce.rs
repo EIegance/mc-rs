@@ -41,7 +41,10 @@ impl World {
     /// The part of `ZombieEntity.takeDamage` after `super.takeDamage` returned true: the target is the attack target, else the
     /// walk target when living, else the attacker; on hard difficulty a roll against the reinforcement chance builds a zombie
     /// at a random spot 7 to 40 blocks away (50 tries).
-    pub(super) fn zombie_reinforcements(&mut self, m: &mut PathMob, attacker: Option<Attacker>) {
+    ///
+    /// `held_out` is the box of the attacking player when the network handler has taken him out of the map (he is in the original's
+    /// entity list all the same: the new zombie cannot be put where he stands).
+    pub(super) fn zombie_reinforcements(&mut self, m: &mut PathMob, attacker: Option<Attacker>, held_out: Option<crate::entity::Aabb>) {
         let mut target = m.mob.attack_target;
         // (`getWalkTarget() instanceof LivingEntity`, `source.getAttacker() instanceof LivingEntity`: the arrow of a dispenser, which
         // is its own attacker and so the walk target of a monster it hit, is neither)
@@ -66,7 +69,7 @@ impl World {
             if self.has_solid_top(x9, y10 - 1, z11) && self.get_raw_brightness(x9, y10, z11) < 10 {
                 z7.base.set_position(x9 as f64, y10 as f64, z11 as f64);
                 // (the zombie itself is out of the world's map here: it blocks the spot all the same)
-                let blocked_by_caller = !m.base.removed && m.base.shape.intersects(&z7.base.shape);
+                let blocked_by_caller = !m.base.removed && m.base.shape.intersects(&z7.base.shape) || held_out.is_some_and(|b| b.intersects(&z7.base.shape));
                 if !blocked_by_caller && self.is_unobstructed_pub(&z7.base.shape) && self.get_collisions(&z7.base.shape).is_empty() && !self.contains_liquid_pub(&z7.base.shape) {
                     // (addEntity first, then setAttackTarget and initialize(null))
                     self.add_mob_then(z7, |w, callee| {

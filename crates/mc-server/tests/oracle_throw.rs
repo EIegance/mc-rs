@@ -67,7 +67,7 @@ fn throw_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         for e in run.server.world.entity_map.values() {
             match e {

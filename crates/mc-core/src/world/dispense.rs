@@ -329,6 +329,8 @@ impl World {
         let pz = z as f64 + 0.5 + 0.7 * DZ[f] as f64;
         let mut t = ThrownEntity::new(ThrownKind::Potion, px, py, pz, self.entity_randoms);
         t.potion = meta;
+        // (item.copy(), before the dispenser takes its one)
+        t.potion_count = item.size;
         t.dispense(DX[f] as f64, (DY[f] as f32 + 0.1f32) as f64, DZ[f] as f64, 1.1f32 * 1.25f32, 6.0f32 * 0.5f32);
         self.add_entity(Entity::Thrown(t));
         item.size -= 1;

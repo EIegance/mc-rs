@@ -323,7 +323,7 @@ impl World {
                         m.mob.walk_target = attacker_id;
                     }
                     if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
-                        self.zombie_reinforcements(m, attacker);
+                        self.zombie_reinforcements(m, attacker, None);
                     }
                 }
                 hit

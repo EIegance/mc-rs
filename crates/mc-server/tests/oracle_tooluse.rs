@@ -78,7 +78,7 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str) {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();

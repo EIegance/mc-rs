@@ -220,7 +220,7 @@ pub fn run(file: &str, opts: Opts) {
                 }
             }
         }
-        compare_estates(&run.records, &run.server.world, t);
+        compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();

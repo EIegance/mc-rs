@@ -1,58 +1,47 @@
 //! Differential test: the player flies east for 70 ticks (3 blocks a tick, bobbing, turning) and the connection handles
-//! its movement packets; packets, positions and the player state match the original (worldfly.golden).
+//! its movement packets; packets, positions and the player state match the original (worldfly.golden); every entity the chunk population
+//! made (mobs, minecarts of the mineshafts, items, falling sand) is compared each tick (estate, enbt) and its packets (all of
+//! them: the whole 400 ticks of the four directions).
 
 mod common;
 use common::*;
 use mc_core::entity::Entity;
 
-/// The mobs the chunk population makes are not ported as entities yet: their tracker packets (spawn, data, attributes,
-/// velocity, moves, teleports, head angles, events, removal) are left out.
-const MOB_TRACKER: [u8; 1] = [38];
-
-/// The entities the original makes that the port has: the rest ends the comparison one tick before they appear.
-const SUPPORTED: [&str; 6] = ["Pig", "Sheep", "Cow", "Chicken", "FallingSand", "Item"];
-
 #[test]
 fn fly_north_matches_oracle() {
-    fly("worldflyn.golden", 68);
+    fly("worldflyn.golden");
 }
 
 #[test]
 fn fly_matches_oracle() {
-    fly("worldfly.golden", 23);
+    fly("worldfly.golden");
 }
 
 #[test]
 fn fly_west_matches_oracle() {
-    fly("worldflyw.golden", 42);
+    fly("worldflyw.golden");
 }
 
 #[test]
 fn fly_south_matches_oracle() {
-    fly("worldflys.golden", 14);
+    fly("worldflys.golden");
 }
 
-fn fly(file: &str, min_ticks: usize) {
+fn fly(file: &str) {
     let mut run = start(file);
     // the client packets, queued for the tick they are read at
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
-    compare(&mut run, 0, &MOB_TRACKER);
+    // the identity hashes of the jump strength attributes of the horses the chunk population makes
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
+    compare(&mut run, 0, &[]);
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
     assert_eq!(states.len(), 400);
-    // up to the tick before the first entity the port does not have is added
-    let first_unported = run
-        .records
-        .iter()
-        .filter(|r| r.op == "entadd")
-        .find(|r| match &r.tokens[2] {
-            mc_golden::Token::Word(w) => w != "null" && !SUPPORTED.contains(&w.as_str()),
-            _ => false,
-        })
-        .map(|r| r.v(0).i());
-    let ticks = first_unported.map_or(states.len(), |t| (t as usize - 1).min(states.len()));
-    eprintln!("{file}: comparing {ticks} ticks (first unported entity at {first_unported:?})");
+    // all of the recording: a feature the port does not have ends the comparison early, which fails the test
+    let ticks = states.len();
     let mut total = 0usize;
     let mut stopped = None;
     #[allow(clippy::needless_range_loop)]
@@ -120,10 +109,11 @@ fn fly(file: &str, min_ticks: usize) {
         }
         assert_eq!(run.server.net().players[run.idx].pending_chunks.len() as i32, s.v(6).i(), "tick {t}: pending chunks");
         check_world(&mut run, k);
-        compare(&mut run, t, &MOB_TRACKER);
+        compare_estates(&run.records, &mut run.server.world, t);
+        compare(&mut run, t, &[]);
         total += want_for(&run.records, t).len();
     }
     eprintln!("{file}: {total} packets in {} ticks identical", stopped.map_or(ticks, |t| t as usize - 1));
-    // the comparison must reach at least the tick it did when this test was written
-    assert!(stopped.map_or(ticks, |t| t as usize - 1) >= min_ticks, "{file}: the comparison stopped at {stopped:?}");
+    // the whole recording is compared
+    assert!(stopped.is_none(), "{file}: the comparison stopped at {stopped:?}");
 }

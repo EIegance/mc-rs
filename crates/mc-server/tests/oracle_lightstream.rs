@@ -2,16 +2,12 @@
 //! (ScenarioLightstream, seed 3, which has cliffs and overhangs) answers the teleport, flies east at 3 blocks a tick
 //! for 150 ticks and hovers until tick 300. Every tick's packets (the chunk packets carry the light at the moment they
 //! are sent) and the CRC32 of every section's sky and block light array of the loaded chunks near the player, at ticks
-//! 40, 100, 160 and 299, are compared with the original (oracle/golden/worldlightstream.golden).
+//! 40, 100, 160 and 299, are compared with the original (oracle/golden/worldlightstream.golden). All of the packets of both
+//! kinds are compared, the mobs the chunk population makes included (their identity hashes are recorded), and every entity's
+//! state and saved NBT (estate, enbt) each tick.
 
 mod common;
 use common::*;
-
-/// Only the packets that carry the world are compared (pre-chunk 50, chunks 51 and 56, block changes 52 and 53, the time 4):
-/// the mobs the chunk population makes are other slices' business (their identity hashes are not known here).
-fn ignore() -> Vec<u8> {
-    (0..=255u8).filter(|id| ![4, 50, 51, 52, 53, 56].contains(id)).collect()
-}
 
 const DUMPS: [i32; 4] = [40, 100, 160, 299];
 
@@ -100,12 +96,14 @@ fn lightstream_matches_oracle() {
     let file = "worldlightstream.golden";
     let mut run = start(file);
     run.server.world.do_mob_spawning = false;
-    // (the entity packets are not compared: any identity hash will do)
-    run.server.net().arbitrary_attr_hashes = true;
+    // the identity hashes of the jump strength attributes of the horses the chunk population makes
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
-    compare(&mut run, 0, &ignore());
+    compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, 300);
     let (mut total, mut chunks) = (0usize, 0usize);
@@ -121,7 +119,8 @@ fn lightstream_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        compare(&mut run, t, &ignore());
+        compare_estates(&run.records, &mut run.server.world, t);
+        compare(&mut run, t, &[]);
         total += want_for(&run.records, t).len();
     }
     eprintln!("{file}: {total} packets in {ticks} ticks identical; light of {chunks} chunk dumps identical");

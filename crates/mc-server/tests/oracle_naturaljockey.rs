@@ -96,7 +96,7 @@ fn naturaljockey_matches_oracle() {
             run.server.world.touch_saved_tags();
         }
         check_world(&mut run, k);
-        entities = compare_estates(&run.records, &run.server.world, t);
+        entities = compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
             let net = run.server.net();

@@ -183,13 +183,13 @@ pub fn check_world(run: &mut Run, k: usize) {
 /// The `estate` records of tick `t` (PlayerProbe: every non-player entity after the tick, in the world's list order):
 /// network id, position, velocity, yaw, pitch and, for living entities, the head yaw; all bit-identical.
 #[allow(dead_code)]
-pub fn compare_estates(records: &[Record], world: &mc_core::world::World, t: i32) -> usize {
+pub fn compare_estates(records: &[Record], world: &mut mc_core::world::World, t: i32) -> usize {
     compare_estates_op(records, world, t, "estate")
 }
 
 /// [`compare_estates`] for the records named `op` (`nestate`: the Nether's entities).
 #[allow(dead_code)]
-pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: i32, op: &str) -> usize {
+pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) -> usize {
     use mc_core::entity::Entity;
     let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
@@ -235,7 +235,91 @@ pub fn compare_estates_op(records: &[Record], world: &mc_core::world::World, t: 
             assert_eq!(s, r.v(11).l(), "tick {t}: entity {} Random", b.network_id);
         }
     }
+    compare_enbt(records, world, t, &op.replace("estate", "enbt"));
     want.len()
+}
+
+/// FNV-1a 64 as `EnbtProbe` hashes an entity's NBT bytes.
+fn fnv64(bytes: &[u8]) -> i64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h as i64
+}
+
+/// The entity's `Entity.writeNbt` compound (UUIDs zeroed, the Riding chain) as bytes: what `EnbtProbe` hashes.
+pub fn enbt_compound(world: &mc_core::world::World, e: &mc_core::entity::Entity) -> Option<mc_core::nbt::NbtCompound> {
+    let mut n = mc_core::entity_nbt::write_entity_riding(world, e)?;
+    mc_core::entity_nbt::zero_uuids(&mut n);
+    mc_core::entity_nbt::canonical_modifiers(&mut n);
+    Some(n)
+}
+
+/// The `enbt` records of tick `t` (`EnbtProbe`: the hash of every non-player entity's saved NBT after the tick, in the
+/// world's list order): the same entities, the same hashes. Active only when the golden has `enbt` records (older
+/// captures do not). On a difference the port's whole NBT is printed and, when the golden has the `enbtfull` bytes of
+/// that tick (recapture with `ORACLE_ENBTFULL=<t>-<t>`), the key-by-key difference.
+pub fn compare_enbt(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) {
+    use mc_core::entity::Entity;
+    if !records.iter().any(|r| r.op == op) {
+        return;
+    }
+    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
+    let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
+    for id in &world.entity_order {
+        let e = &world.entity_map[id];
+        if matches!(e, Entity::Player(_)) || matches!(e, Entity::Hanging(h) if matches!(h.kind, mc_core::entity::HangingKind::LeashKnot)) {
+            continue;
+        }
+        if let Some(n) = enbt_compound(world, e) {
+            have.push((e.base().network_id, n));
+        }
+    }
+    let full = format!("{op}full");
+    for k in 0..have.len().max(want.len()) {
+        let (Some((nid, n)), Some(r)) = (have.get(k), want.get(k)) else {
+            let list = |v: Vec<i32>| format!("{v:?}");
+            panic!("{op} tick {t}: the saved entities differ: want {} have {}", list(want.iter().map(|r| r.v(1).i()).collect()), list(have.iter().map(|h| h.0).collect()));
+        };
+        let bytes = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), n).expect("entity NBT encodes");
+        if *nid == r.v(1).i() && fnv64(&bytes) == r.v(2).l() {
+            continue;
+        }
+        let mut msg = format!("{op} tick {t}: entity {nid} (record #{k}, want nid {}): saved NBT differs\n", r.v(1).i());
+        if let Some(f) = records.iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
+            let w = mc_core::nbt::read(f.bytes(2)).unwrap().compound;
+            for (key, v) in w.iter() {
+                match n.get_j(key) {
+                    None => msg += &format!(" missing {key}\n"),
+                    Some(o) if format!("{o:?}") != format!("{v:?}") => {
+                        // (the first difference of the two renderings, with its surroundings)
+                        let (a, b) = (format!("{v:?}"), format!("{o:?}"));
+                        let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                        let from = at.saturating_sub(120);
+                        let cut = |s: &str| s.get(from..(at + 120).min(s.len())).unwrap_or("").to_string();
+                        msg += &format!(" {key}: differs at char {at}\n   want ...{}\n   have ...{}\n", cut(&a), cut(&b));
+                        if a.len() < 4000 {
+                            let lines = |s: &str| s.replace("Compound({", "\n     Compound({");
+                            msg += &format!("   whole want {}\n   whole have {}\n", lines(&a), lines(&b));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (key, _) in n.iter() {
+                if w.get_j(key).is_none() {
+                    msg += &format!(" extra {key}\n");
+                }
+            }
+        } else {
+            msg += &format!(" have {n:?}\n (recapture with ORACLE_ENBTFULL={t}-{t} for the original's NBT)\n");
+        }
+        panic!("{msg}");
+    }
+    // the probe's writeNbt renamed the stacks' tags ("tag") in the live entities: the next tick's equipment sync sees it
+    world.touch_listed_tags();
 }
 
 /// The mob `Entities.create(kind, world)` makes for an entity id the probes place (not initialized), at a position.

@@ -187,7 +187,9 @@ impl World {
                 e.portal_time = 0;
             }
         }
-        if e.portal_cooldown > 0 {
+        // (`changeDimension` copies the entity inside the portal block, before this decrement: the copy of an object that
+        // goes over, which the caller makes from this one, keeps the cooldown it was just given; the old one is removed)
+        if e.portal_cooldown > 0 && !(change && !e.portal_player) {
             e.portal_cooldown -= 1;
         }
         change
