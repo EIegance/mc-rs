@@ -6,7 +6,7 @@ package oracle;
  * one's entity removed from its trackers and added again, the time syncs, the chat). The first player gets a status effect at
  * tick 50, which the server sends again at each change of dimension.
  */
-final class ScenarioPortal2p extends ScenarioPortal {
+class ScenarioPortal2p extends ScenarioPortal {
     boolean secondPlayer() {
         return true;
     }
