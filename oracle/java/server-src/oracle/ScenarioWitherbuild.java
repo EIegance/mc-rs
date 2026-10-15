@@ -119,7 +119,6 @@ final class ScenarioWitherbuild extends WitherBase {
             mob(c, 91, px - 5.5, py, pz + 7.5, 10.0F);
             mob(c, 92, px + 5.5, py, pz + 7.5, 100.0F);
             mob(c, 90, px - 3.5, py, pz + 8.5, 200.0F);
-            mob(c, 90, px + 6.5, py, pz + 1.5, 300.0F);
             mob(c, 54, px - 6.5, py, pz + 1.5, 0.0F);
             mob(c, 120, px - 6.5, py, pz + 4.5, 45.0F);
             mob(c, 65, px + 3.5, py + 4.0, pz + 8.5, 0.0F);
