@@ -155,6 +155,7 @@ impl World {
             last_equipment: Default::default(),
             attack_mods: Vec::new(),
             item_in_use: None,
+            fish_hook: None,
             item_use_timer: 0,
             sleeping_pos: None,
             sleeping_time: 0,

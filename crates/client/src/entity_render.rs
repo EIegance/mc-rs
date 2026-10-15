@@ -551,6 +551,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Arrow(a) => render_arrow(ctx, a, d, v),
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
+        // (FishingBobberEntity: the client port does not draw the bobber nor its line)
+        Entity::Bobber(_) => {}
         Entity::FallingBlock(f) => render_falling_block(f, d, v),
         Entity::Fireball(f) if f.wither => render_wither_skull(ctx, f, d, v),
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),

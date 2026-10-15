@@ -163,7 +163,7 @@ impl World {
                 // onCollision: the entity takes the throwable's damage (nothing happens to falling blocks or TNT); a
                 // PotionEntity's onCollision does not damage it
                 if !matches!(t.kind, ThrownKind::Potion | ThrownKind::XpBottle) {
-                    self.thrown_damage_entity(hid, thrower, t.kind);
+                    self.thrown_damage_entity(hid, thrower, Some(t.kind));
                 }
             }
             match t.kind {
@@ -292,10 +292,12 @@ impl World {
     /// `AnimalEntity.takeDamage` prelude (the flee cooldown, out of love; not for a squid), then `LivingEntity.takeDamage`
     /// with the thrower as the attacker (none when dispensed: no knockback, a random swing). A boat takes it as
     /// `BoatEntity.takeDamage` (a swing, 0 damage; a creative thrower breaks it). Other kinds panic.
-    fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: ThrownKind) {
+    /// The result is `takeDamage`'s (a fishing bobber hooks the entity when it is true; `kind` None).
+    pub(super) fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: Option<ThrownKind>) -> bool {
         // (a player stays in the map while it is hurt: the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
-        let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
+        let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
+        let result;
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
             Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
             Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
@@ -307,7 +309,7 @@ impl World {
         });
         match &mut target {
             Entity::Player(p) => {
-                self.player_take_damage(p, super::mining::PlayerDamage::Thrown { thrower, player: attacker.is_some_and(|a| a.player) }, 0.0);
+                result = self.player_take_damage(p, super::mining::PlayerDamage::Thrown { thrower, player: attacker.is_some_and(|a| a.player) }, 0.0);
             }
             Entity::PathMob(m) => {
                 // `DamageSource.thrown(..)` is a `ProjectileDamageSource` (setProjectile): an enderman teleports instead
@@ -318,28 +320,28 @@ impl World {
                         m.fast_movement_cooldown = 60;
                         m.in_love = 0;
                     }
-                    Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
+                    result = Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
                 } else {
                     // SnowballEntity.onCollision: 3 damage to a blaze, else 0 (no thrower when dispensed: no attacker)
-                    let amount = if kind == ThrownKind::Snowball && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
-                    self.pathmob_take_damage_src(m, attacker, amount, false);
+                    let amount = if kind == Some(ThrownKind::Snowball) && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
+                    result = self.pathmob_take_damage_src(m, attacker, amount, false);
                 }
             }
-            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            Entity::FallingBlock(_) | Entity::PrimedTnt(_) => result = false,
             // BatEntity.takeDamage: a roosting bat wakes; then LivingEntity.takeDamage at 0 damage
             Entity::Bat(b) => {
                 b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                Self::living_take_damage_from(self, &mut b.base, &mut b.living, 0.0, false, false, Some(&mut b.roosting), attacker);
+                result = Self::living_take_damage_from(self, &mut b.base, &mut b.living, 0.0, false, false, Some(&mut b.roosting), attacker);
             }
             // MinecartEntity.takeDamage(thrown, 0): as a boat's below
             Entity::Minecart(m) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
                 Some(tid) => {
                     let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
-                    self.minecart_take_damage(m, 0.0, Some(&mut tp));
+                    result = self.minecart_take_damage(m, 0.0, Some(&mut tp));
                     self.entity_map.insert(tid, Entity::Player(tp));
                 }
                 None => {
-                    self.minecart_take_damage(m, 0.0, None);
+                    result = self.minecart_take_damage(m, 0.0, None);
                 }
             },
             // BoatEntity.takeDamage(thrown, 0): the swing and the damage timer; the thrower is the attacker, so a creative
@@ -348,18 +350,17 @@ impl World {
             Entity::Boat(b) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
                 Some(tid) => {
                     let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
-                    self.boat_take_damage(b, 0.0, Some(&mut tp));
+                    result = self.boat_take_damage(b, 0.0, Some(&mut tp));
                     self.entity_map.insert(tid, Entity::Player(tp));
                 }
                 None => {
-                    self.boat_take_damage(b, 0.0, None);
+                    result = self.boat_take_damage(b, 0.0, None);
                 }
             },
             // EnderCrystalEntity.takeDamage: any damage (here 0) makes it explode
             Entity::Crystal(_) => {
                 self.entity_map.insert(hid, target);
-                self.crystal_take_damage(hid);
-                return;
+                return self.crystal_take_damage(hid);
             }
             // DecorationEntity.takeDamage(DamageSource.thrown(..), 0): even no damage breaks it (the thrower is the attacker)
             Entity::Hanging(h) => {
@@ -367,11 +368,12 @@ impl World {
                     Some(Entity::Player(p)) => Some(p.abilities.creative_mode),
                     _ => None,
                 });
-                self.hanging_take_damage(h, creative);
+                result = self.hanging_take_damage(h, creative);
             }
             _ => unreachable!("an entity without collision"),
         }
         self.entity_map.insert(hid, target);
+        result
     }
 
     /// `ExperienceBottleEntity.onCollision`: the world event 2002 (data 0) at the rounded position, then orbs worth
