@@ -221,6 +221,13 @@ impl World {
                 self.entity_map.insert(target, Entity::PathMob(m));
                 hit
             }
+            // a bat: LivingEntity.takeDamage (a roosting bat wakes up first)
+            Some(Entity::Bat(_)) => {
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(attacker));
+                self.entity_map.insert(target, Entity::Bat(b));
+                hit
+            }
             other => panic!("a mob hurting {other:?} is not ported"),
         }
     }
@@ -242,7 +249,7 @@ impl World {
     pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Option<Attacker>, amount: f32, bypasses_armor: bool) -> bool {
         let attacker_id = attacker.map(|a| a.id);
         match m.kind {
-            MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman => {
+            MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman | MobKind::Wither => {
                 if m.kind == MobKind::Enderman {
                     // EndermanEntity.takeDamage: setAngry(true); an EntityDamageSource with a player attacker: attackedByPlayer
                     m.living.set_ender_angry(true);

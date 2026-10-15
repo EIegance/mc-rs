@@ -1760,6 +1760,7 @@ impl PlayerDamage {
             fall: self == PlayerDamage::Fall,
             explosive: matches!(self, PlayerDamage::Explosion { .. } | PlayerDamage::PlayerExplosion { .. }),
             projectile: matches!(self, PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Thrown { .. }),
+            arrow: matches!(self, PlayerDamage::Arrow { .. }),
         }
     }
 

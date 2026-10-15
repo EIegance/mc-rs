@@ -80,6 +80,7 @@ mod portal;
 mod nether_mobs;
 mod the_end;
 mod dragon;
+mod wither;
 pub use portal::PortalSubject;
 pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
@@ -487,6 +488,8 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
+    /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
+    pub explosion_charged_skull: bool,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -760,6 +763,7 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
+            explosion_charged_skull: false,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),

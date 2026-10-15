@@ -1156,6 +1156,8 @@ pub enum TargetGoal {
     /// `ActiveTargetGoal<MobEntity>(mob, MobEntity.class, 0, checkVisibility, checkCanNavigate, Monster.FILTER)` (a golem's) with
     /// `TrackTargetGoal`'s `canNavigateFlag` / `checkCanNavigateCooldown`.
     ActiveMonster { check_visibility: bool, check_can_navigate: bool, target: Option<u64>, time_without_visibility: i32, nav_flag: i32, nav_cooldown: i32 },
+    /// `ActiveTargetGoal<MobEntity>(wither, MobEntity.class, 0, false, false, UNDEAD_FILTER)`: any mob but an undead one.
+    ActiveNonUndead { target: Option<u64>, time_without_visibility: i32 },
     /// `TrackIronGolemTargetGoal` (`checkCanNavigate` true).
     TrackIronGolem { target: Option<u64>, time_without_visibility: i32, nav_flag: i32, nav_cooldown: i32 },
 }
@@ -1221,6 +1223,8 @@ pub enum MobKind {
     Silverfish,
     /// `CaveSpiderEntity` (59): a small, poisonous spider.
     CaveSpider,
+    /// `WitherEntity` (64): the boss, a 0.9 x 4 goal-AI monster with three heads ([`WitherState`]).
+    Wither,
 }
 
 /// One `EnderDragonPart` of the dragon: its position (`setPositionAndAngles(x, y, z, 0, 0)`), its size and its box.
@@ -1352,6 +1356,22 @@ impl Default for BlazeState {
     fn default() -> Self {
         Self { eye_offset: 0.5, eye_offset_cooldown: 0, fire_activation: 0, fire_active: false }
     }
+}
+
+/// The wither's own state (`WitherEntity`): the side heads' angles (this tick's and last tick's), the cooldowns of the side
+/// heads' skulls, the charged skull counters, the block breaking countdown, and its synced data 17 to 19 (the entity ids -
+/// network ids - the three heads aim at) and 20 (the invulnerability timer of the summoning).
+#[derive(Clone, Debug, Default)]
+pub struct WitherState {
+    pub side_head_pitches: [f32; 2],
+    pub side_head_yaws: [f32; 2],
+    pub prev_side_head_pitches: [f32; 2],
+    pub prev_side_head_yaws: [f32; 2],
+    pub skull_cooldowns: [i32; 2],
+    pub charged_skull_cooldowns: [i32; 2],
+    pub block_breaking_cooldown: i32,
+    pub tracked: [i32; 3],
+    pub invulnerability: i32,
 }
 
 /// The zombie pigman's own state (`ZombiePigmanEntity`): the anger left in ticks (0: neutral), the delay before the angry
@@ -1786,6 +1806,8 @@ pub enum Loot {
     IronGolem,
     /// `SnowGolemEntity.dropItems`: `nextInt(16)` snowballs.
     SnowGolem,
+    /// `WitherEntity.dropItems`: one nether star (no draw).
+    Wither,
     /// A horse's drop (`getDropItem` with its draw by the type, then `nextInt(3)` of them).
     Horse,
     /// `WitchEntity.dropItems`: `nextInt(3) + 1` rolls of one of eight items, each `nextInt(3)` times.
@@ -1880,14 +1902,18 @@ pub struct DamageFlags {
     pub fall: bool,
     pub explosive: bool,
     pub projectile: bool,
+    /// The source entity is an `ArrowEntity` (`WitherEntity.takeDamage` at half health).
+    pub arrow: bool,
 }
 
 impl DamageFlags {
-    pub const FIRE: DamageFlags = DamageFlags { out_of_world: false, fire: true, fall: false, explosive: false, projectile: false };
-    pub const FALL: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: true, explosive: false, projectile: false };
-    pub const EXPLOSIVE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: true, projectile: false };
-    pub const PROJECTILE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true };
-    pub const OUT_OF_WORLD: DamageFlags = DamageFlags { out_of_world: true, fire: false, fall: false, explosive: false, projectile: false };
+    pub const FIRE: DamageFlags = DamageFlags { out_of_world: false, fire: true, fall: false, explosive: false, projectile: false, arrow: false };
+    pub const FALL: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: true, explosive: false, projectile: false, arrow: false };
+    pub const EXPLOSIVE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: true, projectile: false, arrow: false };
+    pub const PROJECTILE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: false };
+    /// `DamageSource.arrow(arrow, shooter)`: a projectile source whose entity is an arrow.
+    pub const ARROW: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: true };
+    pub const OUT_OF_WORLD: DamageFlags = DamageFlags { out_of_world: true, fire: false, fall: false, explosive: false, projectile: false, arrow: false };
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
@@ -1921,6 +1947,8 @@ pub struct LivingBase {
     pub horse: Option<HorseState>,
     /// The ender dragon's state.
     pub dragon: Option<Box<DragonState>>,
+    /// The wither's state.
+    pub wither: Option<Box<WitherState>>,
     /// `isDead()` of a horse that eats hay or rears: its movement is blocked.
     pub movement_blocked: bool,
     /// `getEyeHeight()` as a share of the height (0.85; a wolf's 0.8).
@@ -2125,7 +2153,7 @@ impl LivingBase {
 
     /// `getMobType() == UNDEAD` (zombies, pigmen, skeletons, wither skeletons).
     pub fn is_undead(&self) -> bool {
-        matches!(self.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::WitherSkeleton)
+        matches!(self.loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton | Loot::WitherSkeleton | Loot::Wither)
     }
 
     /// The `ATTACK_DAMAGE` attribute's value (`computeValue`) of a monster.
@@ -2231,6 +2259,7 @@ impl LivingBase {
             last_attack_time: 0,
             horse: None,
             dragon: None,
+            wither: None,
             movement_blocked: false,
             eye_factor: 0.85f32,
             is_wolf: false,
@@ -2428,6 +2457,9 @@ pub struct FireballEntity {
     pub accel: (f64, f64, f64),
     pub explosion_power: i32,
     pub random: mc_jvm::JavaRandom,
+    /// A `WitherSkullEntity` (0.3125 x 0.3125, no collision) and its synced data 10 (`isCharged`).
+    pub wither: bool,
+    pub charged: bool,
 }
 
 impl FireballEntity {
@@ -2455,6 +2487,8 @@ impl FireballEntity {
             accel: (0.0, 0.0, 0.0),
             explosion_power: 1,
             random: mc_jvm::JavaRandom::new(seed),
+            wither: false,
+            charged: false,
         }
     }
 }
@@ -2769,7 +2803,7 @@ impl Entity {
             Entity::PrimedTnt(t) => !t.base.removed,
             Entity::Item(_) | Entity::Thrown(_) | Entity::Arrow(_) | Entity::XpOrb(_) | Entity::Firework(_) => false,
             // ProjectileEntity.hasCollision() is true, SmallFireballEntity's false
-            Entity::Fireball(f) => !f.small,
+            Entity::Fireball(f) => !f.small && !f.wither,
             Entity::Bat(b) => !b.base.removed,
             // (EnderDragonEntity.hasCollision() is false: its parts' is true)
             Entity::PathMob(c) => !c.base.removed && c.kind != MobKind::EnderDragon,
