@@ -33,6 +33,12 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 ## INCIDENT 2026-10-14 20:35 PDT (coordinator)
 `git worktree remove --force` of agent-a2b4c1883e86ab5b5 followed its junctions and emptied the main checkout's oracle/golden (23 GB), reference/, tools/jdk, tools/bin (vendor-private, tools/rust, run/, U:/mcwt intact). Recovery needs the user's go-ahead (PC CPU or a download from the VMs). Rule: remove junctions first (memory: worktree-junction-deletion).
 
+## Queued for the next window (2026-10-15 07:00 UTC reset)
+- Batch check 60e2bb6 on GCP (`remote.py test -p mc-server -p mc-core`, release): 346 passed, 4 failed = math, place, furnace, cmds3 (known); soak (default ticks) passes now
+- Porter: oracle_furnace (one packet at tick 257) and oracle_place ("the dirt was placed") fail against FRESH goldens: real divergences hidden by stale PC goldens (D220)
+- Sonnet + Opus review: mc_jvm::java_math per platform (D220 plan: linux-x86_64 x87 fsin / fcos below pi/4, glibc NaN sign of %); fixes cmds3 / math / strict_trig on Linux
+- Then `remote.py verify` on GCP as the push gate (D220), and push the verified batch
+
 ## Parked
 | slice | branch | note |
 |---|---|---|
