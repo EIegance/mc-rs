@@ -189,6 +189,7 @@ impl Layout {
             }
             // always set, so a cap in the launcher's own environment does not leak into an instance set to off
             cmd.env("MC_BG_FPS", settings.background_fps.min(60).to_string());
+            apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
         let pack_name = match &settings.texture_pack {
@@ -237,6 +238,16 @@ impl Layout {
             .arg("nogui")
             .current_dir(&game_dir);
         Ok(cmd)
+    }
+}
+
+/// The performance layer switch for a Rust process (client, `mc_serve`): off sets `MC_PERF_LAYER=0`, on leaves the
+/// variable unset (and removes one inherited from the launcher's own environment), so the checkbox is the only say.
+pub fn apply_perf_layer(cmd: &mut Command, on: bool) {
+    if on {
+        cmd.env_remove("MC_PERF_LAYER");
+    } else {
+        cmd.env("MC_PERF_LAYER", "0");
     }
 }
 
@@ -342,6 +353,9 @@ pub struct Settings {
     /// The Rust client's background frame cap (`MC_BG_FPS`): frames per second while its window is unfocused, none
     /// while minimized; 0 = off (vanilla). Not vanilla behaviour, a convenience for running clients in the background.
     pub background_fps: u32,
+    /// The performance layer (multithreaded chunk generation, meshing and saving; same game behaviour). Off sets
+    /// `MC_PERF_LAYER=0` for the Rust processes the launcher starts.
+    pub perf_layer: bool,
 }
 
 impl Default for Settings {
@@ -355,6 +369,7 @@ impl Default for Settings {
             profile: "Player".into(),
             texture_pack: None,
             background_fps: 0,
+            perf_layer: true,
         }
     }
 }
@@ -446,6 +461,21 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"username":"Steve","memory_mb":2048}"#).unwrap();
         assert_eq!(old.background_fps, 0);
         assert_eq!(Settings::default().background_fps, 0);
+    }
+
+    #[test]
+    fn perf_layer_defaults_on_and_switches_the_env() {
+        // a launcher.json from before the setting loads with the layer on
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.perf_layer && Settings::default().perf_layer);
+        let envs = |cmd: &Command| cmd.get_envs().filter(|(k, _)| *k == "MC_PERF_LAYER").map(|(_, v)| v.map(|v| v.to_owned())).collect::<Vec<_>>();
+        let mut off = Command::new("x");
+        apply_perf_layer(&mut off, false);
+        assert_eq!(envs(&off), vec![Some(std::ffi::OsString::from("0"))]);
+        // on: the variable is explicitly removed from the child, never set
+        let mut on = Command::new("x");
+        apply_perf_layer(&mut on, true);
+        assert_eq!(envs(&on), vec![None]);
     }
 
     /// The Rust client gets the cap as `MC_BG_FPS`, also when it is off (0), so the launcher's own environment never
