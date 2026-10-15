@@ -52,7 +52,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "vil", "vilbaby", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "mkill"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -109,6 +109,12 @@ pub fn run(file: &str, opts: Opts) {
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
                     assert!(run.server.add_entity_at(Entity::PathMob(m), t));
                     villagers.push(*run.server.world.entity_order.last().expect("the villager"));
+                }
+                "mkill" => {
+                    // Entity.remove() between ticks: flagged dead; the world's pass drops it (variants leftgolem*)
+                    let nid = r.v(1).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).expect("the mob to remove").0;
+                    run.server.world.entity_map.get_mut(&id).expect("the mob").base_mut().removed = true;
                 }
                 "vilbaby" => {
                     let id = villagers[r.v(1).i() as usize];

@@ -174,3 +174,18 @@ testpar (`tools/scripts/testpar.py`, 604 jobs, 40 workers):
 The same 18 fail in both profiles. The list and the reasons are in `docs/MUTANTS_VM.md` ("Failing oracle tests on the VM"). Not verified on the local machine yet: run `testpar -k` with those names on Windows to split them into VM-only and real failures.
 
 Mutation sweep and soaks: see `docs/MUTANTS_VM.md`, section "GCP VM".
+
+## D220 re-capture on GCP (2026-10-14/15)
+
+- Source: commit 6c1eb3f (D220 probe). The VM snapshot for the first batches was 6c1eb3f; local main moved during the run, so batches 05-06 and the soak captures ran from 3ccc453 and 69862ddb. The only probe-side change in between is the added `ScenarioPlaceall` and `worldplaceall` suite, so the existing goldens are unaffected.
+- Captured with `remote.py capture --vm gcp -j 8` in batches: 25 probe suites, 258 world suites, plus `worldsoak` (`-j 2`, single suite).
+- Determinism: 284 of 285 deterministic. `worldnaturaljockey` was deterministic this time (it was not before D220). `worldstormsoak` is `NON-DETERMINISTIC` (exit 1); its golden was written but not accepted. `worldsoak` was deterministic (4.56 GB gz).
+- Batch 01 first attempt died with `No space left on device` on the VM (disk at 95%); it was re-captured successfully after space returned. No other batch failed.
+- Golden manifest: `~/golden-d220.sha256` on the VM, 322 entries (278 plain `*.golden`, 44 compressed `*.golden.gz`, hashed as-is, not decompressed). Total size 19 GB (`du -sh oracle/golden` = 26 GB including the non-tracked `region.tmp` and the manifests).
+- Verify of 6c1eb3f (`remote.py verify 6c1eb3f --vm gcp`, report `~/mcwt/reports/verify-6c1eb3fc-gcp.{json,txt}`): VERIFY FAILED in 396 s. 10 failing tests (both profiles):
+  - `mc-core/oracle_math::math_helper_matches_oracle` (checked, release)
+  - `mc-jvm/oracle_strict_trig::strict_trig_matches_oracle` (checked, release)
+  - `mc-server/oracle_cmds3::cmds3_matches_oracle` (checked, release): tick 71 entity 3245 field 3, 0.015064835706459008 vs 0.015064835706459006 (Linux math)
+  - `mc-server/oracle_furnace::furnace_matches_oracle` (checked, release): stale golden
+  - `mc-server/oracle_place::place_matches_oracle` (checked, release): "the dirt was placed", stale golden
+  - No soak test failed.

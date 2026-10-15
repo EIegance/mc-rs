@@ -58,7 +58,7 @@ impl World {
         let mut best = f64::MAX;
         let mut found = None;
         for &(id, _) in &self.villages.arena[v].attackers {
-            let Some(o) = self.entity_map.get(&id) else { panic!("an attacker of a village that left the world before the village noticed is not ported") };
+            let Some(o) = self.entity_or_ghost(id) else { panic!("an attacker of a village that was never in the world") };
             let o = o.base();
             let d = dist_sq(e, o.x, o.y, o.z);
             if !(d > best) {
@@ -114,8 +114,10 @@ impl World {
                 if a.player {
                     let name = self.player_name_of(a.id);
                     self.villages.arena[v].update_reputation(&name, -2);
-                } else if matches!(self.entity_map.get(&a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
+                } else if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
                     self.villages.arena[v].stop_mating();
+                } else if a.living && !self.entity_map.contains_key(&a.id) {
+                    panic!("a villager killed by an attacker that left the world is not ported");
                 }
             }
             None => {
@@ -221,6 +223,40 @@ impl World {
                 self.entity_map.insert(target, Entity::PathMob(m));
                 hit
             }
+            // a bat: LivingEntity.takeDamage (a roosting bat wakes up first)
+            Some(Entity::Bat(_)) => {
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(attacker));
+                self.entity_map.insert(target, Entity::Bat(b));
+                hit
+            }
+            // EnderCrystalEntity.takeDamage: any damage destroys it (its explosion)
+            Some(Entity::Crystal(_)) => self.crystal_take_damage(target),
+            // MinecartEntity / BoatEntity.takeDamage(mob source): the swing and the damage (no player: no creative break)
+            Some(Entity::Minecart(_)) => {
+                let Some(Entity::Minecart(mut m)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.minecart_take_damage(&mut m, amount, None);
+                self.entity_map.insert(target, Entity::Minecart(m));
+                hit
+            }
+            Some(Entity::Boat(_)) => {
+                let Some(Entity::Boat(mut b)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.boat_take_damage(&mut b, amount, None);
+                self.entity_map.insert(target, Entity::Boat(b));
+                hit
+            }
+            // DecorationEntity.takeDamage(mob source): removed, its items dropped
+            Some(Entity::Hanging(_)) => {
+                let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.hanging_take_damage(&mut h, None);
+                self.entity_map.insert(target, Entity::Hanging(h));
+                hit
+            }
+            // Entity.takeDamage: markDamaged, false
+            Some(Entity::FallingBlock(_)) | Some(Entity::PrimedTnt(_)) => {
+                self.entity_map.get_mut(&target).expect("entity").base_mut().damaged = true;
+                false
+            }
             other => panic!("a mob hurting {other:?} is not ported"),
         }
     }
@@ -242,7 +278,7 @@ impl World {
     pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Option<Attacker>, amount: f32, bypasses_armor: bool) -> bool {
         let attacker_id = attacker.map(|a| a.id);
         match m.kind {
-            MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman => {
+            MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman | MobKind::Wither => {
                 if m.kind == MobKind::Enderman {
                     // EndermanEntity.takeDamage: setAngry(true); an EntityDamageSource with a player attacker: attackedByPlayer
                     m.living.set_ender_angry(true);
@@ -306,7 +342,7 @@ impl World {
         ax.vil.golem_attack_ticks = 10;
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 4 });
         let amount = (7 + l.random.next_int_bounded(15)) as f32;
-        let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
+        let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
         let hit = self.mob_deal_damage(attacker, target, amount);
         if hit {
             if let Some(t) = self.entity_map.get_mut(&target) {
@@ -390,9 +426,9 @@ impl World {
             Goal::IronGolemLook { countdown, .. } => *countdown > 0,
             Goal::FollowGolem { golem, .. } => {
                 let g = golem.expect("started with a golem");
-                match self.entity_map.get(&g) {
+                match self.entity_or_ghost(g) {
                     Some(Entity::PathMob(g)) => g.vil.golem_looking_ticks > 0,
-                    _ => panic!("a golem that left the world while a villager follows it is not ported"),
+                    _ => panic!("a golem that was never in the world while a villager follows it"),
                 }
             }
             other => unreachable!("{other:?} is not a golem goal"),
@@ -453,7 +489,8 @@ impl World {
                 let g = golem.expect("active with a golem");
                 let (x, y, z, eye, min_y, _) = self.target_body(g).expect("a followed golem is a living body");
                 look.look_at(x, y + eye as f64, z, 30.0, 30.0);
-                let looking = match self.entity_map.get(&g) {
+                // (a golem that left the world is still the object the goal holds)
+                let looking = match self.entity_or_ghost(g) {
                     Some(Entity::PathMob(o)) => o.vil.golem_looking_ticks,
                     _ => unreachable!(),
                 };
@@ -463,7 +500,7 @@ impl World {
                 }
                 if *following && dist_sq(e, x, y, z) < 4.0 {
                     // golem.setLookingAtVillager(false)
-                    let nid = if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&g) {
+                    let nid = if let Some(Entity::PathMob(o)) = self.entity_or_ghost_mut(g) {
                         o.vil.golem_looking_ticks = 0;
                         o.base.network_id
                     } else {

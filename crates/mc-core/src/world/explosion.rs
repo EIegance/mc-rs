@@ -18,8 +18,8 @@ use mc_jvm::JavaHashMap;
 /// `DamageSource.explosion(explosion).getAttacker()`: the player who lit the TNT, else the creeper (a living source).
 fn explosion_attacker(source: Option<(u64, f64, f64)>, igniter: Option<(u64, f64, f64)>) -> Option<Attacker> {
     match igniter {
-        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true }),
-        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false }),
+        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true, living: true }),
+        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false, living: true }),
     }
 }
 
@@ -119,6 +119,14 @@ impl World {
         self.explode_full(source, x, y, z, power, destructive, false);
     }
 
+    /// `explode(skull, x, y, z, power, false, destructive)` of a wither skull (`charged`: its blast resistance cap).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn explode_skull(&mut self, source: u64, x: f64, y: f64, z: f64, power: f32, destructive: bool, charged: bool) {
+        self.explosion_charged_skull = charged;
+        self.explode_full(Some(source), x, y, z, power, destructive, false);
+        self.explosion_charged_skull = false;
+    }
+
     /// `ServerWorld.explode(source, x, y, z, power, createFire, destructive)`: as [`World::explode_ext`], and with `createFire`
     /// every position the blast reached that is air over a block that renders solid catches fire on `nextInt(3) == 0` of
     /// `Explosion`'s own unseeded Random (a fireball's explosion).
@@ -184,7 +192,11 @@ impl World {
                                 let rail_cover = self.cart_blast == Some(true) && (super::vehicles::is_rail(id) || super::vehicles::is_rail(self.get_block(bx, by + 1, bz)));
                                 // (none for air; else the cost as vanilla computes it, in f32 and in this order)
                                 let c = (id > 0).then(|| {
-                                    let res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
+                                    let mut res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
+                                    // WitherSkullEntity.getBlastResistance: a charged skull caps it at 0.8F but for bedrock and the end blocks
+                                    if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 {
+                                        res = res.min(0.8f32);
+                                    }
                                     (res + 0.3f32) * step
                                 });
                                 last = Some((bx, by, bz, c, !rail_cover));
@@ -355,6 +367,8 @@ impl World {
                         self.entity_map.insert(ig, Entity::Player(p));
                     }
                 }
+                // SmallFireballEntity / WitherSkullEntity.takeDamage: false (no markDamaged)
+                Entity::Fireball(f) if f.small || f.wither => {}
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }

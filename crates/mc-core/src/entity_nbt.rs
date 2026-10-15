@@ -43,7 +43,7 @@ fn save_id(e: &Entity) -> &'static str {
         Entity::PrimedTnt(_) => "PrimedTnt",
         Entity::Firework(_) => "FireworksRocketEntity",
         Entity::Arrow(_) => "Arrow",
-        Entity::Fireball(f) => if f.small { "SmallFireball" } else { "Fireball" },
+        Entity::Fireball(f) => if f.small { "SmallFireball" } else if f.wither { "WitherSkull" } else { "Fireball" },
         Entity::XpOrb(_) => "XPOrb",
         Entity::Thrown(t) => match t.kind {
             ThrownKind::Snowball => "Snowball",
@@ -83,6 +83,7 @@ fn save_id(e: &Entity) -> &'static str {
             MobKind::Villager => "Villager",
             MobKind::IronGolem => "VillagerGolem",
             MobKind::SnowGolem => "SnowMan",
+            MobKind::Wither => "WitherBoss",
         },
         Entity::Player(_) => panic!("a player is saved with its own data"),
         Entity::Minecart(m) => match m.variant {
@@ -314,7 +315,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             n.put("inTile", Nbt::Byte(f.block as i8));
             n.put("inGround", Nbt::Byte(f.in_ground as i8));
             n.put("direction", doubles(&[b.velocity_x, b.velocity_y, b.velocity_z]));
-            if !f.small {
+            if !f.small && !f.wither {
                 n.put("ExplosionPower", Nbt::Int(f.explosion_power));
             }
         }
@@ -431,6 +432,8 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                     }
                 }
                 (MobKind::Skeleton, _) => n.put("SkeletonType", Nbt::Byte(c.skeleton_type as i8)),
+                // WitherEntity.writeCustomNbt
+                (MobKind::Wither, _) => n.put("Invul", Nbt::Int(c.living.wither.as_ref().expect("a wither").invulnerability)),
                 // GhastEntity.writeCustomNbt
                 (MobKind::Ghast, _) => n.put("ExplosionPower", Nbt::Int(c.ghast.fireball_strength)),
                 // SlimeEntity.writeCustomNbt
@@ -790,12 +793,13 @@ impl World {
                 }
                 (Entity::Arrow(a), py)
             }
-            "Fireball" | "SmallFireball" => {
+            "Fireball" | "SmallFireball" | "WitherSkull" => {
                 let small = id == "SmallFireball";
                 let mut f = crate::entity::FireballEntity::new(small, seed);
-                if small {
+                if small || id == "WitherSkull" {
                     f.base.set_size(0.3125, 0.3125);
                 }
+                f.wither = id == "WitherSkull";
                 let py = read_base(&mut f.base, &mut last, n)?;
                 f.block_x = get_short(n, "xTile").ok()? as i32;
                 f.block_y = get_short(n, "yTile").ok()? as i32;
@@ -814,7 +818,7 @@ impl World {
                 } else {
                     f.base.removed = true;
                 }
-                if !small && n.contains("ExplosionPower") {
+                if !small && !f.wither && n.contains("ExplosionPower") {
                     f.explosion_power = get_int(n, "ExplosionPower").ok()?;
                 }
                 (Entity::Fireball(f), py)
@@ -869,7 +873,7 @@ impl World {
                 b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
                 (Entity::Bat(b), py)
             }
-            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" => {
+            "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" | "WitherBoss" => {
                 let kind = match id.as_str() {
                     "Villager" => MobKind::Villager,
                     "VillagerGolem" => MobKind::IronGolem,
@@ -896,6 +900,7 @@ impl World {
                     "Blaze" => MobKind::Blaze,
                     "EnderDragon" => MobKind::EnderDragon,
                     "Enderman" => MobKind::Enderman,
+                    "WitherBoss" => MobKind::Wither,
                     _ => MobKind::Squid,
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
@@ -1063,6 +1068,10 @@ impl World {
                         }
                         let sword = m.living.equipment[0].clone();
                         Self::mob_set_equipment(&mut m, 0, sword);
+                    }
+                    // WitherEntity.readCustomNbt: setInvulnerabilityTimer(getInt("Invul"))
+                    MobKind::Wither => {
+                        m.living.wither.as_mut().expect("a wither").invulnerability = get_int(n, "Invul").unwrap_or(0);
                     }
                     MobKind::Enderman => {
                         m.ender.carried_block = get_short(n, "carried").ok()? as i32;

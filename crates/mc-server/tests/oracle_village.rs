@@ -69,6 +69,12 @@ fn run_village(file: &str, ticks_wanted: usize, time_of_day: Option<i64>) {
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
             assert!(run.server.add_entity_at(Entity::PathMob(m), t));
         }
+        // a villager removed by the probe (Entity.remove(): flagged dead, the world drops it in its pass; variant leftvillager)
+        for r in run.records.iter().filter(|r| r.op == "mkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let nid = r.v(1).i();
+            let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).expect("the mob to remove").0;
+            run.server.world.entity_map.get_mut(&id).expect("the mob").base_mut().removed = true;
+        }
         // the zombie in its pen (variant villageflee)
         for r in run.records.iter().filter(|r| r.op == "zom" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
@@ -129,4 +135,10 @@ fn village_mate_matches_oracle() {
 #[test]
 fn village_flee_matches_oracle() {
     run_village("worldvillageflee.golden", 880, Some(12600));
+}
+
+/// `worldleftvillager` (ScenarioLeftvillager): the mate of a mating villager leaves the world; the mating goal goes on with it.
+#[test]
+fn village_left_mate_matches_oracle() {
+    run_village("worldleftvillager.golden", 880, None);
 }

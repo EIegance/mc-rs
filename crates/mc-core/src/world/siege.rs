@@ -59,8 +59,9 @@ impl World {
         } else {
             self.siege.cooldown = 2;
             if self.siege.zombie_count > 0 {
-                // spawnZombies: findSpawnPos never finds anything, and initSiege cannot succeed without it
-                panic!("the siege's zombies (VillageSiege.spawnZombies) are not ported: findSpawnPos never returns a position");
+                // spawnZombies: vanilla's findSpawnPos builds the Vec3d it found and then returns null (always), and initSiege
+                // only sets zombieCount (20) when findSpawnPos returned a position: no zombie is ever spawned and this is never reached
+                unreachable!("VillageSiege.zombieCount > 0: initSiege needs findSpawnPos to return a position, which vanilla's never does");
             } else {
                 self.siege.state = 2;
             }

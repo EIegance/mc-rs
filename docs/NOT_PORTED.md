@@ -34,14 +34,14 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 
 ## Top 10 REACHABLE, most likely to be hit first
 
-1. `drops.rs:187` - breaking a hopper, dropper, stained glass, jukebox, fence gate, enchanting table, trapped chest, weighted plate or daylight sensor (minutes).
+1. `drops.rs:187` - now only unreachable ids (air, the moving piston) fall through; every other registered block has a drop arm (hopper, dropper, jukebox, fence gate, enchanting table, trapped chest, weighted plates, daylight sensor were verified by `oracle_mineodd`). **PORTED**
 2. `hazards.rs:327` - a player falling onto farmland (minutes, farming). **PORTED (D196)**
 3. `beacon.rs:100` - a beacon's jump boost (minutes to hours). **PORTED (D196)**
 4. `combat.rs:122` - a renamed weapon hitting a player (minutes, multiplayer). **PORTED (D196)**
 5. `projectiles.rs:819` - an enchanted bow stopping use (minutes).
-6. `mining.rs:1439` - placing a block item with no arm (minutes; which items not traced).
+6. `mining.rs:1439` - placing a block item with no arm. **PORTED (D221)**: all 163 registered block ids place (`oracle_placeall`).
 7. `mobs.rs:1070` - a mob falling onto farmland (hours). **PORTED (D196)**
-8. `client/src/game.rs:2504`, `:2515`, `:2530`, `:2552` - a named furnace, dispenser, brewing stand or hopper placed (hours).
+8. `client/src/game.rs` (~3019, 3030, 3045, 3067) - the SANDBOX's menu of a named furnace, dispenser, brewing stand or hopper. The server side (naming on placement, menu title) was ported in D193 (`oracle_namedcont`); only the client sandbox panics.
 9. `mc-server/src/interact.rs:356` - mining a block another player removed (hours, multiplayer).
 10. `mc-server/src/menu_net.rs:614` - the menu of a zombie or skeleton horse (hours).
 
@@ -90,17 +90,17 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/redstone.rs:1078` - jukebox analog signal not ported ({other:?})
 - `crates/mc-core/src/world/redstone_io.rs:29` - use of block {other} is not ported
 
-### Mob AI, spawning and special mobs (53)
+### Mob AI, spawning and special mobs (36)
+
+D225 closed the "X that left the world" rows (a goal / village / fireball holding a removed entity; the siege's zombies are unreachable: vanilla's `findSpawnPos` always returns null). Open from that family: a player hit by a fireball without a shooter, a fireball without a shooter hitting a fireball.
 
 - `crates/mc-core/src/populate.rs:122` - creature spawn entries of biome {other} not ported
 - `crates/mc-core/src/world/dragon.rs:230` - the ender dragon hurting a mob is not ported
-- `crates/mc-core/src/world/dragon.rs:240` - an ender dragon whose target left the world is not ported
 - `crates/mc-core/src/world/dragon.rs:551` - fire aspect is not ported
 - `crates/mc-core/src/world/dragon.rs:597` - a saddle used on the ender dragon is not ported
-- `crates/mc-core/src/world/golems.rs:61` - an attacker of a village that left the world before the village noticed is not ported
+- `crates/mc-core/src/world/golems.rs:120` - a villager killed by an attacker that left the world is not ported (D224)
 - `crates/mc-core/src/world/golems.rs:222` - a mob hurting {other:?} is not ported
 - `crates/mc-core/src/world/golems.rs:286` - a mob hurting a {other:?} is not ported
-- `crates/mc-core/src/world/golems.rs:382` - a golem that left the world while a villager follows it is not ported
 - `crates/mc-core/src/world/mob_spawner.rs:83` - a spawner of {kind_name} is not ported
 - `crates/mc-core/src/world/mob_spawner.rs:160` - Riding is not ported
 - `crates/mc-core/src/world/mob_spawner.rs:174` - a spawner entry that does not read back is not ported
@@ -112,19 +112,11 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/mobs.rs:1343` - a mob's look control (looking at a target) is not ported
 - `crates/mc-core/src/world/mobs.rs:2055` - a skeleton changing its weapon while its goals run is not ported
 - `crates/mc-core/src/world/mobs.rs:2079` - the population of {other} entities is not ported
-- `crates/mc-core/src/world/mobs.rs:2750` - a mate that left the world is not ported
-- `crates/mc-core/src/world/mobs.rs:2837` - a ranged attack's target that left the world is not ported
-- `crates/mc-core/src/world/mobs.rs:2878` - the target of a creeper that left the world is not ported
-- `crates/mc-core/src/world/mobs.rs:2938` - the target of a creeper that left the world is not ported
-- `crates/mc-core/src/world/mobs.rs:2962` - a goal following a player who left the world is not ported
-- `crates/mc-core/src/world/mobs.rs:3336` - a goal following a player who left the world is not ported
 - `crates/mc-core/src/world/monsters.rs:125` - an enchantment entry that is not a compound is not ported
 - `crates/mc-core/src/world/monsters.rs:129` - an enchantment tag of another type is not ported
 - `crates/mc-core/src/world/monsters.rs:680` - a spider jockey initialized before its spider is added is not ported
 - `crates/mc-core/src/world/monsters.rs:714` - initializing a {other:?} is not ported
 - `crates/mc-core/src/world/monsters.rs:726` - a skeleton turning into a wither skeleton after its first tick is not ported
-- `crates/mc-core/src/world/nether_mobs.rs:526` - a fireball whose shooter is gone is not ported
-- `crates/mc-core/src/world/nether_mobs.rs:529` - a fireball without a shooter hitting something is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:557` - a fireball hurting {other:?} is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:571` - the look vector of {other:?} is not ported
 - `crates/mc-core/src/world/nether_mobs.rs:601` - fire aspect is not ported
@@ -132,18 +124,12 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/ocelot.rs:147` - an ocelot hurting {other:?} is not ported
 - `crates/mc-core/src/world/old_ai.rs:130` - the old AI's findTarget of a {other:?} is not ported
 - `crates/mc-core/src/world/old_ai.rs:220` - a fleeing mob's speed bonus ending is not ported
-- `crates/mc-core/src/world/old_ai.rs:587` - an enderman's walk target that left the world (a creeper that exploded) is not ported **[REACHABLE]**
 - `crates/mc-core/src/world/pets.rs:119` - a wolf attacking a horse ({:?}) is not ported
 - `crates/mc-core/src/world/pets.rs:122` - a wolf joining a fight between players is not ported
 - `crates/mc-core/src/world/pets.rs:141` - wolf food points for an unlisted item (defensive; callers pass listed food) **[FALLBACK]**
 - `crates/mc-core/src/world/pets.rs:153` - a wolf biting {other:?} is not ported
-- `crates/mc-core/src/world/pets.rs:290` - the entity a pet goal follows left the world: not ported
-- `crates/mc-core/src/world/pets.rs:438` - an owner that left the world is not ported
-- `crates/mc-core/src/world/siege.rs:63` - the siege's zombies (VillageSiege.spawnZombies) are not ported: findSpawnPos never returns a position
 - `crates/mc-core/src/world/silverfish.rs:55` - a silverfish made in an unloaded chunk is not ported
 - `crates/mc-core/src/world/spawner.rs:274` - natural spawning of {other} entities is not ported
-- `crates/mc-core/src/world/villagers.rs:518` - a mate that left the world is not ported
-- `crates/mc-core/src/world/villagers.rs:564` - a mate that left the world is not ported
 - `crates/mc-core/src/world/witch.rs:122` - a witch attacking {other:?} is not ported
 
 ### Combat, damage, projectiles and effects (45)
@@ -174,17 +160,16 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/orbs.rs:14` - an experience orb changing dimension is not ported
 - `crates/mc-core/src/world/orbs.rs:64` - an experience orb entering the End is not ported
 - `crates/mc-core/src/world/projectiles.rs:147` - a throwable entering a nether portal is not ported
+- `crates/mc-core/src/world/projectiles.rs:124` - a throwable hitting an ender dragon part is not ported (D224)
 - `crates/mc-core/src/world/projectiles.rs:284` - a throwable whose thrower is gone is not ported
-- `crates/mc-core/src/world/projectiles.rs:300` - a dispensed throwable hitting a {:?} is not ported
 - `crates/mc-core/src/world/projectiles.rs:387` - an ender pearl whose thrower is gone is not ported
 - `crates/mc-core/src/world/projectiles.rs:505` - a burning arrow hitting an entity is not ported
 - `crates/mc-core/src/world/projectiles.rs:549` - an arrow shot by a player hitting a player is not ported
 - `crates/mc-core/src/world/projectiles.rs:586` - an arrow touching a nether portal is not ported
 - `crates/mc-core/src/world/projectiles.rs:587` - an arrow touching an end portal block is not ported
-- `crates/mc-core/src/world/projectiles.rs:619` - an arrow whose shooter is gone is not ported
-- `crates/mc-core/src/world/projectiles.rs:621` - an arrow without a shooter hitting a living entity is not ported
-- `crates/mc-core/src/world/projectiles.rs:669` - a creative player's arrow hitting a minecart is not ported
-- `crates/mc-core/src/world/projectiles.rs:673` - a creative player's arrow hitting a boat is not ported
+- `crates/mc-core/src/world/projectiles.rs:667` - a burning arrow hitting an ender dragon part is not ported (D224)
+- `crates/mc-core/src/world/projectiles.rs:773` - an arrow whose shooter is neither a player nor a mob is not ported (D224)
+- `crates/mc-core/src/world/projectiles.rs:776` - an arrow whose shooter is gone, with no position known, is not ported (D224)
 - `crates/mc-core/src/world/projectiles.rs:709` - an arrow hitting its own shooter in thorns armour is not ported
 - `crates/mc-core/src/world/projectiles.rs:732` - thorns damage to an arrow's shooter that is not a player or a path mob is not ported
 - `crates/mc-core/src/world/projectiles.rs:835` - a skeleton with a punch or flame bow is not ported (power is ported, D197)
@@ -266,7 +251,7 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/anvil.rs:95` - an anvil or a falling block on a {other:?} is not ported
 - `crates/mc-core/src/world/anvil.rs:112` - an anvil or a falling block on a vehicle is not ported
 - `crates/mc-core/src/world/anvil.rs:113` - an anvil or a falling block on a bat is not ported
-- `crates/mc-core/src/world/item_use.rs:106` - SkullBlock.trySpawn (building a wither) is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/wither.rs` - a wither skull without a shooter (one read from a chunk) hitting something is not ported; a wither skull whose shooter is not a mob in the map, a wither hurt by an attacker that is not a mob, a bat or a player, are not ported (D223; SkullBlock.trySpawn itself is ported, the row of `item_use.rs:106` is closed)
 - `crates/mc-core/src/world/maps.rs:154` - a map of the Nether is not ported
 - `crates/mc-core/src/world/maps.rs:198` - width is not ported
 - `crates/mc-core/src/world/maps.rs:203` - a map with another number of colours is not ported
@@ -355,3 +340,14 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/client/src/map_render.rs:31` - ArrayIndexOutOfBoundsException: the map colour {v} is not ported
 - `crates/client/src/scene_entities.rs:168` - scene entity kind {k} is not ported
 
+
+### Scoreboard (D226)
+
+- `crates/mc-core/src/scoreboard.rs:215,535` - creating an objective / team whose name exists (a Java `IllegalArgumentException`; the commands check first)
+- `crates/mc-core/src/scoreboard.rs:317,324,331` - changing a read-only (`health`) score (an `IllegalStateException`; the commands refuse it first)
+- `crates/mc-core/src/scoreboard.rs:636` - removing a member from a team it is not on
+- `crates/mc-core/src/scoreboard.rs:721,726,733,764` - a corrupt `scoreboard.dat` (unknown criterion, score of an unknown objective, non-compound or non-string entries)
+- `crates/mc-core/src/world/sb.rs:93` - a team check for an attacking player that is out of the entity map (teams exist) **[FALLBACK]**
+- `crates/mc-core/src/world/sb.rs:101` - a kill count for a killer that is out of the entity map (kill objectives exist) **[FALLBACK]**
+- Closed: `/scoreboard` no longer answers "not ported"; a wolf taking its owner's side in a fight between players (`pets.rs`) is ported.
+- Still unported: `/spreadplayers` (uses teams).

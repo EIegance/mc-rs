@@ -14,6 +14,9 @@ use crate::item::ItemStack;
 use crate::math_helper::floor_d;
 use mc_jvm::JavaRandom;
 
+/// How many left-the-world objects [`World::ghosts`] keeps.
+const GHOST_LIMIT: usize = 2048;
+
 /// What `Entity.move` wanted (`dx0` ..) and got after the collisions.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MoveResult {
@@ -93,9 +96,77 @@ impl World {
         }
     }
 
+    /// What is remembered of an entity that left the world (a living one may still be some arrow's shooter or attacker): its last
+    /// position and, for a mob or a player, its display name.
+    pub(super) fn note_removed(&mut self, id: u64, gone: &Entity) {
+        self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+        let name = match gone {
+            Entity::PathMob(c) => Some(super::hazards::path_mob_name(c)),
+            Entity::Bat(b) => Some(super::hazards::bat_name(b)),
+            Entity::Player(p) => Some(super::hazards::intern_name(&p.name)),
+            _ => None,
+        };
+        if let Some(n) = name {
+            self.removed_names.insert(id, n);
+        }
+        let eye = match gone {
+            Entity::PathMob(c) => c.living.eye_height(&c.base),
+            Entity::Bat(b) => b.living.eye_height(&b.base),
+            Entity::Player(_) => 1.62f32,
+            _ => 0.0f32,
+        };
+        self.removed_eyes.insert(id, eye);
+    }
+
     /// Where the object of the removed entity `id` stands now (a respawned player's old object is moved by the new one's teleport).
     pub fn set_ghost_position(&mut self, id: u64, pos: (f64, f64, f64)) {
         self.removed_positions.insert(id, pos);
+        if let Some(g) = self.ghosts.get_mut(&id) {
+            let b = g.base_mut();
+            b.x = pos.0;
+            b.y = pos.1;
+            b.z = pos.2;
+        }
+    }
+
+    /// A player that changed dimension is the same Java object, alive, now at its coordinates in the other world: that is what
+    /// the mobs of this world that still hold it see (its later moves in the other world are not followed).
+    pub fn ghost_changed_dimension(&mut self, id: u64, pos: (f64, f64, f64)) {
+        self.set_ghost_position(id, pos);
+        if let Some(g) = self.ghosts.get_mut(&id) {
+            g.base_mut().removed = false;
+        }
+    }
+
+    /// An entity as a goal holding a Java reference to it sees it: the one in the world, else the object that left (see
+    /// [`World::ghosts`]).
+    pub(super) fn entity_or_ghost(&self, id: u64) -> Option<&Entity> {
+        self.entity_map.get(&id).or_else(|| self.ghosts.get(&id))
+    }
+
+    /// [`World::entity_or_ghost`], mutable (a change to the object a goal holds, which nothing else sees).
+    pub(super) fn entity_or_ghost_mut(&mut self, id: u64) -> Option<&mut Entity> {
+        match self.entity_map.get_mut(&id) {
+            Some(e) => Some(e),
+            None => self.ghosts.get_mut(&id),
+        }
+    }
+
+    /// Remember the last state of a player or mob that is leaving the map.
+    pub(super) fn bury(&mut self, id: u64, e: &Entity) {
+        if !matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)) {
+            return;
+        }
+        if self.ghosts.insert(id, e.clone()).is_none() {
+            self.ghost_order.push_back(id);
+        }
+        if self.ghost_order.len() > GHOST_LIMIT {
+            for _ in 0..GHOST_LIMIT / 4 {
+                if let Some(old) = self.ghost_order.pop_front() {
+                    self.ghosts.remove(&old);
+                }
+            }
+        }
     }
 
     /// `World.addEntity`: dropped where its chunk is not loaded; else added to its chunk's section list, then the
@@ -325,7 +396,12 @@ impl World {
         if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
             self.entity_order.remove(p);
         }
-        self.entity_map.remove(&id)
+        let gone = self.entity_map.remove(&id);
+        if let Some(g) = &gone {
+            self.removed_positions.insert(id, (g.base().x, g.base().y, g.base().z));
+            self.bury(id, g);
+        }
+        gone
     }
 
     pub(super) fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
@@ -370,6 +446,7 @@ impl World {
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
         self.entities_ticked = true;
+        self.removed_network_ids.clear();
         self.lightning_strikes.clear();
         if self.players.is_empty() {
             let idle = self.idle_timeout;
@@ -388,7 +465,9 @@ impl World {
                 self.entity_order.remove(p);
             }
             if let Some(gone) = self.entity_map.remove(&id) {
-                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
+                self.note_removed(id, &gone);
+                self.bury(id, &gone);
                 if self.log_changes {
                     self.removed_entities.insert(id, gone);
                     self.entity_notify(EntityEvent::Removed(id));
@@ -431,7 +510,9 @@ impl World {
                     continue;
                 }
                 let gone = self.entity_map.remove(&id).unwrap();
-                self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
+                self.note_removed(id, &gone);
+                self.bury(id, &gone);
                 if self.log_changes {
                     // (the tracker looks the removed entity up while it handles the event)
                     self.removed_entities.insert(id, gone);

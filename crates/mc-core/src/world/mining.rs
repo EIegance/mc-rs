@@ -518,7 +518,7 @@ pub enum BlockUse {
 /// grass (`PlantBlock.canBePlaced`: grass, dirt or farmland below) and carpets (`CarpetBlock.canBePlaced`: not air
 /// below) have their support checked in `can_place`. Not here (part II): logs, leaves, slabs, stairs, torches, the
 /// cauldron (118: its collision box is not ported, `collision_box` panics), ...
-const PLACEABLE_ITEMS: [i32; 132] = [
+const PLACEABLE_ITEMS: [i32; 163] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 24, 30, 31, 35, 37, 38, 41, 42, 45, 46, 47, 48,
     49, 56, 57, 58, 60, 73, 74, 79, 80, 82, 85, 87, 88, 89, 97, 98, 99, 100, 101, 102, 103, 110, 112, 113, 121, 122, 123,
     124, 129, 132, 133, 139, 152, 153, 159, 171, 172, 173,
@@ -538,6 +538,9 @@ const PLACEABLE_ITEMS: [i32; 132] = [
     // D217: note blocks, jukeboxes, spawners, enchanting tables, daylight sensors, pressure plates (wood, stone, gold, iron),
     // trapdoors and fence gates
     25, 84, 52, 116, 151, 70, 72, 147, 148, 96, 107,
+    // D221: the remaining block ids (a /give of the block's own id; the items of most of them are other ids)
+    26, 34, 36, 51, 55, 59, 62, 63, 64, 68, 71, 83, 90, 92, 93, 94, 95, 104, 105, 115, 117, 118, 119, 127, 137, 140, 141,
+    142, 144, 149, 150,
 ];
 
 /// Whether `block_item_use_on` places the block item `id` (the set above).
@@ -862,6 +865,25 @@ impl World {
             55 => self.has_solid_top(x, y - 1, z) || below == 89,
             // DiodeBlock.canBePlaced
             93 | 94 | 149 | 150 => self.has_solid_top(x, y - 1, z) && free,
+            // PistonHeadBlock and MovingBlock: never (both canBePlaced overloads)
+            34 | 36 => false,
+            // AprilFoolsChestBlock: always (the cell check is World.canPlace's)
+            95 => true,
+            // FireBlock.canBePlaced: a solid top below or a flammable neighbour
+            51 => self.has_solid_top(x, y - 1, z) || self.fire_has_flammable_neighbor(x, y, z),
+            // DoorBlock.canBePlaced: a solid top below, and both cells free (Block's canBePlaced)
+            64 | 71 => {
+                if y >= 255 {
+                    false
+                } else {
+                    let top = self.get_block(x, y + 1, z);
+                    let top_free = top == 0 || crate::block::by_id(top).is_some_and(|b| b.material.props().replaceable);
+                    self.has_solid_top(x, y - 1, z) && free && top_free
+                }
+            }
+            // PlantBlock.canBePlaced with canBePlacedOn farmland (wheat, carrots, potatoes, stems) or soul sand (nether wart)
+            59 | 141 | 142 | 104 | 105 => free && below == 60,
+            115 => free && below == 88,
             // FlowerPotBlock.canBePlaced
             140 => free && self.has_solid_top(x, y - 1, z),
             // CakeBlock.canBePlaced
@@ -1178,8 +1200,8 @@ impl World {
                 let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
                 self.set_block_metadata(x, y, z, m, 2);
             }
-            // FurnaceBlock.onPlaced
-            61 => {
+            // FurnaceBlock.onPlaced (the lit furnace is the same class)
+            61 | 62 => {
                 let q = quarter & 3;
                 if q == 0 {
                     self.set_block_metadata(x, y, z, 2, 2);
@@ -1284,6 +1306,23 @@ impl World {
             154 => self.name_placed_container(x, y, z, stack),
             // BrewingStandBlock.onPlaced: a custom name
             117 => self.name_placed_container(x, y, z, stack),
+            // CocoaBlock.onPlaced: ((floor(yaw * 4 / 360 + 0.5) & 3) + 0) % 4
+            127 => {
+                self.set_block_metadata(x, y, z, quarter & 3, 2);
+            }
+            // SkullBlock.onPlaced: floor(yaw * 4 / 360 + 2.5) & 3
+            144 => {
+                let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
+                self.set_block_metadata(x, y, z, m, 2);
+            }
+            // CommandBlock.onPlaced: a named item names the block entity (the cast of a missing entity would throw)
+            137 if crate::anvil::has_custom_hover_name(stack) => {
+                let name = mc_jvm::JString::from(crate::anvil::custom_hover_name(stack).expect("a name").as_str());
+                match self.get_block_entity(x, y, z) {
+                    Some(crate::block_entity::BlockEntity::Command { name: n, .. }) => *n = name,
+                    other => panic!("a command block over {other:?} is not ported"),
+                }
+            }
             _ => {}
         }
     }
@@ -1652,7 +1691,9 @@ pub enum PlayerDamage {
     /// with the difficulty; exhaustion 0.3.
     /// `player`: the shooter is a player (D183: its blow is refused without pvp, it is the attacking player, a death is
     /// its kill).
-    Arrow { shooter: u64, x: f64, z: f64, player: bool },
+    /// `living`: the attacker is a `LivingEntity` (false for a dispenser's arrow, which is its own attacker: `setAttacker` does not run,
+    /// the record in the damage tracker is not a mob's).
+    Arrow { shooter: u64, x: f64, z: f64, player: bool, living: bool },
     /// `DamageSource.player(attacker)` (D183): a player's blow (`PlayerEntity.attack`): an entity damage source "player"
     /// whose attacker is the player (not scaled with the difficulty), exhaustion 0.3; the attacker's id, position and
     /// display name (the attacker may be out of the entity map while it acts) and the display name of the stack it holds when
@@ -1670,7 +1711,7 @@ pub enum PlayerDamage {
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
     /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens. `player`:
     /// the thrower is a player (without pvp `ServerPlayerEntity.takeDamage` refuses it before that).
-    Thrown { player: bool },
+    Thrown { thrower: Option<u64>, player: bool },
     /// `DamageSource.explosion(explosion)`: scaled with the difficulty when its source is a living entity that is not a
     /// player (a creeper: the attacker, with its id and position, the knockback points away from it), exhaustion 0.3;
     /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
@@ -1760,6 +1801,7 @@ impl PlayerDamage {
             fall: self == PlayerDamage::Fall,
             explosive: matches!(self, PlayerDamage::Explosion { .. } | PlayerDamage::PlayerExplosion { .. }),
             projectile: matches!(self, PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Thrown { .. }),
+            arrow: matches!(self, PlayerDamage::Arrow { .. }),
         }
     }
 
@@ -1778,9 +1820,15 @@ impl PlayerDamage {
         }
     }
 
+    /// `source.getAttacker() instanceof LivingEntity`.
+    pub fn attacker_living(self) -> bool {
+        !matches!(self, PlayerDamage::Arrow { living: false, .. })
+    }
+
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
-        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
+        // (the thrower is a player only when `player` says so)
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true, .. })
     }
 }
 
@@ -1800,9 +1848,18 @@ impl World {
             return false;
         }
         // ServerPlayerEntity.takeDamage: an entity damage source whose attacker is a player (a blow, a shot, a throw, a
-        // player's explosion or potion) needs `canAttack(player)`: false without pvp (no scoreboard teams exist)
-        if source.attacker_is_player() && !self.pvp {
-            return false;
+        // player's explosion or potion) needs `canAttack(player)` (this = the victim): false without pvp, and the victim's team
+        // decides whether a member of its own may hurt it
+        if source.attacker_is_player() {
+            if !self.pvp {
+                return false;
+            }
+            if self.scoreboard.has_teams() {
+                let attacker = self.attacker_player_name(source);
+                if !self.player_can_attack(&p.name, &attacker) {
+                    return false;
+                }
+            }
         }
         p.living.far_from_player_ticks = 0;
         if p.living.health <= 0.0 {
@@ -1856,8 +1913,10 @@ impl World {
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
         if let Some(a) = source.attacker() {
-            p.living.attacker = Some(a);
-            p.living.last_attacked_time = p.base.ticks;
+            if source.attacker_living() {
+                p.living.attacker = Some(a);
+                p.living.last_attacked_time = p.base.ticks;
+            }
             // a player attacker: the hit timer and the attacking player
             if source.attacker_is_player() {
                 p.living.player_hit_timer = 100;
@@ -1962,7 +2021,8 @@ impl World {
                 }
             }
         }
-        // (no scoreboard objectives) getLastAttacker().takeKillScore(this, this.score)
+        // the deathCount objectives, then getLastAttacker().takeKillScore(this, this.score)
+        self.sb_player_died(&p.name);
         self.player_take_kill_score(p, source);
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2022, amount: 1 });
     }

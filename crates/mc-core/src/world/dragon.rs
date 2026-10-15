@@ -235,9 +235,9 @@ impl World {
 
     /// The target player's `x`, `z` and `shape.minY`.
     fn dragon_target_position(&self, id: u64) -> (f64, f64, f64) {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(e) => (e.base().x, e.base().z, e.base().shape.min_y),
-            None => panic!("an ender dragon whose target left the world is not ported"),
+            None => panic!("an ender dragon whose target was never in the world"),
         }
     }
 
@@ -556,7 +556,7 @@ impl World {
             knockback += 1;
         }
         if dmg > 0.0 {
-            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
             // (the player is out of the map while its packet is handled; the dragon must find it there)
             self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
             let hit = self.dragon_part_take_damage(id, part, DragonDamage::Player(attacker), dmg);

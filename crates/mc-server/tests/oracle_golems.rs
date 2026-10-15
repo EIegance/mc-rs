@@ -81,3 +81,15 @@ fn golemrain_matches_oracle() {
 fn golemnbt_matches_oracle() {
     golem_run::run("worldgolemnbt.golden", Opts { ticks: 100, limit: Some(99), time_of_day: Some(12600), ..Default::default() });
 }
+
+/// Zombies the golem and the village fight leave the world (ScenarioLeftgolemfight).
+#[test]
+fn leftgolemfight_matches_oracle() {
+    run_dusk("worldleftgolemfight.golden");
+}
+
+/// The golem the children follow leaves the world (ScenarioLeftgolemlook).
+#[test]
+fn leftgolemlook_matches_oracle() {
+    run("worldleftgolemlook.golden");
+}

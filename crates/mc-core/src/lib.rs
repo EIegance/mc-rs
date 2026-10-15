@@ -38,6 +38,7 @@ pub mod populate;
 pub mod pos_hash;
 pub mod potion;
 pub mod region;
+pub mod scoreboard;
 pub mod server;
 pub mod structure;
 pub mod tree;

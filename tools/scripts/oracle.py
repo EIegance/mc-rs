@@ -373,6 +373,10 @@ def capture_world(cp, out_dir, suite):
     subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, *stream, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.ServerProbe", str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    # a plain capture replaces an older copy compressed to save disk (tools/scripts/golden_gz.py)
+    stale = golden.with_name(golden.name + ".gz")
+    if not WORLDS[suite].get("gzip") and stale.exists():
+        stale.unlink()
     return sha256_file(golden)
 
 
@@ -392,8 +396,8 @@ def sha256_file(p):
 def capture(cp, out_dir, suites):
     out_dir.mkdir(parents=True, exist_ok=True)
     # Replace only the suites being captured (all of them when none are named).
-    for p in out_dir.glob("*.golden"):
-        if not suites or p.stem in suites:
+    for p in [*out_dir.glob("*.golden"), *out_dir.glob("*.golden.gz")]:
+        if not suites or p.name.split(".")[0] in suites:
             p.unlink()
     subprocess.run([str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
                     "oracle.Probe", str(out_dir), *suites],

@@ -23,6 +23,7 @@ pub struct SharedStatics {
     dispense_flags: (bool, bool),
     shuffle_random: JavaRandom,
     live_seed: Option<i64>,
+    scoreboard: crate::scoreboard::Scoreboard,
 }
 
 impl World {
@@ -42,6 +43,7 @@ impl World {
             dispense_flags: (self.dispense_ignited, self.dispense_dyed),
             shuffle_random: self.shuffle_random.clone(),
             live_seed: self.live_seed,
+            scoreboard: self.scoreboard.clone(),
         }
     }
 
@@ -60,6 +62,7 @@ impl World {
         (self.dispense_ignited, self.dispense_dyed) = s.dispense_flags;
         self.shuffle_random = s.shuffle_random;
         self.live_seed = s.live_seed;
+        self.scoreboard = s.scoreboard;
     }
 
     /// The Nether of a server whose overworld is `overworld` (`new ServerWorld(.., dimension -1)` with a
