@@ -27,7 +27,7 @@ final class ScenarioNethertransfer3 extends ScenarioNether {
 
     void make(Ctx c, int kind, int extra, boolean flying) {
         double x = cx + 0.5, y = py + (flying ? 1.5 : 0.1), z = flying ? cz - 0.4 : cz + 0.5;
-        double vx = 0.0, vy = 0.0, vz = flying ? (kind == 10 ? 1.0 : 0.25) : 0.0;
+        double vx = 0.0, vy = 0.0, vz = flying ? (kind == 10 ? 0.15 : 0.25) : 0.0;
         World w = c.world;
         Entity e;
         switch (kind) {
