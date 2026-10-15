@@ -67,11 +67,13 @@ pub struct InventoryScreen {
     has_effects: bool,
     /// The player entity of the model in the frame (`minecraft.player`): drawn with the inventory's armour and held item.
     preview: Option<Box<mc_core::entity::PlayerEntity>>,
+    /// `SurvivalInventoryScreen.mouseX / mouseY`: the mouse of the previous `render` (the model follows the mouse a frame late; 0 at first).
+    last_mouse: (i32, i32),
 }
 
 impl InventoryScreen {
     pub fn new(player: SharedPlayer) -> Self {
-        Self { st: ContainerState::new(), player, has_effects: false, preview: None }
+        Self { st: ContainerState::new(), player, has_effects: false, preview: None, last_mouse: (0, 0) }
     }
 
     /// The body the model is drawn from (None: no model).
@@ -123,7 +125,9 @@ impl Container for InventoryScreen {
     }
 
     /// `SurvivalInventoryScreen.renderMenuBackground`.
-    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, mouse_x: i32, mouse_y: i32) {
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+        // `this.mouseX` is stored after `super.render`: the model uses the last frame's mouse
+        let (mouse_x, mouse_y) = self.last_mouse;
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/container/inventory.png");
         let (x, y) = (self.st.x, self.st.y);
@@ -147,6 +151,14 @@ impl Container for InventoryScreen {
 }
 
 impl Screen for InventoryScreen {
+    fn wants_preview(&self) -> bool {
+        true
+    }
+
+    fn set_preview(&mut self, body: Option<Box<mc_core::entity::PlayerEntity>>) {
+        self.preview = body;
+    }
+
     fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);
         // PlayerInventoryScreen.init: with status effects the panel moves right
@@ -160,6 +172,7 @@ impl Screen for InventoryScreen {
             let effects = self.player.borrow().effects.clone();
             draw_status_effects(ctx, &self.st, &effects);
         }
+        self.last_mouse = (mouse_x, mouse_y);
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {

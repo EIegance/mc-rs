@@ -25,14 +25,13 @@ testing tool, not a port of the vanilla UI (see D58 in `docs/DECISIONS.md`).
 | W A S D | walk (collision, gravity, swimming, ladders) |
 | Space | jump; in creative, double-tap Space toggles flight (Space up, Shift down while flying) |
 | Shift | sneak: stops at the edges of blocks |
-| Ctrl, or double-tap W | sprint (Ctrl is a non-vanilla extension; 1.6.4 sprints by double-tapping forward) |
+| Ctrl, or double-tap W | sprint (Ctrl is a non-vanilla extension of the sandbox, and does nothing on a server; 1.6.4 sprints by double-tapping forward) |
 | Left click (hold) | mine the targeted block (see Mining below) |
 | Right click | use the targeted block if it has a use (a lever flips, flint and steel lights TNT or makes fire, a crafting table / chest / furnace / dispenser / dropper / hopper opens its screen, unless sneaking with an item in hand); otherwise place the selected block / item: buckets pour water / lava |
 | E | inventory: creative inventory in creative mode (click an icon = into the selected slot, 1-9 = into that slot, wheel / arrows = page, right-click a hotbar slot clears it), survival inventory otherwise. E or Esc closes an open screen |
 | 1-9, mouse wheel | select the hotbar slot |
-| F4 | switch creative / survival (creative: instant breaking, flight; survival: mining, drops, reach 4.5) |
+| F4 | sandbox only (not vanilla; nothing on a server): switch creative / survival (creative: instant breaking, flight; survival: mining, drops, reach 4.5) |
 | P | pause / resume the simulation |
-| F7 | build a showcase in front of you (see below) |
 | F3 | vanilla's debug screen (GameGui.renderDebugInfo, D212): version, fps and chunk updates, render counts, entities, particles, position, the light and biome at the feet, memory |
 | F6 | the diagnostics overlay (not vanilla, off by default; see below) |
 | Esc | game menu |
@@ -58,8 +57,8 @@ fire (spread, burning TNT), primed TNT and explosions (with drops as item entiti
 (redstone block, lever, torch power), powered / activator / detector rails, redstone wire and repeaters, plants and
 saplings growing, snow and ice, weather. Chunks around you are generated on demand (population included).
 
-F7 builds: a sticky piston next to a redstone block pushing a stone, a TNT stack beside a fire, water and lava on
-ledges, sand above a gap, powered rails with a redstone block, and a lever with a second piston.
+`MC_SANDBOX_DEMO=1` at start builds a showcase (the F7 key is gone, D22x): a sticky piston next to a redstone block pushing a stone, a TNT stack beside a
+fire, water and lava on ledges, sand above a gap, powered rails with a redstone block, and a lever with a second piston.
 
 Container screens (D129): a crafting table, chest (single or double), furnace, dispenser, dropper and hopper open
 from a right click and act on the world's own contents, so a furnace burns and a hopper moves items while the screen
@@ -107,7 +106,7 @@ Command-line flags:
 
 ## Diagnostics overlay (F6; not vanilla, off by default)
 
-F6 (unbound in 1.6.4; F7 is the showcase) toggles a sandbox-only overlay at the top right, under the memory lines,
+F6 (unbound in 1.6.4; nothing on a server) toggles a sandbox-only overlay at the top right, under the memory lines,
 with a graph of the last 120 frame times (green up to 16.7 ms, yellow up to 33.4 ms, red above):
 
 - frame time: the last frame, the average and the 99th percentile over the last second, and the fps

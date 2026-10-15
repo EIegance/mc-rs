@@ -160,4 +160,7 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
         gl::Disable(gl::DEPTH_TEST);
     }
     crate::item_render::lighting::turn_off();
+    // the end of `renderEntity`: texture unit 1 (the lightmap) is switched off again, whatever the entity renderer left (the GUI items
+    // drawn after it must not be lit by the world's light)
+    render_gl::LightMapTexture::disable();
 }

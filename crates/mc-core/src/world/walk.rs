@@ -41,7 +41,7 @@ impl World {
 
     /// The `MOVEMENT_SPEED` attribute's value: the base (the walk speed), plus the modifiers of operation 0, then
     /// operation 1 (times the base) and operation 2 (multiplying the total).
-    pub(super) fn walk_attribute(p: &PlayerEntity) -> f64 {
+    pub fn walk_attribute(p: &PlayerEntity) -> f64 {
         let mut base = p.abilities.walk_speed as f64;
         for m in p.living.speed_mods.iter().filter(|m| m.operation == 0) {
             base += m.amount;

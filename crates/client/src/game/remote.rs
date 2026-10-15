@@ -652,7 +652,13 @@ impl Game {
             if let Some(e) = r.net.entities.map.get(&vid) {
                 let vb = e.entity.base();
                 let (yaw, pitch) = (self.yaw, self.pitch);
-                World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.y + (-0.3f32 as f64) + (1.62f32 - 0.5f32) as f64, vb.z, yaw, pitch);
+                // `vehicle.updateRiderPositon()`: its own `getMountHeight()` (a pig's is 0.75 of its height, a cart's and a boat's -0.3; the
+                // boat sets the rider 0.4 to its side) plus the player's `getRideHeight()` (1.62 - 0.5)
+                let (rx, ry, rz) = match &e.entity {
+                    Entity::Minecart(_) | Entity::Boat(_) | Entity::PathMob(_) => w.vehicle_rider_position(&e.entity, &b.base, true, false),
+                    _ => (vb.x, vb.y + (-0.3f32 as f64) + (1.62f32 - 0.5f32) as f64, vb.z),
+                };
+                World::update_position_and_angles(&mut b.base, &mut b.living, rx, ry, rz, yaw, pitch);
                 b.base.velocity_x = 0.0;
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;

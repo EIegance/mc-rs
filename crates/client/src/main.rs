@@ -17,6 +17,7 @@ mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
 mod chat;
+mod clipboard;
 mod connect;
 mod container;
 mod container_screens;
@@ -117,6 +118,8 @@ pub struct Ctx {
     pub mouse_right: bool,
     /// The death screen's Respawn was pressed: the game makes a new player at the next tick.
     pub respawn: bool,
+    /// `GameRenderer.lastFov` / `movementFovMultiplier`: the FOV multiplier of the camera entity's speed (0 at launch).
+    pub movement_fov: std::cell::Cell<(f32, f32)>,
     /// The sleep screen's "Leave Bed" (or Escape) was pressed: the game wakes the body at the next tick.
     pub wake_up: bool,
     /// Wheel events not yet consumed (`Mouse.getEventDWheel`).
@@ -683,7 +686,7 @@ impl App {
                     // `debug=1`: the GUI is displayed with the F3 lines (SceneShot's `options.hideGui` is off then)
                     g.hide_gui = !s.debug;
                     g.debug |= s.debug;
-                    g.fov_scale = 1.1;
+                    g.fov_pin = Some(1.1);
                     g.pin_camera(s.camera);
                     g.set_scene_entities(scene_entities::build(&s.entities));
                     g.scene_name_tags = s.name_tags;
@@ -702,15 +705,25 @@ impl App {
                 self.resume();
                 // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
                 if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.inventory), self.game.as_ref()) {
+                    let (items, tab) = self.scene.as_ref().map_or((Vec::new(), None), |s| (s.extra.inv_items.clone(), s.extra.creative_tab));
                     {
-                        // a fresh survival player: nothing in the inventory
+                        // a fresh survival player (`creative=<tab>`: a creative one): nothing in the inventory but the scene's stacks
                         let mut p = g.player.borrow_mut();
-                        p.creative = false;
+                        p.creative = tab.is_some();
                         p.inv = Default::default();
+                        for (slot, id, count, damage) in items {
+                            p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
+                        }
                     }
-                    let screen = inventory_screen::InventoryScreen::new(g.player.clone()).with_preview(g.preview_player());
+                    let screen: Box<dyn Screen> = match tab {
+                        Some(t) => {
+                            creative::set_selected_tab(t);
+                            Box::new(creative::CreativeScreen::new(g.player.clone()).with_preview(g.preview_player()))
+                        }
+                        None => Box::new(inventory_screen::InventoryScreen::new(g.player.clone()).with_preview(g.preview_player())),
+                    };
                     self.pinned_mouse = Some((mx, my));
-                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                    self.handle(Action::Open(screen), event_loop);
                 }
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
                 let gui = self.gui.clone().or_else(|| std::env::var("MC_SANDBOX_INVENTORY").ok().map(|_| "creative".to_string()));
@@ -766,7 +779,7 @@ impl App {
         let player = g.player.clone();
         let creative = player.borrow().creative;
         let screen: Box<dyn Screen> = if creative {
-            Box::new(creative::CreativeScreen::new(player))
+            Box::new(creative::CreativeScreen::new(player).with_preview(g.preview_player()))
         } else {
             Box::new(inventory_screen::InventoryScreen::new(player).with_preview(g.preview_player()))
         };
@@ -904,8 +917,9 @@ impl App {
                             g.drop_item(whole);
                         }
                     }
-                    // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default)
-                    keys::F6 => {
+                    // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default; a server game has
+                    // no non-vanilla keys: the key does nothing there)
+                    keys::F6 if !self.game.as_ref().is_some_and(|g| g.is_remote()) => {
                         let ctx = self.ctx.as_mut().unwrap();
                         ctx.perf.overlay = !ctx.perf.overlay;
                     }
@@ -914,23 +928,11 @@ impl App {
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
                     c if c == self.ctx.as_ref().unwrap().options.keys[10].code => self.handle(Action::OpenChat(String::new()), event_loop),
                     c if c == self.ctx.as_ref().unwrap().options.keys[13].code => self.handle(Action::OpenChat("/".into()), event_loop),
-                    // F4 (sandbox only): switch between creative and survival mode; on a server the server owns the game
-                    // mode, so F4 asks it with `/gamemode` (needs op there: a local switch only got the player kicked
-                    // for flying or killed by fall damage the server still applied)
+                    // F4 (sandbox only, not vanilla): switch between creative and survival mode. On a server the server owns the
+                    // game mode and 1.6.4 has no such key: it does nothing there (it used to send `/gamemode`)
                     62 => {
-                        if let Some(g) = self.game.as_mut() {
-                            if g.is_remote() {
-                                let line = if g.player.borrow().creative { "/gamemode 0" } else { "/gamemode 1" };
-                                self.ctx.as_ref().unwrap().chat.borrow_mut().outgoing.push(line.to_string());
-                            } else {
-                                g.toggle_game_mode();
-                            }
-                        }
-                    }
-                    // F7: build the showcase in front of the camera
-                    65 => {
-                        if let Some(g) = self.game.as_mut() {
-                            g.build_demo();
+                        if let Some(g) = self.game.as_mut().filter(|g| !g.is_remote()) {
+                            g.toggle_game_mode();
                         }
                     }
                     // P: pause / resume the simulation
@@ -976,6 +978,10 @@ impl App {
                 g.wake_up();
             }
             g.tick(ctx, playing, paused);
+            // `minecraft.player` of the inventory screens' model: the live body after this tick
+            if let Some(s) = self.stack.last_mut().filter(|s| s.wants_preview()) {
+                s.set_preview(g.preview_player());
+            }
         }
         // `Minecraft.openScreen(null)` with no health left: the death screen
         if playing && self.game.as_ref().is_some_and(|g| g.is_dead()) {
@@ -1071,7 +1077,7 @@ impl App {
             return;
         }
         // a player who died stops the run: the set-up is wrong (a harness failure, never a result)
-        if self.game.as_ref().is_some_and(|g| g.is_dead()) {
+        if self.game.as_ref().is_some_and(|g| g.is_dead()) && std::env::var_os("MC_SCRIPT_DEAD_OK").is_none() {
             eprintln!("[client] DEAD: the scripted player died");
             event_loop.exit();
             return;
@@ -1193,6 +1199,21 @@ impl App {
                 }
             }
             "inv" => self.open_inventory(event_loop),
+            // key:CODE[:CHAR]: a key press (LWJGL code, the character it types as a number) as the keyboard would deliver it
+            "key" => {
+                let mut it = arg.split(':').map(|n| n.trim().parse::<u32>().unwrap_or(0));
+                let code = it.next().unwrap_or(0) as i32;
+                let chr = it.next().and_then(char::from_u32).unwrap_or('\0');
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.keys_down.insert(code);
+                }
+                self.inputs.push(Input::Key { code, chr });
+            }
+            "unkey" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.keys_down.remove(&arg.parse().unwrap_or(0));
+                }
+            }
             "esc" => {
                 let ctx = self.ctx.as_mut().unwrap();
                 if let Some(s) = self.stack.last_mut() {
@@ -1596,6 +1617,17 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             let (a, b) = v.split_once(':')?;
             Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
         }),
+        inv_items: keys.get("invitems").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .map(|s| {
+                    let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                    let slot = it.next().unwrap_or(0) as usize;
+                    let id = it.next().unwrap_or(0);
+                    (slot, id, it.next().unwrap_or(1), it.next().unwrap_or(0))
+                })
+                .collect()
+        }),
+        creative_tab: keys.get("creative").and_then(|v| v.trim().parse().ok()),
         moving: (1..)
             .map_while(|n| keys.get(&format!("mb{n}")))
             .map(|l| {
@@ -1751,6 +1783,7 @@ impl ApplicationHandler for App {
             mouse_down: false,
             mouse_right: false,
             respawn: false,
+            movement_fov: std::cell::Cell::new((0.0, 0.0)),
             wake_up: false,
             wheel: Vec::new(),
             keys_down: HashSet::new(),
