@@ -68,6 +68,25 @@ Mutation worktrees go to `<checkout>/../mcwt/w<N>` with `target<N>` next to them
 `<that dir>/reports/<list>-<timestamp>/`. The heavy-run lock slots are in `/tmp/mcwt-locks` (`MCR_LOCK_DIR`).
 sccache is used only if `tools/rust/sccache/sccache` exists, with its cache in `/tmp/mcwt-sccache`.
 
+## Mutation baseline
+
+`mutate.py` runs the unmutated `--test` list once before any mutant. A failing test there (a missing golden is the
+usual cause) refuses the run with exit 2 and names the tests; the log is in the report dir as `baseline.log`. Pass
+`-- --allow-baseline-fail` (through `remote.py mutate`) to drop the failing tests instead: a warning is printed and
+the names go into the summary line. A mutant whose failures all panic with `cannot read golden file` is `INVALID`,
+not `KILLED`. `--cmd` and `--testpar` runs cannot be narrowed, so their baseline must pass.
+
+VM evidence (Oracle VM, code commit 900b417):
+- Missing golden (`D192c_soak.py`, `--test mc-server/oracle_bowench --test mc-server/oracle_soak`): refused, exit 2,
+  "Failing: mc-server/oracle_soak"; no mutant ran. `worldsoak.golden` is absent on the VM.
+- Allowed (`_probe_invalid.py`, one mutant renaming bowench's golden, `-- --allow-baseline-fail`): baseline ok with
+  "excluding 1 test(s)" (oracle_soak), the mutant reported `INVALID` with the `cannot read golden file` panic.
+- All goldens present (`D203.py`, `--test` bowench, boltmix, thornsmm, `-n 4 --recheck`): baseline ok, all mutants run;
+  `summary D203: {'SURVIVED': 14, 'KILLED': 41}`, recheck 14 with 0 FLAKY, 0 INVALID, 431 s. The report is on the VM
+  (`~/mcwt/reports/D203-20261015-030134`) and was fetched to `U:/mcwt/reports/`.
+
+`docs/MUTANTS_VM.md` lives in the main checkout only and is not updated here; its validity table predates this check.
+
 ## Limits
 
 - **No full golden set.** The local `oracle/golden` is about 23 GB. In the cloud, capture only the suites a slice
