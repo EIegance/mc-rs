@@ -40,6 +40,7 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
         eprintln!("Saving the End's chunks failed: {e}");
     }
     save_villages(server, dir);
+    save_scoreboard(server, dir);
     save_maps(server, dir);
     let bytes = server.world.level_dat(level);
     // (WorldData save: the previous file becomes level.dat_old)
@@ -74,6 +75,31 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     match result {
         Ok(()) => server.world.villages.dirty = false,
         Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the scoreboard: `data/scoreboard.dat` (gzip, `{data: ...}`) when it changed.
+fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
+    if !server.world.scoreboard.dirty {
+        return;
+    }
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let mut root = NbtCompound::new();
+    root.put("data", Nbt::Compound(server.world.scoreboard.to_nbt()));
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving the scoreboard failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("scoreboard.dat.tmp");
+    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("scoreboard.dat")));
+    match result {
+        Ok(()) => server.world.scoreboard.dirty = false,
+        Err(e) => eprintln!("Saving the scoreboard failed: {e}"),
     }
 }
 
@@ -136,6 +162,20 @@ fn load_maps(world: &mut World, dir: &std::path::Path) {
                 }
             }
             Err(e) => eprintln!("Failed to load map_{id}.dat: {e:?}"),
+        }
+    }
+}
+
+/// `ServerWorld.<init>`: `savedDataStorage.load(SavedScoreboardData.class, "scoreboard")`.
+fn load_scoreboard(world: &mut World, dir: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("scoreboard.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(d) = root.compound.get_compound("data") {
+                    world.scoreboard.read_nbt(d);
+                }
+            }
+            Err(e) => eprintln!("Failed to load scoreboard.dat: {e:?}"),
         }
     }
 }
@@ -253,6 +293,7 @@ difficulty=1
             world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
             world.storage = Some(RegionStorage::new(&dir));
             load_villages(&mut world, &dir);
+            load_scoreboard(&mut world, &dir);
             load_maps(&mut world, &dir);
             // GameRules (level.dat)
             for (k, v) in &data.game_rules {

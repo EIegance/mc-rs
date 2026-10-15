@@ -4,7 +4,35 @@
 use super::{jv, Source};
 use crate::Net;
 use mc_core::world::World;
-use std::collections::BTreeMap;
+use mc_jvm::{JString, JavaHashMap};
+
+/// The `Map<String, String>` of `TargetSelector.parseArgs` (a `HashMap`: the order of its keys decides, with the scores,
+/// which `getScore` calls happen).
+#[derive(Default)]
+pub(crate) struct Args(JavaHashMap<String>);
+
+impl Args {
+    fn insert(&mut self, k: String, v: String) {
+        self.0.insert(JString::from(k.as_str()), v);
+    }
+
+    pub(crate) fn get(&self, k: &str) -> Option<&String> {
+        self.0.get(&JString::from(k))
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&str> for Args {
+    type Output = String;
+    fn index(&self, k: &str) -> &String {
+        self.get(k).expect("the key")
+    }
+}
 
 /// `TARGET_SELECTOR_PATTERN` = `^@([parf])(?:\[([\w=,!-]*)\])?$`: the letter and the bracket contents.
 fn pattern(s: &str) -> Option<(char, Option<&str>)> {
@@ -32,8 +60,8 @@ fn is_word(c: char) -> bool {
 
 /// `TargetSelector.parseArgs`: the positional values (x, y, z, r) and then the `key=value` pairs. The two regular expressions
 /// are anchored with `\G`, so each `find()` can only continue where the last match ended (and none can follow an empty one).
-fn parse_args(s: Option<&str>) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
+fn parse_args(s: Option<&str>) -> Args {
+    let mut map = Args::default();
     let Some(s) = s else { return map };
     let b: Vec<char> = s.chars().collect();
     // VALUE_PATTERN = \G([-!]?[\w-]*)(?:$|,)
@@ -141,7 +169,7 @@ pub fn is_valid(s: &str) -> bool {
 impl Net {
     /// `TargetSelector.select(source, s)`: the indices of the selected players (None: `null`, the string is no selector or
     /// `@f`).
-    pub(crate) fn select(&mut self, world: &World, src: &Source, s: &str) -> Option<Vec<usize>> {
+    pub(crate) fn select(&mut self, world: &mut World, src: &Source, s: &str) -> Option<Vec<usize>> {
         let (kind, inner) = pattern(s)?;
         let args = parse_args(inner);
         let (mut min_r, mut max_r, mut min_xp, mut max_xp) = (0i32, 0i32, 0i32, i32::MAX);
@@ -152,11 +180,14 @@ impl Net {
         let mut team: Option<String> = None;
         let mut in_world = false;
         // (the scoreboard scores: `score_<objective>[_min]=value`)
-        let scores: Vec<(String, i32)> = args
-            .iter()
-            .filter(|(k, _)| k.starts_with("score_") && k.len() > "score_".len())
-            .map(|(k, v)| (k["score_".len()..].to_string(), parse_int_or(Some(v), 1)))
-            .collect();
+        // (`parseScoreboardScores`: a `HashMap` made from the arguments' key order)
+        let mut scores: JavaHashMap<i32> = JavaHashMap::new();
+        for (k, v) in args.0.iter() {
+            let k = k.to_string_lossy();
+            if k.starts_with("score_") && k.len() > "score_".len() {
+                scores.insert(JString::from(&k["score_".len()..]), parse_int_or(Some(v), 1));
+            }
+        }
         if let Some(v) = args.get("rm") {
             min_r = parse_int_or(Some(v), min_r);
             in_world = true;
@@ -219,7 +250,7 @@ impl Net {
     #[allow(clippy::too_many_arguments)]
     fn get_matching(
         &self,
-        world: &World,
+        world: &mut World,
         pos: (i32, i32, i32),
         min_r: i32,
         max_r: i32,
@@ -227,7 +258,7 @@ impl Net {
         mode: i32,
         min_levels: i32,
         max_levels: i32,
-        scores: &[(String, i32)],
+        scores: &JavaHashMap<i32>,
         mut name: Option<String>,
         mut team: Option<String>,
         dim: Option<i32>,
@@ -249,7 +280,10 @@ impl Net {
         }
         let mut found: Vec<usize> = Vec::new();
         for i in 0..self.players.len() {
-            let p = self.player_ref(world, i);
+            let (p_game_mode, p_xp_level) = {
+                let p = self.player_ref(world, i);
+                (p.game_mode, p.xp_level)
+            };
             if dim.is_some_and(|d| d != self.players[i].dim) {
                 continue;
             }
@@ -260,8 +294,9 @@ impl Net {
                 }
             }
             if let Some(tm) = &team {
-                // (no teams: the player's team name is "")
-                if team_neg == tm.eq_ignore_ascii_case("") {
+                // (a player on no team: the team name is "")
+                let team_name = world.sb_team_of(&self.players[i].name).map(|t| world.scoreboard.team(t).name.to_string_lossy()).unwrap_or_default();
+                if team_neg == tm.eq_ignore_ascii_case(&team_name) {
                     continue;
                 }
             }
@@ -276,11 +311,11 @@ impl Net {
                     continue;
                 }
             }
-            // (no scoreboard objectives exist: a score condition never holds)
-            if !scores.is_empty() {
+            // doesPlayerMatchScores
+            if !Self::does_player_match_scores(world, &self.players[i].name, scores) {
                 continue;
             }
-            if (mode == -1 || mode == p.game_mode) && (min_levels <= 0 || p.xp_level >= min_levels) && p.xp_level <= max_levels {
+            if (mode == -1 || mode == p_game_mode) && (min_levels <= 0 || p_xp_level >= min_levels) && p_xp_level <= max_levels {
                 found.push(i);
             }
         }
@@ -302,13 +337,39 @@ impl Net {
         Some(found)
     }
 
+    /// `PlayerManager.doesPlayerMatchScores(player, scores)`: `score_<objective>=n` is a maximum, `score_<objective>_min=n` a
+    /// minimum; a missing objective fails the player; `getScore` makes the score entry that is not there (and stops at the
+    /// first condition that fails).
+    fn does_player_match_scores(world: &mut World, player: &str, scores: &JavaHashMap<i32>) -> bool {
+        if scores.is_empty() {
+            return true;
+        }
+        for (key, &want) in scores.iter() {
+            let mut name = key.to_string_lossy();
+            let mut is_min = false;
+            if name.ends_with("_min") && name.len() > 4 {
+                is_min = true;
+                name.truncate(name.len() - 4);
+            }
+            let Some(obj) = world.scoreboard.get_objective(&JString::from(name.as_str())) else { return false };
+            let v = world.scoreboard.get_score(&JString::from(player), obj);
+            if v < want && is_min {
+                return false;
+            }
+            if v > want && !is_min {
+                return false;
+            }
+        }
+        true
+    }
+
     /// `TargetSelector.getSelectionAsText(source, s)`: the display names, as `a, b and c`; None when nothing is selected.
-    pub(crate) fn selection_as_text(&mut self, world: &World, src: &Source, s: &str) -> Option<String> {
+    pub(crate) fn selection_as_text(&mut self, world: &mut World, src: &Source, s: &str) -> Option<String> {
         let sel = self.select(world, src, s)?;
         if sel.is_empty() {
             return None;
         }
-        let names: Vec<String> = sel.iter().map(|&i| self.players[i].name.clone()).collect();
+        let names: Vec<String> = sel.iter().map(|&i| world.player_display_name(&self.players[i].name)).collect();
         Some(jv::list_args(&names))
     }
 }

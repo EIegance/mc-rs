@@ -117,9 +117,17 @@ impl World {
             Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => false,
             Some(Entity::PathMob(m)) if m.kind == MobKind::Wolf => !(m.tame.tamed && self.tame_owner(&m.tame) == Some(owner)),
             Some(Entity::PathMob(m)) if m.kind == MobKind::Horse => panic!("a wolf attacking a horse ({:?}) is not ported", m.base.id),
-            Some(Entity::Player(_)) => {
-                // attacker is a player: PlayerEntity.canAttack(player): the pvp setting
-                panic!("a wolf joining a fight between players is not ported")
+            Some(Entity::Player(t)) => {
+                // the owner is a player: `attacker.canAttack(target)` (the pvp setting; the owner's team and friendly fire), and the
+                // target is no tame horse
+                let target_name = t.name.clone();
+                match self.entity_map.get(&owner) {
+                    Some(Entity::Player(o)) => {
+                        let owner_name = o.name.clone();
+                        self.player_can_attack(&owner_name, &target_name)
+                    }
+                    _ => panic!("a wolf whose owner is out of the entity map taking its side in a fight between players is not ported"),
+                }
             }
             _ => true,
         }
@@ -145,7 +153,7 @@ impl World {
                 // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                 m.fast_movement_cooldown = 60;
                 m.in_love = 0;
-                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
                 let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker));
                 self.entity_map.insert(target, Entity::PathMob(m));
                 hit
@@ -287,7 +295,7 @@ impl World {
 
     /// `squaredDistanceTo(other)` between the goal's mob and another living entity.
     pub(super) fn dist2_to(&self, e: &EntityBase, other: u64) -> f64 {
-        let (tx, ty, tz, ..) = self.target_body(other).expect("the entity a pet goal follows left the world: not ported");
+        let (tx, ty, tz, ..) = self.target_body(other).expect("the entity a pet goal follows was never in the world");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
         dx * dx + dy * dy + dz * dz
     }
@@ -435,7 +443,7 @@ impl World {
         match goal {
             Goal::FollowOwner { speed, owner, update_timer, .. } => {
                 let o = owner.expect("active with an owner");
-                let (ox, oy, oz, eye, min_y, _) = self.target_body(o).expect("an owner that left the world is not ported");
+                let (ox, oy, oz, eye, min_y, _) = self.target_body(o).expect("an owner that was never in the world");
                 look.look_at(ox, oy + eye as f64, oz, 10.0, ax.pitch_speed());
                 if !ax.tame.sitting {
                     *update_timer -= 1;

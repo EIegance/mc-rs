@@ -1691,7 +1691,9 @@ pub enum PlayerDamage {
     /// with the difficulty; exhaustion 0.3.
     /// `player`: the shooter is a player (D183: its blow is refused without pvp, it is the attacking player, a death is
     /// its kill).
-    Arrow { shooter: u64, x: f64, z: f64, player: bool },
+    /// `living`: the attacker is a `LivingEntity` (false for a dispenser's arrow, which is its own attacker: `setAttacker` does not run,
+    /// the record in the damage tracker is not a mob's).
+    Arrow { shooter: u64, x: f64, z: f64, player: bool, living: bool },
     /// `DamageSource.player(attacker)` (D183): a player's blow (`PlayerEntity.attack`): an entity damage source "player"
     /// whose attacker is the player (not scaled with the difficulty), exhaustion 0.3; the attacker's id, position and
     /// display name (the attacker may be out of the entity map while it acts) and the display name of the stack it holds when
@@ -1709,7 +1711,7 @@ pub enum PlayerDamage {
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
     /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens. `player`:
     /// the thrower is a player (without pvp `ServerPlayerEntity.takeDamage` refuses it before that).
-    Thrown { player: bool },
+    Thrown { thrower: Option<u64>, player: bool },
     /// `DamageSource.explosion(explosion)`: scaled with the difficulty when its source is a living entity that is not a
     /// player (a creeper: the attacker, with its id and position, the knockback points away from it), exhaustion 0.3;
     /// without a source (primed TNT with no igniter) an anonymous source (also scaled with the difficulty; no
@@ -1799,6 +1801,7 @@ impl PlayerDamage {
             fall: self == PlayerDamage::Fall,
             explosive: matches!(self, PlayerDamage::Explosion { .. } | PlayerDamage::PlayerExplosion { .. }),
             projectile: matches!(self, PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Thrown { .. }),
+            arrow: matches!(self, PlayerDamage::Arrow { .. }),
         }
     }
 
@@ -1817,9 +1820,15 @@ impl PlayerDamage {
         }
     }
 
+    /// `source.getAttacker() instanceof LivingEntity`.
+    pub fn attacker_living(self) -> bool {
+        !matches!(self, PlayerDamage::Arrow { living: false, .. })
+    }
+
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
-        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
+        // (the thrower is a player only when `player` says so)
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true, .. })
     }
 }
 
@@ -1839,9 +1848,18 @@ impl World {
             return false;
         }
         // ServerPlayerEntity.takeDamage: an entity damage source whose attacker is a player (a blow, a shot, a throw, a
-        // player's explosion or potion) needs `canAttack(player)`: false without pvp (no scoreboard teams exist)
-        if source.attacker_is_player() && !self.pvp {
-            return false;
+        // player's explosion or potion) needs `canAttack(player)` (this = the victim): false without pvp, and the victim's team
+        // decides whether a member of its own may hurt it
+        if source.attacker_is_player() {
+            if !self.pvp {
+                return false;
+            }
+            if self.scoreboard.has_teams() {
+                let attacker = self.attacker_player_name(source);
+                if !self.player_can_attack(&p.name, &attacker) {
+                    return false;
+                }
+            }
         }
         p.living.far_from_player_ticks = 0;
         if p.living.health <= 0.0 {
@@ -1895,8 +1913,10 @@ impl World {
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
         if let Some(a) = source.attacker() {
-            p.living.attacker = Some(a);
-            p.living.last_attacked_time = p.base.ticks;
+            if source.attacker_living() {
+                p.living.attacker = Some(a);
+                p.living.last_attacked_time = p.base.ticks;
+            }
             // a player attacker: the hit timer and the attacking player
             if source.attacker_is_player() {
                 p.living.player_hit_timer = 100;
@@ -2001,7 +2021,8 @@ impl World {
                 }
             }
         }
-        // (no scoreboard objectives) getLastAttacker().takeKillScore(this, this.score)
+        // the deathCount objectives, then getLastAttacker().takeKillScore(this, this.score)
+        self.sb_player_died(&p.name);
         self.player_take_kill_score(p, source);
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2022, amount: 1 });
     }

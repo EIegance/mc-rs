@@ -388,6 +388,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     }
                     return;
                 }
+                // (the wither's model is not ported: it is not drawn)
+                MobKind::Wither => return,
                 MobKind::Witch => (Kind::Witch { item: m.living.equipment[0].is_some() }, false),
                 MobKind::Ocelot => (Kind::Ocelot { variant: m.tame.variant, tamed: m.tame.tamed, sitting: m.tame.sitting }, m.age < 0),
                 MobKind::Silverfish => (Kind::Silverfish, false),
@@ -540,6 +542,7 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
                 MobKind::Villager => (if m.age < 0 { 0.25 } else { 0.5 }, m.age < 0),
                 // (the dragon is not drawn)
                 MobKind::EnderDragon => (0.0, false),
+                MobKind::Wither => (0.0, false),
                 // WitchRenderer 0.5, OcelotRenderer 0.4 (registered with the model), SilverfishRenderer 0.3, CaveSpiderRenderer
                 // 1.0 * 0.7 (`shadowSize *= 0.7F`)
                 MobKind::Witch => (0.5, false),

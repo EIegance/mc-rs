@@ -353,6 +353,10 @@ impl World {
     /// `addStatusEffect` on a mob (not an undead one: the spider's).
     pub fn mob_add_effect(&mut self, l: &mut LivingBase, inst: EffectInstance) {
         let _ = self;
+        // WitherEntity.addStatusEffect does nothing
+        if l.wither.is_some() {
+            return;
+        }
         let undead = l.is_undead();
         l.add_effect(undead, inst, false, None);
     }

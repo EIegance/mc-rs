@@ -2,12 +2,13 @@
 //! and the commands of `net.minecraft.server.command` and its `dedicated` / `integrated` packages. One implementation serves
 //! the chat packet (3), the console queue (`DedicatedServer.queueCommand`) and the tab-completion packet (203).
 //!
-//! Not ported: `scoreboard`, `spreadplayers` and `debug` (the sender gets a "not ported" line instead of vanilla's reply).
+//! Not ported: `spreadplayers` and `debug` (the sender gets a "not ported" line instead of vanilla's reply).
 
 pub mod admin;
 mod basic;
 pub mod jv;
 pub mod player;
+mod scoreboard;
 mod selector;
 pub mod text;
 
@@ -444,8 +445,9 @@ impl Net {
             "pardon-ip" => self.cmd_pardon_ip(src, args),
             "banlist" => self.cmd_banlist(src, args),
             "whitelist" => self.cmd_whitelist(src, args),
+            "scoreboard" => self.cmd_scoreboard(world, src, args),
             // (not ported: said so instead of an approximation)
-            "scoreboard" | "spreadplayers" | "debug" | "publish" => {
+            "spreadplayers" | "debug" | "publish" => {
                 let t = Tx::lit(format!("/{name} is not ported in this build"));
                 self.source_message(src, &t);
                 Ok(())
@@ -528,7 +530,7 @@ impl Net {
     }
 
     /// `parsePlayer(source, s)`: a selector that picks one player, else a name.
-    pub(crate) fn parse_player(&mut self, world: &World, src: &Source, s: &str) -> R<usize> {
+    pub(crate) fn parse_player(&mut self, world: &mut World, src: &Source, s: &str) -> R<usize> {
         if let Some(v) = self.select(world, src, s) {
             if v.len() == 1 {
                 return Ok(v[0]);
@@ -539,7 +541,7 @@ impl Net {
 
     /// `parseText(source, args, index, parseTargetSelector)`: the arguments from `index` on, joined by spaces; with the
     /// flag a selector becomes the names it selects.
-    pub(crate) fn parse_text(&mut self, world: &World, src: &Source, args: &[String], index: usize, selectors: bool) -> R<String> {
+    pub(crate) fn parse_text(&mut self, world: &mut World, src: &Source, args: &[String], index: usize, selectors: bool) -> R<String> {
         let mut out = String::new();
         for (i, a) in args.iter().enumerate().skip(index) {
             if i > index {
@@ -663,6 +665,7 @@ impl Net {
                 out
             }),
             "deop" => (n == 1).then(|| matching(self.ops.keys().map(|k| k.to_string_lossy()).collect())),
+            "scoreboard" => self.sb_suggestions(world, args),
             "banlist" => (n == 1).then(|| m(&["players", "ips"])),
             "pardon" => (n == 1).then(|| matching(self.bans.names())),
             "pardon-ip" => (n == 1).then(|| matching(self.ip_bans.names())),

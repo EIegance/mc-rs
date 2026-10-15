@@ -166,8 +166,9 @@ pub fn load(name: &str) -> Vec<Record> {
         .collect()
 }
 
-/// A golden file read lazily, line by line: `<name>.gz` (gzip-framed, the streamed soak suites) when it exists, else
-/// the plain file. Nothing is kept but the current line.
+/// A golden file read lazily, line by line: the plain file when it exists, else `<name>.gz` (gzip-framed: the streamed
+/// soak suites, and goldens compressed to save disk on the VMs). The plain file wins as in `load`, so a fresh capture
+/// is never shadowed by an older compressed copy. Nothing is kept but the current line.
 pub struct Lines {
     reader: Box<dyn std::io::BufRead + Send>,
     line: usize,
@@ -176,8 +177,8 @@ pub struct Lines {
 
 impl Lines {
     pub fn open(name: &str) -> Lines {
-        let gz = path(&format!("{name}.gz"));
-        let p = if gz.exists() { gz } else { path(name) };
+        let plain = path(name);
+        let p = if plain.exists() { plain } else { path(&format!("{name}.gz")) };
         let f = std::fs::File::open(&p).unwrap_or_else(|e| {
             panic!(
                 "cannot read golden file {} ({e}). Generate it with: python -I tools/scripts/oracle.py",

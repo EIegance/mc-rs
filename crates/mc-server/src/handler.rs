@@ -107,8 +107,8 @@ impl Net {
                 self.send(idx, tick, &mc_net::packets::MapData { type_: mc_core::world::maps::FILLED_MAP as i16, id, data: Some(data) });
             }
         }
-        let (health, food, saturation, xp, xp_progress, xp_level) = match &world.entity_map[&eid] {
-            Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level),
+        let (health, food, saturation, xp, xp_progress, xp_level, absorption) = match &world.entity_map[&eid] {
+            Entity::Player(p) => (p.living.health, p.food_level, p.saturation, p.xp, p.xp_progress, p.xp_level, p.living.absorption),
             _ => unreachable!(),
         };
         let sp = &mut self.players[idx];
@@ -119,7 +119,14 @@ impl Net {
             self.send(idx, tick, &PlayerHealth { health, hunger: food, saturation });
         }
         let sp = &mut self.players[idx];
-        // (the HEALTH scoreboard criterion: no objectives)
+        // the health criterion: health + absorption changed, every `health` objective takes the new value
+        if health + absorption != sp.complete_health {
+            sp.complete_health = health + absorption;
+            let name = sp.name.clone();
+            world.sb_player_health(&name, health, absorption);
+            self.drain_entity_events(world);
+        }
+        let sp = &mut self.players[idx];
         if xp != sp.last_sent_xp {
             sp.last_sent_xp = xp;
             self.send(idx, tick, &PlayerXp { levelProgress: xp_progress, xp, level: xp_level });

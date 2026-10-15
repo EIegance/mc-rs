@@ -135,6 +135,8 @@ impl Net {
         };
         let pitch = p.living.pitch;
         World::set_position_and_angles(&mut p.base, &mut p.living, nx, y, nz, yaw, pitch);
+        // (the mobs of this world that hold the player see the same object, alive, at the new coordinates)
+        world.ghost_changed_dimension(old, (nx, y, nz));
         // the placing: the destination takes the player (the coordinates clamped as ints), its forcer finds or builds a portal
         let cx = (nx as i32).clamp(-29999872, 29999872) as f64;
         let cz = (nz as i32).clamp(-29999872, 29999872) as f64;

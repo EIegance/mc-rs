@@ -114,8 +114,8 @@ impl World {
     /// The loop body of `PotionEntity.onCollision` for one living entity.
     fn potion_affect(&mut self, id: u64, thrower: Option<u64>, effects: &[PotionEffect], prox: f64) {
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
             _ => panic!("a potion thrown by something other than a player or a mob is not ported"),
         });
         let is_player = matches!(self.entity_map.get(&id), Some(Entity::Player(_)));

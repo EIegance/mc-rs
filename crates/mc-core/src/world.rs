@@ -42,6 +42,7 @@ mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
 mod hazards;
+mod sb;
 pub mod storage;
 mod prefetch;
 pub mod mining;
@@ -80,6 +81,7 @@ mod portal;
 mod nether_mobs;
 mod the_end;
 mod dragon;
+mod wither;
 pub use portal::PortalSubject;
 pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
@@ -309,6 +311,8 @@ pub enum EntityEvent {
     /// `ServerWorld.addGlobalEntity(lightning)`: an `AddGlobalEntityPacket` (type 1) to the players of the dimension
     /// within 512 blocks.
     GlobalEntity { network_id: i32, x: f64, y: f64, z: f64 },
+    /// `ServerScoreboard`: the oldest packet of [`World::scoreboard_packets`] goes to every player (D226).
+    Scoreboard,
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -490,10 +494,16 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
+    /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
+    pub explosion_charged_skull: bool,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
+    /// `World.scoreboard` (every dimension's world shares it: see `SharedStatics`) and the packets of it that the server
+    /// has not sent yet (`EntityEvent::Scoreboard`).
+    pub scoreboard: crate::scoreboard::Scoreboard,
+    pub scoreboard_packets: std::collections::VecDeque<crate::scoreboard::SbPacket>,
     /// The tags of the equipment stacks whose `EntityEvent::Equipment` the server has not sent yet.
     pub equipment_tags: std::collections::VecDeque<NbtCompound>,
     /// `ServerWorld.allPlayersSleeping`.
@@ -593,6 +603,8 @@ pub struct World {
     /// The display names of entities taken out of the entity map while they act (a mob in thorns armour that is being hurt;
     /// D197): the death message and the damage records look the attacker up by id.
     pub acting_names: Vec<(u64, &'static str)>,
+    /// The raw names of the players that are out of the entity map while they attack (the scoreboard's kill counts).
+    pub acting_player_names: Vec<(u64, String)>,
     /// The flint-and-steel dispense behaviour's `ignited` and the dye behaviour's `dyed` (fields of the registry's single
     /// instances: a failure clears them for good).
     pub dispense_ignited: bool,
@@ -655,8 +667,15 @@ pub struct World {
     /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
+    /// The last state of the players and mobs that left the world (the Java object a goal / a village / a fireball still
+    /// holds: `removed` as `setDead` left it, health, box and eye height intact, the position of its last tick).
+    /// Bounded: when it outgrows [`GHOST_LIMIT`] the oldest quarter is forgotten.
+    pub(super) ghosts: HashMap<u64, crate::entity::Entity>,
+    pub(super) ghost_order: std::collections::VecDeque<u64>,
     /// The display names of the mobs that left the world (the damage source of an arrow they shot names them; D222).
     pub(super) removed_names: HashMap<u64, &'static str>,
+    /// `getEyeHeight()` of the entities that left the world (0 for what is not a living entity).
+    pub(super) removed_eyes: HashMap<u64, f32>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -769,8 +788,11 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
+            explosion_charged_skull: false,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
+            scoreboard: crate::scoreboard::Scoreboard::new(),
+            scoreboard_packets: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,
             calendar: (1, 1),
@@ -814,6 +836,7 @@ impl World {
             item_random: None,
             enchant_random: None,
             acting_names: Vec::new(),
+            acting_player_names: Vec::new(),
             dispense_ignited: true,
             pending_ambient: Vec::new(),
             pending_rocket_items: Vec::new(),
@@ -830,7 +853,10 @@ impl World {
             player_names: HashMap::new(),
             killer_random: None,
             removed_positions: HashMap::new(),
+            ghosts: HashMap::new(),
+            ghost_order: std::collections::VecDeque::new(),
             removed_names: HashMap::new(),
+            removed_eyes: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),
