@@ -193,6 +193,8 @@ pub struct Net {
     pub cheats: bool,
     pub single_user: String,
     pub allow_commands: bool,
+    /// `MinecraftServer.areCommandBlocksEnabled()` (`enable-command-block`): the `MC|AdvCdm` editor works only with it.
+    pub command_blocks: bool,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
     pub(crate) registry: Option<Box<commands::Registry>>,
     pub lang: commands::Lang,
@@ -293,6 +295,7 @@ impl Net {
             cheats: false,
             single_user: String::new(),
             allow_commands: false,
+            command_blocks: false,
             registry: None,
             lang: commands::Lang::default(),
             console_lines: Vec::new(),

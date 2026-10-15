@@ -683,9 +683,16 @@ impl Net {
             Some(Entity::PathMob(m)) => {
                 let h = m.living.horse.as_ref().expect("a horse");
                 assert!(h.flag(8) == (h.inventory.len() == 17), "a horse menu over a chest that does not fit the animal is not ported");
-                assert!(h.htype <= 2, "the menu of a zombie or skeleton horse is not ported");
+                // HorseBaseEntity.getName: the custom name, else the kind's (an unknown type is a horse)
                 let name = if m.living.custom_name.to_string().is_empty() {
-                    ["Horse", "Donkey", "Mule"][h.htype as usize].to_string()
+                    match h.htype {
+                        1 => "Donkey",
+                        2 => "Mule",
+                        3 => "Zombie Horse",
+                        4 => "Skeleton Horse",
+                        _ => "Horse",
+                    }
+                    .to_string()
                 } else {
                     m.living.custom_name.to_string()
                 };

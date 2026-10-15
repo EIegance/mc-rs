@@ -424,6 +424,7 @@ fn main() {
         net.default_game_mode = level.game_type;
         net.hardcore = level.hardcore;
         net.op_level = s.op_permission_level;
+        net.command_blocks = s.enable_command_block;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

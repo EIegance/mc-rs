@@ -528,7 +528,7 @@ impl Net {
                     return self.book_payload(world, idx, p.data.as_deref(), ch == "MC|BSign");
                 }
                 if ch == "MC|AdvCdm" {
-                    panic!("the {ch} plugin channel is not ported");
+                    return self.command_block_payload(world, idx, p.data.as_deref());
                 }
                 return;
             }

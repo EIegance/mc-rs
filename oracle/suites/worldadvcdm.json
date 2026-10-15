@@ -1,0 +1,3 @@
+{"worldadvcdm": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 36 advcdm", "boot": true,
+                "spawn-animals": "true", "spawn-monsters": "false", "enable-command-block": "true",
+                "op-permission-level": "2"}}
