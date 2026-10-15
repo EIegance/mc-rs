@@ -10,8 +10,7 @@ their primer is `.claude/agents/porter.md`.
 | Tooling / docs / scripts with unit tests, driving VM jobs (mutation runs, captures), log or mutant triage, doc rows | `triage`, or `porter` with `model: haiku` | Haiku | exact paths + expected output in the brief |
 | Mechanical port guarded by an existing oracle test (drop rows, placement parity, no-op audits) | `porter`, `model: haiku` | Haiku | needs a test that already catches mistakes |
 | A port slice with a new scenario + golden, a client scene, a bug from a play test | `porter` | Sonnet | the default for real work |
-| Spec of an ordering-heavy slice; a divergence one porter could not fix; review of a large / subtle diff; a periodic project review | `architect` | Opus | spec or review only, no porting; ~3 Sonnets of cost |
-| A divergence that survived two architect attempts | `fable` | Fable | rare, with the full record of what was tried |
+| Spec of an ordering-heavy slice; a divergence a porter could not fix; review of a large / subtle diff; refining the code base; performance work; a periodic project review | `architect` | Opus | ~3 Sonnets of cost: runs instead of other agents, not on top. Never Fable (user, 2026-10-15) |
 
 - The coordinator (Opus) specs, reviews one-line results, lands and pushes. It does not investigate or port itself;
   anything longer than a few tool calls goes to an agent.
