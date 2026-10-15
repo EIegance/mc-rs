@@ -342,6 +342,7 @@ impl Remote {
                     };
                     self.note(format!("logged in: entity {} mode {} dimension {} difficulty {}", info.entity_id, info.game_mode, info.dimension, info.difficulty));
                     self.phase = Phase::Play;
+                    self.entities.own_id = Some(info.entity_id);
                     self.login = Some(info.clone());
                     let s = self.settings.clone();
                     // handleLogin: syncClientSettings, then the brand
@@ -528,6 +529,9 @@ impl Remote {
             39 => {
                 let p: AttachEntity = raw.parse();
                 if p.r#type == 0 {
+                    // handleAttachEntity: `startRiding` of any entity the client has, the player's own mount reaches the game
+                    let own = self.login.as_ref().map_or(-1, |l| l.entity_id);
+                    self.entities.attach(p.id, p.attachedId, own);
                     ev.push(Event::Attach { rider: p.id, vehicle: p.attachedId });
                 }
             }
