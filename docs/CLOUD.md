@@ -51,18 +51,18 @@ python3 -I tools/scripts/mutate.py tests/mutants/D203.py --test mc-server/oracle
 
 ## Timings and disk use
 
-The timings are from the first cloud run (to fill). The sizes are the local Windows sizes.
+Timings and sizes are from the first cloud run on Ubuntu (Oracle Cloud, 20 vCPU), 2026-10-14. The mutation wall times are in `docs/MUTANTS_VM.md`.
 
 | Step | Time | Disk |
 |---|---|---|
-| Rust (rustup, minimal profile, stable) | ? | ~1.4 GB locally (incl. registry + sccache binary) |
-| Zulu 8 / Zulu 17 | ? | ~195 MB / ~300 MB |
-| `fetch` (jars, libraries, legacy assets) | ? | ~280 MB (assets 257 MB; the probes do not need them) |
-| `mappings`, `tools` | ? | ~4 MB |
-| `remap` | ? | ~65 MB (`reference/jars`) |
-| capture bowench + boltmix + thornsmm (`-j 4`, twice each) | ? | 214 MB goldens (69-74 MB each) + the reruns in `oracle/build` |
-| `cargo test --release` of the 3 tests (cold build) | ? | several GB `target/` |
-| D203 mutation run (55 mutants, `--recheck`) | ? | one target dir per worktree: up to ~11 GB each locally after many runs |
+| Rust (rustup, minimal profile, stable) | 8 s | 1.4 GB on the VM (`tools/rust`) |
+| Zulu 8 / Zulu 17 | 4 s / 6 s | 528 MB on the VM (`tools/jdk`, both) |
+| `fetch` (jars, libraries, legacy assets) | 17 s | 279 MB on the VM (`vendor-private`) |
+| `mappings`, `tools` | 8 s / 5 s | 48 MB on the VM (`reference`) |
+| `remap` | 12 s | included in `reference` above |
+| capture bowench + boltmix + thornsmm (`-j 4`, twice each) | 12 s | 205 MB goldens on the VM (`oracle/golden`, 69-75 MB each); 2.8 GB after the later suites |
+| `cargo test --release` of the 3 tests (cold build) | 35 s (pilot, compile included) | 351 MB `target/` |
+| D203 mutation run (55 mutants, `--recheck`, `-n 4`) | 440 s | `mcwt` 11 GB (`du`, mid-backlog, all worktrees) |
 
 Mutation worktrees go to `<checkout>/../mcwt/w<N>` with `target<N>` next to them (`$MCR_WT` overrides). Reports go to
 `<that dir>/reports/<list>-<timestamp>/`. The heavy-run lock slots are in `/tmp/mcwt-locks` (`MCR_LOCK_DIR`).
