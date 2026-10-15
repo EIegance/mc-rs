@@ -47,7 +47,7 @@ impl World {
         let dy = if self.target_is_living(target) {
             ty + eye as f64 - own_eye
         } else {
-            let max = self.entity_map[&target].base().shape.max_y;
+            let max = self.entity_or_ghost(target).expect("the target").base().shape.max_y;
             (min_y + max) / 2.0 - own_eye
         };
         let h = sqrt_d(dx * dx + dz * dz) as f64;
@@ -58,7 +58,7 @@ impl World {
     }
 
     fn target_is_living(&self, id: u64) -> bool {
-        matches!(self.entity_map.get(&id), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)))
+        matches!(self.entity_or_ghost(id), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)))
     }
 
     /// `World.findPath(entity, target, 16.0F, true, false, false, true)`.
@@ -582,9 +582,9 @@ impl World {
         }
         if !e.removed && l.health > 0.0 {
             if let Some(t) = m.walk_target {
-                let is_player = matches!(self.entity_map.get(&t), Some(Entity::Player(_)));
+                let is_player = matches!(self.entity_or_ghost(t), Some(Entity::Player(_)));
                 let (dx, dy, dz) = {
-                    let b = self.entity_map.get(&t).unwrap_or_else(|| panic!("an enderman's walk target that left the world (a creeper that exploded) is not ported")).base();
+                    let b = self.entity_or_ghost(t).unwrap_or_else(|| panic!("an enderman's walk target that was never in the world")).base();
                     (b.x - e.x, b.y - e.y, b.z - e.z)
                 };
                 let d2 = dx * dx + dy * dy + dz * dz;

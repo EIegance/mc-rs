@@ -464,12 +464,15 @@ impl World {
         }
         l.damaged_swing_dir = 0.0;
         if let Some(a) = attacker {
-            // setAttacker; a player: playerHitTimer 100, attackingPlayer
-            l.attacker = Some(a.id);
-            l.last_attacked_time = e.ticks;
-            if l.is_villager {
-                // VillagerEntity.setAttacker
-                w.villager_set_attacker(e, l, a);
+            // setAttacker (`attacker instanceof LivingEntity`: a fireball with no shooter is its own attacker, and is not one);
+            // a player: playerHitTimer 100, attackingPlayer
+            if !matches!(w.entity_or_ghost(a.id), Some(Entity::Fireball(_))) {
+                l.attacker = Some(a.id);
+                l.last_attacked_time = e.ticks;
+                if l.is_villager {
+                    // VillagerEntity.setAttacker
+                    w.villager_set_attacker(e, l, a);
+                }
             }
             if a.player {
                 l.player_hit_timer = 100;
@@ -636,7 +639,7 @@ impl World {
 
     /// Whether the entity is alive (`isAlive`: in the world, not removed, health above 0 for living ones).
     pub(super) fn entity_alive(&self, id: u64) -> bool {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => !p.base.removed && p.living.health > 0.0,
             Some(Entity::PathMob(m)) => !m.base.removed && m.living.health > 0.0,
             Some(Entity::Bat(b)) => !b.base.removed && b.living.health > 0.0,
@@ -2822,9 +2825,9 @@ impl World {
                 }
                 Goal::AnimalBreed { speed, mate, timer } => {
                     let id = mate.expect("active with a mate");
-                    let (x, y, z, min_y, eye) = match self.entity_map.get(&id) {
+                    let (x, y, z, min_y, eye) = match self.entity_or_ghost(id) {
                         Some(Entity::PathMob(o)) => (o.base.x, o.base.y, o.base.z, o.base.shape.min_y, o.living.eye_height(&o.base)),
-                        _ => panic!("a mate that left the world is not ported"),
+                        _ => panic!("a mate that was never in the world"),
                     };
                     // setLookatValues(mate, 10, 40); moveTo(mate) every tick; after 60 ticks within 3 the child
                     look.look_at(x, y + eye as f64, z, 10.0, ax.pitch_speed());
@@ -2841,7 +2844,7 @@ impl World {
                     if *delay <= 0 {
                         *delay = 10;
                         let id = parent.expect("active with a parent");
-                        let o = self.entity_map[&id].base();
+                        let o = self.entity_or_ghost(id).expect("the parent").base();
                         let target = (o.x, o.shape.min_y, o.z);
                         let s = *speed;
                         self.nav_move_to_entity(e, l, nav, target, s, ax.safe_fall);
@@ -2911,7 +2914,7 @@ impl World {
                 Goal::HorseBond { .. } => self.horse_bond_tick(e, l),
                 Goal::ProjectileAttack { target, ticks_until_next_attack, speed, seen_target_ticks, min_cooldown, max_cooldown, attack_range } => {
                     let t = target.expect("active with a target");
-                    let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that left the world is not ported");
+                    let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that was never in the world");
                     let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
                     let d = dx * dx + dy * dy + dz * dz;
                     let sees = self.mob_can_see(e, l, t);
@@ -2952,7 +2955,7 @@ impl World {
                 Goal::CreeperIgnite { target } => match *target {
                     None => l.creeper_dir = -1,
                     Some(t) => {
-                        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that left the world is not ported");
+                        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that was never in the world");
                         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
                         l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
                     }
@@ -3012,7 +3015,7 @@ impl World {
             return true;
         }
         let Some(t) = ax.attack_target else { return false };
-        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that left the world is not ported");
+        let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that was never in the world");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
         dx * dx + dy * dy + dz * dz < 9.0
     }
@@ -3034,9 +3037,9 @@ impl World {
 
     /// A player's x, y, z and box bottom (the one in the world; the goals keep players by id).
     pub(super) fn player_state(&self, id: u64) -> (f64, f64, f64, f64) {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z, p.base.shape.min_y),
-            _ => panic!("a goal following a player who left the world is not ported"),
+            _ => panic!("a goal following a player that was never in the world"),
         }
     }
 
@@ -3122,7 +3125,7 @@ impl World {
     /// of 1 to 7.
     fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
         let mut child = if ax.kind == MobKind::Horse {
-            let Some(Entity::PathMob(mate_mob)) = self.entity_map.get(&mate).cloned() else { panic!("the mate of a horse left the world") };
+            let Some(Entity::PathMob(mate_mob)) = self.entity_or_ghost(mate).cloned() else { panic!("the mate of a horse was never in the world") };
             self.horse_make_child(l, &mate_mob)
         } else {
             self.new_animal(ax.kind, 0.0, 0.0, 0.0)
@@ -3145,7 +3148,7 @@ impl World {
                 _ => unreachable!(),
             };
             let mine = 15 - color(&l.loot);
-            let theirs = match self.entity_map.get(&mate) {
+            let theirs = match self.entity_or_ghost(mate) {
                 Some(Entity::PathMob(o)) => 15 - color(&o.living.loot),
                 _ => unreachable!(),
             };
@@ -3165,12 +3168,12 @@ impl World {
         }
         ax.age = 6000;
         l.baby = false;
-        if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&mate) {
+        if let Some(Entity::PathMob(o)) = self.entity_or_ghost_mut(mate) {
             o.age = 6000;
             o.living.baby = false;
         }
         ax.in_love = 0;
-        if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&mate) {
+        if let Some(Entity::PathMob(o)) = self.entity_or_ghost_mut(mate) {
             o.in_love = 0;
         }
         let PathMob { base, living, age, kind, .. } = &mut child;
@@ -3392,14 +3395,14 @@ impl World {
             }
             Goal::AnimalBreed { mate, timer, .. } => {
                 let m = mate.expect("started with a mate");
-                self.entity_alive(m) && matches!(self.entity_map.get(&m), Some(Entity::PathMob(o)) if o.in_love > 0) && *timer < 60
+                self.entity_alive(m) && matches!(self.entity_or_ghost(m), Some(Entity::PathMob(o)) if o.in_love > 0) && *timer < 60
             }
             Goal::FollowParent { parent, .. } => {
                 let p = parent.expect("started with a parent");
                 if !self.entity_alive(p) {
                     return false;
                 }
-                let o = self.entity_map[&p].base();
+                let o = self.entity_or_ghost(p).expect("the parent").base();
                 let (dx, dy, dz) = (e.x - o.x, e.y - o.y, e.z - o.z);
                 let d = dx * dx + dy * dy + dz * dz;
                 !(d < 9.0) && !(d > 256.0)
@@ -3408,9 +3411,9 @@ impl World {
             Goal::Tempt { player, target, look, scared, .. } => {
                 if *scared {
                     let pid = player.expect("started with a player");
-                    let (px, py, pz, ppitch, pyaw) = match self.entity_map.get(&pid) {
+                    let (px, py, pz, ppitch, pyaw) = match self.entity_or_ghost(pid) {
                         Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z, p.living.pitch, p.base.yaw),
-                        _ => panic!("a goal following a player who left the world is not ported"),
+                        _ => panic!("a goal following a player that was never in the world"),
                     };
                     let (dx, dy, dz) = (e.x - px, e.y - py, e.z - pz);
                     if dx * dx + dy * dy + dz * dz < 36.0 {

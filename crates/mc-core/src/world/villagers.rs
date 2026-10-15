@@ -515,11 +515,11 @@ impl World {
             Goal::VillagerMating { mate, breed_timer, .. } => {
                 *breed_timer -= 1;
                 let m = mate.expect("active with a mate");
-                let Some((mx, my, mz, eye, min_y, _)) = self.target_body(m) else { panic!("a mate that left the world is not ported") };
+                let Some((mx, my, mz, eye, min_y, _)) = self.target_body(m) else { panic!("a mate that was never in the world") };
                 look.look_at(mx, my + eye as f64, mz, 10.0, 30.0);
                 if self.sq_dist_to_id(e, m) > 2.25 {
                     self.nav_move_to_entity(e, l, nav, (mx, min_y, mz), 0.25, ax.safe_fall);
-                } else if *breed_timer == 0 && matches!(self.entity_map.get(&m), Some(Entity::PathMob(o)) if o.vil.mating) {
+                } else if *breed_timer == 0 && matches!(self.entity_or_ghost(m), Some(Entity::PathMob(o)) if o.vil.mating) {
                     self.villager_breed(e, l, ax, m);
                 }
                 if l.random.next_int_bounded(35) == 0 {
@@ -530,7 +530,7 @@ impl World {
                 *countdown -= 1;
                 if let Some(t) = *target {
                     if self.sq_dist_to_id(e, t) > 4.0 {
-                        let o = self.entity_map[&t].base();
+                        let o = self.entity_or_ghost(t).expect("the entity").base();
                         let (tx, ty, tz) = (o.x, o.shape.min_y, o.z);
                         let s = *speed;
                         self.nav_move_to_entity(e, l, nav, (tx, ty, tz), s, ax.safe_fall);
@@ -561,13 +561,18 @@ impl World {
         Self::mob_initialize(&mut child);
         child.vil.profession = self.random.next_int_bounded(5);
         // (the mate is not the entity ticking: its own state changes in the world)
-        let Some(Entity::PathMob(mut o)) = self.entity_map.get(&mate).cloned() else { panic!("a mate that left the world is not ported") };
+        let Some(Entity::PathMob(mut o)) = self.entity_or_ghost(mate).cloned() else { panic!("a mate that was never in the world") };
         {
             let PathMob { base, living, age, kind, .. } = &mut o;
             let k = *kind;
             self.set_breeding_age(base, living, k, age, 6000);
         }
-        self.entity_map.insert(mate, Entity::PathMob(o));
+        if self.entity_map.contains_key(&mate) {
+            self.entity_map.insert(mate, Entity::PathMob(o));
+        } else {
+            // (a mate that left the world: the object the goal holds changes, nothing else sees it)
+            self.ghosts.insert(mate, Entity::PathMob(o));
+        }
         let mut age = ax.age;
         self.set_breeding_age(e, l, MobKind::Villager, &mut age, 6000);
         ax.age = age;

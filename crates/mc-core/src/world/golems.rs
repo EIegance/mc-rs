@@ -58,7 +58,7 @@ impl World {
         let mut best = f64::MAX;
         let mut found = None;
         for &(id, _) in &self.villages.arena[v].attackers {
-            let Some(o) = self.entity_map.get(&id) else { panic!("an attacker of a village that left the world before the village noticed is not ported") };
+            let Some(o) = self.entity_or_ghost(id) else { panic!("an attacker of a village that was never in the world") };
             let o = o.base();
             let d = dist_sq(e, o.x, o.y, o.z);
             if !(d > best) {
@@ -114,7 +114,7 @@ impl World {
                 if a.player {
                     let name = self.player_name_of(a.id);
                     self.villages.arena[v].update_reputation(&name, -2);
-                } else if matches!(self.entity_map.get(&a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
+                } else if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
                     self.villages.arena[v].stop_mating();
                 }
             }
@@ -390,9 +390,9 @@ impl World {
             Goal::IronGolemLook { countdown, .. } => *countdown > 0,
             Goal::FollowGolem { golem, .. } => {
                 let g = golem.expect("started with a golem");
-                match self.entity_map.get(&g) {
+                match self.entity_or_ghost(g) {
                     Some(Entity::PathMob(g)) => g.vil.golem_looking_ticks > 0,
-                    _ => panic!("a golem that left the world while a villager follows it is not ported"),
+                    _ => panic!("a golem that was never in the world while a villager follows it"),
                 }
             }
             other => unreachable!("{other:?} is not a golem goal"),
@@ -453,7 +453,8 @@ impl World {
                 let g = golem.expect("active with a golem");
                 let (x, y, z, eye, min_y, _) = self.target_body(g).expect("a followed golem is a living body");
                 look.look_at(x, y + eye as f64, z, 30.0, 30.0);
-                let looking = match self.entity_map.get(&g) {
+                // (a golem that left the world is still the object the goal holds)
+                let looking = match self.entity_or_ghost(g) {
                     Some(Entity::PathMob(o)) => o.vil.golem_looking_ticks,
                     _ => unreachable!(),
                 };
@@ -463,7 +464,7 @@ impl World {
                 }
                 if *following && dist_sq(e, x, y, z) < 4.0 {
                     // golem.setLookingAtVillager(false)
-                    let nid = if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&g) {
+                    let nid = if let Some(Entity::PathMob(o)) = self.entity_or_ghost_mut(g) {
                         o.vil.golem_looking_ticks = 0;
                         o.base.network_id
                     } else {

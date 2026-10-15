@@ -649,6 +649,11 @@ pub struct World {
     /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
+    /// The last state of the players and mobs that left the world (the Java object a goal / a village / a fireball still
+    /// holds: `removed` as `setDead` left it, health, box and eye height intact, the position of its last tick).
+    /// Bounded: when it outgrows [`GHOST_LIMIT`] the oldest quarter is forgotten.
+    pub(super) ghosts: HashMap<u64, crate::entity::Entity>,
+    pub(super) ghost_order: std::collections::VecDeque<u64>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -820,6 +825,8 @@ impl World {
             player_names: HashMap::new(),
             killer_random: None,
             removed_positions: HashMap::new(),
+            ghosts: HashMap::new(),
+            ghost_order: std::collections::VecDeque::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

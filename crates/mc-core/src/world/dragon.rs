@@ -235,9 +235,9 @@ impl World {
 
     /// The target player's `x`, `z` and `shape.minY`.
     fn dragon_target_position(&self, id: u64) -> (f64, f64, f64) {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(e) => (e.base().x, e.base().z, e.base().shape.min_y),
-            None => panic!("an ender dragon whose target left the world is not ported"),
+            None => panic!("an ender dragon whose target was never in the world"),
         }
     }
 

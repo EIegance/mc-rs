@@ -47,3 +47,25 @@ fn enddragon_matches_oracle() {
     assert!(dead && portal && egg && back, "dead {dead}, portal {portal}, egg {egg}, back {back}");
     eprintln!("enddragon: {total} packets in 300 ticks identical");
 }
+
+/// `worldleftdragon` (ScenarioLeftdragon, D22x): the player dies in the End and respawns in the overworld; the dragon's target is
+/// the object of a player that left the world. IGNORED: the first difference is not about the dragon (before it holds a stale
+/// target) but the overworld after the respawn from the End: tick 83, 47 pending scheduled ticks against the original's 40
+/// (a death in the End is not covered by another test; D22x records it).
+#[test]
+#[ignore = "death in the End and the respawn into the overworld differ at tick 83 (scheduled ticks); see D22x"]
+fn leftdragon_matches_oracle() {
+    let total = run_end(
+        "worldleftdragon.golden",
+        140,
+        &mut |run, t| {
+            let kills: Vec<_> = run.records.iter().filter(|r| r.op == "pkill" && r.v(0).i() == t).cloned().collect();
+            for r in kills {
+                let idx = run.idx;
+                assert_eq!(run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0), r.v(1).z(), "tick {t}: the damage is taken");
+            }
+        },
+        &mut |_run, _t| {},
+    );
+    eprintln!("leftdragon: {total} packets in 140 ticks identical");
+}
