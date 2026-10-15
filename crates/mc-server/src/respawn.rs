@@ -79,6 +79,8 @@ impl Net {
         p.ender_items = ender_items;
         sp.last_sent_xp = -1;
         sp.last_health = -1.0;
+        // (a new ServerPlayerEntity: completeHealth starts over)
+        sp.complete_health = f32::from_bits(1);
         sp.last_hunger = -1;
         let keep_inventory = !alive && world.game_rules.get_bool("keepInventory");
         if alive {

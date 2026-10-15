@@ -138,7 +138,7 @@ pub(super) fn bat_name(b: &crate::entity::BatEntity) -> &'static str {
 }
 
 impl World {
-    /// `Entity.getDisplayName()` of the entity `id` (a mob or a player; no scoreboard teams exist).
+    /// `Entity.getDisplayName()` of the entity `id` (a mob or a player: a player's has its team's prefix and suffix).
     fn attacker_name(&self, id: u64) -> &'static str {
         if let Some((_, n)) = self.acting_names.iter().rev().find(|(i, _)| *i == id) {
             return n;
@@ -149,7 +149,7 @@ impl World {
             Some(Entity::PathMob(c)) => mob_name(c.kind),
             Some(Entity::Bat(b)) if !b.living.custom_name.is_empty() => intern_name(&b.living.custom_name.to_string()),
             Some(Entity::Bat(_)) => "Bat",
-            Some(Entity::Player(pl)) => intern_name(&pl.name),
+            Some(Entity::Player(pl)) => intern_name(&self.player_display_name(&pl.name)),
             other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
         }
     }
@@ -434,7 +434,7 @@ impl World {
         }
         // (a player attacker: its display name; the acting attacker of a blow is out of the entity map, it carries its name)
         let attacker = source.attacker().map(|id| match (source, self.entity_map.get(&id)) {
-            (PlayerDamage::Player { name, .. }, _) => (name, true, true),
+            (PlayerDamage::Player { name, .. }, _) => (intern_name(&self.player_display_name(name)), true, true),
             (_, Some(Entity::Player(_))) => (self.attacker_name(id), true, true),
             _ => (self.attacker_name(id), true, false),
         });
@@ -490,6 +490,8 @@ impl World {
         let acting = source.attacker() == Some(k) && source.attacker_is_player();
         if acting || matches!(self.entity_map.get(&k), Some(Entity::Player(_))) {
             self.entity_notify(EntityEvent::Stat { player: k, stat: 2024, amount: 1 });
+            // the totalKillCount and playerKillCount objectives
+            self.sb_take_kill_score(k, true);
         }
     }
 

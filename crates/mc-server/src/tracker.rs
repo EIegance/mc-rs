@@ -721,6 +721,13 @@ impl Net {
                     self.send(i, tick, &mc_net::packets_gen::WorldEvent { event, data, x, y, z, global: true });
                 }
             }
+            EntityEvent::Scoreboard => {
+                let p = world.scoreboard_packets.pop_front().expect("the packet of the scoreboard event");
+                let tick = self.ticks;
+                for i in 0..self.players.len() {
+                    self.send_sb_packet(i, tick, &p);
+                }
+            }
             EntityEvent::MiningProgress { id, x, y, z, progress } => self.mining_progress(world, id, x, y, z, progress),
             // (D125 work in progress: nothing emits these yet)
             EntityEvent::Message { player, key } => {
@@ -792,7 +799,7 @@ impl Net {
                 }
             }
             EntityEvent::DeathMessage { key, player, attacker, item } => {
-                let name = self.players.iter().find(|p| p.eid == player).map(|p| p.name.clone()).unwrap_or_default();
+                let name = self.players.iter().find(|p| p.eid == player).map(|p| world.player_display_name(&p.name)).unwrap_or_default();
                 let json = match (attacker, item) {
                     (Some(a), Some(i)) => crate::chat::translatable(key, None, &[&name, a, i]),
                     (Some(a), None) => crate::chat::translatable(key, None, &[&name, a]),

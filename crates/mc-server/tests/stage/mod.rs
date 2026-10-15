@@ -89,6 +89,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
     }
+    // D22x: the identity hash codes of the scoreboard's objectives (the key of a player's score map), by name, in creation order
+    for r in run.records.iter().filter(|r| r.op == "objhash") {
+        let name = String::from_utf16(r.units(1)).expect("an objective name");
+        run.server.world.scoreboard.hash_hints.entry(name).or_default().push_back(r.v(2).i());
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }

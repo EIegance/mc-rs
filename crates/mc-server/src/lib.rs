@@ -94,6 +94,8 @@ pub struct ServerPlayer {
     pub last_hunger: i32,
     pub was_hungry: bool,
     pub last_sent_xp: i32,
+    /// `ServerPlayerEntity.completeHealth` (`Float.MIN_VALUE`): health plus absorption as the `health` criterion last saw it.
+    pub complete_health: f32,
     /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
     pub incoming: Vec<(i32, Vec<u8>)>,
     /// `interactionManager`'s mining state.
@@ -472,6 +474,7 @@ impl Net {
             last_hunger: -99999999,
             was_hungry: true,
             last_sent_xp: -99999999,
+            complete_health: f32::from_bits(1),
             incoming: Vec::new(),
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
@@ -504,10 +507,13 @@ impl Net {
         self.send(idx, tick, &SpawnPoint { x: spawn.0, y: spawn.1, z: spawn.2 });
         self.send(idx, tick, &abilities);
         self.send(idx, tick, &SelectSlot { slot: selected });
-        // (no scoreboard teams or display objectives)
+        // PlayerManager.updateScoreboard: the teams, then the objectives in the display slots
+        for p in world.scoreboard.join_packets() {
+            self.send_sb_packet(idx, tick, &p);
+        }
         self.send_world_info(world, idx, tick);
         // sendSystemMessage(joined): to the players already in the list (not this one yet)
-        let joined = system_message("multiplayer.player.joined", &name);
+        let joined = system_message("multiplayer.player.joined", &world.player_display_name(&name));
         for i in 0..idx {
             self.send_chat(i, tick, &joined);
         }
@@ -574,7 +580,7 @@ impl Net {
     /// `ServerPlayNetworkHandler.onDisconnect` (the connection was lost): everyone is told, then `PlayerManager.remove`.
     pub(crate) fn lost_connection(&mut self, world: &mut World, idx: usize, tick: i32) {
         let name = self.players[idx].name.clone();
-        let left = system_message("multiplayer.player.left", &name);
+        let left = system_message("multiplayer.player.left", &world.player_display_name(&name));
         self.broadcast_chat(tick, &left);
         // remove: the player file is written, the entity is flagged removed and leaves the world's players, the chunk
         // map lets go of it, it leaves the list, the others are told

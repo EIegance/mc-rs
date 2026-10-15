@@ -42,6 +42,7 @@ mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
 mod hazards;
+mod sb;
 pub mod storage;
 mod prefetch;
 pub mod mining;
@@ -309,6 +310,8 @@ pub enum EntityEvent {
     /// `ServerWorld.addGlobalEntity(lightning)`: an `AddGlobalEntityPacket` (type 1) to the players of the dimension
     /// within 512 blocks.
     GlobalEntity { network_id: i32, x: f64, y: f64, z: f64 },
+    /// `ServerScoreboard`: the oldest packet of [`World::scoreboard_packets`] goes to every player (D22x).
+    Scoreboard,
 }
 
 /// What an `ExplosionPacket` carries: the position, the power, the destroyed blocks and the velocity change of each
@@ -494,6 +497,10 @@ pub struct World {
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
     pub explosions: std::collections::VecDeque<ExplosionRecord>,
+    /// `World.scoreboard` (every dimension's world shares it: see `SharedStatics`) and the packets of it that the server
+    /// has not sent yet (`EntityEvent::Scoreboard`).
+    pub scoreboard: crate::scoreboard::Scoreboard,
+    pub scoreboard_packets: std::collections::VecDeque<crate::scoreboard::SbPacket>,
     /// The tags of the equipment stacks whose `EntityEvent::Equipment` the server has not sent yet.
     pub equipment_tags: std::collections::VecDeque<NbtCompound>,
     /// `ServerWorld.allPlayersSleeping`.
@@ -590,6 +597,8 @@ pub struct World {
     /// The display names of entities taken out of the entity map while they act (a mob in thorns armour that is being hurt;
     /// D197): the death message and the damage records look the attacker up by id.
     pub acting_names: Vec<(u64, &'static str)>,
+    /// The raw names of the players that are out of the entity map while they attack (the scoreboard's kill counts).
+    pub acting_player_names: Vec<(u64, String)>,
     /// The flint-and-steel dispense behaviour's `ignited` and the dye behaviour's `dyed` (fields of the registry's single
     /// instances: a failure clears them for good).
     pub dispense_ignited: bool,
@@ -766,6 +775,8 @@ impl World {
             mob_griefing: true,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
+            scoreboard: crate::scoreboard::Scoreboard::new(),
+            scoreboard_packets: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,
             calendar: (1, 1),
@@ -808,6 +819,7 @@ impl World {
             item_random: None,
             enchant_random: None,
             acting_names: Vec::new(),
+            acting_player_names: Vec::new(),
             dispense_ignited: true,
             pending_ambient: Vec::new(),
             pending_rocket_items: Vec::new(),

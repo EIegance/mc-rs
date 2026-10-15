@@ -346,9 +346,14 @@ impl World {
                         if id == e.id {
                             continue;
                         }
-                        // getEntitiesOfType(mob.getClass(), box): this mob's own class; not on the attacker's team (no teams)
+                        // getEntitiesOfType(mob.getClass(), box): this mob's own class; not on the attacker's team (only a
+                        // tamed pet has one: its owner's)
+                        let same_team = match (self.entity_map.get(&id), l.attacker) {
+                            (Some(Entity::PathMob(o)), Some(a)) => self.pet_in_same_team(&o.tame, a),
+                            _ => false,
+                        };
                         if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&id) {
-                            if o.kind == kind && o.mob.attack_target.is_none() {
+                            if o.kind == kind && o.mob.attack_target.is_none() && !same_team {
                                 Self::wolf_set_attack_target(&mut o.mob, &mut o.tame, o.kind == MobKind::Wolf, l.attacker);
                             }
                         }
