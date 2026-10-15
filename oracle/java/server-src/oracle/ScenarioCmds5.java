@@ -209,8 +209,25 @@ final class ScenarioCmds5 extends CmdBase {
         // ---- a burning primed TNT in the rain (the fizz from its own Random)
         chat(c, 231, "/weather rain 6000");
         if (i == 262) {
+            // a column at least 9 blocks away where it rains on the surface (open sky, a rainy biome)
             double x = Math.floor(c.p.x) + 9.5, z = Math.floor(c.p.z) + 9.5;
             double y = c.world.getSurfaceHeight((int) Math.floor(x), (int) Math.floor(z)) + 1.0;
+            search:
+            for (int d = 9; d < 40; d++) {
+                for (int e = -d; e <= d; e += 2) {
+                    int[][] cand = {{d, e}, {-d, e}, {e, d}, {e, -d}};
+                    for (int[] cd : cand) {
+                        int bx = (int) Math.floor(c.p.x) + cd[0], bz = (int) Math.floor(c.p.z) + cd[1];
+                        int sh = c.world.getSurfaceHeight(bx, bz);
+                        if (c.world.isRaining(bx, sh + 1, bz) && c.world.getBlock(bx, sh, bz) == 0) {
+                            x = bx + 0.5;
+                            z = bz + 0.5;
+                            y = sh + 1.0;
+                            break search;
+                        }
+                    }
+                }
+            }
             net.minecraft.entity.PrimedTntEntity t = new net.minecraft.entity.PrimedTntEntity(c.world, x, y, z, null);
             t.setOnFireFor(5);
             c.world.addEntity(t);
