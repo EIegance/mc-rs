@@ -168,9 +168,21 @@ impl World {
         match e {
             Entity::PathMob(m) => self.animal_tick(m),
             Entity::Item(i) => self.item_tick(i),
-            _ => unreachable!("only mobs and items are carried over"),
+            Entity::Thrown(t) => self.thrown_tick(t),
+            Entity::Arrow(a) => self.arrow_tick(a),
+            _ => unreachable!("only mobs, items, throwables and arrows are carried over"),
         }
         self.portal_resume = false;
+    }
+
+    /// `Entity.baseTick`'s portal step called `changeDimension` for `e` (a throwable, an arrow, ...): the object as it is now
+    /// goes over (its dimension is the destination at once), the caller's flags it removed and ends its tick; the
+    /// transfer follows ([`World::pending_transfers`]).
+    pub(super) fn queue_dimension_change(&mut self, e: Entity) {
+        let to = if self.dimension == -1 { 0 } else { -1 };
+        let mut e = e;
+        e.base_mut().dimension = to;
+        self.pending_transfers.push((e, to));
     }
 
     /// How many chunks are loaded (statistics for the tests).

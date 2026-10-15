@@ -249,7 +249,7 @@ impl Net {
                 let ey = y + o.base.eye_height as f64;
                 o.base.set_position(x, ey, z);
             }
-            _ => unreachable!("only mobs, items and experience orbs are carried over"),
+            _ => unreachable!("only mobs, items and experience orbs are carried over from the End"),
         }
     }
 
@@ -289,19 +289,25 @@ impl Net {
         match &mut old {
             Entity::PathMob(m) => world.portal_on_dimension_changed(m, ox, oy, oz, oyaw),
             Entity::Item(i) => world.portal_on_dimension_changed(i, ox, oy, oz, oyaw),
-            _ => unreachable!("only mobs and items are carried over"),
+            other => world.portal_on_dimension_changed(other, ox, oy, oz, oyaw),
         }
-        // Entities.createSilently + copyNbtFrom: a new entity from the old one's NBT, with its portal cooldown and facing
-        let nbt = mc_core::entity_nbt::write_entity(&old).expect("the entity is written (not removed)");
-        let mut new = world.read_entity(&nbt).expect("the entity reads back");
-        new.base_mut().portal_cooldown = old.base().portal_cooldown;
-        new.base_mut().facing = old.base().facing;
+        // Entities.createSilently + copyNbtFrom: a new entity from the old one's NBT, with its portal cooldown and facing (an
+        // entity with no registry key, an egg, has none: nothing is made)
+        let nbt = mc_core::entity_nbt::write_entity(&old);
+        let new = nbt.map(|nbt| {
+            let mut new = world.read_entity(&nbt).expect("the entity reads back");
+            new.base_mut().portal_cooldown = old.base().portal_cooldown;
+            new.base_mut().facing = old.base().facing;
+            new
+        });
         // (the old object is flagged removed at the end of changeDimension; the destination removes it on its next pass)
         old.base_mut().removed = true;
         if let Some(id) = added {
             world.entity_map.insert(id, old.clone());
         }
-        world.add_existing_entity(new);
+        if let Some(new) = new {
+            world.add_existing_entity(new);
+        }
         self.drain_entity_events(world);
         // changeDimension returns into the entity's base tick, whose world is now the destination (`setWorld(toWorld)`): the
         // rest of the tick runs there, at the position the forcer gave it, flagged removed
@@ -317,15 +323,9 @@ impl Net {
         self.swap_world(world);
     }
 
-    /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch)` of a mob or an item (the pitch it has).
+    /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch)` of the entity (the pitch it has).
     fn place_entity(e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32) {
-        match e {
-            Entity::PathMob(m) => {
-                let pitch = m.pitch();
-                m.place(x, y, z, yaw, pitch);
-            }
-            Entity::Item(i) => i.place(x, y, z, yaw, 0.0),
-            _ => unreachable!("only mobs and items are carried over"),
-        }
+        let pitch = e.pitch();
+        e.place_at(x, y, z, yaw, pitch);
     }
 }

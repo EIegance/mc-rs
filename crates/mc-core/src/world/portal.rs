@@ -56,6 +56,18 @@ impl PortalSubject for crate::entity::ItemEntity {
     }
 }
 
+impl PortalSubject for crate::entity::Entity {
+    fn base_mut(&mut self) -> &mut crate::entity::EntityBase {
+        crate::entity::Entity::base_mut(self)
+    }
+    fn pitch(&self) -> f32 {
+        crate::entity::Entity::pitch(self)
+    }
+    fn place(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        self.place_at(x, y, z, yaw, pitch);
+    }
+}
+
 /// `PortalForcer.PortalPos`: a portal found, remembered with the world time it was last used.
 #[derive(Clone, Debug)]
 pub struct PortalPos {
