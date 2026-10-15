@@ -865,6 +865,25 @@ impl World {
             55 => self.has_solid_top(x, y - 1, z) || below == 89,
             // DiodeBlock.canBePlaced
             93 | 94 | 149 | 150 => self.has_solid_top(x, y - 1, z) && free,
+            // PistonHeadBlock and MovingBlock: never (both canBePlaced overloads)
+            34 | 36 => false,
+            // AprilFoolsChestBlock: always (the cell check is World.canPlace's)
+            95 => true,
+            // FireBlock.canBePlaced: a solid top below or a flammable neighbour
+            51 => self.has_solid_top(x, y - 1, z) || self.fire_has_flammable_neighbor(x, y, z),
+            // DoorBlock.canBePlaced: a solid top below, and both cells free (Block's canBePlaced)
+            64 | 71 => {
+                if y >= 255 {
+                    false
+                } else {
+                    let top = self.get_block(x, y + 1, z);
+                    let top_free = top == 0 || crate::block::by_id(top).is_some_and(|b| b.material.props().replaceable);
+                    self.has_solid_top(x, y - 1, z) && free && top_free
+                }
+            }
+            // PlantBlock.canBePlaced with canBePlacedOn farmland (wheat, carrots, potatoes, stems) or soul sand (nether wart)
+            59 | 141 | 142 | 104 | 105 => free && below == 60,
+            115 => free && below == 88,
             // FlowerPotBlock.canBePlaced
             140 => free && self.has_solid_top(x, y - 1, z),
             // CakeBlock.canBePlaced
@@ -1181,8 +1200,8 @@ impl World {
                 let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
                 self.set_block_metadata(x, y, z, m, 2);
             }
-            // FurnaceBlock.onPlaced
-            61 => {
+            // FurnaceBlock.onPlaced (the lit furnace is the same class)
+            61 | 62 => {
                 let q = quarter & 3;
                 if q == 0 {
                     self.set_block_metadata(x, y, z, 2, 2);
@@ -1287,6 +1306,25 @@ impl World {
             154 => self.name_placed_container(x, y, z, stack),
             // BrewingStandBlock.onPlaced: a custom name
             117 => self.name_placed_container(x, y, z, stack),
+            // CocoaBlock.onPlaced: ((floor(yaw * 4 / 360 + 0.5) & 3) + 0) % 4
+            127 => {
+                self.set_block_metadata(x, y, z, quarter & 3, 2);
+            }
+            // SkullBlock.onPlaced: floor(yaw * 4 / 360 + 2.5) & 3
+            144 => {
+                let m = floor_d((yaw * 4.0f32 / 360.0f32) as f64 + 2.5) & 3;
+                self.set_block_metadata(x, y, z, m, 2);
+            }
+            // CommandBlock.onPlaced: a named item names the block entity (the cast of a missing entity would throw)
+            137 => {
+                if crate::anvil::has_custom_hover_name(stack) {
+                    let name = mc_jvm::JString::from(crate::anvil::custom_hover_name(stack).expect("a name").as_str());
+                    match self.get_block_entity(x, y, z) {
+                        Some(crate::block_entity::BlockEntity::Command { name: n, .. }) => *n = name,
+                        other => panic!("a command block over {other:?} is not ported"),
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1559,6 +1597,7 @@ impl World {
         if y == 255 && b.material.props().solid {
             return false;
         }
+        eprintln!("DBG place {block} at {x} {y} {z} face {face} below {} here {} cb {}", self.get_block(x, y - 1, z), self.get_block(x, y, z), self.can_be_placed(block, x, y, z, face));
         if !self.can_place(block, x, y, z, face, p.base.id) {
             return false;
         }

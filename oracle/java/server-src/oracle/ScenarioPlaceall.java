@@ -40,9 +40,9 @@ final class ScenarioPlaceall extends StageBase {
         }
     }
 
-    /** The cell of slot k: x = px - 8 + 2 * (k % 9), z from the row list. */
-    int sx(int k) { return px - 8 + 2 * (k % 9); }
-    int sz(int k) { return new int[]{pz + 1, pz + 3, pz + 5, pz + 7, pz - 2, pz - 4}[k / 9]; }
+    /** The cell of slot k: four rows of seven (x - 6 .. x + 6, z + 1, z + 3, z - 2, z - 4), then five at z + 5 (the clicks stay within 8 of the feet). */
+    int sx(int k) { return k < 28 ? px - 6 + 2 * (k % 7) : px - 4 + 2 * (k - 28); }
+    int sz(int k) { return k < 28 ? new int[]{pz + 1, pz + 3, pz - 2, pz - 4}[k / 7] : pz + 5; }
     int k;
 
     final java.util.List<int[]> extra = new java.util.ArrayList<int[]>();
@@ -94,21 +94,17 @@ final class ScenarioPlaceall extends StageBase {
         add(141, 0, 60, 7, 1, none);
         add(142, 0, 60, 0, 1, none);
         add(144, 0, -1, 0, 1, 45.0F);
-        add(144, 3, -1, 0, 1, 135.0F);
         add(149, 0, -1, 0, 1, 270.0F);
         add(150, 0, -1, 0, 1, 0.0F);
         // the wrong ground: crops, stem, wart and cane on stone, a door and a cake on a flower-free stone
         add(59, 0, -1, 0, 1, none);
-        add(104, 0, -1, 0, 1, none);
         add(115, 0, -1, 0, 1, none);
-        add(83, 0, -1, 0, 1, none);
-        add(127, 0, 1, 0, 1, none);
-        add(64, 0, 79, 0, 1, none);
     }
 
     void buildStage(Ctx c) {
         for (int[] e : extra) put(c, e[0], e[1], e[2], e[3], e[4]);
         // the water beside the sand of the sugar cane (slot 11)
         put(c, sx(11) + 1, py - 1, sz(11), 9, 0);
+        put(c, sx(11), py - 2, sz(11), 1, 0);
     }
 }
