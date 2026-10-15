@@ -273,8 +273,8 @@ impl World {
             speed *= 0.8;
             e.base.velocity_y *= 0.8;
         }
-        e.base.velocity_x = mc_jvm::strict_trig::cos(angle as f64) * speed;
-        e.base.velocity_z = mc_jvm::strict_trig::sin(angle as f64) * speed;
+        e.base.velocity_x = mc_jvm::java_math::cos(angle as f64) * speed;
+        e.base.velocity_z = mc_jvm::java_math::sin(angle as f64) * speed;
         if e.base.y < e.target.1 {
             e.base.velocity_y += (1.0 - e.base.velocity_y) * 0.015f32 as f64;
         } else {

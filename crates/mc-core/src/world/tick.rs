@@ -448,7 +448,7 @@ impl World {
             f -= 1.0;
         }
         let g = f;
-        let f = 1.0 - ((mc_jvm::strict_trig::cos(f as f64 * std::f64::consts::PI) + 1.0) / 2.0) as f32;
+        let f = 1.0 - ((mc_jvm::java_math::cos(f as f64 * std::f64::consts::PI) + 1.0) / 2.0) as f32;
         g + (f - g) / 3.0
     }
 

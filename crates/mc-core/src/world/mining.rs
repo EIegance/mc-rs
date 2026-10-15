@@ -1660,9 +1660,9 @@ impl World {
         let r = &p.living.random;
         let angle = r.next_float() * pi * 2.0f32;
         let g = 0.02f32 * r.next_float();
-        it.base.velocity_x += mc_jvm::strict_trig::cos(angle as f64) * g as f64;
+        it.base.velocity_x += mc_jvm::java_math::cos(angle as f64) * g as f64;
         it.base.velocity_y += ((r.next_float() - r.next_float()) * 0.1f32) as f64;
-        it.base.velocity_z += mc_jvm::strict_trig::sin(angle as f64) * g as f64;
+        it.base.velocity_z += mc_jvm::java_math::sin(angle as f64) * g as f64;
         self.add_entity_id(Entity::Item(it))
     }
 }

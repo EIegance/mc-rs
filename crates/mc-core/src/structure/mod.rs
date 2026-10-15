@@ -938,8 +938,8 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32) -> Vec<(i32, i
     let mut out = Vec::new();
     for i in 0..3 {
         let d = (1.25 * ring as f64 + random.next_double()) * (distance * ring as f64);
-        let mut x = java_round(mc_jvm::strict_trig::cos(angle) * d) as i32;
-        let mut z = java_round(mc_jvm::strict_trig::sin(angle) * d) as i32;
+        let mut x = java_round(mc_jvm::java_math::cos(angle) * d) as i32;
+        let mut z = java_round(mc_jvm::java_math::sin(angle) * d) as i32;
         if let Some((bx, bz)) = ctx.biome_source.find_biome((x << 4) + 8, (z << 4) + 8, 112, &VALID, &random) {
             x = bx >> 4;
             z = bz >> 4;

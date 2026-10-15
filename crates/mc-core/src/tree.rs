@@ -15,7 +15,7 @@
 use crate::block::{self, Material};
 use crate::math_helper::{self, floor_d};
 use crate::world::World;
-use mc_jvm::{strict_trig, JavaRandom};
+use mc_jvm::{java_math, JavaRandom};
 
 const GRASS: i32 = 2;
 const DIRT: i32 = 3;
@@ -523,9 +523,9 @@ const BROWN_MUSHROOM_BLOCK: i32 = 99;
 /// `LargeOakTreeFeature.MINOR_AXES`.
 const MINOR_AXES: [usize; 6] = [2, 0, 0, 1, 2, 1];
 
-/// `Math.pow(x, 2.0)`: exactly `x * x` on the oracle JVM (D29).
+/// `Math.pow(x, 2.0)`: `x * x` on both platforms (`java_math::pow2`, D29 / D23x).
 fn sq(x: f64) -> f64 {
-    x * x
+    java_math::pow2(x)
 }
 
 /// `Math.abs(int)` (`MIN_VALUE` stays negative).
@@ -620,8 +620,8 @@ impl LargeOakTreeFeature {
                 while k < per_layer {
                     let len = self.branch_length_scale * (shape as f64 * (self.random.next_float() as f64 + 0.328));
                     let angle = self.random.next_float() as f64 * 2.0 * 3.14159;
-                    let bx = floor_d(len * strict_trig::sin(angle) + self.origin[0] as f64 + half);
-                    let bz = floor_d(len * strict_trig::cos(angle) + self.origin[2] as f64 + half);
+                    let bx = floor_d(len * java_math::sin(angle) + self.origin[0] as f64 + half);
+                    let bz = floor_d(len * java_math::cos(angle) + self.origin[2] as f64 + half);
                     let tip = [bx, y, bz];
                     let above = [bx, y + self.foliage_cluster_height, bz];
                     if self.try_branch(world, tip, above) == -1 {

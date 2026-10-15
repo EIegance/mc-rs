@@ -273,7 +273,7 @@ impl World {
         self.dragon_crystal_interaction(c, &mut d);
         let (vx, vz) = (c.base.velocity_x, c.base.velocity_z);
         let wing = 0.2f32 / (sqrt_d(vx * vx + vz * vz) * 10.0f32 + 1.0f32);
-        let wing = wing * (2.0f64.powf(c.base.velocity_y) as f32);
+        let wing = wing * (mc_jvm::java_math::pow(2.0, c.base.velocity_y) as f32);
         if d.restrict_movement {
             d.wing_position += wing * 0.5f32;
         } else {

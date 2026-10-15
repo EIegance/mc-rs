@@ -153,7 +153,7 @@ How it behaves:
   So a green remote verify needs goldens that match the Windows ones; until then use it for everything else (the other 1172 jobs pass) and run the PC verify before pushing.
   - **Explained in D220:** the Linux JDK draws one identity hash fewer on the main thread than Windows; the probe now makes up for it, and
     Linux captures are byte-identical to the Windows goldens (re-capture a suite on the VM with the current probe before trusting its golden there).
-    What is left is genuine Linux JVM math (`Math.sin` / `cos` via x87 for |x| < pi/4, the NaN sign of `%`): `mc_jvm::java_math`, planned.
+    What is left is genuine Linux JVM math (`Math.sin` / `cos` via x87 for |x| < pi/4, the NaN sign of `%`): `mc_jvm::java_math` (D23x) now models both platforms; the suite `javamath2` is captured per machine (`remote.py capture javamath2 --vm gcp|oracle`), Intel and AMD differ in 2 of 126k x87 results, so each VM tests against its own golden.
     Compare one suite between machines without moving goldens: `python -I tools/scripts/golden_diff.py worldcmds3 gcp oracle` (or `local`, `gcp:/dir`).
 - `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
 
