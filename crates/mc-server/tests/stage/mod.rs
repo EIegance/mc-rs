@@ -237,6 +237,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             e.base.on_fire_timer = r.v(4).i() * 20;
             assert!(run.server.add_entity_at(mc_core::entity::Entity::PrimedTnt(e), t));
         }
+        // D208 (fixes2): an arrow the scenario shoots (`arrowat i:tick d:x d:y d:z d:dx d:dy d:dz f:force f:scale`: `dispense`)
+        for r in run.records.iter().filter(|r| r.op == "arrowat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let mut a = mc_core::entity::ArrowEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), run.server.world.entity_randoms);
+            a.dispense(r.v(4).d(), r.v(5).d(), r.v(6).d(), r.v(7).f(), r.v(8).f());
+            assert!(run.server.add_entity_at(Entity::Arrow(a), t));
+        }
         carts::apply(&mut run, t);
         combat::apply(&mut run, t);
         boatfall::apply(&mut run, t);
