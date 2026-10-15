@@ -132,7 +132,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -179,6 +179,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     other => panic!("not a chest: {other:?}"),
                 },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
+                // D208 (cmds5): the fall distance the probe gives the player; a lightning bolt it adds (wbolt i:tick d:x d:y d:z)
+                "fall" => player_mut(&mut run).base.fall_distance = r.v(1).f(),
+                "wbolt" => {
+                    let (x, y, z) = (r.v(1).d(), r.v(2).d(), r.v(3).d());
+                    run.server.world_edit_at(t, |w| w.add_lightning_bolt(x, y, z));
+                }
                 "settime" => run.server.world.day_time = r.v(1).l(),
                 // (an optional last token: the flags, 2 by default)
                 "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), if r.tokens.len() > 6 { r.v(6).i() } else { 2 }),
