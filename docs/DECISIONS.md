@@ -2607,3 +2607,4 @@ Real gap: `block_item_use_on` panicked for the 31 block ids whose item form is a
 - The April Fools chest (95) is added to REMOVABLE / PLACEABLE in world.rs.
 Verified: `oracle_placeall` (worldplaceall, 70 ticks, 1325 packets identical), 33 clicks incl. refusals on wrong ground. Scenario lesson: clicks farther than 8 blocks from the feet are silently ignored by the server, so the grid keeps within 6 in x.
 Not done: the sandbox client's named-container menus (client/src/game.rs).
+Mutants (tests/mutants/D22x_placeall.py, GCP): 10 killed; survivor: the door height limit `y >= 255` (needs a click at y 254; the scenario's floor is at the surface, an equivalent-looking boundary left untested, listed as follow-up); one mutant dropped the use of `top_free` and failed to compile (unused variable lint), so the upper-cell check is not mutation-covered either.
