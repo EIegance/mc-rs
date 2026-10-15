@@ -480,20 +480,11 @@ impl World {
         let mut this_tick = Vec::with_capacity(n);
         for _ in 0..n {
             let first = *self.ticks.first().expect("tick");
-            if !flush && first.0.time > self.time {
+            if !flush && first.time > self.time {
                 break;
             }
-            self.pop_first_tick();
-            let t = first.0;
-            if let Some(at) = self.ticks_at.get_mut(&(t.x, t.y, t.z)) {
-                if let Some(i) = at.iter().position(|&b| blocks_equal(b, t.block)) {
-                    at.remove(i);
-                }
-                if at.is_empty() {
-                    self.ticks_at.remove(&(t.x, t.y, t.z));
-                }
-            }
-            this_tick.push(t);
+            // (the ordered set and the hash set both lose it)
+            this_tick.push(self.ticks.pop_first().expect("tick"));
         }
         // scheduledTicksThisTick (an ArrayList walked by an iterator that removes each element): the ticks still to run
         // are what DiodeBlock.willTickThisTick sees
