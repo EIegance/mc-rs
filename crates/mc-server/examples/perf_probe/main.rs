@@ -5,7 +5,8 @@
 //!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--digest] [--out DIR] [phases]
 //! Phases: gen (spawn area of a new world), fly (a creative player flies 3 blocks a tick through new terrain, chunks
 //! unload to region files), back (the same flight again over the saved chunks), busy (night, monsters, animals, 16
-//! repeater clocks around a standing player), save (save-all of the worlds). Nothing here changes the port; the
+//! repeater clocks around a standing player), save (save-all of the worlds), tnt (a 9^3 TNT cube), crowd (`--crowd N`
+//! players fly outwards from the spawn at `--crowd-speed` blocks a tick for `--fly` ticks). Nothing here changes the port; the
 //! packets a client would get are encrypted with AES/CFB8 as `netio` does and then dropped.
 
 mod sampler;
@@ -256,6 +257,8 @@ fn run() {
     let mut fly_ticks = 400u32;
     let mut busy_ticks = 1200u32;
     let mut digest = false;
+    let mut crowd = 8usize;
+    let mut crowd_speed = 1.0f64;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -265,6 +268,8 @@ fn run() {
             "--fly" => fly_ticks = args.next().unwrap().parse().unwrap(),
             "--busy" => busy_ticks = args.next().unwrap().parse().unwrap(),
             "--digest" => digest = true,
+            "--crowd" => crowd = args.next().unwrap().parse().unwrap(),
+            "--crowd-speed" => crowd_speed = args.next().unwrap().parse().unwrap(),
             p => phases.push(p.to_string()),
         }
     }
@@ -276,7 +281,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd"];
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     let mut results: Vec<Phase> = Vec::new();
     let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0, digest: digest.then(Vec::new) };
@@ -368,6 +373,45 @@ fn run() {
                     *kinds.entry(kind(e)).or_default() += 1;
                 }
                 p.notes.push(format!("kinds {kinds:?}"));
+            }
+            "crowd" => {
+                // PERF.md round 6: `--crowd N` creative players log in at the spawn and fly outwards, each along its
+                // own direction (angle 2 pi i / N), at `--crowd-speed` blocks a tick, 40 blocks up, for `--fly` ticks:
+                // N chunk-load storms at once (generation, population, light, N players' chunk packets)
+                let mut flyers = Vec::new();
+                for i in 0..crowd {
+                    let idx = server.login(&format!("crowd{i}"));
+                    let eid = server.net().players[idx].eid;
+                    if let Some(Entity::Player(pl)) = server.world.entity_map.get_mut(&eid) {
+                        pl.abilities.creative_mode = true;
+                        pl.abilities.allow_flying = true;
+                        pl.abilities.flying = true;
+                        pl.abilities.invulnerable = true;
+                    }
+                    flyers.push((idx, eid));
+                }
+                net.drain(&mut server);
+                let start_tick = server.net().ticks;
+                for (i, &(idx, eid)) in flyers.iter().enumerate() {
+                    let (x0, y0, z0, yaw, pitch) = player_pos(&server, eid);
+                    server.queue_incoming(idx, start_tick + 1, move_packet(x0, y0, z0, yaw, pitch, true));
+                    let a = i as f64 * std::f64::consts::TAU / crowd as f64;
+                    let (dx, dz) = (a.cos() * crowd_speed, a.sin() * crowd_speed);
+                    for t in 1..=fly_ticks {
+                        let y = y0 + 40.0 + if t % 10 == 0 { -1.0 } else if t % 10 == 5 { 1.0 } else { 0.0 };
+                        let pk = move_packet(x0 + dx * t as f64, y, z0 + dz * t as f64, ((t * 7) % 360) as f32 - 180.0, 10.0, false);
+                        server.queue_incoming(idx, start_tick + 1 + t as i32, pk);
+                    }
+                }
+                for _ in 0..=fly_ticks {
+                    let c = cpu();
+                    server.tick();
+                    net.drain(&mut server);
+                    p.tick_cpu.push(cpu() - c);
+                    p.ticks += 1;
+                }
+                let pending: usize = flyers.iter().map(|&(idx, _)| server.net().players[idx].pending_chunks.len()).sum();
+                p.notes.push(format!("{crowd} players at {crowd_speed} blocks a tick; pending chunks at the end {pending}, loaded chunks {}", server.world.loaded_chunk_count()));
             }
             "tnt" => {
                 // explosions (PERF.md 10.3): a 9 x 9 x 9 cube of TNT on the ground 8 blocks east of the spawn, the

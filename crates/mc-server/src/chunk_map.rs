@@ -170,8 +170,15 @@ impl Net {
                 self.send_block_entity_update(world, key, tick, x, y, z);
             } else if n == 64 {
                 let (x0, z0) = (key.0 * 16, key.1 * 16);
-                let pkt = data::chunk_packet(world, key.0, key.1, false, sections);
-                self.holder_send(key, tick, &pkt);
+                // the performance layer: compressed on a worker, encoded into its places at the end of the tick
+                #[cfg(feature = "perf-layer")]
+                let sent = self.holder_send_chunk_deferred(world, key, tick, sections);
+                #[cfg(not(feature = "perf-layer"))]
+                let sent = false;
+                if !sent {
+                    let pkt = data::chunk_packet(world, key.0, key.1, false, sections);
+                    self.holder_send(key, tick, &pkt);
+                }
                 for s in 0..16 {
                     if sections & 1 << s != 0 {
                         let y0 = s << 4;

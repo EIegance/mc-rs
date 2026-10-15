@@ -214,6 +214,9 @@ pub struct Net {
     pub(crate) chunk_zlib: Option<Box<deferred::ZlibPool>>,
     #[cfg(feature = "perf-layer")]
     pub(crate) next_deferred: u64,
+    /// The performance layer: the deferred packets by job, until `resolve_deferred` encodes them.
+    #[cfg(feature = "perf-layer")]
+    pub(crate) deferred_packets: mc_core::pos_hash::PosMap<u64, deferred::DeferredPacket>,
 }
 
 fn js(s: &str) -> JString {
@@ -300,6 +303,8 @@ impl Net {
             chunk_zlib: None,
             #[cfg(feature = "perf-layer")]
             next_deferred: 0,
+            #[cfg(feature = "perf-layer")]
+            deferred_packets: Default::default(),
         }
     }
 
