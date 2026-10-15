@@ -151,4 +151,8 @@ How it behaves:
   - `oracle_math` (`wrapDegreesF` inf: the NaN sign bit differs between the golden (f:ffc00000) and the Rust result (f:7fc00000)) and `oracle_strict_trig` ("java.lang.Math facts changed") differ on Linux: the platform's NaN/libm behaviour.
   - `packets.golden` (+ the stray `-j.golden`) is missing on the VM: capture it (`remote.py capture packets`).
   So a green remote verify needs goldens that match the Windows ones; until then use it for everything else (the other 1172 jobs pass) and run the PC verify before pushing.
+  - **Explained in D219:** the Linux JDK draws one identity hash fewer on the main thread than Windows; the probe now makes up for it, and
+    Linux captures are byte-identical to the Windows goldens (re-capture a suite on the VM with the current probe before trusting its golden there).
+    What is left is genuine Linux JVM math (`Math.sin` / `cos` via x87 for |x| < pi/4, the NaN sign of `%`): `mc_jvm::java_math`, planned.
+    Compare one suite between machines without moving goldens: `python -I tools/scripts/golden_diff.py worldcmds3 gcp oracle` (or `local`, `gcp:/dir`).
 - `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
