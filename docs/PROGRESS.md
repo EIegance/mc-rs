@@ -3,6 +3,13 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Session 38m - 2026-10-15 overnight (00:00-09:00 PDT): play-test 2, recovery, performance rounds 6-7
+- **Changed:** every item of .gib/Playtest notes worked through (ledger "User play-test 2 report" Q1-Q7): D227 verify-gate fixes (furnace pickup properties), D228 server crash sweep, D229 client crashes, D230 minecart variants, D231 remote riders / boats, D232 client UX, D233 fidelity (doDaylightCycle, creative void, End portal fly, sandbox saving), D234 gameplay, D235 remote entity renders / leads / pistons / client mob tick, D236 perf round 6 (perf-layer), D237 remote mob client tick + body control, D238 End creative / dragon-part panics, D239 perf round 7 (pending ticks in time buckets in the core). Many reports proven vanilla with oracles (lava levels 5-7, portal obsidian, sand at first load, /tp rate, passive mix / white sheep, ghast aim, pearl sound, slime).
+- **Verified:** every push gated by verify.py (1412 tests, both profiles, clippy) and screens.py (140 scenes 0.000%); last push 4c21cb4. PC goldens, reference, Zulu 8, Rust toolchain restored after the 14 Oct incident; screens oracle re-captured; screens.py -j race fixed.
+- **Broken / open:** client perf-layer not bit-stable in nv_day (2-3 of 8 renders 1 level off); fishing rod; /spreadplayers; chest triple-click crash and death-screen space bar not reproduced; java_math (Linux) in progress; weekly usage ~90%.
+- **Next 3:** (1) java_math merge + GCP verify as the push gate; (2) fix the client perf-layer nondeterminism, then ship perf-layer (server first, user's call); (3) fishing rod + single-player world on its own thread.
+- Report: https://claude.ai/artifact/9dTFcNw1zmvtdu4eMbfu3x
+
 ## Performance round 6 - 2026-10-15 (an Opus; PERF.md section 12, D236 placeholder)
 - Changed (performance layer only): packet 51 compressed on the zlib workers like 56 (`deferred.rs`); client meshes made ahead from verified copies of the cells they read (`mesh_ahead.rs`, `ViewBound`, `MeshQueue::likely_next`); probe phase `crowd`; `stress.py` probe arguments; a client perf-probe clippy fix.
 - Verified: verify.py 042ba106 1372 passed + clippy; testpar release with both layers 691 passed; crowd stress (off / w1 / w8 / w2j7 / w16) identical regions and per-tick digests; screens 138 / 138 identical; unit test of the copies.
