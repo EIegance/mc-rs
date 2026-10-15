@@ -1,0 +1,15 @@
+# leaf-filtering: only the turn between two ticks (the mouse): lastyaw 11, yaw 20, partial 0.5 (GameRenderer.transformCamera lerps the angles)
+seed=13
+x=60.5
+y=90.0
+z=136.5
+yaw=20
+pitch=5
+lastyaw=11
+partial=0.5
+time=6000
+weather=clear
+wait=400
+width=2000
+height=1125
+opt.viewDistance=1

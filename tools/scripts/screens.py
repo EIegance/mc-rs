@@ -14,7 +14,8 @@ outline comparison did not cover every block of the original's outline.txt or fo
 Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
 time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
 opt.<key>=<value> lines for options.txt (vanilla's own option names; both clients read the same file).
-Also: partial (the pinned partial tick, default 0), nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
+Also: partial (the pinned partial tick, default 0), lastx lasty lastz lastyaw lastpitch (the camera at the last tick; the
+frame is drawn between it and x y z yaw pitch at `partial`, default = the camera: no interpolation), width / height (the window),nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
 no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
 
     e<N>=<kind> <x> <y> <z> key=value ...      N counts from 1; x y z = the feet (a painting: its wall block)

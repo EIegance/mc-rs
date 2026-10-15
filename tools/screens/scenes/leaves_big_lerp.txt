@@ -1,0 +1,19 @@
+# leaf-filtering: the camera between two ticks: lastx/lasty/lastz/lastyaw/lastpitch are the last tick's, the frame is drawn at partial 0.37
+seed=13
+x=60.5
+y=90.0
+z=136.5
+yaw=20
+pitch=5
+lastx=58.5
+lasty=89.5
+lastz=134.0
+lastyaw=11
+lastpitch=2
+partial=0.37
+time=6000
+weather=clear
+wait=400
+width=2000
+height=1125
+opt.viewDistance=1

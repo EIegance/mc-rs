@@ -157,6 +157,8 @@ pub struct SceneSpec {
     pub dir: std::path::PathBuf,
     pub chunks: Vec<(i32, i32)>,
     pub camera: (f64, f64, f64, f32, f32),
+    /// Where the camera was at the last tick (`lastx` ... `lastpitch`; the camera itself when absent): the frame is drawn between the two.
+    pub last_camera: (f64, f64, f64, f32, f32),
     /// The pinned animation counter (`WorldRenderer.ticks`, `GameRenderer.ticks`).
     pub anim: i32,
     /// `table=<ticks>:<seed>` (D202): the enchanting tables' book state after that many ticks, the shared `Random` seeded.

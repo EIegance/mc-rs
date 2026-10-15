@@ -548,12 +548,14 @@ impl Game {
         }
     }
 
-    /// A scene capture pins the camera every frame (the eye position, yaw, pitch; no interpolation).
-    pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32)) {
+    /// A scene capture pins the camera every frame (the eye position, yaw, pitch and the previous tick's, which the frame lerps by the partial tick).
+    pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32), last: (f64, f64, f64, f32, f32)) {
         self.pos = (cam.0, cam.1, cam.2);
-        self.prev = self.pos;
+        self.prev = (last.0, last.1, last.2);
         self.yaw = cam.3;
         self.pitch = cam.4;
+        self.last_yaw = last.3;
+        self.last_pitch = last.4;
     }
 
     /// The first person hand of a viewed scene (`hand=<id>[:<damage>]`, `swing=<progress>`): what the original shows once its equip
@@ -3619,7 +3621,7 @@ impl Game {
             }
         }
         let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
-        self.transform_camera(third);
+        self.transform_camera(third, partial);
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         if ctx.options.view_distance < 2 {
             self.setup_fog(ctx, -1, cam);
@@ -3646,7 +3648,7 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, ctx.options.view_distance, 0));
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0));
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
@@ -3709,18 +3711,18 @@ impl Game {
             }
             unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
             self.lightmap.enable();
-            let drawn = self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+            let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+                self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
-            self.renderer.render_pass(cam, ctx.options.view_distance, 1);
+            self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
             render_gl::LightMapTexture::disable();
         }
         unsafe {

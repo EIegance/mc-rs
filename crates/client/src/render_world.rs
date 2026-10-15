@@ -472,15 +472,17 @@ impl WorldRenderer {
 
     /// `WorldRenderer.render(camera, layer)` + `renderChunks`: draws one layer (0 opaque and cut-out, 1 translucent)
     /// with the GL state the caller set up; returns how many render chunks had something in that layer.
-    pub fn render_pass(&mut self, cam: (f64, f64, f64), view_distance: i32, pass: usize) -> i32 {
+    /// `WorldRenderer.render` / `renderChunks`: `cam` is the camera drawn at (`prevX + (x - prevX) * tickDelta`), `pos` where it is
+    /// (`camera.x`: the re-sort of the chunks, when it has moved 4 blocks, and their distance order use that one).
+    pub fn render_pass(&mut self, cam: (f64, f64, f64), pos: (f64, f64, f64), view_distance: i32, pass: usize) -> i32 {
         if view_distance != self.view_distance {
             self.reload(view_distance);
         }
-        let d = (cam.0 - self.prev_cam.0, cam.1 - self.prev_cam.1, cam.2 - self.prev_cam.2);
+        let d = (pos.0 - self.prev_cam.0, pos.1 - self.prev_cam.1, pos.2 - self.prev_cam.2);
         if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 > 16.0 {
-            self.prev_cam = cam;
-            self.sort_chunks(cam.0.floor() as i32, cam.1.floor() as i32, cam.2.floor() as i32);
-            self.sort_by_distance(cam);
+            self.prev_cam = pos;
+            self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32);
+            self.sort_by_distance(pos);
         }
         // the chunks of this layer in sorted order, grouped by render origin (the four ChunkRenderers)
         let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();

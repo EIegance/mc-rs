@@ -740,7 +740,7 @@ impl App {
                     g.hide_gui = !s.debug;
                     g.debug |= s.debug;
                     g.fov_pin = Some(1.1);
-                    g.pin_camera(s.camera);
+                    g.pin_camera(s.camera, s.last_camera);
                     // (pinned from the start, not from the first frame: a tick that runs before it - the timer catches up
                     // after a slow load, more likely with the performance layer's threads competing - would step the torch
                     // flicker with `Math.random()` and the lightmap of the capture would differ by a level here and there)
@@ -1482,7 +1482,7 @@ impl App {
             gl::Enable(gl::TEXTURE_2D);
         }
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.scene.as_ref()) {
-            g.pin_camera(s.camera);
+            g.pin_camera(s.camera, s.last_camera);
             g.pin_render_ticks(s.anim);
             g.pin_tables(s.table, (s.camera.0, s.camera.1, s.camera.2));
         }
@@ -1695,6 +1695,13 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         dir: game_dir.join("saves").join(keys.get("save").cloned().unwrap_or_else(|| "scene".into())),
         chunks,
         camera: (coord("x", 0, 0.0), coord("y", 1, 64.0), coord("z", 2, 0.0), num("yaw", 0.0) as f32, num("pitch", 0.0) as f32),
+        last_camera: (
+            num("lastx", coord("x", 0, 0.0)),
+            num("lasty", coord("y", 1, 64.0)),
+            num("lastz", coord("z", 2, 0.0)),
+            num("lastyaw", num("yaw", 0.0)) as f32,
+            num("lastpitch", num("pitch", 0.0)) as f32,
+        ),
         anim: num("anim", 0.0) as i32,
         // `table=<ticks>:<seed>` (D202): the enchanting tables' book animation after that many ticks with `new Random(seed)`
         table: keys.get("table").and_then(|t| {
@@ -1825,7 +1832,12 @@ impl ApplicationHandler for App {
         let template = ConfigTemplateBuilder::new().with_depth_size(24).with_alpha_size(8);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
-            .build(event_loop, template, |mut configs| configs.next().expect("no OpenGL config"))
+            // (LWJGL's `Display.create()` asks for no multisampling: the first config without any, as `PixelFormat()` gets; a driver that
+            // lists a multisampled one first would smooth the edges the original leaves hard)
+            .build(event_loop, template, |configs| {
+                use glutin::config::GlConfig as _;
+                configs.min_by_key(|c| c.num_samples()).expect("no OpenGL config")
+            })
             .unwrap_or_else(|e| fatal(&format!("could not create the window: {e}")));
         let window = window.unwrap_or_else(|| fatal("no window"));
         let raw = window.window_handle().expect("window handle").as_raw();
