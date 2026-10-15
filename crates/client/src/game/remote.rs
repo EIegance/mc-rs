@@ -94,6 +94,9 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
         colors: Some(colors),
         fancy,
         sky: crate::sky::SkyEnv::default(),
+        dir: None,
+        saved_player: None,
+        saved_dimension: 0,
     }
 }
 
@@ -386,7 +389,7 @@ impl Game {
         });
         let moving = self.world.as_ref().map_or(0, |w| w.moving_list.len());
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} moving={} anim={{{}}}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}}",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -401,9 +404,30 @@ impl Game {
             offers,
             self.body.as_ref().map_or(0, |b| b.xp),
             self.body.as_ref().map_or(0, |b| b.xp_level),
+            self.body.as_ref().and_then(|b| b.item_in_use).map_or(-1, |s| s as i32),
+            self.body.as_ref().map_or(0, |b| b.item_use_timer),
+            format!("{:?}", self.particles.counts()).replace(" ", ""),
+            self.particles.crit_count(),
+            self.remote.as_ref().map_or(String::new(), |r| {
+                r.net
+                    .entities
+                    .map
+                    .values()
+                    .filter_map(|e| match &e.entity {
+                        Entity::Arrow(a) => Some(format!("{}:{}:{}", e.id, a.critical as i32, a.in_ground as i32)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";")
+            }),
             moving,
             anim
         )
+    }
+
+    /// The live particles by kind (a debug line of the scripted `dump`).
+    pub fn particle_kinds(&self) -> String {
+        self.particles.kind_histogram()
     }
 
     /// The first position packet came: the screen of the download closes.
@@ -524,7 +548,9 @@ impl Game {
             wt.thunder = wt.thunder.clamp(0.0, 1.0);
         }
         world.time += 1;
-        world.day_time += 1;
+        if world.game_rules.get_bool("doDaylightCycle") {
+            world.day_time += 1;
+        }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         let events = r.net.tick(&mut world);
         // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
@@ -601,6 +627,8 @@ impl Game {
             self.use_key_cooldown -= 1;
         }
         self.remote = Some(r);
+        // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
+        self.sync_use_to_body();
         if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
         }
@@ -623,6 +651,7 @@ impl Game {
                     r.inter.stop_using(&mut r.net, slot);
                 }
             }
+            self.sync_use_to_body();
         }
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
@@ -761,6 +790,18 @@ impl Game {
         }
         self.last_portal_time = self.portal_time;
         self.portal_time = (self.portal_time - 0.05).max(0.0);
+        // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the
+        // movement packet: the server needs the flag (it applies gravity to a player that is not flying)
+        for flying in std::mem::take(&mut self.walk.ability_syncs) {
+            r.net.send(&mc_net::packets::PlayerAbilities {
+                invulnerable: b.abilities.invulnerable,
+                flying,
+                allowFlying: b.abilities.allow_flying,
+                creativeMode: b.abilities.creative_mode,
+                flySpeed: b.abilities.fly_speed,
+                walkSpeed: b.abilities.walk_speed,
+            });
+        }
         r.net.send_movement(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, b.base.yaw, b.living.pitch, b.base.on_ground, keys.sneak, b.base.sprinting);
     }
 
@@ -993,7 +1034,16 @@ impl Game {
             }
             Event::Time { time, day_time } => {
                 if let Some(w) = self.world.as_mut() {
+                    // handleWorldTime: setTime, then ClientWorld.setTimeOfDay - a negative value is the server saying the cycle is
+                    // off (the doDaylightCycle rule flips) and its absolute value the time
                     w.time = time;
+                    let mut day_time = day_time;
+                    if day_time < 0 {
+                        day_time = day_time.wrapping_neg();
+                        w.game_rules.set("doDaylightCycle", "false");
+                    } else {
+                        w.game_rules.set("doDaylightCycle", "true");
+                    }
                     w.day_time = day_time;
                 }
             }
@@ -1132,6 +1182,11 @@ impl Game {
                     self.particles.entity_status(w, status, x, y, z, width, height);
                 }
             }
+            Event::OwnVelocity(vx, vy, vz) => {
+                if let Some(b) = self.body.as_mut() {
+                    (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (vx, vy, vz);
+                }
+            }
             Event::Explosion { x, y, z, power, blocks, velocity } => {
                 if let Some(w) = self.world.as_mut() {
                     self.particles.settings.camera = self.pos;
@@ -1255,6 +1310,7 @@ impl Game {
                     r.use_state = start.map(|t| (slot as usize, t));
                 }
             }
+            self.sync_use_to_body();
             self.hand.on_item_used();
         }
     }
@@ -1270,8 +1326,31 @@ impl Game {
             }
             335 => Some(32),
             373 if !mc_core::potion::is_splash(s.metadata) => Some(32),
-            261 | 267 | 268 | 272 | 276 | 283 => Some(72000),
+            // BowItem.startUsing: `creativeMode || inventory.contains(arrow)`
+            261 => {
+                let p = self.player.borrow();
+                (p.creative || p.inv.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))).then_some(72000)
+            }
+            267 | 268 | 272 | 276 | 283 => Some(72000),
             _ => None,
+        }
+    }
+
+    /// `itemInUse` / `itemUseTimer` of the body from the client's use state: the hand and the third-person model draw the raised sword,
+    /// the drawn bow and the eaten food from the body (`PlayerEntity.getItemInUse`, `getItemInUseCount`), as the sandbox's do.
+    pub(super) fn sync_use_to_body(&mut self) {
+        let state = self.remote.as_ref().and_then(|r| r.use_state);
+        if let Some(b) = self.body.as_mut() {
+            match state {
+                Some((slot, timer)) => {
+                    b.item_in_use = Some(slot);
+                    b.item_use_timer = timer;
+                }
+                None => {
+                    b.item_in_use = None;
+                    b.item_use_timer = 0;
+                }
+            }
         }
     }
 

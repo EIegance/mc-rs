@@ -461,6 +461,10 @@ pub struct World {
     /// A client that only listens: the audible events (`Sound`, `WorldEvent`, `GlobalEvent`) are kept in [`World::heard`]
     /// (when `log_changes` is off; the server's tracker takes them otherwise).
     pub log_sounds: bool,
+    /// The client-side effects of the server's own tick (an arrow's trail: `world.spawnParticle` is a no-op on a server): kept in
+    /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
+    pub log_client_particles: bool,
+    pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
     pub heard: Vec<EntityEvent>,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
@@ -791,6 +795,8 @@ impl World {
             light_dirty: Vec::new(),
             log_changes: false,
             log_sounds: false,
+            log_client_particles: false,
+            client_particles: Vec::new(),
             heard: Vec::new(),
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),

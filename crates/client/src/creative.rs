@@ -91,6 +91,8 @@ pub struct CreativeScreen {
     drag_stage: i32,
     drag_mode: i32,
     drag_slots: Vec<usize>,
+    /// `minecraft.player` for the model of the inventory tab (`SurvivalInventoryScreen.renderEntity`), refreshed after every tick.
+    preview: Option<Box<mc_core::entity::PlayerEntity>>,
 }
 
 impl CreativeScreen {
@@ -115,9 +117,16 @@ impl CreativeScreen {
             drag_stage: 0,
             drag_mode: 0,
             drag_slots: Vec::new(),
+            preview: None,
         };
         s.scroll_items(0.0);
         s
+    }
+
+    /// The body the inventory tab's model is drawn from (None: no model).
+    pub fn with_preview(mut self, body: Option<Box<mc_core::entity::PlayerEntity>>) -> Self {
+        self.preview = body;
+        self
     }
 
     /// `CreativePlayerMenu.scrollItems(position)`.
@@ -753,7 +762,7 @@ impl Container for CreativeScreen {
     }
 
     /// `renderMenuBackground(tickDelta, mouseX, mouseY)`.
-    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, _mouse_x: i32, _mouse_y: i32) {
+    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, mouse_x: i32, mouse_y: i32) {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         lighting::turn_on_gui();
         let sel = selected_tab();
@@ -778,7 +787,17 @@ impl Container for CreativeScreen {
             gui::draw_texture(&mut ctx.tess, self.st.draw_offset, sx, sy0 + knob, u, 0, 12, 15);
         }
         self.render_tab_icon(ctx, sel);
-        // the inventory tab's player model (SurvivalInventoryScreen.renderEntity) is not drawn
+        // `renderEntity(x + 43, y + 45, 20, x + 43 - mouseX, y + 45 - 30 - mouseY, player)` on the inventory tab
+        if sel == INVENTORY_TAB {
+            if let Some(b) = self.preview.as_ref() {
+                let mut b = b.clone();
+                b.inventory = self.player.borrow().inv.clone();
+                let e = mc_core::entity::Entity::Player(b);
+                crate::entity_render::set_camera_entity(true);
+                crate::container_screens::horse::draw_entity(ctx, &e, x + 43, y + 45, 20.0, (x + 43 - mouse_x) as f32, (y + 45 - 30 - mouse_y) as f32);
+                crate::entity_render::set_camera_entity(false);
+            }
+        }
     }
 
     /// `renderLabels`: the tab's name.
@@ -811,6 +830,14 @@ impl Container for CreativeScreen {
 }
 
 impl Screen for CreativeScreen {
+    fn wants_preview(&self) -> bool {
+        true
+    }
+
+    fn set_preview(&mut self, body: Option<Box<mc_core::entity::PlayerEntity>>) {
+        self.preview = body;
+    }
+
     /// `init()`: the panel, the search field, the selected tab again.
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);

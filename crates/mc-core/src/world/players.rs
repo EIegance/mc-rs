@@ -69,6 +69,8 @@ impl World {
     /// `Entity.move(dx, dy, dz)` of a player (`ServerPlayerEntity.checkFallDamage` does nothing).
     pub fn player_move(&mut self, p: &mut PlayerEntity, dx: f64, dy: f64, dz: f64) {
         p.living.fire_protection = super::protection::highest_level(&p.inventory.armor, 1);
+        // PlayerEntity.makesSteps: a flying player makes no steps
+        p.living.makes_steps = !p.abilities.flying;
         self.living_move_by(&mut p.base, &mut p.living, dx, dy, dz);
         self.player_drain_hazards(p);
     }
@@ -271,6 +273,8 @@ impl World {
         p.last_bob = p.bob;
         let (x0, y0, z0) = (p.base.x, p.base.y, p.base.z);
         p.living.damage_immune = p.abilities.invulnerable;
+        // PlayerEntity.makesSteps: a flying player makes no steps
+        p.living.makes_steps = !p.abilities.flying;
         let travel = Self::walk_travel(p);
         let (arm_swinging, arm_ticks) = (&mut p.arm_swinging, &mut p.arm_swinging_ticks);
         self.living_mob_tick_pt(&mut p.base, &mut p.living, Some(travel), |_w, e, l| {

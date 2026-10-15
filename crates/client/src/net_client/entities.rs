@@ -1715,4 +1715,52 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    fn squid_state(e: &Entities, id: i32) -> (f32, f32, f32) {
+        let Entity::PathMob(m) = &e.map[&id].entity else { unreachable!() };
+        (m.squid.tentacle_rotation, m.squid.body_pitch, m.squid.body_roll)
+    }
+
+    /// `SquidEntity.mobTick` on a client (play-test 2: "squids walk in the water"): the tentacles, the body's pitch and roll are
+    /// the client's own animation, run every tick whatever the server sends. In water the roll turns and the pitch follows the
+    /// velocity the server gave; out of water the pitch sinks towards -90 and the tentacles beat.
+    #[test]
+    fn a_squid_swims_on_the_clients_tick() {
+        let mut w = world();
+        for x in 0..32 {
+            for z in 0..32 {
+                for y in 60..70 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 2);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 94, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+        // the server's velocity packet: swimming up and east
+        e.velocity(5, (800, 400, 0));
+        let (mut tentacle_max, mut roll_moved) = (0.0f32, false);
+        for _ in 0..60 {
+            e.tick(&mut w);
+            let (t, _, r) = squid_state(&e, 5);
+            tentacle_max = tentacle_max.max(t);
+            roll_moved |= r != 0.0;
+        }
+        let (_, pitch, _) = squid_state(&e, 5);
+        assert!(tentacle_max > 0.1, "the tentacles beat in water ({tentacle_max})");
+        assert!(roll_moved, "the body rolls while it is pulsing");
+        assert!(pitch != 0.0, "the pitch follows the velocity ({pitch})");
+    }
+
+    #[test]
+    fn a_squid_out_of_water_sinks_into_its_pose() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 94, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+        for _ in 0..100 {
+            e.tick(&mut w);
+        }
+        let (tentacle, pitch, _) = squid_state(&e, 5);
+        assert!(pitch < -50.0, "the body pitches down out of the water ({pitch})");
+        assert!(tentacle >= 0.0);
+    }
 }

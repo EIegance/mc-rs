@@ -39,6 +39,7 @@ mod demos;
 mod dimensions;
 mod hand;
 mod play;
+pub(crate) mod save;
 mod play_sound;
 mod play_d210;
 pub mod remote;
@@ -230,8 +231,9 @@ pub struct Game {
     math_random: mc_jvm::JavaRandom,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
-    /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
-    pub fov_scale: f32,
+    /// A scene's pinned FOV multiplier (the oracle scenes' camera flies: 1.1); None in play, where `Ctx::movement_fov` (the renderer's
+    /// `lastFov` / `movementFovMultiplier`, ticked by `tick_fov`) is read.
+    pub fov_pin: Option<f32>,
     /// The thrower of the GUI's drops when the body does not exist yet, and the client's own Random (`ClientNetworkHandler.random`:
     /// the pitch of the pickup sound).
     drop_random: mc_jvm::JavaRandom,
@@ -281,6 +283,12 @@ pub struct Game {
     /// The dimensions the body is not in (D169): the overworld, the Nether and the End, one of them in the `world` slot.
     #[allow(clippy::vec_box)] // (the worlds are swapped with the `world` slot's box)
     others: Vec<Box<World>>,
+    /// The save's folder (a live world is written there: `save.rs`), the player level.dat had (put into the body when it is made),
+    /// the dimension that player was in, and the tick of the last save.
+    save_dir: Option<std::path::PathBuf>,
+    saved_player: Option<mc_core::nbt::NbtCompound>,
+    saved_dimension: i32,
+    last_save: u64,
     /// The overworld's time and day time when the body left it, and the tick it left at.
     overworld_clock: (i64, i64),
     left_overworld_at: u64,
@@ -410,7 +418,6 @@ impl Game {
                 wd.dirty.clear();
                 wd.light_dirty.clear();
                 wd.track_dirty = true;
-                notes.push("Sandbox: changes are not saved.".into());
             }
             None => notes.push("View only: this world cannot be simulated yet.".into()),
         }
@@ -476,7 +483,7 @@ impl Game {
             lightmap_key: (0, 0),
             flicker: [0.0; 4],
             math_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
-            fov_scale: 1.0,
+            fov_pin: None,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             pickups: Vec::new(),
@@ -505,6 +512,10 @@ impl Game {
             open_inventory_request: false,
             open_menu_request: false,
             others: Vec::new(),
+            save_dir: w.dir,
+            saved_player: w.saved_player,
+            saved_dimension: w.saved_dimension,
+            last_save: 0,
             overworld_clock: (0, 0),
             left_overworld_at: 0,
             mirror_id: None,
@@ -616,7 +627,7 @@ impl Game {
         self.age
     }
 
-    /// A showcase in front of the camera (F7, or `MC_SANDBOX_DEMO=1` at start): a sticky piston pushing and pulling
+    /// A showcase in front of the camera (`MC_SANDBOX_DEMO=1` at start; the F7 key is gone): a sticky piston pushing and pulling
     /// stone off a redstone block, a TNT stack beside a fire, water and lava sources, sand over a gap, and
     /// powered rails with a redstone block.
     pub fn build_demo(&mut self) -> Option<(i32, i32, i32)> {
@@ -849,8 +860,48 @@ impl Game {
             } else if self.sky_darkness > 0.0 {
                 self.sky_darkness -= 0.0125;
             }
+            self.tick_fov(ctx);
             self.tick_light_map();
         }
+    }
+
+    /// `InputClientPlayerEntity.getAdjustedMovementSpeed`: 1.1 while flying, the speed attribute against the walk speed (sprinting and
+    /// the speed potions are modifiers of it), and a bow being drawn narrows it by up to 15%.
+    pub(crate) fn adjusted_movement_speed(b: &PlayerEntity) -> f32 {
+        let mut var1 = 1.0f32;
+        if b.abilities.flying {
+            var1 *= 1.1f32;
+        }
+        let attribute = World::walk_attribute(b);
+        let mut var5 = (var1 as f64 * ((attribute / b.abilities.walk_speed as f64 + 1.0) / 2.0)) as f32;
+        let bow = b.item_in_use.is_some_and(|slot| b.inventory.items[slot].as_ref().is_some_and(|s| s.id == 261));
+        if bow {
+            // `getRemainingItemUseDuration()`: `itemInUse.getUseDuration() - itemUseTimer` (72000 for a bow): the ticks drawn so far
+            let mut var4 = (72000 - b.item_use_timer) as f32 / 20.0f32;
+            if var4 > 1.0f32 {
+                var4 = 1.0f32;
+            } else {
+                var4 *= var4;
+            }
+            var5 *= 1.0f32 - var4 * 0.15f32;
+        }
+        var5
+    }
+
+    /// `GameRenderer.tickFov`: the multiplier eases halfway towards the camera entity's `getAdjustedMovementSpeed` each tick, within
+    /// 0.1 .. 1.5. It starts at 0 with the renderer (which outlives the worlds), so the first world after a launch opens up from a
+    /// narrow view.
+    fn tick_fov(&mut self, ctx: &Ctx) {
+        let Some(b) = self.body.as_ref() else { return };
+        let fov = Self::adjusted_movement_speed(b);
+        let (_, mut now) = ctx.movement_fov.get();
+        let last = now;
+        now += (fov - now) * 0.5f32;
+        now = now.clamp(0.1f32, 1.5f32);
+        if std::env::var_os("MC_TRACE_FOV").is_some() {
+            eprintln!("[trace] fov multiplier {last} -> {now} (target {fov})");
+        }
+        ctx.movement_fov.set((last, now));
     }
 
     /// `GameRenderer.tickLightMap`: the torch flicker takes a random step (a scene pins it to 0) and the lightmap is dirty.
@@ -1089,7 +1140,8 @@ impl Game {
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
-            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+            // (the sandbox's Ctrl sprint key is not vanilla: a server game sprints by the double tap of forward only)
+            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: false };
             // D210: the scripted check of a server game (`MC_SANDBOX_PLAY=d210:remote`, see play_d210.rs)
             if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
                 self.scripted_play("d210:remote");
@@ -1234,10 +1286,19 @@ impl Game {
     fn walk_body(&mut self, keys: &WalkKeys) {
         let creative = self.player.borrow().creative;
         if self.body.is_none() {
-            let Some(w) = self.world.as_mut() else { return };
+            if self.world.is_none() {
+                return;
+            }
             let spawn = (self.pos.0.floor() as i32, (self.pos.1 - 1.62).floor() as i32, self.pos.2.floor() as i32);
+            // a save whose player was in the Nether or the End: that world is entered first (its chunks come from DIM-1 / DIM1)
+            if self.saved_dimension != 0 {
+                let dim = std::mem::take(&mut self.saved_dimension);
+                self.swap_world_to(dim);
+            }
+            let Some(w) = self.world.as_mut() else { return };
             self.body = Some(survival::make_body(w, &self.local_name, spawn, creative));
             self.sync_body();
+            self.restore_saved_player();
         }
         // on a vehicle the body does not walk: its keys are the rider's input, the vehicle's tick carries it (D169)
         if self.riding() {
@@ -2099,6 +2160,7 @@ impl Game {
         if self.paused {
             return;
         }
+        self.autosave_due();
         let ticking = self.ticking_area_loaded();
         let eye = self.pos;
         // riding and the other dimensions: the body is a player entity of the world for the tick (see `vehicles.rs`)
@@ -2118,6 +2180,8 @@ impl Game {
         let rockets = audio::rockets_of(w);
         // the particles read the world's events of the tick (`EntityEvent`s are logged while this is on: see particles)
         w.log_changes = true;
+        // (the arrows' trail of the server's own tick: this game shows that world itself)
+        w.log_client_particles = true;
         let result = catch_unwind(AssertUnwindSafe(|| {
             // random ticks need a player; the entities tick without one in the overworld (a mirrored body is one for them)
             w.players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
@@ -2424,7 +2488,8 @@ impl Game {
                 if dbg {
                     eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
                 }
-                if id != 0 && !(8..=11).contains(&id) && id != 51 && id != 90 {
+                if id != 0 && !(8..=11).contains(&id) && id != 51 {
+                    // (liquids and fire are not hit - `canRayTrace` - but a nether portal block is: its plane can be aimed at and mined)
                     // (the shape the outline draws: `Block.rayTrace`'s `updateShape` bounds, relative to the cell)
                     let sb = shapes.selection_box(id, x, y, z);
                     let b = [sb[0] - x as f64, sb[1] - y as f64, sb[2] - z as f64, sb[3] - x as f64, sb[4] - y as f64, sb[5] - z as f64];
@@ -3410,7 +3475,9 @@ impl Game {
         let mut fov = 70.0f32;
         if fov_changed {
             fov += ctx.options.fov * 40.0;
-            fov *= self.fov_scale;
+            // `this.lastFov + (this.movementFovMultiplier - this.lastFov) * tickDelta`
+            let (last, now) = ctx.movement_fov.get();
+            fov *= self.fov_pin.unwrap_or(last + (now - last) * partial);
         }
         if let Some(b) = self.body.as_ref().filter(|b| b.living.health <= 0.0) {
             let t = b.living.death_ticks as f32 + partial;

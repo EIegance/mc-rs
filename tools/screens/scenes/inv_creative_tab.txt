@@ -1,0 +1,17 @@
+# D22x: the creative inventory's inventory tab (tab 11) with the player model (`CreativeInventoryScreen.renderMenuBackground` draws
+# `SurvivalInventoryScreen.renderEntity(x + 43, y + 45, 20, ...)`), the mouse pinned at GUI (340, 60)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+inventory=340:60
+creative=11
+invitems=0:1:64,1:12:64,2:46:3,3:49:1,4:5:16,5:17:8,6:20:2,7:50:5,8:65:7,9:280:3
+# the compass of the search tab turns in the original (a viewed world does not tick the sprites): left out of the diff
+mask=574,60,616,102

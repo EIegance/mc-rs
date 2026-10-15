@@ -9,7 +9,7 @@
 //! The caller (`net_client::entities`) keeps the packet's target (`lerpX` ... `lerpSteps`) and ticks it first (for a dragon, inside).
 
 use super::*;
-use crate::entity::{Aabb, DragonState, Entity, EntityBase, LivingBase, MobKind, PathMob, SquidState};
+use crate::entity::{Aabb, DragonState, Entity, EntityBase, LivingBase, MobKind, PathMob};
 use crate::math_helper::{cos, sin, sqrt_d, wrap_degrees_d, wrap_degrees_f};
 
 const PI_F: f32 = std::f32::consts::PI;
@@ -135,8 +135,7 @@ impl World {
         match kind {
             MobKind::Chicken => Self::chicken_client_tick(c),
             MobKind::Squid => {
-                let squid_in_water = self.squid_is_in_water(&mut c.base);
-                Self::squid_client_tick(&mut c.base, &mut c.living, &mut c.squid, squid_in_water);
+                self.squid_client_tick(&mut c.base, &mut c.living, &mut c.squid);
             }
             MobKind::Wither => self.wither_client_heads(c, ctx),
             MobKind::Slime | MobKind::MagmaCube => {
@@ -173,43 +172,6 @@ impl World {
             c.base.velocity_y *= 0.6;
         }
         c.flap_progress += c.flapping * 2.0f32;
-    }
-
-    /// `SquidEntity.mobTick` after `super.mobTick()` on a client: the tentacles, the body turning with the velocity the server told (the
-    /// velocity itself is the server's).
-    fn squid_client_tick(e: &mut EntityBase, l: &mut LivingBase, s: &mut SquidState, in_water: bool) {
-        const TAU32: f32 = (std::f64::consts::PI * 2.0) as f32;
-        s.tentacle_movement += s.tentacle_speed;
-        if s.tentacle_movement > TAU32 {
-            s.tentacle_movement -= TAU32;
-            if l.random.next_int_bounded(10) == 0 {
-                s.tentacle_speed = 1.0f32 / (l.random.next_float() + 1.0f32) * 0.2f32;
-            }
-        }
-        if in_water {
-            if s.tentacle_movement < PI_F {
-                let f = s.tentacle_movement / PI_F;
-                s.tentacle_rotation = sin(f * f * PI_F) * PI_F * 0.25f32;
-                if f as f64 > 0.75 {
-                    s.speed = 1.0;
-                    s.rotation_speed = 1.0;
-                } else {
-                    s.rotation_speed *= 0.8f32;
-                }
-            } else {
-                s.tentacle_rotation = 0.0;
-                s.speed *= 0.9f32;
-                s.rotation_speed *= 0.99f32;
-            }
-            let h = sqrt_d(e.velocity_x * e.velocity_x + e.velocity_z * e.velocity_z);
-            l.body_yaw += (-(mc_jvm::strict_trig::atan2(e.velocity_x, e.velocity_z) as f32) * 180.0f32 / PI_F - l.body_yaw) * 0.1f32;
-            e.yaw = l.body_yaw;
-            s.body_roll += PI_F * s.rotation_speed * 1.5f32;
-            s.body_pitch += (-(mc_jvm::strict_trig::atan2(h as f64, e.velocity_y) as f32) * 180.0f32 / PI_F - s.body_pitch) * 0.1f32;
-        } else {
-            s.tentacle_rotation = crate::math_helper::abs_f(sin(s.tentacle_movement)) * PI_F * 0.25f32;
-            s.body_pitch = (s.body_pitch as f64 + (-90.0f32 - s.body_pitch) as f64 * 0.02) as f32;
-        }
     }
 
     /// `WitherEntity.mobTick` after `super.mobTick()` on a client: the side heads turn towards what the synced data names (entries

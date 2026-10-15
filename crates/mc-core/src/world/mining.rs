@@ -1966,7 +1966,9 @@ impl World {
     /// `PlayerEntity.applyDamage`: a sword block (not ported), the armour (a mob's damage is reduced by it; none worn),
     /// absorption first, then - with `addFatigue(source.getExhaustion())` first - health.
     fn player_apply_damage(&mut self, p: &mut PlayerEntity, source: PlayerDamage, mut damage: f32) {
-        if p.abilities.invulnerable {
+        // (`isInvulnerable()` is the entity's own flag: a creative player's abilities were already checked by `takeDamage`, which
+        // lets the void and /kill through - they reach here and kill)
+        if p.base.invulnerable {
             return;
         }
         // DamageSource.getExhaustion: 0.3F, 0 for a source that bypasses armour

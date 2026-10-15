@@ -41,7 +41,7 @@ impl World {
 
     /// The `MOVEMENT_SPEED` attribute's value: the base (the walk speed), plus the modifiers of operation 0, then
     /// operation 1 (times the base) and operation 2 (multiplying the total).
-    pub(super) fn walk_attribute(p: &PlayerEntity) -> f64 {
+    pub fn walk_attribute(p: &PlayerEntity) -> f64 {
         let mut base = p.abilities.walk_speed as f64;
         for m in p.living.speed_mods.iter().filter(|m| m.operation == 0) {
             base += m.amount;
@@ -141,6 +141,9 @@ pub struct WalkClient {
     pub double_tap_sprint_time: i32,
     jumping: bool,
     forward: f32,
+    /// `LocalClientPlayerEntity.syncAbilities` calls made by the last ticks (the flying flag toggled by a double jump, or dropped on
+    /// landing), each as the flag it sent; a multiplayer client drains them into `PlayerAbilitiesPacket`s.
+    pub ability_syncs: Vec<bool>,
 }
 
 impl WalkClient {
@@ -220,6 +223,7 @@ impl WalkClient {
                 p.pressed_jump_twice_timer = 7;
             } else {
                 p.abilities.flying = !p.abilities.flying;
+                self.sync_abilities(p);
                 p.pressed_jump_twice_timer = 0;
             }
         }
@@ -229,6 +233,14 @@ impl WalkClient {
         world.player_travel_input(p, forward, strafe, jumping, sneaking, sprinting);
         if p.base.on_ground && p.abilities.flying {
             p.abilities.flying = false;
+            self.sync_abilities(p);
+        }
+    }
+
+    /// `syncAbilities()`: remembered for the connection (capped: a sandbox never drains it).
+    fn sync_abilities(&mut self, p: &PlayerEntity) {
+        if self.ability_syncs.len() < 64 {
+            self.ability_syncs.push(p.abilities.flying);
         }
     }
 }

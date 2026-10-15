@@ -239,8 +239,13 @@ impl TextField {
         self.first_char = first.clamp(0, len) as usize;
     }
 
-    /// `keyPressed(chr, code)`: editing keys, Ctrl+A/C/V/X (the clipboard is not ported: copy does nothing, paste
-    /// pastes nothing).
+    /// `getSelectedText()`.
+    pub fn selected_text(&self) -> String {
+        let (lo, hi) = self.sel();
+        self.text[lo..hi].iter().collect()
+    }
+
+    /// `keyPressed(chr, code)`: editing keys, Ctrl+A/C/V/X (through `Screen.getClipboard` / `setClipboard`).
     pub fn key_pressed(&mut self, ctx: &Ctx, chr: char, code: i32) -> bool {
         if !self.editable || !self.focused {
             return false;
@@ -252,12 +257,16 @@ impl TextField {
                 self.set_selection_end(font, 0);
                 return true;
             }
-            '\u{3}' => return true,
+            '\u{3}' => {
+                crate::clipboard::set(&self.selected_text());
+                return true;
+            }
             '\u{16}' => {
-                self.write(font, "");
+                self.write(font, &crate::clipboard::get());
                 return true;
             }
             '\u{18}' => {
+                crate::clipboard::set(&self.selected_text());
                 self.write(font, "");
                 return true;
             }
@@ -704,5 +713,31 @@ impl ListWidget {
         t.vertex_uv(w, top as f64, 0.0, (self.width as f32 / f) as f64, (top as f32 / f) as f64);
         t.vertex_uv(0.0, top as f64, 0.0, 0.0, (top as f32 / f) as f64);
         t.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `getSelectedText()`: the text between the selection's ends, whichever comes first (Ctrl+C / Ctrl+X copy it to the clipboard).
+    #[test]
+    fn the_selected_text_is_what_the_clipboard_gets() {
+        let mut f = TextField::new(0, 0, 100, 20);
+        f.text = "hello world".chars().collect();
+        f.selection_start = 6;
+        f.selection_end = 11;
+        assert_eq!(f.selected_text(), "world");
+        f.selection_start = 4;
+        f.selection_end = 1;
+        assert_eq!(f.selected_text(), "ell");
+        f.selection_start = 3;
+        f.selection_end = 3;
+        assert_eq!(f.selected_text(), "");
+        // Ctrl+C: `Screen.setClipboard(getSelectedText())`
+        f.selection_start = 0;
+        f.selection_end = 5;
+        crate::clipboard::set(&f.selected_text());
+        assert_eq!(crate::clipboard::get(), "hello");
     }
 }

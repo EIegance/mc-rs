@@ -251,6 +251,38 @@ mod tests {
         assert_eq!((c.food_level, c.exhaustion), (20, 0.0));
     }
 
+    /// `InputClientPlayerEntity.getAdjustedMovementSpeed` (the FOV multiplier's target): 1 walking, 1.15 sprinting (the 0.3 modifier
+    /// of the speed attribute), 1.1 flying and with Speed I (0.2), narrowed by a bow being drawn; `GameRenderer.tickFov` eases to it.
+    #[test]
+    fn the_fov_follows_sprinting_flying_speed_and_the_bow() {
+        use crate::game::Game;
+        let mut w = plateau();
+        let mut b = body(&mut w, 64.0);
+        assert_eq!(Game::adjusted_movement_speed(&b), 1.0);
+        World::player_set_sprinting(&mut b, true);
+        let sprint = Game::adjusted_movement_speed(&b);
+        assert!((sprint - 1.15).abs() < 1e-6, "{sprint}");
+        World::player_set_sprinting(&mut b, false);
+        b.abilities.flying = true;
+        assert_eq!(Game::adjusted_movement_speed(&b), 1.1f32);
+        b.abilities.flying = false;
+        b.living.speed_mods.push(mc_core::entity::AttrMod { name: mc_jvm::JString::from("potion.moveSpeed 0"), amount: 0.2f32 as f64, operation: 2, id: (1, 2) });
+        let speed = Game::adjusted_movement_speed(&b);
+        assert!((speed - 1.1).abs() < 1e-6, "{speed}");
+        b.living.speed_mods.clear();
+        // a bow drawn for 10 ticks: (10 / 20)^2 * 0.15 off; a full draw (20 ticks and more) 15%
+        b.inventory.items[0] = Some(ItemStack::new(261, 1, 0));
+        b.item_in_use = Some(0);
+        b.item_use_timer = 72000 - 10;
+        let half = Game::adjusted_movement_speed(&b);
+        assert!((half - (1.0 - 0.25 * 0.15)).abs() < 1e-6, "{half}");
+        b.item_use_timer = 72000 - 100;
+        assert!((Game::adjusted_movement_speed(&b) - 0.85).abs() < 1e-6);
+        // food in use is not a bow
+        b.inventory.items[0] = Some(ItemStack::new(297, 1, 0));
+        assert_eq!(Game::adjusted_movement_speed(&b), 1.0);
+    }
+
     #[test]
     fn drowning_hurts_after_the_breath_runs_out() {
         let mut w = plateau();

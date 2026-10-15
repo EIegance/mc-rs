@@ -112,6 +112,46 @@ mod tests {
         assert_eq!(potion.item_use_timer, 32);
     }
 
+    /// A fully drawn bow's arrow is critical, and `EntityArrow.onUpdate` draws four "crit" particles behind it every tick: the server
+    /// makes none (`spawnParticle` is a no-op there), so the world hands them to the game that shows it.
+    #[test]
+    fn a_fully_drawn_arrow_leaves_crit_particles_in_the_sandbox() {
+        let mut w = plateau();
+        w.seed_unpinned(7);
+        w.log_client_particles = true;
+        let mut b = body_with(&mut w, Some(ItemStack::new(261, 1, 0)), false);
+        b.inventory.items[1] = Some(ItemStack::new(262, 5, 0));
+        let id = w.add_player_entity(mc_core::entity::Entity::Player(Box::new((*b).clone())));
+        b.base.id = id;
+        start_using(&mut w, &mut b, 261, 0);
+        b.item_use_timer = 72000 - 25;
+        w.player_stop_using_item(&mut b);
+        let critical = w.entities().any(|e| matches!(e, mc_core::entity::Entity::Arrow(a) if a.critical));
+        assert!(critical, "a fully drawn bow shoots a critical arrow");
+        w.client_particles.clear();
+        w.tick_entities();
+        let crits = w.client_particles.iter().filter(|p| p.name == "crit").count();
+        assert_eq!(crits, 4, "four crit particles behind it each tick (EntityArrow.onUpdate)");
+        // the server's own world makes none (the flag is the sandbox's)
+        w.log_client_particles = false;
+        w.client_particles.clear();
+        w.tick_entities();
+        assert!(w.client_particles.is_empty());
+        // and a half-drawn bow's arrow is not critical: no trail
+        let mut w2 = plateau();
+        w2.seed_unpinned(7);
+        w2.log_client_particles = true;
+        let mut b2 = body_with(&mut w2, Some(ItemStack::new(261, 1, 0)), false);
+        b2.inventory.items[1] = Some(ItemStack::new(262, 5, 0));
+        let id2 = w2.add_player_entity(mc_core::entity::Entity::Player(Box::new((*b2).clone())));
+        b2.base.id = id2;
+        start_using(&mut w2, &mut b2, 261, 0);
+        b2.item_use_timer = 72000 - 12;
+        w2.player_stop_using_item(&mut b2);
+        w2.tick_entities();
+        assert!(w2.client_particles.is_empty());
+    }
+
     /// Releasing the drawn bow shoots (`stopUsing`): an arrow is in the world and one fewer in the inventory, the wear is on the bow.
     #[test]
     fn releasing_a_drawn_bow_shoots_an_arrow() {
