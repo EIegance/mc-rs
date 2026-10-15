@@ -118,10 +118,7 @@ impl World {
         self.do_scheduled_ticks(false);
         self.tick_chunks();
         // ServerWorld.tick: the chunk map (block changes go out to the players)
-        if let Some(mut h) = self.hooks.take() {
-            h.chunk_map_tick(self);
-            self.hooks = Some(h);
-        }
+        self.with_hooks(|h, w| h.chunk_map_tick(w));
         self.villages_tick();
         self.village_siege_tick();
         self.portal_forcer_tick();

@@ -84,15 +84,26 @@ impl World {
         if self.entity_events.is_empty() {
             return;
         }
-        if let Some(mut h) = self.hooks.take() {
-            while !self.entity_events.is_empty() {
-                let ev = self.entity_events.remove(0);
-                let swapped = self.begin_entity_event(ev);
-                h.entity_event(self, ev);
-                self.end_entity_event(swapped);
-                self.after_entity_event(ev);
+        self.with_hooks(|h, w| {
+            while !w.entity_events.is_empty() {
+                let ev = w.entity_events.remove(0);
+                let swapped = w.begin_entity_event(ev);
+                h.entity_event(w, ev);
+                w.end_entity_event(swapped);
+                w.after_entity_event(ev);
             }
-            self.hooks = Some(h);
+        });
+    }
+
+    /// Runs `f` with the server's hooks taken out of the world (`None` when the world has none). The hooks go back even when `f`
+    /// panics (the panic goes on): a server that contains a panic (`catch_unwind`) still has its state afterwards.
+    pub fn with_hooks<R>(&mut self, f: impl FnOnce(&mut dyn ServerHooks, &mut World) -> R) -> Option<R> {
+        let mut h = self.hooks.take()?;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *h, self)));
+        self.hooks = Some(h);
+        match r {
+            Ok(r) => Some(r),
+            Err(e) => std::panic::resume_unwind(e),
         }
     }
 
@@ -697,10 +708,7 @@ impl World {
         if let Some(f) = player_tick {
             f(self, p);
         } else {
-            if let Some(mut h) = self.hooks.take() {
-                h.player_tick(self, p);
-                self.hooks = Some(h);
-            }
+            self.with_hooks(|h, w| h.player_tick(w, p));
             self.flush_entity_events();
         }
     }

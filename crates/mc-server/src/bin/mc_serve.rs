@@ -195,6 +195,7 @@ fn load_villages(world: &mut World, dir: &std::path::Path) {
 }
 
 fn main() {
+    mc_server::crash::install_panic_hook();
     let mut seed: i64 = 3;
     let mut port: u16 = 25565;
     let mut view = 10;
@@ -368,6 +369,10 @@ difficulty=1
     server.net().player_dir = Some(dir.join("players"));
     server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
     server.net().allow_flight = allow_flight;
+    // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
+    if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
+        server.net().test_panic_tick = v.parse().ok();
+    }
     server.world.pvp = pvp;
     if let Some(d) = difficulty {
         server.world.difficulty = d;
@@ -408,36 +413,45 @@ difficulty=1
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
     loop {
-        while let Ok(cmd) = rx.try_recv() {
-            if !cmd.is_empty() {
-                // (queued: it runs at the end of the next tick's worlds, as `DedicatedServer.queueCommand` does)
-                server.net().pending_console.push(cmd);
+        // `MinecraftServer.run`: whatever the tick loop throws is caught here (a panic: a feature that is not ported)
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while let Ok(cmd) = rx.try_recv() {
+                if !cmd.is_empty() {
+                    // (queued: it runs at the end of the next tick's worlds, as `DedicatedServer.queueCommand` does)
+                    server.net().pending_console.push(cmd);
+                }
             }
-        }
-        listener.poll(&mut server);
-        server.tick();
-        listener.poll(&mut server);
-        server.net().console_lines.clear();
-        // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
-        if server.net().ticks % 900 == 0 {
-            if server.net().saving_disabled {
-                server.save_players();
-            } else {
+            listener.poll(&mut server);
+            server.tick();
+            listener.poll(&mut server);
+            server.net().console_lines.clear();
+            // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
+            if server.net().ticks % 900 == 0 {
+                if server.net().saving_disabled {
+                    server.save_players();
+                } else {
+                    level.game_type = server.net().default_game_mode;
+                    save(&mut server, &dir, &level);
+                }
+            }
+            // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
+            let (save_asked, stop_asked) = {
+                let net = server.net();
+                (std::mem::take(&mut net.save_requested), net.stop_requested)
+            };
+            if save_asked || stop_asked {
                 level.game_type = server.net().default_game_mode;
                 save(&mut server, &dir, &level);
             }
-        }
-        // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
-        let (save_asked, stop_asked) = {
-            let net = server.net();
-            (std::mem::take(&mut net.save_requested), net.stop_requested)
-        };
-        if save_asked || stop_asked {
-            level.game_type = server.net().default_game_mode;
-            save(&mut server, &dir, &level);
-        }
-        if stop_asked {
-            return;
+            stop_asked
+        }));
+        match step {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(payload) => {
+                crash(&mut server, &mut level, &dir, &files, payload);
+                std::process::exit(1);
+            }
         }
         next += tick;
         let now = Instant::now();
@@ -447,6 +461,31 @@ difficulty=1
             eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
             next = now;
         }
+    }
+}
+
+/// `MinecraftServer.run`'s `catch (Throwable)` and `finally`: the crash report is written to `FILES/crash-reports/`, then
+/// `shutdown()` saves the players and the worlds (the state the panic left; a panic of the save itself is reported, not fatal).
+fn crash(server: &mut Server, level: &mut NewLevel, dir: &std::path::Path, files: &std::path::Path, payload: Box<dyn std::any::Any + Send>) {
+    let message = mc_server::crash::payload_message(&*payload);
+    eprintln!("Encountered an unexpected exception: {message}");
+    let record = mc_server::crash::last_panic().unwrap_or(mc_server::crash::PanicRecord { message, ..Default::default() });
+    let ticks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.net().ticks)).unwrap_or(-1);
+    match mc_server::crash::write_crash_report(files, "Exception in server tick loop", &record, ticks) {
+        Ok(path) => eprintln!("This crash report has been saved to: {}", path.display()),
+        Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
+    }
+    eprintln!("Stopping server");
+    let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !server.recover_after_panic() {
+            eprintln!("(the dimensions could not be put back in place: saving what is there)");
+        }
+        eprintln!("Saving players and worlds");
+        level.game_type = server.net().default_game_mode;
+        save(server, dir, level);
+    }));
+    if saved.is_err() {
+        eprintln!("Saving after the crash failed");
     }
 }
 

@@ -114,6 +114,41 @@ impl JString {
     }
 }
 
+/// The name of the JVM's default charset (`file.encoding`) on the platform the port runs on, as `Charset.defaultCharset().name()`
+/// says on a Java 8 JVM there: windows-1252 on Windows (a Western locale), UTF-8 elsewhere. Like `java.lang.Math` (D240), what
+/// `new String(bytes)` makes of bytes depends on the machine; the oracle records the charset of the machine it ran on.
+pub const DEFAULT_CHARSET: &str = if cfg!(windows) { "windows-1252" } else { "UTF-8" };
+
+/// windows-1252 bytes 0x80..=0x9F as Java's `MS1252` decodes them (0: not defined, U+FFFD).
+const CP1252_HIGH: [u16; 32] = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D,
+    0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+];
+
+impl JString {
+    /// `new String(bytes)`: the bytes decoded with the JVM's default charset ([`DEFAULT_CHARSET`]); a byte the charset does not
+    /// map becomes U+FFFD. (UTF-8: a malformed sequence becomes one U+FFFD per maximal subpart, as the JDK's decoder does for
+    /// the sequences a client can send; only checked against a windows-1252 JVM.)
+    pub fn from_default_charset(bytes: &[u8]) -> Self {
+        if cfg!(windows) {
+            Self(
+                bytes
+                    .iter()
+                    .map(|&b| match b {
+                        0x80..=0x9F => match CP1252_HIGH[(b - 0x80) as usize] {
+                            0 => 0xFFFD,
+                            u => u,
+                        },
+                        _ => b as u16,
+                    })
+                    .collect(),
+            )
+        } else {
+            Self(String::from_utf8_lossy(bytes).encode_utf16().collect())
+        }
+    }
+}
+
 impl From<&str> for JString {
     fn from(s: &str) -> Self {
         Self(s.encode_utf16().collect())
@@ -129,5 +164,26 @@ impl fmt::Debug for JString {
 impl fmt::Display for JString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_string_lossy())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_string_of_bytes_uses_the_platform_charset() {
+        assert_eq!(JString::from_default_charset(b"Cafe").to_string_lossy(), "Cafe");
+        if cfg!(windows) {
+            assert_eq!(DEFAULT_CHARSET, "windows-1252");
+            // E9 is e acute, 80 the euro sign, A7 the section sign; 81 and 8D are not defined
+            assert_eq!(JString::from_default_charset(&[0x43, 0xE9, 0x80, 0xA7, 0x81, 0x8D]).units(), &[0x43, 0xE9, 0x20AC, 0xA7, 0xFFFD, 0xFFFD]);
+            // two bytes are two characters
+            assert_eq!(JString::from_default_charset(&[0xC3, 0xA9]).units(), &[0xC3, 0xA9]);
+        } else {
+            assert_eq!(DEFAULT_CHARSET, "UTF-8");
+            assert_eq!(JString::from_default_charset(&[0xC3, 0xA9]).units(), &[0xE9]);
+            assert_eq!(JString::from_default_charset(&[0xE9]).units(), &[0xFFFD]);
+        }
     }
 }

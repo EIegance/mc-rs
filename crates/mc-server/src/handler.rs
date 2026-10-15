@@ -11,12 +11,17 @@ use mc_net::{In, Packet};
 /// `&mut World` and the player).
 pub fn with_player<R>(world: &mut World, eid: u64, f: impl FnOnce(&mut World, &mut PlayerEntity) -> R) -> R {
     let mut e = world.entity_map.remove(&eid).expect("the player entity");
-    let r = match &mut e {
+    // (the entity goes back into the map even when `f` panics - the panic goes on: a server that contains a panic of one
+    // connection's handler kicks the player, and its entity has to be where the kick looks for it)
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut e {
         Entity::Player(p) => f(world, p),
         _ => unreachable!("not a player"),
-    };
+    }));
     world.entity_map.insert(eid, e);
-    r
+    match r {
+        Ok(r) => r,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 /// `PlayerMovePacket`: the four movement packets are one class in the original (flags say which parts they carry).
@@ -377,6 +382,10 @@ impl Net {
     /// `socket_forward` test checks the two agree).
     pub(crate) fn handle_incoming(&mut self, world: &mut World, idx: usize, bytes: &[u8]) {
         let id = bytes[0];
+        if self.test_panic_packet == Some(id) {
+            let eid = self.players[idx].eid;
+            with_player(world, eid, |_w, _p| panic!("crash-safety test: packet {id}"));
+        }
         let mut r = In::new(&bytes[1..]);
         let mv = match id {
             10 => {
