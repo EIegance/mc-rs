@@ -671,8 +671,10 @@ impl World {
         if (a.base.on_fire_timer > 0 || a.base.fire_flag) && !matches!(&t, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Enderman) {
             Self::entity_set_on_fire_for_ent(&mut t, 5);
         }
-        let attacker = |w: &World| match a.shooter {
-            Some(sid) => match w.entity_map.get(&sid) {
+        // (`DamageSource.arrow(arrow, shooter)`: a dispensed arrow has no shooter, so no attacker)
+        let attacker = |w: &World| -> Option<Attacker> {
+            let sid = a.shooter?;
+            Some(match w.entity_map.get(&sid) {
                 Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
                 Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
                 // a shooter that died, despawned or was unloaded keeps its last position (the arrow still holds the object; as for
@@ -681,12 +683,11 @@ impl World {
                     Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false },
                     None => panic!("an arrow whose shooter is gone is not ported"),
                 },
-            },
-            None => panic!("an arrow without a shooter hitting a living entity is not ported"),
+            })
         };
         let took = match &mut t {
             Entity::Player(p) => {
-                let at = attacker(self);
+                let at = attacker(self).expect("an arrow without a shooter hitting a player is not ported");
                 let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
@@ -701,7 +702,7 @@ impl World {
                 // every kind's own takeDamage (monsters, the pigman's anger, the enderman's teleport, animals) with the shooter as attacker
                 let at = attacker(self);
                 m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                let took = self.pathmob_take_damage_src(m, Some(at), amount, false);
+                let took = self.pathmob_take_damage_src(m, at, amount, false);
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
                     Self::arrow_punch(a, &mut m.base);
@@ -713,7 +714,7 @@ impl World {
             Entity::Bat(b) => {
                 let at = attacker(self);
                 b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
+                let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), at);
                 if took {
                     b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;
                     Self::arrow_punch(a, &mut b.base);
