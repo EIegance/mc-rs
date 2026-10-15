@@ -281,6 +281,47 @@ impl World {
         f
     }
 
+    /// A projectile as the oracle's probes make them (kind 0 `FireballEntity`, 1 `SmallFireballEntity`, 2 `WitherSkullEntity`, 3 a
+    /// charged skull): with a shooter, `new X(world, shooter, ax, ay, az)` and then the fields `x` / `y` / `z` set (the box follows at
+    /// the end of the first tick, as `WitherEntity.shootSkullAt` leaves it); without, `new X(world, x, y, z, ax, ay, az)` (the box
+    /// placed). Not added to the world.
+    pub fn probe_projectile(&mut self, kind: i32, shooter: Option<u64>, x: f64, y: f64, z: f64, ax: f64, ay: f64, az: f64) -> FireballEntity {
+        let small = kind == 1;
+        let mut f = match shooter {
+            Some(sid) => {
+                let (base, pitch) = match self.entity_map.get(&sid) {
+                    Some(Entity::Player(p)) => (p.base.clone(), p.living.pitch),
+                    Some(Entity::PathMob(m)) => (m.base.clone(), m.living.pitch),
+                    other => panic!("a probe projectile shot by {other:?} is not ported"),
+                };
+                let mut f = self.new_fireball_by_mob(small, &base, pitch, ax, ay, az);
+                if kind >= 2 {
+                    f.base.set_size(0.3125f32, 0.3125f32);
+                }
+                f.base.x = x;
+                f.base.y = y;
+                f.base.z = z;
+                f
+            }
+            None => {
+                // ProjectileEntity(world, x, y, z, ax, ay, az): size 1 x 1, setPositionAndAngles, setPosition, the normalized acceleration
+                let mut f = FireballEntity::new(small, self.entity_randoms);
+                f.base.set_position(x, y, z);
+                let len = sqrt_d(ax * ax + ay * ay + az * az) as f64;
+                f.accel = (ax / len * 0.1, ay / len * 0.1, az / len * 0.1);
+                if kind >= 1 {
+                    f.base.set_size(0.3125f32, 0.3125f32);
+                }
+                f
+            }
+        };
+        if kind >= 2 {
+            f.wither = true;
+            f.charged = kind == 3;
+        }
+        f
+    }
+
     /// `Entity.baseTick` of a fireball: the water check (the splash: its sound and the particle draws from the fireball's Random),
     /// the fire (burning every tick: the `ON_FIRE` damage only marks it damaged), lava, the void, the fire flag.
     pub(super) fn fireball_base_tick(&mut self, f: &mut FireballEntity) {
@@ -399,16 +440,29 @@ impl World {
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(f.base.id), &area) {
-            let e = &self.entity_map[&id];
-            if !e.has_collision() {
-                continue;
-            }
-            // (!entity.is(shooter) || inAirTicks >= 25)
-            if Some(id) == f.shooter && f.in_air_ticks < 25 {
-                continue;
-            }
+            // (an ender dragon's part: `hasCollision()` is true, the box is its own, and `EnderDragonPart.is(entity)` is also true
+            // for the dragon itself)
+            let shape = match super::dragon::part_shape(self, id) {
+                Some((shape, _)) => {
+                    if super::dragon::dragon_part_of(id).map(|p| p.0) == f.shooter && f.shooter.is_some() && f.in_air_ticks < 25 {
+                        continue;
+                    }
+                    shape
+                }
+                None => {
+                    let e = &self.entity_map[&id];
+                    if !e.has_collision() {
+                        continue;
+                    }
+                    // (!entity.is(shooter) || inAirTicks >= 25)
+                    if Some(id) == f.shooter && f.in_air_ticks < 25 {
+                        continue;
+                    }
+                    e.base().shape
+                }
+            };
             let g = 0.3f32 as f64;
-            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
@@ -500,6 +554,10 @@ impl World {
     /// `Entity.setOnFireFor(seconds)` of an entity in the map (its fire timer, raised to `seconds * 20`; a living entity's
     /// fire-protection armour is not ported).
     pub(super) fn entity_set_on_fire_for(&mut self, id: u64, seconds: i32) {
+        if let Some((did, k)) = super::dragon::dragon_part_of(id) {
+            self.dragon_part_set_on_fire_for(did, k, seconds);
+            return;
+        }
         if let Some(e) = self.entity_map.get_mut(&id) {
             Self::entity_set_on_fire_for_ent(e, seconds);
         }
@@ -551,6 +609,12 @@ impl World {
             // the attacker (not a living one: no revenge target; the knockback away from it)
             None => Attacker { id: f.base.id, x: f.base.x, y: f.base.y, z: f.base.z, player: false, living: false },
         };
+        // `EnderDragonPart.takeDamage` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always true; only a source whose
+        // attacker is a player (a fireball a player deflected) goes on to hurt the dragon
+        if let Some((did, k)) = super::dragon::dragon_part_of(hid) {
+            let source = if attacker.player { super::dragon::DragonDamage::Player(attacker) } else { super::dragon::DragonDamage::Other };
+            return self.dragon_part_take_damage(did, k, source, amount);
+        }
         match self.entity_map.get(&hid) {
             Some(Entity::Player(pl)) => {
                 assert!(shot, "a player hit by a fireball without a shooter (the damage source named onFire) is not ported");
@@ -587,12 +651,12 @@ impl World {
     }
 
     /// The network id of an entity in the map (0 if gone).
-    fn entity_network_id(&self, id: u64) -> i32 {
+    pub(super) fn entity_network_id(&self, id: u64) -> i32 {
         self.entity_or_ghost(id).map_or(0, |e| e.base().network_id)
     }
 
     /// `source.getAttacker().getLookVector()` of a living attacker (`LivingEntity.getLookVector(1.0F)`).
-    fn attacker_look_vector(&self, id: u64) -> (f64, f64, f64) {
+    pub(super) fn attacker_look_vector(&self, id: u64) -> (f64, f64, f64) {
         match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => Self::look_vector(p.base.yaw, p.living.pitch),
             Some(Entity::PathMob(m)) => Self::look_vector(m.base.yaw, m.living.pitch),

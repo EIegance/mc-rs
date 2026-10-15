@@ -1360,10 +1360,34 @@ def scenario_remote_end(run):
     run.check(Path(shot0).exists() and Path(shot1).exists(), "remote_end: the shots were saved")
 
 
+def scenario_remote_endcreative(run):
+    """D238 (play-test 2, server finding): a CREATIVE player walks into an end portal of a server game. `handlePlayerMove` goes on with the
+    world it read before the move, so a creative player (no "moved wrongly") is put at the packet's overworld coordinates inside the End, and
+    the End's chunks around the platform are no longer watched: they unload under the entity the server teleports there every 20 ticks. The
+    player's entity then leaves the End's list (`World.tickEntities`: `entitiesToRemove`) while the handler goes on with the object. The server
+    must go on (it panicked at the next move packet). The client, whose terrain is the server's, waits for chunks of the platform it never gets:
+    as in the original, it is not asked to finish."""
+    name = "McSeeC"
+    steps = ["untilitem:36", "untilcreative", "wait:5", "stand:254.5,253.5", "stand:254.5,263.5", "look:-90,0", "keys:f,17", "untildim:1", "wait:100", "quit"]
+    a = run.spawn(name, "|".join(steps), "seec.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    time.sleep(1.0)
+    run.give(name, [(20, 64)])
+    run.server.proc.send(f"gamemode 1 {name}")
+    in_end = a.wait_for("spawned at 100.00", 120)
+    run.check(in_end, "remote_endcreative: the client was carried to the End")
+    time.sleep(25.0)
+    log = run.server.proc.text()
+    run.check(run.server.proc.p.poll() is None and "panicked" not in log, "remote_endcreative: the server went on (no panic) 25 s after the portal")
+    run.server.proc.send("list")
+    time.sleep(1.0)
+    run.check(name in run.server.proc.text()[len(log):] or run.server.proc.p.poll() is None, "remote_endcreative: the server still answers")
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative}
 ORIGINAL_ONLY = set()
-WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
+WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "remote_endcreative": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:

@@ -1265,6 +1265,12 @@ impl World {
         self.entity_randoms += 1;
         entity.base_mut().network_id = self.next_network_id;
         self.next_network_id += 1;
+        // (an ender dragon's seven parts are entities too, made after its own: seven more Randoms and network ids, as in
+        // `add_entity_id`)
+        if matches!(&entity, Entity::PathMob(m) if m.kind == MobKind::EnderDragon) {
+            self.entity_randoms += 7;
+            self.next_network_id += 7;
+        }
         Some(entity)
     }
 }

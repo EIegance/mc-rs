@@ -43,6 +43,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 - D237 client follow-ups (VERIFY OK b12afbd, 1414): remote cart / boat data applied in place (the scene-entity panic), remote mobs run Entity.move (fall / step / swim sounds, splash) and the client mob tick (blaze, enderman, wolf, iron golem, creeper, witch, bat, sheep grazing countdown), body control on the client (likely the head jitter; server head packets proven identical)
 
+- D238 server panics: a creative player in an unloaded End chunk stays in entity_map (as vanilla's object); projectiles over the dragon's parts (fireballs, skulls, burning parts); dragon parts' ids / Randoms after NBT read. Open: throwables / burning arrows on parts
+
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)

@@ -257,6 +257,15 @@ impl World {
                 self.entity_map.get_mut(&target).expect("entity").base_mut().damaged = true;
                 false
             }
+            // ProjectileEntity.takeDamage(mob source): a ghast's fireball is deflected along the attacker's look vector and the
+            // attacker becomes its shooter (a small fireball refuses; a wither skull has no collision)
+            Some(Entity::Fireball(_)) => {
+                let Some(Entity::Fireball(mut other)) = self.entity_map.remove(&target) else { unreachable!() };
+                let look = self.attacker_look_vector(attacker.id);
+                let hit = Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id));
+                self.entity_map.insert(target, Entity::Fireball(other));
+                hit
+            }
             other => panic!("a mob hurting {other:?} is not ported"),
         }
     }

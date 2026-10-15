@@ -63,7 +63,9 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     world.next_network_id = info.v(0).i();
     // the probe's server.properties: spawn-animals and spawn-monsters are false
     world.spawn_animals = false;
-    let mut server = Server::new(world, 10, 20, 16);
+    // (the server.properties' view-distance: 10, or what the probe recorded as `viewdist i:N`)
+    let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
+    let mut server = Server::new(world, view, 20, 16);
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
     // the identity hashes of the living entities' attribute instances, as the original run had them
     for r in records.iter().filter(|r| r.op == "attrhash") {

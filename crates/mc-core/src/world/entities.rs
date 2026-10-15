@@ -464,6 +464,17 @@ impl World {
             if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
                 self.entity_order.remove(p);
             }
+            // A player in a chunk that unloaded (`World.tickEntities`: `entities.removeAll(entitiesToRemove)`, then
+            // `notifyEntityRemoved`) leaves the world's entity list and the tracker, but is still in the world's player list and
+            // on the server: the handler goes on with the object (a creative player that `handlePlayerMove` left at the packet's
+            // overworld coordinates in the End, its platform chunk unloaded under it). Like a dead player's removed body (below)
+            // its entity stays in the map, no longer ticked; it is not flagged removed (`isDead` stays false).
+            if matches!(self.entity_map.get(&id), Some(Entity::Player(_))) {
+                if self.log_changes {
+                    self.entity_notify(EntityEvent::Removed(id));
+                }
+                continue;
+            }
             if let Some(gone) = self.entity_map.remove(&id) {
                 self.removed_network_ids.insert(id, gone.base().network_id);
                 self.note_removed(id, &gone);
