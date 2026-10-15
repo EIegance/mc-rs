@@ -109,6 +109,21 @@ impl MeshInput {
     }
 }
 
+/// A worker yields to the main thread when the machine is busy: the main thread never waits for a worker, but it
+/// competes with them for cores.
+fn below_normal_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(h: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        // THREAD_PRIORITY_BELOW_NORMAL
+        unsafe { SetThreadPriority(GetCurrentThread(), -1) };
+    }
+}
+
 struct Job {
     env: MeshEnv,
     input: MeshInput,
@@ -125,26 +140,34 @@ struct Done {
 pub struct MeshAhead {
     pool: Pool<Key, Job, Done>,
     workers: usize,
-    /// Counters for the frame log: meshes used, refused (changed / escaped / other settings), made inline.
+    /// Counters for the frame log: meshes used, refused (changed / escaped / other settings), not done in time.
     pub used: u64,
     pub refused: u64,
+    pub late: u64,
 }
 
 impl MeshAhead {
     pub fn new(workers: usize, jitter: Option<u64>) -> Self {
-        let pool = Pool::new("mesh-ahead", workers, 4 * workers + 64, jitter, || (), |_, key: Key, job: Job| {
+        let pool = Pool::new("mesh-ahead", workers, 4 * workers + 64, jitter, below_normal_priority, |_, key: Key, job: Job| {
             let bound = ViewBound { lo: job.input.lo, hi: job.input.hi, escaped: std::cell::Cell::new(false) };
             let e = &job.env;
             let mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound));
             Done { env: job.env, input: job.input, mesh: (!bound.escaped.get()).then_some(mesh) }
         });
-        Self { pool, workers, used: 0, refused: 0 }
+        Self { pool, workers, used: 0, refused: 0, late: 0 }
     }
 
     /// The mesh of section `key` made ahead, if it is the one `compile_chunk` would make now from `live` with `env`
     /// (the module docs); None: mesh it inline. Forgets the key either way.
     pub fn take(&mut self, key: Key, live: &ChunkMap<Chunk>, env: &MeshEnv) -> Option<Option<CompiledChunk>> {
         if !self.pool.knows(&key) {
+            return None;
+        }
+        // the main thread never waits for a worker (on a busy machine a worker may not get a core for a while): a job
+        // that is not done yet is dropped and the section meshed inline
+        if !self.pool.is_done(&key) {
+            self.pool.discard(&key);
+            self.late += 1;
             return None;
         }
         match self.pool.take_or_withdraw(&key) {
@@ -177,7 +200,7 @@ impl MeshAhead {
     pub fn predict(&mut self, queue: &MeshQueue, cam: (f64, f64, f64), live: &ChunkMap<Chunk>, env: &MeshEnv) {
         let (queued, running, held) = self.pool.sizes();
         let busy = queued + running;
-        let room = (2 * self.workers).saturating_sub(busy);
+        let room = (4 * self.workers).saturating_sub(busy);
         if room == 0 || queue.is_empty() {
             return;
         }

@@ -2460,19 +2460,23 @@ impl Game {
     }
 
     /// The meshes of the sections one `compileChunks` call picked, in their order: a mesh made ahead where it is the
-    /// one `compile_chunk` would make now (`mesh_ahead.rs`), the rest compiled now (side by side with the layer).
+    /// one `compile_chunk` would make now (`mesh_ahead.rs`), the rest compiled now on this thread.
     fn compile_picked(&mut self, take: &[(i32, i32, i32)]) -> Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)> {
         let w = self.world.as_ref().unwrap();
         #[cfg(feature = "perf-layer")]
         if let Some(a) = self.mesh_ahead.as_mut() {
             let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light };
-            let (u0, r0) = (a.used, a.refused);
+            let (u0, r0, l0) = (a.used, a.refused, a.late);
             let ready: Vec<Option<Option<render_world::CompiledChunk>>> = take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect();
             crate::frame_log::count("#ahead_used", a.used - u0);
             crate::frame_log::count("#ahead_refused", a.refused - r0);
-            let missing: Vec<(i32, i32, i32)> = take.iter().zip(&ready).filter(|(_, r)| r.is_none()).map(|(&k, _)| k).collect();
-            let mut inline = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &missing).into_iter();
-            return take.iter().zip(ready).map(|(&k, r)| (k, r.unwrap_or_else(|| inline.next().expect("an inline mesh").1))).collect();
+            crate::frame_log::count("#ahead_late", a.late - l0);
+            // (inline on this thread: it never waits for another)
+            return take
+                .iter()
+                .zip(ready)
+                .map(|(&k, r)| (k, r.unwrap_or_else(|| render_world::compile_chunk(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, k))))
+                .collect();
         }
         render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, take)
     }
