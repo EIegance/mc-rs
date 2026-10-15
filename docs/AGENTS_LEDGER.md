@@ -95,6 +95,10 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 | live client checks (check_multiplayer*, sandbox) | PC | client windows; MC_NO_FOCUS + MC_BG_FPS |
 | release builds for the user | PC (or GCP + copy back the exe) | |
 
+## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+- IMPORTANT (D218): goldens captured on Linux differ from the Windows ones (224 of 283 differ in size). On the GCP VM, verify gives 1172 passed / 36 failed (18 tests x 2 profiles): adventure, cmds3 (1 ulp), death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival, wolves, d172_nbt, oracle_math (NaN sign), oracle_strict_trig, plus packets missing. Likely the platform-dependent JVM math / NaN behaviour of the original itself. Decide which golden set is authoritative (Windows = the user's platform) and whether the port must match per platform; until then the PC verify gates pushes (Opus)
+- Remote: install the D218 apt packages on the Oracle VM; remote.py mutate untested
+- Mutation gaps from the VMs (docs/MUTANTS_VM.md): D195 17 survivors, D194 7, D204 6, D210 5, D184 16
 - Client: remote moving pistons (block event 54); the inv_player scene at 0.255% (the lit Crafting label / armour icons); the creative inventory model; F5 edge cases (D214)
 - HIGH before friend hosting: an mc_serve live soak with monsters on (D210 turned spawning on, so unported spawn paths would panic the tick loop); remote projectile simulation between packets; fence gate / cocoa / skull onPlaced (D210)
 - Capture the oracle screenshots of D209's 26 new scenes (outline_*, ents_falling*, nv_*, hud_hotbar*) into the main checkout's run/screens: they were captured in the agent's worktree only, so main's screens diff checks 96 scenes (one scene at a time; Haiku)
