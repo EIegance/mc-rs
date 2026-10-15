@@ -914,10 +914,17 @@ impl App {
                     // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
                     c if c == self.ctx.as_ref().unwrap().options.keys[10].code => self.handle(Action::OpenChat(String::new()), event_loop),
                     c if c == self.ctx.as_ref().unwrap().options.keys[13].code => self.handle(Action::OpenChat("/".into()), event_loop),
-                    // F4 (sandbox only): switch between creative and survival mode
+                    // F4 (sandbox only): switch between creative and survival mode; on a server the server owns the game
+                    // mode, so F4 asks it with `/gamemode` (needs op there: a local switch only got the player kicked
+                    // for flying or killed by fall damage the server still applied)
                     62 => {
                         if let Some(g) = self.game.as_mut() {
-                            g.toggle_game_mode();
+                            if g.is_remote() {
+                                let line = if g.player.borrow().creative { "/gamemode 0" } else { "/gamemode 1" };
+                                self.ctx.as_ref().unwrap().chat.borrow_mut().outgoing.push(line.to_string());
+                            } else {
+                                g.toggle_game_mode();
+                            }
                         }
                     }
                     // F7: build the showcase in front of the camera
@@ -928,7 +935,7 @@ impl App {
                     }
                     // P: pause / resume the simulation
                     25 => {
-                        if let Some(g) = self.game.as_mut() {
+                        if let Some(g) = self.game.as_mut().filter(|g| !g.is_remote()) {
                             g.toggle_pause();
                         }
                     }
@@ -1057,6 +1064,10 @@ impl App {
             return;
         }
         if self.game.as_ref().is_some_and(|g| g.goto_active() || g.script_keys_active()) {
+            return;
+        }
+        // no `--do` script: nothing to run (a death in normal play is the death screen's, never an exit)
+        if self.script.is_empty() {
             return;
         }
         // a player who died stops the run: the set-up is wrong (a harness failure, never a result)
