@@ -60,6 +60,8 @@ impl Kind {
             MenuKind::Anvil(..) => Kind::Anvil,
             MenuKind::Beacon(..) => Kind::Beacon,
             MenuKind::Horse(c) => Kind::Horse { chest: c.size > 2, armor: c.armor },
+            MenuKind::Cart(_, true) => Kind::Hopper,
+            MenuKind::Cart(_, false) => Kind::Chest { rows: 3 },
         }
     }
 

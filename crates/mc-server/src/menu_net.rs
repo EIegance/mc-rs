@@ -115,6 +115,13 @@ impl Net {
                     menu.grid = inv;
                 }
             }
+            // a chest or hopper minecart's menu works on the cart's slots
+            let cart = if let MenuKind::Cart(id, _) = &menu.kind { Some(*id) } else { None };
+            if let Some(cid) = cart {
+                if let Some(inv) = w.cart_inventory(cid) {
+                    menu.grid = inv;
+                }
+            }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = furnace {
                 if let Some((items, ..)) = w.furnace_state(x, y, z) {
@@ -157,6 +164,10 @@ impl Net {
             if let Some((x, y, z)) = beacon {
                 let item = menu.grid[0].clone();
                 w.beacon_store(x, y, z, item);
+            }
+            if let Some(cid) = cart {
+                let items = menu.grid.clone();
+                w.cart_store_inventory(cid, &items);
             }
             if let Some((x, y, z)) = furnace {
                 let items = menu.grid.clone();
@@ -409,6 +420,11 @@ impl Net {
             }
             if let MenuKind::Horse(c) = &m.kind {
                 if let Some(inv) = world.horse_inventory(c.horse) {
+                    m.grid = inv;
+                }
+            }
+            if let MenuKind::Cart(id, _) = m.kind {
+                if let Some(inv) = world.cart_inventory(id) {
                     m.grid = inv;
                 }
             }
@@ -729,6 +745,40 @@ impl Net {
         self.menu_update_listeners(world, idx);
     }
 
+    /// `ServerPlayerEntity.openChestMenu(cart)` (another open menu closes first) or, for a hopper cart,
+    /// `openHopperMinecartMenu(cart)` (type 9, nothing closed): `OpenInventoryMenu` (the cart's custom name or
+    /// "container.minecart", its size), the menu, `addListener`.
+    pub(crate) fn open_cart_menu(&mut self, world: &mut World, idx: usize, cart: u64, hopper: bool) {
+        if self.players[idx].open_id != 0 {
+            assert!(!hopper, "opening a hopper minecart menu over an open menu is not ported");
+            self.close_menu(world, idx);
+        }
+        let (name, custom, items) = match world.entity_map.get(&cart) {
+            Some(Entity::Minecart(m)) => (m.custom_name.clone(), m.custom_name.is_some(), m.items.clone()),
+            _ => panic!("a minecart that left the world is not ported"),
+        };
+        let tick = self.ticks;
+        let sp = &mut self.players[idx];
+        sp.menu_counter = sp.menu_counter % 100 + 1;
+        let id = sp.menu_counter;
+        let size = items.len();
+        let name = name.unwrap_or_else(|| "container.minecart".to_string());
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: if hopper { 9 } else { 0 }, displayName: mc_net::JString::from(name.as_str()), size: size as i32, hasCustomName: custom, ownerId: 0 });
+        let eid = self.players[idx].eid;
+        with_player(world, eid, |_w, p| {
+            let mut m = PlayerMenu::new(MenuKind::Cart(cart, hopper));
+            m.grid = items;
+            p.open_menu = Some(m);
+        });
+        let sp = &mut self.players[idx];
+        sp.own_synced = sp.menu_synced;
+        sp.menu_synced = true;
+        sp.open_id = id;
+        sp.open_tracked = vec![None; size + 36];
+        self.send_menu_contents(world, idx);
+        self.menu_update_listeners(world, idx);
+    }
+
     /// `ServerPlayerEntity.openChestMenu(player.getEnderChestInventory())` with the ender chest at `pos` as its current
     /// block entity: as [`Net::open_chest`] (type 0, "container.enderchest", 27 slots); the chest's `onOpen` is the viewer
     /// count and its block event.
@@ -999,6 +1049,14 @@ impl Net {
                 Some(Entity::PathMob(m)) => {
                     let (dx, dy, dz) = ((m.base.x - p.base.x) as f32, (m.base.y - p.base.y) as f32, (m.base.z - p.base.z) as f32);
                     !m.base.removed && m.living.health > 0.0 && mc_core::math_helper::sqrt_f(dx * dx + dy * dy + dz * dz) < 8.0f32
+                }
+                _ => false,
+            },
+            // InventoryMinecartEntity.isValid: not removed, within 8 (`squaredDistanceTo(cart)`)
+            Some(MenuKind::Cart(id, _)) => match world.entity_map.get(&id) {
+                Some(Entity::Minecart(m)) => {
+                    let (dx, dy, dz) = (p.base.x - m.base.x, p.base.y - m.base.y, p.base.z - m.base.z);
+                    !m.base.removed && !(dx * dx + dy * dy + dz * dz > 64.0)
                 }
                 _ => false,
             },

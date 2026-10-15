@@ -10,8 +10,11 @@
 //!
 //! Dispensers and droppers firing are here too (they share the inventory code).
 //!
-//! Not ported (panics): brewing stands as hopper targets or sources, minecarts (inventory entities), hopper facings 6
-//! and 7 (vanilla's `Directions` arrays have 6 entries).
+//! Chest and hopper minecarts are inventories too (`EntityFilter.INVENTORY`): found by `getInventoryAt` when no block
+//! entity there is one, and the hopper minecart's own transfer (`HopperMinecartEntity.transferItems`) is here.
+//!
+//! Not ported (panics): brewing stands as hopper targets or sources, hopper facings 6 and 7 (vanilla's `Directions`
+//! arrays have 6 entries).
 
 use super::*;
 use crate::block_entity::BlockEntity;
@@ -27,8 +30,17 @@ const OPPOSITE: [i32; 6] = [1, 0, 3, 2, 5, 4];
 /// An `Inventory`: the container blocks it is made of, in slot order (one, or a double chest's halves).
 type Inv = Vec<(i32, i32, i32)>;
 
+/// The `x` of a position that names a minecart's inventory instead of a block (`y`, `z`: the entity id's halves).
+const CART_MARK: i32 = i32::MIN;
+
+/// The inventory of the minecart with this world id.
+fn cart_inv(id: u64) -> Inv {
+    vec![(CART_MARK, (id >> 32) as i32, id as i32)]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    Cart,
     Chest,
     Dispenser,
     Furnace,
@@ -159,6 +171,9 @@ impl World {
     }
 
     fn inv_kind(&mut self, p: (i32, i32, i32)) -> Kind {
+        if p.0 == CART_MARK {
+            return Kind::Cart;
+        }
         match self.get_block_entity(p.0, p.1, p.2) {
             Some(BlockEntity::Chest(_)) => Kind::Chest,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) => Kind::Dispenser,
@@ -170,6 +185,13 @@ impl World {
     }
 
     fn slots_mut(&mut self, p: (i32, i32, i32)) -> &mut Vec<Option<ItemStack>> {
+        if p.0 == CART_MARK {
+            let id = ((p.1 as u32 as u64) << 32) | p.2 as u32 as u64;
+            return match self.entity_map.get_mut(&id) {
+                Some(Entity::Minecart(m)) => &mut m.items,
+                other => panic!("not an inventory minecart: {other:?}"),
+            };
+        }
         match self.get_block_entity(p.0, p.1, p.2) {
             Some(BlockEntity::Chest(c)) => &mut c.inventory,
             Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => &mut d.inventory,
@@ -208,6 +230,10 @@ impl World {
     /// `BlockEntity.markDirty` of each half (`DoubleInventory.markDirty`: first, then second): the comparators around.
     fn inv_mark_dirty(&mut self, inv: &Inv) {
         for &(x, y, z) in inv {
+            // (a minecart's markDirty does nothing)
+            if x == CART_MARK {
+                continue;
+            }
             let id = self.get_block(x, y, z);
             if block::by_id(id).is_some() {
                 self.update_neighbor_comparators(x, y, z, id);
@@ -369,25 +395,75 @@ impl World {
         item
     }
 
-    /// `HopperBlockEntity.getInventoryAt`: the block entity there if it is an inventory (a chest as its block's
-    /// `getInventory`, which may be none), else an inventory entity (minecarts: none exist here).
+    /// `HopperBlockEntity.getInventoryAt` at a block.
     fn inventory_at(&mut self, x: i32, y: i32, z: i32) -> Option<Inv> {
-        let kind = match self.get_block_entity(x, y, z) {
+        self.inventory_at_d(x as f64, y as f64, z as f64)
+    }
+
+    /// `HopperBlockEntity.getInventoryAt(world, x, y, z)`: the block entity there if it is an inventory (a chest as its
+    /// block's `getInventory`, which may be none), else an inventory minecart in the unit box from the position (a random
+    /// one of them, drawn with `World.random`).
+    fn inventory_at_d(&mut self, x: f64, y: f64, z: f64) -> Option<Inv> {
+        let (bx, by, bz) = (crate::math_helper::floor_d(x), crate::math_helper::floor_d(y), crate::math_helper::floor_d(z));
+        let kind = match self.get_block_entity(bx, by, bz) {
             Some(BlockEntity::Chest(_)) => 1,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) | Some(BlockEntity::Furnace(_)) | Some(BlockEntity::Hopper(_)) => 2,
             Some(BlockEntity::BrewingStand(_)) => panic!("a brewing stand as a hopper's inventory is not ported"),
             _ => 0,
         };
-        match kind {
+        let found = match kind {
             1 => {
-                let id = self.get_block(x, y, z);
-                if id == 54 || id == 146 { self.chest_halves(id, x, y, z) } else { Some(vec![(x, y, z)]) }
+                let id = self.get_block(bx, by, bz);
+                if id == 54 || id == 146 { self.chest_halves(id, bx, by, bz) } else { Some(vec![(bx, by, bz)]) }
             }
-            2 => Some(vec![(x, y, z)]),
+            2 => Some(vec![(bx, by, bz)]),
             _ => None,
+        };
+        if found.is_some() {
+            return found;
         }
+        let area = crate::entity::Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0);
+        let carts: Vec<u64> = self
+            .entities_in_box(None, &area)
+            .into_iter()
+            .filter(|id| matches!(self.entity_map.get(id), Some(Entity::Minecart(m)) if matches!(m.variant, 1 | 5) && !m.base.removed))
+            .collect();
+        if carts.is_empty() {
+            return None;
+        }
+        let pick = self.random.next_int_bounded(carts.len() as i32) as usize;
+        Some(cart_inv(carts[pick]))
     }
 
+    /// `HopperMinecartEntity.transferItems()` of the cart `m` (a copy being ticked: its slots go into the world's entry
+    /// for the moves, which address inventories by place): `HopperBlockEntity.pullItem(this)`, else the first live item
+    /// entity within 0.25 of its box is picked up (which does not count as a transfer).
+    pub(super) fn hopper_cart_transfer(&mut self, m: &mut crate::entity::MinecartEntity) -> bool {
+        let id = m.base.id;
+        match self.entity_map.get_mut(&id) {
+            Some(Entity::Minecart(e)) => std::mem::swap(&mut e.items, &mut m.items),
+            other => panic!("a ticking hopper minecart that is not in the world: {other:?}"),
+        }
+        let me = cart_inv(id);
+        let moved = self.hopper_cart_transfer_in(&me, m.base.x, m.base.y, m.base.z, &m.base.shape);
+        match self.entity_map.get_mut(&id) {
+            Some(Entity::Minecart(e)) => std::mem::swap(&mut e.items, &mut m.items),
+            other => panic!("a ticking hopper minecart that is not in the world: {other:?}"),
+        }
+        moved
+    }
+
+    fn hopper_cart_transfer_in(&mut self, me: &Inv, x: f64, y: f64, z: f64, shape: &crate::entity::Aabb) -> bool {
+        if self.hopper_pull_at(me, x, y, z) {
+            return true;
+        }
+        let grown = shape.grown(0.25, 0.0, 0.25);
+        let found = self.items_in_box(&grown).into_iter().find(|id| matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed));
+        if let Some(id) = found {
+            self.hopper_pick_up(me, id);
+        }
+        false
+    }
 
     // ---- dispensers and droppers firing
 
@@ -654,21 +730,27 @@ impl World {
     /// the first live item entity in the block above.
     fn hopper_pull(&mut self, x: i32, y: i32, z: i32) -> bool {
         let me: Inv = vec![(x, y, z)];
-        if let Some(src) = self.inventory_at(x, y + 1, z) {
+        self.hopper_pull_at(&me, x as f64, y as f64, z as f64)
+    }
+
+    /// `HopperBlockEntity.pullItem(hopper)` for the hopper whose inventory is `me` at the (double) position.
+    fn hopper_pull_at(&mut self, me: &Inv, x: f64, y: f64, z: f64) -> bool {
+        if let Some(src) = self.inventory_at_d(x, y + 1.0, z) {
             let slots: Vec<usize> = if self.inv_sided(&src) { Self::furnace_slots(0) } else { (0..self.inv_size(&src)).collect() };
             for s in slots {
-                if self.hopper_pull_slot(&me, &src, s) {
+                if self.hopper_pull_slot(me, &src, s) {
                     return true;
                 }
             }
             return false;
         }
-        let b = crate::entity::Aabb::new(x as f64, y as f64 + 1.0, z as f64, x as f64 + 1.0, y as f64 + 2.0, z as f64 + 1.0);
+        // getItem(world, x, y + 1, z): the first live item entity in the unit box
+        let b = crate::entity::Aabb::new(x, y + 1.0, z, x + 1.0, y + 2.0, z + 1.0);
         let found = self.entities_in_box(None, &b).into_iter().find(|id| {
             matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed)
         });
         match found {
-            Some(id) => self.hopper_pick_up(&me, id),
+            Some(id) => self.hopper_pick_up(me, id),
             None => false,
         }
     }
@@ -701,6 +783,7 @@ impl World {
             Some(r) if r.size != 0 => {
                 if let Some(Entity::Item(i)) = self.entity_map.get_mut(&id) {
                     i.stack = r;
+                    i.synced_version += 1; // item.setItem(rest)
                 }
                 false
             }

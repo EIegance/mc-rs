@@ -40,6 +40,9 @@ pub enum MenuKind {
     /// `HorseMenu` over a tame horse's inventory (the saddle, the armour, a donkey's or mule's 15 chest slots: kept in
     /// `grid` while a click runs).
     Horse(HorseCtx),
+    /// `ChestMenu` (27 slots) or, with the flag, `HopperMenu` (5 slots) over a chest or hopper minecart's inventory (kept in
+    /// `grid` while a click runs).
+    Cart(u64, bool),
 }
 
 /// What `HorseMenu` knows of its horse: the entity id, `canHaveArmor()` and the inventory's size (2 or 17).
@@ -119,6 +122,13 @@ impl PlayerMenu {
             MenuKind::Anvil(..) => 3,
             MenuKind::Beacon(..) => 1,
             MenuKind::Horse(c) => c.size,
+            MenuKind::Cart(_, hopper) => {
+                if *hopper {
+                    5
+                } else {
+                    27
+                }
+            }
         };
         Self { kind, grid: vec![None; n], result: None, drag_stage: 0, drag_mode: 0, drag_slots: Vec::new(), remove_amount: 0, enchant: EnchantState::default(), anvil: Default::default(), moving: None, client: false }
     }
@@ -138,13 +148,13 @@ impl PlayerMenu {
         match &self.kind {
             MenuKind::Player => 9,
             MenuKind::CraftingTable(..) => 10,
-            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) => self.grid.len(),
+            MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..) => self.grid.len(),
         }
     }
 
     /// Slot 0 is a crafting result.
     pub fn has_result(&self) -> bool {
-        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_))
+        !matches!(self.kind, MenuKind::Chest(_) | MenuKind::Furnace(..) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::Enchant(..) | MenuKind::Trade(_) | MenuKind::Brewing(..) | MenuKind::EnderChest(..) | MenuKind::Anvil(..) | MenuKind::Beacon(..) | MenuKind::Horse(_) | MenuKind::Cart(..))
     }
 
     /// Slot 2 of a furnace menu (`FurnaceResultSlot`).
@@ -997,7 +1007,7 @@ impl Menu<'_> {
             } else {
                 n > 2 && self.move_item_from_slot(slot, &mut st, 2, n, false)
             }
-        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..)) {
+        } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..) | MenuKind::Cart(..)) {
             // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),
             // the player's to the container
             if slot < n {
@@ -1068,7 +1078,7 @@ impl Menu<'_> {
             self.mark_dirty_slot(slot);
         }
         // (HopperMenu.quickMoveItem has no such check and returns the copy)
-        if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..)) {
+        if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..) | MenuKind::Cart(_, true)) {
             return None;
         }
         self.on_item_removed(slot, st.id, st.metadata);

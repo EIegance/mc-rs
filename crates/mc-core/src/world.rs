@@ -281,6 +281,8 @@ pub enum EntityEvent {
     /// `ServerPlayerEntity.openTraderMenu(villager, name)` after `villager.setCustomer(player)`: the server opens the trade
     /// menu (the player's entity id, the villager's).
     OpenTrader { player: u64, villager: u64 },
+    /// `InventoryMinecartEntity.interact(player)`: `openChestMenu(cart)`, or `openHopperMinecartMenu(cart)` for a hopper cart.
+    OpenCartMenu { player: u64, cart: u64, hopper: bool },
     /// `ServerPlayerEntity.openHorseMenu(horse, inventory)`: the server opens the horse menu (the player's entity id, the
     /// horse's).
     OpenHorseMenu { player: u64, horse: u64 },
@@ -559,6 +561,8 @@ pub struct World {
     /// `Explosion.random` (`new Random()`, unseeded in vanilla: the fire an explosion starts is not reproducible; the oracle
     /// scenarios keep explosions away from solid ground so that it never rolls).
     pub explosion_random: JavaRandom,
+    /// The source of the explosion being made is a TNT minecart: whether it is primed (`isPrimed()`).
+    pub cart_blast: Option<bool>,
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
@@ -793,6 +797,7 @@ impl World {
             torch_burnouts: 0,
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
+            cart_blast: None,
             pending_transfers: Vec::new(),
             portal_resume: false,
             end_portal_force_place: false,

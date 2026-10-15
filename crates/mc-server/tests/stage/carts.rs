@@ -13,7 +13,7 @@ thread_local! {
 
 /// Replays this tick's minecart records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "cart" => {
@@ -36,6 +36,54 @@ pub fn apply(run: &mut Run, t: i32) {
                 let Some(Entity::Minecart(m)) = run.server.world.entity_map.get_mut(&id) else { panic!("the minecart") };
                 let st = m.items[r.v(2).i() as usize].as_mut().expect("the stack to name");
                 mc_core::anvil::set_name(st, &String::from_utf16(r.units(3)).expect("a name"));
+            }
+            // a furnace cart's fuel and push set by the probe (`cartfuel i:tick i:networkId i:fuel d:pushX d:pushZ`)
+            "cartfuel" => {
+                let nid = r.v(1).i();
+                let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the furnace cart");
+                let Some(Entity::Minecart(m)) = run.server.world.entity_map.get_mut(&id) else { panic!("the minecart") };
+                m.fuel = r.v(2).i();
+                m.push_x = r.v(3).d();
+                m.push_z = r.v(4).d();
+            }
+            // a minecart's velocity set by the probe (`cartvel i:tick i:networkId d:vx d:vy d:vz`; no velocity packet)
+            "cartvel" => {
+                let nid = r.v(1).i();
+                let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the minecart");
+                let b = run.server.world.entity_map.get_mut(&id).expect("the minecart").base_mut();
+                b.velocity_x = r.v(2).d();
+                b.velocity_y = r.v(3).d();
+                b.velocity_z = r.v(4).d();
+            }
+            // a minecart's custom name (`cartcname i:tick i:cart u:name`)
+            "cartcname" => {
+                let id = CARTS.with(|c| c.borrow()[r.v(1).i() as usize]);
+                let Some(Entity::Minecart(m)) = run.server.world.entity_map.get_mut(&id) else { panic!("the minecart") };
+                m.custom_name = Some(String::from_utf16(r.units(2)).expect("a name"));
+            }
+            // an item entity (`cartitemat i:tick d:x d:y d:z i:id i:count i:meta`)
+            "cartitemat" => {
+                let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), mc_core::item::ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
+                assert!(run.server.add_entity_at(Entity::Item(it), t));
+            }
+            // every minecart of the world written, removed and made again (`cartreloadall i:tick`)
+            "cartreloadall" => {
+                let ids: Vec<u64> = run
+                    .server
+                    .world
+                    .entity_order
+                    .iter()
+                    .copied()
+                    .filter(|id| matches!(run.server.world.entity_map.get(id), Some(Entity::Minecart(m)) if !m.base.removed))
+                    .collect();
+                for id in ids {
+                    let nbt = mc_core::entity_nbt::write_entity(&run.server.world.entity_map[&id]).expect("a minecart is saved");
+                    run.server.world.entity_map.get_mut(&id).expect("the minecart").base_mut().removed = true;
+                    let fresh = run.server.world.read_entity(&nbt).expect("the minecart is read back");
+                    run.server.world_edit_at(t, |w| {
+                        w.add_existing_entity(fresh).expect("the minecart is added");
+                    });
+                }
             }
             _ => {
                 let ids: Vec<u64> = CARTS.with(|c| c.borrow().clone());
