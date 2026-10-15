@@ -352,6 +352,19 @@ public final class SceneShot extends Minecraft {
         p.yaw = p.lastYaw = yaw;
         p.pitch = p.lastPitch = pitch;
         p.setPosition(x, y, z);
+        // lastx lasty lastz lastyaw lastpitch (leaves_far_lerp): where the camera was at the last tick (lastX and the world renderer's prevX); the frame is drawn between
+        // that and x y z / yaw pitch at the pinned partial tick (GameRenderer.transformCamera lerps all of them)
+        if (scene.getProperty("lastx") != null) {
+            p.lastX = p.prevX = Double.parseDouble(scene.getProperty("lastx"));
+        }
+        if (scene.getProperty("lasty") != null) {
+            p.lastY = p.prevY = Double.parseDouble(scene.getProperty("lasty"));
+        }
+        if (scene.getProperty("lastz") != null) {
+            p.lastZ = p.prevZ = Double.parseDouble(scene.getProperty("lastz"));
+        }
+        p.lastYaw = f("lastyaw", String.valueOf(yaw));
+        p.lastPitch = f("lastpitch", String.valueOf(pitch));
         // remove every other entity (the Rust side renders the save without them)
         List<Entity> others = new ArrayList<Entity>();
         if (specs == null) {

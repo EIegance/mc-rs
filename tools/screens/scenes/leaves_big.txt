@@ -1,0 +1,13 @@
+# leaf-filtering: a swamp's far leaves in a 2000x1125 window (the user's size), normal view distance
+seed=13
+x=60.5
+y=90.0
+z=136.5
+yaw=20
+pitch=5
+time=6000
+weather=clear
+wait=400
+width=2000
+height=1125
+opt.viewDistance=1
