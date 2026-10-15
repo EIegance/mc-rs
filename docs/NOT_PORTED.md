@@ -362,3 +362,14 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/client/src/map_render.rs:31` - ArrayIndexOutOfBoundsException: the map colour {v} is not ported
 - `crates/client/src/scene_entities.rs:168` - scene entity kind {k} is not ported
 
+
+### Scoreboard (D22x)
+
+- `crates/mc-core/src/scoreboard.rs:215,535` - creating an objective / team whose name exists (a Java `IllegalArgumentException`; the commands check first)
+- `crates/mc-core/src/scoreboard.rs:317,324,331` - changing a read-only (`health`) score (an `IllegalStateException`; the commands refuse it first)
+- `crates/mc-core/src/scoreboard.rs:636` - removing a member from a team it is not on
+- `crates/mc-core/src/scoreboard.rs:721,726,733,764` - a corrupt `scoreboard.dat` (unknown criterion, score of an unknown objective, non-compound or non-string entries)
+- `crates/mc-core/src/world/sb.rs:93` - a team check for an attacking player that is out of the entity map (teams exist) **[FALLBACK]**
+- `crates/mc-core/src/world/sb.rs:101` - a kill count for a killer that is out of the entity map (kill objectives exist) **[FALLBACK]**
+- Closed: `/scoreboard` no longer answers "not ported"; a wolf taking its owner's side in a fight between players (`pets.rs`) is ported.
+- Still unported: `/spreadplayers` (uses teams).
