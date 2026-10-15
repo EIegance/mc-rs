@@ -152,3 +152,21 @@ How it behaves:
   - `packets.golden` (+ the stray `-j.golden`) is missing on the VM: capture it (`remote.py capture packets`).
   So a green remote verify needs goldens that match the Windows ones; until then use it for everything else (the other 1172 jobs pass) and run the PC verify before pushing.
 - `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
+
+## GCP VM results (2026-10-15)
+
+Capture (`cloud_setup.sh -j 24`, then `oracle.py -j 24`): setup finished about 00:20 UTC (VM boot 00:16). The capture ended at about 00:53 with `NON-DETERMINISTIC golden output: ['worldnaturaljockey.golden']`, so no `ALL-CAPTURED` marker. Re-running that suite alone (`oracle.py worldnaturaljockey`) was still non-deterministic. The `worldsoak` capture (5.8 GB, not part of the first run) finished at 01:57 and was determinism-checked. The VM's `cloud_setup.sh` ran with no Linux fix needed for setup.
+
+Linux fix made on the VM only (not in git, not pushed): `crates/mc-core/examples/zbench.rs` had an unconditional `#[link(name = "kernel32")]`, which breaks the Linux link (`unable to find library -lkernel32`). `cpu()` is now `cfg(windows)`, and returns 0.0 on other platforms (scratch timing tool only). The other `kernel32` links (client, perf_probe) did not break the Linux build. Needs the same change in the local repo if the VM copy is to be the reference.
+
+testpar (`tools/scripts/testpar.py`, 604 jobs, 40 workers):
+
+| profile | passed | failed | build | wall (tests) | summed CPU |
+|---|---|---|---|---|---|
+| release (VM) | 586 | 18 | 16 s | 113 s | 3286 s |
+| checked (VM) | 586 | 18 | 20 s | 102 s | 2637 s |
+| release (local, last full run) | 604 | 0 | | | |
+
+The same 18 fail in both profiles. The list and the reasons are in `docs/MUTANTS_VM.md` ("Failing oracle tests on the VM"). Not verified on the local machine yet: run `testpar -k` with those names on Windows to split them into VM-only and real failures.
+
+Mutation sweep and soaks: see `docs/MUTANTS_VM.md`, section "GCP VM".
