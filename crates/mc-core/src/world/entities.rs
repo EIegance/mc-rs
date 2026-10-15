@@ -552,8 +552,12 @@ impl World {
                 Entity::Crystal(c) => self.crystal_tick(c),
             }
         }
+        let nan = {
+            let b = e.base();
+            b.x.is_nan() || b.y.is_nan() || b.z.is_nan()
+        };
+        assert!(!nan, "an entity position became NaN: {}", format!("{e:?}").chars().take(40).collect::<String>());
         let b = e.base_mut();
-        assert!(!(b.x.is_nan() || b.y.is_nan() || b.z.is_nan()), "an entity position became NaN");
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
             if b.in_chunk && self.is_chunk_loaded_at(b.chunk_x, b.chunk_z) {
