@@ -37,6 +37,15 @@ final class ScenarioBeds2 extends CmdBase {
             net.minecraft.item.ItemStack held = c.p.inventory.items[c.p.inventory.selectedSlot];
             PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(px + 1, py, pz, 1, held == null ? -1 : held.id, held == null ? 0 : held.size, 0, 0.5F, 0.5F, 0.5F));
         }
+        // the client echoes the server's teleport (the sleep position) as soon as it is sent
+        if (i >= 12) {
+            Object handler = c.conn.listener;
+            java.lang.reflect.Field f = Names.field(net.minecraft.server.network.handler.ServerPlayNetworkHandler.class, "teleported");
+            f.setAccessible(true);
+            if (!f.getBoolean(handler)) {
+                PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x, c.p.y, c.p.y + 1.62, c.p.z, c.p.yaw, c.p.pitch, true));
+            }
+        }
         chat(c, SET_AT, "/time set 23999");
         c.lines.add("dt i:" + i + " l:" + c.world.getData().getTimeOfDay() + " z:" + (c.p.isSleeping() ? 1 : 0) + " z:" + (c.world.isSunny() ? 1 : 0) + " z:" + (c.world.canSkipNight() ? 1 : 0) + " z:" + (c.p.isSleepingLongEnough() ? 1 : 0) + " i:" + c.world.players.size());
     }
