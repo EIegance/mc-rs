@@ -1564,7 +1564,11 @@ impl Net {
     /// The network id of the vehicle with world id `v` (it may have been removed since: the removed entities are kept for
     /// the tick).
     fn vehicle_network_id(world: &World, v: u64) -> i32 {
-        world.entity_map.get(&v).or_else(|| world.removed_entities.get(&v)).expect("the vehicle of a tracked rider").base().network_id
+        match world.entity_map.get(&v).or_else(|| world.removed_entities.get(&v)) {
+            Some(e) => e.base().network_id,
+            // (removed in this tick's entity pass after the rider boarded it again: the rider still holds the reference)
+            None => *world.removed_network_ids.get(&v).expect("the vehicle of a tracked rider"),
+        }
     }
 
     /// `TrackedEntity.sendDataAndAttributes()`.

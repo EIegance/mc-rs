@@ -27,6 +27,50 @@ fn enchanted(id: i32, count: i32, damage: i32, r: &mc_golden::Record, first: usi
     st
 }
 
+/// The probe's `pstate i:tick ...` record against the first player's state after tick `t` (x, y, z, yaw, pitch, velocity, fall
+/// distance, on ground, health, food, saturation, exhaustion), as raw bits. `run_stage` does not compare it by itself.
+#[allow(dead_code)]
+pub fn compare_pstate(run: &mut Run, t: i32) {
+    let s = run.records.iter().find(|r| r.op == "pstate" && r.v(0).i() == t).cloned().expect("a pstate record");
+    let p = player_mut(run).clone();
+    let have: Vec<u64> = vec![
+        p.base.x.to_bits(),
+        p.base.y.to_bits(),
+        p.base.z.to_bits(),
+        p.base.yaw.to_bits() as u64,
+        p.living.pitch.to_bits() as u64,
+        p.base.velocity_x.to_bits(),
+        p.base.velocity_y.to_bits(),
+        p.base.velocity_z.to_bits(),
+        p.base.fall_distance.to_bits() as u64,
+        p.base.on_ground as u64,
+        p.living.health.to_bits() as u64,
+        p.food_level as u64,
+        p.saturation.to_bits() as u64,
+        p.exhaustion.to_bits() as u64,
+    ];
+    let want: Vec<u64> = vec![
+        s.v(1).d_bits(),
+        s.v(2).d_bits(),
+        s.v(3).d_bits(),
+        s.v(4).f_bits() as u64,
+        s.v(5).f_bits() as u64,
+        s.v(7).d_bits(),
+        s.v(8).d_bits(),
+        s.v(9).d_bits(),
+        s.v(10).f_bits() as u64,
+        s.v(11).z() as u64,
+        s.v(12).f_bits() as u64,
+        s.v(13).i() as u64,
+        s.v(14).f_bits() as u64,
+        s.v(15).f_bits() as u64,
+    ];
+    let names = ["x", "y", "z", "yaw", "pitch", "vx", "vy", "vz", "fall", "onGround", "health", "food", "saturation", "exhaustion"];
+    for i in 0..have.len() {
+        assert_eq!(have[i], want[i], "tick {t}: the player state field {} (f32 / f64 as raw bits)", names[i]);
+    }
+}
+
 /// Replays `golden` (`ticks` ticks); `check` runs after each tick with the tick number.
 pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: impl FnMut(&mut Run, i32)) {
     let mut run = start(golden);
@@ -132,7 +176,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -179,6 +223,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     other => panic!("not a chest: {other:?}"),
                 },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
+                // D208 (cmds5): the fall distance the probe gives the player; a lightning bolt it adds (wbolt i:tick d:x d:y d:z)
+                "fall" => player_mut(&mut run).base.fall_distance = r.v(1).f(),
+                "wbolt" => {
+                    let (x, y, z) = (r.v(1).d(), r.v(2).d(), r.v(3).d());
+                    run.server.world_edit_at(t, |w| w.add_lightning_bolt(x, y, z));
+                }
                 "settime" => run.server.world.day_time = r.v(1).l(),
                 // (an optional last token: the flags, 2 by default)
                 "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), if r.tokens.len() > 6 { r.v(6).i() } else { 2 }),
@@ -230,6 +280,12 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             let mut e = mc_core::entity::PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
             e.base.on_fire_timer = r.v(4).i() * 20;
             assert!(run.server.add_entity_at(mc_core::entity::Entity::PrimedTnt(e), t));
+        }
+        // D208 (fixes2): an arrow the scenario shoots (`arrowat i:tick d:x d:y d:z d:dx d:dy d:dz f:force f:scale`: `dispense`)
+        for r in run.records.iter().filter(|r| r.op == "arrowat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let mut a = mc_core::entity::ArrowEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), run.server.world.entity_randoms);
+            a.dispense(r.v(4).d(), r.v(5).d(), r.v(6).d(), r.v(7).f(), r.v(8).f());
+            assert!(run.server.add_entity_at(Entity::Arrow(a), t));
         }
         carts::apply(&mut run, t);
         combat::apply(&mut run, t);

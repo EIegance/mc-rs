@@ -370,6 +370,7 @@ impl World {
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).
     pub fn tick_entities(&mut self) {
         self.entities_ticked = true;
+        self.removed_network_ids.clear();
         self.lightning_strikes.clear();
         if self.players.is_empty() {
             let idle = self.idle_timeout;
@@ -389,6 +390,7 @@ impl World {
             }
             if let Some(gone) = self.entity_map.remove(&id) {
                 self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
                 if self.log_changes {
                     self.removed_entities.insert(id, gone);
                     self.entity_notify(EntityEvent::Removed(id));
@@ -432,6 +434,7 @@ impl World {
                 }
                 let gone = self.entity_map.remove(&id).unwrap();
                 self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+                self.removed_network_ids.insert(id, gone.base().network_id);
                 if self.log_changes {
                     // (the tracker looks the removed entity up while it handles the event)
                     self.removed_entities.insert(id, gone);

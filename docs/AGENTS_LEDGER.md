@@ -22,7 +22,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D220 Linux vs Windows goldens: identity-hash stream (probe fix, Linux captures byte-identical) + Linux x87 sin/cos, NaN sign, pow | architect | merged; java_math + furnace/place stale goldens open | merged, unverified |
 | D219 arrows vs mobs / plates / endermen, TNT-lit vehicle panic | porter | oracle_plates / arrowmobs / vehhaz identical on GCP; 13/24 mutants (survivors explained) | merged (1fef4ce), unverified |
 | D219 follow-up: dispenser arrows / throwables / dragon parts / creative arrows vs vehicles panics | porter | GCP | started 2026-10-15 |
-| D208 survivors (21) - stronger command oracles | porter | GCP | started 2026-10-15 |
+| D208 survivors: cmds5 / cmds6 / fixes2 / beds2 / portal2pcmd oracles; tracker panic on a cart destroyed in the pass fixed | porter | 7 -> 21 of 28 killed (7 explained) | merged, unverified |
 | PORT minecart variants (chest / furnace / hopper / TNT, named, items) | porter | vehicles.rs; GCP | started 2026-10-15 |
 | D221 every block id places (31 missing arms: beds, doors, signs, cake, repeaters, comparators, skull, ...); drops were already complete | porter | oracle_placeall identical; 10/12 mutants | merged, unverified |
 | PORT mob AI when a target / owner / mate left the world (multiplayer logoffs) | porter | mobs / pets / villagers / golems; GCP | started 2026-10-15 |
