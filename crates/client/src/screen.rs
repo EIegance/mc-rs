@@ -75,6 +75,11 @@ pub trait Screen {
     fn repeat_events(&self) -> bool {
         false
     }
+    /// The screen draws `minecraft.player` (`SurvivalInventoryScreen.renderEntity`): the game hands it the live body after each tick.
+    fn wants_preview(&self) -> bool {
+        false
+    }
+    fn set_preview(&mut self, _body: Option<Box<mc_core::entity::PlayerEntity>>) {}
     /// A progress line (the loading screen).
     fn set_status(&mut self, _status: &str) {}
     fn is_title(&self) -> bool {

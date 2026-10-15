@@ -227,8 +227,9 @@ pub struct Game {
     math_random: mc_jvm::JavaRandom,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
-    /// The FOV multiplier of the camera entity (`getAdjustedMovementSpeed`: 1.1 flying, as the oracle scenes pin it).
-    pub fov_scale: f32,
+    /// A scene's pinned FOV multiplier (the oracle scenes' camera flies: 1.1); None in play, where `Ctx::movement_fov` (the renderer's
+    /// `lastFov` / `movementFovMultiplier`, ticked by `tick_fov`) is read.
+    pub fov_pin: Option<f32>,
     /// The thrower of the GUI's drops when the body does not exist yet, and the client's own Random (`ClientNetworkHandler.random`:
     /// the pitch of the pickup sound).
     drop_random: mc_jvm::JavaRandom,
@@ -471,7 +472,7 @@ impl Game {
             lightmap_key: (0, 0),
             flicker: [0.0; 4],
             math_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
-            fov_scale: 1.0,
+            fov_pin: None,
             scene_hand: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             pickups: Vec::new(),
@@ -611,7 +612,7 @@ impl Game {
         self.age
     }
 
-    /// A showcase in front of the camera (F7, or `MC_SANDBOX_DEMO=1` at start): a sticky piston pushing and pulling
+    /// A showcase in front of the camera (`MC_SANDBOX_DEMO=1` at start; the F7 key is gone): a sticky piston pushing and pulling
     /// stone off a redstone block, a TNT stack beside a fire, water and lava sources, sand over a gap, and
     /// powered rails with a redstone block.
     pub fn build_demo(&mut self) -> Option<(i32, i32, i32)> {
@@ -837,8 +838,48 @@ impl Game {
             self.render_ticks += 1;
             // `GameRenderer.tick`: `tickRain` after `ticks++`
             self.tick_rain(ctx);
+            self.tick_fov(ctx);
             self.tick_light_map();
         }
+    }
+
+    /// `InputClientPlayerEntity.getAdjustedMovementSpeed`: 1.1 while flying, the speed attribute against the walk speed (sprinting and
+    /// the speed potions are modifiers of it), and a bow being drawn narrows it by up to 15%.
+    pub(crate) fn adjusted_movement_speed(b: &PlayerEntity) -> f32 {
+        let mut var1 = 1.0f32;
+        if b.abilities.flying {
+            var1 *= 1.1f32;
+        }
+        let attribute = World::walk_attribute(b);
+        let mut var5 = (var1 as f64 * ((attribute / b.abilities.walk_speed as f64 + 1.0) / 2.0)) as f32;
+        let bow = b.item_in_use.is_some_and(|slot| b.inventory.items[slot].as_ref().is_some_and(|s| s.id == 261));
+        if bow {
+            // `getRemainingItemUseDuration()`: `itemInUse.getUseDuration() - itemUseTimer` (72000 for a bow): the ticks drawn so far
+            let mut var4 = (72000 - b.item_use_timer) as f32 / 20.0f32;
+            if var4 > 1.0f32 {
+                var4 = 1.0f32;
+            } else {
+                var4 *= var4;
+            }
+            var5 *= 1.0f32 - var4 * 0.15f32;
+        }
+        var5
+    }
+
+    /// `GameRenderer.tickFov`: the multiplier eases halfway towards the camera entity's `getAdjustedMovementSpeed` each tick, within
+    /// 0.1 .. 1.5. It starts at 0 with the renderer (which outlives the worlds), so the first world after a launch opens up from a
+    /// narrow view.
+    fn tick_fov(&mut self, ctx: &Ctx) {
+        let Some(b) = self.body.as_ref() else { return };
+        let fov = Self::adjusted_movement_speed(b);
+        let (_, mut now) = ctx.movement_fov.get();
+        let last = now;
+        now += (fov - now) * 0.5f32;
+        now = now.clamp(0.1f32, 1.5f32);
+        if std::env::var_os("MC_TRACE_FOV").is_some() {
+            eprintln!("[trace] fov multiplier {last} -> {now} (target {fov})");
+        }
+        ctx.movement_fov.set((last, now));
     }
 
     /// `GameRenderer.tickLightMap`: the torch flicker takes a random step (a scene pins it to 0) and the lightmap is dirty.
@@ -1077,7 +1118,8 @@ impl Game {
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
-            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: ctx.ctrl };
+            // (the sandbox's Ctrl sprint key is not vanilla: a server game sprints by the double tap of forward only)
+            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: false };
             // D210: the scripted check of a server game (`MC_SANDBOX_PLAY=d210:remote`, see play_d210.rs)
             if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
                 self.scripted_play("d210:remote");
@@ -3398,7 +3440,9 @@ impl Game {
         let mut fov = 70.0f32;
         if fov_changed {
             fov += ctx.options.fov * 40.0;
-            fov *= self.fov_scale;
+            // `this.lastFov + (this.movementFovMultiplier - this.lastFov) * tickDelta`
+            let (last, now) = ctx.movement_fov.get();
+            fov *= self.fov_pin.unwrap_or(last + (now - last) * partial);
         }
         if let Some(b) = self.body.as_ref().filter(|b| b.living.health <= 0.0) {
             let t = b.living.death_ticks as f32 + partial;
