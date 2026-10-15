@@ -21,6 +21,10 @@ their primer is `.claude/agents/porter.md`.
 - Heavy jobs (captures, testpar, verify, mutation runs) run on the GCP VM through `tools/scripts/remote.py`, never as
   load on the user's PC. GPU screenshot tests (`screens.py`) run locally.
 
+## Batching
+Give one agent 2-3 related small queue items in one brief when they touch the same files or vanilla classes: the reading
+cost is paid once (the fishing client + thrown-entity splash slice is the model).
+
 ## Work queue
 `docs/QUEUE.md` is the ranked work list (brief, status, owner per item). Sessions and agents work from it, not from
 conversation memory. Update the item's status when an agent starts / lands.
@@ -36,7 +40,11 @@ PERF.md or DECISIONS.md in full.
 3. One conventional commit in the worktree.
 4. A decision note `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
-6. Report <= 200 words: branch + commit, result, evidence, open items.
+6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
+   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 8 --vm gcp`; every survivor
+   is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
+   second agent re-reading it later.)
+7. Report <= 200 words: branch + commit, result, evidence, open items.
 
 ## Landing
 `python -I tools/scripts/land.py <branch> [<branch> ...]` merges, renames pending notes, cleans worktrees, frees VM

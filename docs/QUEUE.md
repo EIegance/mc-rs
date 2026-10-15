@@ -23,4 +23,5 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
 | 9 | `/spreadplayers`; throwables / burning arrows on dragon parts (D238); fishing bobber portal / dragon part | S | Sonnet | NOT_PORTED.md |
 | 10 | DECISIONS.md gaps: missing D146, D154, D168, D173-D175, D181, D188, D218; duplicate D58, D193; D240 placeholder | S | Haiku | `grep -n "^## D" docs/DECISIONS.md` |
+| 12 | Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |

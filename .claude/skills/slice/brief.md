@@ -48,4 +48,8 @@ Scope: <"stay within the brief" | "extend freely">.
 3. One conventional commit in the worktree.
 4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
-6. Report <= 200 words: branch + commit, result, evidence, open items.
+6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
+   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 8 --vm gcp`; every survivor
+   is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
+   second agent re-reading it later.)
+7. Report <= 200 words: branch + commit, result, evidence, open items.
