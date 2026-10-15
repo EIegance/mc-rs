@@ -3,7 +3,8 @@
 Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, the client) 2026-10-14, section 8;
 round 3, section 9; round 4 (what Lithium, C2ME, FerriteCore, ImmediatelyFast, Krypton, Dynamic FPS and Better Block
 Entities do, the parity-safe adoptions, the background frame cap) 2026-10-14, section 10; round 5 (frame pacing), section 11;
-round 6 (chunk-load storms, several exploring players: meshes made ahead, packet 51 off the tick thread) 2026-10-15, section 12. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
+round 6 (chunk-load storms, several exploring players: meshes made ahead, packet 51 off the tick thread) 2026-10-15, section 12;
+round 7 (pending ticks in time buckets, the client's far pick from columns, ore veins) 2026-10-15, section 13. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
 can it change the world, a `Random` draw, the tick order, a packet, a saved file or a pixel? The large speed-ups
 belong to a separate, later **performance layer**. They are not built into the faithful core now. Two mechanical,
 order-preserving fixes were found that make a large difference, and they are in the core already (section 5).
@@ -929,3 +930,156 @@ at 15-50 ms while the wall time reached 0.5-3 s); those rounds are not quoted as
 5. Not reproduced, found on the way: a remote mineshaft cart panics the client's scene-entity builder ("scene entity
    kind minecart is not ported", `scene_entities.rs:170`, caught by the frame's `catch_unwind`; three times in each
    storm run of seed 4242).
+
+## 13. Round 7 (2026-10-15): pending ticks in time buckets, the far pick from columns, ore veins
+
+The three items round 6 left (12.7 #3, #4 and the ore-vein remark). All three are pure data-structure or loop changes
+with the same observable order; none is behind `perf-layer`. Benchmark worlds and logs: `D:/mc-offload/r7/`. The
+machine was shared with other agents' test runs (load 0-100 % between my runs): the pairs quoted are the ones run at
+load below 15 %, interleaved A B A B; CPU time is the tick thread's (`QueryThreadCycleTime`).
+
+### 13.1 Pending block ticks (`crates/mc-core/src/pending_ticks.rs`)
+
+**Profile (A = main 642b674, `crowd --crowd 8`, 1.57 M pending ticks at the end).** `World::insert_tick` 8.7 % of the
+tick thread (the `BTreeSet<OrderedTick>` insert 2.5 %, the `ticks_at` hash entry 2.4 %, its rehash 4.5 %, a `Vec<i32>`
+allocated per position, the per-chunk `BTreeSet` copy of every tick), `doScheduledTicks`' pops 1.6 %: 10.3 % in all.
+(`schedule_tick`'s 13 % inclusive in section 12.2 includes the liquid-fall features' immediate ticks that call it.)
+
+**The structure** (`PendingTicks`, replacing `ticks`, `ticks_at`, `ticks_by_chunk`, `wild_tick_priority` of `World`):
+
+- the order is a `BTreeMap<time, TimeBucket>`; a bucket is a few priority groups (ascending by `priority - other.priority`
+  in `int`), each a `VecDeque` of slab handles in creation-id order. A new tick has the latest time and the highest id
+  so far, so it is an append; the first tick is the front of the first queue. An id that is not the highest (never
+  taken by the callers, tested) is placed by `partition_point`.
+- the ticks live in one slab (48 bytes: the `TickEntry`, the id, the links); every chunk has a doubly linked list of its
+  ticks (creation order) and the hash set of its positions (`(y, z & 15, x & 15)` -> the blocks with a pending tick, one
+  inline block in almost all cases). The hash set is now one small table per chunk next to the chunk being populated,
+  not one table of 1.5 M positions; `chunk_ticks` (chunk saves and unloads) merges the four chunk lists and sorts them
+  by `compareTo` as before, and the `debug_assert` against the full filter is kept.
+- the hash-set semantics are the old ones, quirks included: `insert` refuses a tick when an equal block is there
+  (`Block.areEqual`: the repeater / torch / comparator pairs); the restore path (`restore_scheduled_tick`) adds to the
+  ordered set whatever the hash set says; a pop removes the first equal block entry of its position, which need not be
+  its own.
+
+**Faithful core or layer: the core.** It is a pure data-structure change: the same ticks leave in the same order, the
+same ones are refused, a chunk save writes the same list. No thread, no timing, no approximation, so it does not need
+the layer's switch, and every build (the default test build, the oracle tests) runs it. A layer-only structure would
+leave the default build with 1.5 M-entry `BTreeSet`s and would double the code to keep correct.
+
+**Wild priorities.** `compareTo` subtracts two `int`s, so with priorities more than 2^31 apart it is not a total order
+(only crafted saves reach it; `wild_priority()` was the flag already). A Java `TreeSet` then orders such ticks by the
+shape of its red-black tree, which neither the old `BTreeSet` nor this structure reproduced; this one orders by the same
+comparator, groups by priority, and chunk saves skip the lists as before. Not a change in anything the oracle can see.
+
+**Proof.**
+- Unit tests in the module against a verbatim copy of the old structure (the `BTreeSet`, the position map, the
+  per-chunk sets): 24 random sequences of 6000 operations (schedule with dedupe, restore without, pop up to 1000 at a
+  time with the time limit, queries of the first tick, the length, the full order and the chunk lists merged back by
+  `compareTo`), the same with priorities up to 2^30 - 2, with ids in a shuffled order, and a 60 000-tick backlog drained
+  1000 a tick. The blocks are the repeater / torch / comparator pairs, water and lava pairs and air.
+- The full oracle suites (the Nether, End, tick, redstone, piston, fire, TNT, leaf, soak ...) read `scheduled_ticks()`
+  every tick: `testpar` release `-p mc-server -p mc-core`: **414 passed, 0 failed**.
+- Determinism stress (`stress.py`, `MC_STRESS_ARGS="crowd save --crowd 8"`, reference = main's faithful core,
+  `MC_PERF_LAYER=0`): **identical** in all 5 layer configurations (off, w1, w8, w2 + jitter 7, w16): 3802 chunks,
+  decompressed NBT and raw sectors (the saves write the pending ticks of 3802 chunks from a world with 1.5 M of them) and
+  the per-tick digest of every byte sent to the 9 players.
+
+**Gains** (`crowd --crowd 8`, quiet pairs A / C):
+
+| | A (main) | C (this) |
+|---|---|---|
+| tick thread CPU | 6.79 s (load 11 %) | **6.26 s (6 %)** |
+| median / p90 / p99 tick | 11.2 / 35.2 / 65.4 ms | 10.95 / 32.6 / 55.7 ms |
+| `insert` + pops in the profile | 10.3 % | 2.3 % |
+| peak working set (1.57 M ticks) | 690 MB | **488 MB** |
+| `gen` phase (625 chunks), minimum of 10 | 0.693 s | 0.596 s |
+
+Three more quiet pairs gave 7.73 / 6.55 and 7.07 / 6.62 s (A / the build without the vein change) and 6.61 / 6.14 s (A / C): **7-8 % of the crowd
+tick, 14 % of generation, 200 MB less memory**. The rest of `schedule_tick`'s 11.5 % is the liquid features' immediate
+ticks (`flowing_liquid_tick`), not the set.
+
+### 13.2 Ore veins (`VeinFeature::place`)
+
+Veins are 14-19 % of a crowd tick and 33-40 % of `gen`; of that, `set_block_with_metadata` (height map, `liquid_on_added`,
+`check_light`) is more than half and is shared with every block placement. The loop itself: `RangeInclusive`
+iteration 3.6 % (an `is_empty` per step), the cell test, `get_block` (a cache miss on the section array).
+
+Done: plain `while` loops and the loop-invariant parts of the test hoisted (`dx * dx` once per x, `dx2 + dy * dy` once
+per y): the same double operations in the same association, so the same cells in the same order, the same draws
+(`next_float`, two `next_int_bounded`, one `next_double` per sphere, untouched). Measured: the `RangeInclusive` frames
+vanish from the profile, `gen` 0.608 -> 0.596 s (minimum of 10): **about 1-2 %**, inside the noise.
+
+Tried and dropped: also computing the y and z squares once per row / column of a sphere's box (a division per cell
+removed). Bit-exact (the same `f64` operations on the same operands), but `gen` was 0.602 s: no gain, so not kept. The
+loop's self time is the cache-missing read of the section array and the branches, not the divisions. The remaining cost
+is `set_block_in_chunk` + `check_light` per placed ore block, which is vanilla's order of light updates and block
+callbacks; a chunk-window write path was already rejected in round 2 (8.5) and a fresh look does not change that: ore
+placement interleaves with `liquid_on_added` / `schedule_tick` of the neighbouring population steps.
+
+### 13.3 The client's far pick (`crates/client/src/mesh_queue.rs`)
+
+`MeshQueue` kept `dirtyChunks` as a `Vec` and scanned it whole in `take_next` (every `compileChunks` call) and in
+`likely_next` (every frame, the layer's guess for the meshes made ahead), and rebuilt the list with a hash lookup per
+section after each call.
+
+**Now** the dirty sections are kept by chunk column (`Column`: a 16-bit mask of the dirty sections, the `seq` each was
+marked with; a hash from `(x, z)` to the column). `seq` is the section's place in vanilla's list: the list's order is
+the order of the marks, and removing sections keeps the others in order, so "the list" is the sections sorted by `seq`.
+
+- *Near sections* (distance at most 16 blocks): at most 5 x 5 columns round the camera; each section's `float`
+  distance is computed as before; they are sorted by `seq` and then by `compare`, exactly the stable sort the scan fed.
+- *The best far section* (visible before invisible, then the nearer, then the lower id, a tie to the one marked later,
+  as the scan's "last replacement wins"): the columns are visited ring by ring round the camera's column; a ring `r` can
+  hold no section nearer than `(16 r - 8)^2` (the column's centre is at least `16 r - 8` blocks away along the ring's
+  axis and the `float` operations are monotone), so the search stops at the first ring whose bound is *greater* than the
+  best distance found (a tie must still be examined: a test pins the case where the bound equals the best and the
+  farther section has the lower id). Visible sections first; if none is found within 12 rings (or the bound never
+  stops the search), every column is offered, visible or not. `force`, a non-finite or huge camera (over 10^6 blocks)
+  take the old scan over the sections in `seq` order (`take_next_scan`, kept as the reference).
+- `likely_next` (a hint, but kept exact): the same ring walk collects visible sections until the `n` nearest are certain.
+
+**Faithful core or layer: the client's faithful code.** The picks are `take_next`'s, the frame they happen in is the
+same; the structure only finds them faster. No timing or thread dependence.
+
+**Proof.** `the_column_search_is_the_scan`: 300 random queues (window of 1-40 slots so that ids alias, up to 30 chunks
+span) with 80 random operations each (marks, block / chunk notifications, culls with a changing visibility, takes),
+cameras on section centres (exact distance ties), anywhere, 5000 and 2 * 10^6 blocks away, with NaN and 10^9; the
+results of the column search and of the plain scan (`scan_only`) must be equal `(sections in order, done)` after every
+take, and so must the dirty lists. 5000+ picks. `a_tie_with_the_next_ring_is_not_cut_off`, `the_guess_is_the_sorted_prefix`
+(five cameras, n up to 500), and the older `the_far_pick_is_the_compare_loop`. Mutants (bound `16 r` instead of
+`16 r - 8`, the stop at `>=`, a narrower near reach, the tie to the earlier mark) are all killed.
+
+**Gains** (queue of 8464 dirty sections = a 23 x 23 column storm, `cargo test -p client pick_cost -- --ignored`):
+
+| call | scan (old code) | columns |
+|---|---|---|
+| `take_next` | 95 us | **1.5 us** |
+| `likely_next(40)` | 132 us | **5.2 us** |
+
+(The 0.2 ms of section 12.2 was the same scan in a real frame, with cold caches.) Per frame in a storm at the balanced
+limit: 3-4 picks + one guess = 0.4-0.7 ms of a 11.6 ms frame; now below 0.02 ms.
+
+### 13.4 Gates
+
+- `verify.py 9aaa81ec`: **1412 passed, 0 failed** (checked + release), clippy clean.
+- testpar release `-p mc-server -p client --features mc-server/perf-layer --features client/perf-layer`: **538 passed, 0 failed**.
+- clippy `--all-targets -D warnings` clean with the default features and with
+  `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
+- `screens.py all`, `MC_NO_FOCUS=1`: 140 scenes, **136 at 0.000 %, the 4 outline dumps with 0 different blocks**.
+  With `MCR_CLIENT_FEATURES=perf-layer`: 135 at 0.000 %, the 4 outline dumps identical, and **`nv_day` at 0.061 %
+  (max channel difference 1) in that run**. Found on the way and **not caused by this round**: with the layer, `nv_day`
+  (night vision, torches) is not deterministic. Eight renders each: round 6's layer client (`D:/mc-offload/r6/binCL`,
+  before any change of this round) 0.000 % five times, 0.061 % twice, 1.240 % once; this round's layer client 0.000 %
+  six times, 0.061 % once, 1.240 % once; round 6's default client 0.000 % ten times out of ten, and this round's default
+  client 0.000 % in the full run. So a worker-thread path of the client layer (a one-level difference over 0.06-1.2 % of
+  the pixels, in a scene with torch particles) is not bit-stable; round 6's single run happened to be clean. To be
+  chased in its own slice (bisect the layer's client features with `nvloop`-style repeated renders).
+
+### 13.5 Next (ranked)
+
+1. Ship the layer (12.3 #3): still the user's call.
+2. The integrated world on its own thread (12.3 #4).
+3. Population is now the tick's largest block (`populate_chunk` 33-37 % of a crowd tick): ore veins are mostly
+   `set_block_in_chunk` + light; liquids (`flowing_liquid_tick` from the liquid-fall features, 9 %) and
+   `update_light` (9 %) are next. Both are order-sensitive (vanilla's neighbour-update and light-queue order).
+4. Per-connection CFB8 and socket writes on threads (12.3 #6).
