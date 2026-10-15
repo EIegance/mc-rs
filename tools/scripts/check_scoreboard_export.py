@@ -7,6 +7,7 @@ Needs vendor-private/1.6.4/server.jar and tools/jdk/zulu8. Works in a gitignored
 """
 import argparse
 import gzip
+import os
 import shutil
 import subprocess
 import sys
@@ -58,7 +59,7 @@ def main():
     work = ROOT / "run" / "scoreboard-export"
     shutil.rmtree(work, ignore_errors=True)
     (work / "orig").mkdir(parents=True)
-    exe = ROOT / "target" / "release" / ("mc_serve" + EXE)
+    exe = Path(os.environ["MC_SERVE"]) if "MC_SERVE" in os.environ else ROOT / "target" / "release" / ("mc_serve" + EXE)
     setup = [
         "scoreboard objectives add kills dummy Kills",
         "scoreboard objectives add hp health",
