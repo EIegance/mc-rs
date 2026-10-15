@@ -2766,6 +2766,16 @@ impl World {
     /// `SquidEntity.mobTick` after `super.mobTick()`: the tentacle cycle, then in water the velocity is the target times
     /// the pulse speed and the body turns after it, else the squid sinks.
     fn squid_mob_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut crate::entity::SquidState) {
+        self.squid_mob_tick_on(e, l, s, false);
+    }
+
+    /// `SquidEntity.mobTick` of a client's squid (`world.isMultiplayer`): the same tentacle cycle and body angles, from the velocity
+    /// the server's packets gave it; the velocity itself is not set here.
+    pub fn squid_client_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut crate::entity::SquidState) {
+        self.squid_mob_tick_on(e, l, s, true);
+    }
+
+    fn squid_mob_tick_on(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut crate::entity::SquidState, multiplayer: bool) {
         const PI32: f32 = std::f32::consts::PI;
         const TAU32: f32 = (std::f64::consts::PI * 2.0) as f32;
         s.tentacle_movement += s.tentacle_speed;
@@ -2790,9 +2800,11 @@ impl World {
                 s.speed *= 0.9f32;
                 s.rotation_speed *= 0.99f32;
             }
-            e.velocity_x = (s.target_x * s.speed) as f64;
-            e.velocity_y = (s.target_y * s.speed) as f64;
-            e.velocity_z = (s.target_z * s.speed) as f64;
+            if !multiplayer {
+                e.velocity_x = (s.target_x * s.speed) as f64;
+                e.velocity_y = (s.target_y * s.speed) as f64;
+                e.velocity_z = (s.target_z * s.speed) as f64;
+            }
             let h = sqrt_d(e.velocity_x * e.velocity_x + e.velocity_z * e.velocity_z);
             l.body_yaw += (-(mc_jvm::strict_trig::atan2(e.velocity_x, e.velocity_z) as f32) * 180.0f32 / PI32 - l.body_yaw) * 0.1f32;
             e.yaw = l.body_yaw;
@@ -2800,10 +2812,12 @@ impl World {
             s.body_pitch += (-(mc_jvm::strict_trig::atan2(h as f64, e.velocity_y) as f32) * 180.0f32 / PI32 - s.body_pitch) * 0.1f32;
         } else {
             s.tentacle_rotation = crate::math_helper::abs_f(sin(s.tentacle_movement)) * PI32 * 0.25f32;
-            e.velocity_x = 0.0;
-            e.velocity_y -= 0.08;
-            e.velocity_y *= 0.98f32 as f64;
-            e.velocity_z = 0.0;
+            if !multiplayer {
+                e.velocity_x = 0.0;
+                e.velocity_y -= 0.08;
+                e.velocity_y *= 0.98f32 as f64;
+                e.velocity_z = 0.0;
+            }
             s.body_pitch = (s.body_pitch as f64 + (-90.0f32 - s.body_pitch) as f64 * 0.02) as f32;
         }
     }

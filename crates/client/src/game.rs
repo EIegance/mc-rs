@@ -2168,6 +2168,8 @@ impl Game {
         let rockets = audio::rockets_of(w);
         // the particles read the world's events of the tick (`EntityEvent`s are logged while this is on: see particles)
         w.log_changes = true;
+        // (the arrows' trail of the server's own tick: this game shows that world itself)
+        w.log_client_particles = true;
         let result = catch_unwind(AssertUnwindSafe(|| {
             // random ticks need a player; the entities tick without one in the overworld (a mirrored body is one for them)
             w.players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };

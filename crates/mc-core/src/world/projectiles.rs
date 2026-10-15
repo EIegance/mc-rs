@@ -629,6 +629,17 @@ impl World {
                 }
             }
         }
+        // (the server's `spawnParticle` is a no-op: a game that shows this world - the sandbox - takes the arrow's trail from here)
+        if a.critical && self.log_client_particles {
+            for i in 0..4 {
+                let k = i as f64;
+                self.client_particles.push(super::client_ticks::ClientParticle {
+                    name: "crit",
+                    pos: (a.base.x + a.base.velocity_x * k / 4.0, a.base.y + a.base.velocity_y * k / 4.0, a.base.z + a.base.velocity_z * k / 4.0),
+                    vel: (-a.base.velocity_x, -a.base.velocity_y + 0.2, -a.base.velocity_z),
+                });
+            }
+        }
         a.base.x += a.base.velocity_x;
         a.base.y += a.base.velocity_y;
         a.base.z += a.base.velocity_z;
@@ -651,6 +662,16 @@ impl World {
         a.base.yaw = a.last_yaw + (a.base.yaw - a.last_yaw) * 0.2f32;
         let mut drag = 0.99f32;
         if a.in_water {
+            if self.log_client_particles {
+                for _ in 0..4 {
+                    let q = 0.25f32 as f64;
+                    self.client_particles.push(super::client_ticks::ClientParticle {
+                        name: "bubble",
+                        pos: (a.base.x - a.base.velocity_x * q, a.base.y - a.base.velocity_y * q, a.base.z - a.base.velocity_z * q),
+                        vel: (a.base.velocity_x, a.base.velocity_y, a.base.velocity_z),
+                    });
+                }
+            }
             drag = 0.8f32;
         }
         a.base.velocity_x *= drag as f64;

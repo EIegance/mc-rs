@@ -337,7 +337,7 @@ impl Game {
             _ => String::new(),
         };
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}]",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -351,8 +351,29 @@ impl Game {
             list,
             offers,
             self.body.as_ref().map_or(0, |b| b.xp),
-            self.body.as_ref().map_or(0, |b| b.xp_level)
+            self.body.as_ref().map_or(0, |b| b.xp_level),
+            self.body.as_ref().and_then(|b| b.item_in_use).map_or(-1, |s| s as i32),
+            self.body.as_ref().map_or(0, |b| b.item_use_timer),
+            format!("{:?}", self.particles.counts()).replace(" ", ""),
+            self.particles.crit_count(),
+            self.remote.as_ref().map_or(String::new(), |r| {
+                r.net
+                    .entities
+                    .map
+                    .values()
+                    .filter_map(|e| match &e.entity {
+                        Entity::Arrow(a) => Some(format!("{}:{}:{}", e.id, a.critical as i32, a.in_ground as i32)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";")
+            })
         )
+    }
+
+    /// The live particles by kind (a debug line of the scripted `dump`).
+    pub fn particle_kinds(&self) -> String {
+        self.particles.kind_histogram()
     }
 
     /// The first position packet came: the screen of the download closes.
@@ -550,6 +571,8 @@ impl Game {
             self.use_key_cooldown -= 1;
         }
         self.remote = Some(r);
+        // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
+        self.sync_use_to_body();
         if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
         }
@@ -572,6 +595,7 @@ impl Game {
                     r.inter.stop_using(&mut r.net, slot);
                 }
             }
+            self.sync_use_to_body();
         }
         if let Some(b) = self.body.as_ref() {
             self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
@@ -1215,6 +1239,7 @@ impl Game {
                     r.use_state = start.map(|t| (slot as usize, t));
                 }
             }
+            self.sync_use_to_body();
             self.hand.on_item_used();
         }
     }
@@ -1230,8 +1255,31 @@ impl Game {
             }
             335 => Some(32),
             373 if !mc_core::potion::is_splash(s.metadata) => Some(32),
-            261 | 267 | 268 | 272 | 276 | 283 => Some(72000),
+            // BowItem.startUsing: `creativeMode || inventory.contains(arrow)`
+            261 => {
+                let p = self.player.borrow();
+                (p.creative || p.inv.items.iter().any(|s| s.as_ref().is_some_and(|s| s.id == 262))).then_some(72000)
+            }
+            267 | 268 | 272 | 276 | 283 => Some(72000),
             _ => None,
+        }
+    }
+
+    /// `itemInUse` / `itemUseTimer` of the body from the client's use state: the hand and the third-person model draw the raised sword,
+    /// the drawn bow and the eaten food from the body (`PlayerEntity.getItemInUse`, `getItemInUseCount`), as the sandbox's do.
+    pub(super) fn sync_use_to_body(&mut self) {
+        let state = self.remote.as_ref().and_then(|r| r.use_state);
+        if let Some(b) = self.body.as_mut() {
+            match state {
+                Some((slot, timer)) => {
+                    b.item_in_use = Some(slot);
+                    b.item_use_timer = timer;
+                }
+                None => {
+                    b.item_in_use = None;
+                    b.item_use_timer = 0;
+                }
+            }
         }
     }
 

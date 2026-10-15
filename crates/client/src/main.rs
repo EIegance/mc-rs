@@ -1325,6 +1325,7 @@ impl App {
             "dump" => {
                 if let Some(g) = self.game.as_ref() {
                     eprintln!("[client] dump {arg}: {}", g.remote_dump());
+                    eprintln!("[client] particle kinds {arg}: {}", g.particle_kinds());
                 }
             }
             // savequit: the world is saved as it is on leaving it (`save_game`), then the client ends; state: the body and the hotbar
