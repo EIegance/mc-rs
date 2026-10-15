@@ -606,11 +606,12 @@ impl World {
             return;
         }
         (f.last_x, f.last_y, f.last_z) = (f.base.x, f.base.y, f.base.z);
+        let (lx, lz) = (f.base.x, f.base.z);
         f.falling_ticks += 1;
         f.base.velocity_y -= 0.04f32 as f64;
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
-        let (damage, fizz) = self.move_entity(&mut f.base, vx, vy, vz, false);
+        let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
             // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
@@ -619,7 +620,16 @@ impl World {
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
         assert!(!damage.contains(&crate::entity::HazardOp::EndPortal), "an entity but an item or an experience orb touching an end portal block is not ported");
-        if !damage.is_empty() {
+        // (a falling block has no base tick: touching a nether portal sets `inPortal` and nothing follows)
+        let mut hurt = false;
+        for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                f.base.on_portal_block_collision(lx, lz);
+            } else {
+                hurt = true;
+            }
+        }
+        if hurt {
             f.base.damaged = true;
         }
         // takeFallDamage (run by checkFallDamage inside move): an anvil hurts what it lands on
