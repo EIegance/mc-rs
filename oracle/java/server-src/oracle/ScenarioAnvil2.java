@@ -35,6 +35,18 @@ final class ScenarioAnvil2 extends Scenario {
         return s;
     }
 
+    static ItemStack skull(String owner) {
+        ItemStack s = new ItemStack(397, 1, 3);
+        net.minecraft.nbt.NbtCompound t = new net.minecraft.nbt.NbtCompound();
+        t.putString("SkullOwner", owner);
+        s.nbt = t;
+        return s;
+    }
+
+    static ItemStack writtenBook(String title) {
+        return ScenarioBook.book(387, new String[]{"p"}, title, "me", false);
+    }
+
     void row(ItemStack a, ItemStack b, String name) {
         rows.add(new Object[]{a, b, name});
     }
@@ -89,6 +101,16 @@ final class ScenarioAnvil2 extends Scenario {
         row(new ItemStack(373, 1, 0), null, "Water Bottle");
         row(new ItemStack(397, 1, 3), null, "Head");
         row(new ItemStack(383, 1, 90), null, "Spawn Pig");
+        row(new ItemStack(373, 1, 8193), null, "Potion of Regeneration");
+        row(new ItemStack(373, 1, 16386), null, "Splash Potion of Swiftness");
+        row(new ItemStack(373, 1, 16), null, "Awkward Potion");
+        row(new ItemStack(373, 1, 8197), null, "Potion of Healing");
+        row(new ItemStack(383, 1, 0), null, "Spawn");
+        row(skull("Notch"), null, "Notch's Head");
+        row(skull("Notch"), null, "Head");
+        row(new ItemStack(397, 1, 4), null, "Creeper Head");
+        row(writtenBook("Foo"), null, "Foo");
+        row(writtenBook("Foo"), null, "Written Book");
     }
 
     void open(Ctx c) throws Exception {

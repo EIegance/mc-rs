@@ -206,13 +206,44 @@ pub fn default_hover_name(s: &ItemStack) -> String {
             None => crate::item_display_names::display_name(s.id, s.metadata),
             Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
         },
-        // PotionItem.getName (the prefix and effect names), SpawnEggItem.getName (the entity's name)
-        373 => panic!("the name of a potion (PotionItem.getName) is not ported"),
-        383 => panic!("the name of a spawn egg (SpawnEggItem.getName) is not ported"),
-        // SkullItem.getName: a player head with an owner
-        397 if s.metadata == 3 && s.nbt.as_ref().is_some_and(|t| t.contains("SkullOwner")) => panic!("the name of a player head with an owner is not ported"),
+        373 => potion_name(s),
+        // SpawnEggItem.getName: "Spawn" and the entity's name (an unregistered metadata has none)
+        383 => {
+            let mut n = crate::lang_names::translate("item.monsterPlacer.name").trim().to_string();
+            if let Some(key) = crate::lang_names::entity_key(s.metadata) {
+                n = format!("{n} {}", crate::lang_names::translate(&format!("entity.{key}.name")));
+            }
+            n
+        }
+        // SkullItem.getName: a player head with an owner (the owner's name in "%s's Head")
+        397 if s.metadata == 3 && s.nbt.as_ref().is_some_and(|t| t.contains("SkullOwner")) => match s.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
+            Some(Nbt::String(o)) => crate::lang_names::translate("item.skull.player.name").replace("%s", &o.to_string()),
+            _ => panic!("ClassCastException: a SkullOwner that is not a string is not ported"),
+        },
         _ => crate::item_display_names::display_name(s.id, s.metadata),
     }
+}
+
+/// `PotionItem.getName(stack)`.
+fn potion_name(s: &ItemStack) -> String {
+    use crate::lang_names::{effect_key, translate, POTION_PREFIXES};
+    let meta = s.metadata;
+    if meta == 0 {
+        return translate("item.emptyPotion.name").trim().to_string();
+    }
+    let mut prefix = String::new();
+    if crate::potion::is_splash(meta) {
+        prefix = format!("{} ", translate("potion.prefix.grenade").trim());
+    }
+    assert!(!s.nbt.as_ref().is_some_and(|t| t.contains("CustomPotionEffects")), "the name of a potion with custom effects is not ported");
+    if let Some(first) = crate::potion::status_effects(meta).and_then(|e| e.first().cloned()) {
+        let key = effect_key(first.id).expect("NullPointerException: StatusEffect.BY_ID") ;
+        return format!("{prefix}{}", translate(&format!("{key}.postfix")).trim());
+    }
+    // PotionHelper.getPrefix: buildPotionId(metadata, 5, 4, 3, 2, 1)
+    let bit = |f: i32| i32::from(meta & (1 << f) != 0);
+    let idx = bit(5) << 4 | bit(4) << 3 | bit(3) << 2 | bit(2) << 1 | bit(1);
+    format!("{} {}", translate(POTION_PREFIXES[idx as usize]).trim(), translate("item.potion.name").trim())
 }
 
 /// The state `AnvilMenu` keeps besides its slots.
