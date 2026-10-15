@@ -1,3 +1,4 @@
+#![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_variables))]
 //! Performance probe (docs/PERF.md): drives the port in-process through the workloads of a live `mc_serve` and
 //! reports the main thread's CPU time per phase, with an optional sampling profile (`--profile`, Windows x64).
 //! Built only with the feature `perf-probe`:
@@ -18,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetCurrentThread() -> *mut std::ffi::c_void;
     fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
@@ -236,6 +237,12 @@ fn report_phase(p: &Phase) {
     }
 }
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("perf_probe measures with Win32 thread cycle counters: Windows only");
+}
+
+#[cfg(windows)]
 fn main() {
     // (as mc_serve: generation recurses deeply)
     std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();

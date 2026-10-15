@@ -1,9 +1,10 @@
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 //! zbench DIR [ROUNDS]: the region writes' zlib (level 6) over every chunk of the region files in DIR, timed in thread
 //! CPU, and a hash of all output bytes (two builds must print the same hash). A scratch tool for PERF.md 10.5.
 use std::io::Read;
 
 fn cpu() -> f64 {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         fn GetCurrentThread() -> *mut std::ffi::c_void;
         fn GetThreadTimes(h: *mut std::ffi::c_void, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
@@ -13,6 +14,12 @@ fn cpu() -> f64 {
     (k + u) as f64 / 1e7
 }
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("zbench measures thread CPU time with Win32: Windows only");
+}
+
+#[cfg(windows)]
 fn main() {
     let dir = std::env::args().nth(1).expect("DIR");
     let rounds: usize = std::env::args().nth(2).map_or(5, |s| s.parse().unwrap());

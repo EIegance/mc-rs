@@ -141,12 +141,13 @@ def sync(vm, commits):
     size = bundle.stat().st_size / 1e6
     print(f"[remote] bundle {size:.1f} MB -> {vm}", flush=True)
     scp_to(vm, bundle, f"/tmp/{bundle.name}")
+    heads = {ln.split()[1] for ln in git("bundle", "list-heads", str(bundle)).splitlines() if len(ln.split()) > 1}
+    refs = [r for r in refs if r in heads]
     spec = " ".join(f"+{r}:{r if r.startswith('refs/pc/') else 'refs/pc/branch-' + r[len('refs/heads/'):].replace('/', '-')}" for r in refs)
     ssh(vm, f"cd ~/{REPO} && git fetch -q /tmp/{bundle.name} {spec} && rm -f /tmp/{bundle.name}")
     bundle.unlink(missing_ok=True)
-    for r in refs:
-        if r.startswith("refs/pc/"):
-            git("update-ref", "-d", r)
+    for c in need:
+        git("update-ref", "-d", f"refs/pc/{c[:12]}", check=False)
 
 
 # ---------------------------------------------------------------- detached jobs

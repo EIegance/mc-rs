@@ -56,7 +56,7 @@ struct LineW64 {
     address: u64,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetCurrentThread() -> Handle;
     fn GetCurrentProcess() -> Handle;
@@ -78,7 +78,7 @@ extern "system" {
     ) -> *mut c_void;
 }
 
-#[link(name = "dbghelp")]
+#[cfg_attr(windows, link(name = "dbghelp"))]
 extern "system" {
     fn SymSetOptions(o: u32) -> u32;
     fn SymInitializeW(p: Handle, path: *const u16, invade: i32) -> i32;
