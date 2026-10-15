@@ -23,6 +23,8 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - capture: `python -I tools/scripts/oracle.py -j 8 <suite>` (prints `deterministic` per suite)
 - your test: `python -I tools/scripts/testpar.py --profile release -k <oracle_x>`
 - regressions before you report: `python -I tools/scripts/testpar.py --profile release -p mc-server -p mc-core --no-doc`
+- NEVER run mutation tests on the PC, not even an ad-hoc scratch script that sed-patches and reruns a test: only
+  `remote.py mutate ... --vm gcp` (or `--vm oracle` when GCP is busy). `mutate.py` refuses to run on Windows.
 - HEAVY JOBS RUN ON THE GCP VM, not the user's PC (user, 2026-10-15): captures `python -I tools/scripts/remote.py capture
   <suite...> --vm gcp -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --vm gcp -- --profile
   release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm gcp`. Local:

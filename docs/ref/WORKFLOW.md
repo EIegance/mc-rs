@@ -17,8 +17,9 @@ their primer is `.claude/agents/porter.md`.
 - Every agent runs in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
 - Usage: the `/pace` skill (about 15% of each 5-hour window, spread evenly to its end, never idle). Agents are added
   one at a time.
-- Heavy jobs (captures, testpar, verify, mutation runs) run on the GCP VM through `tools/scripts/remote.py`, never as
-  load on the user's PC. GPU screenshot tests (`screens.py`) run locally.
+- Every headless job runs on a VM through `tools/scripts/remote.py` (GCP first, Oracle when GCP is busy or full):
+  captures, testpar, verify, mutation runs (`mutate.py` refuses on Windows). Only GPU screenshot tests (`screens.py`),
+  editing, `cargo check` and a final clippy run on the user's PC.
 
 ## Batching
 Give one agent 2-3 related small queue items in one brief when they touch the same files or vanilla classes: the reading
