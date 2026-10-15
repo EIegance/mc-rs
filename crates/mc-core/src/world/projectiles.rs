@@ -674,7 +674,7 @@ impl World {
             Entity::PathMob(m) => {
                 // every kind's own takeDamage (monsters, the pigman's anger, the enderman's teleport, animals) with the shooter as attacker
                 let at = attacker(self);
-                m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
+                m.living.damage_flags = crate::entity::DamageFlags::ARROW;
                 let took = self.pathmob_take_damage_src(m, Some(at), amount, false);
                 if took {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
@@ -686,7 +686,7 @@ impl World {
             }
             Entity::Bat(b) => {
                 let at = attacker(self);
-                b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
+                b.living.damage_flags = crate::entity::DamageFlags::ARROW;
                 let took = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(at));
                 if took {
                     b.living.stuck_arrows = ((b.living.stuck_arrows + 1) as i8) as i32;

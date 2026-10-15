@@ -273,7 +273,7 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/anvil.rs:95` - an anvil or a falling block on a {other:?} is not ported
 - `crates/mc-core/src/world/anvil.rs:112` - an anvil or a falling block on a vehicle is not ported
 - `crates/mc-core/src/world/anvil.rs:113` - an anvil or a falling block on a bat is not ported
-- `crates/mc-core/src/world/item_use.rs:106` - SkullBlock.trySpawn (building a wither) is not ported **[REACHABLE]**
+- `crates/mc-core/src/world/wither.rs` - a wither skull without a shooter (one read from a chunk) hitting something is not ported; a wither skull whose shooter is not a mob in the map, a wither hurt by an attacker that is not a mob, a bat or a player, are not ported (D223; SkullBlock.trySpawn itself is ported, the row of `item_use.rs:106` is closed)
 - `crates/mc-core/src/world/maps.rs:154` - a map of the Nether is not ported
 - `crates/mc-core/src/world/maps.rs:198` - width is not ported
 - `crates/mc-core/src/world/maps.rs:203` - a map with another number of colours is not ported

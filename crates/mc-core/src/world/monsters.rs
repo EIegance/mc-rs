@@ -158,7 +158,7 @@ pub(super) fn ench_extra_damage(stack: Option<&ItemStack>, mob_type: i32) -> f32
 /// `LivingEntity.getMobType()` as [`ench_extra_damage`] takes it.
 pub(super) fn mob_type_of(kind: Option<MobKind>) -> i32 {
     match kind {
-        Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton) => 1,
+        Some(MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Wither) => 1,
         Some(MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish) => 2,
         _ => 0,
     }

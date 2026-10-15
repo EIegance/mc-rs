@@ -80,6 +80,7 @@ mod portal;
 mod nether_mobs;
 mod the_end;
 mod dragon;
+mod wither;
 pub use portal::PortalSubject;
 pub use dragon::{dragon_part_id, dragon_part_of, part_shape as dragon_part_shape, DragonDamage};
 pub mod dimension;
@@ -490,6 +491,8 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
+    /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
+    pub explosion_charged_skull: bool,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -654,6 +657,9 @@ pub struct World {
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
     /// The display names of the mobs that left the world (the damage source of an arrow they shot names them; D222).
     pub(super) removed_names: HashMap<u64, &'static str>,
+    /// The body (position, eye height, box bottom, width) a removed living entity had: a goal that still holds the entity (a ranged
+    /// attack's target that died) reads it, as the Java object keeps its fields.
+    pub(super) removed_bodies: HashMap<u64, (f64, f64, f64, f32, f64, f32)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -766,6 +772,7 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
+            explosion_charged_skull: false,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             equipment_tags: std::collections::VecDeque::new(),
@@ -827,6 +834,7 @@ impl World {
             killer_random: None,
             removed_positions: HashMap::new(),
             removed_names: HashMap::new(),
+            removed_bodies: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

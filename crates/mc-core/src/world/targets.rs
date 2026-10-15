@@ -18,13 +18,25 @@ use crate::math_helper::floor_d;
 
 /// `Monster.FILTER`: the mobs that implement `Monster`.
 pub(super) fn is_monster_kind(k: MobKind) -> bool {
-    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze)
+    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::Wither)
 }
 
 impl World {
+    /// [`World::target_body`] of an entity the caller holds.
+    pub(super) fn body_snapshot(e: &Entity) -> Option<(f64, f64, f64, f32, f64, f32)> {
+        match e {
+            Entity::Player(p) => Some((p.base.x, p.base.y, p.base.z, 1.62f32, p.base.shape.min_y, p.base.width)),
+            Entity::PathMob(m) => Some((m.base.x, m.base.y, m.base.z, m.living.eye_height(&m.base), m.base.shape.min_y, m.base.width)),
+            Entity::Bat(b) => Some((b.base.x, b.base.y, b.base.z, b.living.eye_height(&b.base), b.base.shape.min_y, b.base.width)),
+            _ => None,
+        }
+    }
+
     /// A living entity's position, eye height (a server player's `getEyeHeight()` is 1.62F), box bottom and width.
     pub(super) fn target_body(&self, id: u64) -> Option<(f64, f64, f64, f32, f64, f32)> {
         match self.entity_map.get(&id) {
+            // (a removed entity: what the goal that holds it still reads)
+            None => self.removed_bodies.get(&id).copied(),
             Some(Entity::Player(p)) => Some((p.base.x, p.base.y, p.base.z, 1.62f32, p.base.shape.min_y, p.base.width)),
             Some(Entity::PathMob(m)) => Some((m.base.x, m.base.y, m.base.z, m.living.eye_height(&m.base), m.base.shape.min_y, m.base.width)),
             Some(Entity::Bat(b)) => Some((b.base.x, b.base.y, b.base.z, b.living.eye_height(&b.base), b.base.shape.min_y, b.base.width)),
@@ -170,6 +182,7 @@ impl World {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
             | TargetGoal::OwnerHurt { time_without_visibility, .. }
+            | TargetGoal::ActiveNonUndead { time_without_visibility, .. }
             | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
             TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. }
@@ -236,6 +249,32 @@ impl World {
                     *target = t;
                 }
                 started
+            }
+            TargetGoal::ActiveNonUndead { target, .. } => {
+                // ActiveTargetGoal(chance 0, no visibility, no navigation check): the mobs (MobEntity) in the box grown by the follow
+                // range that are not undead and can be targeted, sorted by distance (stable)
+                let range = nav.follow_range;
+                let b = e.shape.grown(range, 4.0, range);
+                let mut found: Vec<(u64, f64)> = Vec::new();
+                for id in self.entities_in_box(None, &b) {
+                    if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if !o.living.is_undead()) && !matches!(self.entity_map.get(&id), Some(Entity::Bat(_))) {
+                        continue;
+                    }
+                    if !self.track_can_target(e, l, m, nav, ax, Some(id), false, None) {
+                        continue;
+                    }
+                    let (tx, ty, tz, ..) = self.target_body(id).expect("a candidate");
+                    let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
+                    found.push((id, dx * dx + dy * dy + dz * dz));
+                }
+                found.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                match found.first() {
+                    Some(&(id, _)) => {
+                        *target = Some(id);
+                        true
+                    }
+                    None => false,
+                }
             }
             TargetGoal::ActiveMonster { check_visibility, check_can_navigate, target, nav_flag, nav_cooldown, .. } => {
                 // ActiveTargetGoal(chance 0): getEntitiesOfType(MobEntity.class, box grown by the follow range) filtered by
@@ -367,6 +406,10 @@ impl World {
                 Self::wolf_set_attack_target(m, tame, wolf, *target);
                 *nav_flag = 0;
                 *nav_cooldown = 0;
+                *time_without_visibility = 0;
+            }
+            TargetGoal::ActiveNonUndead { target, time_without_visibility } => {
+                Self::wolf_set_attack_target(m, tame, wolf, *target);
                 *time_without_visibility = 0;
             }
             TargetGoal::ActiveTarget { target, time_without_visibility, .. } | TargetGoal::UntamedActiveTarget { target, time_without_visibility, .. } => {

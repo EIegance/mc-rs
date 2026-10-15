@@ -78,7 +78,7 @@ impl World {
                         m.living.set_ender_angry(true);
                         m.ender.attacked_by_player = true;
                     }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze) {
+                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Enderman | MobKind::Blaze | MobKind::Wither) {
                         Self::silverfish_hurt(m);
                         if m.kind == MobKind::ZombiePigman {
                             // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)

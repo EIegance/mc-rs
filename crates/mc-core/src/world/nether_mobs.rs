@@ -323,7 +323,7 @@ impl World {
                 if f.base.on_fire_timer % 20 == 0 {
                     // takeDamage(ON_FIRE, 1): ProjectileEntity.takeDamage marks it damaged and refuses (no attacker); a small
                     // fireball's override refuses at once
-                    f.base.damaged |= !f.small;
+                    f.base.damaged |= !(f.small || f.wither);
                 }
                 f.base.on_fire_timer -= 1;
             }
@@ -340,7 +340,7 @@ impl World {
         if self.contains_material_pub(&lava_box, Material::Lava) {
             // takeLavaDamage: LAVA 4 (marks it damaged), on fire for 15 seconds
             if !f.base.immune_to_fire {
-                f.base.damaged |= !f.small;
+                f.base.damaged |= !(f.small || f.wither);
                 if f.base.on_fire_timer < 300 {
                     f.base.on_fire_timer = 300;
                 }
@@ -435,7 +435,8 @@ impl World {
         }
         f.pitch = f.last_pitch + (f.pitch - f.last_pitch) * 0.2f32;
         f.base.yaw = f.last_yaw + (f.base.yaw - f.last_yaw) * 0.2f32;
-        let mut drag = 0.95f32;
+        // WitherSkullEntity.getDrag: 0.73F while charged
+        let mut drag = if f.wither && f.charged { 0.73f32 } else { 0.95f32 };
         if f.in_water {
             drag = 0.8f32;
         }
@@ -451,6 +452,10 @@ impl World {
 
     /// `FireballEntity.onHit` / `SmallFireballEntity.onHit` (server side).
     fn fireball_on_hit(&mut self, f: &mut FireballEntity, hit: Option<u64>, block: Option<RayHit>) {
+        if f.wither {
+            self.wither_skull_on_hit(f, hit);
+            return;
+        }
         if !f.small {
             if let Some(hid) = hit {
                 self.fireball_damage_entity(f, hid, 6.0f32);
@@ -586,7 +591,8 @@ impl World {
     /// a living attacker becomes the shooter. True if there is an attacker.
     pub(super) fn fireball_take_damage(f: &mut FireballEntity, attacker: Option<(u64, (f64, f64, f64))>, attacker_network_id: i32) -> bool {
         // SmallFireballEntity.takeDamage: false
-        if f.small || f.base.invulnerable {
+        // (WitherSkullEntity.takeDamage: false)
+        if f.small || f.wither || f.base.invulnerable {
             return false;
         }
         f.base.damaged = true;
