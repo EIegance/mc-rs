@@ -55,3 +55,9 @@ world-rs/
 *.key
 *.pem
 id_rsa*
+
+# mc_serve writes these into its --files dir (the cwd by default)
+/ops.txt
+/white-list.txt
+/banned-players.txt
+/banned-ips.txt
