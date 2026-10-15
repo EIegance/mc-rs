@@ -2,7 +2,8 @@
 
 Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, the client) 2026-10-14, section 8;
 round 3, section 9; round 4 (what Lithium, C2ME, FerriteCore, ImmediatelyFast, Krypton, Dynamic FPS and Better Block
-Entities do, the parity-safe adoptions, the background frame cap) 2026-10-14, section 10. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
+Entities do, the parity-safe adoptions, the background frame cap) 2026-10-14, section 10; round 5 (frame pacing), section 11;
+round 6 (chunk-load storms, several exploring players: meshes made ahead, packet 51 off the tick thread) 2026-10-15, section 12. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
 can it change the world, a `Random` draw, the tick order, a packet, a saved file or a pixel? The large speed-ups
 belong to a separate, later **performance layer**. They are not built into the faithful core now. Two mechanical,
 order-preserving fixes were found that make a large difference, and they are in the core already (section 5).
@@ -816,3 +817,115 @@ vanilla's.
   17 x 17 area loaded; the window is 9 or 5 columns wide). They are picked after every visible one, so they cost CPU
   only after the window is done. Restricting the queue to the window would follow vanilla's torus more closely.
 - **Left 4: entities** are 20 % of a flying frame (vanilla's call sequence: items as immediate-mode cubes, models).
+
+## 12. Round 6 (2026-10-15): chunk-load storms on the client, several exploring players on the server
+
+The goal (the user's words): "beautifully blazingly fast chunk rendering and server performance utilizing our rust
+core, while maintaining 100% gameplay parity". Method as before, on the user's 32-thread PC; the GCP VM was not needed.
+Other agents' test runs loaded the machine (0-100 %) for most of the session: the load before each run is recorded, the
+A / B runs are interleaved, and only the rounds at moderate load are quoted as gains. Benchmark worlds and logs:
+`D:/mc-offload/r6/`.
+
+### 12.1 Method additions
+
+- **Probe phase `crowd`** (`perf_probe crowd --crowd N [--crowd-speed S] [--fly T]`): N creative players log in at the
+  spawn and fly outwards, each along its own direction, at S blocks a tick (default 1, a sprint-flight), 40 blocks up,
+  for T ticks (default 400): N chunk-load storms at once on one server.
+- **Client chunk-load storm** (scratchpad `rstorm.sh`): `mc_serve --view 10` (441 chunks per player) with a fresh
+  world, the Rust client joins (`--connect`), `/tp`s 4000 blocks away and back (`--do`); `MC_FRAME_LOG` records the
+  frames. New frame-log counters: `#dirty` (sections left in the dirty queue at the end of the frame) and
+  `#ahead_used` / `#ahead_refused` / `#ahead_late` (12.3). The fill time of a storm is the time from the queue rising
+  above 1000 to it falling below 100.
+- `stress.py` takes probe arguments from `MC_STRESS_ARGS` (e.g. `crowd save --crowd 8`).
+
+### 12.2 Profile (main = 235e770 + the probe phase)
+
+**Client, the storm at the default frame limit ("balanced", `fpsLimit` 1).** The frame is vanilla's: `compileChunks`
+calls until 1/120 s after the last world render. A call is the dirty sections within 16 blocks plus the single best far
+one, so in a storm each call is one far section. Main-thread cost per far section: **compile 1.4 ms** (AO tesselation;
+`RenderBlocks` port), **display-list upload 0.8 ms** (`glNewList` of the vertex arrays: the driver copies them),
+`take_next` 0.2 ms (a pass over 7000 dirty sections). So the time limit admits 3-4 sections a frame: 86 fps, but the
+dirty queue of a 4000-block teleport was **still not empty after 35-50 s** (all four runs of the faithful client). At
+"max" (`fpsLimit` 0) vanilla's rule is one call a frame: one far section a frame, about 100 a second at 100 fps.
+Entities were 0.5-1.7 ms a frame (about 100 mobs: the model display lists), clouds 0.3 ms.
+**Client, sandbox flight** (`MC_SANDBOX_PLAY=fly:1`, new world, far): 212 fps, wall p50 3.9 / p99 13.2 ms; the frames
+with a tick are 9.2 ms at the median because the integrated world (generation, population, light) ticks on the main
+thread (round 5's open item 1).
+
+**Server, `crowd` with 8 players** (CPU s of the tick thread for 400 ticks; tick median / p90 / p99 in ms):
+
+| build | CPU | median | p90 | p99 |
+|---|---|---|---|---|
+| faithful core | 17.0 | 35.7 | 81.7 | 118 |
+| performance layer (main) | 10.1 | 20.2 | 53.3 | 82 |
+
+The vanilla tick budget is 50 ms: the core misses it in more than 10 % of the ticks. With the layer on, the profile of
+the tick thread was: **zlib 28.5 %, all of it `ChunkHolder.sendChanges`' whole-chunk packet 51** (population next to a
+chunk the players already have changes 64+ blocks of it in a tick, so vanilla resends the chunk; the client summary of
+one storm counted 906 packets 51 against 267 batches 56), population 30 % (ore veins 17 %, liquids 7 %),
+`schedule_tick` 12.6 % (1.5 M pending ticks: vanilla's unload leak, section 2), entity ticks 11.6 %, light 10.7 %,
+CFB8 4 %.
+
+### 12.3 Design (ranked by value; each keeps the output identical)
+
+| # | change | expected gain | parity argument | status |
+|---|---|---|---|---|
+| 1 | **Meshes made ahead from verified copies** (client, layer): workers mesh the sections the next `compileChunks` calls will likely pick, from a copy of the cells a mesh reads; the main thread uses such a mesh only where the copy equals the world at the moment vanilla compiles | main-thread cost per section 0.77 -> 0.35 ms; storms fill in | the mesh is a pure function of what it read, and that equals the world now (checked cell array by cell array); the picks, their frame and their upload order are `take_next`'s, unchanged | done (12.4) |
+| 2 | **Packet 51 compressed on workers** (server, layer), as round 2 did for packet 56 | -32 % of the tick thread with 8 players | the bytes compressed are taken at the vanilla moment; the same zlib; the packet is encoded into its reserved place in every receiver's stream before anything reads it | done (12.4) |
+| 3 | **Ship the layer**: build `mc_serve` and `mc-client` with `perf-layer` for players (`package_friend.py`, the launcher's build, `play-sandbox.bat`) | everything in rounds 2-6 that runs on workers (here 1.7-2.5x on the server) | the layer has passed the whole suite with it on in every round; it stays off in the default test build | proposed: the user's call (D190's tiers) |
+| 4 | **The integrated world on its own thread** (sandbox): vanilla's integrated server has one | tick frames 9 -> 4 ms, p99 21 -> 13 ms in a flight | a server thread with chunk snapshots for the renderer; large (Game owns the world) | next |
+| 5 | **Pending-tick set with time buckets**: 1.5 M ticks in a `BTreeSet` + dedupe set + chunk buckets | most of `schedule_tick`'s 12.6 % | the order is (time, priority, id): a map of time to small sets keeps it | next |
+| 6 | Per-connection CFB8 and socket writes on threads | 4 % with 8 players, grows with more | per-connection order kept by one queue each | later |
+| 7 | Display-list upload (0.8 ms a section) | - | vanilla's `glNewList` of client arrays: the command stream is what the screenshot oracle compares; not touched | rejected |
+
+### 12.4 Changes (each proven)
+
+| commit | change | why it is the same |
+|---|---|---|
+| dd8d743 + this round | **Packet 51 on the zlib workers** (`deferred.rs`): `holder_send_chunk_deferred` takes the chunk's bytes (`data::chunk_packet_parts`, the same `write_chunk_data` call) at the vanilla moment, queues one compression job and reserves the packet's place in the stream of every receiver of the holder (not those still waiting for the chunk itself, as `holder_send`). `resolve_deferred` encodes each job once and copies the bytes into every place. Deferred packets 56 and 51 share the mechanism (`DeferredPacket`). | Same input bytes, same zlib at level 6, same place in each stream; between ticks (log tick pinned) the packet is sent inline as before. |
+| a61bb60, c5b6631 | **`mesh_ahead.rs`** (client, layer). `MeshInput::capture` copies the 3 x 3 columns of a section (present or not, height map, biomes) and their sections `sy-1..=sy+1`; a worker meshes from the copy through the same `compile_chunk_in` over a bounded `ChunkMapView` (`ViewBound`: a read of another column or section sets `escaped`, and the mesh is dropped). `MeshQueue::likely_next` guesses the next picks (`DirtyChunkSorter`'s order); `MeshQueue` logs every marked section and the guesses for them are dropped (a hint). At a pick, `MeshAhead::take` uses a mesh only if the settings are the same (`Arc::ptr_eq` of the atlas and colour maps, fancy, AO, sky), nothing escaped and `MeshInput::matches` (every array equal); a job not done yet is dropped (the main thread never waits for a worker); the workers run below normal priority. With the meshes made ahead each `compileChunks` call is its own (no grouping): the time limit is checked after every call, as in vanilla. | The mesh is a pure function of the values it read; they are equal to the world's now, so it is the mesh `compile_chunk` would make now. Unit test `a_copy_meshes_as_the_world_and_notices_changes`: 1744 sections of a generated, lit spawn area (its border columns too) with three graphics settings mesh byte-identically from their copies, no read escapes; every kind of change inside the copy is noticed, changes outside are not. |
+| 042ba10 | client `perf-probe` build: one signature for `GetCurrentProcess` (the merge of D231-D234 broke `clippy -D warnings` with that feature) | no behaviour |
+
+### 12.5 Proof
+
+- `verify.py 042ba106` (default features): **1372 passed, 0 failed** (checked + release), clippy clean.
+- testpar release with `--features mc-server/perf-layer --features client/perf-layer`: **691 passed, 0 failed**.
+- clippy `--all-targets -D warnings` clean with `mc-server/perf-probe,mc-server/perf-layer,client/perf-layer,client/perf-probe`.
+- Server determinism (`stress.py`, `MC_STRESS_ARGS="crowd save --crowd 8"`, reference = the faithful core):
+  **identical** in all 5 layer configurations (off, w1, w8, w2 + jitter 7, w16): 3802 chunks, decompressed NBT and raw sectors, and the per-tick digest (every byte sent to the 9 players, `World.random`, counts).
+- Screens: `screens.py all` (default build): **138 / 138 scenes identical** (134 at 0.000 %, the 4 outline dumps with 0 different blocks); RESULT_SCREENS2.
+
+### 12.6 Gains
+
+**Server, `crowd` with 8 players** (3 interleaved rounds; CPU s of the tick thread, tick ms):
+
+| build | CPU | median | p90 | p99 |
+|---|---|---|---|---|
+| faithful core | 16.96 / 17.36 / 16.65 | 35.7 / 37.4 / 35.2 | 81.7 / 81.8 / 78.9 | 118 / 136 / 122 |
+| layer, main | 10.11 / 10.26 / 9.92 | 20.2 / 21.3 / 20.3 | 53.3 / 53.9 / 52.8 | 82 / 89 / 83 |
+| layer + packet 51 | **6.84 / 7.33 / 7.66** | **11.4 / 12.4 / 12.4** | **37.2 / 40.0 / 41.4** | **65 / 65 / 68** |
+
+The layer with packet 51 is 2.4x the core and 1.4x main's layer; the p90 tick is inside the 50 ms budget.
+
+**Client, the storm at "balanced"** (interleaved; the load before each run in brackets):
+
+| run | core | layer + meshes ahead |
+|---|---|---|
+| round b4-3 (77 % / 35 %) | 84 fps, p99 17.8 ms; 41 139 sections in 31.6 s of meshing CPU (0.77 ms each); **the queue never emptied** (> 49 s) | 84 fps, p99 20.6 ms; 71 478 sections in 25.0 s (0.35 ms each; 21 292 made ahead, 620 refused, 48 late); **storms filled in 20.1 s (the join + first teleport) and 14.6 s** |
+| round b3-2 (100 % / 100 %) | 60 fps, p99 83 ms, 18 692 sections, never emptied | 76 fps, p99 29 ms, 61 064 sections, filled in 22.0 s and 13.4 s |
+| a quiet run (b1, ~20 %) | - | 90 fps, p99 18.0 ms, filled in 23.0 s and 15.3 s |
+
+At 100 % machine load every client run had multi-second stalls (the main thread lost its core: CPU per frame stayed
+at 15-50 ms while the wall time reached 0.5-3 s); those rounds are not quoted as gains.
+
+### 12.7 Next (ranked)
+
+1. **Ship the layer** (12.3 #3): the user decides; without it a player gets none of the worker-thread gains.
+2. **The integrated world on its own thread** (12.3 #4).
+3. **Pending-tick time buckets** (12.3 #5), then population's ore veins (17 % of a crowd tick: `set_block_in_chunk` per
+   block; a chunk-window write path as round 2's rejected light window, with a fresh measurement).
+4. On the client: a far pick costs 0.2 ms of `take_next` per call in a 7000-section queue: an incremental best-far
+   structure (the `compare` order with the culling flags as keys) would make the calls nearly free.
+5. Not reproduced, found on the way: a remote mineshaft cart panics the client's scene-entity builder ("scene entity
+   kind minecart is not ported", `scene_entities.rs:170`, caught by the frame's `catch_unwind`; three times in each
+   storm run of seed 4242).

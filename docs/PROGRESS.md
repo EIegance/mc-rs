@@ -3,6 +3,12 @@
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
+## Performance round 6 - 2026-10-15 (an Opus; PERF.md section 12, D23x placeholder)
+- Changed (performance layer only): packet 51 compressed on the zlib workers like 56 (`deferred.rs`); client meshes made ahead from verified copies of the cells they read (`mesh_ahead.rs`, `ViewBound`, `MeshQueue::likely_next`); probe phase `crowd`; `stress.py` probe arguments; a client perf-probe clippy fix.
+- Verified: verify.py 042ba106 1372 passed + clippy; testpar release with both layers 691 passed; crowd stress (off / w1 / w8 / w2j7 / w16) identical regions and per-tick digests; screens 138 / 138 identical; unit test of the copies.
+- Gains: 8 exploring players 10.1 -> 7.3 s tick CPU (core 17.0), p90 tick 53 -> 40 ms; a client teleport storm fills in in 15-20 s at the same fps where the core never finished in 50 s (0.77 -> 0.35 ms main-thread time per section).
+- Next 3: ship the layer in the player builds (the user's call); the integrated world on its own thread; pending-tick time buckets.
+
 ## Friend packaging - 2026-10-14 (branch `friend-packaging`)
 - Added `tools/scripts/package_friend.py` (release build of client / launcher / mc-server, zip into `dist/` with `tools/friend/README.txt` and `VERSION`; every zip entry is checked against Mojang material and the zip is refused on a match), its unit tests `tools/scripts/test_package_friend.py` (9 pass), and `docs/HOSTING.md` (mc_serve flags, firewall, port forwarding, public IP, offline-mode risk, virtual-LAN alternative, licence check before sharing).
 - Verified: release build of the three binaries, `--no-build` packaging (5 entries, check clean), `cargo test -p launcher`.
