@@ -292,7 +292,7 @@ impl World {
         });
         match &mut target {
             Entity::Player(p) => {
-                self.player_take_damage(p, super::mining::PlayerDamage::Thrown { player: attacker.is_some_and(|a| a.player) }, 0.0);
+                self.player_take_damage(p, super::mining::PlayerDamage::Thrown { thrower, player: attacker.is_some_and(|a| a.player) }, 0.0);
             }
             Entity::PathMob(m) => {
                 // `DamageSource.thrown(..)` is a `ProjectileDamageSource` (setProjectile): an enderman teleports instead
@@ -517,9 +517,12 @@ impl World {
         if let Some(hid) = hit_entity {
             if let Some(Entity::Player(p)) = self.entity_map.get(&hid) {
                 // (`this.shooter instanceof PlayerEntity && !shooter.canAttack(target)`: ServerPlayerEntity.canAttack is
-                // false without pvp; no scoreboard teams exist)
-                let shooter_player = a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(_))));
-                if p.abilities.invulnerable || shooter_player && !self.pvp {
+                // false without pvp, and the shooter's team decides about its own members)
+                let shooter_name = a.shooter.and_then(|s| match self.entity_map.get(&s) {
+                    Some(Entity::Player(sp)) => Some(sp.name.clone()),
+                    _ => None,
+                });
+                if p.abilities.invulnerable || shooter_name.is_some_and(|n| !self.player_can_attack(&n, &p.name)) {
                     hit_entity = None;
                     block_hit = None;
                 }

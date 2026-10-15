@@ -568,6 +568,8 @@ impl World {
         if let Some(k) = killer {
             if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
                 self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
+                // the totalKillCount objectives (`PlayerEntity.takeKillScore`)
+                self.sb_take_kill_score(k, false);
             }
         }
         if let Some(a) = attacker {

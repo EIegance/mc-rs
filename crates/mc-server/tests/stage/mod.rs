@@ -72,6 +72,36 @@ pub fn compare_pstate(run: &mut Run, t: i32) {
     }
 }
 
+/// D226: the scoreboard's records of the probe's tick `t + 1` (the state after tick `t`): `scoreboard.dat` as the server writes it
+/// (`sbnbt`), read back by a plain Scoreboard and written again (`sbnbt2` with the `objhash2` hashes of its objectives), and
+/// whether the saved data was marked dirty since the last tick (`sbdirty`; the flag is reset, as the probe does).
+#[allow(dead_code)]
+pub fn check_scoreboard(run: &mut Run, t: i32) {
+    fn bytes(sb: &mc_core::scoreboard::Scoreboard) -> Vec<u8> {
+        mc_core::nbt::write_ref(&mc_jvm::JString::new(), &sb.to_nbt()).expect("the scoreboard NBT")
+    }
+    if let Some(r) = run.records.iter().find(|r| r.op == "sbdirty" && r.v(0).i() == t + 1) {
+        assert_eq!(run.server.world.scoreboard.dirty, r.v(1).z(), "tick {t}: the scoreboard's saved data marked dirty");
+        run.server.world.scoreboard.dirty = false;
+    }
+    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "sbnbt" && r.v(0).i() == t + 1).cloned().collect();
+    for r in recs {
+        let want = r.bytes(1).to_vec();
+        assert_eq!(bytes(&run.server.world.scoreboard), want, "tick {t}: scoreboard.dat as the server writes it");
+        let want2 = run.records.iter().find(|q| q.op == "sbnbt2" && q.v(0).i() == t + 1).expect("the sbnbt2 record").bytes(1).to_vec();
+        let mut sb = mc_core::scoreboard::Scoreboard::new();
+        for h in run.records.iter().filter(|q| q.op == "objhash2" && q.v(0).i() == t + 1) {
+            let name = String::from_utf16(h.units(1)).expect("an objective name");
+            sb.hash_hints.entry(name).or_default().push_back(h.v(2).i());
+        }
+        let parsed = mc_core::nbt::read(&want).expect("the recorded NBT");
+        sb.read_nbt(&parsed.compound);
+        let want_dirty = run.records.iter().find(|q| q.op == "sbdirty2" && q.v(0).i() == t + 1).expect("the sbdirty2 record").v(1).z();
+        assert_eq!(sb.dirty, want_dirty, "tick {t}: a scoreboard that was read is not dirty");
+        assert_eq!(bytes(&sb), want2, "tick {t}: scoreboard.dat read back and written again");
+    }
+}
+
 /// Replays `golden` (`ticks` ticks); `check` runs after each tick with the tick number.
 pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: impl FnMut(&mut Run, i32)) {
     let mut run = start(golden);
@@ -89,6 +119,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     // D197: the static EnchantmentHelper.RANDOM the probe re-seeded
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
+    // D226: the identity hash codes of the scoreboard's objectives (the key of a player's score map), by name, in creation order
+    for r in run.records.iter().filter(|r| r.op == "objhash") {
+        let name = String::from_utf16(r.units(1)).expect("an objective name");
+        run.server.world.scoreboard.hash_hints.entry(name).or_default().push_back(r.v(2).i());
     }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
@@ -121,6 +156,8 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
     let mut second: Option<u64> = None;
+    // (the second player's connection: a respawned player has a new entity but keeps its connection's packet log)
+    let mut second_conn: Option<u32> = None;
     let mut third: Option<u64> = None;
     // (a scenario can do without the second player: `Scenario.secondPlayer()` false leaves no `sent2` record)
     let has_second = run.records.iter().any(|r| r.op == "sent2");
@@ -156,9 +193,15 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         if t == 40 && has_second {
             let i = run.server.login_at("probe2", t);
             second = Some(run.server.net().players[i].eid);
+            second_conn = Some(run.server.net().players[i].conn);
             // what the second client sends (D199: `clientpkt2`)
             for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
                 run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
+        }
+        if let Some(conn) = second_conn {
+            if let Some(p) = run.server.net().players.iter().find(|p| p.conn == conn) {
+                second = Some(p.eid);
             }
         }
         if t == 2 {
@@ -177,7 +220,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -224,6 +267,25 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                     other => panic!("not a chest: {other:?}"),
                 },
                 "health" => player_mut(&mut run).living.health = r.v(1).f(),
+                // D226: the second player put somewhere (`p2at i:tick d:x d:y d:z f:yaw f:pitch`, as the pvp test does)
+                "p2at" => {
+                    let eid2 = second.expect("the second player");
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
+                        mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
+                    }
+                    run.server.world.sync_player_pos_from_map(eid2);
+                }
+                // D226: the second player's connection is lost between ticks (`PlayerManager.remove`; `p2quit i:tick`)
+                "p2quit" => {
+                    let idx = run.server.net().players.iter().position(|p| Some(p.conn) == second_conn).expect("the second player");
+                    run.server.lost_connection(idx, t);
+                }
+                // D226: the second player's health (`p2health i:tick f:health`)
+                "p2health" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        p.living.health = r.v(1).f();
+                    }
+                }
                 // D208 (cmds5): the fall distance the probe gives the player; a lightning bolt it adds (wbolt i:tick d:x d:y d:z)
                 "fall" => player_mut(&mut run).base.fall_distance = r.v(1).f(),
                 "wbolt" => {
@@ -240,6 +302,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                         91 => MobKind::Sheep,
                         92 => MobKind::Cow,
                         93 => MobKind::Chicken,
+                        95 => MobKind::Wolf,
                         k => panic!("mob kind {k} is not ported in the stage test"),
                     };
                     let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
@@ -337,9 +400,9 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
         check_world(&mut run, k);
         compare_estates(&run.records, &run.server.world, t);
         compare(&mut run, t, &[]);
-        if let Some(eid) = second {
+        if second.is_some() {
             let net = run.server.net();
-            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| Some(p.conn) == second_conn).expect("the second player").sent.clone();
             compare_sent(&run.records, &sent2, t, "sent2", &[]);
         }
         if let Some(eid) = third {

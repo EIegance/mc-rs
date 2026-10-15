@@ -28,7 +28,7 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 | D225 entities that left the world as ghosts (stale Java objects): creepers, ghasts, endermen, mates, wolves, tempt, golems, villagers, fireball shooters; shooterless fireballs | porter | 12 scenarios identical; 14/42 mutants (survivors explained, AnimalBreed weak) | merged, unverified; leftdragon ignored (End respawn tick 83) |
 | Oracle VM mutation reruns with the baseline gate | triage | D208 7/28, D196 21/28, D197 18/38, D193 33/48, D195 10/27, D194 17/24, D204 6/12, D210 14/20, D184 16/33 (89f16f7) | done |
 | D223 the Wither (building, entity, heads, skulls, invulnerability, NBT, tracker; DamageTracker kill credit, ranged goal with a removed target fixed) | porter | oracle_witherbuild / witherfight identical (Oracle VM); 95/118 mutants | merged, unverified; client rendering open |
-| PORT the scoreboard (objectives, scores, teams, packets 206-209, selectors, scoreboard.dat) | porter | GCP | started 2026-10-15 |
+| D226 the scoreboard (objectives, scores, teams, packets 206-209, selectors, scoreboard.dat, friendly fire, wolves taking sides) | porter | 4 oracles identical (GCP); export check OK; 143/157 mutants | merged, unverified |
 | Play-test 2 Q1 + Q2 server crash sweep (beacon menu, book and quill, anvil rename / enchanted book, falling anvil on any mob, dragon vs mob, throwables / entities through portals, /summon, chest break) | porter | GCP | started 2026-10-15 |
 
 ## INCIDENT 2026-10-14 20:35 PDT (coordinator)

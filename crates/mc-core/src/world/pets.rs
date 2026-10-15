@@ -117,9 +117,17 @@ impl World {
             Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => false,
             Some(Entity::PathMob(m)) if m.kind == MobKind::Wolf => !(m.tame.tamed && self.tame_owner(&m.tame) == Some(owner)),
             Some(Entity::PathMob(m)) if m.kind == MobKind::Horse => panic!("a wolf attacking a horse ({:?}) is not ported", m.base.id),
-            Some(Entity::Player(_)) => {
-                // attacker is a player: PlayerEntity.canAttack(player): the pvp setting
-                panic!("a wolf joining a fight between players is not ported")
+            Some(Entity::Player(t)) => {
+                // the owner is a player: `attacker.canAttack(target)` (the pvp setting; the owner's team and friendly fire), and the
+                // target is no tame horse
+                let target_name = t.name.clone();
+                match self.entity_map.get(&owner) {
+                    Some(Entity::Player(o)) => {
+                        let owner_name = o.name.clone();
+                        self.player_can_attack(&owner_name, &target_name)
+                    }
+                    _ => panic!("a wolf whose owner is out of the entity map taking its side in a fight between players is not ported"),
+                }
             }
             _ => true,
         }

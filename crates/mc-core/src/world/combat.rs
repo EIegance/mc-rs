@@ -26,6 +26,13 @@ impl World {
     /// `PlayerEntity.attack(target)` for the entity with id `target` (the server already refused items, orbs, arrows
     /// and the player itself).
     pub fn player_attack(&mut self, p: &mut PlayerEntity, target: u64) {
+        // (the attacking player is out of the entity map while it acts: the scoreboard looks its name up here)
+        self.acting_player_names.push((p.base.id, p.name.clone()));
+        self.player_attack_inner(p, target);
+        self.acting_player_names.pop();
+    }
+
+    fn player_attack_inner(&mut self, p: &mut PlayerEntity, target: u64) {
         if matches!(self.entity_map.get(&target), Some(Entity::Minecart(_) | Entity::Boat(_))) {
             return self.player_attack_vehicle(p, target);
         }
