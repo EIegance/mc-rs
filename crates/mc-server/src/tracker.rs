@@ -194,7 +194,13 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::XpOrb(_) | Entity::EnderEye(_) | Entity::Hanging(_) | Entity::Firework(_) => {}
         Entity::Crystal(_) => v.push((8, Int(0))),
         Entity::Arrow(_) => v.push((16, Byte(0))),
-        Entity::Minecart(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]),
+        Entity::Minecart(m) => {
+            v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0)), (20, Int(0)), (21, Int(6)), (22, Byte(0))]);
+            // FurnaceMinecartEntity.registerSyncedData: the lit flag, after the minecart's
+            if m.variant == 2 {
+                v.push((16, Byte(0)));
+            }
+        }
         Entity::Boat(_) => v.extend([(17, Int(0)), (18, Int(1)), (19, Float(0.0))]),
         Entity::Bat(_) => {
             v.extend(living);
@@ -260,6 +266,9 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Minecart(m) => {
             v.push((1, Short(300)));
             v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
+            if m.variant == 2 {
+                v.push((16, Byte(m.lit as i8)));
+            }
         }
         Entity::Boat(m) => {
             v.push((1, Short(300)));
@@ -758,6 +767,10 @@ impl Net {
             EntityEvent::OpenTrader { player, villager } => {
                 let idx = self.player_index(player);
                 self.open_trader(world, idx, villager);
+            }
+            EntityEvent::OpenCartMenu { player, cart, hopper } => {
+                let idx = self.player_index(player);
+                self.open_cart_menu(world, idx, cart, hopper);
             }
             EntityEvent::OpenHorseMenu { player, horse } => {
                 let idx = self.player_index(player);

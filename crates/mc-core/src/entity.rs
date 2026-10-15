@@ -659,9 +659,19 @@ pub struct MinecartEntity {
     pub swing_direction: i32,
     pub damage: f32,
     pub custom_name: Option<String>,
-    /// A chest cart's 27 slots (`InventoryMinecartEntity`).
+    /// A chest cart's 27 slots, a hopper cart's 5 (`InventoryMinecartEntity`).
     pub items: Vec<Option<crate::item::ItemStack>>,
     pub random: mc_jvm::JavaRandom,
+    /// `FurnaceMinecartEntity.fuel`, `pushX`, `pushZ`, and the lit flag (synced data 16, bit 0).
+    pub fuel: i32,
+    pub push_x: f64,
+    pub push_z: f64,
+    pub lit: bool,
+    /// `TntMinecartEntity.fuseTicks` (-1: not primed).
+    pub fuse_ticks: i32,
+    /// `HopperMinecartEntity.enabled` and `transferCooldown`.
+    pub hopper_enabled: bool,
+    pub transfer_cooldown: i32,
 }
 
 impl MinecartEntity {
@@ -685,8 +695,19 @@ impl MinecartEntity {
             swing_direction: 1,
             damage: 0.0,
             custom_name: None,
-            items: if variant == 1 { vec![None; 27] } else { Vec::new() },
+            items: match variant {
+                1 => vec![None; 27],
+                5 => vec![None; 5],
+                _ => Vec::new(),
+            },
             random: mc_jvm::JavaRandom::new(seed),
+            fuel: 0,
+            push_x: 0.0,
+            push_z: 0.0,
+            lit: false,
+            fuse_ticks: -1,
+            hopper_enabled: true,
+            transfer_cooldown: -1,
         }
     }
 

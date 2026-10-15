@@ -474,8 +474,8 @@ mod tests {
         let pig = entity("Pig", ox + 1.5, 64.0, 1.5);
         // (a villager is the port's own now)
         let boat = entity("MinecartSpawner", ox + 3.5, 64.0, 3.5);
-        let bottle = entity("MinecartTNT", ox + 2.0, 65.0, 2.0);
-        let minecart = entity("MinecartFurnace", ox + 4.5, 64.0, 4.5);
+        let bottle = entity("MinecartSpawner", ox + 2.0, 65.0, 2.0);
+        let minecart = entity("MinecartSpawner", ox + 4.5, 64.0, 4.5);
         let foreign = vec![boat, bottle, leash_knot(bx + 6, 64, 6), minecart];
         let tile = unknown_tile(bx + 5, 64, 7);
         let mut entities = vec![pig];

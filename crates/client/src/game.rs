@@ -3238,6 +3238,8 @@ impl Game {
                 _ => false,
             },
             MenuKind::Player => true,
+            // (a minecart's menu is opened by the server: the client port does not open it itself)
+            MenuKind::Cart(..) => true,
         };
         o.invalid = !valid;
     }

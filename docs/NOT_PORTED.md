@@ -30,7 +30,7 @@ Deleted this refresh: PvP melee and PvP arrow (`combat.rs:112`, `projectiles.rs:
 | 6 | `crates/mc-core/src/world/beacon.rs:100` | a beacon's jump boost | minutes to hours (once a beacon is built) | PORTED (D196) |
 | 7 | `crates/mc-core/src/world/mining.rs:1439` (was 1305) | placing a block item with no arm in `block_item_use_on` (non-block items are ported) | minutes | REACHABLE |
 | 8 | `crates/mc-core/src/world/hazards.rs:327` (was 312) and `crates/mc-core/src/world/mobs.rs:1070` (was 1061) | a player or mob falling onto farmland | hours (farming) | PORTED (D196) |
-| 9 | `crates/mc-core/src/world/vehicles.rs:1013` (was 1012) | placing a minecart item other than the plain minecart | hours | FALLBACK |
+| 9 | `crates/mc-core/src/world/vehicles.rs:1013` (was 1012) | placing a minecart item other than the plain minecart | hours | PORTED (D230) |
 | 10 | `crates/mc-core/src/world/combat.rs:442` (was 416) | a monster attacking a kind outside its list | hours | FALLBACK |
 | 11 | `crates/mc-core/src/world/explosion.rs:749` (was 736) | an explosion ray through a block class with no arm | minutes | PORTED (D184) |
 
@@ -75,12 +75,10 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/reinforce.rs:75` - a reinforcement added in an unloaded chunk is not ported
 - `crates/mc-core/src/world/tools.rs:56` - water evaporating in the Nether is not ported
 
-### Redstone, pistons, dispensers and hoppers (16)
+### Redstone, pistons, dispensers and hoppers (14; D230 closed two: dispensing furnace, TNT and hopper minecart items, named minecart items)
 
 - `crates/mc-core/src/world/dispense.rs:102` - a splash potion with custom effects is not ported
 - `crates/mc-core/src/world/dispense.rs:220` - dispensing an enchanted flint and steel is not ported
-- `crates/mc-core/src/world/dispense.rs:263` - dispensing the minecart item {other} is not ported
-- `crates/mc-core/src/world/dispense.rs:278` - a named minecart item is not ported
 - `crates/mc-core/src/world/hoppers.rs:167` - a brewing stand as a hopper's inventory is not ported
 - `crates/mc-core/src/world/hoppers.rs:308` - comparing item tags (matchesNbt) is not ported
 - `crates/mc-core/src/world/hoppers.rs:378` - a brewing stand as a hopper's inventory is not ported
@@ -182,7 +180,7 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 
 - `crates/mc-core/src/world/protection.rs:78` - an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported
 - `crates/mc-core/src/world/protection.rs:91` - the static EnchantmentHelper.RANDOM unpinned while a protection enchantment is worn (live play seeds it) **[FALLBACK]**
-### Vehicles, boats, riding and horses (30)
+### Vehicles, boats, riding and horses (25; D230 closed five: furnace, TNT and hopper minecarts, named minecarts, opening a chest minecart)
 
 - `crates/mc-core/src/world/boats.rs:26` - a boat changing dimension is not ported
 - `crates/mc-core/src/world/boats.rs:61` - a burning boat is not ported
@@ -212,17 +210,12 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/vehicles.rs:701` - a minecart changing dimension is not ported
 - `crates/mc-core/src/world/vehicles.rs:726` - a minecart meeting {hz:?} is not ported
 - `crates/mc-core/src/world/vehicles.rs:840` - a mob rider of a destroyed vehicle is not ported
-- `crates/mc-core/src/world/vehicles.rs:851` - a named minecart is not ported
 - `crates/mc-core/src/world/vehicles.rs:953` - a minecart variant outside the known set (message text says a mob boarding; not traced) **[FALLBACK]**
-- `crates/mc-core/src/world/vehicles.rs:988` - opening a chest minecart is not ported
-- `crates/mc-core/src/world/vehicles.rs:991` - minecart variant {} is not ported
-- `crates/mc-core/src/world/vehicles.rs:1013` - the minecart item {other} is not ported
-- `crates/mc-core/src/world/vehicles.rs:1017` - a named minecart item is not ported
 
 ### Entities and NBT (18)
 
 - `crates/mc-core/src/entity.rs:1781` - an attribute with more than 12 modifiers is not ported
-- `crates/mc-core/src/entity_nbt.rs:91` - minecart variant {v} is not ported
+- `crates/mc-core/src/entity_nbt.rs:91` - minecart variant {v} is not ported (D230: only the spawner minecart, variant 4, is left; so are the vehicles.rs `minecart variant {other}` and `the minecart item {other}` arms for it)
 - `crates/mc-core/src/entity_nbt.rs:584` - a knockback resistance is not ported
 - `crates/mc-core/src/entity_nbt.rs:586` - a knockback resistance modifier of operation 1 or 2 is not ported
 - `crates/mc-core/src/entity_nbt.rs:623` - a status effect with id {id} is not ported

@@ -1078,8 +1078,20 @@ impl World {
                 Some(BlockEntity::Command { success_count, .. }) => *success_count,
                 _ => 0,
             },
-            // DetectorRailBlock: the inventory of a minecart on it (no entities here)
-            28 => 0,
+            // DetectorRailBlock: the inventory of the first chest or hopper minecart on it while it is pressed
+            28 => {
+                if self.get_block_metadata(x, y, z) & 8 > 0 {
+                    let g = 0.125f32 as f64;
+                    let b = crate::entity::Aabb::new(x as f64 + g, y as f64, z as f64 + g, (x + 1) as f64 - g, y as f64 + 1.0 - g, (z + 1) as f64 - g);
+                    let first = self.entities_in_box(None, &b).into_iter().find_map(|id| match self.entity_map.get(&id) {
+                        Some(crate::entity::Entity::Minecart(m)) if matches!(m.variant, 1 | 5) && !m.base.removed => Some(m.items.clone()),
+                        _ => None,
+                    });
+                    Self::inventory_analog_signal(first.as_deref())
+                } else {
+                    0
+                }
+            }
             // JukeboxBlock: needs the record player entity
             84 => match self.get_block_entity(x, y, z) {
                 Some(BlockEntity::RecordPlayer(None)) => 0,

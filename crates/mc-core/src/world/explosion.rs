@@ -193,31 +193,34 @@ impl World {
                     // insert of the position the previous step inserted changes nothing (an existing key: the value is
                     // replaced, no resize, no reordering). Idea from Lithium's `world.explosions.block_raycast`
                     // (CaffeineMC/lithium, LGPL-3.0); no code taken. PERF.md 10.3.
-                    let mut last: Option<(i32, i32, i32, Option<f32>)> = None;
+                    let mut last: Option<(i32, i32, i32, Option<f32>, bool)> = None;
                     let mut last_inserted: Option<(i32, i32, i32)> = None;
                     while strength > 0.0 {
                         let (bx, by, bz) = (floor_d(px), floor_d(py), floor_d(pz));
-                        let cost = match last {
-                            Some((lx, ly, lz, c)) if (lx, ly, lz) == (bx, by, bz) => c,
+                        let (cost, can) = match last {
+                            Some((lx, ly, lz, c, can)) if (lx, ly, lz) == (bx, by, bz) => (c, can),
                             _ => {
                                 let id = self.get_block(bx, by, bz);
+                                // a primed TNT minecart as the source: no resistance for a rail or the block under one, and
+                                // those blocks are not blown up (`TntMinecartEntity.getBlastResistance / canExplodeBlock`)
+                                let rail_cover = self.cart_blast == Some(true) && (super::vehicles::is_rail(id) || super::vehicles::is_rail(self.get_block(bx, by + 1, bz)));
                                 // (none for air; else the cost as vanilla computes it, in f32 and in this order)
                                 let c = (id > 0).then(|| {
-                                    let mut res = block::by_id(id).expect("registered").blast_resistance / 5.0f32;
+                                    let mut res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
                                     // WitherSkullEntity.getBlastResistance: a charged skull caps it at 0.8F but for bedrock and the end blocks
                                     if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 {
                                         res = res.min(0.8f32);
                                     }
                                     (res + 0.3f32) * step
                                 });
-                                last = Some((bx, by, bz, c));
-                                c
+                                last = Some((bx, by, bz, c, !rail_cover));
+                                (c, !rail_cover)
                             }
                         };
                         if let Some(c) = cost {
                             strength -= c;
                         }
-                        if strength > 0.0 && last_inserted != Some((bx, by, bz)) {
+                        if strength > 0.0 && can && last_inserted != Some((bx, by, bz)) {
                             set.insert(BlockPos { x: bx, y: by, z: bz }, ());
                             last_inserted = Some((bx, by, bz));
                         }
@@ -365,7 +368,7 @@ impl World {
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {
-                            self.minecart_take_damage(&mut m, damage as f32, igniter.as_mut().map(|i| &mut *i.1));
+                            self.minecart_take_damage_src(&mut m, damage as f32, igniter.as_mut().map(|i| &mut *i.1), super::vehicles::CartHit { fire: false, explosive: true });
                             self.entity_map.insert(id, Entity::Minecart(m));
                         }
                         Entity::Boat(mut b) => {
