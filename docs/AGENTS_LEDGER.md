@@ -95,7 +95,14 @@ Goal: the user tests with a friend tonight, so important commands, fewer simulat
 | live client checks (check_multiplayer*, sandbox) | PC | client windows; MC_NO_FOCUS + MC_BG_FPS |
 | release builds for the user | PC (or GCP + copy back the exe) | |
 
-## Queue (next slices, from docs/NOT_PORTED.md REACHABLE)
+## Proposal: platform-dependent goldens (coordinator, 2026-10-15; for the user's decision)
+1. **Provenance.** Each golden records its platform in its header (os, cpu vendor and model, JVM build). The test reader warns on a mismatch instead of silently comparing across platforms.
+2. **Classify the differences.** A `golden_diff.py` compares one suite's Windows / GCP-Intel / Oracle-AMD captures record by record and buckets each difference: harness (paths, CRLF, order) / math intrinsic (sin, cos, atan2, exp, pow, NaN bits) / OS. Harness differences get fixed so captures become identical across platforms.
+3. **Two targets.** The Rust server's reference is **Java-on-Linux-x86** (the production server). The client's reference is **Java-on-Windows** (where players run it). Server suites gate on the Linux goldens on GCP (`remote.py verify`); screens and client-side suites gate on the PC.
+4. **`java_math` in mc-jvm.** The few non-MathHelper `Math.*` calls go through it. It reproduces HotSpot's intrinsic for the platform the port runs on (detect the CPU the way HotSpot does: SSE / AVX / FMA paths), falling back to fdlibm `StrictMath`. A Linux mc_serve then behaves like a Linux Java server, and a Windows client like a Windows Java client. Unit tests per platform go against goldens of `Math.*` results captured on each VM, by a probe that sweeps inputs.
+5. **mutate.py baseline** (above), so VM mutation results are trustworthy.
+6. **Steady state.** GCP = server verify + soaks + captures (Linux reference). Oracle = mutation runs + AMD cross-check. PC = screens + live client checks + release builds.
+
 - HIGH (tooling): mutate.py must run the unmutated --test list first and refuse when it fails. On the Oracle VM, missing goldens made panics count as kills: D193 / D197 / D199 had 0 valid kills, D208 3 / 28, D196 13 / 28 (docs/MUTANTS_VM.md). Then re-run those slices with goldens present (Haiku)
 - Soak on Linux: oracle_soak 300000 fails at tick 32720 on the Oracle VM (AMD), entity 28507 x 270.50020 vs 270.48215; GCP (Intel) run pending. Part of the platform-golden investigation
 - IMPORTANT (D218): goldens captured on Linux differ from the Windows ones (224 of 283 differ in size). On the GCP VM, verify gives 1172 passed / 36 failed (18 tests x 2 profiles): adventure, cmds3 (1 ulp), death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival, wolves, d172_nbt, oracle_math (NaN sign), oracle_strict_trig, plus packets missing. Likely the platform-dependent JVM math / NaN behaviour of the original itself. Plan agreed with the user (the production server will run on Linux):
