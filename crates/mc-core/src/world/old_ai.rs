@@ -618,7 +618,7 @@ impl World {
     }
 
     /// `EndermanEntity.teleport()`: a random spot within 32 horizontally and vertically.
-    fn enderman_teleport(&mut self, e: &mut EntityBase, l: &mut LivingBase) -> bool {
+    pub(super) fn enderman_teleport(&mut self, e: &mut EntityBase, l: &mut LivingBase) -> bool {
         let x = e.x + (l.random.next_double() - 0.5) * 64.0;
         let y = e.y + (l.random.next_int_bounded(64) - 32) as f64;
         let z = e.z + (l.random.next_double() - 0.5) * 64.0;

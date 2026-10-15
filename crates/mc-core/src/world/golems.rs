@@ -249,6 +249,17 @@ impl World {
                     if attacker.is_some_and(|a| a.player) {
                         m.ender.attacked_by_player = true;
                     }
+                    // `source instanceof ProjectileDamageSource` (an arrow, a thrown snowball / egg / pearl): attackedByPlayer is cleared and
+                    // the enderman teleports (up to 64 tries, `teleport()`), taking no damage; true when one succeeded
+                    if std::mem::take(&mut m.living.damage_flags).projectile {
+                        m.ender.attacked_by_player = false;
+                        for _ in 0..64 {
+                            if self.enderman_teleport(&mut m.base, &mut m.living) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
                 }
                 if m.kind == MobKind::ZombiePigman {
                     // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
