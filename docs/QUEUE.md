@@ -7,6 +7,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
 | R0 | Land the enbt merge: local main is ahead of origin (enbt branch merged, D252/D253). A GCP capture of the 245 enbt suites (all suites with `estate` lines + worldfly/n/w/s + worldlightstream) runs detached on GCP (`oracle.py -j 8 worldadventure ...`). Wait until `remote.py status --vm gcp` shows no oracle.py; check its output (`ls -dt ~/mcwt/jobs/capture-*` on the VM, or `remote.py attach <job>`) says deterministic for every suite; then `python -I tools/scripts/land.py` (verify --perf-layer --export, screens, push). If a suite is missing, `remote.py capture <suite> --vm gcp`. | S | coordinator (zero tokens while waiting) | running on GCP |
+| R1 | Land `worktree-agent-ad8174a94560a2933` (8e9df43): launcher "Performance layer" checkbox (default on; off sets MC_PERF_LAYER=0), package_personal.py layout fixes; launcher tests 21 passed. Based on the unpushed enbt merge: land right after R0, in the same batch. | S | coordinator | waiting on R0 |
 
 ## Next
 | # | Item | Size | Model | Brief |
