@@ -179,6 +179,9 @@ pub struct Game {
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
     fog_brightness: f32,
     last_fog_brightness: f32,
+    /// `GameRenderer.skyDarkness` / `lastSkyDarkness`: the sky darkens while a wither fights (`BossBar.modifiesSkyColor`).
+    sky_darkness: f32,
+    last_sky_darkness: f32,
     /// `WorldRenderer.ticks` (the clouds drift with it; a scene pins it to its `anim`).
     render_ticks: i32,
     /// The camera: the body's eye position (its `y`), and the previous tick's for interpolation.
@@ -444,6 +447,8 @@ impl Game {
             fog: [0.0; 3],
             fog_brightness: 0.0,
             last_fog_brightness: 0.0,
+            sky_darkness: 0.0,
+            last_sky_darkness: 0.0,
             render_ticks: 0,
             pos,
             prev: pos,
@@ -837,6 +842,13 @@ impl Game {
             self.render_ticks += 1;
             // `GameRenderer.tick`: `tickRain` after `ticks++`
             self.tick_rain(ctx);
+            // (`lastSkyDarkness = skyDarkness`, then up by 0.05 while a boss modified the sky this frame, else down by 0.0125)
+            self.last_sky_darkness = self.sky_darkness;
+            if crate::entity_render::take_boss_sky() {
+                self.sky_darkness = (self.sky_darkness + 0.05).min(1.0);
+            } else if self.sky_darkness > 0.0 {
+                self.sky_darkness -= 0.0125;
+            }
             self.tick_light_map();
         }
     }
@@ -3423,10 +3435,17 @@ impl Game {
         // the lightmap: recomputed once per tick (`lightMapDirty`) with that frame's partial tick for the night vision pulse; a scene
         // pins the torch flicker to 0
         let env = self.sky_env(partial);
+        // (a viewed scene does not tick: a wither seen in the last frame has darkened the sky for good - the original's 200 ticks of waiting)
+        if self.world.is_none() && crate::entity_render::take_boss_sky() {
+            self.sky_darkness = 1.0;
+            self.last_sky_darkness = 1.0;
+            self.lightmap_dirty = true;
+        }
+        let sky_darkness = if self.sky_darkness > 0.0 { self.last_sky_darkness + (self.sky_darkness - self.last_sky_darkness) * partial } else { 0.0 };
         let key = (ctx.options.gamma.to_bits(), env.dimension);
         if self.lightmap_dirty || self.lightmap_key != key {
             let night_vision = self.night_vision_scale(partial);
-            self.lightmap_pixels = env.light_map(ctx.options.gamma, self.flicker[2], 0.0, night_vision);
+            self.lightmap_pixels = env.light_map(ctx.options.gamma, self.flicker[2], sky_darkness, night_vision);
             self.lightmap_key = key;
             self.lightmap_dirty = false;
         }
@@ -3732,6 +3751,12 @@ impl Game {
             g = (g as f64 * var14) as f32;
             b = (b as f64 * var14) as f32;
         }
+        if self.sky_darkness > 0.0 {
+            let var30 = self.last_sky_darkness + (self.sky_darkness - self.last_sky_darkness) * partial;
+            r = r * (1.0 - var30) + r * 0.7 * var30;
+            g = g * (1.0 - var30) + g * 0.6 * var30;
+            b = b * (1.0 - var30) + b * 0.6 * var30;
+        }
         if let Some(scale) = self.night_vision_scale(partial) {
             let mut var17 = 1.0f32 / r;
             if var17 > 1.0f32 / g {
@@ -3973,9 +3998,47 @@ impl Game {
             table[self.raw_brightness(x, y, z).clamp(0, 15) as usize]
         };
         let crystal = |id: u64| -> Option<(f64, f64, f64, i32)> {
-            match self.world.as_ref()?.entity_map.get(&id) {
+            // (a server game: the crystals the server told about)
+            let e = match self.remote.as_ref() {
+                Some(r) => r.net.entities.map.get(&(id as i32)).map(|r| &r.entity),
+                None => self.world.as_ref()?.entity_map.get(&id),
+            };
+            match e {
                 Some(Entity::Crystal(c)) => Some((c.base.x, c.base.y, c.base.z, c.render_ticks)),
                 _ => None,
+            }
+        };
+        // `MobEntity.getLeashHolder()`: a knot, another player, or the local player
+        let holder = |id: u64| -> Option<crate::entity_render::LeashHolder> {
+            use crate::entity_render::LeashHolder;
+            // (`PlayerEntity.getEyeHeight()` is 0.12, `RemoteClientPlayerEntity.getEyeHeight()` 1.82)
+            let of_player = |p: &mc_core::entity::PlayerEntity, eye_height: f32| -> LeashHolder {
+                let b = &p.base;
+                LeashHolder { last: (p.living.last_x, p.living.last_y, p.living.last_z), pos: (b.x, b.y, b.z), angles: (p.living.last_yaw, b.yaw, p.living.last_pitch, p.living.pitch), eye_height, decoration: false }
+            };
+            let of = |e: &Entity, remote: bool| -> LeashHolder {
+                let b = e.base();
+                match e {
+                    Entity::PathMob(m) => LeashHolder { last: (m.living.last_x, m.living.last_y, m.living.last_z), pos: (b.x, b.y, b.z), angles: (m.living.last_yaw, b.yaw, m.living.last_pitch, m.living.pitch), eye_height: m.living.eye_height(b), decoration: false },
+                    Entity::Bat(m) => LeashHolder { last: (m.living.last_x, m.living.last_y, m.living.last_z), pos: (b.x, b.y, b.z), angles: (m.living.last_yaw, b.yaw, m.living.last_pitch, m.living.pitch), eye_height: m.living.eye_height(b), decoration: false },
+                    Entity::Player(p) => of_player(p, if remote { 1.82 } else { 0.12 }),
+                    Entity::Hanging(_) => LeashHolder { last: (b.prev_x, b.prev_y, b.prev_z), pos: (b.x, b.y, b.z), angles: (0.0, b.yaw, 0.0, 0.0), eye_height: 0.0, decoration: true },
+                    _ => LeashHolder { last: (b.prev_x, b.prev_y, b.prev_z), pos: (b.x, b.y, b.z), angles: (0.0, b.yaw, 0.0, 0.0), eye_height: 0.0, decoration: false },
+                }
+            };
+            // (a viewed scene: its frozen entities)
+            if self.remote.is_none() && self.world.is_none() {
+                return self.scene_entities.iter().find(|e| e.base().id == id).map(|e| of(e, true));
+            }
+            match self.remote.as_ref() {
+                Some(r) => {
+                    if Some(id as i32) == r.net.entities.own_id {
+                        // the local player: the body, interpolated by the camera's own angles
+                        return self.body.as_ref().map(|b| of_player(b, 0.12));
+                    }
+                    r.net.entities.map.get(&(id as i32)).map(|e| of(&e.entity, true))
+                }
+                None => self.world.as_ref()?.entity_map.get(&id).map(|e| of(e, false)),
             }
         };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
@@ -3996,6 +4059,7 @@ impl Game {
             block: &block_meta,
             brightness: &entity_brightness,
             crystal: &crystal,
+            holder: &holder,
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
             display_gui: !self.hide_gui || self.scene_name_tags,
@@ -4472,7 +4536,7 @@ impl Game {
             if filled > 0 {
                 gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 79, filled, 5);
             }
-            let name = ctx.lang.translate("entity.EnderDragon.name");
+            let name = ctx.lang.translate(crate::entity_render::boss_bar_name());
             let x = width / 2 - ctx.font.width(&name) / 2;
             ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, by - 10, 16777215);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };

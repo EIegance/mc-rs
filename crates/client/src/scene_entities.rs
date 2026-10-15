@@ -85,6 +85,14 @@ pub fn build(lines: &[String]) -> Vec<Entity> {
         if s.has("ride") {
             e.base_mut().vehicle = Some(s.i("ride", 0) as u64);
         }
+        // `leash=<N>`: attachLeash(entity N, false)
+        if s.has("leash") {
+            if let Entity::PathMob(m) = &mut e {
+                m.living.leashed = true;
+                m.living.leash_holder = Some(s.i("leash", 0) as u64);
+                m.living.leash_holder_nid = s.i("leash", 0);
+            }
+        }
         out.push(e);
     }
     // the vehicles know their riders (`startRiding` sets `vehicle.rider`)
@@ -150,6 +158,30 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
         "arrow" => Entity::Arrow(mc_core::entity::ArrowEntity::new(x, y, z, 0)),
         "tnt" => Entity::PrimedTnt(mc_core::entity::PrimedTntEntity::new(x, y, z)),
         // (x y z: the entity's position, its middle; `block=<id> dmg=<metadata>`)
+        "crystal" => {
+            let mut c = mc_core::entity::CrystalEntity::new(0);
+            c.base.set_position(x, y, z);
+            c.render_ticks = s.i("rt", 0);
+            Entity::Crystal(c)
+        }
+        // (x y z: the fence post's block; the knot is hung on it)
+        "knot" => {
+            let mut h = mc_core::entity::HangingEntity::leash_knot(x as i32, y as i32, z as i32, 0);
+            let b = &mut h.base;
+            (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
+            Entity::Hanging(h)
+        }
+        "eye" => Entity::EnderEye(mc_core::entity::EnderEyeEntity::new(x, y, z, 0)),
+        "dragon" => Entity::PathMob(w.new_animal(MobKind::EnderDragon, x, y, z)),
+        "wither" => Entity::PathMob(w.new_animal(MobKind::Wither, x, y, z)),
+        "witherskull" => {
+            let mut f = mc_core::entity::FireballEntity::new(false, 0);
+            f.wither = true;
+            f.charged = s.b("charged");
+            f.base.set_size(0.3125f32, 0.3125f32);
+            f.base.set_position(x, y, z);
+            Entity::Fireball(f)
+        }
         "fallingblock" => Entity::FallingBlock(mc_core::entity::FallingBlockEntity::new(x, y, z, s.i("block", 12), s.i("dmg", 0))),
         "painting" => {
             let name = s.kv.get("motive").map_or("Kebab", |m| m.as_str());
@@ -252,6 +284,12 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             a.last_yaw = s.f("lyaw", yaw);
         }
         Entity::PrimedTnt(t) => t.fuse = s.i("fuse", 40),
+        Entity::Fireball(f) if f.wither => {
+            f.charged = s.b("charged");
+            f.pitch = s.f("pitch", 0.0);
+            f.last_pitch = s.f("lpitch", f.pitch);
+            f.last_yaw = s.f("lyaw", yaw);
+        }
         Entity::FallingBlock(f) => {
             f.last_x = s.f64("px", x);
             f.last_y = s.f64("py", y);
@@ -277,6 +315,17 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                 let size = s.i("size", 1);
                 m.slime.size = size;
                 resize(m, 0.6 * size as f32, 0.6 * size as f32);
+            }
+            MobKind::Wither => {
+                // WitherEntity: the summoning timer, and the side heads turned to the body by the ticks the client ran
+                let body = s.f("body", yaw);
+                if let Some(w) = m.living.wither.as_mut() {
+                    w.invulnerability = s.i("invul", 0);
+                    w.side_head_yaws = [body; 2];
+                    w.prev_side_head_yaws = [body; 2];
+                    w.side_head_pitches = [0.0; 2];
+                    w.prev_side_head_pitches = [0.0; 2];
+                }
             }
             MobKind::Skeleton if s.i("wither", 0) == 1 => {
                 // SkeletonEntity.setType(1)

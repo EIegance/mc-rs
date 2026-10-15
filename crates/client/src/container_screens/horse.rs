@@ -141,6 +141,7 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
         block: &block,
         brightness: &brightness,
         crystal: &crystal,
+        holder: &|_| None,
         shadow_block: &shadow_block,
         raw_brightness: &shadow_block,
         shadow_brightness: &shadow_brightness,

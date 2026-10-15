@@ -1597,11 +1597,15 @@ pub struct SlimeState {
     pub jump_timer: i32,
     /// A magma cube (`MagmaCubeEntity`).
     pub magma: bool,
+    /// `targetStretch`, `stretch` and `lastStretch` (the squash of a landing and the stretch of a jump, drawn by the renderer).
+    pub target_stretch: f32,
+    pub stretch: f32,
+    pub last_stretch: f32,
 }
 
 impl Default for SlimeState {
     fn default() -> Self {
-        Self { size: 1, jump_timer: 0, magma: false }
+        Self { size: 1, jump_timer: 0, magma: false, target_stretch: 0.0, stretch: 0.0, last_stretch: 0.0 }
     }
 }
 

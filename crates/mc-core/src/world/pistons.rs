@@ -65,6 +65,39 @@ impl World {
         q.push(e);
     }
 
+    /// `World.addBlockEvent` on a client (`handleBlockEvent`, packet 54): the block's `doEvent` at once, as the server runs it but
+    /// without asking whether a piston should move (the server did) and without telling the blocks around. Pistons make their moving
+    /// blocks (the block entities the server never sends); a chest keeps its viewers for the lid. True when the event was understood.
+    pub fn client_block_event(&mut self, x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32) -> bool {
+        if block <= 0 {
+            return false;
+        }
+        let quiet = std::mem::replace(&mut self.quiet_neighbors, true);
+        let done = match block {
+            STICKY_PISTON | PISTON => {
+                self.piston_do_event(block, x, y, z, kind, data);
+                true
+            }
+            54 | 146 => {
+                self.chest_do_event(x, y, z, kind, data);
+                true
+            }
+            _ => false,
+        };
+        self.quiet_neighbors = quiet;
+        done
+    }
+
+    /// The block-entity phase of `World.tickEntities` on a client: the moving blocks of the pistons advance and finish.
+    pub fn client_tick_block_entities(&mut self) {
+        if self.moving_list.is_empty() && self.moving_pending.is_empty() {
+            return;
+        }
+        let quiet = std::mem::replace(&mut self.quiet_neighbors, true);
+        self.tick_block_entities();
+        self.quiet_neighbors = quiet;
+    }
+
     /// `ServerWorld.doBlockEvents`: while the current queue has events, switch queues and run them in order (their
     /// own events go to the other queue, run next round).
     pub(super) fn do_block_events(&mut self) {
@@ -141,13 +174,16 @@ impl World {
     /// `PistonBaseBlock.doEvent(world, x, y, z, type, data)`: type 0 extends (pushing), 1 retracts (a sticky
     /// piston pulls the block two away). Returns whether the event is sent on to clients.
     fn piston_do_event(&mut self, id: i32, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
-        let should = self.piston_should_extend(x, y, z, data);
-        if should && kind == 1 {
-            self.set_block_metadata(x, y, z, data | 8, 2);
-            return false;
-        }
-        if !should && kind == 0 {
-            return false;
+        // (a client does not ask whether the piston should: it was told it did)
+        if !self.is_multiplayer {
+            let should = self.piston_should_extend(x, y, z, data);
+            if should && kind == 1 {
+                self.set_block_metadata(x, y, z, data | 8, 2);
+                return false;
+            }
+            if !should && kind == 0 {
+                return false;
+            }
         }
         let d = data as usize;
         if kind == 0 {
@@ -237,7 +273,10 @@ impl World {
                 n += 1;
             } else {
                 let meta = self.get_block_metadata(ax, ay, az);
-                self.drop_items(ax, ay, az, b, meta);
+                // (`Block.dropBlockAsItem` does nothing on a client)
+                if !self.is_multiplayer {
+                    self.drop_items(ax, ay, az, b, meta);
+                }
                 self.set_block_with_metadata(ax, ay, az, 0, 0, 3);
                 break;
             }

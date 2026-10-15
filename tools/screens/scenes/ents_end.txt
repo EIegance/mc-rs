@@ -1,0 +1,23 @@
+# D232: the End's entities of a server game, drawn by the renderers a client has for them: ender crystals (EnderCrystalRenderer, over
+# the burning fire they stand in), eyes of ender (ItemSpriteRenderer), the wither (WitherRenderer: whole, armoured at half health with the
+# scrolling swirl, and growing while it is summoned) and its skulls (WitherSkullRenderer: dark, blue when charged).
+# (the skulls come first: WitherSkullRenderer leaves GL_RESCALE_NORMAL on, and the crystal's renderer relies on whatever is set - with no
+# HUD to turn it off, as in this scene, a crystal after a skull is drawn with it on)
+world=ents_end
+seed=1
+x=18.5
+y=5.62
+z=-6.0
+yaw=0
+pitch=4
+time=6000
+weather=clear
+wait=200
+e1=witherskull 16.0 5.0 5.0 yaw=30 pitch=10 lyaw=20 lpitch=8 px=15.8 py=5.0 pz=4.9
+e2=witherskull 20.0 5.0 5.0 yaw=200 pitch=-20 lyaw=205 lpitch=-18 px=20.2 py=5.1 pz=5.1 charged=1
+e3=crystal 8.5 6.0 10.5 rt=12345
+e4=crystal 12.5 6.0 10.5 rt=777
+e5=eye 10.5 6.0 5.0 yaw=40 pitch=15 px=10.4 py=6.1 pz=5.0
+e6=wither 18.0 4 12.0 yaw=170 health=300
+e7=wither 25.0 4 12.0 yaw=190 health=100 ticks=120
+e8=wither 32.0 4 12.0 yaw=180 health=100 invul=120

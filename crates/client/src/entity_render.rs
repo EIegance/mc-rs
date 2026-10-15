@@ -53,10 +53,26 @@ pub struct View<'a> {
     pub brightness: &'a dyn Fn(&EntityBase) -> f32,
     /// The position and `renderTicks` of the ender crystal with that entity id (the beam of the dragon).
     pub crystal: &'a dyn Fn(u64) -> Option<(f64, f64, f64, i32)>,
+    /// The entity with that id as a lead's holder (`MobEntity.getLeashHolder()`): where it is and which way it looks.
+    pub holder: &'a dyn Fn(u64) -> Option<LeashHolder>,
     /// `Item.FILLED_MAP.getSavedMapData(stack, world)` for the map with that id (a map in an item frame).
     pub map: &'a dyn Fn(i32) -> Option<&'a mc_core::world::MapData>,
     /// A falling block's tesselation (`BlockRenderer.render_falling_block`) for (id, metadata) at a cell, drawn over the world.
     pub falling: &'a dyn Fn(i32, i32, i32, i32, i32),
+}
+
+/// What `MobRenderer.renderRiders` reads of the entity that holds a mob's lead.
+#[derive(Clone, Copy, Debug)]
+pub struct LeashHolder {
+    /// `lastX / Y / Z` and `x / y / z`.
+    pub last: (f64, f64, f64),
+    pub pos: (f64, f64, f64),
+    /// `lastYaw`, `yaw`, `lastPitch`, `pitch`.
+    pub angles: (f32, f32, f32, f32),
+    /// `getEyeHeight()`.
+    pub eye_height: f32,
+    /// A `DecorationEntity` (a knot): the lead leaves it straight.
+    pub decoration: bool,
 }
 
 struct Renderers {
@@ -87,6 +103,10 @@ struct Renderers {
     ghast: Ghast,
     magma_cube: MagmaCube,
     blaze: Blaze,
+    wither: mob_models::Wither,
+    /// `SkullModel` (the head of a wither skull) and `LeashModel` (the knot of a lead), at their entities' texture sizes.
+    skull: Part,
+    leash_knot: Part,
     witch: Witch,
     silverfish: Silverfish,
     ocelot: Ocelot,
@@ -130,6 +150,9 @@ impl Renderers {
             ghast: Ghast::new(),
             magma_cube: MagmaCube::new(),
             blaze: Blaze::new(),
+            wither: mob_models::Wither::new(),
+            skull: skull_part(),
+            leash_knot: leash_knot_part(),
             witch: Witch::new(0.0),
             silverfish: Silverfish::new(),
             ocelot: Ocelot::new(),
@@ -139,6 +162,20 @@ impl Renderers {
             cape: cape_part(),
         }
     }
+}
+
+/// `SkullModel()` (the wither skull entity's): one 8 x 8 x 8 head at (0, 35) of a 64 x 64 sheet.
+fn skull_part() -> Part {
+    let mut p = Part::new((64, 64), 0, 35);
+    p.add_box(-4.0, -8.0, -4.0, 8, 8, 8, 0.0);
+    p
+}
+
+/// `LeashModel`: a 6 x 8 x 6 knot on a 32 x 32 sheet, `addBox(-3, -6, -3, 6, 8, 6)`.
+fn leash_knot_part() -> Part {
+    let mut p = Part::new((32, 32), 0, 0);
+    p.add_box(-3.0, -6.0, -3.0, 6, 8, 6, 0.0);
+    p
 }
 
 /// `HumanoidModel`'s cape: `addBox(-5, 0, -1, 10, 16, 1)` at texture offset (0, 0) of the 64x32 sheet.
@@ -329,6 +366,10 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         if is_on_fire(e) {
             level = 15728880;
         }
+        // ProjectileEntity.getLightLevel (a wither skull burns not, and is as bright) and WitherEntity.getLightLevel
+        if matches!(e, Entity::Fireball(_) | Entity::EnderEye(_)) || matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither) {
+            level = 15728880;
+        }
         render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
     }
     let bright = 1.0f32;
@@ -376,20 +417,27 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 MobKind::Villager => (Kind::Villager { profession: m.vil.profession }, m.age < 0),
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
-                MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size }, false),
+                MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
                 MobKind::Ghast => (Kind::Ghast { charging: m.ghast.charging != 0 }, false),
                 MobKind::Blaze => (Kind::Blaze, false),
                 MobKind::EnderDragon => {
                     if let Some(state) = m.living.dragon.as_deref() {
                         // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
-                        boss_bar_update(m.living.health / m.living.max_health);
+                        boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", false);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
                         crate::vehicle_render::render_dragon(ctx, &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
                     return;
                 }
-                // (the wither's model is not ported: it is not drawn)
-                MobKind::Wither => return,
+                MobKind::Wither => {
+                    // WitherRenderer.render: BossBar.update(entity, true)
+                    boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", true);
+                    let w = m.living.wither.as_deref().cloned().unwrap_or_default();
+                    // WitherEntity.isAtHalfHealth: health <= maxHealth / 2
+                    let half = m.living.health <= m.living.max_health / 2.0;
+                    let heads = [0, 1].map(|i| (w.side_head_yaws[i] - m.living.body_yaw, w.side_head_pitches[i]));
+                    (Kind::Wither { invul: w.invulnerability, half, heads }, false)
+                }
                 MobKind::Witch => (Kind::Witch { item: m.living.equipment[0].is_some() }, false),
                 MobKind::Ocelot => (Kind::Ocelot { variant: m.tame.variant, tamed: m.tame.tamed, sitting: m.tame.sitting }, m.age < 0),
                 MobKind::Silverfish => (Kind::Silverfish, false),
@@ -409,7 +457,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     let lerp = |i: usize| last[i] + (now[i] - last[i]) * v.partial;
                     (Kind::Squid { tentacle: lerp(0), pitch: lerp(1), roll: lerp(2) }, false)
                 }
-                MobKind::Slime => (Kind::Slime { size: m.slime.size }, false),
+                MobKind::Slime => (Kind::Slime { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
                 MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.living.ender_angry }, false),
                 MobKind::MushroomCow => (Kind::Mooshroom, m.age < 0),
                 MobKind::Wolf => {
@@ -465,6 +513,10 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             let custom = m.living.custom_name.to_string_lossy();
             NAME.with(|n| *n.borrow_mut() = (!custom.is_empty()).then(|| NameInfo { name: custom, show: m.living.custom_name_visible, ..Default::default() }));
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
+            // MobRenderer.render: renderRiders draws the lead after the model
+            if let Some(h) = m.living.leashed.then_some(m.living.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
+                render_leash(ctx, &m.base, &m.living, &h, d, v.partial);
+            }
         }
         Entity::Bat(b) => {
             NAME.with(|n| *n.borrow_mut() = None);
@@ -500,12 +552,14 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::FallingBlock(f) => render_falling_block(f, d, v),
+        Entity::Fireball(f) if f.wither => render_wither_skull(ctx, f, d, v),
         Entity::Fireball(f) => render_fireball(ctx, f, d, v),
         Entity::EnderEye(_) => crate::vehicle_render::render_item_sprite(ctx, "ender_eye", d, v),
         Entity::Crystal(c) => crate::vehicle_render::render_crystal(ctx, c, d, v),
         Entity::Hanging(h) => match h.kind {
             mc_core::entity::HangingKind::Painting { motive: Some(m) } => render_painting(ctx, h, m, d, bright),
             mc_core::entity::HangingKind::ItemFrame { .. } => crate::vehicle_render::render_item_frame(ctx, h, d, v),
+            mc_core::entity::HangingKind::LeashKnot => render_leash_knot(ctx, d),
             _ => {}
         },
         Entity::Minecart(m) => {
@@ -540,9 +594,9 @@ fn shadow_of(e: &Entity) -> (f32, f32) {
                 MobKind::Slime | MobKind::MagmaCube => (0.25, false),
                 // VillagerRenderer.applyScale sets 0.25 for a child (then halved again by isBaby), else 0.5
                 MobKind::Villager => (if m.age < 0 { 0.25 } else { 0.5 }, m.age < 0),
-                // (the dragon is not drawn)
+                // (the dragon's renderer sets no shadow; WitherRenderer 1.0)
                 MobKind::EnderDragon => (0.0, false),
-                MobKind::Wither => (0.0, false),
+                MobKind::Wither => (1.0, false),
                 // WitchRenderer 0.5, OcelotRenderer 0.4 (registered with the model), SilverfishRenderer 0.3, CaveSpiderRenderer
                 // 1.0 * 0.7 (`shadowSize *= 0.7F`)
                 MobKind::Witch => (0.5, false),
@@ -590,11 +644,27 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
 thread_local! {
     /// `BossBar.health` and `BossBar.timer` (the static fields a boss' renderer sets, `GameGui.renderBossBars` reads).
     static BOSS_BAR: std::cell::Cell<(f32, i32)> = const { std::cell::Cell::new((0.0, 0)) };
+    /// `BossBar.name`: the language key of the boss' name.
+    static BOSS_NAME: std::cell::Cell<&'static str> = const { std::cell::Cell::new("entity.EnderDragon.name") };
+    /// `BossBar.modifiesSkyColor`.
+    static BOSS_SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// `BossBar.update(boss, modifiesSkyColor)`: the health fraction and a timer of 100 (the name is the dragon's).
-pub fn boss_bar_update(health: f32) {
+pub fn boss_bar_update(health: f32, name: &'static str, modifies_sky_color: bool) {
     BOSS_BAR.with(|b| b.set((health, 100)));
+    BOSS_NAME.with(|n| n.set(name));
+    BOSS_SKY.with(|s| s.set(modifies_sky_color));
+}
+
+/// `GameRenderer.tick`'s read of `BossBar.modifiesSkyColor`: true once per use (it clears the flag).
+pub fn take_boss_sky() -> bool {
+    BOSS_SKY.with(|s| s.replace(false))
+}
+
+/// `BossBar.name` (a language key).
+pub fn boss_bar_name() -> &'static str {
+    BOSS_NAME.with(|n| n.get())
 }
 
 /// `GameGui.renderBossBars`' `BossBar.timer--`: the bar to draw (the health fraction), while the timer is above 0.
@@ -615,6 +685,8 @@ fn is_on_fire(e: &Entity) -> bool {
     match e {
         Entity::PathMob(m) if m.kind == MobKind::Blaze => m.blaze.fire_active,
         Entity::PathMob(m) if m.kind == MobKind::MagmaCube => false,
+        // WitherSkullEntity.isOnFire
+        Entity::Fireball(f) if f.wither => false,
         _ => {
             let b = e.base();
             !b.immune_to_fire && (b.on_fire_timer > 0 || b.fire_flag)
@@ -757,7 +829,8 @@ enum Kind {
     Creeper { fuse: f32, powered: bool },
     Spider,
     Squid { tentacle: f32, pitch: f32, roll: f32 },
-    Slime { size: i32 },
+    /// `lastStretch + (stretch - lastStretch) * tickDelta`.
+    Slime { size: i32, stretch: f32 },
     Enderman { block: i32, angry: bool },
     Bat { roosting: bool },
     Player,
@@ -768,10 +841,12 @@ enum Kind {
     /// `getAttackTicksLeft`, `getLookingAtVillagerTicks`.
     IronGolem { attack_ticks: i32, looking_ticks: i32 },
     SnowGolem,
-    MagmaCube { size: i32 },
+    MagmaCube { size: i32, stretch: f32 },
     /// `isCharging()` (synced data 16): the shooting face.
     Ghast { charging: bool },
     Blaze,
+    /// `getInvulnerabilityTimer()`, `isAtHalfHealth()` (the armour swirl), the side heads' `(getHeadYaw(i) - bodyYaw, getHeadPitch(i))`.
+    Wither { invul: i32, half: bool, heads: [(f32, f32); 2] },
     /// `itemInHand`: `getDisplayItemInHand() != null`.
     Witch { item: bool },
     /// `getVariant()` (0 ocelot, 1 black, 2 red, 3 siamese), `isTamed()` (drawn at 0.8), `isSitting()`.
@@ -836,6 +911,9 @@ impl Kind {
             Kind::Ghast { charging: true } => "textures/entity/ghast/ghast_shooting.png",
             Kind::Ghast { charging: false } => "textures/entity/ghast/ghast.png",
             Kind::Blaze => "textures/entity/blaze.png",
+            // WitherRenderer.getTextureLocation
+            Kind::Wither { invul, .. } if *invul > 0 && (*invul > 80 || *invul / 5 % 2 != 1) => "textures/entity/wither/wither_invulnerable.png",
+            Kind::Wither { .. } => "textures/entity/wither/wither.png",
             Kind::Skeleton { wither: true } => "textures/entity/skeleton/wither_skeleton.png",
             Kind::Skeleton { .. } => "textures/entity/skeleton/skeleton.png",
             Kind::Creeper { .. } => "textures/entity/creeper/creeper.png",
@@ -1112,6 +1190,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::MagmaCube { .. } => r.magma_cube.render(a, SCALE),
         Kind::Ghast { .. } => r.ghast.render(a, SCALE),
         Kind::Blaze => r.blaze.render(a, SCALE),
+        Kind::Wither { .. } => r.wither.render(a, SCALE),
         Kind::Skeleton { .. } => r.skeleton.render(a, SCALE),
         Kind::Creeper { .. } => r.creeper.render(a, SCALE),
         Kind::Spider | Kind::CaveSpider => r.spider.render(a, SCALE),
@@ -1207,6 +1286,35 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
             gl::Disable(gl::BLEND);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         },
+        // WitherRenderer.bindTexture: at half health the depth mask is set (off while invisible), layer 1 draws the model again
+        // 1.1 times as big with the scrolling armour texture added on, layer 2 restores the texture matrix and the lighting
+        (Kind::Wither { half: true, .. }, 0) => unsafe { gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE }) },
+        (Kind::Wither { half: true, .. }, 1) => {
+            unsafe { gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE }) };
+            let var4 = ticks;
+            ctx.bind("textures/entity/wither/wither_invulnerable.png");
+            unsafe {
+                gl::MatrixMode(GL_TEXTURE);
+                gl::LoadIdentity();
+                gl::Translatef(cos(var4 * 0.02) * 3.0, var4 * 0.01, 0.0);
+                gl::MatrixMode(GL_MODELVIEW);
+                gl::Enable(gl::BLEND);
+                gl::Color4f(0.5, 0.5, 0.5, 1.0);
+                gl::Disable(gl::LIGHTING);
+                gl::BlendFunc(gl::ONE, gl::ONE);
+                gl::Translatef(0.0, -0.01, 0.0);
+                gl::Scalef(1.1, 1.1, 1.1);
+            }
+            r.wither.render(a, SCALE);
+        }
+        (Kind::Wither { half: true, .. }, 2) => unsafe {
+            gl::DepthMask(if a.invisible { gl::FALSE } else { gl::TRUE });
+            gl::MatrixMode(GL_TEXTURE);
+            gl::LoadIdentity();
+            gl::MatrixMode(GL_MODELVIEW);
+            gl::Enable(gl::LIGHTING);
+            gl::Disable(gl::BLEND);
+        },
         (Kind::Creeper { powered: true, .. }, 1) => {
             ctx.bind("textures/entity/creeper/creeper_armor.png");
             unsafe {
@@ -1239,6 +1347,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
             | (Kind::Enderman { .. }, 0)
             | (Kind::Slime { .. }, 0)
             | (Kind::Creeper { powered: true, .. }, 1)
+            | (Kind::Wither { half: true, .. }, 1)
             | (Kind::Wolf(WolfKind { wet: true, .. }), 0)
             | (Kind::Wolf(WolfKind { tamed: true, .. }), 1)
     );
@@ -1502,6 +1611,15 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 }
                 gl::Scalef(s, s, s);
             }
+            Kind::Wither { invul, .. } => {
+                // WitherRenderer.applyScale: 2.0, or growing from 1.5 while it is summoned (`invul` runs down from 220)
+                if invul > 0 {
+                    let var4 = 2.0f32 - (invul as f32 - t) / 220.0f32 * 0.5f32;
+                    gl::Scalef(var4, var4, var4);
+                } else {
+                    gl::Scalef(2.0, 2.0, 2.0);
+                }
+            }
             Kind::Ghast { .. } => {
                 // GhastRenderer.applyScale: the client never ticks a ghast's AI, so lastChargeTicks and chargeTicks stay 0
                 let (last_charge, charge_ticks) = (0i32, 0i32);
@@ -1511,10 +1629,10 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 let var6 = (8.0 + 1.0 / var4) / 2.0;
                 gl::Scalef(var6, var5, var6);
             }
-            Kind::MagmaCube { size } => {
-                // MagmaCubeRenderer.applyScale (the stretch is not kept by the port: a resting cube)
+            Kind::MagmaCube { size, stretch } => {
+                // MagmaCubeRenderer.applyScale
                 let size = size as f32;
-                let var4 = 0.0f32 / (size * 0.5 + 1.0);
+                let var4 = stretch / (size * 0.5 + 1.0);
                 let var5 = 1.0 / (var4 + 1.0);
                 gl::Scalef(var5 * size, 1.0 / var5 * size, var5 * size);
             }
@@ -1532,10 +1650,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 }
                 gl::Scalef(s, s, s);
             }
-            Kind::Slime { size } => {
+            Kind::Slime { size, stretch } => {
                 let size = size as f32;
-                // stretch / lastStretch are not kept by the port: a resting slime
-                let var4 = 0.0f32 / (size * 0.5 + 1.0);
+                let var4 = stretch / (size * 0.5 + 1.0);
                 let var5 = 1.0 / (var4 + 1.0);
                 gl::Scalef(var5 * size, 1.0 / var5 * size, var5 * size);
             }
@@ -1588,6 +1705,12 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     if let Kind::Bat { roosting } = k {
         a.roosting = roosting;
+    }
+    if let Kind::Wither { heads, .. } = k {
+        a.wither_heads = heads;
+    }
+    if let Kind::Slime { stretch, .. } | Kind::MagmaCube { stretch, .. } = k {
+        a.stretch = stretch;
     }
     a.entity_ticks = base.ticks;
     a.network_id = base.network_id;
@@ -2628,6 +2751,139 @@ fn render_fireball(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, 
         billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
+    }
+}
+
+/// Runs `f` with the renderers' models (made on first use).
+fn with_renderers<R>(f: impl FnOnce(&mut Renderers) -> R) -> R {
+    RENDERERS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        f(guard.get_or_insert_with(Renderers::new))
+    })
+}
+
+/// `WitherSkullRenderer.render`: the skull model (`SkullModel`) turned the way the skull flies, with the wither's skin (the blue one
+/// when it is charged). Culling stays off after it, as in the original.
+fn render_wither_skull(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, f64, f64), v: &View) {
+    // getYaw(prev, yaw, tickDelta): the short way round
+    let mut diff = f.base.yaw - f.last_yaw;
+    while diff < -180.0 {
+        diff += 360.0;
+    }
+    while diff >= 180.0 {
+        diff -= 360.0;
+    }
+    let yaw = f.last_yaw + v.partial * diff;
+    let pitch = f.last_pitch + (f.pitch - f.last_pitch) * v.partial;
+    unsafe {
+        gl::PushMatrix();
+        gl::Disable(gl::CULL_FACE);
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Enable(RESCALE_NORMAL);
+        gl::Scalef(-1.0, -1.0, 1.0);
+        gl::Enable(gl::ALPHA_TEST);
+    }
+    ctx.bind(if f.charged { "textures/entity/wither/wither_invulnerable.png" } else { "textures/entity/wither/wither.png" });
+    with_renderers(|r| {
+        r.skull.rotation_y = yaw / DEG;
+        r.skull.rotation_x = pitch / DEG;
+        r.skull.render(0.0625);
+    });
+    unsafe { gl::PopMatrix() };
+}
+
+/// `LeadKnotRenderer.render`: the knot model on the fence post.
+fn render_leash_knot(ctx: &mut Ctx, d: (f64, f64, f64)) {
+    unsafe {
+        gl::PushMatrix();
+        gl::Disable(gl::CULL_FACE);
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Enable(RESCALE_NORMAL);
+        gl::Scalef(-1.0, -1.0, 1.0);
+        gl::Enable(gl::ALPHA_TEST);
+    }
+    ctx.bind("textures/entity/lead_knot.png");
+    with_renderers(|r| {
+        // LeashModel.setupAnimation(yaw 0, pitch 0)
+        r.leash_knot.rotation_y = 0.0;
+        r.leash_knot.rotation_x = 0.0;
+        r.leash_knot.render(0.0625);
+    });
+    unsafe { gl::PopMatrix() };
+}
+
+/// `MobRenderer.renderRiders`: the lead from the mob's side to its holder, two strips of 24 segments sagging in the middle, brown
+/// and dark brown by turns. `d` is the mob's place relative to the camera.
+fn render_leash(ctx: &mut Ctx, mob: &EntityBase, l: &LivingBase, h: &LeashHolder, d: (f64, f64, f64), partial: f32) {
+    use mc_jvm::strict_trig::{cos as dcos, sin as dsin};
+    let lerp = |from: f64, to: f64, amount: f64| from + (to - from) * amount;
+    let half = (partial * 0.5f32) as f64;
+    let rad = (std::f64::consts::PI / 180.0) as f32 as f64;
+    let var50 = d.1 - (1.6 - mob.height as f64) * 0.5;
+    let var12 = lerp(h.angles.0 as f64, h.angles.1 as f64, half) * rad;
+    let var14 = lerp(h.angles.2 as f64, h.angles.3 as f64, half) * rad;
+    let mut var16 = dcos(var12);
+    let mut var18 = dsin(var12);
+    let mut var20 = dsin(var14);
+    if h.decoration {
+        var16 = 0.0;
+        var18 = 0.0;
+        var20 = -1.0;
+    }
+    let var22 = dcos(var14);
+    let t = partial as f64;
+    let eye = h.eye_height as f64;
+    let var24 = lerp(h.last.0, h.pos.0, t) - var16 * 0.7 - var18 * 0.5 * var22;
+    let var26 = lerp(h.last.1 + eye * 0.7, h.pos.1 + eye * 0.7, t) - var20 * 0.5 - 0.25;
+    let var28 = lerp(h.last.2, h.pos.2, t) - var18 * 0.7 + var16 * 0.5 * var22;
+    let var30 = lerp(l.last_body_yaw as f64, l.body_yaw as f64, t) * rad + std::f64::consts::PI / 2.0;
+    var16 = dcos(var30) * mob.width as f64 * 0.4;
+    var18 = dsin(var30) * mob.width as f64 * 0.4;
+    let var32 = lerp(l.last_x, mob.x, t) + var16;
+    let var34 = lerp(l.last_y, mob.y, t);
+    let var36 = lerp(l.last_z, mob.z, t) + var18;
+    let var49 = d.0 + var16;
+    let var51 = d.2 + var18;
+    let var38 = (var24 - var32) as f32 as f64;
+    let var40 = (var26 - var34) as f32 as f64;
+    let var42 = (var28 - var36) as f32 as f64;
+    unsafe {
+        gl::Disable(gl::TEXTURE_2D);
+        gl::Disable(gl::LIGHTING);
+        gl::Disable(gl::CULL_FACE);
+    }
+    let tess = &mut ctx.tess;
+    let shade = |i: i32, tess: &mut render_gl::Tesselator| {
+        if i % 2 == 0 {
+            tess.color_f(0.5, 0.4, 0.3, 1.0);
+        } else {
+            tess.color_f(0.35, 0.28, 0.21000001, 1.0);
+        }
+    };
+    tess.begin_mode(gl::TRIANGLE_STRIP);
+    for i in 0..=24 {
+        shade(i, tess);
+        let f = i as f32 / 24.0f32;
+        let sag = (24.0f32 - i as f32) / 18.0f32 + 0.125f32;
+        let fd = f as f64;
+        tess.vertex(var49 + var38 * fd + 0.0, var50 + var40 * (fd * fd + fd) * 0.5 + sag as f64, var51 + var42 * fd);
+        tess.vertex(var49 + var38 * fd + 0.025, var50 + var40 * (fd * fd + fd) * 0.5 + sag as f64 + 0.025, var51 + var42 * fd);
+    }
+    tess.end();
+    tess.begin_mode(gl::TRIANGLE_STRIP);
+    for i in 0..=24 {
+        shade(i, tess);
+        let f = i as f32 / 24.0f32;
+        let sag = (24.0f32 - i as f32) / 18.0f32 + 0.125f32;
+        let fd = f as f64;
+        tess.vertex(var49 + var38 * fd + 0.0, var50 + var40 * (fd * fd + fd) * 0.5 + sag as f64 + 0.025, var51 + var42 * fd);
+        tess.vertex(var49 + var38 * fd + 0.025, var50 + var40 * (fd * fd + fd) * 0.5 + sag as f64, var51 + var42 * fd + 0.025);
+    }
+    tess.end();
+    unsafe {
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::TEXTURE_2D);
+        gl::Enable(gl::CULL_FACE);
     }
 }
 

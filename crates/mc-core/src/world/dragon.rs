@@ -76,6 +76,11 @@ fn segment_properties(d: &DragonState, health: f32, segment: i32) -> [f64; 3] {
 }
 
 impl World {
+    /// `getSegmentProperties(segment, 1.0F)` for the client's copy of the dragon.
+    pub(super) fn dragon_segment_properties(d: &DragonState, health: f32, segment: i32) -> [f64; 3] {
+        segment_properties(d, health, segment)
+    }
+
     /// The crystals (`getEntitiesOfType(EnderCrystalEntity.class, box)`) in the chunk lists' order: the loaded chunks within 2
     /// blocks of the box, section by section (this method clamps the sections differently from `getEntities`).
     fn crystals_in_box(&self, b: &Aabb) -> Vec<u64> {

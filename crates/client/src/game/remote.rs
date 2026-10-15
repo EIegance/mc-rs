@@ -72,6 +72,9 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.log_changes = false;
     w.empty_for_missing = true;
     w.is_multiplayer = true;
+    // the renderer follows the changes the packets make: a world made at a dimension change needs it as much as the first (without
+    // it the blocks changed in the Nether or the End were stored and never meshed)
+    w.track_dirty = true;
     w
 }
 
@@ -245,6 +248,19 @@ impl Game {
         }
     }
 
+    /// Scripted runs (`untildim:N`): the dimension of the client's world.
+    pub fn script_dimension(&self) -> i32 {
+        self.world.as_ref().map_or(i32::MIN, |w| w.dimension)
+    }
+
+    /// Scripted runs (`block:x,y,z`): the block the client's world has there, `id:metadata`, and whether the render chunk of it has been
+    /// told of the changes (`dirty` is drained into the meshes every frame: it is empty unless nobody follows the world).
+    pub fn script_block(&self, x: i32, y: i32, z: i32) -> String {
+        let Some(w) = self.world.as_ref() else { return "no world".into() };
+        let (id, meta) = w.chunk(x >> 4, z >> 4).map_or((-1, -1), |c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15)));
+        format!("{id}:{meta} dimension {} dirty-tracking {}", w.dimension, w.track_dirty)
+    }
+
     /// Scripted runs: look at the point (x, y, z) from the eyes.
     pub fn script_lookat(&mut self, x: f64, y: f64, z: f64) {
         let (dx, dy, dz) = (x - self.pos.0, y - self.pos.1, z - self.pos.2);
@@ -333,8 +349,44 @@ impl Game {
                 .join(";"),
             _ => String::new(),
         };
+        // the animation fields the checks read: `id:field=value` (a chicken's wings, a squid's tentacles, a slime's stretch, what stands on
+        // the ground, who holds a lead), the moving blocks of the pistons in the world
+        let anim = self.remote.as_ref().map_or(String::new(), |r| {
+            let mut v = Vec::new();
+            for e in r.net.entities.map.values() {
+                use mc_core::entity::Entity as En;
+                match &e.entity {
+                    En::PathMob(m) => {
+                        let g = m.base.on_ground as i32;
+                        match m.kind {
+                            mc_core::entity::MobKind::Chicken => v.push(format!("{}:chicken;g={g};fs={:.3};fp={:.3};fl={:.3}", e.id, m.flap_speed, m.flap_progress, m.flapping)),
+                            mc_core::entity::MobKind::Squid => v.push(format!("{}:squid;g={g};tr={:.3};bp={:.2};br={:.2};tm={:.3}", e.id, m.squid.tentacle_rotation, m.squid.body_pitch, m.squid.body_roll, m.squid.tentacle_movement)),
+                            mc_core::entity::MobKind::Slime | mc_core::entity::MobKind::MagmaCube => v.push(format!("{}:slime;g={g};st={:.3};ts={:.3};sz={}", e.id, m.slime.stretch, m.slime.target_stretch, m.slime.size)),
+                            mc_core::entity::MobKind::EnderDragon => {
+                                let d = m.living.dragon.as_deref();
+                                v.push(format!("{}:dragon;wing={:.3};seg={};crystal={}", e.id, d.map_or(0.0, |d| d.wing_position), d.map_or(-9, |d| d.latest_segment), d.and_then(|d| d.connected_crystal).map_or(-1, |c| c as i64)));
+                            }
+                            mc_core::entity::MobKind::Wither => {
+                                let w = m.living.wither.as_deref();
+                                v.push(format!("{}:wither;invul={};hy={:.1}", e.id, w.map_or(0, |w| w.invulnerability), w.map_or(0.0, |w| w.side_head_yaws[0])));
+                            }
+                            _ if m.living.leashed => v.push(format!("{}:{:?};leash={}", e.id, m.kind, m.living.leash_holder.map_or(-1, |h| h as i64))),
+                            _ => {}
+                        }
+                    }
+                    En::FallingBlock(f) => v.push(format!("{}:falling;block={};meta={};ft={}", e.id, f.block, f.metadata, f.falling_ticks)),
+                    En::EnderEye(_) => v.push(format!("{}:eye", e.id)),
+                    En::Fireball(f) => v.push(format!("{}:fireball;small={};wither={};charged={}", e.id, f.small as i32, f.wither as i32, f.charged as i32)),
+                    En::Crystal(c) => v.push(format!("{}:crystal;rt={}", e.id, c.render_ticks)),
+                    En::Hanging(_) => v.push(format!("{}:hanging;{}", e.id, e.kind)),
+                    _ => {}
+                }
+            }
+            v.join("|")
+        });
+        let moving = self.world.as_ref().map_or(0, |w| w.moving_list.len());
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} moving={} anim={{{}}}",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -348,7 +400,9 @@ impl Game {
             list,
             offers,
             self.body.as_ref().map_or(0, |b| b.xp),
-            self.body.as_ref().map_or(0, |b| b.xp_level)
+            self.body.as_ref().map_or(0, |b| b.xp_level),
+            moving,
+            anim
         )
     }
 
@@ -473,6 +527,8 @@ impl Game {
         world.day_time += 1;
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         let events = r.net.tick(&mut world);
+        // the block-entity phase of `World.tickEntities`: the moving blocks of the pistons
+        world.client_tick_block_entities();
         // `World.updateEntities` on the client: the items the server told about fall, slide and bounce on their own between its packets
         for e in r.net.entities.map.values_mut() {
             if let Entity::Item(it) = &mut e.entity {
@@ -649,6 +705,8 @@ impl Game {
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
         // player's offset of 1.62 - 0.5), only the angles and the input go out
         r.net.entities.local_ride = None;
+        // (the local player's place and eye height, for what looks at it)
+        r.net.entities.own_pos = Some((b.base.x, b.base.y, b.base.z, 0.12));
         if let Some(vid) = r.vehicle {
             if let Some(e) = r.net.entities.map.get(&vid) {
                 let (yaw, pitch) = (self.yaw, self.pitch);
@@ -1006,6 +1064,19 @@ impl Game {
             Event::ChunkUnloaded(x, z) => {
                 self.mesh.notify_chunk(x, z);
             }
+            Event::BlockAction { x, y, z, block, kind, data } => {
+                if let Some(w) = self.world.as_mut() {
+                    // `World.addBlockEvent`: the block's `doEvent` on the client's world
+                    let known = w.client_block_event(x, y, z, block, kind, data);
+                    // NoteBlock.onBlockEvent: the note particle (the sound is the server's packet 62)
+                    self.particles.settings.camera = self.pos;
+                    if block == 25 && kind == 0 {
+                        self.particles.try_add(w, "note", x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, data as f64 / 24.0, 0.0, 0.0);
+                    } else if !known && block != 25 {
+                        self.particles.report_block_event(block);
+                    }
+                }
+            }
             Event::Aux { event, x, y, z, data, global } => {
                 // `World.doEvent` / `doGlobalEvent` -> `WorldRenderer.doEvent`: the sound, then (not for a global event) the particles
                 let heard = if global { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
@@ -1302,6 +1373,45 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D232 (play-test 2: "in the End, block breaks and places are not shown until a server restart"): the world made for a dimension of a
+    /// respawn packet follows the changes its block packets make, as the first world does - without it they were stored and never meshed.
+    #[test]
+    fn a_client_world_of_every_dimension_tracks_its_changes_for_the_renderer() {
+        for dimension in [-1, 0, 1] {
+            let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty: 1, max_players: 20, generator: String::new() };
+            let mut w = client_world(&info);
+            assert!(w.track_dirty, "dimension {dimension}");
+            w.insert_chunk(Chunk::empty(0, 0));
+            assert!(crate::net_client::chunks::set_block(&mut w, 3, 60, 4, 20, 0));
+            assert_eq!(w.dirty, vec![(3, 60, 4)], "dimension {dimension}");
+        }
+    }
+
+    /// D232: a piston of a server game (block event 54) makes its moving blocks on the client - the block entities the server never
+    /// sends - which advance with the client's ticks and end as the head and the pushed block.
+    #[test]
+    fn a_piston_block_event_makes_the_moving_blocks_on_the_client() {
+        let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+        let mut w = client_world(&info);
+        w.insert_chunk(Chunk::empty(0, 0));
+        use crate::net_client::chunks::set_block;
+        set_block(&mut w, 5, 4, 5, 33, 1);
+        set_block(&mut w, 5, 5, 5, 1, 0);
+        assert!(w.client_block_event(5, 4, 5, 33, 0, 1));
+        // (the piston became the head's moving block and the stone its own, one block up)
+        assert_eq!(w.moving_list.len(), 2);
+        assert_eq!(w.get_block(5, 5, 5), 36);
+        assert_eq!(w.get_block(5, 6, 5), 36);
+        w.client_tick_block_entities();
+        w.client_tick_block_entities();
+        w.client_tick_block_entities();
+        assert_eq!(w.moving_list.len(), 0);
+        assert_eq!((w.get_block(5, 5, 5), w.get_block(5, 6, 5)), (34, 1));
+        assert_eq!(w.get_block(5, 4, 5), 33);
+        // (no dust and no item entity from a client's copy of the event)
+        assert!(w.entity_map.is_empty());
+    }
 
     /// The blast's push is added to the body's velocity as it is (D204).
     #[test]

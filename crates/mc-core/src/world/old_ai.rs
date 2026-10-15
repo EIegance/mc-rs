@@ -441,7 +441,7 @@ impl World {
 
     /// The landing of `SlimeEntity.tick()` after `super.tick()` (`was_on_ground` from before it): the particles' draws
     /// and the landing sound of a big slime.
-    pub(super) fn slime_landing(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &SlimeState, was_on_ground: bool) {
+    pub(super) fn slime_landing(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut SlimeState, was_on_ground: bool) {
         if e.on_ground && !was_on_ground {
             let size = s.size;
             for _ in 0..size * 8 {
@@ -454,7 +454,19 @@ impl World {
                 let pitch = ((l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32) / 0.8f32;
                 self.living_sound(e, name, 0.4f32 * size as f32, pitch);
             }
+            s.target_stretch = -0.5f32;
+        } else if !e.on_ground && was_on_ground {
+            s.target_stretch = 1.0f32;
         }
+        // updateStretch()
+        s.target_stretch *= 0.6f32;
+    }
+
+    /// The start of `SlimeEntity.tick()`: the stretch eases to its target, and `lastStretch` is the new value (so the renderer's
+    /// interpolation between the two is constant - the original's own quirk).
+    pub(super) fn slime_stretch_pre(s: &mut SlimeState) {
+        s.stretch += (s.target_stretch - s.stretch) * 0.5f32;
+        s.last_stretch = s.stretch;
     }
 
     /// `ZombiePigmanEntity.tick()` before `super.tick()`: the attacking speed boost (operation 0, 0.45) follows the walk

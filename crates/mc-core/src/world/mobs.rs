@@ -1162,6 +1162,11 @@ impl World {
         assert!(l.armor >= 0);
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
+        if self.remote_mob_move {
+            // a client's copy of a mob the server runs: the collisions only
+            Self::move_zero_velocity(e, &m);
+            return;
+        }
         if l.checks_fall {
             self.living_check_fall_damage(e, l, m.dy);
         }
@@ -2235,6 +2240,9 @@ impl World {
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
         let slime_was_on_ground = c.base.on_ground;
+        if matches!(c.kind, MobKind::Slime | MobKind::MagmaCube) {
+            Self::slime_stretch_pre(&mut c.slime);
+        }
         if c.kind == MobKind::Silverfish {
             // SilverfishEntity.tick: bodyYaw = yaw before the tick
             c.living.body_yaw = c.base.yaw;
@@ -2437,7 +2445,7 @@ impl World {
         if matches!(kind, MobKind::Slime | MobKind::MagmaCube) {
             self.living_tick_rest(&mut c.base, &mut c.living, Some(&mut c.mob));
             self.path_mob_update_leash_status(c);
-            let (b, l, s) = (&mut c.base, &mut c.living, &c.slime);
+            let (b, l, s) = (&mut c.base, &mut c.living, &mut c.slime);
             self.slime_landing(b, l, s, slime_was_on_ground);
             return;
         }
@@ -2742,7 +2750,7 @@ impl World {
     }
 
     /// `SquidEntity.isInWater()`: a liquid-drag query on the box grown by -0.6 below (it pushes the squid with the flow).
-    fn squid_is_in_water(&mut self, e: &mut EntityBase) -> bool {
+    pub(super) fn squid_is_in_water(&mut self, e: &mut EntityBase) -> bool {
         let b = e.shape.grown(0.0, -0.6f32 as f64, 0.0);
         self.apply_liquid_drag_pub(&b, Material::Water, e)
     }

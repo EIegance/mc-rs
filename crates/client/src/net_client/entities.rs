@@ -41,6 +41,8 @@ pub fn mob_kind(type_id: i32) -> Option<&'static str> {
         60 => "silverfish",
         61 => "blaze",
         62 => "magmacube",
+        63 => "dragon",
+        64 => "wither",
         65 => "bat",
         66 => "witch",
         90 => "pig",
@@ -64,12 +66,16 @@ fn object_kind(type_id: i32) -> Option<&'static str> {
     Some(match type_id {
         2 => "item",
         50 => "tnt",
+        51 => "crystal",
         60 => "arrow",
         61 => "snowball",
         62 => "egg",
         63 => "fireball",
         64 => "smallfireball",
         65 => "pearl",
+        66 => "witherskull",
+        70 => "fallingblock",
+        72 => "eye",
         73 => "potion",
         75 => "xpbottle",
         _ => return None,
@@ -291,7 +297,7 @@ fn wrap_degrees(a: f32) -> f32 {
 /// The projectiles the client moves itself between the server's packets (`ThrownEntity`, `ArrowEntity`, the fireballs, `FireworksEntity`
 /// tick on the client): their position packets set the place at once (`Entity.lerpPositionAndAngles`) instead of easing towards it.
 fn simulated(e: &Entity) -> bool {
-    matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_))
+    matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Fireball(_) | Entity::Firework(_) | Entity::EnderEye(_) | Entity::FallingBlock(_))
 }
 
 /// `Entity.setRotation(yaw, pitch)` of the entities that keep a pitch of their own.
@@ -303,6 +309,7 @@ fn set_rotation(e: &mut Entity, yaw: f32, pitch: f32) {
         Entity::Arrow(a) => a.pitch = p,
         Entity::Fireball(f) => f.pitch = p,
         Entity::Firework(f) => f.pitch = p,
+        Entity::EnderEye(f) => f.pitch = p,
         Entity::Minecart(m) => m.pitch = p,
         Entity::Boat(b) => b.pitch = p,
         _ => {}
@@ -315,6 +322,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Firework(f) => f.pitch,
+        Entity::EnderEye(f) => f.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
         Entity::PathMob(m) => m.living.pitch,
@@ -375,6 +383,10 @@ fn lerp_velocity(e: &mut Entity, v: (f64, f64, f64)) {
             let (yaw, pitch) = angles(v);
             (f.base.yaw, f.last_yaw, f.pitch, f.last_pitch) = (yaw, yaw, pitch, pitch);
         }
+        Entity::EnderEye(f) if f.last_pitch == 0.0 && f.last_yaw == 0.0 => {
+            let (yaw, pitch) = angles(v);
+            (f.base.yaw, f.last_yaw, f.pitch, f.last_pitch) = (yaw, yaw, pitch, pitch);
+        }
         _ => {}
     }
 }
@@ -396,6 +408,10 @@ pub struct Entities {
     pub own_id: Option<i32>,
     /// The local rider's `(forwardSpeed, yaw)` while the player rides a boat: what `BoatEntity.tick` reads.
     pub local_ride: Option<(f32, f32)>,
+    /// The local player's place and eye height (what a wither's side heads look at).
+    pub own_pos: Option<(f64, f64, f64, f32)>,
+    /// The sounds the entities' own ticks made this tick (the dragon's wings): the connection hands them on.
+    pub sounds: Vec<mc_core::world::client_mobs::ClientSound>,
 }
 
 impl Default for Entities {
@@ -412,7 +428,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_pos: None, sounds: Vec::new() }
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -516,6 +532,15 @@ impl Entities {
                 (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
                 _ => {}
             }
+            // (the animation state of a mob that only the client's tick knows, and its leash, which a packet of its own sets)
+            if let (Entity::PathMob(new), Entity::PathMob(old)) = (&mut e, &r.entity) {
+                (new.flap_progress, new.last_flap_progress, new.flap_speed, new.last_flap_speed, new.flapping) =
+                    (old.flap_progress, old.last_flap_progress, old.flap_speed, old.last_flap_speed, old.flapping);
+                new.squid = old.squid.clone();
+                (new.slime.stretch, new.slime.last_stretch, new.slime.target_stretch) = (old.slime.stretch, old.slime.last_stretch, old.slime.target_stretch);
+                (new.living.leashed, new.living.leash_holder, new.living.leash_holder_nid) = (old.living.leashed, old.living.leash_holder, old.living.leash_holder_nid);
+                new.living.random = old.living.random.clone();
+            }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
                 new.age = old.age;
                 new.pickup_delay = old.pickup_delay;
@@ -586,6 +611,16 @@ impl Entities {
             if let Entity::Arrow(a) = &mut r.entity {
                 a.critical = crit;
             }
+            // WitherSkullEntity.isCharged: synced data 10
+            let charged = byte(&r.data, 10).unwrap_or(0) != 0;
+            if let Entity::Fireball(f) = &mut r.entity {
+                if f.wither {
+                    f.charged = charged;
+                }
+            }
+            return;
+        }
+        if Self::apply_in_place(r) {
             return;
         }
         self.rebuild(id);
@@ -598,6 +633,68 @@ impl Entities {
             if r.kind == "creeper" {
                 r.creeper_state = byte(&r.data, 16).unwrap_or(-1);
             }
+        }
+    }
+
+    /// What a data packet changes in the entities that are not rebuilt from it: the dragon's and the wither's state would be lost, a
+    /// frame's item is not a scene line. True when handled.
+    fn apply_in_place(r: &mut RemoteEntity) -> bool {
+        match (&mut r.entity, r.kind.as_str()) {
+            (Entity::PathMob(m), "dragon" | "wither") => {
+                if let Some(h) = float(&r.data, 6) {
+                    m.living.health = h;
+                }
+                m.base.on_fire_timer = if byte(&r.data, 0).unwrap_or(0) & 1 != 0 { 1 } else { 0 };
+                if let Some(w) = m.living.wither.as_mut() {
+                    // WitherEntity: the heads' targets (network ids) and the summoning timer
+                    w.tracked = [int(&r.data, 17).unwrap_or(0), int(&r.data, 18).unwrap_or(0), int(&r.data, 19).unwrap_or(0)];
+                    w.invulnerability = int(&r.data, 20).unwrap_or(0);
+                }
+                true
+            }
+            (Entity::Hanging(h), "itemframe") => {
+                // ItemFrameEntity: the displayed item (2) and its rotation (3)
+                if let Some(SyncedValue::Item(item)) = r.data.get(&2) {
+                    if let mc_core::entity::HangingKind::ItemFrame { item: slot, .. } = &mut h.kind {
+                        *slot = stack_of(item).map(|mut s| {
+                            s.size = 1;
+                            s
+                        });
+                    }
+                }
+                if let Some(rot) = byte(&r.data, 3) {
+                    if let mc_core::entity::HangingKind::ItemFrame { rotation, .. } = &mut h.kind {
+                        *rotation = rot;
+                    }
+                }
+                true
+            }
+            (Entity::Hanging(_), _) => true,
+            _ => false,
+        }
+    }
+
+    /// `handleAddPainting`: `new PaintingEntity(world, x, y, z, facing, motive)` (the block, the facing and the motive's name).
+    pub fn add_painting(&mut self, id: i32, pos: (i32, i32, i32), facing: i32, motive: &str) -> bool {
+        let Some(m) = mc_core::entity::MOTIVES.iter().position(|m| m.0 == motive) else { return false };
+        let mut h = mc_core::entity::HangingEntity::bare(true, 0);
+        h.kind = mc_core::entity::HangingKind::Painting { motive: Some(m) };
+        (h.block_x, h.block_y, h.block_z) = pos;
+        h.set_direction(facing);
+        h.base.id = id.max(0) as u64;
+        h.base.network_id = id;
+        self.insert(id, "painting", "", Entity::Hanging(h), (pos.0 * 32, pos.1 * 32, pos.2 * 32), 0);
+        true
+    }
+
+    /// `handleAttachEntity` (type 1): `mob.attachLeash(holder, false)`, or `detachLeash(false, false)` when the holder is -1 or unknown.
+    pub fn leash(&mut self, mob: i32, holder: i32) {
+        let known = holder >= 0 && (self.map.contains_key(&holder) || Some(holder) == self.own_id);
+        let Some(r) = self.map.get_mut(&mob) else { return };
+        if let Entity::PathMob(m) = &mut r.entity {
+            m.living.leashed = known;
+            m.living.leash_holder = known.then_some(holder as u64);
+            m.living.leash_holder_nid = if known { holder } else { -1 };
         }
     }
 
@@ -661,12 +758,36 @@ impl Entities {
             1 => Some(self.scratch.new_boat(x, y, z)),
             10 => Some(self.scratch.new_minecart(data, x, y, z)),
             76 => Some(Entity::Firework(mc_core::entity::FireworkEntity::new(x, y, z, None, self.scratch.entity_randoms))),
+            // ItemFrameEntity(world, (int) x, (int) y, (int) z, direction) and LeadKnotEntity(world, (int) x, (int) y, (int) z): hung on
+            // the block, not at the packet's place
+            71 | 77 => {
+                let (bx, by, bz) = (x as i32, y as i32, z as i32);
+                let mut h = if type_id == 77 { mc_core::entity::HangingEntity::leash_knot(bx, by, bz, 0) } else { mc_core::entity::HangingEntity::bare(false, 0) };
+                if type_id == 71 {
+                    (h.block_x, h.block_y, h.block_z) = (bx, by, bz);
+                    h.set_direction(data);
+                }
+                h.base.id = id.max(0) as u64;
+                h.base.network_id = id;
+                let kind = if type_id == 77 { "knot" } else { "itemframe" };
+                self.insert(id, kind, "", Entity::Hanging(h), pos, type_id);
+                return true;
+            }
             other => {
                 let Some(kind) = object_kind(other) else { return false };
-                let extra = [("yaw", yawd.to_string()), ("pitch", pitchd.to_string()), ("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string())];
+                let mut extra = vec![("yaw", yawd.to_string()), ("pitch", pitchd.to_string()), ("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string())];
                 let mut kv = BTreeMap::new();
                 if kind == "potion" {
                     kv.insert("potion".to_string(), data.to_string());
+                }
+                if kind == "crystal" {
+                    // the entity's own Random gives the render counter its start
+                    extra.push(("rt", self.hover.next_int_bounded(100000).to_string()));
+                }
+                if kind == "fallingblock" {
+                    // FallingBlockEntity(world, x, y, z, data & 65535, data >> 16)
+                    kv.insert("block".to_string(), (data & 65535).to_string());
+                    kv.insert("dmg".to_string(), (data >> 16).to_string());
                 }
                 let s = spec(id, kind, (x, y, z), &kv, &extra);
                 self.build(&s)
@@ -701,6 +822,13 @@ impl Entities {
             f.accel = (v.0 / len * 0.1, v.1 / len * 0.1, v.2 / len * 0.1);
         }
         let data = if matches!(type_id, 63 | 64 | 66 | 73 | 75 | 70 | 71 | 77 | 90) { 0 } else { data };
+        if let Entity::Fireball(f) = &mut e {
+            if type_id == 66 {
+                f.wither = true;
+                f.base.set_size(0.3125f32, 0.3125f32);
+                f.base.set_position(x, y, z);
+            }
+        }
         if data > 0 {
             if let Entity::Arrow(a) = &mut e {
                 // the shooter, when it is a living entity the client knows
@@ -744,6 +872,14 @@ impl Entities {
 
     pub fn remove(&mut self, id: i32) {
         self.map.remove(&id);
+        // MobEntity.updateLeashStatus: a holder that is gone lets the mob go
+        for r in self.map.values_mut() {
+            if let Entity::PathMob(m) = &mut r.entity {
+                if m.living.leash_holder == Some(id as u64) {
+                    (m.living.leashed, m.living.leash_holder, m.living.leash_holder_nid) = (false, None, -1);
+                }
+            }
+        }
     }
 
     /// `handleEntityMove`: deltas on the last known position, 1/32 blocks.
@@ -1013,6 +1149,11 @@ impl Entities {
     /// `Entity.tick` of what the table holds: the interpolation of `LivingEntity.mobTick` and the limbs, the swing, the hurt and death
     /// timers; a minecart eases to the packet's place; a boat has its own tick.
     fn tick_body(&mut self, world: &mut World, r: &mut RemoteEntity, rider: Option<u64>, particles: &mut Vec<ClientParticle>) {
+        if let Entity::Crystal(c) = &mut r.entity {
+            // EnderCrystalEntity.tick
+            world.crystal_client_tick(c);
+            return;
+        }
         if let Entity::Boat(b) = &mut r.entity {
             // BoatEntity.tick: the rider's input (the local player's, or a remote one that has none)
             let input = rider.and_then(|rid| {
@@ -1046,6 +1187,7 @@ impl Entities {
             }
             return;
         }
+        let mut sounds: Vec<mc_core::world::client_mobs::ClientSound> = Vec::new();
         let swinging = &mut r.swinging;
         let swing_ticks = &mut r.swing_ticks;
         let target = r.target;
@@ -1066,8 +1208,34 @@ impl Entities {
                 l.last_head_yaw = l.head_yaw;
                 l.last_attack_animation_progress = l.attack_animation_progress;
             }
+            // a mob: the core's client tick - the interpolation towards the packet (a dragon runs it inside), the damping, the travel with
+            // the collisions, and the class' own animations (a chicken's wings, a squid, a slime's stretch, the dragon's flight history)
+            let mut mob_ticked = false;
+            if let Entity::PathMob(m) = &mut *e {
+                use mc_core::world::client_mobs::{crystals_of, ClientLerp, ClientMobCtx};
+                let mut lerp = ClientLerp { steps: *steps, x: target.0, y: target.1, z: target.2, yaw: target.3, pitch: target.4 };
+                let dragon = m.kind == mc_core::entity::MobKind::EnderDragon;
+                let lerped = !dragon && World::client_lerp(&mut m.base, &mut m.living, &mut lerp);
+                let crystals = if dragon { crystals_of(self.map.values().map(|r| &r.entity)) } else { Vec::new() };
+                let (own_id, own_pos, map) = (self.own_id, self.own_pos, &self.map);
+                let lookup = |nid: i32| -> Option<(f64, f64, f64, f32)> {
+                    if Some(nid) == own_id {
+                        return own_pos;
+                    }
+                    map.get(&nid).map(|r| {
+                        let b = r.entity.base();
+                        (b.x, b.y, b.z, living_ref(&r.entity).map_or(0.0, |l| l.eye_height(b)))
+                    })
+                };
+                let ctx = ClientMobCtx { crystals: &crystals, entity: &lookup };
+                if let Some(s) = world.client_mob_tick(m, lerped, &mut lerp, &ctx) {
+                    sounds.push(s);
+                }
+                *steps = lerp.steps;
+                mob_ticked = true;
+            }
             // the interpolation towards the last packet
-            if *steps > 0 {
+            if !mob_ticked && *steps > 0 {
                 let n = *steps as f64;
                 let b = e.base_mut();
                 let (nx, ny, nz) = (b.x + (target.0 - b.x) / n, b.y + (target.1 - b.y) / n, b.z + (target.2 - b.z) / n);
@@ -1102,15 +1270,18 @@ impl Entities {
                 }
                 l.attack_animation_progress = *swing_ticks as f32 / 8.0f32;
                 // the limbs
-                l.last_walk_animation_speed = l.walk_animation_speed;
                 let dx = x - l.last_x;
                 let dz = z - l.last_z;
-                let mut s = (dx * dx + dz * dz).sqrt() as f32 * 4.0f32;
-                if s > 1.0 {
-                    s = 1.0;
+                // (a mob's limbs are swung by its `moveRelative`, in the core's client tick)
+                if !mob_ticked {
+                    l.last_walk_animation_speed = l.walk_animation_speed;
+                    let mut s = (dx * dx + dz * dz).sqrt() as f32 * 4.0f32;
+                    if s > 1.0 {
+                        s = 1.0;
+                    }
+                    l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
+                    l.walk_animation_progress += l.walk_animation_speed;
                 }
-                l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
-                l.walk_animation_progress += l.walk_animation_speed;
                 // the body: LivingEntity.bodyMovement
                 let d = (dx * dx + dz * dz) as f32;
                 let mut body = l.body_yaw;
@@ -1177,6 +1348,7 @@ impl Entities {
                     r.using_item = false;
                 }
             }
+        self.sounds.extend(sounds);
     }
 
     /// What to draw this frame.
@@ -1318,5 +1490,229 @@ mod tests {
         e.attach(9, 7, 1);
         let Entity::Boat(b) = &e.map[&7].entity else { unreachable!() };
         assert!(b.empty, "a remote rider does not make it the client's to drive");
+    }
+
+    // ---- D232: the entities of a server game that were not drawn, and the client's own tick of the mobs
+
+    fn floor(w: &mut World) {
+        for x in 0..40 {
+            for z in 0..40 {
+                w.set_block_with_metadata(x, 3, z, 1, 0, 0);
+            }
+        }
+    }
+
+    /// `ChickenEntity.mobTick` on a client: a chicken falling off a ledge glides (its fall is slowed) and flaps its wings the whole
+    /// way, and folds them on the ground - the client's own physics decides `onGround`, as the packets do not carry it.
+    #[test]
+    fn a_chicken_falling_on_a_client_flaps_and_folds_its_wings_on_the_ground() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 93, (8 * 32, 30 * 32, 8 * 32), 0, 0, 0, &None));
+        let mut falling_ticks = 0;
+        let mut slowest = 0.0f64;
+        for _ in 0..600 {
+            e.tick(&mut w);
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            if !m.base.on_ground {
+                falling_ticks += 1;
+                slowest = slowest.min(m.base.velocity_y);
+                if falling_ticks > 3 {
+                    assert_eq!(m.flap_speed, 1.0, "the wings are out while it falls");
+                }
+            }
+        }
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert!(falling_ticks > 100, "it fell for {falling_ticks} ticks");
+        assert!(slowest > -0.2, "the wings slow the fall: {slowest}");
+        assert!(m.base.on_ground && m.flap_speed == 0.0, "landed, wings in (y {})", m.base.y);
+        assert!((m.base.y - 4.0).abs() < 1e-6);
+        assert!(m.flap_progress > 100.0, "the flapping ran: {}", m.flap_progress);
+    }
+
+    /// `SquidEntity.mobTick` on a client: in water the tentacles move, the body turns with the velocity the server told it.
+    #[test]
+    fn a_squid_swims_on_the_client() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 5..12 {
+            for y in 4..9 {
+                for z in 5..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(6, 94, (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &None));
+        e.velocity(6, (400, 0, 300));
+        let (mut tentacles, mut rolls) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for _ in 0..60 {
+            e.tick(&mut w);
+            let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+            tentacles.insert(m.squid.tentacle_movement.to_bits());
+            rolls.insert(m.squid.body_roll.to_bits());
+        }
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert!(tentacles.len() > 40, "the tentacles move");
+        assert!(rolls.len() > 5, "the body rolls");
+        assert!(m.squid.body_pitch != 0.0, "and pitches with its velocity");
+    }
+
+    /// `SlimeEntity.tick`: landing squashes (target stretch -0.5, then 0.6 of it each tick) and a jump stretches (1.0).
+    #[test]
+    fn a_slime_squashes_when_it_lands_on_the_client() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(7, 55, (8 * 32, 8 * 32, 8 * 32), 0, 0, 0, &None));
+        let mut squashed = false;
+        let mut stretched = false;
+        for _ in 0..60 {
+            e.tick(&mut w);
+            let Entity::PathMob(m) = &e.map[&7].entity else { unreachable!() };
+            squashed |= m.slime.stretch < -0.05;
+            stretched |= m.slime.target_stretch > 0.3;
+        }
+        assert!(stretched, "it left the ground (the stretch of the fall)");
+        assert!(squashed, "it landed");
+        let Entity::PathMob(m) = &e.map[&7].entity else { unreachable!() };
+        assert!(m.slime.stretch.abs() < 0.01, "and settled: {}", m.slime.stretch);
+    }
+
+    /// The packets 23 and 24 of the End's and the Nether's entities build entities the client draws.
+    #[test]
+    fn crystals_dragons_withers_skulls_eyes_anvils_and_knots_are_built_from_their_packets() {
+        let mut e = Entities::new();
+        assert!(e.add_object(1, 51, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(matches!(e.map[&1].entity, Entity::Crystal(_)));
+        assert!(e.add_object(2, 72, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(matches!(e.map[&2].entity, Entity::EnderEye(_)));
+        // a falling anvil: the id in the low 16 bits of `data`, the metadata in the high ones
+        assert!(e.add_object(3, 70, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 145 | 2 << 16));
+        match &e.map[&3].entity {
+            Entity::FallingBlock(f) => assert_eq!((f.block, f.metadata), (145, 2)),
+            other => panic!("{other:?}"),
+        }
+        assert!(e.add_object(4, 66, (8 * 32, 8 * 32, 8 * 32), 0, 0, (800, 0, 0), 0));
+        match &e.map[&4].entity {
+            Entity::Fireball(f) => assert!(f.wither && !f.small && f.base.width == 0.3125),
+            other => panic!("{other:?}"),
+        }
+        assert!(e.add_object(5, 77, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        match &e.map[&5].entity {
+            Entity::Hanging(h) => assert!(matches!(h.kind, mc_core::entity::HangingKind::LeashKnot) && (h.block_x, h.block_y, h.block_z) == (9, 4, 9)),
+            other => panic!("{other:?}"),
+        }
+        assert!(e.add_mob(6, 63, (8 * 32, 80 * 32, 8 * 32), 0, 0, 0, &None));
+        assert!(matches!(&e.map[&6].entity, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon && m.living.dragon.is_some()));
+        assert!(e.add_mob(7, 64, (8 * 32, 80 * 32, 8 * 32), 0, 0, 0, &None));
+        assert!(matches!(&e.map[&7].entity, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::Wither && m.living.wither.is_some()));
+    }
+
+    /// A dispenser's fire charge has no shooter, so its spawn packet carries no velocity (`AddEntityPacket` writes it only when `data > 0`):
+    /// the client builds `SmallFireballEntity(world, x, y, z, 0, 0, 0)` whose acceleration is 0 / 0 = NaN, and its place is NaN a tick later.
+    /// The original client draws no dispensed fire charge either (the report of play-test 2): kept, not fixed.
+    #[test]
+    fn a_dispensed_fire_charge_goes_nan_as_in_the_original() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 64, (8 * 32, 6 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        for _ in 0..2 {
+            e.tick(&mut w);
+        }
+        assert!(e.map[&8].entity.base().x.is_nan());
+        // a blaze's fire charge (the shooter's id in `data`) flies
+        assert!(e.add_object(9, 64, (8 * 32, 6 * 32, 8 * 32), 0, 0, (800, 0, 0), 4));
+        for _ in 0..4 {
+            e.tick(&mut w);
+        }
+        assert!(e.map[&9].entity.base().x > 8.0);
+    }
+
+    /// A falling block of a server falls on the client's gravity and stays where it stops (the landing is the server's).
+    #[test]
+    fn a_falling_block_falls_on_the_client() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_object(3, 70, (8 * 32, 20 * 32, 8 * 32), 0, 0, (0, 0, 0), 145));
+        let y0 = e.map[&3].entity.base().y;
+        for _ in 0..20 {
+            e.tick(&mut w);
+        }
+        assert!(e.map[&3].entity.base().y < y0 - 3.0);
+        for _ in 0..60 {
+            e.tick(&mut w);
+        }
+        let b = e.map[&3].entity.base();
+        assert!(b.on_ground && (b.y - 4.49).abs() < 0.02, "it rests on the floor: {}", b.y);
+    }
+
+    /// `handleAttachEntity` type 1: the mob is held by the entity (a knot); the holder leaving lets it go.
+    #[test]
+    fn a_lead_ties_a_mob_to_its_holder_until_the_holder_is_gone() {
+        let mut e = Entities::new();
+        assert!(e.add_object(5, 77, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(e.add_mob(6, 90, (10 * 32, 4 * 32, 9 * 32), 0, 0, 0, &None));
+        e.leash(6, 5);
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert!(m.living.leashed && m.living.leash_holder == Some(5));
+        e.remove(5);
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert!(!m.living.leashed && m.living.leash_holder.is_none());
+        // (and a pig that is held keeps its lead across a data packet that rebuilds it)
+        assert!(e.add_object(5, 77, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 0));
+        e.leash(6, 5);
+        e.data(6, &Some(vec![Some(SyncedEntry { type_: 0, id: 16, value: Some(SyncedValue::Byte(1)), dirty: true })]));
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert!(m.living.leashed && m.living.leash_holder == Some(5));
+    }
+
+    /// The dragon's flight history, its wings and the crystal that heals it are the client's own tick; a data packet does not reset them.
+    #[test]
+    fn the_dragon_beats_its_wings_and_keeps_its_history_across_a_data_packet() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(1, 51, (8 * 32, 40 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        assert!(e.add_mob(6, 63, (8 * 32, 40 * 32, 24 * 32), 0, 0, 0, &None));
+        for _ in 0..30 {
+            e.tick(&mut w);
+        }
+        let seg = |e: &Entities| match &e.map[&6].entity {
+            Entity::PathMob(m) => m.living.dragon.as_ref().map(|d| (d.latest_segment, d.wing_position, d.connected_crystal)).unwrap(),
+            _ => unreachable!(),
+        };
+        let (ls, wing, _) = seg(&e);
+        assert!(ls >= 0 && wing > 0.0, "the history runs and the wings beat");
+        e.data(6, &Some(vec![Some(SyncedEntry { type_: 2, id: 6, value: Some(SyncedValue::Float(150.0)), dirty: true })]));
+        let (ls2, wing2, _) = seg(&e);
+        assert_eq!((ls, wing), (ls2, wing2), "the data packet kept the dragon's state");
+        let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
+        assert_eq!(m.living.health, 150.0);
+    }
+
+    /// `handleAddPainting` and the item frame's spawn packet (type 71, the facing in `data`) hang an entity on the block; the frame's item
+    /// and rotation come with its data packets.
+    #[test]
+    fn paintings_and_item_frames_of_a_server_are_hung_on_their_blocks() {
+        let mut e = Entities::new();
+        assert!(e.add_painting(1, (5, 4, 5), 2, "Kebab"));
+        match &e.map[&1].entity {
+            Entity::Hanging(h) => assert!(matches!(h.kind, mc_core::entity::HangingKind::Painting { motive: Some(_) }) && h.dir == 2),
+            other => panic!("{other:?}"),
+        }
+        assert!(!e.add_painting(2, (5, 4, 5), 2, "NoSuchMotive"));
+        assert!(e.add_object(3, 71, (9 * 32, 4 * 32, 9 * 32), 0, 0, (0, 0, 0), 3));
+        let item = SyncedEntry { type_: 5, id: 2, value: Some(SyncedValue::Item(Some(NetItem { id: 264, size: 1, metadata: 0, nbt: None }))), dirty: true };
+        let rotation = SyncedEntry { type_: 0, id: 3, value: Some(SyncedValue::Byte(2)), dirty: true };
+        e.data(3, &Some(vec![Some(item), Some(rotation)]));
+        match &e.map[&3].entity {
+            Entity::Hanging(h) => match &h.kind {
+                mc_core::entity::HangingKind::ItemFrame { item: Some(s), rotation, .. } => assert_eq!((s.id, *rotation, h.dir), (264, 2, 3)),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
     }
 }

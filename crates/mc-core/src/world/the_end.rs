@@ -168,7 +168,7 @@ impl World {
 
     /// `Entity.baseTick` of an eye of ender: the water check (the splash's sound and draws from its Random), the fire,
     /// lava, the void, the fire flag.
-    fn ender_eye_base_tick(&mut self, e: &mut EnderEyeEntity) {
+    pub(super) fn ender_eye_base_tick(&mut self, e: &mut EnderEyeEntity) {
         e.last_pitch = e.pitch;
         e.last_yaw = e.base.yaw;
         let b = e.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);

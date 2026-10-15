@@ -49,6 +49,9 @@ impl World {
 
     /// `World.neighborChanged(x, y, z, neighborBlock)` -> `Block.BY_ID[getBlock(x, y, z)].neighborChanged`.
     pub fn neighbor_changed(&mut self, x: i32, y: i32, z: i32, _neighbor: i32) {
+        if self.quiet_neighbors {
+            return;
+        }
         let id = self.get_block(x, y, z);
         if block::by_id(id).is_none() {
             return; // air or an unregistered id: BY_ID is null

@@ -94,6 +94,8 @@ pub fn open_failure(e: &OpenError, address: &str) -> String {
 /// What a packet asks the game to do.
 #[derive(Debug)]
 pub enum Event {
+    /// `handleBlockEvent`: a piston extends or retracts, a chest opens or closes, a note block sounds.
+    BlockAction { x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32 },
     /// The raw (JSON) chat line.
     Chat(String),
     /// The connection ended: kicked (the server's reason) or lost.
@@ -404,6 +406,9 @@ impl Remote {
         for p in self.entities.tick(world) {
             ev.push(Event::Particle { name: p.name.to_string(), x: p.pos.0, y: p.pos.1, z: p.pos.2, vx: p.vel.0, vy: p.vel.1, vz: p.vel.2 });
         }
+        for s in self.entities.sounds.drain(..) {
+            ev.push(Event::Sound { name: s.name.into(), x: s.pos.0, y: s.pos.1, z: s.pos.2, volume: s.volume, pitch: s.pitch });
+        }
         self.conn.flush();
         ev
     }
@@ -467,8 +472,10 @@ impl Remote {
                 }
             }
             25 => {
-                let _p: AddPainting = raw.parse();
-                // (paintings: the hanging renderer needs the motive and the facing; not wired yet)
+                let p: AddPainting = raw.parse();
+                if !self.entities.add_painting(p.id, (p.x, p.y, p.z), p.facing, &p.motive.to_string()) {
+                    self.note(format!("painting motive {} is unknown", p.motive));
+                }
             }
             26 => {
                 let p: AddExperienceOrb = raw.parse();
@@ -533,6 +540,9 @@ impl Remote {
                     let own = self.login.as_ref().map_or(-1, |l| l.entity_id);
                     self.entities.attach(p.id, p.attachedId, own);
                     ev.push(Event::Attach { rider: p.id, vehicle: p.attachedId });
+                } else if p.r#type == 1 {
+                    // a lead: the mob is held by the entity (the player's own, a knot, another player), or let go
+                    self.entities.leash(p.id, p.attachedId);
                 }
             }
             40 => {
@@ -562,6 +572,10 @@ impl Remote {
             53 => {
                 let p: BlockUpdate = raw.parse();
                 chunks::apply_block(world, &p);
+            }
+            54 => {
+                let p: mc_net::packets_gen::BlockEvent = raw.parse();
+                ev.push(Event::BlockAction { x: p.x, y: p.y, z: p.z, block: p.block, kind: p.r#type, data: p.data });
             }
             56 => {
                 let p: WorldChunks = raw.parse();

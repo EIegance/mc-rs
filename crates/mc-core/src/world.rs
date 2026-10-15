@@ -59,6 +59,7 @@ mod spawn_eggs;
 pub mod signs;
 mod projectiles;
 pub mod client_ticks;
+pub mod client_mobs;
 mod potions;
 mod brewing;
 mod mobs;
@@ -388,6 +389,12 @@ pub struct World {
     pub portal_change_pending: bool,
     /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
     pub is_multiplayer: bool,
+    /// A remote mob's physics run (`client_mobs`): `Entity.move` stops after the collisions - no fall damage, no step sounds, no
+    /// block touches (the server's tail of the move).
+    pub remote_mob_move: bool,
+    /// A client's copy of a block event or a block entity tick runs: the blocks around are not told of the change (most of what they
+    /// would do is guarded by `isMultiplayer` in the original; the server's block changes arrive as packets).
+    pub quiet_neighbors: bool,
     /// `ServerWorld.portalForcer`.
     pub portal_forcer: portal::PortalForcer,
     /// Which paths the portal forcer took (statistics for the tests): "cached", "found", "built" (a site with room for
@@ -753,6 +760,8 @@ impl World {
             portal_step_done: false,
             portal_change_pending: false,
             is_multiplayer: false,
+            remote_mob_move: false,
+            quiet_neighbors: false,
             portal_forcer: portal::PortalForcer::new(0),
             portal_log: Vec::new(),
             fall_immediately: false,

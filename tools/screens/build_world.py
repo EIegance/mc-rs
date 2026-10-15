@@ -591,6 +591,23 @@ def world_ents():
     return w
 
 
+def world_ents_end():
+    """D232: the entities world with the fire of two ender crystals (netherrack under fire: the crystal's `tick` puts fire where it stands,
+    and the original client's copy of the world would show it at once) at (8, 6, 10) and (12, 6, 10)."""
+    w = world_ents()
+    for x in (8, 12):
+        w.set(x, 5, 10, 87)
+        w.set(x, 6, 10, 51)
+    return w
+
+
+def world_ents_lead():
+    """D232: the entities world with a fence post at (12, 4, 8) (a lead's knot is hung on it)."""
+    w = world_ents()
+    w.set(12, 4, 8, 85)
+    return w
+
+
 def world_chest0():
     """Chests the world generator made (metadata 0, no facing yet): the renderer's `ChestBlock.updateState` gives each a facing from its
     neighbours (play-test 2: the Rust client panicked on them). Singles with a stone beside them (south, west, east, north), doubles along
@@ -751,6 +768,71 @@ def world_mp_render():
     return w
 
 
+def world_mp_remote():
+    """D232: the multiplayer world for the remote rendering checks of the entities a server tells the client about: a deep pool (water
+    y 1 .. 3, x 280 .. 290, z 262 .. 272) with a squid and a slime in it, a chicken high up (it glides down slowly: its wings flap) and
+    one on the ground, a slime on the floor, an ender crystal, an ender dragon, a wither, a pig on a lead tied to a fence post, a
+    dispenser full of fire charges (facing north), a piston with a block over it, and a floating block with a platform (the anvil
+    check: an anvil placed at its side falls). The checks put a redstone block next to the dispenser and the piston."""
+    w = world_mp()
+    # the pool: bedrock under it, three deep (the floor's stone is replaced)
+    w.fill(280, 1, 262, 290, 3, 272, 9)
+    w.fill(280, 0, 262, 290, 0, 272, 7)
+    mob = dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+               PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))
+    baby = dict(Age=i(0), InLove=i(0), ForcedAge=i(0))
+    w.entity("Chicken", 268.5, 200.0, 262.5, OnGround=b_(0), IsChickenJockey=b_(0), EggLayTime=i(6000), **mob, **baby)
+    w.entity("Chicken", 266.5, 4.0, 266.5, EggLayTime=i(6000), **mob, **baby)
+    w.entity("Squid", 285.5, 2.0, 267.5, **mob)
+    w.entity("Slime", 288.5, 2.0, 265.5, Size=i(1), wasOnGround=b_(0), **mob)
+    w.entity("Slime", 276.5, 4.0, 270.5, Size=i(2), wasOnGround=b_(1), **mob)
+    w.entity("WitherBoss", 242.5, 10.0, 232.5, Invul=i(0), **mob)
+    # a cow for it to shoot at (far from everything else the checks watch)
+    w.entity("Cow", 250.5, 4.0, 238.5, **mob, **baby)
+    # a pig on a lead tied to a fence post (the knot is made when the chunk loads)
+    w.set(262, 4, 258, 85)
+    w.entity("Pig", 263.5, 4.0, 259.5, Saddle=b_(0), Leashed=b_(1), Leash=comp(X=i(262), Y=i(4), Z=i(258)),
+             **{k: v for k, v in mob.items() if k != "Leashed"}, **baby)
+    # the dispenser faces north and holds fire charges
+    w.set(272, 4, 259, 23, 2)
+    w.tile(272, 4, 259, "Trap", Items=lst(COMPOUND, [comp(Slot=b_(0), id=sh(385), Count=b_(64), Damage=sh(0))]))
+    # a piston facing up with a stone block over it
+    w.set(275, 4, 265, 33, 1)
+    w.set(275, 5, 265, 1)
+    # a floating block with a platform beside it, for the falling anvil
+    w.fill(274, 39, 253, 278, 39, 256, 1)
+    w.set(276, 40, 258, 1)
+    return w
+
+
+def world_mp_dragon():
+    """D232: the multiplayer world with an ender dragon flying over a crystal that heals it (a wither skull meeting a dragon's part is
+    not ported on the server, so the wither has a world of its own: `mp_remote`)."""
+    w = world_mp()
+    mob = dict(Health=sh(200), HealF=f(200.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+               PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0))
+    w.entity("EnderCrystal", 270.5, 8.0, 246.5)
+    w.entity("EnderDragon", 266.5, 30.0, 238.5, **mob)
+    return w
+
+
+def world_mp_end():
+    """D232: the multiplayer world with a completed end portal (frames with their eyes, the portal blocks in the 3 x 3 hole) at
+    x 258 .. 260, z 262 .. 264 and a gap in the ring at (257, 4, 263) to walk in by: the way into the End, for the check that what the
+    player breaks and places in the End is shown."""
+    w = world_mp()
+    for x in (258, 259, 260):
+        w.set(x, 4, 261, 120, 4)
+        w.set(x, 4, 265, 120, 4)
+    for z in (262, 263, 264):
+        if z != 263:
+            w.set(257, 4, z, 120, 4)
+        w.set(261, 4, z, 120, 4)
+        for x in (258, 259, 260):
+            w.set(x, 4, z, 119, 0)
+    return w
+
+
 def world_mp_ents():
     """D195 part 3: the multiplayer world with a tame, saddled horse and a villager whose offers are known (cobblestone x8 for an
     emerald; two sticks and a coal for a diamond): the horse and trade windows of check_multiplayer_net.py."""
@@ -856,7 +938,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():

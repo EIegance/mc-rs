@@ -31,9 +31,57 @@ impl World {
             Entity::Arrow(a) => self.arrow_client_tick(a, others, &mut out),
             Entity::Fireball(f) => self.fireball_client_tick(f, &mut out),
             Entity::Firework(f) => self.firework_client_tick(f, &mut out),
+            Entity::EnderEye(e) => self.ender_eye_client_tick(e, &mut out),
+            Entity::FallingBlock(f) => self.falling_block_client_tick(f),
             _ => {}
         }
         out
+    }
+
+    /// `FallingBlockEntity.tick` with `isMultiplayer`: it falls on its gravity and the velocity the server told it (its landing is the
+    /// server's: the entity stays where it stopped until the remove packet).
+    fn falling_block_client_tick(&mut self, f: &mut crate::entity::FallingBlockEntity) {
+        if f.block == 0 {
+            f.base.removed = true;
+            return;
+        }
+        (f.last_x, f.last_y, f.last_z) = (f.base.x, f.base.y, f.base.z);
+        f.falling_ticks += 1;
+        f.base.velocity_y -= 0.04f32 as f64;
+        let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
+        let _ = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
+        f.base.landed_fall = 0.0;
+        f.base.velocity_x *= 0.98f32 as f64;
+        f.base.velocity_y *= 0.98f32 as f64;
+        f.base.velocity_z *= 0.98f32 as f64;
+    }
+
+    /// `EnderEyeEntity.tick` with `isMultiplayer`: it flies on the velocity the server told it (the steering towards the target and the
+    /// end of its life are the server's), the portal particles behind it.
+    fn ender_eye_client_tick(&mut self, e: &mut crate::entity::EnderEyeEntity, out: &mut Vec<ClientParticle>) {
+        self.ender_eye_base_tick(e);
+        e.base.x += e.base.velocity_x;
+        e.base.y += e.base.velocity_y;
+        e.base.z += e.base.velocity_z;
+        let h = (e.base.velocity_x * e.base.velocity_x + e.base.velocity_z * e.base.velocity_z).sqrt() as f32;
+        let pi_f = (std::f64::consts::PI as f32) as f64;
+        e.base.yaw = (mc_jvm::strict_trig::atan2(e.base.velocity_x, e.base.velocity_z) * 180.0 / pi_f) as f32;
+        e.pitch = (mc_jvm::strict_trig::atan2(e.base.velocity_y, h as f64) * 180.0 / pi_f) as f32;
+        wrap_angles(&mut e.pitch, &mut e.last_pitch, &mut e.base.yaw, &mut e.last_yaw);
+        e.pitch = e.last_pitch + (e.pitch - e.last_pitch) * 0.2f32;
+        e.base.yaw = e.last_yaw + (e.base.yaw - e.last_yaw) * 0.2f32;
+        let q = 0.25f32 as f64;
+        let v = (e.base.velocity_x, e.base.velocity_y, e.base.velocity_z);
+        if e.in_water {
+            for _ in 0..4 {
+                out.push(part("bubble", (e.base.x - v.0 * q, e.base.y - v.1 * q, e.base.z - v.2 * q), v));
+            }
+        } else {
+            let px = e.base.x - v.0 * q + e.random.next_double() * 0.6 - 0.3;
+            let py = e.base.y - v.1 * q - 0.5;
+            let pz = e.base.z - v.2 * q + e.random.next_double() * 0.6 - 0.3;
+            out.push(part("portal", (px, py, pz), v));
+        }
     }
 
     /// `ThrownEntity.tick` with `isMultiplayer`.

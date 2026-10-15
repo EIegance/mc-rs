@@ -1,6 +1,11 @@
 package screens;
 
+import net.minecraft.entity.EnderCrystalEntity;
+import net.minecraft.entity.EnderEyeEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.decoration.LeadKnotEntity;
+import net.minecraft.entity.living.mob.monster.boss.WitherEntity;
+import net.minecraft.entity.projectile.WitherSkullEntity;
 import net.minecraft.entity.living.LivingEntity;
 import net.minecraft.entity.living.mob.IronGolemEntity;
 import net.minecraft.entity.living.mob.SnowGolemEntity;
@@ -128,6 +133,16 @@ final class SceneKinds {
                 return new PrimedTntEntity(w, s.x, s.y, s.z, null);
             case "fallingblock":
                 return new FallingBlockEntity(w, s.x, s.y, s.z, s.i("block", 12), s.i("dmg", 0));
+            case "crystal":
+                return new EnderCrystalEntity(w, s.x, s.y, s.z);
+            case "eye":
+                return new EnderEyeEntity(w, s.x, s.y, s.z);
+            case "wither":
+                return new WitherEntity(w);
+            case "witherskull":
+                return new WitherSkullEntity(w, s.x, s.y, s.z, 0.1, 0.0, 0.0);
+            case "knot":
+                return new LeadKnotEntity(w, (int) s.x, (int) s.y, (int) s.z);
             case "painting":
                 return new PaintingEntity(w, (int) s.x, (int) s.y, (int) s.z, s.i("dir", 2), s.s("motive", "Kebab"));
             case "horse":
@@ -154,6 +169,23 @@ final class SceneKinds {
             ((ArrowEntity) e).shake = s.i("shake", 0);
         } else if (e instanceof PrimedTntEntity) {
             ((PrimedTntEntity) e).fuseTimer = s.i("fuse", 40);
+        } else if (e instanceof EnderCrystalEntity) {
+            ((EnderCrystalEntity) e).renderTicks = s.i("rt", 0);
+        } else if (e instanceof WitherSkullEntity) {
+            ((WitherSkullEntity) e).getSyncedData().update(10, Byte.valueOf((byte) (s.b("charged") ? 1 : 0)));
+        } else if (e instanceof WitherEntity) {
+            WitherEntity wi = (WitherEntity) e;
+            wi.setInvulnerabilityTimer(s.i("invul", 0));
+            // the side heads have turned to the body (nothing is tracked): the client's ticks left them there
+            float body = s.f("body", s.f("yaw", 0.0F));
+            float[] yaws = (float[]) SceneEntities.get(wi, "sideHeadYaws");
+            float[] prevYaws = (float[]) SceneEntities.get(wi, "prevSideHeadYaws");
+            float[] pitches = (float[]) SceneEntities.get(wi, "sideHeadPitches");
+            float[] prevPitches = (float[]) SceneEntities.get(wi, "prevSideHeadPitches");
+            for (int i = 0; i < 2; i++) {
+                yaws[i] = prevYaws[i] = body;
+                pitches[i] = prevPitches[i] = 0.0F;
+            }
         }
         if (e instanceof PassiveEntity) {
             // the growing age (data 12): negative is a baby

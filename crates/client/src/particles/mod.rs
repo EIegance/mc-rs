@@ -409,6 +409,13 @@ pub fn item_sprite(id: i32, meta: i32) -> Option<&'static str> {
     })
 }
 
+impl ParticleManager {
+    /// A block event of a server that the client does not act on (reported once per block).
+    pub fn report_block_event(&mut self, block: i32) {
+        report_once(&mut self.reported, &format!("block event of block {block}"));
+    }
+}
+
 /// Reports a factory name that is not ported (once per name): the particle is not drawn.
 fn report_once(reported: &mut BTreeSet<String>, name: &str) {
     if reported.insert(name.to_string()) {

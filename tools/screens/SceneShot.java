@@ -366,6 +366,12 @@ public final class SceneShot extends Minecraft {
                 }
             }
             for (SceneEntities.Spec sp : specs) {
+                if (sp.has("leash")) {
+                    // attachLeash(entity N, false)
+                    ((net.minecraft.entity.living.mob.MobEntity) sp.entity).attachLeash(specs.get(sp.i("leash", 1) - 1).entity, false);
+                }
+            }
+            for (SceneEntities.Spec sp : specs) {
                 if (sp.has("ride")) {
                     // startRiding(entity N)
                     sp.entity.startRiding(specs.get(sp.i("ride", 1) - 1).entity);

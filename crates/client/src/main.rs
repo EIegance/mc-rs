@@ -1165,6 +1165,17 @@ impl App {
                     g.use_item();
                 }
             }
+            // leftdown / leftup: the left mouse button is held / let go (digging in survival)
+            "leftdown" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_down = true;
+                }
+            }
+            "leftup" => {
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_down = false;
+                }
+            }
             // rightdown / rightup: the right mouse button is held / let go (eating, drinking, a drawn bow)
             "rightdown" => {
                 if let Some(ctx) = self.ctx.as_mut() {
@@ -1273,6 +1284,13 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            // untildim:N waits until the client's world is dimension N (the respawn packet of a portal came)
+            "untildim" => {
+                let n: i32 = arg.parse().unwrap_or(0);
+                if !self.game.as_ref().is_some_and(|g| g.script_dimension() == n) {
+                    self.script.push_front(step.clone());
+                }
+            }
             // blocks:x0,y0,z0,x1,y1,z1: the client world's blocks of the box (id and metadata as hex pairs, x outermost then y then z)
             "blocks" => {
                 let n = nums(arg);
@@ -1290,6 +1308,14 @@ impl App {
             "dump" => {
                 if let Some(g) = self.game.as_ref() {
                     eprintln!("[client] dump {arg}: {}", g.remote_dump());
+                }
+            }
+            // block:x,y,z: what the client's world holds there
+            "block" => {
+                let n = nums(arg);
+                if let Some(g) = self.game.as_ref() {
+                    let (x, y, z) = (n.first().copied().unwrap_or(0.0) as i32, n.get(1).copied().unwrap_or(0.0) as i32, n.get(2).copied().unwrap_or(0.0) as i32);
+                    eprintln!("[client] block {x},{y},{z}: {}", g.script_block(x, y, z));
                 }
             }
             "quit" => {

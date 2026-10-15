@@ -1098,10 +1098,225 @@ def scenario_remote_boat(run):
         run.check(da["ridden"]["ride"] != -1, "remote_boat: the rider rides the boat")
 
 
+def anim_of(text, name):
+    """The `moving=N anim={...}` part of `[client] dump NAME:` -> (moving blocks, {entity id: {field: value, 'kind': ...}})."""
+    m = re.search(r"\[client\] dump " + re.escape(name) + r": .*? moving=(\d+) anim=\{([^}]*)\}", text)
+    if not m:
+        return None
+    out = {}
+    for item in filter(None, m.group(2).split("|")):
+        eid, _, rest = item.partition(":")
+        parts = rest.split(";")
+        d = {"kind": parts[0]}
+        for kv in parts[1:]:
+            k, _, v = kv.partition("=")
+            d[k] = v
+        out[int(eid)] = d
+    return int(m.group(1)), out
+
+
+def scenario_remote_ents(run):
+    """D232: the entities a server tells the client about that were not drawn or did not animate: the wither (packet 24 type 64) and
+    the skulls it shoots (packet 23 type 66), a lead (the knot, packet 23 type 77, and packet 39 type 1), and the animations a client's
+    own tick makes: a chicken gliding down flaps its wings, a squid swims (its tentacles and its body turn), a slime that lands
+    squashes. The shot is kept for a look (run/.../remote-ents.png)."""
+    name = "McSee"
+    shot = (run.work / "remote-ents.png").as_posix()
+    steps = ["wait:10", "untilentity:wither", "untilentity:squid", "untilentity:slime", "untilentity:chicken", "wait:30", "dump:a", "lookat:242.5,12.0,232.5", "wait:4", f"shot:{shot}", "wait:30", "dump:b",
+             "wait:60", "dump:c", "wait:40", "dump:d", "quit"]
+    a = run.spawn(name, "|".join(["stand:273.5,254.5", *steps]), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    run.server.proc.send("gamemode 1 " + name)
+    text = run.finish(a, timeout=240)
+    for tag in "abcd":
+        run.check(anim_of(text, tag) is not None, f"remote_ents: dump {tag} printed")
+    if anim_of(text, "a") is None or anim_of(text, "d") is None:
+        print(text[-3000:])
+        return
+    ents = [anim_of(text, t)[1] for t in "abcd"]
+    kinds = {d["kind"] for e in ents for d in e.values()}
+    for k in ("wither", "chicken", "squid", "slime", "Pig"):
+        run.check(k in kinds, f"remote_ents: the client has a {k} ({sorted(kinds)})")
+    table = dumps(text).get("a", {}).get("table", {})
+    for k in ("wither", "chicken", "squid", "slime", "pig", "knot"):
+        run.check(any(k in n for n in table), f"remote_ents: the table lists {k} ({sorted(table)})")
+    # the pig on the lead is held by an entity (packet 39 type 1)
+    held = [d for e in ents for d in e.values() if d["kind"] == "Pig"]
+    run.check(bool(held) and int(held[-1]["leash"]) >= 0, f"remote_ents: the pig is on a lead ({held[-1:]})")
+    # the chicken that glides: wings flap (flap speed 1 while it is in the air, the flap progress runs on)
+    chick = [(eid, d) for e in ents for eid, d in e.items() if d["kind"] == "chicken"]
+    air = [d for _, d in chick if d["g"] == "0"]
+    run.check(bool(air) and all(float(d["fs"]) > 0.9 for d in air[-3:]), f"remote_ents: a falling chicken's wings flap ({air[-1:]})")
+    fp = [float(d["fp"]) for _, d in chick if d["g"] == "0"]
+    run.check(len(fp) >= 2 and fp[-1] > fp[0] + 5, f"remote_ents: the flap progress runs on ({fp[:1]} .. {fp[-1:]})")
+    ground = [d for _, d in chick if d["g"] == "1"]
+    run.check(bool(ground) and all(float(d["fs"]) == 0.0 for d in ground), "remote_ents: the chicken on the ground folds its wings")
+    # the squid swims: the tentacles move and the body turns
+    sq = [d for e in ents for d in e.values() if d["kind"] == "squid"]
+    tm = {d["tm"] for d in sq}
+    run.check(len(tm) >= 3, f"remote_ents: the squid's tentacles move ({sorted(tm)[:4]})")
+    run.check(len({d["br"] for d in sq}) >= 2, "remote_ents: the squid's body rolls")
+    run.check(Path(shot).exists(), "remote_ents: the shot was saved")
+
+
+def scenario_remote_dragon(run):
+    """D232: the ender dragon (packet 24 type 63) and the ender crystal (packet 23 type 51) of a server game: both are in the client's
+    table, the dragon beats its wings and keeps the flight history that places its body, the crystal's counter runs, and the dragon
+    names the crystal that heals it (the beam)."""
+    name = "McSee"
+    shot = (run.work / "remote-dragon.png").as_posix()
+    steps = ["wait:10", "untilentity:dragon", "untilentity:crystal", "wait:20", "dump:a", "lookat:266.5,32.0,238.5", "wait:4", f"shot:{shot}",
+             "wait:40", "dump:b", "wait:60", "dump:c", "quit"]
+    a = run.spawn(name, "|".join(["stand:273.5,254.5", *steps]), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    run.server.proc.send("gamemode 1 " + name)
+    text = run.finish(a, timeout=240)
+    got = [anim_of(text, t) for t in "abc"]
+    run.check(all(got), "remote_dragon: the dumps were printed")
+    if not all(got):
+        print(text[-3000:])
+        return
+    ents = [g[1] for g in got]
+    dr = [d for e in ents for d in e.values() if d["kind"] == "dragon"]
+    cr = [d for e in ents for d in e.values() if d["kind"] == "crystal"]
+    run.check(len(dr) == 3 and len(cr) == 3, f"remote_dragon: the dragon and the crystal are in every dump ({len(dr)}, {len(cr)})")
+    run.check(len({d["wing"] for d in dr}) >= 3, f"remote_dragon: the wings beat ({[d['wing'] for d in dr]})")
+    run.check(all(int(d["seg"]) >= 0 for d in dr), "remote_dragon: the flight history runs")
+    run.check(len({d["rt"] for d in cr}) == 3, f"remote_dragon: the crystal's counter runs ({[d['rt'] for d in cr]})")
+    run.check(any(int(d["crystal"]) >= 0 for d in dr), f"remote_dragon: the dragon found the crystal that heals it ({[d['crystal'] for d in dr]})")
+    run.check(Path(shot).exists(), "remote_dragon: the shot was saved")
+
+
+def scenario_remote_dispense(run):
+    """D232: a fire charge from a dispenser (a SmallFireballEntity, packet 23 type 64) is in the client's table: the player puts a
+    redstone block next to the dispenser (it faces north, full of fire charges). Vanilla does not draw it (see the comment below)."""
+    name = "McSee"
+    shot = (run.work / "remote-dispense.png").as_posix()
+    steps = ["untilitem:36", "wait:10", "slotitem:152", "lookat:271.5,4.0,259.5", "wait:6", "use", "wait:6", "lookat:272.5,6.0,250.0",
+             "dump:p0", "wait:2", "dump:p1", "wait:2", "dump:p2", "wait:2", "dump:p3", "wait:1", f"shot:{shot}", "wait:2", "dump:p4", "wait:6", "dump:p5", "quit"]
+    a = run.spawn(name, "|".join(["stand:273.5,254.5", "stand:273.5,262.5", "stand:272.5,262.5", "wait:5", *steps]), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    run.server.proc.send("gamemode 1 " + name)
+    time.sleep(1.0)
+    run.give(name, [(152, 1)])
+    text = run.finish(a, timeout=200)
+    got = {t: anim_of(text, t) for t in ("p0", "p1", "p2", "p3", "p4", "p5")}
+    run.check(all(got.values()), "remote_dispense: the dumps were printed")
+    if not all(got.values()):
+        print(text[-3000:])
+        return
+    fb = [(t, d) for t, g in got.items() for d in g[1].values() if d["kind"] == "fireball"]
+    run.check(any(d["small"] == "1" and d["wither"] == "0" for _, d in fb), f"remote_dispense: the client has the fire charge ({fb[:2]})")
+    # (vanilla: `AddEntityPacket` carries the velocity only when `data` - the shooter - is above 0, and a dispenser's fire charge has none:
+    # the client builds `SmallFireballEntity(world, x, y, z, 0, 0, 0)`, whose acceleration is 0 / 0 = NaN, and the entity's position is NaN a
+    # tick later - the original client does not draw a dispensed fire charge either. The port is as bug-for-bug as the entity)
+    tab = [dumps(text).get(t, {}).get("table", {}).get("smallfireball", []) for t in ("p1", "p2", "p3", "p4", "p5")]
+    pos = [t[0][1:4] for t in tab if t]
+    print("remote_dispense: the fire charge's place per dump", pos)
+    run.check(len(pos) >= 2, "remote_dispense: the fire charge stays in the table")
+    run.check(Path(shot).exists(), "remote_dispense: the shot was saved")
+
+
+def scenario_remote_piston(run):
+    """D232: a piston of a server game (block event 54): a redstone block next to it makes it push the block over it; the client builds the
+    moving blocks from the event (the server never sends those block entities), ticks them and ends with the head and the block in place."""
+    name = "McSee"
+    shot = (run.work / "remote-piston.png").as_posix()
+    steps = ["untilitem:36", "wait:10", "slotitem:152", "lookat:276.5,4.0,265.5", "wait:6", "use"]
+    for n in range(8):
+        steps += [f"dump:q{n}", "wait:1"]
+    steps += [f"shot:{shot}", "wait:10", "dump:q8", "wait:20", "dump:q9", "quit"]
+    route = ["stand:273.5,254.5", "stand:278.5,254.5", "stand:278.5,268.5", "stand:276.5,268.5", "wait:5"]
+    a = run.spawn(name, "|".join([*route, *steps]), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    run.server.proc.send("gamemode 1 " + name)
+    time.sleep(1.0)
+    run.give(name, [(152, 1)])
+    text = run.finish(a, timeout=200)
+    got = [anim_of(text, f"q{n}") for n in range(10)]
+    run.check(all(got), "remote_piston: the dumps were printed")
+    if not all(got):
+        print(text[-3000:])
+        return
+    moving = [g[0] for g in got]
+    print("remote_piston: moving blocks per dump", moving)
+    run.check(max(moving) >= 1, "remote_piston: the client has moving piston blocks while it extends")
+    run.check(moving[-1] == 0 and moving[-2] == 0, "remote_piston: they are done (and gone) a moment later")
+    run.check(Path(shot).exists(), "remote_piston: the shot was saved")
+
+
+def scenario_remote_fall(run):
+    """D232: a falling anvil (a FallingBlockEntity of the anvil, packet 23 type 70 with the id and the metadata in `data`) and an eye of
+    ender (type 72) are in the client's table and move: the player stands on a platform in the air, puts an anvil at the side of a floating
+    block (nothing under it) and throws an eye."""
+    name = "McSee"
+    shot = (run.work / "remote-fall.png").as_posix()
+    steps = ["untilitem:37", "wait:20", "slotitem:145", "lookat:276.5,40.5,258.0", "wait:6", "use"]
+    for n in range(6):
+        steps += [f"dump:f{n}", "wait:2"]
+    steps += ["slotitem:381", "lookat:276.5,43.0,300.0", "wait:4", "use", "wait:3", f"shot:{shot}", "dump:e0", "wait:6", "dump:e1", "wait:10", "dump:e2", "quit"]
+    a = run.spawn(name, "|".join(steps), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    run.server.proc.send("gamemode 1 " + name)
+    time.sleep(1.0)
+    run.server.proc.send(f"tp {name} 276.5 40.0 255.5")
+    time.sleep(1.0)
+    run.give(name, [(145, 1), (381, 1)])
+    text = run.finish(a, timeout=200)
+    tags = [f"f{n}" for n in range(6)] + ["e0", "e1", "e2"]
+    got = {t: anim_of(text, t) for t in tags}
+    run.check(all(got.values()), "remote_fall: the dumps were printed")
+    if not all(got.values()):
+        print(text[-3000:])
+        return
+    fall = [(t, d) for t, g in got.items() for d in g[1].values() if d["kind"] == "falling"]
+    run.check(any(d["block"] == "145" for _, d in fall), f"remote_fall: the client has the falling anvil ({fall[:1]})")
+    ys = [dumps(text).get(t, {}).get("table", {}).get("fallingblock", []) for t in tags[:6]]
+    ys = [y[0][2] for y in ys if y]
+    run.check(len(ys) >= 2 and ys[-1] < ys[0] - 1.0, f"remote_fall: the anvil falls ({ys[:1]} .. {ys[-1:]})")
+    eye = [t for t, g in got.items() if any(d["kind"] == "eye" for d in g[1].values())]
+    print("remote_fall: eye seen in", eye)
+    run.check(bool(eye), "remote_fall: the client has the eye of ender")
+    run.check(Path(shot).exists(), "remote_fall: the shot was saved")
+
+
+def scenario_remote_end(run):
+    """D232 (play-test 2: "in the End, block breaks and places are not shown until a server restart"): the player (survival) walks into an end
+    portal of a server game, places a block of glass on the obsidian platform and digs it up again. The world the client made for the End
+    follows the changes for its renderer (`track_dirty`: a world made at a dimension change did not, and the blocks were stored but never
+    meshed), and holds them. (A creative player walking into the portal is another matter: see the report.)"""
+    name = "McSee"
+    shot0 = (run.work / "remote-end-placed.png").as_posix()
+    shot1 = (run.work / "remote-end-dug.png").as_posix()
+    steps = ["untilitem:36", "wait:5", "stand:254.5,253.5", "stand:254.5,263.5", "look:-90,0", "keys:f,17", "untildim:1", "wait:100", "dump:end", "block:101,49,2",
+             "slotitem:20", "lookat:101.5,49.0,2.5", "wait:6", "use", "wait:12", "block:101,49,2", f"shot:{shot0}", "wait:2", "leftdown", "wait:25",
+             "leftup", "wait:6", "block:101,49,2", f"shot:{shot1}", "wait:3", "dump:after", "quit"]
+    a = run.spawn(name, "|".join(steps), "see.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    time.sleep(1.0)
+    run.give(name, [(20, 64)])
+    text = run.finish(a, timeout=300)
+    d = dumps(text)
+    run.check("end" in d and "after" in d, "remote_end: the dumps were printed")
+    if "end" not in d or "after" not in d:
+        print(text[-3000:])
+        return
+    run.check(abs(d["end"]["pos"][0] - 100.5) < 3 and 49.0 < d["end"]["pos"][1] < 55.0, f"remote_end: the player is in the End ({d['end']['pos']})")
+    blocks = re.findall(r"\[client\] block (-?\d+),(-?\d+),(-?\d+): (-?\d+):(-?\d+) dimension (-?\d+) dirty-tracking (\w+)", text)
+    print("remote_end: blocks", blocks)
+    run.check(len(blocks) == 3, "remote_end: three probes")
+    if len(blocks) == 3:
+        ids = [int(b[3]) for b in blocks]
+        run.check(ids == [0, 20, 0], f"remote_end: nothing, the glass placed, nothing again ({ids})")
+        run.check(all(b[5] == "1" for b in blocks), "remote_end: the client's world is the End's")
+        run.check(all(b[6] == "true" for b in blocks), "remote_end: the End's world follows the changes for the renderer")
+    run.check(Path(shot0).exists() and Path(shot1).exists(), "remote_end: the shots were saved")
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end}
 ORIGINAL_ONLY = set()
-WORLD_OF = {"remote_boat": "mp_render", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
+WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:

@@ -1,0 +1,18 @@
+# D232: leads (MobRenderer.renderRiders): animals tied to a fence post's knot (LeadKnotRenderer), and one held by a player
+world=ents_lead
+seed=1
+x=12.5
+y=5.62
+z=-3.0
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=knot 12 4 8
+e2=pig 9.5 4 6.0 yaw=140 leash=1
+e3=cow 15.0 4 6.0 yaw=220 leash=1
+e4=sheep 12.0 4 3.5 yaw=0 leash=1 color=5
+e5=player 20.0 4 8.0 yaw=200 held=276
+e6=horse 17.5 4 11.0 yaw=100 leash=5
+e7=pig 7.0 4 10.0 yaw=10 leash=1 px=7.2 pz=9.8 body=40 lbody=30

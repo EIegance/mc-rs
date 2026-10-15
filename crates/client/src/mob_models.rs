@@ -391,6 +391,73 @@ impl Default for MagmaCube {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// WitherModel
+
+/// `WitherModel`: three skulls (the middle one turns with the head, the side ones with `prepare`), the shoulders, the spine and the tail.
+pub struct Wither {
+    body: [Part; 3],
+    skulls: [Part; 3],
+}
+
+impl Wither {
+    pub fn new() -> Self {
+        let t = T64X64;
+        let mut b0 = Part::new(t, 0, 16);
+        b0.add_box(-10.0, 3.9, -0.5, 20, 3, 3, 0.0);
+        let mut b1 = Part::new(t, 0, 0);
+        b1.set_pos(-2.0, 6.9, -0.5);
+        b1.tex(0, 22).add_box(0.0, 0.0, 0.0, 3, 10, 3, 0.0);
+        b1.tex(24, 22).add_box(-4.0, 1.5, 0.5, 11, 2, 2, 0.0);
+        b1.tex(24, 22).add_box(-4.0, 4.0, 0.5, 11, 2, 2, 0.0);
+        b1.tex(24, 22).add_box(-4.0, 6.5, 0.5, 11, 2, 2, 0.0);
+        let mut b2 = Part::new(t, 12, 22);
+        b2.add_box(0.0, 0.0, 0.0, 3, 6, 3, 0.0);
+        let mut s0 = Part::new(t, 0, 0);
+        s0.add_box(-4.0, -4.0, -4.0, 8, 8, 8, 0.0);
+        let mut s1 = Part::new(t, 32, 0);
+        s1.add_box(-4.0, -4.0, -4.0, 6, 6, 6, 0.0);
+        s1.x = -8.0;
+        s1.y = 4.0;
+        let mut s2 = Part::new(t, 32, 0);
+        s2.add_box(-4.0, -4.0, -4.0, 6, 6, 6, 0.0);
+        s2.x = 10.0;
+        s2.y = 4.0;
+        Self { body: [b0, b1, b2], skulls: [s0, s1, s2] }
+    }
+
+    /// `WitherModel.setupAnimation`: the spine and the tail sway with the bob, the middle skull follows the head.
+    fn setup(&mut self, a: &Anim) {
+        let var8 = cos(a.bob * 0.1);
+        self.body[1].rotation_x = (0.065f32 + 0.05f32 * var8) * PI;
+        let (rx, y) = (self.body[1].rotation_x, 6.9f32 + cos(self.body[1].rotation_x) * 10.0f32);
+        self.body[2].set_pos(-2.0, y, -0.5f32 + sin(rx) * 10.0f32);
+        self.body[2].rotation_x = (0.265f32 + 0.1f32 * var8) * PI;
+        self.skulls[0].rotation_y = a.yaw / DEG;
+        self.skulls[0].rotation_x = a.pitch / DEG;
+    }
+
+    /// `WitherModel.prepare`: the side skulls' angles (`getHeadYaw(i) - bodyYaw`, `getHeadPitch(i)`).
+    pub fn prepare(&mut self, heads: [(f32, f32); 2]) {
+        for i in 1..3 {
+            self.skulls[i].rotation_y = heads[i - 1].0 / DEG;
+            self.skulls[i].rotation_x = heads[i - 1].1 / DEG;
+        }
+    }
+
+    /// `WitherModel.render`.
+    pub fn render(&mut self, a: &Anim, scale: f32) {
+        self.prepare(a.wither_heads);
+        self.setup(a);
+        for s in &self.skulls {
+            s.render(scale);
+        }
+        for b in &self.body {
+            b.render(scale);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // BlazeModel
 
 pub struct Blaze {

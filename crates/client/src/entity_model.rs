@@ -358,6 +358,8 @@ pub struct Anim {
     /// Iron golem state for `IronGolemModel.prepare` and the slime / magma cube's interpolated `stretch` (D159).
     pub golem: crate::mob_models::GolemAnim,
     pub stretch: f32,
+    /// The wither's side heads: `(getHeadYaw(i) - bodyYaw, getHeadPitch(i))` for the two.
+    pub wither_heads: [(f32, f32); 2],
     /// `Entity.ticks` and `Entity.networkId` (the witch's nose wobbles with them).
     pub entity_ticks: i32,
     pub network_id: i32,
