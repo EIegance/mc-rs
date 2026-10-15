@@ -2598,3 +2598,81 @@ Open: command block (137) placement still panics.
 - An arrow vs an ender dragon part, creative-player arrows vs vehicles.
 - A lone iron golem in a cell diverges from tick 6 (its Random), unrelated to arrows.
 - The 12 older tests (`skeleton`, `protect`, `namedkill`, `wolves`, `naturaljockey`, `survival`, `death`, `furnace`, `cmds3`, `place`, `farmland`, `adventure`) fail on the VM with and without this change (Linux-captured goldens differ).
+## D220: Why Linux goldens differed from Windows ones - the identity-hash stream and Linux JVM math (an Opus)
+**Question.** On the GCP / Oracle VMs 224 of 283 goldens differed in size from the PC's and 18 tests failed in both
+profiles. Tool: `tools/scripts/golden_diff.py SUITE A B` (sides `local`, `gcp`, `oracle`, `gcp:/dir`). Each machine
+hashes its own golden record by record; only the hashes and per-token summaries of the first differing records travel.
+Differences are bucketed: identity-hash (with stream indices), NaN sign, ulp, order, missing, path, other.
+
+**Cause 1 - harness / JDK: the main thread's identity-hash stream (almost all of the differences).** HotSpot 8
+(`-XX:hashCode=5`) draws identity hashes from a per-thread xorshift. The main thread is seeded by the VM's first
+`os::random()` (1422014746 everywhere), so every recorded `System.identityHashCode` maps to its draw index
+(`golden_diff.py` prints it). In every player suite the first recorded hash (the player's `attrhash`) is draw 177876
+on Windows and 177877 on Linux: the Linux JDK makes one draw fewer on the main thread before the world is generated.
+From there the tree-bin orders differ and the worlds drift apart (entities, chunks, packets).
+- Proof: a Linux capture with one extra draw at the start of `ServerProbe.main` is **byte-identical** to the Windows
+  golden for worldbowench, worldcreativeplace, worldcmds4, worldfixes, worldplaceextra and worldthrowarc. The
+  insensitive worldticks / worlddefault stay identical. worldcmds3 then differs only in 2 `estate` records (cause 2).
+- Intel (GCP) and AMD (Oracle) give the same goldens (180 of 182 common files identical): the CPU model does not
+  matter. JVM flags, locale, encoding, line separator, paths, time zone and CPU count (`-XX:ActiveProcessorCount`)
+  change nothing.
+- A JVMTI agent (wrapping `Object.hashCode` / `System.identityHashCode` under `-Xint`, replaying the xorshift) listed
+  every Linux draw with its stack. The platform-dependent JDK code on the main thread before world generation is the
+  security provider list (`UUID.randomUUID` in `MinecraftServer.<init>`, BouncyCastle's `Security.addProvider` in
+  `init`: Linux's `SunEntries` registers 3 NativePRNG services, Windows loads SunMSCAPI), plus NIO, logging and locale
+  set-up. Which single Windows draw it is was not traced (no Java on the PC).
+
+**Fix (probe harness only).** `ServerProbe.main` draws one identity hash first when not on Windows (`identityDraw`:
+allocation + `identityHashCode` only) and checks that it is draw 111. A JDK build whose start-up draws differently
+fails loudly instead of capturing silently different goldens. `-Doracle.noalign` turns it off; `-Doracle.hashperturb=N`
+adds N draws (diagnosis). The Windows stream stays the reference, so **the existing Windows goldens stay valid** and
+nothing needs re-capturing on the PC.
+- Re-captured on GCP with it: worldadventure, farmland, namedkill, protect, protect2, throwarc, bowench, creativeplace
+  and packets are byte-identical to the Windows ones. Their tests pass on GCP, and so do death, naturaljockey,
+  skeleton, survival, wolves and the client throw test (20 of 23 run).
+- Tried and dropped: aligning the stream to a fixed index (2^22) at the start of main plus running the platform JDK
+  set-up on a helper thread. It is platform-independent by construction (perturbations of 1 to 5000 draws gave the
+  same golden; no security / NIO frames were left on the main thread), but it changes every player golden on every
+  platform: a full re-capture and a re-check of every scenario assertion. Kept in the D220 worktree history
+  (169bb53c, 813bbb5b) in case the Linux rule ever breaks.
+
+**Stale goldens (not platform).** Several PC goldens predate later probe changes that shift the stream (D161: a jar
+class load or reflection on the main thread costs draws). worldfurnace and worldplace (2026-10-12), for example,
+predate D150's `worldvillager` records (3 records, 5 draws). Re-captured with today's probe on either OS they differ,
+and `oracle_furnace` (sent tick 257, one packet differs) and `oracle_place` ("the dirt was placed": the scenario
+relied on the old world) fail on the fresh goldens. That is port / scenario work, not platform.
+
+**Cause 2 - genuine JVM platform math (Linux HotSpot 8, Zulu 8.0.504).** Measured by sweeping the probe's 200000
+`javaMath` inputs on both VMs (Intel and AMD agree bit for bit):
+- `Math.sin` / `Math.cos`: x87 `fsin` / `fcos` at 64-bit precision for |x| < pi/4, fdlibm (StrictMath) otherwise
+  (HotSpot 8's `MacroAssembler::trigfunc`, the same in the interpreter and C2). This model has 0 mismatches; 599 of
+  the 10283 inputs inside pi/4 differ from StrictMath by 1 ulp. The Windows goldens match StrictMath at the sites seen
+  (worldcmds3 tick 71, `PlayerEntity.dropItem`'s `Math.cos(var10)` scatter: Linux ...4b43, Windows and the port
+  ...4b44).
+- `float %` / `double %` with an invalid result: Linux gives the negative default NaN (glibc `fmod`: `+inf % 360` ->
+  `0xffc00000`), Windows the dividend's sign (`0x7fc00000`; `mc_jvm::java_frem` follows Windows). Seen in math.golden.
+- `Math.pow(x, 2.0)`: interpreted it differs from `x * x` on 44 of 200000 inputs (1 ulp); C2 compiles it to `x * x`.
+  So it depends on the JIT state on Linux (javamath `jmath` powOk false). `Math.pow(2, y)` differs from StrictMath on
+  about 10 % of inputs, deterministically.
+- `Math.atan2` / `atan` / `sqrt` and MathHelper are identical (fdlibm, exact, tables).
+
+Non-MathHelper call sites (server): sin / cos in LookAroundGoal, EnderEyeEntity, PlayerEntity.dropItem (scatter),
+PrimedTntEntity, BoatEntity (3 places), MinecartEntity, Dimension (celestial angle, `cos(x * pi)`),
+NetherChunkGenerator (cos table), LargeOakTreeFeature and StrongholdStructure; pow in NoteBlock (pitch),
+EnderDragonEntity and LargeOakTreeFeature.
+
+**Plan (`mc_jvm::java_math`, not implemented yet).** `sin`, `cos`, `pow`, `frem`, `drem` per target:
+- `linux-x86_64`: the x87 model above (inline `fsin` / `fcos`; the |x| < pi/4 boundary pinned by a probe sweep at and
+  around pi/4) and glibc's NaN sign for `%`.
+- Windows: today's behaviour (StrictMath, the dividend's sign).
+- The call sites above switch from `strict_trig` to it. A probe suite (`javamath2`: raw bits of sin / cos / pow / frem
+  over sweeps and boundaries), captured per platform, pins it. `oracle_math` / `oracle_strict_trig` compare against
+  the golden of the platform they run on (on Linux the javamath fact powOk is false).
+- `Math.pow(x, 2.0)` stays `x * x` (C2): the interpreted 1-ulp cases cannot be reproduced without modelling the JIT.
+- Expected to fix oracle_cmds3, oracle_math and oracle_strict_trig on Linux, and probably the Linux soak divergence
+  (oracle_soak 300000, tick 32720, a skeleton's x). That soak golden was captured before this fix, in the Linux-stream
+  world; it is being re-captured on the Oracle VM (see the ledger).
+
+**Gate.** Once the player suites are re-captured on GCP with this probe, `remote.py verify` on GCP can gate pushes for
+everything except the Linux-math tests (cmds3, math, strict_trig, possibly soak) until `java_math` exists, and
+furnace / place / d172_nbt, which need the porter work above (they would fail on the PC too after a re-capture).
