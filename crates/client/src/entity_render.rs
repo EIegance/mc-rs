@@ -2382,7 +2382,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             let atlas = gui.map_or(1, |g| g.atlas);
             let sprite = gui.and_then(|g| g.sprite[pass]);
             let c = tint_of(gui.map_or(0xFFFFFF, |g| g.tint[pass]), bright);
-            ctx.bind_sprite(atlas, sprite);
+            let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(atlas, sprite);
             if v.fancy {
                 unsafe {
                     gl::PushMatrix();
@@ -2401,8 +2401,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                     for _ in 0..layers {
                         gl::Translatef(0.0, 0.0, depth + 0.021875);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
-                        // draw(tess, uMax, vMin, uMin, vMax, w, h, depth) with a sprite of its own texture
-                        draw_extruded(item_render::UMAX, item_render::UMIN, item_render::UMIN, item_render::UMAX, 16, 16, depth);
+                        draw_extruded(u_max, v_min, u_min, v_max, 16, 16, depth);
                     }
                     gl::PopMatrix();
                 }
@@ -2421,7 +2420,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                             gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
                         }
                         gl::Color4f(c[0], c[1], c[2], 1.0);
-                        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
+                        billboard_quad(u_min, v_max, u_max, v_min);
                         gl::PopMatrix();
                     }
                 }
