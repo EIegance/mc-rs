@@ -150,6 +150,8 @@ impl World {
             Some(Entity::Bat(b)) if !b.living.custom_name.is_empty() => intern_name(&b.living.custom_name.to_string()),
             Some(Entity::Bat(_)) => "Bat",
             Some(Entity::Player(pl)) => intern_name(&pl.name),
+            // a mob that left the world (died, despawned, unloaded): the shooter of an arrow still in flight
+            None if self.removed_names.contains_key(&id) => self.removed_names[&id],
             other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
         }
     }
