@@ -245,6 +245,9 @@ pub struct Game {
     message: Option<(String, i32)>,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
+    /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
+    #[cfg(feature = "perf-layer")]
+    mesh_ahead: Option<crate::mesh_ahead::MeshAhead>,
     /// `MC_SANDBOX_PLAY=torch`: the hash of the mesh each section got last, and a snapshot of them (None: not recording).
     mesh_hashes: Option<MeshHashes>,
     known: HashSet<(i32, i32)>,
@@ -487,6 +490,8 @@ impl Game {
             target: None,
             message: None,
             mesh,
+            #[cfg(feature = "perf-layer")]
+            mesh_ahead: None,
             mesh_hashes: None,
             known,
             paused: false,
@@ -953,6 +958,10 @@ impl Game {
         self.advanced_opengl = o.advanced_opengl;
         self.renderer.reset_window();
         self.mesh.reload(render_world::chunk_count(ctx.options.view_distance));
+        #[cfg(feature = "perf-layer")]
+        if let Some(a) = self.mesh_ahead.as_mut() {
+            a.clear();
+        }
         match self.world.as_ref() {
             Some(w) => {
                 let keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
@@ -2356,9 +2365,15 @@ impl Game {
         // list, the visibility and the distances). The time limit is checked after the group instead of after each call,
         // so a frame may get more sections ready than vanilla (documented in PERF.md, round 2).
         #[cfg(feature = "perf-layer")]
-        let max_group = if mc_core::perf::config().enabled { mc_core::perf::config().workers.max(2) } else { 1 };
+        let ahead = self.start_mesh_ahead();
+        #[cfg(not(feature = "perf-layer"))]
+        let ahead = false;
+        // (with meshes made ahead every `compileChunks` call is its own, as vanilla's: the time limit is checked after each)
+        #[cfg(feature = "perf-layer")]
+        let max_group = if mc_core::perf::config().enabled && !ahead { mc_core::perf::config().workers.max(2) } else { 1 };
         #[cfg(not(feature = "perf-layer"))]
         let max_group = 1;
+        let _ = ahead;
         let remaining_ms = |d: Option<std::time::Instant>| match d {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1000.0,
             None => MESH_GROUP_MS,
@@ -2381,8 +2396,7 @@ impl Game {
             }
             if !take.is_empty() {
                 let started = std::time::Instant::now();
-                let w = self.world.as_ref().unwrap();
-                let meshed = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &take);
+                let meshed = self.compile_picked(&take);
                 crate::frame_log::count("#sections", take.len() as u64);
                 for (key, mesh) in meshed {
                     // `RenderChunk.updateCounter++` (a section compiled with blocks in it)
@@ -2419,6 +2433,48 @@ impl Game {
                 break;
             }
         }
+        // the performance layer: the sections the next calls will likely pick, meshed ahead from copies
+        #[cfg(feature = "perf-layer")]
+        if let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) {
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light };
+            a.predict(&self.mesh, self.pos, w.chunk_map(), &env);
+        }
+        crate::frame_log::count("#dirty", self.mesh.len() as u64);
+    }
+
+    /// The performance layer: makes the workers of `mesh_ahead` on first use (unless `MC_MESH_AHEAD=0` or the layer is
+    /// off) and drops what they made for sections marked since. Whether they are on.
+    #[cfg(feature = "perf-layer")]
+    fn start_mesh_ahead(&mut self) -> bool {
+        if self.mesh_ahead.is_none() {
+            let cfg = mc_core::perf::config();
+            if !cfg.enabled || std::env::var("MC_MESH_AHEAD").is_ok_and(|v| v == "0") {
+                return false;
+            }
+            self.mesh_ahead = Some(crate::mesh_ahead::MeshAhead::new(cfg.workers, cfg.jitter));
+            self.mesh.keep_touched();
+        }
+        let touched = self.mesh.take_touched();
+        self.mesh_ahead.as_mut().unwrap().forget(touched);
+        true
+    }
+
+    /// The meshes of the sections one `compileChunks` call picked, in their order: a mesh made ahead where it is the
+    /// one `compile_chunk` would make now (`mesh_ahead.rs`), the rest compiled now (side by side with the layer).
+    fn compile_picked(&mut self, take: &[(i32, i32, i32)]) -> Vec<((i32, i32, i32), Option<render_world::CompiledChunk>)> {
+        let w = self.world.as_ref().unwrap();
+        #[cfg(feature = "perf-layer")]
+        if let Some(a) = self.mesh_ahead.as_mut() {
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light };
+            let (u0, r0) = (a.used, a.refused);
+            let ready: Vec<Option<Option<render_world::CompiledChunk>>> = take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect();
+            crate::frame_log::count("#ahead_used", a.used - u0);
+            crate::frame_log::count("#ahead_refused", a.refused - r0);
+            let missing: Vec<(i32, i32, i32)> = take.iter().zip(&ready).filter(|(_, r)| r.is_none()).map(|(&k, _)| k).collect();
+            let mut inline = render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, &missing).into_iter();
+            return take.iter().zip(ready).map(|(&k, r)| (k, r.unwrap_or_else(|| inline.next().expect("an inline mesh").1))).collect();
+        }
+        render_world::compile_chunks(w.chunk_map(), &self.atlas, &self.colors, self.fancy, self.ao, w.has_sky_light, take)
     }
 
     // ---- aiming
