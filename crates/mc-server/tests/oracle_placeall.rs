@@ -11,23 +11,23 @@ mod stage;
 fn placeall_matches_oracle() {
     let first = mc_golden::load("worldplaceall.golden").iter().find(|r| r.op == "fill").cloned().expect("a fill");
     let (px, py, pz) = (first.v(0).i() + 9, first.v(1).i(), first.v(2).i() + 5);
-    let mut hist: Vec<Vec<(i32, i32, i32)>> = vec![Vec::new(); 33];
+    // the block at each slot at the end (the original's state: the piston head / extension, the wall sign and the iron
+    // door are refused or fall off; the cane, stems, crops and wart stay on their ground; the last two are refused)
+    let want: [(i32, i32); 33] = [
+        (26, 0), (0, 0), (0, 0), (51, 0), (55, 0), (59, 0), (62, 2), (63, 0), (64, 0), (0, 0), (0, 0), (83, 0), (90, 0), (92, 0), (93, 3),
+        (94, 0), (95, 0), (104, 0), (105, 0), (115, 0), (117, 0), (118, 0), (119, 0), (127, 2), (137, 0), (140, 0), (141, 0), (142, 0),
+        (144, 3), (149, 1), (150, 2), (0, 0), (0, 0),
+    ];
     stage::run_stage("worldplaceall.golden", 70, "placeall", |run, t| {
-        let w = &mut run.server.world;
-        if t >= 3 {
-            for k in 0..33i32 {
+        if t == 70 {
+            let w = &mut run.server.world;
+            for (k, want) in want.iter().enumerate() {
+                let k = k as i32;
                 let x = if k < 28 { px - 6 + 2 * (k % 7) } else { px - 4 + 2 * (k - 28) };
                 let z = if k < 28 { [pz + 1, pz + 3, pz - 2, pz - 4][(k / 7) as usize] } else { pz + 5 };
-                let (y, z) = if k == 23 { (py, z - 1) } else { (py, z) };
-                let cur = (w.get_block(x, y, z) + 1000 * w.get_block(x, y - 1, z), w.get_block_metadata(x, y, z), t);
-                let h = &mut hist[k as usize];
-                if h.last().map(|l| (l.0, l.1)) != Some((cur.0, cur.1)) {
-                    h.push(cur);
-                }
+                let z = if k == 23 { z - 1 } else { z };
+                assert_eq!((w.get_block(x, py, z), w.get_block_metadata(x, py, z)), *want, "slot {k}");
             }
-        }
-        if t == 70 {
-            assert_eq!(format!("{hist:?}"), "");
         }
     });
 }

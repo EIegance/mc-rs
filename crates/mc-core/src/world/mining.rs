@@ -1597,7 +1597,6 @@ impl World {
         if y == 255 && b.material.props().solid {
             return false;
         }
-        eprintln!("DBG place {block} at {x} {y} {z} face {face} below {} here {} cb {}", self.get_block(x, y - 1, z), self.get_block(x, y, z), self.can_be_placed(block, x, y, z, face));
         if !self.can_place(block, x, y, z, face, p.base.id) {
             return false;
         }
