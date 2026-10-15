@@ -697,6 +697,9 @@ impl World {
             }
             "FallingSand" => {
                 let mut f = FallingBlockEntity::new(0.0, 0.0, 0.0, 0, 0);
+                // new FallingBlockEntity(world): the base Entity's 0.6 x 1.8 and a yOffset of 0 (readNbt sets neither)
+                f.base.set_size(0.6, 1.8);
+                f.base.eye_height = 0.0;
                 f.random = mc_jvm::JavaRandom::new(seed);
                 let py = read_base(&mut f.base, &mut last, n)?;
                 f.block = if n.contains("TileID") { get_int(n, "TileID").ok()? } else { get_byte(n, "Tile").ok()? as i32 & 255 };
