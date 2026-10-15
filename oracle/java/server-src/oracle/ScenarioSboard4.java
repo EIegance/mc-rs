@@ -33,6 +33,15 @@ final class ScenarioSboard4 extends SboardBase {
         PlayerProbe.queue2(c.conn2, c.lines, c.i, pie);
     }
 
+    /** probe2 is put 1 block east of a wolf (recorded as {@code p2at}) the tick before it punches it. */
+    void beside(Ctx c, int tick, int k) {
+        if (c.i != tick) return;
+        PlayerEntity p2 = ScenarioSboard2.live(c, "probe2");
+        net.minecraft.entity.Entity w = wolves[k];
+        p2.setPositionAndAngles(w.x + 1.0, w.y, w.z, 90.0F, 0.0F);
+        c.lines.add("p2at i:" + c.i + " d:" + ScenarioPvp.hex(p2.x) + " d:" + ScenarioPvp.hex(p2.y) + " d:" + ScenarioPvp.hex(p2.z) + " f:" + ScenarioPvp.hexf(p2.yaw) + " f:" + ScenarioPvp.hexf(p2.pitch));
+    }
+
     void before(Ctx c) throws Exception {
         start(c);
         scan(c);
@@ -68,10 +77,14 @@ final class ScenarioSboard4 extends SboardBase {
         // ---- probe2 in the owner's team: the wolves do not take the owner's side against it
         many(c, 120, "/scoreboard teams add red", "/scoreboard teams join red probe probe2", "/scoreboard teams option red friendlyfire true", "/scoreboard objectives add kills totalKillCount",
                 "/scoreboard objectives add deaths deathCount", "/scoreboard objectives setdisplay sidebar kills");
+        beside(c, 149, 0);
         hit2(c, 150, 0);
+        beside(c, 161, 0);
         hit2(c, 162, 0);
         many(c, 215, "/scoreboard teams leave probe2");
+        beside(c, 229, 2);
         hit2(c, 230, 2);
+        beside(c, 241, 2);
         hit2(c, 242, 2);
         if (i == 279) selectSlot(c, 1);
         if (i == 280) interact(c, ScenarioSboard2.live(c, "probe2").networkId, 1);

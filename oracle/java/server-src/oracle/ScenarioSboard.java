@@ -56,7 +56,7 @@ final class ScenarioSboard extends SboardBase {
         many(c, 35, "/scoreboard objectives add abcdefghijklmnop dummy " + d32, "/scoreboard objectives add abcdefghijklmnopq dummy", "/scoreboard objectives add lim dummy " + d32 + "g",
                 "/scoreboard teams add abcdefghijklmnop " + d32, "/scoreboard teams add abcdefghijklmnopq", "/scoreboard teams add lim " + d32 + "g");
         many(c, 36, "/scoreboard objectives remove abcdefghijklmnop", "/scoreboard teams remove abcdefghijklmnop", "/scoreboard teams list red extra", "/scoreboard objectives add sel dummy @p",
-                "/scoreboard teams add selt @p", "/scoreboard objectives remove sel", "/scoreboard teams remove selt");
+                "/scoreboard teams add selt @p", "/scoreboard objectives list", "/scoreboard teams list", "/scoreboard objectives remove sel", "/scoreboard teams remove selt");
         dump(c, 39);
         // ---- probe2 joins at 40 (the teams, the sidebar, the list and the below-name objective are sent to it); an operator at 45
         console(c, 45, "op probe2");
