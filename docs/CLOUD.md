@@ -119,3 +119,17 @@ How it behaves:
   (`remote.py capture world<x>`), or use the VM that has it (`status` shows the golden count).
 - Disk: the GCP disk is 250 GB. A target dir is 10-20 GB per profile; run `remote.py clean` regularly (nothing else deletes them).
 - Local only: `screens.py`, live client checks, the sandbox, release builds for the user.
+
+### remote.py: first runs (GCP, 2026-10-14)
+
+- One-time VM set-up: `sudo apt-get install libasound2-dev pkg-config libudev-dev libx11-dev libxkbcommon-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev libssl-dev` (the `client` crate's alsa-sys needs
+  them; done on the GCP VM, **not yet on the Oracle VM**). Windows-only examples (`perf_probe`, `zbench`) now build on Linux (stub `main`).
+- `remote.py verify HEAD --vm gcp`: cold build 80 s, tests 142 s wall, 222 s in all (local: ~8-10 min), 1208 jobs (both profiles).
+  Result **VERIFY FAILED**: 1172 passed, 36 failed = 18 tests x 2 profiles, all from the Linux set-up, none a Rust regression:
+  - **Linux-captured goldens differ from the Windows ones**: 224 of the 283 goldens differ in size (headers equal), e.g. `worldplace` 67609990 vs 67539077 bytes.
+    The same original jar and Zulu 8 give different output on Linux (Math intrinsics / libm are the likely cause; to be run to ground). Failing: oracle_adventure, cmds3 (1 ulp in an entity double),
+    death, farmland, furnace, namedkill, naturaljockey, place, protect, skeleton, soak, survival (hazards), wolves, d172_nbt, and the client unit test `a_sandbox_throw_follows_the_original` (uses a golden).
+  - `oracle_math` (`wrapDegreesF` inf: the NaN sign bit differs between the golden (f:ffc00000) and the Rust result (f:7fc00000)) and `oracle_strict_trig` ("java.lang.Math facts changed") differ on Linux: the platform's NaN/libm behaviour.
+  - `packets.golden` (+ the stray `-j.golden`) is missing on the VM: capture it (`remote.py capture packets`).
+  So a green remote verify needs goldens that match the Windows ones; until then use it for everything else (the other 1172 jobs pass) and run the PC verify before pushing.
+- `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
