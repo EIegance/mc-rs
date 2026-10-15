@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""
+remote.py - run the heavy headless jobs (verify, testpar, oracle captures, mutation runs) on a Linux VM over ssh, so
+the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (cloned from a git bundle; no GitHub
+there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
+
+  remote.py sync [REV] [--vm gcp|oracle]            bundle new commits -> VM, fetch them (refs/pc/*)
+  remote.py verify [REV] [--vm gcp] [--no-clippy]   sync + verify.py on a VM snapshot; fetches the report back;
+                                                    prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
+  remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
+                                                    new files included, via a temporary commit) in a per-checkout snapshot
+  remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM (goldens land in ~/mc-rs/oracle/golden)
+  remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
+  remote.py status [--vm]                           load, running jobs, disk, goldens
+  remote.py clean [--vm] [--days N]                 remove old snapshot / mutation worktrees, targets and bundles
+  remote.py attach JOBID [--vm]                     re-attach to the output of a job that is still running
+
+Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
+the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
+behind other jobs there. Reports come back to U:/mcwt/reports/ (worktree.WT / "reports").
+"""
+import argparse
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worktree  # noqa: E402
+
+ROOT = worktree.ROOT
+VMS = {
+    "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
+    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
+}
+REPO = "mc-rs"  # ~/mc-rs on the VM
+REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
+REPORTS = worktree.WT / "reports"
+
+
+# ---------------------------------------------------------------- ssh plumbing
+def _ssh_base(vm):
+    c = VMS[vm]
+    key = str(Path(c["key"]).expanduser())
+    return key, f"{c['user']}@{c['host']}"
+
+
+def _opts(key):
+    return ["-i", key, "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=20",
+            "-o", "ServerAliveCountMax=6", "-o", "ConnectTimeout=30", "-o", "BatchMode=yes"]
+
+
+def ssh(vm, cmd, stdin=None, check=True, retries=3):
+    """Runs `cmd` (a bash string) on the VM; returns (rc, stdout bytes, stderr bytes). Retries ssh-level failures (255)."""
+    key, dest = _ssh_base(vm)
+    for attempt in range(retries):
+        p = subprocess.run(["ssh", *_opts(key), dest, cmd], input=stdin, capture_output=True)
+        if p.returncode != 255:
+            break
+        time.sleep(3 * (attempt + 1))
+    if check and p.returncode != 0:
+        raise SystemExit(f"[remote] ssh {vm} failed ({p.returncode}): {cmd[:200]}\n{p.stderr.decode(errors='replace')[-2000:]}")
+    return p.returncode, p.stdout, p.stderr
+
+
+def scp_to(vm, local, remote):
+    key, dest = _ssh_base(vm)
+    p = subprocess.run(["scp", *_opts(key), str(local), f"{dest}:{remote}"], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"[remote] scp to {vm} failed: {p.stderr[-1500:]}")
+
+
+def scp_from(vm, remote, local, recursive=False):
+    key, dest = _ssh_base(vm)
+    args = ["scp", *_opts(key)] + (["-r"] if recursive else []) + [f"{dest}:{remote}", str(local)]
+    p = subprocess.run(args, capture_output=True, text=True)
+    return p.returncode == 0
+
+
+def sh(*args):
+    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+
+
+def git(*args, env=None, check=True):
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, env=env)
+    if check and p.returncode != 0:
+        raise SystemExit(f"[remote] git {' '.join(args)} failed: {p.stderr[-1500:]}")
+    return p.stdout.strip()
+
+
+# ---------------------------------------------------------------- git: snapshot commit and sync
+def snapshot_commit():
+    """HEAD when the tree is clean; otherwise a temporary commit (parent HEAD) of the whole tree - tracked edits and new
+    files, minus .gitignore'd ones - made with a throwaway index. Nothing in the real index, branches or stash changes."""
+    if not git("status", "--porcelain"):
+        return git("rev-parse", "HEAD")
+    with tempfile.TemporaryDirectory() as td:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(td) / "index"))
+        git("read-tree", "HEAD", env=env)
+        git("add", "-A", env=env)
+        tree = git("write-tree", env=env)
+    env = dict(os.environ, GIT_AUTHOR_NAME="remote.py", GIT_AUTHOR_EMAIL="remote@localhost",
+               GIT_COMMITTER_NAME="remote.py", GIT_COMMITTER_EMAIL="remote@localhost")
+    return git("commit-tree", tree, "-p", "HEAD", "-m", "remote.py snapshot of uncommitted work", env=env)
+
+
+def sync(vm, commits):
+    """Makes sure every commit in `commits` (shas) exists in the VM repo: an incremental bundle against the commits the
+    VM already has. Each gets a ref refs/pc/<sha> there so gc keeps it."""
+    need = []
+    for c in commits:
+        rc, _, _ = ssh(vm, f"cd ~/{REPO} && git cat-file -e {c}^{{commit}}", check=False)
+        if rc != 0:
+            need.append(c)
+    if not need:
+        return
+    # tips the VM has that we know too: exclude their history from the bundle
+    _, out, _ = ssh(vm, f"cd ~/{REPO} && git for-each-ref --format='%(objectname)'")
+    have = [s for s in out.decode().split() if sh("git", "cat-file", "-e", s + "^{commit}").returncode == 0]
+    refs = []
+    for c in need:
+        name = f"refs/pc/{c[:12]}"
+        git("update-ref", name, c)
+        refs.append(name)
+    # the named branches too (main and the current one), so later syncs share more history
+    for b in ("main", git("rev-parse", "--abbrev-ref", "HEAD")):
+        if b != "HEAD" and sh("git", "rev-parse", "--verify", "-q", b).returncode == 0:
+            refs.append("refs/heads/" + b)
+    refs = sorted(set(refs))
+    bundle = Path(tempfile.gettempdir()) / f"mcrs-{vm}-{need[0][:8]}.bundle"
+    args = ["bundle", "create", str(bundle), *refs] + [f"^{s}" for s in have]
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    if p.returncode != 0:
+        # nothing new beyond `have` for the branch refs is fine; a real failure has no usable bundle
+        if not bundle.exists():
+            raise SystemExit(f"[remote] git bundle failed: {p.stderr[-1500:]}")
+    size = bundle.stat().st_size / 1e6
+    print(f"[remote] bundle {size:.1f} MB -> {vm}", flush=True)
+    scp_to(vm, bundle, f"/tmp/{bundle.name}")
+    heads = {ln.split()[1] for ln in git("bundle", "list-heads", str(bundle)).splitlines() if len(ln.split()) > 1}
+    refs = [r for r in refs if r in heads]
+    spec = " ".join(f"+{r}:{r if r.startswith('refs/pc/') else 'refs/pc/branch-' + r[len('refs/heads/'):].replace('/', '-')}" for r in refs)
+    ssh(vm, f"cd ~/{REPO} && git fetch -q /tmp/{bundle.name} {spec} && rm -f /tmp/{bundle.name}")
+    bundle.unlink(missing_ok=True)
+    for c in need:
+        git("update-ref", "-d", f"refs/pc/{c[:12]}", check=False)
+
+
+# ---------------------------------------------------------------- detached jobs
+SNAP_PREP = r"""
+set -e
+snap="$HOME/mcwt/$SNAPNAME"
+if [ -e "$snap/.git" ]; then git -C "$snap" checkout -q --detach -f "$SHA"; git -C "$snap" clean -fdq -e target -e oracle/golden -e vendor-private -e reference -e tools/rust -e tools/jdk -e tools/bin -e oracle/build;
+else mkdir -p "$HOME/mcwt"; git -C "$HOME/mc-rs" worktree prune; rm -rf "$snap"; git -C "$HOME/mc-rs" worktree add -q --detach "$snap" "$SHA"; fi
+for l in oracle/golden vendor-private reference tools/rust tools/jdk tools/bin; do
+  [ -e "$snap/$l" ] || { mkdir -p "$(dirname "$snap/$l")"; ln -s "$HOME/mc-rs/$l" "$snap/$l"; }
+done
+cd "$snap"
+export MCR_WT="$HOME/mcwt"
+. ./tools/env.sh
+"""
+
+
+def start_job(vm, kind, snapname, sha, body):
+    """Starts `body` (bash) detached in snapshot ~/mcwt/<snapname> at <sha>; returns the job id."""
+    job = f"{kind}-{time.strftime('%m%d-%H%M%S')}"
+    script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + SNAP_PREP + body +
+              "\n")
+    d = f"$HOME/mcwt/jobs/{job}"
+    wrapper = (f"mkdir -p {d} && cat > {d}/job.sh && cd {d} && "
+               f"(setsid nohup bash -c 'bash job.sh > log 2>&1; echo $? > done' < /dev/null > /dev/null 2>&1 &) ; echo started")
+    ssh(vm, wrapper, stdin=script.encode())
+    return job
+
+
+def follow(vm, job):
+    """Streams the job's log until it ends; returns its exit code."""
+    off = 0
+    d = f"$HOME/mcwt/jobs/{job}"
+    fails = 0
+    try:
+        while True:
+            rc, out, _ = ssh(vm, f"printf '%s\\n' \"$(cat {d}/done 2>/dev/null)\"; tail -c +{off + 1} {d}/log 2>/dev/null",
+                             check=False, retries=1)
+            if rc == 255:
+                fails += 1
+                if fails > 40:
+                    raise SystemExit(f"[remote] lost the connection to {vm}; job {job} keeps running (remote.py attach {job} --vm {vm})")
+                time.sleep(10)
+                continue
+            fails = 0
+            nl = out.find(b"\n")
+            done, chunk = out[:nl].decode().strip(), out[nl + 1:]
+            if chunk:
+                sys.stdout.write(chunk.decode(errors="replace"))
+                sys.stdout.flush()
+                off += len(chunk)
+            if done != "":
+                return int(done)
+            time.sleep(8)
+    except KeyboardInterrupt:
+        raise SystemExit(f"\n[remote] detached; job {job} keeps running on {vm}: remote.py attach {job} --vm {vm}")
+
+
+def run(vm, kind, snapname, sha, body):
+    job = start_job(vm, kind, snapname, sha, body)
+    print(f"[remote] {vm} job {job} ({sha[:8]})", flush=True)
+    return job, follow(vm, job)
+
+
+def snapname_for_cwd():
+    return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
+
+
+# ---------------------------------------------------------------- commands
+def cmd_sync(a):
+    sha = worktree.rev_parse(a.rev) if a.rev else snapshot_commit()
+    sync(a.vm, [sha])
+    print(f"[remote] {a.vm} has {sha[:8]}")
+    return 0
+
+
+def goldens_note(vm):
+    _, out, _ = ssh(vm, f"ls ~/{REPO}/oracle/golden | wc -l; pgrep -f 'tools/scripts/oracle.py' >/dev/null && echo capture-running || true")
+    return out.decode().split()
+
+
+def cmd_verify(a):
+    sha = worktree.rev_parse(a.rev)
+    short = sha[:8]
+    t0 = time.time()
+    sync(a.vm, [sha])
+    note = goldens_note(a.vm)
+    print(f"[remote] goldens on {a.vm}: {note[0]} files{'; a capture is still running there' if 'capture-running' in note else ''}", flush=True)
+    extra = " --no-clippy" if a.no_clippy else ""
+    job, rc = run(a.vm, "verify", "verify-snap", sha,
+                  f"python3 -I tools/scripts/verify.py {sha}{extra}")
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    for ext in ("json", "txt"):
+        scp_from(a.vm, f"mcwt/reports/verify-{short}.{ext}", REPORTS / f"verify-{short}-{a.vm}.{ext}")
+    ok = rc == 0
+    print(f"report: {REPORTS / ('verify-' + short + '-' + a.vm + '.json')}")
+    print(f"VERIFY {'OK' if ok else 'FAILED'} {short} in {time.time() - t0:.0f}s (remote {a.vm})", flush=True)
+    return 0 if ok else 1
+
+
+def cmd_test(a):
+    if not a.args:
+        raise SystemExit("usage: remote.py test [--vm gcp] -- <testpar args>")
+    sha = snapshot_commit()
+    sync(a.vm, [sha])
+    name = snapname_for_cwd()
+    args = " ".join(shlex.quote(x) for x in a.args)
+    job, rc = run(a.vm, "test", name, sha,
+                  f"python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}")
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    scp_from(a.vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{a.vm}.json")
+    return rc
+
+
+def cmd_capture(a):
+    sha = snapshot_commit()
+    sync(a.vm, [sha])
+    name = snapname_for_cwd()
+    suites = " ".join(shlex.quote(s) for s in a.suites)
+    job, rc = run(a.vm, "capture", name, sha, f"python3 -I tools/scripts/oracle.py -j {a.j} {suites}")
+    print(f"[remote] capture exit {rc}; goldens are in ~/{REPO}/oracle/golden on {a.vm} (never copied off)")
+    return rc
+
+
+def cmd_mutate(a):
+    sha = snapshot_commit()
+    sync(a.vm, [sha])
+    name = snapname_for_cwd()
+    tests = " ".join("--test " + shlex.quote(t) for t in a.test)
+    extra = " ".join(shlex.quote(x) for x in a.extra)
+    marker = f"$HOME/mcwt/jobs/mut-start-{int(time.time())}"
+    job, rc = run(a.vm, "mutate", name, sha,
+                  f"touch {marker}\npython3 -I tools/scripts/mutate.py {shlex.quote(a.file)} {tests} -n {a.n} {extra}")
+    _, out, _ = ssh(a.vm, f"cd ~/mcwt/reports 2>/dev/null && find . -maxdepth 1 -mindepth 1 -type d -newer {marker} | head -1", check=False)
+    rep = out.decode().strip().lstrip("./")
+    if rep:
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        ok = scp_from(a.vm, f"mcwt/reports/{rep}", REPORTS, recursive=True)
+        print(f"[remote] report {'fetched to ' + str(REPORTS / rep) if ok else 'could not be fetched: ' + rep}")
+    ssh(a.vm, f"rm -f {marker}", check=False)
+    return rc
+
+
+def cmd_status(a):
+    _, out, _ = ssh(a.vm, f"uptime; nproc; free -g | sed -n 2p; df -h ~ | tail -1; ls ~/{REPO}/oracle/golden | wc -l; "
+                          "ls /tmp/mcwt-locks 2>/dev/null | tr '\\n' ' '; echo; "
+                          "ps -eo pid,etime,pcpu,args --sort=-pcpu | grep -E 'testpar|mutate|oracle.py|verify.py|cargo|java' | grep -v grep | cut -c1-150 | head -12; "
+                          "ls -d ~/mcwt/jobs/*/ 2>/dev/null | tail -5")
+    sys.stdout.write(out.decode())
+    return 0
+
+
+CLEAN = r"""
+set -u
+days=%d
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+# running jobs / locks keep their dirs: only touch things idle for N days (mtime of the dir)
+for d in $(find . -maxdepth 1 -mindepth 1 -type d \( -name 'w[0-9]*' -o -name 's-*' -o -name 'target*' -o -name 'verify*' \) -mtime +$days); do
+  case "$d" in ./target-verify|./target-clippy) [ "$FULL" = 1 ] || continue;; esac
+  if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$d" 2>/dev/null || rm -rf "$d"; else rm -rf "$d"; fi
+  echo "removed $d"
+done
+find jobs -maxdepth 1 -mindepth 1 -type d -mtime +$days -exec rm -rf {} + 2>/dev/null
+find reports -maxdepth 1 -mindepth 1 -mtime +30 -exec rm -rf {} + 2>/dev/null
+git -C "$HOME/mc-rs" worktree prune
+for r in $(git -C "$HOME/mc-rs" for-each-ref --format='%%(refname)' 'refs/pc/'); do git -C "$HOME/mc-rs" update-ref -d $r; done
+rm -f /tmp/mcrs-*.bundle
+df -h "$HOME" | tail -1
+"""
+
+
+def cmd_clean(a):
+    _, out, _ = ssh(a.vm, f"FULL={1 if a.full else 0} bash -s", stdin=(CLEAN % a.days).encode())
+    sys.stdout.write(out.decode())
+    return 0
+
+
+def cmd_attach(a):
+    return follow(a.vm, a.job)
+
+
+def main(argv):
+    if "--" in argv:
+        i = argv.index("--")
+        argv, tail = argv[:i], argv[i + 1:]
+    else:
+        tail = []
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def vm_arg(p):
+        p.add_argument("--vm", choices=sorted(VMS), default="gcp")
+
+    p = sub.add_parser("sync"); vm_arg(p); p.add_argument("rev", nargs="?"); p.set_defaults(f=cmd_sync)
+    p = sub.add_parser("verify"); vm_arg(p); p.add_argument("rev", nargs="?", default="HEAD")
+    p.add_argument("--no-clippy", action="store_true"); p.set_defaults(f=cmd_verify)
+    p = sub.add_parser("test"); vm_arg(p); p.set_defaults(f=cmd_test)
+    p = sub.add_parser("capture"); vm_arg(p); p.add_argument("suites", nargs="+")
+    p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
+    p = sub.add_parser("mutate"); vm_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)
+    p.add_argument("-n", type=int, default=4); p.add_argument("extra", nargs="*"); p.set_defaults(f=cmd_mutate)
+    p = sub.add_parser("status"); vm_arg(p); p.set_defaults(f=cmd_status)
+    p = sub.add_parser("clean"); vm_arg(p); p.add_argument("--days", type=int, default=3)
+    p.add_argument("--full", action="store_true", help="also remove the verify / clippy target dirs"); p.set_defaults(f=cmd_clean)
+    p = sub.add_parser("attach"); vm_arg(p); p.add_argument("job"); p.set_defaults(f=cmd_attach)
+    a = ap.parse_args(argv)
+    a.args = tail
+    if a.cmd == "mutate" and tail:
+        a.extra = list(a.extra) + tail
+    return a.f(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
