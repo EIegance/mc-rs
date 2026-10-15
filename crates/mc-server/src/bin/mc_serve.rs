@@ -4,7 +4,9 @@
 //! level.dat, loaded when present, saved every 900 ticks and on `save-all` / `stop` (typed on the console, which takes every
 //! vanilla command: `op NAME`, `give`, `gamemode`, `time set day`, ...; operators also type them in chat, with a slash).
 //! `ops.txt`, `white-list.txt`, `banned-players.txt` and `banned-ips.txt` live in `--files` (default the current folder);
-//! `--jar` (a 1.6.4 client or server jar, found in `vendor-private/1.6.4` by default) gives the console English text. Packets
+//! `--jar` (a 1.6.4 client or server jar, found in `vendor-private/1.6.4` by default) gives the console English text.
+//! `server.properties` in `--files` is read as `DedicatedServer.init()` reads it (see `mc_server::settings`): the options above
+//! override it; a value this server cannot honour (`unsupported()`) stops the start with the line to change. Packets
 //! whose handling is not ported are ignored; features that are not ported panic (the server stops, with the reason).
 
 use mc_core::biome_layer::WorldGeneratorType;
@@ -12,10 +14,16 @@ use mc_core::level::{LevelLoad, NewLevel};
 use mc_core::world::storage::RegionStorage;
 use mc_core::world::World;
 use mc_server::netio::Listener;
+use mc_server::properties::ServerProperties;
+use mc_server::settings::{level_seed, unseeded_random_long, world_type_key, CommandLine, DedicatedSettings};
 use mc_server::Server;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+/// The world folder (and `LevelName`) when neither `--world` nor `level-name` says (vanilla: "world"; this server's folder is
+/// gitignored under this name).
+const DEFAULT_LEVEL_NAME: &str = "world-rs";
 
 fn generator_type(name: &str) -> WorldGeneratorType {
     match name {
@@ -42,14 +50,32 @@ fn save(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     save_villages(server, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
-    let bytes = server.world.level_dat(level);
-    // (WorldData save: the previous file becomes level.dat_old)
-    let dat = dir.join("level.dat");
-    if dat.exists() {
-        let _ = std::fs::copy(&dat, dir.join("level.dat_old"));
-    }
-    if let Err(e) = std::fs::write(&dat, bytes) {
+    // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
+    let mut stamped = level.clone();
+    stamped.last_played = now_millis();
+    write_level_dat(dir, &server.world.level_dat(&stamped));
+}
+
+/// `System.currentTimeMillis()`.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// `AlphaWorldStorage.saveData`: the data goes to `level.dat_new`, the previous `level.dat` becomes `level.dat_old`, the new file
+/// becomes `level.dat`. (The original renames the old file away first, leaving a moment without a level.dat; here the old file is
+/// copied and the new one renamed over it: the folder ends up the same, and a crash never leaves it without a level.dat.)
+fn write_level_dat(dir: &std::path::Path, bytes: &[u8]) {
+    let (new, old, dat) = (dir.join("level.dat_new"), dir.join("level.dat_old"), dir.join("level.dat"));
+    if let Err(e) = std::fs::write(&new, bytes) {
         eprintln!("Saving level.dat failed: {e}");
+        return;
+    }
+    if dat.exists() {
+        let _ = std::fs::copy(&dat, &old);
+    }
+    if let Err(e) = std::fs::rename(&new, &dat) {
+        eprintln!("Saving level.dat failed: {e}");
+        let _ = std::fs::remove_file(&new);
     }
 }
 
@@ -196,99 +222,110 @@ fn load_villages(world: &mut World, dir: &std::path::Path) {
 
 fn main() {
     mc_server::crash::install_panic_hook();
-    let mut seed: i64 = 3;
-    let mut port: u16 = 25565;
-    let mut view = 10;
-    let mut max = 20;
-    let mut spawn_protection = 16;
-    // server.properties `spawn-monsters` (true by default on a dedicated server: `DedicatedServer.isMonsterSpawningEnabled`)
-    let mut monsters = true;
-    let mut motd = "A Minecraft Server".to_string();
-    // loopback by default (no firewall prompt); --host 0.0.0.0 for LAN players
-    let mut host = "127.0.0.1".to_string();
-    let mut dir = PathBuf::from("world-rs");
+    let mut seed_arg: Option<i64> = None;
+    let mut port_arg: Option<u16> = None;
+    let mut view_arg: Option<i32> = None;
+    let mut max_arg: Option<i32> = None;
+    let mut spawn_protection_arg: Option<i32> = None;
+    let mut motd_arg: Option<String> = None;
+    let mut no_monsters = false;
+    let mut host_arg: Option<String> = None;
+    let mut world_arg: Option<PathBuf> = None;
     let mut files = PathBuf::from(".");
     let mut jar: Option<PathBuf> = None;
     let mut ops: Vec<String> = Vec::new();
-    let mut allow_flight = false;
-    let mut pvp = true;
-    let mut difficulty: Option<i32> = None;
-    // server.properties in the --files dir (vanilla's PropertyManager): read first, so command-line options still win.
-    // The dir has to be known first, so it is picked out of the arguments ahead of the main loop.
-    {
-        let argv: Vec<String> = std::env::args().collect();
-        if let Some(i) = argv.iter().position(|a| a == "--files") {
-            files = PathBuf::from(&argv[i + 1]);
-        }
-        let path = files.join("server.properties");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-                    let Some((k, v)) = line.split_once('=') else { continue };
-                    let (k, v) = (k.trim(), v.trim());
-                    match k {
-                        "server-port" => port = v.parse().unwrap_or(port),
-                        "server-ip" if !v.is_empty() => host = v.to_string(),
-                        "max-players" => max = v.parse().unwrap_or(max),
-                        "view-distance" => view = v.parse().unwrap_or(view),
-                        "spawn-protection" => spawn_protection = v.parse().unwrap_or(spawn_protection),
-                        "motd" => motd = v.to_string(),
-                        "spawn-monsters" => monsters = v == "true",
-                        "level-seed" if !v.is_empty() => seed = v.parse().unwrap_or(seed),
-                        "allow-flight" => allow_flight = v == "true",
-                        "pvp" => pvp = v == "true",
-                        "difficulty" => difficulty = v.parse().ok(),
-                        _ => {}
-                    }
-                }
-                eprintln!("Loaded {}", path.display());
-            }
-            Err(_) => {
-                let _ = std::fs::create_dir_all(&files);
-                let _ = std::fs::write(&path, format!("#Minecraft server properties (mc_serve reads these keys; command-line options override)
-server-ip=
-server-port={port}
-max-players={max}
-view-distance={view}
-spawn-protection={spawn_protection}
-motd={motd}
-spawn-monsters={monsters}
-level-seed=
-allow-flight=false
-pvp=true
-difficulty=1
-"));
-                eprintln!("Wrote a default {}", path.display());
-            }
-        }
-    }
+    let mut allow_flight_arg = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
         match a.as_str() {
-            "--seed" => seed = v().parse().expect("a number"),
-            "--port" => port = v().parse().expect("a port"),
-            "--view" => view = v().parse().expect("a number"),
-            "--max" => max = v().parse().expect("a number"),
-            "--spawn-protection" => spawn_protection = v().parse().expect("a number"),
-            "--motd" => motd = v(),
-            "--no-monsters" => monsters = false,
-            "--host" => host = v(),
-            "--world" => dir = PathBuf::from(v()),
+            "--seed" => seed_arg = Some(v().parse().expect("a number")),
+            "--port" => port_arg = Some(v().parse().expect("a port")),
+            "--view" => view_arg = Some(v().parse().expect("a number")),
+            "--max" => max_arg = Some(v().parse().expect("a number")),
+            "--spawn-protection" => spawn_protection_arg = Some(v().parse().expect("a number")),
+            "--motd" => motd_arg = Some(v()),
+            "--no-monsters" => no_monsters = true,
+            "--host" => host_arg = Some(v()),
+            "--world" => world_arg = Some(PathBuf::from(v())),
             "--files" => files = PathBuf::from(v()),
             "--jar" => jar = Some(PathBuf::from(v())),
             "--op" => ops.push(v()),
-            "--allow-flight" => allow_flight = true,
+            "--allow-flight" => allow_flight_arg = true,
             other => panic!("unknown option {other}"),
         }
     }
+    // server.properties in the --files dir (`ServerProperties`): read as `DedicatedServer.init()` reads it, a missing key written
+    // back with its default. What the command line names is not read (vanilla: `-port`, `--world`).
+    let mut props = ServerProperties::load(&files.join("server.properties")).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    let has_level = |d: &std::path::Path| d.join("level.dat").exists() || d.join("level.dat_old").exists();
+    let s = DedicatedSettings::read(
+        &mut props,
+        CommandLine { port_given: port_arg.is_some(), world_given: world_arg.is_some() },
+        DEFAULT_LEVEL_NAME,
+        false,
+        |name| has_level(&world_arg.clone().unwrap_or_else(|| PathBuf::from(name.unwrap_or(DEFAULT_LEVEL_NAME)))),
+    );
+    let unsupported = s.unsupported();
+    if !unsupported.is_empty() {
+        eprintln!("server.properties asks for things this server does not have:");
+        for u in &unsupported {
+            eprintln!("  {u}");
+        }
+        eprintln!("Change those lines (or remove them) and start again.");
+        std::process::exit(1);
+    }
+    if s.online_mode {
+        eprintln!("**** online-mode=true is not supported: mc_serve has offline accounts only (a username is not authenticated). Running offline.");
+    }
+    let port: u16 = port_arg.unwrap_or_else(|| {
+        let p = s.server_port.unwrap_or(25565);
+        u16::try_from(p).unwrap_or_else(|_| {
+            eprintln!("server-port={p} is not a port");
+            std::process::exit(1);
+        })
+    });
+    let view = view_arg.unwrap_or(s.view_distance);
+    let max = max_arg.unwrap_or(s.max_players);
+    let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
+    let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
+    let monsters = !no_monsters && s.spawn_monsters;
+    // loopback by default (no firewall prompt; vanilla listens on every address); --host 0.0.0.0 or server-ip for LAN players
+    let host = host_arg.unwrap_or_else(|| if s.server_ip.is_empty() { "127.0.0.1".to_string() } else { s.server_ip.clone() });
+    let allow_flight = allow_flight_arg || s.allow_flight;
+    let level_name = s.level_name.clone().unwrap_or_default();
+    let dir = world_arg.clone().unwrap_or_else(|| PathBuf::from(&level_name));
+    // `loadWorld(saveName, name, ...)`: the world's name is the folder name given, else `level-name`
+    let world_name = match &world_arg {
+        Some(w) => w.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        None => level_name,
+    };
+    // `new Random().nextLong()` for an empty (or 0) `level-seed`; a number; else the string's hashCode
+    let seed = seed_arg.unwrap_or_else(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
+        level_seed(&s.level_seed, || unseeded_random_long(nanos))
+    });
     let dat = std::fs::read(dir.join("level.dat")).ok();
     let old = std::fs::read(dir.join("level.dat_old")).ok();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
     let (mut world, mut level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
         LevelLoad::Loaded { data, .. } => {
+            // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
+            // no `version` - is converted to the Anvil format before loading)
+            if data.version != 19133 {
+                eprintln!(
+                    "{}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported.",
+                    dir.display(),
+                    data.version
+                );
+                std::process::exit(1);
+            }
             eprintln!("Loading {} (seed {})", dir.display(), data.seed);
-            let name = data.generator_name.as_ref().map(|s| s.to_string_lossy()).unwrap_or_default();
+            // (`new WorldData(nbt)`: "default" read with generatorVersion 0 is the 1.1 generator)
+            let name = data.generator_key().to_string();
             let mut world = World::new(true);
             world.seed_unpinned(t);
             world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
@@ -309,38 +346,31 @@ difficulty=1
             world.weather.thunder_time = data.thunder_time;
             world.weather.thundering = data.thundering;
             mc_core::server::prepare_spawn_area(&mut world, data.spawn);
-            let level = NewLevel {
-                seed: data.seed,
-                generator_name: if name.is_empty() { "default".into() } else { name },
-                generator_options: String::new(),
-                game_type: data.game_type,
-                map_features: data.map_features,
-                spawn: data.spawn,
-                level_name: data.level_name.to_string_lossy(),
-                hardcore: data.hardcore,
-                allow_commands: data.allow_commands,
-                last_played: 0,
-            };
+            // (`MinecraftServer.loadWorld`: a dedicated server sets every world's default game mode from `gamemode`;
+            // `World.<init>`: `data.setName(name)`)
+            let level = NewLevel::from_loaded(&data, &world_name, s.game_mode_id());
             (world, level)
         }
         LevelLoad::Crash(e) => panic!("{e}"),
         _ => {
             eprintln!("Preparing the spawn area of a new world in {} (seed {seed}) ...", dir.display());
-            let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+            let type_key = world_type_key(&s.level_type);
+            let started = mc_core::server::start_with(seed, generator_type(type_key), s.generate_structures);
             let mut world = started.world;
             world.seed_unpinned(t);
             world.storage = Some(RegionStorage::new(&dir));
             let level = NewLevel {
                 seed,
-                generator_name: "default".into(),
-                generator_options: String::new(),
-                game_type: 0,
-                map_features: true,
+                generator_name: type_key.into(),
+                generator_options: s.generator_settings.clone(),
+                game_type: s.game_mode_id(),
+                map_features: s.generate_structures,
                 spawn: started.spawn,
-                level_name: "world".into(),
+                level_name: world_name.clone(),
                 hardcore: false,
                 allow_commands: false,
                 last_played: 0,
+                size_on_disk: 0,
             };
             (world, level)
         }
@@ -354,9 +384,16 @@ difficulty=1
     // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
     world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
     world.init_weather_and_darkness();
-    // (`MinecraftServer.setDifficulty`: `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)` on every world; the Nether and
-    // the End made below copy the overworld's flags)
-    world.set_allowed_mob_spawns(monsters, true);
+    // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
+    // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
+    if level.hardcore {
+        world.difficulty = 3;
+        world.set_allowed_mob_spawns(true, true);
+    } else {
+        world.difficulty = s.difficulty;
+        world.set_allowed_mob_spawns(monsters, s.spawn_animals);
+    }
+    world.pvp = s.pvp;
     let mut server = Server::new(world, view, max, spawn_protection);
     // the Nether: its Randoms are unseeded in the original
     server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
@@ -373,10 +410,6 @@ difficulty=1
     if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
         server.net().test_panic_tick = v.parse().ok();
     }
-    server.world.pvp = pvp;
-    if let Some(d) = difficulty {
-        server.world.difficulty = d;
-    }
     // the commands: the operators / ban lists / white list files, the level's default game mode, the English text of the console
     {
         let net = server.net();
@@ -390,6 +423,10 @@ difficulty=1
         net.save_ops();
         net.default_game_mode = level.game_type;
         net.hardcore = level.hardcore;
+        net.op_level = s.op_permission_level;
+        // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
+        net.enforce_whitelist = s.white_list;
+        net.properties = Some(props);
         if let Some(lang) = load_lang(jar.as_deref()) {
             net.lang = lang;
         } else {

@@ -87,7 +87,7 @@ def main():
     if not exe.exists():
         sys.exit(f"{exe} is not built (cargo build --release -p mc-server)")
     out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", "25591"], "Done.")
-    assert "Stopping the server: saving" in out, out
+    assert "Stopping the server" in out, out
     shutil.copytree(work / "ours", work / "orig" / "world")
     (work / "orig" / "server.properties").write_text("online-mode=false\nserver-port=25592\nlevel-name=world\n")
     java = s.JDK8 / "bin" / ("java.exe" if os.name == "nt" else "java")

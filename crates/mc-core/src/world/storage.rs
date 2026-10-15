@@ -15,6 +15,8 @@ pub(super) type TickIndex = crate::pos_hash::ChunkMap<Vec<crate::chunk::TickEntr
 const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
 /// Chunks with |cx| and |cz| below this have `cx * 16 - 2 .. cx * 16 + 16` without wrapping.
 const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
+/// `RegionIo.getRegionFile`: with this many files open, all are closed.
+const MAX_OPEN_REGIONS: usize = 256;
 
 /// The region files of one dimension's directory.
 pub struct RegionStorage {
@@ -46,14 +48,84 @@ impl RegionStorage {
         self.dir.join("region").join(format!("r.{rx}.{rz}.mca"))
     }
 
-    fn region(&mut self, cx: i32, cz: i32) -> &mut RegionFile<MemFile> {
+    /// The region file of chunk (cx, cz), opened (from disk, in memory) on first use; `None` when the file is damaged the way
+    /// `new RegionFile(file)` throws a runtime exception for (a sector table pointing outside the file, ...). The original
+    /// does not cache a file whose constructor threw: `ServerChunkCache.loadChunkFromStorage` catches the exception, prints
+    /// it and generates the chunk; a save of a chunk of that region fails with the same exception, is printed and drops
+    /// the chunk. The file on disk is never touched (it is not in the map, so nothing flushes it).
+    ///
+    /// A file that cannot be read for another reason than not existing (a sharing violation by a backup tool or an
+    /// antivirus, a permission error) is NOT an empty region: the next flush would overwrite the real file with a new one.
+    /// The original's `RandomAccessFile` either opens the file or the write throws; this panics (the server stops, with the
+    /// reason) instead of losing the region.
+    ///
+    /// `RegionIo.getRegionFile`: with 256 files open, they are all closed (here: written when changed, then dropped).
+    fn region(&mut self, cx: i32, cz: i32) -> Option<&mut RegionFile<MemFile>> {
         let key = (cx >> 5, cz >> 5);
         if !self.regions.contains_key(&key) {
-            let bytes = std::fs::read(self.path(key.0, key.1)).unwrap_or_default();
-            let r = RegionFile::open(MemFile::new(bytes), Box::new(now_secs)).expect("a readable region file");
-            self.regions.insert(key, r);
+            if self.regions.len() >= MAX_OPEN_REGIONS {
+                self.close_all_regions();
+            }
+            let path = self.path(key.0, key.1);
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => panic!(
+                    "cannot read the region file {}: {e}. Not treating it as an empty region (the next save would overwrite it); \
+                     close what holds the file (backup, antivirus, sync tool) and start again",
+                    path.display()
+                ),
+            };
+            match RegionFile::open(MemFile::new(bytes), Box::new(now_secs)) {
+                Ok(r) => {
+                    self.regions.insert(key, r);
+                }
+                Err(e) => {
+                    eprintln!("java.lang.{}: the region file {} is damaged (its chunks are not loaded and nothing is written to it)", e.java_class(), path.display());
+                    return None;
+                }
+            }
         }
-        self.regions.get_mut(&key).unwrap()
+        self.regions.get_mut(&key)
+    }
+
+    /// `RegionIo.flush()`: every region file closed. Ours are in memory, so the changed ones are written first (and stay open
+    /// when that fails); reopening one reads the file just written, the same bytes the original's `RandomAccessFile` holds.
+    fn close_all_regions(&mut self) {
+        let _ = std::fs::create_dir_all(self.dir.join("region"));
+        // (a key that is changed but not open - its write is just being made or queued - stays changed)
+        for key in self.dirty.iter().copied().filter(|k| self.regions.contains_key(k)).collect::<Vec<_>>() {
+            match self.write_region(key) {
+                Ok(()) => {
+                    self.dirty.remove(&key);
+                }
+                Err(e) => eprintln!("Saving the region file {} failed: {e}", self.path(key.0, key.1).display()),
+            }
+        }
+        let dirty = &self.dirty;
+        self.regions.retain(|k, _| dirty.contains(k));
+    }
+
+    /// Writes one region file: to `<file>.tmp` first, then renamed over the original, so a crash or a full disk in the middle of
+    /// the write leaves the old file whole (the bytes are the same as a direct write).
+    fn write_region(&self, key: (i32, i32)) -> std::io::Result<()> {
+        use std::io::Write;
+        let Some(r) = self.regions.get(&key) else { return Ok(()) };
+        let path = self.path(key.0, key.1);
+        let mut tmp_name = path.file_name().expect("a region file name").to_os_string();
+        tmp_name.push(".tmp");
+        let tmp = path.with_file_name(tmp_name);
+        let result = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&r.file().data)?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 
     /// The chunk's root compound (`{Level: ...}`), if the region file has it.
@@ -67,14 +139,14 @@ impl RegionStorage {
                 return r;
             }
         }
-        let r = self.region(cx, cz);
+        let r = self.region(cx, cz)?;
         let s = r.chunk_stream(cx & 31, cz & 31)?;
         s.read_nbt().ok().map(|n| n.compound)
     }
 
     /// Whether the region file has the chunk (opens the region in memory, as a read would; nothing is written).
     pub fn has_chunk(&mut self, cx: i32, cz: i32) -> bool {
-        self.region(cx, cz).has_chunk(cx & 31, cz & 31).unwrap_or(false)
+        self.region(cx, cz).is_some_and(|r| r.has_chunk(cx & 31, cz & 31).unwrap_or(false))
     }
 
     /// Writes the chunk's root compound.
@@ -91,7 +163,10 @@ impl RegionStorage {
             }
             return;
         }
-        self.region(cx, cz).write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk");
+        match self.region(cx, cz) {
+            Some(r) => r.write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk"),
+            None => eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged"),
+        }
     }
 
     /// The layer's region IO, made on first use (None: the layer is off).
@@ -117,7 +192,12 @@ impl RegionStorage {
     #[cfg(feature = "perf-layer")]
     fn apply_write(&mut self, cx: i32, cz: i32, compressed: &[u8]) {
         let key = (cx >> 5, cz >> 5);
-        let r = self.region(cx, cz);
+        // (the region may have been closed since the write was queued: it is written again)
+        self.dirty.insert(key);
+        let Some(r) = self.region(cx, cz) else {
+            eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged");
+            return;
+        };
         let old = r.location(cx & 31, cz & 31).unwrap_or(0);
         r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
         let new = r.location(cx & 31, cz & 31).unwrap_or(0);
@@ -150,7 +230,7 @@ impl RegionStorage {
             return;
         }
         self.apply_pending(Some((cx >> 5, cz >> 5)));
-        let r = self.region(cx, cz);
+        let Some(r) = self.region(cx, cz) else { return };
         let loc = r.location(cx & 31, cz & 31).unwrap_or(0);
         if loc == 0 {
             return;
@@ -166,7 +246,8 @@ impl RegionStorage {
         self.io.as_ref().map(|io| io.stats())
     }
 
-    /// Writes the changed region files to disk.
+    /// Writes the changed region files to disk (each through a temporary file, see `write_region`). Every file is tried; the
+    /// ones that failed stay changed, and the first error is returned.
     pub fn flush(&mut self) -> std::io::Result<()> {
         #[cfg(feature = "perf-layer")]
         self.apply_pending(None);
@@ -174,11 +255,18 @@ impl RegionStorage {
             return Ok(());
         }
         std::fs::create_dir_all(self.dir.join("region"))?;
-        for key in std::mem::take(&mut self.dirty) {
-            let data = self.regions[&key].file().data.clone();
-            std::fs::write(self.path(key.0, key.1), data)?;
+        let mut first_error = None;
+        for key in self.dirty.iter().copied().collect::<Vec<_>>() {
+            match self.write_region(key) {
+                Ok(()) => {
+                    self.dirty.remove(&key);
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -674,5 +762,146 @@ mod tests {
         w.restore_scheduled_tick(crate::chunk::TickEntry { priority: i32::MIN, ..t });
         assert!(!w.tick_buckets_usable(0, 0));
         check_all(&w);
+    }
+}
+
+#[cfg(test)]
+mod region_safety {
+    //! Region files on disk: unreadable and damaged files are never treated as empty ones that a save then overwrites,
+    //! a write goes through a temporary file, and at most `MAX_OPEN_REGIONS` files are held (`RegionIo`).
+    use super::*;
+    use crate::chunk::Chunk;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mc-regions-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn root(cx: i32, cz: i32) -> NbtCompound {
+        let level = Chunk::empty(cx, cz).write_nbt(0, true, &[]);
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        root
+    }
+
+    fn xpos(root: &NbtCompound) -> i32 {
+        match root.get_compound("Level").and_then(|l| l.get("xPos")) {
+            Some(Nbt::Int(v)) => *v,
+            other => panic!("xPos: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_region_file_is_an_empty_region() {
+        let dir = scratch("missing");
+        let mut s = RegionStorage::new(&dir);
+        assert!(s.read(3, 4).is_none());
+        assert!(!s.has_chunk(3, 4));
+        // nothing was written by looking
+        assert!(!dir.join("region").exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot read the region file")]
+    fn an_unreadable_region_file_stops_instead_of_becoming_an_empty_region() {
+        let dir = scratch("unreadable");
+        // a directory where the file should be: reading it fails with something other than "not found"
+        std::fs::create_dir_all(dir.join("region").join("r.0.0.mca")).unwrap();
+        let mut s = RegionStorage::new(&dir);
+        let _ = s.read(0, 0);
+    }
+
+    #[test]
+    fn a_flush_goes_through_a_temporary_file_and_keeps_the_old_file_when_it_fails() {
+        let dir = scratch("atomic");
+        let mut s = RegionStorage::new(&dir);
+        s.write(1, 2, &root(1, 2));
+        s.flush().unwrap();
+        let file = dir.join("region").join("r.0.0.mca");
+        let first = std::fs::read(&file).unwrap();
+        assert_eq!(first, s.regions[&(0, 0)].file().data, "the file is the region's bytes");
+        assert!(!dir.join("region").join("r.0.0.mca.tmp").exists(), "no temporary file is left");
+        // the temporary name is taken by a directory: the write fails, the real file is not touched, the region stays changed
+        std::fs::create_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
+        s.write(5, 6, &root(5, 6));
+        assert!(s.flush().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        std::fs::remove_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
+        s.flush().unwrap();
+        let second = std::fs::read(&file).unwrap();
+        assert_ne!(second, first);
+        // a new storage reads both chunks back
+        let mut again = RegionStorage::new(&dir);
+        assert_eq!(xpos(&again.read(1, 2).unwrap()), 1);
+        assert_eq!(xpos(&again.read(5, 6).unwrap()), 5);
+    }
+
+    #[test]
+    fn a_damaged_region_file_loads_no_chunks_and_is_never_overwritten() {
+        let dir = scratch("damaged");
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        // a sector table whose first entry points at sector -1: `ArrayIndexOutOfBoundsException` in `new RegionFile`
+        let mut bytes = vec![0u8; 8192];
+        bytes[..4].copy_from_slice(&0xFFFF_FF01u32.to_be_bytes());
+        let file = dir.join("region").join("r.0.0.mca");
+        std::fs::write(&file, &bytes).unwrap();
+        let mut s = RegionStorage::new(&dir);
+        assert!(s.read(0, 0).is_none());
+        assert!(!s.has_chunk(0, 0));
+        // a save of a chunk of that region is dropped (as the original's throws and prints), the file stays as it is
+        s.write(1, 1, &root(1, 1));
+        s.flush().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(s.read(1, 1).is_none());
+        // the other regions work
+        s.write(40, 0, &root(40, 0));
+        s.flush().unwrap();
+        assert_eq!(xpos(&s.read(40, 0).unwrap()), 40);
+    }
+
+    #[test]
+    fn at_most_256_regions_are_held_and_nothing_changed_is_lost() {
+        let dir = scratch("evict");
+        let mut s = RegionStorage::new(&dir);
+        // 300 regions, written but not flushed: the 257th open file closes them all (writing the changed ones)
+        for i in 0..300 {
+            s.write(i * 32, 0, &root(i * 32, 0));
+            assert!(s.regions.len() <= MAX_OPEN_REGIONS, "{} regions held", s.regions.len());
+        }
+        for i in 0..300 {
+            let r = s.read(i * 32, 0).unwrap_or_else(|| panic!("region {i} lost its chunk"));
+            assert_eq!(xpos(&r), i * 32);
+            assert!(s.regions.len() <= MAX_OPEN_REGIONS);
+        }
+        s.flush().unwrap();
+        let files = std::fs::read_dir(dir.join("region")).unwrap().count();
+        assert_eq!(files, 300, "one file per region, no temporary files");
+        let mut again = RegionStorage::new(&dir);
+        for i in 0..300 {
+            assert_eq!(xpos(&again.read(i * 32, 0).unwrap()), i * 32);
+        }
+    }
+
+    #[test]
+    fn closing_and_reopening_a_region_gives_the_same_bytes() {
+        // the same writes with and without a close in between: identical files
+        let write_all = |dir: &PathBuf, close_between: bool| {
+            let mut s = RegionStorage::new(dir);
+            for (i, (cx, cz)) in [(0, 0), (1, 0), (0, 1), (31, 31), (1, 0), (2, 2)].into_iter().enumerate() {
+                s.write(cx, cz, &root(cx, cz));
+                if close_between && i % 2 == 1 {
+                    s.close_all_regions();
+                }
+            }
+            s.flush().unwrap();
+            std::fs::read(dir.join("region").join("r.0.0.mca")).unwrap()
+        };
+        let (a, b) = (scratch("same-a"), scratch("same-b"));
+        let (ra, rb) = (write_all(&a, false), write_all(&b, true));
+        // (the save times come from the clock: compare the sector table and the sectors, not the times)
+        assert_eq!(ra.len(), rb.len());
+        assert_eq!(ra[..4096], rb[..4096]);
+        assert_eq!(ra[8192..], rb[8192..]);
     }
 }
