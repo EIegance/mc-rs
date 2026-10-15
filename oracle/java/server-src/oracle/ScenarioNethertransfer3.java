@@ -17,7 +17,7 @@ import net.minecraft.world.World;
  */
 final class ScenarioNethertransfer3 extends ScenarioNether {
     static final int[][] SCRIPT = {
-        // kind, extra, flying (1: starts 1.4 blocks south of the portal plane and flies in, -z)
+        // kind, extra, flying (1: starts 0.4 blocks north of the portal plane and flies in, +z)
         {11, 0, 1}, {14, 0, 1}, {16, 16385, 1}, {17, 0, 1}, {7, 0, 1}, {10, 0, 1}, {2, 3, 0}, {41, 0, 0}, {42, 0, 0}, {22, 0, 0}, {21, 12, 0},
     };
 
@@ -26,8 +26,8 @@ final class ScenarioNethertransfer3 extends ScenarioNether {
     }
 
     void make(Ctx c, int kind, int extra, boolean flying) {
-        double x = cx + 0.5, y = py + (flying ? 1.5 : 0.1), z = flying ? cz + 1.4 : cz + 0.5;
-        double vx = 0.0, vy = 0.0, vz = flying ? (kind == 10 ? -1.0 : -0.25) : 0.0;
+        double x = cx + 0.5, y = py + (flying ? 1.5 : 0.1), z = flying ? cz - 0.4 : cz + 0.5;
+        double vx = 0.0, vy = 0.0, vz = flying ? (kind == 10 ? 1.0 : 0.25) : 0.0;
         World w = c.world;
         Entity e;
         switch (kind) {
