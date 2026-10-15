@@ -3335,3 +3335,44 @@ a bobber of the table with the thrower as a pointer (an id lookup in `View.throw
 **Open.** The client plays none of its own sounds for ticked projectiles / bobbers (the splash of entering water, `random.splash` of a bite,
 the step sounds: collected and dropped, as for the arrows); a bobber hooking a client boat is not modelled (`hookedEntity` is read only on a server);
 `FishingBobberEntity` in a nether portal on the client only flags.
+
+## D252: kill pass for the D228-D240 mutation survivors (D241 files)
+
+**What.** The survivors of `docs/MUTANTS_VM.md` (D227-D240 backlog) that were worrying are killed or explained; details per mutant in that file's last section.
+New tests: `world::dimension::tests` (queue_end_portal_change / queue_dimension_change: direction and `dimension` field), `world::storage::chunk_tick_tests`
+(`chunk_ticks` from the buckets and from the index against the plain filter), the client test `a_dragons_wings_follow_its_climb_on_the_client`, and the oracle
+`cartdet2` (`ScenarioCartdet2`, suite `worldcartdet2`, `oracle_cartdet2`): a detector rail released with `setBlockMetadata` under a chest cart, read by a comparator.
+Mutants: `tests/mutants/D241_*.py` (subsets of the D228-D240 files plus hand-written direction swaps).
+
+**Why.** Several survivors were artefacts of the run (the D234 squid, D233 abilities, D239 bucket key, and all 17 D240 mc-core sites were killed by tests the run did not
+include); three were real gaps (D228 dimension assignment, D230 detector rail unpressed, D239 `chunk_ticks` buckets, client dragon wings).
+
+**Found on the way.**
+- `World.setBlockWithMetadata` with the same id and another metadata still calls `onRemoved` and `onAdded` (WorldChunk.setBlockWithMetadataAt), so a detector rail "released"
+  that way presses itself again at once if a cart is on it. Probes that need a silent metadata change use `setBlockMetadata` (new record `cartmeta`).
+- The stage driver replays `putlate` records before the minecart records of the tick; a scenario that needs two block edits in a given order uses `cartmeta` / `cartput`
+  (replayed in file order by `stage/carts.rs`).
+- `mutate.py --testpar` always refused its baseline (the summary line contains `failed; build`): fixed.
+
+**Alternatives.** A pure-Rust model test of the comparator instead of the oracle: rejected (no oracle behind it). Deleting the `dimension` assignment as dead code:
+rejected (vanilla sets it; `transfer_from_end` documents that the NBT copy depends on it).
+
+**Evidence.** `D241_dimension` 5/5, `D241_cartdet` 2/2 (+ `28 => 29` by oracle_cartdet), `D241_jvm_core` 4/4, `D241_jvm_server` 12/12, `D241_jvm_client` 1/1,
+`D241_squid` 1/1, `D241_abilities` 1/1; `D239_pendingticks` 16 killed incl. the bucket key and `storage.rs:227`. Regression (Oracle VM): mc-server + mc-core 451 passed, 0 failed.
+
+**Open.** The GCP VM disk was full (242 GB, other agents' targets), so everything ran on the Oracle VM; its goldens for `worldcartdet2` and 148 other suites were captured there
+(the GCP VM's `worldcartdet2` golden is from an earlier version of the scenario: recapture it before testing there). `worldnight` is non-deterministic on the Oracle VM. The client test
+`game::usage::tests::a_sandbox_throw_follows_the_original` fails on the Linux VM (not examined).
+
+## D253: per-tick entity NBT hash (`enbt`) and the comparisons that stopped growing
+
+**What.** The probe records, after every `estate` line, `enbt i:tick i:networkId l:hash` (`nenbt` Nether, `xenbt` End): FNV-1a 64 of `Entity.writeNbt` (NbtIo bytes) of every non-player entity in `world.entities` order, UUIDs zeroed at every depth, each `Modifiers` list sorted by (Operation, Name, Amount) - the original's order is a HashSet over random UUIDs and differs from run to run (the first capture was NON-DETERMINISTIC without it) -, leash knots and unsaved entities skipped (`EnbtProbe.java`). `ORACLE_ENBTFULL=<from>-<to>` also records the bytes of those ticks (`enbtfull`); `ORACLE_NOENBT=1` switches it off; `Scenario.enbt()` opts a scenario out. Rust: `compare_enbt` in `tests/common/mod.rs` (called by `compare_estates[_op]`, which now takes `&mut World`), from `entity_nbt::write_entity_riding` (+ `zero_uuids`, `canonical_modifiers`); active only when the golden has `enbt` lines; on a difference it prints the key-by-key diff (with `enbtfull`) and the port's NBT.
+
+**The probe is not free.** `writeNbt` renames the live stacks' tags ("tag": the next equipment sync resends them - `World::touch_listed_tags` replays it, like `touch_saved_tags`), takes the equipment's modifiers off the attributes and puts them on again (the saved list lacks them: `entity_nbt::without_held`), and shifts the identity-hash sequence, so the course of a long scenario is re-rolled (ticking-chunk order, spawns). Every `enbt` golden therefore differs from its older capture everywhere. Course-dependent guards moved: `Survival2` (14 lives; the first never ended: opted out with `enbt() false`), `Silverfish` (opted out: its NBT round trip needs the silverfish alive at 360), `worldleader` (d172_nbt min 2 -> 1), `farmland` (the cow's pit is no longer asserted: the packets compare it).
+
+**Fixed (the stronger comparison / recapture exposed them).** Thrown / dispensed potion keeps its stack's size (`potion_count`; the player's later changes to the shared stack are NOT followed). Arrow or thrown item hitting a primed TNT / falling block: `Entity.takeDamage` marks it damaged (velocity packet). A transferred entity keeps the portal cooldown it was just given (`portal_step`: the copy is made before the decrement). Saved Attributes lack the held tool's modifier. Wolf begging off-and-on in one tick is dirty (`begging_version`). A new tracker sees an item's / rocket's stack as it is now (merge). Reinforcements cannot spawn on the attacking player (taken out of the map in packet handling). An arrow hitting its own shooter finds him (`own`). Natural skeleton's bow goes through `mob_set_equipment` (only the projectile goal stays; the melee goal was kept, speed 1.2).
+`oracle_fly` x4: all 400 ticks, packet 38 included, estate + enbt (horse jump hashes via `horsehash`); `oracle_lightstream`: all packets, estate, enbt.
+
+**Mutants.** `tests/mutants/enbt_d203_survivors.py` (the D203 survivors): 10 killed (arrow fire 100, flame, fire resistance ...), 10 survive: the bolt's own `baseTick` (lightning.rs:156-170, a global entity with no NBT: equivalent), combat.rs:574 (the victim is a player; players have no per-tick record), fireworks %20, dragon part, fireball. Follow-up: a per-tick player NBT hash (`pnbt`).
+
+**Not ported / open.** The potion's aliasing of the player's stack; the save's modifier remove / re-add order effect on equal buckets; walk (`oracle_walk`) still compares only the player; `oracle_enddragon` ignore (D225) untouched.
