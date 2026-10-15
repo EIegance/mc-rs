@@ -521,3 +521,29 @@ Not run:
 - Note: the VM is Linux, so only the x87 branch runs; the Windows fdlibm branch is not covered by this run.
 
 Hand-written mutants in these files (not mutgen): D229 (6), D233 (4), D234 (5).
+
+### Kill pass for the survivors above (D241; mutants `tests/mutants/D241_*.py`, runs on the Oracle VM: the GCP disk was full)
+- **D228 `world/dimension.rs:209`** (the mutant that actually survived deletes `e.base_mut().dimension = to`, no direction swap): killed. The assignment is
+  unobservable through the oracles (`add_entity_id` overwrites `dimension` when the entity is added), so a unit test now pins it, with both directions
+  of the end-portal change (overworld / Nether -> End, End -> overworld) and the Nether one: `world::dimension::tests` (3 tests). `D241_dimension.py`:
+  5 / 5 killed (the deletion, the `!=` of both functions and the hand-written direction swaps).
+- **D230 `redstone.rs:1083` `& 8 > 0` -> `>= 0`**: killed by the new oracle `cartdet2` (`ScenarioCartdet2`, `oracle_cartdet2`, golden `worldcartdet2`). A chest cart
+  stands on a detector rail; the rail is released with `setBlockMetadata` (flags 2: `setBlockWithMetadata` would call `DetectorRailBlock.onAdded`, which presses it
+  again at once), and a block beside the comparator changes in the same tick. The comparator then reads 0, schedules its tick, and that tick
+  updates the lamp's neighbours: gravel hanging beside the lamp falls. The pending-tick count and the packets differ without the `& 8` test. `D241_cartdet.py`: 2 / 2
+  killed (`>= 0` and `& 9`; the `28 => 29` variant is killed by `oracle_cartdet`). New probe helpers in `CartBase` (`metaLate`, `cartPut`) and the records
+  `cartmeta` / `cartput` in `tests/stage/carts.rs` (replayed in file order with the other cart records; `putlate` is replayed before them).
+- **D239 `pending_ticks.rs:343` `>> 4` -> `>> 5` and `storage.rs:227`**: both were never run against the lib tests. `cargo test -p mc-core --lib -- pending_ticks chunk_tick_tests`
+  kills the first (the model test's bucket key); the second is killed by the new `world::storage::chunk_tick_tests` (the bucket path of `chunk_ticks` against the plain filter,
+  and the tick index). Of the 38 mutants of `D239_pendingticks.py`: 16 killed, 21 survived, 3 do not compile; the survivors are mostly in the model test's own generator
+  (they only change the random schedule it draws) plus, in the structure itself, `len == 1`, the NONE assert, the partition point and `free.push` (left, not classified one by one).
+- **D240 mc-core call sites (17)**: all killed, none was unreached: the first run only had the mc-jvm tests. `D241_jvm_core.py` (nether.rs, tree.rs; mc-core oracle_nether, nether49, features,
+  population, decorators) 4 / 4; `D241_jvm_server.py` (mining, mobs, pistons note block, the_end eye, dragon, boat rider; mc-server oracle_actions, menu, enddragon, enddragonmobs, endeye,
+  boats, zombiedoor, breed, attack, blocks2, mining, walk) 12 / 12; `client_mobs.rs:403` (the client dragon's wing) was a real survivor: new client test
+  `a_dragons_wings_follow_its_climb_on_the_client`, `D241_jvm_client.py` 1 / 1. The six mc-jvm `java_math.rs` survivors (lines 31, 50, 72, 83, 126, 143) are left.
+- **D234 squid `multiplayer` true -> false**: killed by the existing client tests (`a_squid_swims_on_the_client`, `a_squid_swims_on_the_clients_tick`), which D234's run did not include:
+  `cargo test -p client --release --bin mc-client squid` (`D241_squid.py`, 1 / 1).
+- **D233 `handler.rs:489` `&&` -> `||`**: killed by `socket_forward` (`player_abilities_flying_reaches_the_handler`): `D241_abilities.py` 1 / 1.
+- Harness: `mutate.py --testpar` never passed its baseline (testpar's summary line always contains `failed; build`); fixed (the check now applies to the cargo path only).
+- Goldens: the Oracle VM had no goldens for 148 suites (captured now; `worldnight` is not deterministic there, as before) and 9 stale ones (recaptured: naturaljockey,
+  farmland, namedkill, adventure, wolves, protect, spawnernbt, skeleton, survival). The client test `game::usage::tests::a_sandbox_throw_follows_the_original` fails on the Linux VM (not looked into).

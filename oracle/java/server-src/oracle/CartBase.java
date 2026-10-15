@@ -34,6 +34,21 @@ abstract class CartBase extends StageMode {
         c.lines.add("putlate i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta + " i:" + flags);
     }
 
+    /** A block's metadata set at any tick with {@code setBlockMetadata} (no remove / add of the block): {@code cartmeta i:tick i:x i:y i:z i:meta i:flags}. */
+    void metaLate(Ctx c, int x, int y, int z, int meta, int flags) {
+        c.world.setBlockMetadata(x, y, z, meta, flags);
+        c.lines.add("cartmeta i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:" + meta + " i:" + flags);
+    }
+
+    /**
+     * A block set at any tick, replayed in file order with {@code cartmeta} (unlike {@code putlate}, which the stage driver replays
+     * before the minecart records of the tick): {@code cartput i:tick i:x i:y i:z i:id i:meta i:flags}.
+     */
+    void cartPut(Ctx c, int x, int y, int z, int id, int meta, int flags) {
+        c.world.setBlockWithMetadata(x, y, z, id, meta, flags);
+        c.lines.add("cartput i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta + " i:" + flags);
+    }
+
     /** A redstone block (flags 3: the rails around update and take its power), at tick {@code c.i}. */
     void power(Ctx c, int x, int y, int z) {
         putLate(c, x, y, z, 152, 0, 3);
