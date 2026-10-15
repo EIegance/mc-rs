@@ -77,6 +77,7 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Mutants from a commit, mechanically: `python -I tools/scripts/mutgen.py REV -o tests/mutants/D<n>_<name>.py [--max 30]`
 - Mutation testing in parallel worktrees (below-normal priority): `python -I tools/scripts/mutate.py tests/mutants/D110_breed.py --test mc-server/oracle_breed -n 4 [--base 4]`
 - Heavy jobs on the Linux VMs (D218, docs/CLOUD.md; the PC stays free; goldens live on the VM): `python -I tools/scripts/remote.py verify REV [--vm gcp|oracle]` (prints `VERIFY OK <rev>` like verify.py; report in U:/mcwt/reports/), `remote.py test [--vm gcp] -- <testpar args>` (current work incl. uncommitted), `remote.py capture SUITE... [-j N]`, `remote.py mutate FILE --test mc-server/oracle_x [-n N]`, `remote.py status|clean|sync|attach`
+- Back up goldens (PC mirror to D:, VM platform goldens; never deletes): `python -I tools/scripts/backup_goldens.py [--vm gcp|oracle] [--dry-run] [--restore]`
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`
