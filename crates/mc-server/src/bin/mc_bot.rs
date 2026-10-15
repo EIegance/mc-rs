@@ -233,7 +233,7 @@ impl<'a> Bot<'a> {
                 self.st.server_chat += 1;
                 let t = c.message.to_string();
                 // red text = a command refused or failed; death messages mention the name
-                if t.contains("commands.") || t.starts_with("{\"") && t.contains("red") || t.contains("\u{a7}c") {
+                if t.contains("\"color\":\"red\"") || t.contains("\u{a7}c") {
                     let mut t = t;
                     t.truncate(160);
                     self.log(&format!("chat: {t}"));
