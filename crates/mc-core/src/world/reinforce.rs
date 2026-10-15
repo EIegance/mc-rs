@@ -43,13 +43,15 @@ impl World {
     /// at a random spot 7 to 40 blocks away (50 tries).
     pub(super) fn zombie_reinforcements(&mut self, m: &mut PathMob, attacker: Option<Attacker>) {
         let mut target = m.mob.attack_target;
+        // (`getWalkTarget() instanceof LivingEntity`, `source.getAttacker() instanceof LivingEntity`: the arrow of a dispenser, which
+        // is its own attacker and so the walk target of a monster it hit, is neither)
+        let nonliving = |w: &World, id: u64| attacker.is_some_and(|a| a.id == id && !a.living) || matches!(w.entity_map.get(&id), Some(e) if !matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)));
         if target.is_none() {
-            target = m.mob.walk_target;
+            target = m.mob.walk_target.filter(|&t| !nonliving(self, t));
         }
         if target.is_none() {
-            target = attacker.map(|a| a.id);
+            target = attacker.filter(|a| a.living).map(|a| a.id);
         }
-        // (every walk target and attacker of the port is a living entity)
         let Some(target) = target else { return };
         if !(self.difficulty >= 3 && (m.living.random.next_float() as f64) < m.living.reinforcement_value()) {
             return;

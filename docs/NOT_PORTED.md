@@ -100,6 +100,7 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/dragon.rs:551` - fire aspect is not ported
 - `crates/mc-core/src/world/dragon.rs:597` - a saddle used on the ender dragon is not ported
 - `crates/mc-core/src/world/golems.rs:61` - an attacker of a village that left the world before the village noticed is not ported
+- `crates/mc-core/src/world/golems.rs:120` - a villager killed by an attacker that left the world is not ported (D220)
 - `crates/mc-core/src/world/golems.rs:222` - a mob hurting {other:?} is not ported
 - `crates/mc-core/src/world/golems.rs:286` - a mob hurting a {other:?} is not ported
 - `crates/mc-core/src/world/golems.rs:382` - a golem that left the world while a villager follows it is not ported
@@ -176,17 +177,16 @@ Rows are `crates/<path>:<line>` with the current line. Tags are kept from the 20
 - `crates/mc-core/src/world/orbs.rs:14` - an experience orb changing dimension is not ported
 - `crates/mc-core/src/world/orbs.rs:64` - an experience orb entering the End is not ported
 - `crates/mc-core/src/world/projectiles.rs:147` - a throwable entering a nether portal is not ported
+- `crates/mc-core/src/world/projectiles.rs:124` - a throwable hitting an ender dragon part is not ported (D220)
 - `crates/mc-core/src/world/projectiles.rs:284` - a throwable whose thrower is gone is not ported
-- `crates/mc-core/src/world/projectiles.rs:300` - a dispensed throwable hitting a {:?} is not ported
 - `crates/mc-core/src/world/projectiles.rs:387` - an ender pearl whose thrower is gone is not ported
 - `crates/mc-core/src/world/projectiles.rs:505` - a burning arrow hitting an entity is not ported
 - `crates/mc-core/src/world/projectiles.rs:549` - an arrow shot by a player hitting a player is not ported
 - `crates/mc-core/src/world/projectiles.rs:586` - an arrow touching a nether portal is not ported
 - `crates/mc-core/src/world/projectiles.rs:587` - an arrow touching an end portal block is not ported
-- `crates/mc-core/src/world/projectiles.rs:619` - an arrow whose shooter is gone is not ported
-- `crates/mc-core/src/world/projectiles.rs:621` - an arrow without a shooter hitting a living entity is not ported
-- `crates/mc-core/src/world/projectiles.rs:669` - a creative player's arrow hitting a minecart is not ported
-- `crates/mc-core/src/world/projectiles.rs:673` - a creative player's arrow hitting a boat is not ported
+- `crates/mc-core/src/world/projectiles.rs:667` - a burning arrow hitting an ender dragon part is not ported (D220)
+- `crates/mc-core/src/world/projectiles.rs:773` - an arrow whose shooter is neither a player nor a mob is not ported (D220)
+- `crates/mc-core/src/world/projectiles.rs:776` - an arrow whose shooter is gone, with no position known, is not ported (D220)
 - `crates/mc-core/src/world/projectiles.rs:709` - an arrow hitting its own shooter in thorns armour is not ported
 - `crates/mc-core/src/world/projectiles.rs:732` - thorns damage to an arrow's shooter that is not a player or a path mob is not ported
 - `crates/mc-core/src/world/projectiles.rs:835` - a skeleton with a punch or flame bow is not ported (power is ported, D197)

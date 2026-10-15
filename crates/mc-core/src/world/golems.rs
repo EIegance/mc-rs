@@ -116,6 +116,8 @@ impl World {
                     self.villages.arena[v].update_reputation(&name, -2);
                 } else if matches!(self.entity_map.get(&a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
                     self.villages.arena[v].stop_mating();
+                } else if a.living && !self.entity_map.contains_key(&a.id) {
+                    panic!("a villager killed by an attacker that left the world is not ported");
                 }
             }
             None => {
@@ -306,7 +308,7 @@ impl World {
         ax.vil.golem_attack_ticks = 10;
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 4 });
         let amount = (7 + l.random.next_int_bounded(15)) as f32;
-        let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false };
+        let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
         let hit = self.mob_deal_damage(attacker, target, amount);
         if hit {
             if let Some(t) = self.entity_map.get_mut(&target) {

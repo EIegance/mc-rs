@@ -18,8 +18,8 @@ use mc_jvm::JavaHashMap;
 /// `DamageSource.explosion(explosion).getAttacker()`: the player who lit the TNT, else the creeper (a living source).
 fn explosion_attacker(source: Option<(u64, f64, f64)>, igniter: Option<(u64, f64, f64)>) -> Option<Attacker> {
     match igniter {
-        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true }),
-        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false }),
+        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true, living: true }),
+        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false, living: true }),
     }
 }
 

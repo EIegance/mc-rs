@@ -1652,7 +1652,9 @@ pub enum PlayerDamage {
     /// with the difficulty; exhaustion 0.3.
     /// `player`: the shooter is a player (D183: its blow is refused without pvp, it is the attacking player, a death is
     /// its kill).
-    Arrow { shooter: u64, x: f64, z: f64, player: bool },
+    /// `living`: the attacker is a `LivingEntity` (false for a dispenser's arrow, which is its own attacker: `setAttacker` does not run,
+    /// the record in the damage tracker is not a mob's).
+    Arrow { shooter: u64, x: f64, z: f64, player: bool, living: bool },
     /// `DamageSource.player(attacker)` (D183): a player's blow (`PlayerEntity.attack`): an entity damage source "player"
     /// whose attacker is the player (not scaled with the difficulty), exhaustion 0.3; the attacker's id, position and
     /// display name (the attacker may be out of the entity map while it acts) and the display name of the stack it holds when
@@ -1778,6 +1780,11 @@ impl PlayerDamage {
         }
     }
 
+    /// `source.getAttacker() instanceof LivingEntity`.
+    pub fn attacker_living(self) -> bool {
+        !matches!(self, PlayerDamage::Arrow { living: false, .. })
+    }
+
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
         matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true })
@@ -1856,8 +1863,10 @@ impl World {
         p.living.damaged_swing_dir = 0.0;
         // setAttacker(the attacking mob, or an arrow's shooter): a mob is not a player (no hit timer)
         if let Some(a) = source.attacker() {
-            p.living.attacker = Some(a);
-            p.living.last_attacked_time = p.base.ticks;
+            if source.attacker_living() {
+                p.living.attacker = Some(a);
+                p.living.last_attacked_time = p.base.ticks;
+            }
             // a player attacker: the hit timer and the attacking player
             if source.attacker_is_player() {
                 p.living.player_hit_timer = 100;

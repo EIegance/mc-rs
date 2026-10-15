@@ -556,7 +556,7 @@ impl World {
             knockback += 1;
         }
         if dmg > 0.0 {
-            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
             // (the player is out of the map while its packet is handled; the dragon must find it there)
             self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
             let hit = self.dragon_part_take_damage(id, part, DragonDamage::Player(attacker), dmg);

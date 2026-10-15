@@ -649,6 +649,10 @@ pub struct World {
     /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
+    /// The display names of the mobs and players that left the world (their objects stay named).
+    pub(super) removed_names: HashMap<u64, &'static str>,
+    /// `getEyeHeight()` of the entities that left the world (0 for what is not a living entity).
+    pub(super) removed_eyes: HashMap<u64, f32>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -820,6 +824,8 @@ impl World {
             player_names: HashMap::new(),
             killer_random: None,
             removed_positions: HashMap::new(),
+            removed_names: HashMap::new(),
+            removed_eyes: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

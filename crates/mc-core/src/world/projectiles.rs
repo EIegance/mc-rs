@@ -121,6 +121,7 @@ impl World {
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(t.base.id), &area) {
+            assert!(super::dragon::dragon_part_of(id).is_none(), "a throwable hitting an ender dragon part is not ported");
             let e = &self.entity_map[&id];
             if !e.has_collision() {
                 continue;
@@ -281,11 +282,11 @@ impl World {
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return };
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
             // a thrower that died keeps its last position
             _ => match self.removed_positions.get(&tid) {
-                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false },
+                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false, living: true },
                 None => panic!("a throwable whose thrower is gone is not ported"),
             },
         });
@@ -294,6 +295,8 @@ impl World {
                 self.player_take_damage(p, super::mining::PlayerDamage::Thrown { player: attacker.is_some_and(|a| a.player) }, 0.0);
             }
             Entity::PathMob(m) => {
+                // `DamageSource.thrown(..)` is a `ProjectileDamageSource` (setProjectile): an enderman teleports instead
+                m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
                 if matches!(m.kind, MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::Squid) {
                     if m.kind != MobKind::Squid {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
@@ -302,13 +305,28 @@ impl World {
                     }
                     Self::living_take_damage_from(self, &mut m.base, &mut m.living, 0.0, false, false, None, attacker);
                 } else {
-                    let a = attacker.unwrap_or_else(|| panic!("a dispensed throwable hitting a {:?} is not ported", m.kind));
-                    // SnowballEntity.onCollision: 3 damage to a blaze, else 0
+                    // SnowballEntity.onCollision: 3 damage to a blaze, else 0 (no thrower when dispensed: no attacker)
                     let amount = if kind == ThrownKind::Snowball && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
-                    self.pathmob_take_damage(m, a, amount);
+                    self.pathmob_take_damage_src(m, attacker, amount, false);
                 }
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => {}
+            // BatEntity.takeDamage: a roosting bat wakes; then LivingEntity.takeDamage at 0 damage
+            Entity::Bat(b) => {
+                b.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
+                Self::living_take_damage_from(self, &mut b.base, &mut b.living, 0.0, false, false, Some(&mut b.roosting), attacker);
+            }
+            // MinecartEntity.takeDamage(thrown, 0): as a boat's below
+            Entity::Minecart(m) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
+                Some(tid) => {
+                    let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
+                    self.minecart_take_damage(m, 0.0, Some(&mut tp));
+                    self.entity_map.insert(tid, Entity::Player(tp));
+                }
+                None => {
+                    self.minecart_take_damage(m, 0.0, None);
+                }
+            },
             // BoatEntity.takeDamage(thrown, 0): the swing and the damage timer; the thrower is the attacker, so a creative
             // player's boat breaks at once (no item). The thrower is out of the map while the boat is hurt (a rider
             // among them is remounted through it, as vanilla's `rider.startRiding`).
@@ -473,12 +491,19 @@ impl World {
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(a.base.id), &area) {
-            let e = &self.entity_map[&id];
-            if !e.has_collision() || (Some(id) == a.shooter && a.in_air_ticks < 5) {
-                continue;
-            }
+            // (an ender dragon's part: `EnderDragonPart.hasCollision()` is true, the box is its own)
+            let shape = match super::dragon::part_shape(self, id) {
+                Some((shape, _)) => shape,
+                None => {
+                    let e = &self.entity_map[&id];
+                    if !e.has_collision() || (Some(id) == a.shooter && a.in_air_ticks < 5) {
+                        continue;
+                    }
+                    e.base().shape
+                }
+            };
             let g = 0.3f32 as f64;
-            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
@@ -490,7 +515,7 @@ impl World {
         // at all - the block hit of that tick is dropped with it
         let mut block_hit = block_hit;
         if let Some(hid) = hit_entity {
-            if let Entity::Player(p) = &self.entity_map[&hid] {
+            if let Some(Entity::Player(p)) = self.entity_map.get(&hid) {
                 // (`this.shooter instanceof PlayerEntity && !shooter.canAttack(target)`: ServerPlayerEntity.canAttack is
                 // false without pvp; no scoreboard teams exist)
                 let shooter_player = a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(_))));
@@ -636,6 +661,16 @@ impl World {
     /// The source's attacker is the shooter: a player target takes it as `PlayerDamage::Arrow` (not scaled with the
     /// difficulty - the source entity is the arrow - , knocked back away from the shooter).
     fn arrow_damage_entity(&mut self, a: &crate::entity::ArrowEntity, hid: u64, amount: f32) -> bool {
+        // `EnderDragonPart.takeDamage` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always true; only a player's arrow
+        // (the source's attacker is a player) goes on to hurt the dragon. The part is no `LivingEntity`: no stuck arrow.
+        if let Some((did, part)) = super::dragon::dragon_part_of(hid) {
+            assert!(!(a.base.on_fire_timer > 0 || a.base.fire_flag), "a burning arrow hitting an ender dragon part is not ported");
+            let source = match self.arrow_attacker(a) {
+                at if at.player => super::dragon::DragonDamage::Player(at),
+                _ => super::dragon::DragonDamage::Other,
+            };
+            return self.dragon_part_take_damage(did, part, source, amount);
+        }
         // (a player stays in the map while it is hurt - its death drops items, which the tracker places by the players'
         // positions - and the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_) | Entity::Minecart(_) | Entity::Boat(_)));
@@ -645,18 +680,11 @@ impl World {
         if (a.base.on_fire_timer > 0 || a.base.fire_flag) && !matches!(&t, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Enderman) {
             Self::entity_set_on_fire_for_ent(&mut t, 5);
         }
-        let attacker = |w: &World| match a.shooter {
-            Some(sid) => match w.entity_map.get(&sid) {
-                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true },
-                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false },
-                _ => panic!("an arrow whose shooter is gone is not ported"),
-            },
-            None => panic!("an arrow without a shooter hitting a living entity is not ported"),
-        };
+        let attacker = |w: &World| w.arrow_attacker(a);
         let took = match &mut t {
             Entity::Player(p) => {
                 let at = attacker(self);
-                let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player }, amount);
+                let took = self.player_take_damage(p, super::mining::PlayerDamage::Arrow { shooter: at.id, x: at.x, z: at.z, player: at.player, living: at.living }, amount);
                 if took {
                     p.living.stuck_arrows = ((p.living.stuck_arrows + 1) as i8) as i32;
                     Self::arrow_punch(a, &mut p.base);
@@ -693,14 +721,30 @@ impl World {
             }
             Entity::FallingBlock(_) | Entity::PrimedTnt(_) => false,
             // MinecartEntity / BoatEntity.takeDamage(arrow source, amount): the shooter's creative mode would break it at once
-            Entity::Minecart(m) => {
-                assert!(!a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(p)) if p.abilities.creative_mode)), "a creative player's arrow hitting a minecart is not ported");
-                self.minecart_take_damage(m, amount, None)
-            }
-            Entity::Boat(b) => {
-                assert!(!a.shooter.is_some_and(|s| matches!(self.entity_map.get(&s), Some(Entity::Player(p)) if p.abilities.creative_mode)), "a creative player's arrow hitting a boat is not ported");
-                self.boat_take_damage(b, amount, None)
-            }
+            // (the attacker is the shooter: a creative player breaks it at once, without a drop for a boat or a minecart that
+            // has a name; the shooter is in the map, a copy of it is the attacker and is put back)
+            Entity::Minecart(m) => match a.shooter.and_then(|s| match self.entity_map.get(&s) {
+                Some(Entity::Player(p)) => Some((s, (**p).clone())),
+                _ => None,
+            }) {
+                Some((sid, mut sp)) => {
+                    let took = self.minecart_take_damage(m, amount, Some(&mut sp));
+                    self.entity_map.insert(sid, Entity::Player(Box::new(sp)));
+                    took
+                }
+                None => self.minecart_take_damage(m, amount, None),
+            },
+            Entity::Boat(b) => match a.shooter.and_then(|s| match self.entity_map.get(&s) {
+                Some(Entity::Player(p)) => Some((s, (**p).clone())),
+                _ => None,
+            }) {
+                Some((sid, mut sp)) => {
+                    let took = self.boat_take_damage(b, amount, Some(&mut sp));
+                    self.entity_map.insert(sid, Entity::Player(Box::new(sp)));
+                    took
+                }
+                None => self.boat_take_damage(b, amount, None),
+            },
             // DecorationEntity.takeDamage(arrow source): the shooter is the attacker (a player's creative mode drops nothing)
             Entity::Hanging(h) => {
                 let creative = a.shooter.and_then(|s| match self.entity_map.get(&s) {
@@ -713,6 +757,24 @@ impl World {
         };
         self.entity_map.insert(hid, t);
         took
+    }
+
+    /// `source.getAttacker()` of `DamageSource.arrow(arrow, shooter)`: the shooter (a player or a mob; a shooter that left the world
+    /// is still the arrow's object, at the place it was removed from), and the arrow itself when it has none
+    /// (`DamageSource.arrow(this, this)`: a dispenser's arrow; not a living entity, so `setAttacker` does not run for it).
+    pub(super) fn arrow_attacker(&self, a: &crate::entity::ArrowEntity) -> Attacker {
+        let Some(sid) = a.shooter else {
+            return Attacker { id: a.base.id, x: a.base.x, y: a.base.y, z: a.base.z, player: false, living: false };
+        };
+        match self.entity_map.get(&sid) {
+            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
+            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+            Some(_) => panic!("an arrow whose shooter is neither a player nor a mob is not ported"),
+            None => match self.removed_positions.get(&sid) {
+                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true },
+                None => panic!("an arrow whose shooter is gone, with no position known, is not ported"),
+            },
+        }
     }
 
     /// `if (punchLevel > 0) { f = sqrt(vx * vx + vz * vz); if (f > 0) victim.addVelocity(vx * punch * 0.6F / f, 0.1, vz * punch * 0.6F / f) }`
@@ -755,7 +817,7 @@ impl World {
             }
             Some(Entity::PathMob(_)) => {
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&sid) else { unreachable!() };
-                let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player };
+                let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player, living: true };
                 self.pathmob_take_damage_src(&mut m, Some(atk), d as f32, false);
                 self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
                 self.entity_map.insert(sid, Entity::PathMob(m));
