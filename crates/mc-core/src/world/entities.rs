@@ -556,7 +556,7 @@ impl World {
             let b = e.base();
             b.x.is_nan() || b.y.is_nan() || b.z.is_nan()
         };
-        assert!(!nan, "an entity position became NaN: {}", format!("{:?} prev {} {} {} v {} {} {}", std::mem::discriminant(&*e), e.base().prev_x, e.base().prev_y, e.base().prev_z, e.base().velocity_x, e.base().velocity_y, e.base().velocity_z));
+        assert!(!nan, "an entity position became NaN: {}", format!("{:?} prev {} {} {} v {} {} {}", std::mem::discriminant(&e), e.base().prev_x, e.base().prev_y, e.base().prev_z, e.base().velocity_x, e.base().velocity_y, e.base().velocity_z));
         let b = e.base_mut();
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
