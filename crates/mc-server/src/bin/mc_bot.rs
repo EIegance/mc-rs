@@ -369,7 +369,7 @@ impl<'a> Bot<'a> {
             self.yaw = self.rng.gen_range(0.0..360.0);
             self.pitch = self.rng.gen_range(-20.0..40.0);
         }
-        if self.hold == 0 && walking && self.walk_left % 10 == 0 {
+        if self.hold == 0 && self.tick % 10 == 0 {
             // probe: one gravity step; a correction (packet 13) means ground
             self.y -= 0.0784;
             self.probe = 1;
