@@ -285,6 +285,11 @@ impl Net {
             new
         });
         old.base_mut().removed = true;
+        // the rest of the old object's tick runs in the End (`changeDimension` returns into the middle of its move); ported for
+        // the rocket (its launch sound at age 0)
+        if let Entity::Firework(f) = &mut old {
+            world.firework_tail(f);
+        }
         if let Some(id) = added {
             world.entity_map.insert(id, old);
         }

@@ -122,6 +122,12 @@ impl World {
         if hurt {
             f.base.damaged = true;
         }
+        self.firework_tail(f);
+    }
+
+    /// What `FireworksEntity.tick` does after its move: the angles from the velocity, the launch sound at age 0, the age. It also
+    /// runs on the removed old rocket in the End after `changeDimension(1)` (see `Net::transfer_to_end`).
+    pub fn firework_tail(&mut self, f: &mut FireworkEntity) {
         let h = (f.base.velocity_x * f.base.velocity_x + f.base.velocity_z * f.base.velocity_z).sqrt() as f32;
         f.base.yaw = (mc_jvm::strict_trig::atan2(f.base.velocity_x, f.base.velocity_z) * 180.0 / PI_F) as f32;
         f.pitch = (mc_jvm::strict_trig::atan2(f.base.velocity_y, h as f64) * 180.0 / PI_F) as f32;
