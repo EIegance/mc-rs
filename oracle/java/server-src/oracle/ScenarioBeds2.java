@@ -9,7 +9,7 @@ import net.minecraft.util.math.MathHelper;
  * i:tick l:dayTime} (read by hand, not replayed). The probe is an operator through the console; no second player.
  */
 final class ScenarioBeds2 extends CmdBase {
-    static final int SET_AT = 190;
+    static final int SET_AT = 111;
 
     boolean secondPlayer() {
         return false;
