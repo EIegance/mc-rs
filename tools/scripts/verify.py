@@ -4,12 +4,21 @@ verify.py - the pre-merge check of a commit, on a snapshot of it: a worktree at 
 target directory, the whole test suite in parallel for the profiles checked and release (testpar.py), and clippy.
 The main tree stays free for editing while it runs.
 
+Optional passes (off by default, so the default time does not change). Each runs only when the passes before it were green:
+  --perf-layer   the performance layer (PERF.md): testpar --profile release with mc-server/perf-layer and
+                 client/perf-layer, then clippy --all-targets with the same features (separate target dirs)
+  --export       vanilla-export purity (hard rule 3): the snapshot's mc_serve writes a world and the ORIGINAL server loads
+                 and re-saves it (check_world_export.py --exe)
+  --no-clippy    skips every clippy pass (default and perf-layer)
+
 Usage:
   python -I tools/scripts/verify.py [REV]          default HEAD
   python -I tools/scripts/verify.py REV --no-clippy -k oracle_breed
+  python -I tools/scripts/verify.py REV --perf-layer --export
 
 Writes U:/mcwt/reports/verify-<short rev>.txt (+ .json); prints "VERIFY OK <rev>" or "VERIFY FAILED <rev>" last.
 """
+import os
 import subprocess
 import sys
 import time
@@ -19,12 +28,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testpar  # noqa: E402
 import worktree  # noqa: E402
 
+PERF_FEATURES = ("mc-server/perf-layer", "client/perf-layer")
+OWN_FLAGS = ("--no-clippy", "--perf-layer", "--export")
+
+
+def run_clippy(d, args, target, label):
+    """cargo clippy <args> with -D warnings in the snapshot d; prints the complaints; True when clean."""
+    env = testpar.cargo_env()
+    p = subprocess.run([testpar.cargo_exe(env), "clippy", *args, "--target-dir", str(target), "--", "-D", "warnings"],
+                       cwd=d, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    ok = p.returncode == 0
+    if not ok:
+        print(p.stdout[-3000:] + p.stderr[-3000:])
+    print(f"[verify] {label} {'clean' if ok else 'FAILED'}", flush=True)
+    return ok
+
+
+def export_check(d, target):
+    """Vanilla-export purity (hard rule 3) on the snapshot: its release mc_serve builds a world, the original server
+    loads and re-saves it (tools/scripts/check_world_export.py). True when it passes."""
+    env = testpar.cargo_env()
+    exe = target / "release" / ("mc_serve.exe" if os.name == "nt" else "mc_serve")
+    p = subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "mc-server", "--target-dir", str(target)],
+                       cwd=d, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        print(p.stdout[-3000:] + p.stderr[-3000:])
+        print("[verify] export FAILED (mc_serve did not build)", flush=True)
+        return False
+    p = subprocess.run([sys.executable, "-I", str(d / "tools" / "scripts" / "check_world_export.py"), "--exe", str(exe)],
+                       cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    print(p.stdout[-3000:] + p.stderr[-2000:])
+    ok = p.returncode == 0
+    print(f"[verify] export {'clean' if ok else 'FAILED'}", flush=True)
+    return ok
+
 
 def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__)
+        return 0
     rev = argv[0] if argv and not argv[0].startswith("-") else "HEAD"
     rest = argv[1:] if argv and not argv[0].startswith("-") else argv
     clippy = "--no-clippy" not in rest
-    rest = [a for a in rest if a != "--no-clippy"]
+    perf = "--perf-layer" in rest
+    export = "--export" in rest
+    rest = [a for a in rest if a not in OWN_FLAGS]
     commit = worktree.rev_parse(rev)
     short = commit[:8]
     testpar.lower_priority()
@@ -35,17 +83,19 @@ def main(argv):
     reports.mkdir(parents=True, exist_ok=True)
     print(f"[verify] {short} in {d} (target {target})", flush=True)
     rc = testpar.main(["--root", str(d), "--target-dir", str(target), "--report", str(reports / f"verify-{short}.json"), *rest])
-    clippy_ok = True
-    if clippy and rc == 0:
-        env = testpar.cargo_env()
-        p = subprocess.run([testpar.cargo_exe(env), "clippy", "--workspace", "--release", "--tests", "--target-dir",
-                            str(worktree.WT / "target-clippy"), "--", "-D", "warnings"],
-                           cwd=d, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        clippy_ok = p.returncode == 0
-        if not clippy_ok:
-            print(p.stdout[-3000:] + p.stderr[-3000:])
-        print(f"[verify] clippy {'clean' if clippy_ok else 'FAILED'}", flush=True)
-    ok = rc == 0 and clippy_ok
+    ok = rc == 0
+    if clippy and ok:
+        ok = run_clippy(d, ["--workspace", "--release", "--tests"], worktree.WT / "target-clippy", "clippy")
+    if perf and ok:
+        feats = [x for f in PERF_FEATURES for x in ("--features", f)]
+        rc = testpar.main(["--root", str(d), "--target-dir", str(worktree.WT / "target-verify-perf"), "--profile", "release",
+                           "--report", str(reports / f"verify-perf-{short}.json"), *feats, *rest])
+        ok = rc == 0
+        if clippy and ok:
+            ok = run_clippy(d, ["--workspace", "--all-targets", "--features", ",".join(PERF_FEATURES)],
+                            worktree.WT / "target-clippy-perf", "clippy perf-layer")
+    if export and ok:
+        ok = export_check(d, target)
     line = f"VERIFY {'OK' if ok else 'FAILED'} {short} in {time.time() - t0:.0f}s"
     (reports / f"verify-{short}.txt").write_text(line + "\n")
     print(line, flush=True)

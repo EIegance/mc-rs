@@ -5,8 +5,10 @@ the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (c
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
   remote.py sync [REV] [--vm gcp|oracle]            bundle new commits -> VM, fetch them (refs/pc/*)
-  remote.py verify [REV] [--vm gcp] [--no-clippy]   sync + verify.py on a VM snapshot; fetches the report back;
-                                                    prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
+  remote.py verify [REV] [--vm gcp] [--no-clippy] [--perf-layer] [--export]
+                                                    sync + verify.py on a VM snapshot (the flags are verify.py's:
+                                                    the performance layer pass, the vanilla-export check); fetches
+                                                    the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
   remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
   remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM (goldens land in ~/mc-rs/oracle/golden)
@@ -236,7 +238,8 @@ def cmd_verify(a):
     sync(a.vm, [sha])
     note = goldens_note(a.vm)
     print(f"[remote] goldens on {a.vm}: {note[0]} files{'; a capture is still running there' if 'capture-running' in note else ''}", flush=True)
-    extra = " --no-clippy" if a.no_clippy else ""
+    flags = (["--no-clippy"] if a.no_clippy else []) + (["--perf-layer"] if a.perf_layer else []) + (["--export"] if a.export else [])
+    extra = "".join(f" {f}" for f in flags)
     job, rc = run(a.vm, "verify", "verify-snap", sha,
                   f"python3 -I tools/scripts/verify.py {sha}{extra}")
     REPORTS.mkdir(parents=True, exist_ok=True)
@@ -344,7 +347,10 @@ def main(argv):
 
     p = sub.add_parser("sync"); vm_arg(p); p.add_argument("rev", nargs="?"); p.set_defaults(f=cmd_sync)
     p = sub.add_parser("verify"); vm_arg(p); p.add_argument("rev", nargs="?", default="HEAD")
-    p.add_argument("--no-clippy", action="store_true"); p.set_defaults(f=cmd_verify)
+    p.add_argument("--no-clippy", action="store_true")
+    p.add_argument("--perf-layer", action="store_true", help="verify.py's performance-layer passes (testpar + clippy)")
+    p.add_argument("--export", action="store_true", help="verify.py's vanilla-export check (check_world_export.py)")
+    p.set_defaults(f=cmd_verify)
     p = sub.add_parser("test"); vm_arg(p); p.set_defaults(f=cmd_test)
     p = sub.add_parser("capture"); vm_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)

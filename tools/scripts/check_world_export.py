@@ -3,10 +3,12 @@ every chunk must come back identical except LastUpdate (the original's clock mov
 pending block ticks, what the one tick the original runs before it handles "stop" changes (Entities, TileTicks,
 Sections).
 
-Run: cargo build --release -p mc-server && python -I tools/scripts/check_world_export.py [--seed N]
+Run: cargo build --release -p mc-server && python -I tools/scripts/check_world_export.py [--seed N] [--exe PATH]
+--exe: the mc_serve to test (default: this checkout's target/release; verify.py --export passes its snapshot's build).
 Needs vendor-private/1.6.4/server.jar (tools/scripts/setup_reference.py fetch). Works in a gitignored run/ folder.
 """
 import argparse
+import os
 import shutil
 import struct
 import subprocess
@@ -76,16 +78,19 @@ def stop_after(cmd, marker, cwd=None, extra_wait=0.0):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=3)
+    ap.add_argument("--exe", help="the mc_serve binary to test (default: target/release/mc_serve of this checkout)")
     a = ap.parse_args()
     work = ROOT / "run" / "export-check"
     shutil.rmtree(work, ignore_errors=True)
     (work / "orig").mkdir(parents=True)
-    exe = ROOT / "target" / "release" / "mc_serve.exe"
+    exe = Path(a.exe) if a.exe else ROOT / "target" / "release" / ("mc_serve.exe" if os.name == "nt" else "mc_serve")
+    if not exe.exists():
+        sys.exit(f"{exe} is not built (cargo build --release -p mc-server)")
     out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", "25591"], "Done.")
     assert "Stopping the server: saving" in out, out
     shutil.copytree(work / "ours", work / "orig" / "world")
     (work / "orig" / "server.properties").write_text("online-mode=false\nserver-port=25592\nlevel-name=world\n")
-    java = ROOT / "tools" / "jdk" / "zulu8" / "bin" / "java.exe"
+    java = s.JDK8 / "bin" / ("java.exe" if os.name == "nt" else "java")
     jar = ROOT / "vendor-private" / "1.6.4" / "server.jar"
     log = stop_after([str(java), "-Xmx1G", "-cp", str(jar), "net.minecraft.server.MinecraftServer", "nogui"], "Done (", cwd=work / "orig")
     harmless = ("SocketException", "ops.txt", "white-list.txt")
