@@ -1,7 +1,7 @@
 //! Differential test (D22x): building a wither and its first minutes (oracle/golden/worldwitherbuild.golden, ScenarioWitherbuild).
-//! The client puts five T shapes of soul sand (three along x, two along z) and wither skeleton skulls on them: a complete T at difficulty
-//! peaceful (nothing happens), one with a skeleton skull in the middle (nothing), and three that summon a wither, in both orientations and
-//! three windows (`SkullBlock.trySpawn`: ten blocks cleared, the wither summoned, 120 particles' draws); the withers' 220 ticks of invulnerability
+//! The client puts six T shapes of soul sand (four along x, two along z) and wither skeleton skulls on them: a complete T at difficulty
+//! peaceful (nothing happens), two with a skeleton skull in the middle (nothing), and three that summon a wither, in both orientations and
+//! three windows (sand above their skulls falls when they are cleared) (`SkullBlock.trySpawn`: ten blocks cleared, the wither summoned, 120 particles' draws); the withers' 220 ticks of invulnerability
 //! (hit by the client: refused; the health ramp, the explosion and the global event at the end), then their heads, skulls (charged ones
 //! too, after a long time without targets), targets, the wither effect, kills and block breaking against animals and other mobs; the
 //! saved NBT of the first wither three times. The packets and every entity's state (with its Random) match the original's.
@@ -19,7 +19,7 @@ fn witherbuild_matches_oracle() {
     let mut skulls = 0usize;
     let mut charged = 0usize;
     let mut nbts = 0usize;
-    stage::run_stage("worldwitherbuild.golden", 620, "witherbuild", |run, t| {
+    stage::run_stage("worldwitherbuild.golden", 780, "witherbuild", |run, t| {
         nbts += stage::wither::check_nbt(run, t);
         let w = &mut run.server.world;
         withers = withers.max(w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither && !m.base.removed)).count());
@@ -45,6 +45,12 @@ fn witherbuild_matches_oracle() {
         if t == 86 {
             // C (along z, the middle skull last) is gone too
             gone(w, &[(px + 4, py, pz + 3), (px + 4, py + 1, pz + 2), (px + 4, py + 1, pz + 3), (px + 4, py + 1, pz + 4), (px + 4, py + 2, pz + 2), (px + 4, py + 2, pz + 3), (px + 4, py + 2, pz + 4)], "the z-axis T");
+        }
+        if t == 114 {
+            // F (a skeleton skull in the middle, along x) stands: three skulls
+            for dx in 2..=4 {
+                assert_eq!(w.get_block(px + dx, py + 2, pz + 5), 144, "a skull of the decoy F");
+            }
         }
         if t == 94 {
             // E (along x, the west end last) too

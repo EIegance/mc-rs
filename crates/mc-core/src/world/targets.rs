@@ -22,9 +22,21 @@ pub(super) fn is_monster_kind(k: MobKind) -> bool {
 }
 
 impl World {
+    /// [`World::target_body`] of an entity the caller holds.
+    pub(super) fn body_snapshot(e: &Entity) -> Option<(f64, f64, f64, f32, f64, f32)> {
+        match e {
+            Entity::Player(p) => Some((p.base.x, p.base.y, p.base.z, 1.62f32, p.base.shape.min_y, p.base.width)),
+            Entity::PathMob(m) => Some((m.base.x, m.base.y, m.base.z, m.living.eye_height(&m.base), m.base.shape.min_y, m.base.width)),
+            Entity::Bat(b) => Some((b.base.x, b.base.y, b.base.z, b.living.eye_height(&b.base), b.base.shape.min_y, b.base.width)),
+            _ => None,
+        }
+    }
+
     /// A living entity's position, eye height (a server player's `getEyeHeight()` is 1.62F), box bottom and width.
     pub(super) fn target_body(&self, id: u64) -> Option<(f64, f64, f64, f32, f64, f32)> {
         match self.entity_map.get(&id) {
+            // (a removed entity: what the goal that holds it still reads)
+            None => self.removed_bodies.get(&id).copied(),
             Some(Entity::Player(p)) => Some((p.base.x, p.base.y, p.base.z, 1.62f32, p.base.shape.min_y, p.base.width)),
             Some(Entity::PathMob(m)) => Some((m.base.x, m.base.y, m.base.z, m.living.eye_height(&m.base), m.base.shape.min_y, m.base.width)),
             Some(Entity::Bat(b)) => Some((b.base.x, b.base.y, b.base.z, b.living.eye_height(&b.base), b.base.shape.min_y, b.base.width)),

@@ -6,9 +6,9 @@ import net.minecraft.util.math.MathHelper;
 /**
  * Variant "witherbuild" (D22x, the wither): building it and its first minutes. The player is in creative mode (the withers ignore it;
  * the explosions push it and do it no harm) in a stone arena (15 x 10 x 13). The client builds, with soul sand and wither skeleton
- * skulls (slots 0 to 2), five T shapes of soul sand (10 to 48): along x at z + 3 (A), z + 6 (B) and (x - 3, z + 6) (E), along z at x + 4
+ * skulls (slots 0 to 2), six T shapes of soul sand (10 to 102): along x at z + 3 (A), z + 6 (B) and (x - 3, z + 6) (E) and (x + 3, z + 5) (F), along z at x + 4
  * (C) and x - 4 (D). The skulls: B's three wither skulls (52 to 56) at difficulty peaceful (0): nothing happens; then the difficulty
- * becomes normal (2); D has a skeleton skull in the middle (62 to 70: nothing happens); A's last skull (the east end, at 78), C's (the
+ * becomes normal (2); D (and F, along x, at 104 to 112) has a skeleton skull in the middle (62 to 70: nothing happens); A's last skull (the east end, at 78), C's (the
  * middle, at 84) and E's (the west end, at 92) each summon a wither (`SkullBlock.trySpawn` in both orientations and three windows, the
  * ten blocks cleared, the 120 particles' draws, the wither with 220 ticks of invulnerability and a third of its health, the health
  * ramp, the explosion of power 7 at the end and the global event); the client hits the first wither during its summoning (refused).
@@ -80,7 +80,20 @@ final class ScenarioWitherbuild extends WitherBase {
             click(88, px - 3, py + 1, pz + 6, 1);
             click(90, px - 2, py + 1, pz + 6, 1);
             click(92, px - 4, py + 1, pz + 6, 1);
+            // F, an x-axis decoy at z + 5 (centre x + 3) with a skeleton skull in the middle: nothing happens
+            select(94, 0);
+            sand(96, px + 3, pz + 5, true);
+            select(103, 1);
+            click(104, px + 2, py + 1, pz + 5, 1);
+            select(106, 2);
+            click(108, px + 3, py + 1, pz + 5, 1);
+            select(110, 1);
+            click(112, px + 4, py + 1, pz + 5, 1);
         }
+        // sand above the skulls of A, C and E: it falls when they are cleared (the neighbours of the ten blocks are told)
+        if (i == 72) for (int d = -1; d <= 1; d++) putLate(c, px + d, py + 3, pz + 3, 12, 0);
+        if (i == 79) for (int d = 2; d <= 4; d++) putLate(c, px + 4, py + 3, pz + d, 12, 0);
+        if (i == 86) for (int d = -4; d <= -2; d++) putLate(c, px + d, py + 3, pz + 6, 12, 0);
         if (i == 3) gameMode(c, 1);
         if (i == 58) difficulty(c, 2);
         runGives(c);

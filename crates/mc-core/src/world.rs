@@ -652,6 +652,9 @@ pub struct World {
     /// Where the entities that left the world were (a goal keeps its target after it is removed: `squaredDistanceTo` still
     /// reads the dead object's position).
     pub(super) removed_positions: HashMap<u64, (f64, f64, f64)>,
+    /// The body (position, eye height, box bottom, width) a removed living entity had: a goal that still holds the entity (a ranged
+    /// attack's target that died) reads it, as the Java object keeps its fields.
+    pub(super) removed_bodies: HashMap<u64, (f64, f64, f64, f32, f64, f32)>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -824,6 +827,7 @@ impl World {
             player_names: HashMap::new(),
             killer_random: None,
             removed_positions: HashMap::new(),
+            removed_bodies: HashMap::new(),
             decay_region: Vec::new(),
             xp_dropped: 0,
             players: Vec::new(),

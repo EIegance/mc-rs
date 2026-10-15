@@ -66,7 +66,8 @@ final class ScenarioWitherfight extends WitherBase {
             put(c, px - 1, py, pz + 1, 58, 0);
             put(c, px + 1, py + 1, pz + 3, 46, 0);
             giveAt(2, 0, 261, 1, 0);
-            giveAt(2, 1, 276, 1, 0);
+            // a diamond sword with Smite III and Knockback I (the wither is undead)
+            give(c, 1, 276, 1, 0, 17, 3, 19, 1);
             giveAt(2, 8, 262, 64, 0);
         }
         if (i == 3) {
@@ -98,7 +99,7 @@ final class ScenarioWitherfight extends WitherBase {
         if (i > 5 && i % 8 == 7 && !changed && hp < 20.0F && hp > 0.0F) PotionUtil.setHealth(c, 20.0F);
         if (w == null || w.removed || w.getHealth() <= 0.0F) return;
         // the wither put next to the player now and then
-        if (i % 30 == 12 && ((i >= 55 && i <= 100) || i >= 205)) move(c, w, px + 0.5, py, pz + 2.5, 180.0F);
+        if (i == 58 || i == 77 || i == 96 || (i % 30 == 12 && i >= 205)) move(c, w, px + 0.5, py, pz + 2.5, 180.0F);
         if (i == 70) health(c, w, 150.0F);
         if (i == 210) health(c, w, 40.0F);
         runPlan(c);
@@ -116,9 +117,10 @@ final class ScenarioWitherfight extends WitherBase {
         shoot(c, w, 100);
         shoot(c, w, 130);
         shoot(c, w, 160);
-        boolean melee = (i >= 60 && i < 100) || i >= 215;
+        // three hits 19 ticks apart (the block breaking countdown of a hit that comes when it stands at 1), then one every 11 ticks
+        boolean melee = i == 60 || i == 79 || i == 98 || (i >= 215 && i - last >= 11);
         if (i == 59 || i == 214) selectSlot(c, 1);
-        if (melee && i - last >= 11 && near(c, w)) {
+        if (melee && near(c, w)) {
             interact(c, w.networkId, 1);
             last = i;
         }

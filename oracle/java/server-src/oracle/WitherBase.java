@@ -52,6 +52,12 @@ abstract class WitherBase extends StageMode {
         c.lines.add("whealth i:" + c.i + " i:" + w.networkId + " f:" + f(hp));
     }
 
+    /** A block set between ticks (flags 2), recorded as {@code putlate i:tick i:x i:y i:z i:id i:meta}. */
+    void putLate(Ctx c, int x, int y, int z, int id, int meta) {
+        c.world.setBlockWithMetadata(x, y, z, id, meta, 2);
+        c.lines.add("putlate i:" + c.i + " i:" + x + " i:" + y + " i:" + z + " i:" + id + " i:" + meta);
+    }
+
     /** The saved NBT of an entity (what {@code Entity.writeNbt} gives, the UUIDs zeroed), recorded as {@code wnbt i:tick i:networkId x:<bytes>}
      * where {@code tick} is the tick after which the state is the one saved. */
     void nbt(Ctx c, Entity e, int tick) throws Exception {
