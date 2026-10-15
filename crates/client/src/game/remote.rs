@@ -647,11 +647,13 @@ impl Game {
         b.living.pitch = self.pitch;
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
         // player's offset of 1.62 - 0.5), only the angles and the input go out
+        r.net.entities.local_ride = None;
         if let Some(vid) = r.vehicle {
             if let Some(e) = r.net.entities.map.get(&vid) {
-                let vb = e.entity.base();
                 let (yaw, pitch) = (self.yaw, self.pitch);
-                World::update_position_and_angles(&mut b.base, &mut b.living, vb.x, vb.y + (-0.3f32 as f64) + (1.62f32 - 0.5f32) as f64, vb.z, yaw, pitch);
+                // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
+                let (x, y, z) = w.vehicle_rider_position(&e.entity, &b.base, true, false);
+                World::update_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, pitch);
                 b.base.velocity_x = 0.0;
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;
@@ -662,6 +664,7 @@ impl Game {
                     forward = (forward as f64 * 0.3) as f32;
                     sideways = (sideways as f64 * 0.3) as f32;
                 }
+                r.net.entities.local_ride = Some((forward, yaw));
                 r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
                 return;
             }

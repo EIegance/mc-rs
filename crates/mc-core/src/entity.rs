@@ -714,6 +714,12 @@ pub struct BoatEntity {
     pub swing_direction: i32,
     pub damage: f32,
     pub random: mc_jvm::JavaRandom,
+    /// `BoatEntity.empty` (a client's flag: no player rides it; `handleAttachEntity` sets it).
+    pub empty: bool,
+    /// The client's interpolation towards the last position packet (`lerpSteps`, `lerpX` ..., `lerpVelocityX` ...).
+    pub lerp_steps: i32,
+    pub lerp: (f64, f64, f64, f64, f64),
+    pub lerp_velocity: (f64, f64, f64),
 }
 
 impl BoatEntity {
@@ -737,6 +743,10 @@ impl BoatEntity {
             swing_direction: 1,
             damage: 0.0,
             random: mc_jvm::JavaRandom::new(seed),
+            empty: true,
+            lerp_steps: 0,
+            lerp: (0.0, 0.0, 0.0, 0.0, 0.0),
+            lerp_velocity: (0.0, 0.0, 0.0),
         }
     }
 

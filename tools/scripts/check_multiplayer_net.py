@@ -1000,8 +1000,58 @@ def scenario_pick(run):
             print("server:", steady(again["w0"]))
 
 
+def scenario_remote_cart(run):
+    """D227: a second player watches another ride a minecart (packet 39 for a rider that is not the watcher): the watcher's own table
+    knows the rider as riding the cart, the rider is drawn seated where the cart is (not standing at the track end), and the shot is kept
+    for a look (run/.../remote-cart.png)."""
+    watcher, rider = "McWatch", "McRider"
+    shot = (run.work / "remote-cart.png").as_posix()
+    run.server.proc.send("time set 11800")
+    steps_a = ["untilitem:37", "wait:10", "slot:0", "lookat:272.5,4.0,264.5", "wait:8", "use", "wait:15",
+               "slot:1", "lookat:272.5,4.05,264.5", "wait:8", "use", "wait:15",
+               "untilentity:minecart", "wait:10", "lookat:272.5,4.4,264.5", "wait:8", "use", "untilride", "wait:10", "dump:riding", "wait:400", "quit"]
+    a = start_player(run, rider, steps_a, "rider.log", gives=[(66, 4), (328, 1)])
+    time.sleep(2.0)
+    steps_b = ["untilentity:minecart", "wait:30", "lookat:272.5,5.0,264.5", "wait:20", "dump:watch", f"shot:{shot}", "wait:20", "quit"]
+    b = run.spawn(watcher, "|".join(["stand:275.5,267.5", "wait:10", *steps_b]), "watcher.log", game="game-b")
+    run.check(wait_login(run, watcher), f"{watcher}: the client is in")
+    textb = run.finish(b, timeout=200)
+    d = dumps(textb).get("watch")
+    run.check(d is not None, "remote_cart: the watcher printed its dump")
+    run.check(Path(shot).exists(), "remote_cart: the watcher saved a shot")
+    if d:
+        carts = d["table"].get("minecart", [])
+        players = d["table"].get(rider, [])
+        print("remote_cart: carts", carts, "rider", players)
+        run.check(bool(carts) and bool(players), "remote_cart: the watcher has the cart and the rider")
+        if carts and players:
+            c, p = carts[0], players[0]
+            # (a rider's entry is its feet: the cart's centre plus the mount offset (-0.3) and the player's ride offset (-0.5), less its box
+            # offset: the feet are 0.2 below the cart's centre less nothing)
+            run.check(abs(p[1] - c[1]) < 0.05 and abs(p[3] - c[3]) < 0.05 and abs(p[2] - (c[2] - 0.8)) < 0.06, f"remote_cart: the rider sits at the cart ({p[1:4]} on {c[1:4]})")
+    run.finish(a, timeout=200)
+
+
+def scenario_remote_high(run):
+    """D227: a player high above the floor (a creative flyer in the original report) is lit like the terrain at dusk, not pitch black:
+    the watcher's shot is kept (run/.../remote-high.png) and its own light at the flyer is printed."""
+    watcher, flyer = "McWatch", "McFlyer"
+    shot = (run.work / "remote-high.png").as_posix()
+    run.server.proc.send("time set 11800")
+    a = start_player(run, flyer, ["wait:600", "quit"], "flyer.log", gives=None)
+    run.server.proc.send("gamemode 1 " + flyer)
+    b = run.spawn(watcher, "|".join(["stand:275.5,267.5", "wait:10", "untilentity:player", "wait:5", "look:0,-20", "wait:10", f"shot:{shot}", "wait:20", "quit"]), "watcher.log", game="game-b")
+    run.check(wait_login(run, watcher), f"{watcher}: the client is in")
+    run.server.proc.send("gamemode 1 " + watcher)
+    time.sleep(3.0)
+    run.server.proc.send(f"tp {flyer} 275.5 14.5 262.5")
+    run.finish(b, timeout=200)
+    run.check(Path(shot).exists(), "remote_high: the watcher saved a shot")
+    run.finish(a, timeout=200)
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high}
 ORIGINAL_ONLY = set()
 WORLD_OF = {"horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 

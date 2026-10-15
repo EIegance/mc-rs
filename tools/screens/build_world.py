@@ -710,6 +710,14 @@ def world_mp():
     return w
 
 
+def world_mp_render():
+    """D227: the multiplayer world with a pool of still water (x 280 .. 290, z 262 .. 272, the floor's level) for the boats of the remote
+    rendering checks (tools/scripts/check_multiplayer_net.py `remote_*`)."""
+    w = world_mp()
+    w.fill(280, 3, 262, 290, 3, 272, 9)
+    return w
+
+
 def world_mp_ents():
     """D195 part 3: the multiplayer world with a tame, saddled horse and a villager whose offers are known (cobblestone x8 for an
     emerald; two sticks and a coal for a diamond): the horse and trade windows of check_multiplayer_net.py."""
@@ -815,7 +823,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
+WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents":(world_mp_ents, (264, 4, 250)), "mp_render": (world_mp_render, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18))}
 
 
 def main():

@@ -224,6 +224,208 @@ impl World {
         }
     }
 
+    /// `BoatEntity.lerpPositionAndAngles` (`handleEntityMove` / `handleEntityTeleport` on a client): an empty boat eases over `steps + 5`
+    /// ticks; a ridden one only when it is more than a block from where the packet puts it (then 3 ticks); the velocity is the last
+    /// `lerpVelocity`.
+    pub fn boat_lerp_position_and_angles(b: &mut BoatEntity, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, steps: i32) {
+        if b.empty {
+            b.lerp_steps = steps + 5;
+        } else {
+            let (dx, dy, dz) = (x - b.base.x, y - b.base.y, z - b.base.z);
+            let d = dx * dx + dy * dy + dz * dz;
+            if d <= 1.0 {
+                return;
+            }
+            b.lerp_steps = 3;
+        }
+        b.lerp = (x, y, z, yaw as f64, pitch as f64);
+        (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = b.lerp_velocity;
+    }
+
+    /// `BoatEntity.lerpVelocity` (`handleEntityVelocity` on a client).
+    pub fn boat_lerp_velocity(b: &mut BoatEntity, v: (f64, f64, f64)) {
+        b.lerp_velocity = v;
+        (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = v;
+    }
+
+    /// `BoatEntity.tick()` on a multiplayer client (`world.isMultiplayer`): the water slices and the splash particles, then an empty
+    /// boat eases towards the last position packet (and, when that is done, drifts on its velocity), a ridden one runs the physics of
+    /// the server's tick (the speed from the rider's forward input) without the server-only parts (crash drops, boat pushes, snow and
+    /// lily pads). `rider` is the rider's `(forwardSpeed, yaw)` when it is a living entity.
+    pub fn boat_client_tick(&mut self, b: &mut BoatEntity, rider: Option<(f32, f32)>) -> Vec<crate::world::client_ticks::ClientParticle> {
+        use crate::world::client_ticks::ClientParticle;
+        let mut out = Vec::new();
+        // Entity.baseTick: the previous values, the water (`checkWaterCollisions`; its sound and bubbles are not made here, only the
+        // draws), the fire counter, the void. (The portal step is the server's.)
+        b.last_x = b.base.x;
+        b.last_y = b.base.y;
+        b.last_z = b.base.z;
+        b.last_pitch = b.pitch;
+        b.last_yaw = b.base.yaw;
+        let shape = b.base.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
+        if self.apply_liquid_drag_pub(&shape, Material::Water, &mut b.base) {
+            if !b.in_water && !b.base.first_tick {
+                b.random.next_float();
+                b.random.next_float();
+                let n = 1.0f32 + b.base.width * 20.0f32;
+                let mut k = 0;
+                while (k as f32) < n {
+                    b.random.next_float();
+                    b.random.next_float();
+                    b.random.next_float();
+                    k += 1;
+                }
+                let mut k = 0;
+                while (k as f32) < n {
+                    b.random.next_float();
+                    b.random.next_float();
+                    k += 1;
+                }
+            }
+            b.base.fall_distance = 0.0;
+            b.in_water = true;
+            b.base.on_fire_timer = 0;
+        } else {
+            b.in_water = false;
+        }
+        if b.base.on_fire_timer > 0 {
+            b.base.on_fire_timer -= 1;
+        }
+        if b.base.y < -64.0 {
+            b.base.removed = true;
+        }
+        b.base.first_tick = false;
+        if b.damaged_timer > 0 {
+            b.damaged_timer -= 1;
+        }
+        if b.damage > 0.0 {
+            b.damage -= 1.0;
+        }
+        b.last_x = b.base.x;
+        b.last_y = b.base.y;
+        b.last_z = b.base.z;
+        let slices = 5;
+        let mut var2 = 0.0f64;
+        for k in 0..slices {
+            let s = b.base.shape;
+            let y0 = s.min_y + (s.max_y - s.min_y) * k as f64 / slices as f64 - 0.125;
+            let y1 = s.min_y + (s.max_y - s.min_y) * (k + 1) as f64 / slices as f64 - 0.125;
+            let bx = Aabb::new(s.min_x, y0, s.min_z, s.max_x, y1, s.max_z);
+            if self.contains_liquid_material(&bx, Material::Water) {
+                var2 += 1.0 / slices as f64;
+            }
+        }
+        let var23 = (b.base.velocity_x * b.base.velocity_x + b.base.velocity_z * b.base.velocity_z).sqrt();
+        if var23 > 0.26249999999999996 {
+            let a = b.base.yaw as f64 * std::f64::consts::PI / 180.0;
+            let (var6, var8) = (mc_jvm::strict_trig::cos(a), mc_jvm::strict_trig::sin(a));
+            let mut k = 0;
+            while (k as f64) < 1.0 + var23 * 60.0 {
+                let var11 = (b.random.next_float() * 2.0f32 - 1.0f32) as f64;
+                let var13 = ((b.random.next_int_bounded(2) * 2 - 1) as f64) * 0.7;
+                let v = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
+                if b.random.next_boolean() {
+                    let x = b.base.x - var6 * var11 * 0.8 + var8 * var13;
+                    let z = b.base.z - var8 * var11 * 0.8 - var6 * var13;
+                    out.push(ClientParticle { name: "splash", pos: (x, b.base.y - 0.125, z), vel: v });
+                } else {
+                    let x = b.base.x + var6 + var8 * var11 * 0.7;
+                    let z = b.base.z + var8 - var6 * var11 * 0.7;
+                    out.push(ClientParticle { name: "splash", pos: (x, b.base.y - 0.125, z), vel: v });
+                }
+                k += 1;
+            }
+        }
+        if b.empty {
+            if b.lerp_steps > 0 {
+                let n = b.lerp_steps as f64;
+                let (nx, ny, nz) = (b.base.x + (b.lerp.0 - b.base.x) / n, b.base.y + (b.lerp.1 - b.base.y) / n, b.base.z + (b.lerp.2 - b.base.z) / n);
+                let var40 = wrap_degrees_d(b.lerp.3 - b.base.yaw as f64);
+                b.base.yaw = (b.base.yaw as f64 + var40 / n) as f32;
+                b.pitch = (b.pitch as f64 + (b.lerp.4 - b.pitch as f64) / n) as f32;
+                b.lerp_steps -= 1;
+                b.base.set_position(nx, ny, nz);
+                b.base.yaw %= 360.0f32;
+                b.pitch %= 360.0f32;
+            } else {
+                let (nx, ny, nz) = (b.base.x + b.base.velocity_x, b.base.y + b.base.velocity_y, b.base.z + b.base.velocity_z);
+                b.base.set_position(nx, ny, nz);
+                if b.base.on_ground {
+                    b.base.velocity_x *= 0.5;
+                    b.base.velocity_y *= 0.5;
+                    b.base.velocity_z *= 0.5;
+                }
+                b.base.velocity_x *= 0.99f32 as f64;
+                b.base.velocity_y *= 0.95f32 as f64;
+                b.base.velocity_z *= 0.99f32 as f64;
+            }
+            return out;
+        }
+        if var2 < 1.0 {
+            let var24 = var2 * 2.0 - 1.0;
+            b.base.velocity_y += 0.04f32 as f64 * var24;
+        } else {
+            if b.base.velocity_y < 0.0 {
+                b.base.velocity_y /= 2.0;
+            }
+            b.base.velocity_y += 0.007f32 as f64;
+        }
+        if let Some((forward, yaw)) = rider {
+            let var25 = forward as f64;
+            if var25 > 0.0 {
+                let ang = yaw * std::f32::consts::PI / 180.0f32;
+                let var29 = -mc_jvm::strict_trig::sin(ang as f64);
+                let var36 = mc_jvm::strict_trig::cos(ang as f64);
+                b.base.velocity_x += var29 * b.speed_boost * 0.05f32 as f64;
+                b.base.velocity_z += var36 * b.speed_boost * 0.05f32 as f64;
+            }
+        }
+        let mut var26 = (b.base.velocity_x * b.base.velocity_x + b.base.velocity_z * b.base.velocity_z).sqrt();
+        if var26 > 0.35 {
+            let var30 = 0.35 / var26;
+            b.base.velocity_x *= var30;
+            b.base.velocity_z *= var30;
+            var26 = 0.35;
+        }
+        if var26 > var23 && b.speed_boost < 0.35 {
+            b.speed_boost += (0.35 - b.speed_boost) / 35.0;
+            if b.speed_boost > 0.35 {
+                b.speed_boost = 0.35;
+            }
+        } else {
+            b.speed_boost -= (b.speed_boost - 0.07) / 35.0;
+            if b.speed_boost < 0.07 {
+                b.speed_boost = 0.07;
+            }
+        }
+        if b.base.on_ground {
+            b.base.velocity_x *= 0.5;
+            b.base.velocity_y *= 0.5;
+            b.base.velocity_z *= 0.5;
+        }
+        let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
+        // (the hazards a move meets - a cactus, fire - hurt a client's boat not at all: `takeDamage` is the server's)
+        let _ = self.move_entity(&mut b.base, vx, vy, vz, false);
+        if !b.base.colliding_horizontally || var23 <= 0.2 {
+            b.base.velocity_x *= 0.99f32 as f64;
+            b.base.velocity_y *= 0.95f32 as f64;
+            b.base.velocity_z *= 0.99f32 as f64;
+        }
+        b.pitch = 0.0;
+        let mut var33 = b.base.yaw as f64;
+        let var37 = b.last_x - b.base.x;
+        let var12 = b.last_z - b.base.z;
+        if var37 * var37 + var12 * var12 > 0.001 {
+            var33 = ((mc_jvm::strict_trig::atan2(var12, var37) * 180.0 / std::f64::consts::PI) as f32) as f64;
+        }
+        let mut var14 = wrap_degrees_d(var33 - b.base.yaw as f64);
+        var14 = var14.clamp(-20.0, 20.0);
+        b.base.yaw = (b.base.yaw as f64 + var14) as f32;
+        b.base.yaw %= 360.0f32;
+        b.pitch %= 360.0f32;
+        out
+    }
+
     /// `rider.takeFallDamage(distance)` of a vehicle's rider: a player (none when it may fly) or a mob (`LivingEntity`, with
     /// the creeper fuse; a chicken, a golem, a bat and the like take none).
     pub(super) fn rider_take_fall_damage(&mut self, rider: u64, distance: f32) {

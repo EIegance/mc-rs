@@ -96,13 +96,24 @@ pub struct RemoteEntity {
     creeper_state: i32,
 }
 
-/// `Entity.lerpPositionAndAngles` of an entity that is not a living one sets the position at once (only a living entity eases over the
-/// steps): an item, which the game also ticks, is put where the packet says.
-fn snap_item(r: &mut RemoteEntity) {
-    if let Entity::Item(it) = &mut r.entity {
-        let t = r.target;
-        it.base.set_position(t.0, t.1, t.2);
-        r.steps = 0;
+/// What `handleEntityMove` / `handleEntityTeleport` call: `entity.lerpPositionAndAngles(x, y, z, yaw, pitch, 3)`. A living entity
+/// eases over the 3 steps (`LivingEntity`, `RemoteClientPlayerEntity`), a minecart over 3 + 2, a boat as `BoatEntity` says; the
+/// projectiles and every other entity (`Entity` itself) are put there at once.
+fn lerp_position_and_angles(world: &mut World, r: &mut RemoteEntity, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+    match &mut r.entity {
+        Entity::Boat(b) => World::boat_lerp_position_and_angles(b, x, y, z, yaw, pitch, 3),
+        Entity::Minecart(_) => {
+            r.target = (x, y, z, yaw, pitch);
+            r.steps = 3 + 2;
+        }
+        Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_) => {
+            r.target = (x, y, z, yaw, pitch);
+            r.steps = 3;
+        }
+        e => {
+            place_at_once(world, e, x, y, z, yaw, pitch);
+            r.steps = 0;
+        }
     }
 }
 
@@ -290,6 +301,8 @@ fn set_rotation(e: &mut Entity, yaw: f32, pitch: f32) {
         Entity::Arrow(a) => a.pitch = p,
         Entity::Fireball(f) => f.pitch = p,
         Entity::Firework(f) => f.pitch = p,
+        Entity::Minecart(m) => m.pitch = p,
+        Entity::Boat(b) => b.pitch = p,
         _ => {}
     }
 }
@@ -300,6 +313,8 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Arrow(a) => a.pitch,
         Entity::Fireball(f) => f.pitch,
         Entity::Firework(f) => f.pitch,
+        Entity::Minecart(m) => m.pitch,
+        Entity::Boat(b) => b.pitch,
         Entity::PathMob(m) => m.living.pitch,
         Entity::Bat(m) => m.living.pitch,
         Entity::Player(p) => p.living.pitch,
@@ -367,6 +382,10 @@ pub struct Entities {
     pub map: BTreeMap<i32, RemoteEntity>,
     scratch: World,
     hover: mc_jvm::JavaRandom,
+    /// The player's own entity id (it is not in the table).
+    pub own_id: Option<i32>,
+    /// The local rider's `(forwardSpeed, yaw)` while the player rides a boat: what `BoatEntity.tick` reads.
+    pub local_ride: Option<(f32, f32)>,
 }
 
 impl Default for Entities {
@@ -383,7 +402,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()) }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None }
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -579,6 +598,7 @@ impl Entities {
             // RemoteClientPlayerEntity: yOffset 0
             p.base.eye_height = 0.0;
             p.base.step_height = 0.0;
+            p.base.set_position(x, y, z);
         }
         self.insert(id, "player", name, e, pos, 0);
         if let Some(r) = self.map.get_mut(&id) {
@@ -615,7 +635,10 @@ impl Entities {
             let b = e.base_mut();
             b.id = id.max(0) as u64;
             b.network_id = id;
-            b.set_position(x, y, z);
+            // (a boat and a minecart stay where their constructor put them: `setPosition(x, y + yOffset, z)`)
+            if !matches!(type_id, 1 | 10) {
+                b.set_position(x, y, z);
+            }
             b.yaw = yawd;
         }
         // (the constructors leave the last angles 0; the packet's go into `pitch` / `yaw`)
@@ -690,40 +713,22 @@ impl Entities {
             Some((yw, p)) => ((yw as i32 * 360) as f32 / 256.0f32, (p as i32 * 360) as f32 / 256.0f32),
             None => (r.entity.base().yaw, pitch_of(&r.entity)),
         };
-        if simulated(&r.entity) {
-            place_at_once(world, &mut r.entity, x, y, z, yaw, pitch);
-            return;
-        }
-        r.target = (x, y, z, yaw, pitch);
-        r.steps = 3;
-        snap_item(r);
+        lerp_position_and_angles(world, r, x, y, z, yaw, pitch);
     }
 
     /// `handleEntityTeleport`.
     pub fn teleport(&mut self, world: &mut World, id: i32, pos: (i32, i32, i32), yaw: i8, pitch: i8) {
         let Some(r) = self.map.get_mut(&id) else { return };
         r.known = pos;
-        if simulated(&r.entity) {
-            place_at_once(
-                world,
-                &mut r.entity,
-                pos.0 as f64 / 32.0,
-                pos.1 as f64 / 32.0 + 0.015625,
-                pos.2 as f64 / 32.0,
-                (yaw as i32 * 360) as f32 / 256.0f32,
-                (pitch as i32 * 360) as f32 / 256.0f32,
-            );
-            return;
-        }
-        r.target = (
+        lerp_position_and_angles(
+            world,
+            r,
             pos.0 as f64 / 32.0,
             pos.1 as f64 / 32.0 + 0.015625,
             pos.2 as f64 / 32.0,
             (yaw as i32 * 360) as f32 / 256.0f32,
             (pitch as i32 * 360) as f32 / 256.0f32,
         );
-        r.steps = 3;
-        snap_item(r);
     }
 
     /// `handleEntityHeadAngles`.
@@ -741,9 +746,70 @@ impl Entities {
             let v = (v.0 as f64 / 8000.0, v.1 as f64 / 8000.0, v.2 as f64 / 8000.0);
             if simulated(&r.entity) {
                 lerp_velocity(&mut r.entity, v);
+            } else if let Entity::Boat(b) = &mut r.entity {
+                World::boat_lerp_velocity(b, v);
             } else {
                 let b = r.entity.base_mut();
                 (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+            }
+        }
+    }
+
+    /// `handleAttachEntity` (type 0): `rider.startRiding(vehicle)`, the vehicle -1 for none. `own` is the player's own id: it is not an
+    /// entity of this table, the game keeps its mount, but the boat it sits in is no longer empty (`BoatEntity.setEmpty`).
+    pub fn attach(&mut self, rider: i32, vehicle: i32, own: i32) {
+        let vehicle_known = vehicle >= 0 && self.map.contains_key(&vehicle);
+        if rider == own {
+            if let Some(RemoteEntity { entity: Entity::Boat(b), .. }) = self.map.get_mut(&vehicle) {
+                b.empty = false;
+            }
+            // `startRiding`: the vehicle it leaves has no rider; the one it takes has the player
+            for r in self.map.values_mut() {
+                if r.entity.base().rider == Some(own as u64) {
+                    r.entity.base_mut().rider = None;
+                }
+            }
+            if vehicle_known {
+                if let Some(r) = self.map.get_mut(&vehicle) {
+                    r.entity.base_mut().rider = Some(own as u64);
+                }
+            }
+            return;
+        }
+        if let Some(RemoteEntity { entity: Entity::Boat(b), .. }) = self.map.get_mut(&vehicle) {
+            b.empty = true;
+        }
+        let Some(old) = self.map.get(&rider).map(|r| r.entity.base().vehicle) else { return };
+        if vehicle_known {
+            // Entity.startRiding(entity): the old vehicle forgets it, the new one has it
+            if let Some(o) = old.and_then(|o| self.map.get_mut(&(o as i32))) {
+                o.entity.base_mut().rider = None;
+            }
+            if let Some(v) = self.map.get_mut(&vehicle) {
+                v.entity.base_mut().rider = Some(rider as u64);
+            }
+            if let Some(r) = self.map.get_mut(&rider) {
+                r.entity.base_mut().vehicle = Some(vehicle as u64);
+            }
+        } else if let Some(o) = old {
+            // startRiding(null): put on top of the vehicle it leaves (`Entity.setPositionAndAngles`)
+            let top = self.map.get(&(o as i32)).map(|v| (v.entity.base().x, v.entity.base().shape.min_y + v.entity.base().height as f64, v.entity.base().z));
+            if let Some(v) = self.map.get_mut(&(o as i32)) {
+                v.entity.base_mut().rider = None;
+            }
+            if let Some(r) = self.map.get_mut(&rider) {
+                if let Some((x, y, z)) = top {
+                    let pitch = pitch_of(&r.entity);
+                    let b = r.entity.base_mut();
+                    let y = y + b.eye_height as f64;
+                    (b.prev_x, b.prev_y, b.prev_z) = (x, y, z);
+                    b.set_position(x, y, z);
+                    if let Some(l) = living_of(&mut r.entity) {
+                        (l.last_x, l.last_y, l.last_z) = (x, y, z);
+                        l.pitch = pitch;
+                    }
+                }
+                r.entity.base_mut().vehicle = None;
             }
         }
     }
@@ -802,8 +868,8 @@ impl Entities {
         }
     }
 
-    /// One client tick of every entity: the interpolation of `LivingEntity.onLivingUpdate` and `Entity.onUpdate`, the limbs, the
-    /// swing, the hurt and death timers.
+    /// `World.updateEntities` of a client: every entity that does not ride ticks (`tickEntity`), and an entity that carries a rider ticks
+    /// it right after itself (`rideTick`: its own tick, then the vehicle puts it where it sits).
     pub fn tick(&mut self, world: &mut World) -> Vec<ClientParticle> {
         // what an arrow can run into: the boxes of the entities that `hasCollision()`
         let boxes: Vec<(u64, mc_core::entity::Aabb)> = self
@@ -813,28 +879,141 @@ impl Entities {
             .map(|r| (r.entity.base().id, r.entity.base().shape))
             .collect();
         let mut particles = Vec::new();
-        for r in self.map.values_mut() {
-            // World.tickEntity: the position before the tick is what the renderers interpolate from
-            {
+        let ids: Vec<i32> = self.map.keys().copied().collect();
+        for id in ids {
+            // (a rider is ticked by its vehicle; a ride that is over - the vehicle gone or not carrying it - is cleared)
+            let Some(vehicle) = self.map.get(&id).map(|r| r.entity.base().vehicle) else { continue };
+            if let Some(v) = vehicle {
+                let carried = self.map.get(&(v as i32)).is_some_and(|ve| !ve.entity.base().removed && ve.entity.base().rider == Some(id as u64));
+                if carried {
+                    continue;
+                }
+                if let Some(ve) = self.map.get_mut(&(v as i32)) {
+                    if ve.entity.base().rider == Some(id as u64) {
+                        ve.entity.base_mut().rider = None;
+                    }
+                }
+                if let Some(r) = self.map.get_mut(&id) {
+                    r.entity.base_mut().vehicle = None;
+                }
+            }
+            self.tick_entity(world, id, &boxes, &mut particles);
+        }
+        particles
+    }
+
+    /// `World.tickEntity` of one entity, then of its rider.
+    fn tick_entity(&mut self, world: &mut World, id: i32, boxes: &[(u64, mc_core::entity::Aabb)], particles: &mut Vec<ClientParticle>) {
+        let Some(mut r) = self.map.remove(&id) else { return };
+        // World.tickEntity: the position and angles before the tick are what the renderers interpolate from
+        {
+            let b = r.entity.base_mut();
+            (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
+        }
+        match &mut r.entity {
+            // (the vehicles keep the interpolation's start in their own fields: `lastTickPos` and `prevRotationYaw` of the original)
+            Entity::Minecart(m) => {
+                (m.last_x, m.last_y, m.last_z) = (m.base.x, m.base.y, m.base.z);
+                m.last_yaw = m.base.yaw;
+                m.last_pitch = m.pitch;
+            }
+            Entity::Boat(b) => {
+                (b.last_x, b.last_y, b.last_z) = (b.base.x, b.base.y, b.base.z);
+                b.last_yaw = b.base.yaw;
+                b.last_pitch = b.pitch;
+            }
+            _ => {}
+        }
+        r.entity.base_mut().ticks += 1;
+        let rider = r.entity.base().rider;
+        let vehicle = r.entity.base().vehicle;
+        if simulated(&r.entity) {
+            particles.extend(world.client_tick_projectile(&mut r.entity, boxes));
+        } else {
+            if vehicle.is_some() {
+                // Entity.rideTick: no velocity of its own
                 let b = r.entity.base_mut();
-                (b.prev_x, b.prev_y, b.prev_z) = (b.x, b.y, b.z);
+                (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
             }
-            if simulated(&r.entity) {
-                r.entity.base_mut().ticks += 1;
-                particles.extend(world.client_tick_projectile(&mut r.entity, &boxes));
-                continue;
+            // PlayerEntity.rideTick of a rider on a pig: the angles and the body are the ones it had
+            let kept = (r.entity.base().yaw, pitch_of(&r.entity));
+            self.tick_body(world, &mut r, rider, particles);
+            if let Some(v) = vehicle {
+                // `vehicle.updateRiderPositon()`
+                if let Some(ve) = self.map.get(&(v as i32)) {
+                    let (player, skeleton) = match &r.entity {
+                        Entity::Player(_) => (true, false),
+                        Entity::PathMob(m) => (false, m.kind == mc_core::entity::MobKind::Skeleton),
+                        _ => (false, false),
+                    };
+                    let (x, y, z) = world.vehicle_rider_position(&ve.entity, r.entity.base(), player, skeleton);
+                    r.entity.base_mut().set_position(x, y, z);
+                    if let (Entity::Player(p), Entity::PathMob(pig)) = (&mut r.entity, &ve.entity) {
+                        if pig.kind == mc_core::entity::MobKind::Pig {
+                            p.base.yaw = kept.0;
+                            p.living.pitch = kept.1;
+                            p.living.body_yaw = pig.living.body_yaw;
+                        }
+                    }
+                }
             }
-            let swinging = &mut r.swinging;
-            let swing_ticks = &mut r.swing_ticks;
-            let target = r.target;
-            let steps = &mut r.steps;
-            let e = &mut r.entity;
-            e.base_mut().ticks += 1;
-            // Entity.baseTick: the previous values
-            let (x0, y0, z0, yaw0) = {
-                let b = e.base();
-                (b.x, b.y, b.z, b.yaw)
-            };
+        }
+        self.map.insert(id, r);
+        if let Some(rid) = rider {
+            if let Some(ri) = self.map.get(&(rid as i32)) {
+                if ri.entity.base().vehicle == Some(id as u64) && !ri.entity.base().removed {
+                    self.tick_entity(world, rid as i32, boxes, particles);
+                }
+            }
+        }
+    }
+
+    /// `Entity.tick` of what the table holds: the interpolation of `LivingEntity.mobTick` and the limbs, the swing, the hurt and death
+    /// timers; a minecart eases to the packet's place; a boat has its own tick.
+    fn tick_body(&mut self, world: &mut World, r: &mut RemoteEntity, rider: Option<u64>, particles: &mut Vec<ClientParticle>) {
+        if let Entity::Boat(b) = &mut r.entity {
+            // BoatEntity.tick: the rider's input (the local player's, or a remote one that has none)
+            let input = rider.and_then(|rid| {
+                if Some(rid as i32) == self.own_id {
+                    self.local_ride
+                } else {
+                    self.map.get(&(rid as i32)).and_then(|ri| living_ref(&ri.entity).map(|l| (l.forward_speed, ri.entity.base().yaw)))
+                }
+            });
+            let out = world.boat_client_tick(b, input);
+            particles.extend(out);
+            return;
+        }
+        if let Entity::Minecart(_) = &r.entity {
+            // MinecartEntity.tick (`isMultiplayer`): the ease towards the packet, `lerpSteps` left
+            if r.steps > 0 {
+                let n = r.steps as f64;
+                let t = r.target;
+                let e = &mut r.entity;
+                let b = e.base_mut();
+                let (nx, ny, nz) = (b.x + (t.0 - b.x) / n, b.y + (t.1 - b.y) / n, b.z + (t.2 - b.z) / n);
+                let yaw = (b.yaw as f64 + mc_core::math_helper::wrap_degrees_d(t.3 as f64 - b.yaw as f64) / n) as f32;
+                let pitch = (pitch_of(e) as f64 + (t.4 as f64 - pitch_of(e) as f64) / n) as f32;
+                r.steps -= 1;
+                e.base_mut().set_position(nx, ny, nz);
+                set_rotation(e, yaw, pitch);
+            } else {
+                let b = r.entity.base_mut();
+                let (x, y, z) = (b.x, b.y, b.z);
+                b.set_position(x, y, z);
+            }
+            return;
+        }
+        let swinging = &mut r.swinging;
+        let swing_ticks = &mut r.swing_ticks;
+        let target = r.target;
+        let steps = &mut r.steps;
+        let e = &mut r.entity;
+        // Entity.baseTick: the previous values
+        let (x0, y0, z0, yaw0) = {
+            let b = e.base();
+            (b.x, b.y, b.z, b.yaw)
+        };
             if let Some(l) = living_of(e) {
                 l.last_x = x0;
                 l.last_y = y0;
@@ -941,9 +1120,6 @@ impl Entities {
                 fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
-            // (an item's `age` counts in `ItemEntity.tick`, which the game runs: `World::client_item_tick`)
-        }
-        particles
     }
 
     /// What to draw this frame.
