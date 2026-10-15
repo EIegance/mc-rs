@@ -39,6 +39,8 @@ The coordinator's list of every agent slice: what it is doing, its branch, and i
 
 - D236 performance round 6 (perf-layer): packet 51 compressed on workers (8 players: median tick 36 -> 11 ms, p90 82 -> 39 ms vs the faithful core), client meshes built ahead from checked copies (main-thread meshing 0.77 -> 0.35 ms / section); parity: verify 1372, layer suite 691, server determinism stress (1 / 8 / 16 workers), screens 138 / 138. USER DECISION: ship perf-layer in player builds (launcher / package / play-sandbox build without it today). Found: remote client panic on a mineshaft minecart (scene_entities.rs:170)
 
+- PUSHED 642b674 (D236; VERIFY OK, perf-layer suite 279 passed, screens all 0.000% except one nv_day 0.061% / max 1 under heavy machine load that re-ran 0.000% twice: a load flake to watch)
+
 ## Overnight run 2026-10-15 00:00-09:00 PDT (user asleep; report due ~09:00 PDT = 16:00 UTC)
 User: work through every item in .gib/Playtest notes (ledger "User play-test 2 report"), keep each 5 h window paced to ~99%, and keep refining performance (fast chunk rendering + server, 100% parity). PC fully free for tests; VMs too; up to 450 GB under D:\mc-offload.
 Window 07:00-12:00 UTC: resumed crash sweep (Q1/Q2) + minecart variants; new: verify-gate fixes (furnace / place / witherbuild / packets), client crashes Q3, client remote rendering Q4a, performance round 5 (architect)
