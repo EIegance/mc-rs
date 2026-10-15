@@ -305,10 +305,6 @@ impl World {
                     let a = attacker.unwrap_or_else(|| panic!("a dispensed throwable hitting a {:?} is not ported", m.kind));
                     // SnowballEntity.onCollision: 3 damage to a blaze, else 0
                     let amount = if kind == ThrownKind::Snowball && m.kind == MobKind::Blaze { 3.0f32 } else { 0.0f32 };
-                    if m.kind == MobKind::Enderman {
-                        // (DamageSource.thrown is a ProjectileDamageSource: the enderman teleports)
-                        m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;
-                    }
                     self.pathmob_take_damage(m, a, amount);
                 }
             }

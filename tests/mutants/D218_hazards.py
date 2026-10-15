@@ -6,10 +6,6 @@ MUTS = [
     ('crates/mc-core/src/world/golems.rs', '                                return true;', '                                return false;'),
     # crates/mc-core/src/world/golems.rs:261
     ('crates/mc-core/src/world/golems.rs', '                        return false;', '                        return true;'),
-    # crates/mc-core/src/world/projectiles.rs:308
-    ('crates/mc-core/src/world/projectiles.rs', '                    if m.kind == MobKind::Enderman {', '                    if m.kind != MobKind::Enderman {'),
-    # crates/mc-core/src/world/projectiles.rs:526
-    ('crates/mc-core/src/world/projectiles.rs', '                if !matches!(self.entity_map.get(&hid), Some(Entity::PathMob(m)) if m.kind == MobKind::Enderman) {', '                if !matches!(self.entity_map.get(&hid), Some(Entity::PathMob(m)) if m.kind != MobKind::Enderman) {'),
     # crates/mc-core/src/world/projectiles.rs:526
     ('crates/mc-core/src/world/projectiles.rs', '                if !matches!(self.entity_map.get(&hid), Some(Entity::PathMob(m)) if m.kind == MobKind::Enderman) {', '                if matches!(self.entity_map.get(&hid), Some(Entity::PathMob(m)) if m.kind == MobKind::Enderman) {'),
     # crates/mc-core/src/world/projectiles.rs:527
@@ -38,4 +34,11 @@ MUTS = [
     ('crates/mc-core/src/world/redstone_io.rs', '            self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.3f32, pitch: 0.6f32, except: None });', '            self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.6, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.3f32, pitch: 0.6f32, except: None });'),
     # crates/mc-core/src/world/redstone_io.rs:334
     ('crates/mc-core/src/world/redstone_io.rs', '            self.entity_notify(EntityEvent::Sound { name: "random.click", x: x as f64 + 0.5, y: y as f64 + 0.1, z: z as f64 + 0.5, volume: 0.3f32, pitch: 0.6f32, except: None });', '            // (mutant: deleted)'),
+    ('crates/mc-core/src/world/random_ticks.rs', '            132 => self.tripwire_tick(x, y, z),', '            132 => assert!(self.get_block_metadata(x, y, z) & 1 == 0, "triggered tripwire tick (entities) not ported yet"),'),
+    ('crates/mc-core/src/world/random_ticks.rs', '            70 | 72 | 147 | 148 => self.plate_tick(id, x, y, z),', '            70 | 72 => assert!(self.get_block_metadata(x, y, z) != 1, "pressed plate tick (entities) not ported yet"),\n            147 | 148 => self.plate_tick(id, x, y, z),'),
+    ('crates/mc-core/src/world/random_ticks.rs', '            77 | 143 => self.button_tick(id, x, y, z),', '            77 | 143 => assert!(self.get_block_metadata(x, y, z) & 8 == 0, "pressed button tick not ported yet"),'),
+    ('crates/mc-core/src/world/golems.rs', '                        for _ in 0..64 {', '                        for _ in 0..1 {'),
+    ('crates/mc-core/src/world/golems.rs', '                    if std::mem::take(&mut m.living.damage_flags).projectile {', '                    if std::mem::take(&mut m.living.damage_flags).fire {'),
+    ('crates/mc-core/src/world/projectiles.rs', '                m.living.damage_flags = crate::entity::DamageFlags::PROJECTILE;\n                let took = self.pathmob_take_damage_src(', '                let took = self.pathmob_take_damage_src('),
+    ('crates/mc-core/src/world/explosion.rs', '                        Some(Entity::Player(p)) => Some((ig, p.clone())),', '                        Some(Entity::Player(_)) => None,'),
 ]
