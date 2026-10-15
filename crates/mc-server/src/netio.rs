@@ -64,10 +64,11 @@ fn parse<T: Packet + Default>(raw: &[u8]) -> T {
     p
 }
 
-/// The play-state packets the server's tick handles (`queue_incoming`); every other id is ignored with a note. 203 is the Tab
-/// completion of the chat line (`handleCommandSuggestions`: it was missing, so a client's Tab never got an answer).
-fn is_queued(id: u8) -> bool {
-    matches!(id, 0 | 3 | 7 | 10..=16 | 18 | 19 | 27 | 101 | 102 | 106 | 107 | 108 | 130 | 203 | 204 | 205 | 250)
+/// The play-state packets the server's tick handles (`queue_incoming`); every other id is ignored with a note. The list is
+/// the handler's own dispatch ([`crate::handler::HANDLED_IDS`]), so the two cannot drift: 202 (player abilities, flying) was
+/// once missing from a separate list here and was dropped on a live server.
+pub fn is_queued(id: u8) -> bool {
+    crate::handler::HANDLED_IDS.contains(&id)
 }
 
 fn who(c: &Conn) -> &str {
@@ -343,7 +344,7 @@ mod tests {
     fn the_tab_completion_request_reaches_the_server_tick() {
         assert!(is_queued(203), "CommandSuggestionsPacket");
         // chat, the movement packets and the menu clicks as before; the login-only and unknown ids stay out
-        for id in [0u8, 3, 7, 10, 13, 15, 27, 102, 205, 250] {
+        for id in [0u8, 3, 7, 10, 13, 15, 27, 102, 202, 205, 250] {
             assert!(is_queued(id), "{id}");
         }
         for id in [1u8, 2, 9, 17, 252, 254] {
