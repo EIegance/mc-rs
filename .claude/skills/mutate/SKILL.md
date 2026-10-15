@@ -6,9 +6,8 @@ description: Mutation-test a committed slice of the Minecraft Rust port in paral
 # Mutation testing a slice
 
 1. Generate the mutants file mechanically (no tokens):
-   `python -I tools/scripts/mutgen.py <rev> -o tests/mutants/D<n>_<name>.py --max <profile: 20 / 30 / 40>`
-   (comparisons, `&&`/`||`, literals +1, `+`/`-`, booleans, `!`, deleted calls on the slice's added lines). Per the
-   profile, a `triage` review drops equivalent ones and adds what the generator cannot make (swapped calls, a
+   `python -I tools/scripts/mutgen.py <rev> -o tests/mutants/D<n>_<name>.py --max 40`
+   (comparisons, `&&`/`||`, literals +1, `+`/`-`, booleans, `!`, deleted calls on the slice's added lines). Optionally a `triage` review drops equivalent ones and adds what the generator cannot make (swapped calls, a
    different Random, a missing event). Format: `MUTS = [(path, old, new), ...]`, each `old` unique in its file.
 2. Run in the background (it resets `U:/mcwt/w0..` to HEAD, so commit first):
    ```bash

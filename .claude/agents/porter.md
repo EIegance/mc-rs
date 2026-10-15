@@ -49,7 +49,7 @@ Commit there when identical (one conventional commit ending `Co-Authored-By: Cla
 the coordinator merges. In the main checkout: do not commit.
 
 ## Token and time discipline (the coordinator pays for every token you read and every time you stop)
-- This file is your primer: do NOT read CLAUDE.md, docs/HANDOFF.md, docs/AGENTS_LEDGER.md, docs/PERF.md or
+- This file is your primer: do NOT read CLAUDE.md, docs/history/*, docs/AGENTS_LEDGER.md, docs/PERF.md or
   docs/DECISIONS.md (509 KB) in full. Need an earlier decision? `grep -n "^## D123" docs/DECISIONS.md` and read
   only that entry's lines.
 - Read big files in ranges: `grep -n` for the symbol, then only those lines; never print a whole 2000-line file or a

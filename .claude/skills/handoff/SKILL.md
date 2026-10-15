@@ -1,18 +1,13 @@
 ---
 name: handoff
-description: Close this coordinator session cleanly so a fresh one can continue cheaply - finish or park running work, update docs/PROGRESS.md and HANDOFF, commit, and tell the user what to paste into the new session. Use at the profile's context threshold (see .claude/profiles.md), before a PC restart, or when the user types /handoff.
+description: Close this coordinator session cleanly so a fresh one continues cheaply - land finished work, update the docs/PROGRESS.md index and docs/QUEUE.md, start a fresh session. Use at ~250k tokens of coordinator context with nothing running, before a PC restart, or when the user types /handoff.
 ---
 
-The coordinator's own context is the biggest per-turn cost; a fresh session that reads the docs is far cheaper than a
-long one. Steps:
-
-1. Running work: let agents finish their current step or ask them (SendMessage) to commit a WIP in their worktree;
-   stop background jobs that cannot finish soon (`TaskStop`) and note where their logs are.
-2. Merge finished worktree branches (see `/slice` step 4), run `/verify` on the result if anything is unverified,
-   push what is verified.
-3. `docs/PROGRESS.md`: a short entry - what changed, what is verified (test lines), what is open (unmerged branches,
-   unverified commits, mutation survivors to explain), the next 3 steps with a one-line brief each. Keep
-   `docs/HANDOFF.md`'s "last updated" line current.
-4. Commit (`docs: handoff ...`) and push.
-5. Tell the user in 3-4 lines: the state, and the line to start the next session with, e.g.
-   `Read CLAUDE.md, docs/HANDOFF.md and the top of docs/PROGRESS.md, then continue with next step 1 under /aggressive.`
+1. Wait until no agent and no background command is running (or ask agents to commit a WIP in their worktree).
+2. Land finished branches: `python -I tools/scripts/land.py <branch> ...`.
+3. `docs/PROGRESS.md`: keep it an index under 50 lines (current goal, state, area table). Session detail goes to the
+   top of `docs/history/PROGRESS_LOG.md`, a few lines at most.
+4. `docs/QUEUE.md`: statuses current, new items from this session ranked in.
+5. Commit and push (`land.py` with no branch verifies and pushes main).
+6. Start the fresh session yourself (`mcp__ccd_session__start_session`, context "fresh") with the prompt
+   "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." and tell the user in one line.

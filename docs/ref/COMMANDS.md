@@ -1,0 +1,50 @@
+# Commands and tooling
+
+Open when you need to build, test, capture, verify or run something. Heavy jobs go to the GCP VM (`remote.py`).
+
+## Commands
+All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (or `MCR_TOOL_JAVA`) for build tools; the game itself always uses `tools/jdk/zulu8` (see `docs/DECISIONS.md` D3).
+- Reference build (all stages, idempotent): `python -I tools/scripts/setup_reference.py`
+  - stages: `fetch mappings tools remap decompile compile verify`; extra: `diffpatches`, `acceptverify`
+  - `verify` fails on any recompiled-vs-original difference not in the accepted baseline (`vendor-private/verify-baseline/`); review new findings before `acceptverify`
+  - after hand-editing `reference/src/<side>`: `python -I tools/scripts/setup_reference.py diffpatches` (saves patches to gitignored `vendor-private/patches/`)
+- Bytecode fidelity check only: `python -I tools/scripts/setup_reference.py verify` (reports in `reference/verify/`)
+- Run server: `python -I tools/scripts/run_reference.py server --variant {original|named|recompiled} --nogui` (forces online-mode=false)
+- Run client: `python -I tools/scripts/run_reference.py client --variant {original|named|recompiled} --username NAME [--server localhost:25565]`
+- Toolchains for a shell: `. tools/env.sh` (bash) or `. .\tools\env.ps1` (PowerShell) — project-local Rust + JDK 8
+- Run oracle capture (golden data, determinism-checked): `python -I tools/scripts/oracle.py [-j N] [suite ...]` (world suites and their reruns N at a time) - probes are remapped to official names and run against Mojang's ORIGINAL jars (D30); use `oracle.Names` for any reflection or name in probe code
+  - whole-world suites `worlddefault`, `worldlarge`: the original server generates + populates its spawn area (D25)
+- Run all Rust tests (differential vs golden), parallel on all cores: `python -I tools/scripts/testpar.py` (profiles `checked` - release speed with overflow checks and debug assertions, replacing the slow debug run - and `release`; both must pass before a push; ~2.5 min). While iterating: `python -I tools/scripts/testpar.py --profile release -k oracle_breed` (or `cargo test -p mc-core --release --test oracle_ticks redstone`)
+- Verify a commit on a snapshot worktree (tests both profiles + clippy, main tree stays free): `python -I tools/scripts/verify.py [REV] [--perf-layer] [--export]` → `VERIFY OK <rev>`; the player builds ship the performance layer (2026-10-15), so gate pushes with `--perf-layer`
+- Mutants from a commit, mechanically: `python -I tools/scripts/mutgen.py REV -o tests/mutants/D<n>_<name>.py [--max 30]`
+- Mutation testing in parallel worktrees (below-normal priority): `python -I tools/scripts/mutate.py tests/mutants/D110_breed.py --test mc-server/oracle_breed -n 4 [--base 4]`
+- Heavy jobs on the Linux VMs (D218, docs/CLOUD.md; the PC stays free; goldens live on the VM): `python -I tools/scripts/remote.py verify REV [--vm gcp|oracle]` (prints `VERIFY OK <rev>` like verify.py; report in U:/mcwt/reports/), `remote.py test [--vm gcp] -- <testpar args>` (current work incl. uncommitted), `remote.py capture SUITE... [-j N]`, `remote.py mutate FILE --test mc-server/oracle_x [-n N]`, `remote.py status|clean|sync|attach`
+- Back up goldens (PC mirror to D:, VM platform goldens; never deletes): `python -I tools/scripts/backup_goldens.py [--vm gcp|oracle] [--dry-run] [--restore]`
+- Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
+- Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
+- Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`
+- Rust server the original client can join: `cargo build --release -p mc-server` → `target/release/mc_serve.exe [--world DIR] [--port P] [--seed N]` (loopback by default; `--host 0.0.0.0` for LAN; console: `save-all`, `stop`); join with `python -I tools/scripts/run_reference.py client --variant original --username NAME --server localhost:25565`
+- Vanilla-export check of mc_serve's saved world (the original server loads and re-saves it): `python -I tools/scripts/check_world_export.py`
+- Zip for a friend (launcher, client, mc_serve, README, VERSION; refuses any Mojang material): `python -I tools/scripts/package_friend.py [--no-build]` → `dist/mc164-rust-<commit>.zip`; tests `python -I tools/scripts/test_package_friend.py`; hosting guide `docs/HOSTING.md`
+- Build the Rust client: `cargo build --release -p client` → `target/release/mc-client.exe` (`--jar vendor-private/1.6.4/client.jar`; `--screenshot out.png --frames N` saves a frame and exits); the launcher's "Rust port" build starts it
+
+## Tooling notes
+- Original game targets **Java 8** and LWJGL 2.9.x. Use a JDK 8 for anything that must match the original runtime. Newer JDKs are fine for build tooling.
+- Prefer scripting over manual steps so everything is reproducible from a clean checkout plus the user's own legitimately obtained game files.
+
+## Repo layout
+```
+CLAUDE.md
+docs/            PROJECT_BRIEF.md, PROGRESS.md, DECISIONS.md, FIDELITY.md, FORMATS.md
+tools/           RetroMCP-Java, helper scripts (no Mojang files)
+vendor-private/  GITIGNORED: client+server jars, version JSON, libs, natives, assets
+reference/       GITIGNORED: deobfuscated decompiled sources (read-only reference)
+oracle/          harness that runs the ORIGINAL jar headlessly and records golden data
+engine/          our core game logic (client+server shared)
+render-gl/       original-style OpenGL renderer backend
+render-vk/       Vulkan renderer backend
+crates/          Rust port: mc-jvm (Java semantics), mc-core (game logic), mc-golden (test reader), launcher
+modloader/       mod loader + public mod API
+launcher/        Windows launcher (instances, mods, offline profile)
+tests/           differential, format round-trip, protocol, screenshot-diff tests
+```
