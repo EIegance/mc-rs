@@ -110,6 +110,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Player(p) => p.living.pitch,
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
+        Entity::Firework(f) => f.pitch,
         _ => 0.0,
     }
 }
