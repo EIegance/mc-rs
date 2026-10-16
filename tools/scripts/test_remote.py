@@ -139,6 +139,55 @@ class Overlays(unittest.TestCase):
             self.assertGreaterEqual(got[0]["bytes"], 4096)
 
 
+class MutateOverlay(unittest.TestCase):
+    """VM layout (~/mcwt/s-<name> the snapshot, ~/mcwt/w<N> the mutation worktrees): a mutant's worktree reads the snapshot's
+    golden overlay first (worktree.link_overlay), so a test that reads an unlanded golden does not fail the baseline."""
+
+    def setUp(self):
+        import worktree
+        self.worktree = worktree
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "home"
+        self.snap = self.home / remote.REMOTE_WT / remote.snapname_for("agent-a7c795f894e39af5c")
+        self.ov = self.snap / "oracle" / "golden-overlay"
+        self.ov.mkdir(parents=True)
+        (self.ov / "worldsounds.golden").write_bytes(b"captured")
+        self.w0 = self.home / remote.REMOTE_WT / "w0"
+        (self.w0 / "oracle" / "golden").mkdir(parents=True)  # the shared dir (a link on the VM; a dir here is enough)
+
+    def test_snapshot_overlay_is_the_snapshots_own(self):
+        self.assertEqual(self.snap.name, "s-agent-a7c795f894e39af5c")
+        self.assertEqual(self.ov.relative_to(self.home).as_posix(), "mcwt/s-agent-a7c795f894e39af5c/oracle/golden-overlay")
+
+    def test_link_makes_the_overlay_read_first(self):
+        import golden_paths as gp
+        self.worktree.link_overlay(self.w0, self.ov)
+        self.assertTrue(gp.is_link(self.w0 / "oracle" / "golden-overlay"))
+        dirs = gp.read_dirs(self.w0, env={"MCR_GOLDEN_OVERLAY": "1"})
+        self.assertEqual(dirs[0].resolve(), self.ov.resolve())
+        self.assertEqual(gp.find("worldsounds.golden", self.w0, env={"MCR_GOLDEN_OVERLAY": "1"}).read_bytes(), b"captured")
+        # a relink to the same overlay is a no-op; a link to another snapshot replaces it; None removes it
+        self.worktree.link_overlay(self.w0, self.ov)
+        other = self.home / remote.REMOTE_WT / "s-agent-other" / "oracle" / "golden-overlay"
+        other.mkdir(parents=True)
+        self.worktree.link_overlay(self.w0, other)
+        self.assertEqual((self.w0 / "oracle" / "golden-overlay").resolve(), other.resolve())
+        self.worktree.link_overlay(self.w0, None)
+        self.assertFalse((self.w0 / "oracle" / "golden-overlay").exists())
+        self.assertTrue(other.is_dir())  # removing the link never touches the snapshot's files
+
+    def test_missing_overlay_and_real_captures_are_handled(self):
+        self.worktree.link_overlay(self.w0, self.home / "no-such-overlay")  # nothing to link
+        self.assertFalse((self.w0 / "oracle" / "golden-overlay").exists())
+        real = self.w0 / "oracle" / "golden-overlay"
+        real.mkdir()
+        (real / "keep.golden").write_text("mine")
+        with self.assertRaises(SystemExit):
+            self.worktree.link_overlay(self.w0, self.ov)
+        self.assertEqual((real / "keep.golden").read_text(), "mine")
+
+
 class RerunDrop(unittest.TestCase):
     def test_match_deletes_mismatch_keeps(self):
         with tempfile.TemporaryDirectory() as td:
