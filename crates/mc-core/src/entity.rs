@@ -1832,6 +1832,9 @@ pub struct PlayerEntity {
     pub tracker: DamageTracker,
     /// `getEnderChestInventory()`: the 27 slots (`EnderItems` in the save data).
     pub ender_items: Vec<Option<crate::item::ItemStack>>,
+    /// The oracle walk probe's hand-moved body (`eyeHeight` 1.62 with `y` set to the eyes): vanilla's `baseTick` eyes are `y + 1.62`
+    /// over that `y`. Off for the sandbox body, which has the same data but stands for the server player at `y - eyeHeight`.
+    pub eyes_over_y: bool,
 }
 
 impl PlayerEntity {

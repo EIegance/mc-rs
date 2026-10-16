@@ -163,6 +163,7 @@ impl World {
             respawn_forced: false,
             tracker: Default::default(),
             ender_items: vec![None; 27],
+            eyes_over_y: false,
         }
     }
 

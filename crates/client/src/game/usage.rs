@@ -200,7 +200,10 @@ mod tests {
     /// `worldthrowarc` (the original server, `ScenarioThrowarc`: a player looking east over a flat corridor throws snowballs, experience
     /// bottles and splash potions at different pitches) has the thrown entity's state after every tick; the entity Randoms (the
     /// gaussian spread of the aim) are given the seeds the golden's throws had (the counter `World.entity_randoms` when the port's
-    /// server test `oracle_throwarc` makes them: 15, 26, 31, 34, 40, 47, 53), so every position, velocity and angle is bit-identical.
+    /// server test `oracle_throwarc` makes them), so every position, velocity and angle is bit-identical. The counter and the network
+    /// id advance together (one per entity made), so a throw's seed is the first throw's (15) plus its id's distance from the first
+    /// throw's id: the golden's falling sand between the throws differs from capture to capture (31, 34, 40, 47, 53 on the PC's
+    /// capture, 29, 34, 41, 44, 46 on the GCP VM's) while the throws' own draws do not.
     #[test]
     fn a_sandbox_throw_follows_the_original() {
         use mc_core::entity::Entity;
@@ -208,15 +211,29 @@ mod tests {
         let stage = records.iter().find(|r| r.op == "stagepos").expect("the player's position");
         let (px, feet, pz) = (stage.v(0).d(), stage.v(1).d(), stage.v(2).d());
         let floor = feet.floor() as i32;
-        // (tick of the throw, item, damage, pitch, the entity Random counter when it is made)
-        const THROWS: [(i32, i32, i32, f32, i64); 7] =
-            [(10, 332, 0, -20.0, 15), (55, 332, 0, 0.0, 26), (100, 332, 0, 25.0, 31), (145, 384, 0, -30.0, 34), (190, 384, 0, 0.0, 40), (235, 373, 16421, -30.0, 47), (280, 373, 16421, 10.0, 53)];
+        // (tick of the throw, item, damage, pitch)
+        const THROWS: [(i32, i32, i32, f32); 7] =
+            [(10, 332, 0, -20.0), (55, 332, 0, 0.0), (100, 332, 0, 25.0), (145, 384, 0, -30.0), (190, 384, 0, 0.0), (235, 373, 16421, -30.0), (280, 373, 16421, 10.0)];
         let mut by_tick: std::collections::HashMap<i32, Vec<&mc_golden::Record>> = std::collections::HashMap::new();
         for r in records.iter().filter(|r| r.op == "estate") {
             by_tick.entry(r.v(0).i()).or_default().push(r);
         }
         let estates = |tick: i32| -> Vec<&mc_golden::Record> { by_tick.get(&tick).cloned().unwrap_or_default() };
-        for (tick, item, damage, pitch, seed) in THROWS {
+        // the thrown entity of each throw: the one that appears in the golden at the throw's tick, by the thrower (the sand of the
+        // stage's edges and their drops fall elsewhere)
+        let thrown_id = |tick: i32| -> i32 {
+            let before: Vec<i32> = estates(tick - 1).iter().map(|r| r.v(1).i()).collect();
+            estates(tick)
+                .iter()
+                .filter(|r| !before.contains(&r.v(1).i()) && (r.v(2).d() - px).abs() < 1.0 && (r.v(4).d() - pz).abs() < 1.0)
+                .map(|r| r.v(1).i())
+                .next()
+                .expect("a new entity at the thrower")
+        };
+        let first_id = thrown_id(THROWS[0].0);
+        for (tick, item, damage, pitch) in THROWS {
+            let nid = thrown_id(tick);
+            let seed = 15 + (nid - first_id) as i64;
             // a flat stone world up to the stage's floor, the chunks round the corridor
             let mut w = World::new(true);
             let mut blocks = vec![0u8; 16 * 16 * 256];
@@ -245,15 +262,6 @@ mod tests {
             b.base.id = id;
             w.entity_randoms = seed;
             start_using(&mut w, &mut b, item, damage);
-            // the thrown entity is the one that appears in the golden at the throw's tick, by the thrower (the sand of the
-            // stage's edges and their drops fall elsewhere)
-            let before: Vec<i32> = estates(tick - 1).iter().map(|r| r.v(1).i()).collect();
-            let nid = estates(tick)
-                .iter()
-                .filter(|r| !before.contains(&r.v(1).i()) && (r.v(2).d() - px).abs() < 1.0 && (r.v(4).d() - pz).abs() < 1.0)
-                .map(|r| r.v(1).i())
-                .next()
-                .expect("a new entity at the thrower");
             let mut flown = 0;
             for t in tick.. {
                 let want = estates(t).into_iter().find(|r| r.v(1).i() == nid);
