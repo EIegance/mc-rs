@@ -6,7 +6,8 @@ The probes (oracle/java/src, oracle/java/server-src, shared oracle/java/common) 
 deobfuscated *named* jars, then remapped to official (obfuscated) names with tiny-remapper and run against
 Mojang's ORIGINAL client.jar / server.jar (DECISIONS D30): the named jars carry restored metadata (generic
 signatures, inner-class attributes) and widened access that can change reflection-dependent behaviour.
-Golden files go to the gitignored oracle/golden/ together with a manifest of SHA-256 hashes.
+Golden files go to the gitignored oracle/golden/ (in a worktree: oracle/golden-overlay/, see golden_paths.py) together with a
+manifest of SHA-256 hashes.
 
 Usage:
   python -I tools/scripts/oracle.py                 capture all suites, twice, and require identical output
@@ -25,12 +26,15 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 ORACLE = s.ROOT / "oracle"
 SRC = ORACLE / "java" / "src"
 BUILD = ORACLE / "build"
-GOLDEN = ORACLE / "golden"
+# where captures are written: oracle/golden-overlay in a worktree (reads look there first, then in the shared oracle/golden;
+# land.py promotes the overlay), oracle/golden itself in the main checkout (golden_paths.py)
+GOLDEN = golden_paths.write_dir(s.ROOT)
 NAMED = s.REF / "jars" / "client-named.jar"
 SERVER_NAMED = s.REF / "jars" / "server-named.jar"
 SERVER_SRC = ORACLE / "java" / "server-src"

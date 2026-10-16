@@ -4,10 +4,14 @@ and FeatureDecorator settings after Biome.<clinit>).
 Run: python -I tools/scripts/oracle.py decorators && python -I tools/scripts/gen_decorator_table.py
 The differential test crates/mc-core/tests/oracle_decorators.rs checks the table against the golden file.
 """
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "oracle" / "golden" / "decorators.golden"
+GOLDEN = golden_paths.find_or_shared("decorators.golden", ROOT)  # the worktree overlay first, then the shared dir
 OUT = ROOT / "crates" / "mc-core" / "src" / "decorator_table.rs"
 
 FIELDS = ["lily_pad", "tree", "flower", "grass", "dead_bush", "mushroom", "sugarcane", "cactus", "gravel_patch",

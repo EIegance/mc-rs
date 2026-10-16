@@ -6,6 +6,9 @@ mc_golden reads either form (`load` and `Lines` take the plain file when it exis
 stale .gz when it captures the plain file again. Each .gz is checked by decompressing it and comparing the SHA-256 with
 the plain file's before the plain file is deleted. Goldens read directly by path (not through mc_golden) are skipped.
 
+In a worktree the default DIR is its overlay (oracle/golden-overlay, golden_paths.py); compress the shared dir from the main
+checkout, or pass it explicitly.
+
 Usage: python -I tools/scripts/golden_gz.py [--min-mb 5] [--idle-min 15] [--dry-run] [DIR]
 """
 import argparse
@@ -15,6 +18,9 @@ import shutil
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 # read by path, not through mc_golden: crates/mc-net/tests/oracle_packets.rs and the gen_*.py table generators
@@ -30,7 +36,8 @@ def sha256_stream(f):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("dir", nargs="?", default=str(ROOT / "oracle" / "golden"))
+    ap.add_argument("dir", nargs="?", default=str(golden_paths.write_dir(ROOT)),
+                    help="default: this checkout's own golden dir (the overlay in a worktree, the shared dir in the main checkout)")
     ap.add_argument("--min-mb", type=float, default=5.0)
     ap.add_argument("--idle-min", type=float, default=15.0, help="skip files modified more recently (a capture may be writing)")
     ap.add_argument("--dry-run", action="store_true")

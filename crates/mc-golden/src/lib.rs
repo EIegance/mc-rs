@@ -140,17 +140,46 @@ impl Record {
     }
 }
 
-/// Path of a golden file under `oracle/golden/` at the repository root.
+/// The directories goldens are looked up in, in order: this checkout's own overlay `oracle/golden-overlay/` (a worktree's
+/// captures, see tools/scripts/golden_paths.py; skipped when it does not exist) and the shared `oracle/golden/`.
+fn golden_dirs() -> Vec<PathBuf> {
+    let oracle = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../oracle");
+    vec![oracle.join("golden-overlay"), oracle.join("golden")]
+}
+
+/// `name` in the first of `dirs` that has it, plain or gzip-framed (`<name>.gz`); the last dir's path when none has it, so
+/// the caller's error names the shared file.
+fn resolve_in(dirs: &[PathBuf], name: &str) -> PathBuf {
+    let gz = format!("{name}.gz");
+    dirs.iter()
+        .find(|d| d.join(name).exists() || d.join(&gz).exists())
+        .or(dirs.last())
+        .expect("a golden dir")
+        .join(name)
+}
+
+fn gz_of(p: &std::path::Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".gz");
+    PathBuf::from(s)
+}
+
+/// Path of a golden file: in the worktree's `oracle/golden-overlay/` when the overlay has it (plain or `.gz`), else under
+/// the shared `oracle/golden/` at the repository root. A `.gz`-only copy is read through `load` / `Lines`, not this path.
 pub fn path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../oracle/golden").join(name)
+    resolve_in(&golden_dirs(), name)
 }
 
 /// Load and parse a golden file. Panics with a clear message if the oracle has not been run. A golden that only exists
 /// gzip-framed (`<name>.gz`) is read from there.
 pub fn load(name: &str) -> Vec<Record> {
-    let p = path(name);
-    if !p.exists() && path(&format!("{name}.gz")).exists() {
-        let mut lines = Lines::open(name);
+    load_in(&golden_dirs(), name)
+}
+
+fn load_in(dirs: &[PathBuf], name: &str) -> Vec<Record> {
+    let p = resolve_in(dirs, name);
+    if !p.exists() && gz_of(&p).exists() {
+        let mut lines = Lines::open_in(dirs, name);
         return std::iter::from_fn(|| lines.next_record()).collect();
     }
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
@@ -177,8 +206,13 @@ pub struct Lines {
 
 impl Lines {
     pub fn open(name: &str) -> Lines {
-        let plain = path(name);
-        let p = if plain.exists() { plain } else { path(&format!("{name}.gz")) };
+        Lines::open_in(&golden_dirs(), name)
+    }
+
+    /// `open` over an explicit list of dirs (first match wins, the plain file before its `.gz` in a dir).
+    fn open_in(dirs: &[PathBuf], name: &str) -> Lines {
+        let plain = resolve_in(dirs, name);
+        let p = if plain.exists() { plain } else { gz_of(&plain) };
         let f = std::fs::File::open(&p).unwrap_or_else(|e| {
             panic!(
                 "cannot read golden file {} ({e}). Generate it with: python -I tools/scripts/oracle.py",
@@ -383,5 +417,76 @@ fn parse_token(line: usize, t: &str) -> Token {
         Some(("s", _)) => Token::Word(t.to_string()),
         Some((p, _)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => Token::Word(t.to_string()),
         _ => bad(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A scratch (base, overlay, shared) under the OS temp dir; the shared dir exists, the overlay does not yet.
+    fn scratch(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("mc-golden-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (ov, sh) = (base.join("golden-overlay"), base.join("golden"));
+        std::fs::create_dir_all(&sh).unwrap();
+        (base, ov, sh)
+    }
+
+    fn gz(text: &str) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(text.as_bytes()).unwrap();
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn overlay_wins_and_missing_names_fall_back_to_shared() {
+        let (base, ov, sh) = scratch("wins");
+        std::fs::write(sh.join("a.golden"), "op i:9\n").unwrap();
+        std::fs::write(sh.join("b.golden"), "op i:2\n").unwrap();
+        let dirs = [ov.clone(), sh.clone()];
+        // no overlay dir at all: everything comes from the shared dir
+        assert_eq!(resolve_in(&dirs, "a.golden"), sh.join("a.golden"));
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::write(ov.join("a.golden"), "op i:1\n").unwrap();
+        assert_eq!(resolve_in(&dirs, "a.golden"), ov.join("a.golden"));
+        assert_eq!(resolve_in(&dirs, "b.golden"), sh.join("b.golden"));
+        assert_eq!(load_in(&dirs, "a.golden")[0].v(0).i(), 1);
+        assert_eq!(load_in(&dirs, "b.golden")[0].v(0).i(), 2);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_gz_in_the_overlay_shadows_a_plain_shared_file_and_both_forms_read() {
+        let (base, ov, sh) = scratch("gz");
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::write(sh.join("c.golden"), "op i:9\n").unwrap();
+        std::fs::write(ov.join("c.golden.gz"), gz("op i:1\nop i:2\n")).unwrap();
+        std::fs::write(sh.join("d.golden.gz"), gz("op i:3\n")).unwrap();
+        let dirs = [ov.clone(), sh.clone()];
+        let c = load_in(&dirs, "c.golden");
+        assert_eq!(c.iter().map(|r| r.v(0).i()).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(load_in(&dirs, "d.golden")[0].v(0).i(), 3);
+        let mut lines = Lines::open_in(&dirs, "c.golden");
+        assert_eq!(lines.next_record().unwrap().v(0).i(), 1);
+        // a plain file beats its own .gz within a dir, as before
+        std::fs::write(ov.join("c.golden"), "op i:5\n").unwrap();
+        assert_eq!(load_in(&dirs, "c.golden")[0].v(0).i(), 5);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_missing_golden_resolves_to_the_shared_path() {
+        let (base, ov, sh) = scratch("missing");
+        let dirs = [ov, sh.clone()];
+        assert_eq!(resolve_in(&dirs, "nope.golden"), sh.join("nope.golden"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_real_dirs_are_the_overlay_then_the_shared_dir() {
+        let d = golden_dirs();
+        assert!(d[0].ends_with("oracle/golden-overlay") && d[1].ends_with("oracle/golden"), "{d:?}");
     }
 }

@@ -7,6 +7,7 @@ junctions (Windows) or symlinks to the main tree's gitignored inputs (`LINKS`: g
 reference, the project-local toolchains).
 
   python -I tools/scripts/worktree.py link     in any worktree (e.g. an agent's): link those inputs from the main tree
+                                               (oracle/golden is the SHARED dir; the worktree's own captures go to oracle/golden-overlay)
 
 lock_worktree(start) / unlock_worktree(lock): a numbered worktree U:/mcwt/w<N> held by one process at a time
 (mutate.py uses them, so two runs never reset or build in the same worktree).
@@ -30,6 +31,9 @@ def main_root():
 WT = Path(os.environ.get("MCR_WT", "U:/mcwt" if os.name == "nt" else str(ROOT.parent / "mcwt")))
 # gitignored inputs a worktree needs: goldens, game files, the decompiled reference, the project-local toolchains
 LINKS = ("oracle/golden", "vendor-private", "reference", "tools/rust", "tools/jdk", "tools/bin")
+# NOT a link: the worktree's own golden dir. oracle/golden is the shared (main checkout) dir; captures made here go to this
+# overlay, reads look in it first, land.py promotes it (golden_paths.py, docs/ref/ORACLE.md). Gitignored, created on first capture.
+GOLDEN_OVERLAY = "oracle/golden-overlay"
 
 
 def pid_alive(pid):
@@ -110,7 +114,7 @@ def prepare(name, rev="HEAD"):
         git("worktree", "add", "--detach", str(d), commit)
     else:
         git("checkout", "-q", "--detach", "-f", commit, cwd=d)
-        git("clean", "-fdq", *[x for l in ("target",) + LINKS for x in ("-e", l)], cwd=d)
+        git("clean", "-fdq", *[x for l in ("target", GOLDEN_OVERLAY) + LINKS for x in ("-e", l)], cwd=d)
     link_inputs(d)
     return d
 
@@ -137,5 +141,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["link"]:
         link_inputs(ROOT)
         print(f"[worktree] {ROOT}: " + ", ".join(f"{l} -> {main_root() / l}" for l in LINKS))
+        if main_root().resolve() != ROOT.resolve():
+            print(f"[worktree] goldens: captures here go to {GOLDEN_OVERLAY}/ (yours alone; reads look there first, then in oracle/golden); "
+                  "land.py promotes them into the shared dir")
     else:
         raise SystemExit(__doc__)

@@ -44,6 +44,20 @@ Read before writing or changing a probe, scenario or suite. (From HANDOFF sectio
   sources: entity UUIDs, the unseeded `World.random` used for mob species, and JIT-dependent `Math.sin`.
 - **Golden files are gitignored** (`oracle/golden/`). Some are large (worlddefault ~100 MB). Prefer hashes
   plus a few full dumps.
+- **Per-worktree golden overlay.** `oracle/golden` in a worktree (or a VM snapshot `~/mcwt/s-<name>`) is a link to the
+  ONE shared dir (main checkout / `~/mc-rs/oracle/golden`); recapturing there used to change everybody's goldens. Now a
+  capture from a worktree (`oracle.py`, `remote.py capture`, `screens.py oracle`, `golden_gz.py`) writes to the
+  worktree's own `oracle/golden-overlay/` (gitignored, with its own `MANIFEST.sha256` of just those files); every
+  reader looks there first, then in the shared dir (`.golden` and `.golden.gz` both; plain wins within a dir):
+  `tools/scripts/golden_paths.py` for Python, `mc_golden::path` / `load` / `Lines` for Rust (it checks the overlay dir
+  if it exists). Captures started from the main checkout (`remote.py` sets `MCR_GOLDEN_OVERLAY=0`) still write the
+  shared dir. `land.py` promotes the overlay of each landed branch right after its merge (PC: `golden_paths.promote`,
+  VMs: `remote.promote_overlays`; a golden replaces the same name in the shared dir, its stale `.gz`/plain twin goes,
+  `MANIFEST.sha256` is merged; retry on a VM with `remote.py promote agent-<id> --vm gcp`). `remote.py verify` from a
+  worktree lets the verify snapshot read that worktree's overlay too. Overlays count against the disk: `remote.py
+  status` lists them with size, a capture's guard estimate adds the overlay copy of each suite's shared golden, and
+  nothing (`clean`, `clean_worktrees.py`, land's vm-disk step) deletes a snapshot / worktree whose overlay holds files.
+  Compare overlay vs shared with `golden_diff.py <dir> <dir>` (a local path is a side); `backup_goldens.py` only copies the shared dir.
 - **Coverage is part of the job.** Every review so far found branches the data never exercised. Print counts
   of what actually happened (e.g. "17 cocoa placed"), assert they are non-zero, and prove a branch is covered
   by mutating the Rust code and checking that the test fails.

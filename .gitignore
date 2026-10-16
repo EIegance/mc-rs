@@ -48,6 +48,7 @@ __pycache__/
 
 # --- Oracle golden data (generated from Mojang code; regenerate with tools/scripts/oracle.py) ---
 /oracle/golden/
+/oracle/golden-overlay/
 /oracle/build/
 world-rs/
 

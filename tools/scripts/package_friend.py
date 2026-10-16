@@ -32,6 +32,7 @@ FORBIDDEN_DIRS = {
     "vendor-private": "Mojang game files",
     "reference": "decompiled Mojang sources",
     "golden": "oracle golden data (recorded from Mojang's jars)",
+    "golden-overlay": "a worktree's own oracle golden data",
     "assets": "Mojang assets",
     "libraries": "Mojang launcher libraries",
     "natives": "LWJGL natives from Mojang's download",

@@ -9,6 +9,12 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
   2 merge          per branch `git merge --no-ff` ("Merge <branch>: <subject of its last non-merge commit>"); a conflict
                    is aborted and named. Then a pending decision note `docs/decisions/pending/worktree-agent-*.md` is
                    renamed to a slug of its first heading and committed ("docs: rename pending decision <slug>").
+                   Right after each merge the branch's worktree golden overlay (<worktree>/oracle/golden-overlay) is
+                   promoted into the main checkout's shared oracle/golden (golden_paths.promote: a golden replaces the
+                   same name there, MANIFEST.sha256 merged); a promotion that fails stops the land
+  2b promote-vm    the same on each VM (remote.py promote_overlays: ~/mcwt/s-<worktree>/oracle/golden-overlay ->
+                   ~/mc-rs/oracle/golden); a VM that cannot be reached, or a snapshot a job still runs in, is only
+                   reported (the overlay stays; `remote.py promote NAME --vm VM` later)
   3 clean-worktrees  clean_worktrees.py (merged worktrees + branches; locked worktrees of running agents are kept)
   4 vm-disk        (only when verifying) free space on the VM; under 40 GB: remove the snapshots / targets of agents that
                    are not live local worktrees and the mutation build caches target8..target23, then remote.py clean;
@@ -32,6 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -62,7 +69,10 @@ class Ctx:
         self.verify_note = "verify skipped"
         self.screens_note = "screens skipped"
         self.flaky = []
-        self._log = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        self.promoted = 0  # golden overlay files promoted (PC + VMs)
+        self.promote_dirs = []  # directory names of the merged branches' worktrees (-> VM snapshot names)
+        self.promote_warn = []  # VMs / snapshots whose overlay was not promoted (kept there)
+        self._log =open(self.log_path, "w", encoding="utf-8", errors="replace")
 
     def say(self, text=""):
         self._log.write(text + "\n")
@@ -160,6 +170,68 @@ def step_merge(c):
             raise Fail("merge", f"merging {b} failed: {last_line(out)}")
         rename_pending(c, b)
         c.merged.append(b)
+        c.hooks.get("promote", step_promote)(c, b)
+
+
+def branch_worktrees(c, b):
+    """The worktree directories (Paths) with branch `b` checked out."""
+    out = []
+    for block in c.git("worktree", "list", "--porcelain")[1].split("\n\n"):
+        lines = block.splitlines()
+        if f"branch refs/heads/{b}" in lines:
+            out += [Path(l[9:].strip()) for l in lines if l.startswith("worktree ")]
+    return out
+
+
+def step_promote(c, b):
+    """Promotes the golden overlay of branch b's worktree (PC) into the shared dir, in the same step as its merge; the
+    worktree's directory name is kept for the VMs (step_promote_vm). A branch whose worktree is gone is named after the
+    agent worktree convention `worktree-agent-<id>` -> `agent-<id>`."""
+    dirs = branch_worktrees(c, b)
+    c.promote_dirs += [d.name for d in dirs] or ([b[len("worktree-"):]] if b.startswith("worktree-") else [])
+    shared = golden_paths.shared_dir(c.root)
+    for d in dirs:
+        done, total, failed = golden_paths.promote(golden_paths.overlay_dir(d), shared)
+        if done or failed:
+            c.say(f"[land] golden overlay of {d.name}: promoted {len(done)} ({total / (1 << 20):.0f} MB): {', '.join(done[:30])}")
+        c.promoted += len(done)
+        if failed:
+            raise Fail("goldens", f"{d.name}: could not promote {', '.join(f'{n} ({e})' for n, e in failed.items())} "
+                                  f"(kept in {golden_paths.overlay_dir(d)}; the merge of {b} is done)")
+
+
+def step_promote_vm(c):
+    """Promotes the merged branches' snapshot overlays (~/mcwt/s-<worktree>/oracle/golden-overlay) into ~/mc-rs/oracle/golden
+    on every VM. A VM that cannot be reached or a snapshot a job still runs in is reported and kept (nothing deletes an
+    overlay with files in it: clean_worktrees.py, remote.py clean, the vm-disk step); a failed promotion stops the land."""
+    import remote
+    snaps = sorted({remote.snapname_for(n) for n in c.promote_dirs})
+    for vm in remote.VMS:
+        rc, lines = remote.promote_overlays(vm, snaps)
+        for ln in lines:
+            c.say(f"[land] {vm}: {ln}")
+        if rc != 0:
+            c.promote_warn.append(f"{vm} unreachable")
+            continue
+        for ln in lines:
+            m = re.search(r"PROMOTED (\d+)", ln)
+            if m:
+                c.promoted += int(m.group(1))
+            if ln.startswith("SKIPPED"):
+                c.promote_warn.append(f"{vm} {ln.split(':')[0].split()[-1]} busy")
+        bad = [ln for ln in lines if "FAILED" in ln]
+        if bad:
+            raise Fail("goldens", f"{vm}: {bad[0]} (overlay kept; retry: remote.py promote {' '.join(sorted(set(c.promote_dirs)))} --vm {vm})")
+
+
+def goldens_note(c):
+    """The part of the final line about the overlays: empty when there was nothing to promote."""
+    parts = []
+    if c.promoted:
+        parts.append(f"golden overlays promoted ({c.promoted} files)")
+    if c.promote_warn:
+        parts.append("overlay NOT promoted: " + ", ".join(c.promote_warn))
+    return ", ".join(parts)
 
 
 def step_clean_worktrees(c):
@@ -183,6 +255,8 @@ for d in target-s-agent-* s-agent-*; do
   [ -e "$d" ] || continue
   id="${d#target-s-agent-}"; id="${id#s-agent-}"
   case " $LIVE " in *" $id "*) continue;; esac
+  # a snapshot whose golden overlay holds files (unpromoted captures) is never removed here
+  if [ -d "$d/oracle/golden-overlay" ] && [ ! -L "$d/oracle/golden-overlay" ] && [ -n "$(ls -A "$d/oracle/golden-overlay" 2>/dev/null)" ]; then echo "kept $d (unpromoted golden overlay)"; continue; fi
   if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$d" 2>/dev/null || rm -rf "$d"; else rm -rf "$d"; fi
   echo "removed $d"
 done
@@ -287,6 +361,7 @@ def step_push(c):
 
 
 STEPS = [
+    ("promote-vm", step_promote_vm, lambda c: bool(c.merged)),
     ("clean-worktrees", step_clean_worktrees, lambda c: bool(c.merged)),
     ("vm-disk", step_vm_disk, lambda c: not c.args.no_verify),
     ("verify", step_verify, lambda c: not c.args.no_verify),
@@ -300,7 +375,8 @@ def final_line(c, ok, err=None):
         return f"LAND FAILED at {err.step}: {err.reason} (log {c.log_path})"
     sha = c.git("rev-parse", "--short", "HEAD")[1].strip()
     n = len(c.merged)
-    return (f"LANDED {sha}: {n} branch(es), {c.verify_note}, {c.screens_note}, "
+    goldens = goldens_note(c)
+    return (f"LANDED {sha}: {n} branch(es), {c.verify_note}, {c.screens_note}, " + (goldens + ", " if goldens else "") +
             f"{'not pushed' if c.args.no_push else 'pushed'}")
 
 
@@ -341,7 +417,7 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
 
 
 def _enabled(c, name):
-    if name == "clean-worktrees":
+    if name in ("clean-worktrees", "promote-vm"):
         return bool(c.args.branches)
     return {"vm-disk": not c.args.no_verify, "verify": not c.args.no_verify,
             "screens": not c.args.no_screens, "push": not c.args.no_push}[name]

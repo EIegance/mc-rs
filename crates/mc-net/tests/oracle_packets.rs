@@ -30,7 +30,7 @@ fn rewrite(p: &dyn mc_net::Packet) -> String {
 
 #[test]
 fn packets_match_oracle() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../oracle/golden/packets.golden");
+    let path = mc_golden::path("packets.golden");
     let text = std::fs::read_to_string(&path).expect("packets.golden");
     let mut fails: Vec<String> = Vec::new();
     let mut checked = 0;

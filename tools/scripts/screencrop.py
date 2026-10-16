@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 import oracle as o  # noqa: E402
 import screendiff  # noqa: E402
 import setup_reference as s  # noqa: E402
@@ -22,7 +23,7 @@ def main(argv):
     x0, y0, x1, y1 = (int(v) for v in argv[1:5])
     scale = int(argv[5]) if len(argv) > 5 else 6
     run = s.ROOT / "run" / "screens" / name
-    w, h, a = screendiff.read_png(o.GOLDEN / "screens" / name / "vanilla.png")
+    w, h, a = screendiff.read_png(golden_paths.find(f"screens/{name}/vanilla.png") or o.GOLDEN / "screens" / name / "vanilla.png")
     _, _, b = screendiff.read_png(run / "rust.png")
     cw, ch = x1 - x0 + 1, y1 - y0 + 1
     out_w = (cw * scale) * 3 + 8

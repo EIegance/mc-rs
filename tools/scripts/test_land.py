@@ -42,7 +42,7 @@ class Repo(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", "base")
         git(self.root, "push", "-q", "origin", "main")
         self.calls = []
-        self.hooks = {n: self.stub(n) for n in ("clean-worktrees", "vm-disk", "verify", "screens")}
+        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "verify", "screens")}
 
     def stub(self, name):
         def f(c):
@@ -85,7 +85,7 @@ class LandTests(Repo):
         line, rc = self.land("worktree-agent-abc")
         self.assertEqual(rc, 0, line)
         self.assertRegex(line, r"^LANDED [0-9a-f]{7,}: 1 branch\(es\), verify OK, screens OK 7/7, pushed$")
-        self.assertEqual(self.calls, ["clean-worktrees", "vm-disk", "verify", "screens"])
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees", "vm-disk", "verify", "screens"])
         log = git(self.root, "log", "--format=%s", "-3")
         self.assertEqual(log.splitlines()[0], "docs: rename pending decision fix-the-moo-cow-co")
         self.assertEqual(log.splitlines()[1], "Merge worktree-agent-abc: fix: moo")
@@ -115,7 +115,7 @@ class LandTests(Repo):
         self.branch("x", {"x.txt": "x\n"})
         line, rc = self.land("x", "--no-verify", "--no-screens", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["clean-worktrees"])
+        self.assertEqual(self.calls, ["promote-vm", "clean-worktrees"])
         self.assertTrue(line.endswith("1 branch(es), verify skipped, screens skipped, not pushed"), line)
 
     def test_no_branch_verifies_and_pushes_main(self):
@@ -191,9 +191,102 @@ class LandTests(Repo):
         head = git(self.root, "rev-parse", "HEAD")
         line, rc = self.land("d", "--dry-run", "--no-push")
         self.assertEqual(rc, 0, line)
-        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, clean-worktrees, vm-disk, verify, screens"), line)
+        self.assertTrue(line.startswith("LAND DRY-RUN: 1 branch(es); would run: merge d, promote-vm, clean-worktrees, vm-disk, verify, screens"), line)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.calls, [])
+
+
+class OverlayTests(Repo):
+    """Golden overlays are promoted in the merge step (PC) and by the promote-vm step (VMs, faked here)."""
+
+    def worktree_with_overlay(self, branch, dirname, files):
+        self.branch(branch, {"b.txt": "b\n"})
+        wt = Path(self.tmp.name) / dirname
+        git(self.root, "worktree", "add", "-q", str(wt), branch)
+        ov = wt / "oracle" / "golden-overlay"
+        ov.mkdir(parents=True)
+        for rel, data in files.items():
+            (ov / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ov / rel).write_bytes(data)
+        return wt, ov
+
+    def test_pc_overlay_is_promoted_with_the_merge(self):
+        wt, ov = self.worktree_with_overlay("worktree-agent-abc", "agent-abc", {
+            "new.golden": b"fresh\n", "screens/scene1/vanilla.png": b"png", "MANIFEST.sha256": b"cc  new.golden\n"})
+        shared = self.root / "oracle" / "golden"  # (untracked, made after the branch: `git add -A` would commit it)
+        shared.mkdir(parents=True)
+        (shared / "keep.golden").write_bytes(b"keep\n")
+        (shared / "new.golden.gz").write_bytes(b"old gz")
+        (shared / "MANIFEST.sha256").write_bytes(b"aa  keep.golden\nbb  new.golden.gz\n")
+        seen = []
+        hooks = {**self.hooks, "promote-vm": lambda c: seen.append(list(c.promote_dirs))}
+        line, rc = self.land("worktree-agent-abc", "--no-push", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertIn("golden overlays promoted (2 files)", line)
+        self.assertEqual(seen, [["agent-abc"]])
+        self.assertEqual((shared / "new.golden").read_bytes(), b"fresh\n")
+        self.assertFalse((shared / "new.golden.gz").exists(), "the stale compressed copy goes")
+        self.assertEqual((shared / "keep.golden").read_bytes(), b"keep\n")
+        self.assertEqual((shared / "screens" / "scene1" / "vanilla.png").read_bytes(), b"png")
+        self.assertEqual((shared / "MANIFEST.sha256").read_bytes(), b"aa  keep.golden\ncc  new.golden\n")
+        self.assertFalse(ov.exists(), "the overlay is emptied (and removed)")
+
+    def test_branch_without_overlay_keeps_the_final_line(self):
+        self.branch("worktree-agent-abd", {"b.txt": "b\n"})
+        line, rc = self.land("worktree-agent-abd", "--no-push")
+        self.assertEqual(rc, 0, line)
+        self.assertTrue(line.endswith("1 branch(es), verify OK, screens OK 7/7, not pushed"), line)
+
+    def test_pc_promotion_failure_stops_the_land(self):
+        wt, ov = self.worktree_with_overlay("worktree-agent-abe", "agent-abe", {"x.golden": b"x"})
+        real = land.golden_paths.promote
+        land.golden_paths.promote = lambda o, s: ([], 0, {"x.golden": "locked"})
+        try:
+            line, rc = self.land("worktree-agent-abe", "--no-push")
+        finally:
+            land.golden_paths.promote = real
+        self.assertEqual(rc, 1)
+        self.assertRegex(line, r"^LAND FAILED at goldens: agent-abe: could not promote x\.golden \(locked\)")
+        self.assertTrue((ov / "x.golden").exists())
+
+    def ctx(self, dirs):
+        c = land.Ctx(land.parse_args([]), self.root, self.reports)
+        c.promote_dirs = dirs
+        self.addCleanup(c.close)
+        return c
+
+    def fake_remote(self, answer):
+        import remote
+        calls = []
+        real = remote.promote_overlays
+        remote.promote_overlays = lambda vm, snaps: (calls.append((vm, snaps)), answer(vm))[1]
+        self.addCleanup(setattr, remote, "promote_overlays", real)
+        return calls
+
+    def test_vm_step_counts_and_warns(self):
+        def answer(vm):
+            if vm == "gcp":
+                return 0, ["s-agent-abc: PROMOTED 3 1048576: a.golden", "SKIPPED s-agent-abd: a process runs in it"]
+            return 255, ["ssh: connect to host failed"]
+        calls = self.fake_remote(answer)
+        c = self.ctx(["agent-abc", "agent-abd"])
+        land.step_promote_vm(c)
+        self.assertEqual(calls[0], ("gcp", ["s-agent-abc", "s-agent-abd"]))
+        self.assertEqual({v for v, _ in calls}, {"gcp", "oracle"})
+        self.assertEqual(c.promoted, 3)
+        self.assertEqual(c.promote_warn, ["gcp s-agent-abd busy", "oracle unreachable"])
+        self.assertEqual(land.goldens_note(c), "golden overlays promoted (3 files), overlay NOT promoted: gcp s-agent-abd busy, oracle unreachable")
+
+    def test_vm_step_failure_stops(self):
+        self.fake_remote(lambda vm: (0, ["s-agent-abc: FAILED x.golden: busy", "FAILED s-agent-abc: promotion exit 1"]))
+        with self.assertRaises(land.Fail) as e:
+            land.step_promote_vm(self.ctx(["agent-abc"]))
+        self.assertEqual(e.exception.step, "goldens")
+        self.assertIn("remote.py promote agent-abc --vm", e.exception.reason)
+
+    def test_vm_clean_keeps_snapshots_with_an_overlay(self):
+        self.assertIn("golden-overlay", land.VM_CLEAN)
+        self.assertLess(land.VM_CLEAN.index("golden-overlay"), land.VM_CLEAN.index("git -C"))
 
 
 class StepTests(Repo):

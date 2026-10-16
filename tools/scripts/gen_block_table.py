@@ -4,10 +4,14 @@ Run: python -I tools/scripts/oracle.py blocks && python -I tools/scripts/gen_blo
 The differential test crates/mc-core/tests/oracle_blocks.rs checks the generated table against the golden file,
 so a stale or hand-edited table fails the build's tests. Floats/doubles are emitted as raw bits (exact).
 """
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "oracle" / "golden" / "blocks.golden"
+GOLDEN = golden_paths.find_or_shared("blocks.golden", ROOT)  # the worktree overlay first, then the shared dir
 OUT = ROOT / "crates" / "mc-core" / "src" / "block_table.rs"
 
 

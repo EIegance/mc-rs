@@ -3,10 +3,14 @@
 Run: python -I tools/scripts/oracle.py recipes && python -I tools/scripts/gen_recipe_table.py
 crates/mc-core/tests/oracle_recipes.rs checks the table and the matcher against the golden file.
 """
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "oracle" / "golden" / "recipes.golden"
+GOLDEN = golden_paths.find_or_shared("recipes.golden", ROOT)  # the worktree overlay first, then the shared dir
 OUT = ROOT / "crates" / "mc-core" / "src" / "recipe_table.rs"
 
 
