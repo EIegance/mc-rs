@@ -95,6 +95,26 @@ impl Game {
         }
     }
 
+    /// `MC_SANDBOX_PLAY=tp:X,Y,Z` (slice U1, `tools/scripts/check_tp_far.py`): `/tp NAME X Y Z` typed as a chat line at tick 40 with no
+    /// input after it; the camera is printed (`[tp] TAG pos x feet_y z`) before, 1, 3 and 13 ticks after, and at tick 250 (`[tp] done`).
+    pub(super) fn play_tp(&mut self, ctx: &Ctx, arg: &str) {
+        let tag = match self.age {
+            40 => {
+                ctx.chat.borrow_mut().outgoing.push(format!("/tp {} {}", self.local_name, arg.replace(',', " ")));
+                "before"
+            }
+            41 => "t1",
+            43 => "t3",
+            53 => "t13",
+            250 => "late",
+            _ => return,
+        };
+        eprintln!("[tp] {tag} {}", self.script_state().split(" yaw ").next().unwrap_or(""));
+        if tag == "late" {
+            eprintln!("[tp] done");
+        }
+    }
+
     /// `chestbreak:single|double|triple|plain` (play-test 2: breaking a chest with items crashed the client): chests (one, a double, a row of
     /// three, or the same with metadata 0) filled with stacks, broken one by one by the left button, the world ticking on; prints what each
     /// break did (`[chest]` lines) and `[chest] result PASS` when no `Not ported` message came up.

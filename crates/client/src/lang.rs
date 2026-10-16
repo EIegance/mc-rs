@@ -14,7 +14,7 @@ impl Lang {
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
-                map.insert(k.to_string(), v.to_string());
+                map.insert(k.to_string(), mc_server::commands::text::replace_illegal_format(v));
             }
         }
         Self { map }
@@ -74,5 +74,19 @@ impl Lang {
     pub fn overlay(&mut self, bytes: &[u8]) {
         let other = Self::load(bytes);
         self.map.extend(other.map);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.6.4 en_US: `commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f`; `Locale.loadFrom` turns the `%.2f` into `%s`
+    /// and the chat's arguments are `Double.toString` texts, so the line reads `Teleported Player to 100000.0,64.0,-1.0E7`.
+    #[test]
+    fn tp_coordinates_line() {
+        let l = Lang::load(b"commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f\nattribute.modifier.plus.1=+%d%% %s\n");
+        assert_eq!(l.translate_format("commands.tp.success.coordinates", &["Player", "100000.0", "64.0", "-1.0E7"]), "Teleported Player to 100000.0,64.0,-1.0E7");
+        assert_eq!(l.translate_format("attribute.modifier.plus.1", &["10", "Speed"]), "+10% Speed");
     }
 }

@@ -1248,7 +1248,11 @@ impl Game {
             self.scripted_map(&mode);
         }
         if let Ok(mode) = std::env::var("MC_SANDBOX_PLAY") {
-            self.scripted_play(&mode);
+            // (`tp:X,Y,Z` needs the chat, which only the tick has)
+            match mode.strip_prefix("tp:") {
+                Some(arg) => self.play_tp(ctx, arg),
+                None => self.scripted_play(&mode),
+            }
         }
         if std::env::var("MC_SANDBOX_PARTICLES").is_ok() {
             self.scripted_particles();
