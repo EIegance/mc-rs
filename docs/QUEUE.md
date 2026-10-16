@@ -16,8 +16,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
 | P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
-| P8 | running Haiku with P9 (deadline 22:15 UTC). No particles trailing a thrown eye of ender | S | Sonnet | `EntityEnderEye.onUpdate` client particles |
-| P9 | running Haiku with P8 (deadline 22:15 UTC). No redstone torch burn-out sound | S | Sonnet | `BlockRedstoneTorch` burnout `random.fizz` + smoke |
+| P8 | not reproduced (96f5ee70): the client eye-of-ender trail is ported (1 portal particle per tick; 4 is the water-bubble branch), new test passes; cause of the user's observation unknown (maybe an old build) - recheck in play | S | Haiku | |
+| P9 | done 96f5ee70 (lands with B1, M4): server sent no torch burn-out `random.fizz` (redstone.rs drew the floats only); oracle_torchburn 80 ticks. Vanilla sends NO smoke to clients (`ServerWorldEventListener.addParticle` is empty). | S | Haiku | |
 | P10 | landed c1a80ad2: client aim uses vanilla's 8-octant stair ray trace (`stairs_ray_shape`), crosshair passes the missing step; 23,520-ray test bit-identical to `World::ray_trace`, oracle_shapes; 902 passed. Open: no screen scene; client aim keeps its own voxel walk. | S | Sonnet | |
 | P11 | Book and quill: still needs porting (client screen + server) | M | Sonnet | MC|BEdit / MC|BSign exist server-side; check the client |
 | P12 | Particle effects on players (potion swirls etc.) | S | Sonnet | `EntityLivingBase.updatePotionEffects` client particles |
