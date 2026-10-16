@@ -1945,6 +1945,28 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     }
 }
 
+/// `MC_SCENE_FBO=1` (screens.py, when the golden's `chunks.txt` says `# offscreen`): every frame is drawn into a framebuffer object of
+/// the scene's size (RGBA8 colour, 24-bit depth) that stays bound, as `SceneShot.bindCaptureFramebuffer` does for the original.
+fn bind_offscreen_framebuffer(w: i32, h: i32) {
+    unsafe {
+        let (mut fbo, mut color, mut depth) = (0u32, 0u32, 0u32);
+        gl::GenFramebuffersEXT(1, &mut fbo);
+        gl::GenRenderbuffersEXT(1, &mut color);
+        gl::GenRenderbuffersEXT(1, &mut depth);
+        gl::BindRenderbufferEXT(gl::RENDERBUFFER_EXT, color);
+        gl::RenderbufferStorageEXT(gl::RENDERBUFFER_EXT, gl::RGBA8, w, h);
+        gl::BindRenderbufferEXT(gl::RENDERBUFFER_EXT, depth);
+        gl::RenderbufferStorageEXT(gl::RENDERBUFFER_EXT, gl::DEPTH_COMPONENT24, w, h);
+        gl::BindFramebufferEXT(gl::FRAMEBUFFER_EXT, fbo);
+        gl::FramebufferRenderbufferEXT(gl::FRAMEBUFFER_EXT, gl::COLOR_ATTACHMENT0_EXT, gl::RENDERBUFFER_EXT, color);
+        gl::FramebufferRenderbufferEXT(gl::FRAMEBUFFER_EXT, gl::DEPTH_ATTACHMENT_EXT, gl::RENDERBUFFER_EXT, depth);
+        let status = gl::CheckFramebufferStatusEXT(gl::FRAMEBUFFER_EXT);
+        if status != gl::FRAMEBUFFER_COMPLETE_EXT {
+            fatal(&format!("the offscreen framebuffer is incomplete (0x{status:x})"));
+        }
+    }
+}
+
 /// Reads the back buffer (bottom-up rows) and writes it as an RGB PNG. Errors are returned (F2 reports them on the
 /// message line; `--screenshot` exits).
 fn save_screenshot(path: &std::path::Path, w: i32, h: i32) -> Result<(), String> {
@@ -2018,6 +2040,10 @@ impl ApplicationHandler for App {
             display.get_proc_address(&c) as *const _
         });
         Self::init_gl_state();
+        if std::env::var_os("MC_SCENE_FBO").is_some() {
+            // the oracle capture drew this scene offscreen (its window could not be that size): the same here, into a framebuffer object
+            bind_offscreen_framebuffer(self.size.0 as i32, self.size.1 as i32);
+        }
         let size = window.inner_size();
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
         let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
