@@ -1155,7 +1155,10 @@ impl World {
     /// world yet (`BoatItem`'s placement test).
     pub(super) fn get_collisions_as(&mut self, mover: Option<u64>, mover_kind: Option<i32>, b: &Aabb) -> Vec<Aabb> {
         let mut out = self.block_collisions_list(b);
-        if self.has_vehicles {
+        // (a boat or minecart mover is not in the world yet when it is placed: `BoatItem.startUsing` tests the new boat's box
+        // before adding it, and `BoatEntity.getCollisionAgainstShape` returns every entity's shape, so the entities count even
+        // with no vehicle in the world)
+        if self.has_vehicles || matches!(mover_kind, Some(1) | Some(2)) {
             let g = 0.25;
             for id in self.entities_in_box(mover, &b.grown(g, g, g)) {
                 let other = &self.entity_map[&id];
