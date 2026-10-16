@@ -12,6 +12,8 @@ pub mod data;
 pub mod deferred;
 pub mod dimension;
 pub mod handler;
+pub mod host;
+pub mod integrated;
 pub mod tracker;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
@@ -101,6 +103,12 @@ pub struct ServerPlayer {
     pub complete_health: f32,
     /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
     pub incoming: Vec<(i32, Vec<u8>)>,
+    /// Network mode: how much of the outbox was sent before the connection closed (a 255 `handleDisconnect`, or the handler's own
+    /// `disconnect`): `LocalConnection.send` drops everything after it. Set on the player when it leaves.
+    pub closed_at: Option<usize>,
+    /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
+    /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
+    pub close_requested: bool,
     /// `interactionManager`'s mining state.
     pub interaction: interact::Interaction,
     /// The player menu's tracked stacks (`Menu.trackedStacks`, 45 slots).
@@ -183,6 +191,10 @@ pub struct Net {
     pub test_panic_tick: Option<i32>,
     /// The next connection number.
     pub next_conn: u32,
+    /// The integrated server's `ServerPlayNetworkHandler.onDisconnect` calls (a memory connection that ended): the names, kept
+    /// while `track_connection_losses` is set (the owner's ends the server). The dedicated server leaves it off.
+    pub connection_losses: Vec<String>,
+    pub track_connection_losses: bool,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
     /// (`op-permission-level`), whether this is a dedicated server (else an integrated one), `isSingleplayer()`, the world's
     /// `allowCommands` (cheats), the integrated server's user, `PlayerManager.allowCommands`.
@@ -286,6 +298,8 @@ impl Net {
             test_panic_packet: None,
             test_panic_tick: None,
             next_conn: 1,
+            connection_losses: Vec::new(),
+            track_connection_losses: false,
             ops: mc_jvm::JavaHashMap::new(),
             op_level: 4,
             dedicated: true,
@@ -493,6 +507,8 @@ impl Net {
             last_sent_xp: -99999999,
             complete_health: f32::from_bits(1),
             incoming: Vec::new(),
+            close_requested: false,
+            closed_at: None,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
@@ -776,6 +792,7 @@ impl Net {
         };
         let conn = self.players[idx].conn;
         let mut idx = idx;
+        let mut gone_while_handling = None;
         for b in due {
             // `ConnectionListener.tick`: an exception of one connection's handler kicks that player ("Internal server error"),
             // the others go on; what the handler would have done after the exception does not happen
@@ -791,7 +808,33 @@ impl Net {
                 Some(i) => idx = i,
                 // disconnected while handling: (a closed socket reads nothing more) the handler's tick still runs to its
                 // end on the departed player
-                None => break,
+                None => {
+                    gone_while_handling = self.departed.iter().rev().find(|p| p.conn == conn).map(|p| p.name.clone());
+                    break;
+                }
+            }
+        }
+        if self.track_connection_losses {
+            // (a memory connection closed with its queue empty: `LocalConnection.tick` ends with `onDisconnect`)
+            if let Some(name) = gone_while_handling {
+                self.connection_losses.push(name);
+            }
+        }
+        // `LocalConnection.tick`'s end: closed (a 255 was handled: `handleDisconnect`) and the queue empty -> `onDisconnect`
+        if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
+            if self.players[i].close_requested {
+                let name = self.players[i].name.clone();
+                let sent_before = self.players[i].outbox.len();
+                self.lost_connection(world, i, tick);
+                // (`handleDisconnect` closed the connection first: `LocalConnection.send` drops what is sent after it)
+                if self.net_mode {
+                    if let Some(p) = self.departed.last_mut() {
+                        p.closed_at = Some(sent_before);
+                    }
+                }
+                if self.track_connection_losses {
+                    self.connection_losses.push(name);
+                }
             }
         }
         let here = self.players.iter().position(|p| p.conn == conn);
@@ -1124,8 +1167,24 @@ impl Server {
         });
     }
 
+    /// `PlayerManager.onServerClosed`: every player is disconnected with `reason` (`ServerPlayNetworkHandler.disconnect`: the
+    /// reason packet, the player leaves and is saved). The packets stay in the departed players' outboxes.
+    pub fn close_connections(&mut self, reason: &str) {
+        while !self.net().players.is_empty() {
+            let dim = self.net().players[0].dim;
+            self.with_net_in(dim, |net, world| net.disconnect(world, 0, reason));
+        }
+    }
+
     /// `MinecraftServer.tick()`: the overworld, then the Nether (when it exists), then the connections.
     pub fn tick(&mut self) {
+        self.tick_with(|_| {});
+    }
+
+    /// [`Server::tick`] with the connection listener's own work: `connection` runs where `tickWorlds` calls
+    /// `getConnection().tick()`, after every world's tick, entities and tracker and before the connections' handlers tick
+    /// (`IntegratedConnectionListener.tick`: a pending local login, then the handlers - the new one included).
+    pub fn tick_with(&mut self, connection: impl FnOnce(&mut Server)) {
         self.with_net(|net, world| {
             net.ticks += 1;
             if net.test_panic_tick == Some(net.ticks) {
@@ -1162,6 +1221,7 @@ impl Server {
             self.with_net(|net, world| net.entity_map_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
+        connection(self);
         self.with_net(|net, world| {
             // (ConnectionListener's handler list: a player disconnected on the way leaves the list, the rest go on)
             // (the connection listener's handlers are in the order the connections were made: a respawned player moves
