@@ -43,7 +43,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
 | 1.2b | Integrated follow-ups (Opus review): after a kick mid-queue vanilla keeps handling the queue on the removed player and runs onDisconnect again (port stops); 2501-packet cap per handler tick; slice2 note wording | S | Sonnet | pending/integrated-server-slice2.md |
 | 1.3 | landed f30c45b. Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
-| 1.4 | done (b2657bd), Opus probe check OK (no changes; bonus chest IS reachable in vanilla from create-world), landing. Integrated rules + IntegratedProbe oracle | M | Sonnet, Opus checks probe | spec 3.4 |
+| 1.4 | landed 6ed310f. M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.5 | running porter. LAN | S-M | Sonnet | spec 3.5 |
 | 1.6 | Default switch, migrate sandbox checks, soak gate | M | Sonnet | spec 3.6 |
 | 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
