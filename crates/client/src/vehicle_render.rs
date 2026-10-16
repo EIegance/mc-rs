@@ -631,7 +631,7 @@ fn render_frame(ctx: &mut Ctx, h: &HangingEntity) {
     ];
     for bounds in borders {
         unsafe { gl::PushMatrix() };
-        item_render::render_frame_box(ctx, bounds, "planks_oak");
+        item_render::render_frame_box(ctx, bounds, "planks_birch");
         unsafe { gl::PopMatrix() };
     }
     unsafe { gl::PopMatrix() };

@@ -1,0 +1,17 @@
+# P4: a skeleton on a pig between two ticks (the rider's body follows the pig's lerped body, its head lerps): partial 0.4, a player in a
+# boat beside it
+world=ents
+seed=1
+x=16.5
+y=5.8
+z=2.5
+yaw=0
+pitch=12
+time=6000
+weather=clear
+partial=0.4
+wait=200
+e1=boat 16.5 4.3 8.5 yaw=70 lyaw=60 px=16.1 pz=8.6
+e2=player 16.5 4.8 8.5 yaw=70 lyaw=60 px=16.1 pz=8.6 ride=1
+e3=pig 21.0 4 8.5 yaw=180 body=180 lbody=170 px=20.7 saddled=1
+e4=skeleton 21.0 4.675 8.5 yaw=180 lyaw=175 head=170 lhead=160 body=180 lbody=170 px=20.7 ride=3 held=261

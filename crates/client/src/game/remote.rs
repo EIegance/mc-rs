@@ -777,8 +777,8 @@ impl Game {
             if let Some(e) = r.net.entities.map.get(&vid) {
                 let (yaw, pitch) = (self.yaw, self.pitch);
                 // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
-                let (x, y, z) = w.vehicle_rider_position(&e.entity, &b.base, true, false);
-                World::update_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, pitch);
+                let seat = w.vehicle_rider_position(&e.entity, &b.base, true, false);
+                super::third_person::seat_rider(b, seat, yaw, pitch);
                 b.base.velocity_x = 0.0;
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;

@@ -1,0 +1,24 @@
+# P4: item frames on a wall drawn between two ticks (camera moved 0.4 in x and z, partial 0.5): the frame is static, its item is drawn
+# at tickDelta 0 (no bob, no spin), blocks and sprites, the four rotations, an empty frame
+world=ents_torch
+seed=1
+x=13.5
+y=5.4
+z=8.0
+lastx=13.1
+lastz=7.7
+yaw=0
+lastyaw=-6
+pitch=4
+lastpitch=2
+time=6000
+weather=clear
+partial=0.5
+wait=200
+e1=itemframe 9 4 14 dir=2 id=1
+e2=itemframe 11 4 14 dir=2 id=276 rot=1
+e3=itemframe 13 4 14 dir=2 id=47 rot=2
+e4=itemframe 15 4 14 dir=2 id=262 rot=3
+e5=itemframe 17 4 14 dir=2 id=373 dmg=0
+e6=itemframe 19 4 14 dir=2 id=298
+e7=itemframe 21 4 14 dir=2

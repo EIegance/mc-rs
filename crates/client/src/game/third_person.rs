@@ -90,6 +90,18 @@ impl Game {
         }
     }
 
+    /// `EntityRenderDispatcher.prepare`'s `cameraYaw` and `cameraPitch`: the camera's angles between the last tick's and the current
+    /// ones by the partial tick (the camera itself is drawn the same way, so a sprite always faces it), half a turn more in the front
+    /// view. A sleeper's are fixed by its bed: not ported here (they stay the angles of the frame).
+    pub(super) fn billboard_angles(&self, partial: f32) -> (f32, f32) {
+        if self.sleeping() {
+            return (self.billboard_yaw(), self.pitch);
+        }
+        let yaw = self.last_yaw + (self.yaw - self.last_yaw) * partial;
+        let pitch = self.last_pitch + (self.pitch - self.last_pitch) * partial;
+        (if self.perspective == 2 { yaw + 180.0 } else { yaw }, pitch)
+    }
+
     /// Whether the player's own body is drawn: `WorldRenderer.renderEntities` skips the camera entity only when `perspective == 0`
     /// and the camera is not sleeping.
     pub(super) fn body_visible_of(&self, b: &PlayerEntity) -> bool {
@@ -120,6 +132,64 @@ pub fn pose_before(b: &mut PlayerEntity) {
     let l = &mut b.living;
     l.last_body_yaw = l.body_yaw;
     l.last_head_yaw = l.head_yaw;
+}
+
+/// The local player's part of a ride tick, run before the vehicle puts it in its seat (`PlayerEntity.rideTick` ->
+/// `Entity.rideTick`: `tick()` - `Entity.baseTick` (the previous place, angles and swing), the arm swing, the limbs and the body
+/// turn with the player still where the vehicle left it last tick - then `vehicle.updateRiderPositon()`, a plain `setPosition`
+/// that keeps those previous values; then `LivingEntity.rideTick` and `PlayerEntity.rideTick`). What a frame interpolates between
+/// (the model in the third person views, the fishing line, the camera) is so the seat of the last tick and of this one. `counted`:
+/// `World.tickEntity`'s tick counter is this function's (a server game's body) and not the world's (the sandbox mirror's).
+pub fn ride_tick(b: &mut PlayerEntity, counted: bool) {
+    let ticks = b.base.ticks;
+    {
+        let (e, l) = (&mut b.base, &mut b.living);
+        l.last_attack_animation_progress = l.attack_animation_progress;
+        l.last_x = e.x;
+        l.last_y = e.y;
+        l.last_z = e.z;
+        l.last_pitch = l.pitch;
+        l.last_yaw = e.yaw;
+        l.last_tilt = l.tilt;
+    }
+    pose_before(b);
+    // `PlayerEntity.tickMovement`: the view bobbing dies away (the rider has no velocity), `rideTick` then keeps it at 0
+    b.bob += (0.0 - b.bob) * 0.4f32;
+    b.living.tilt += (0.0 - b.living.tilt) * 0.8f32;
+    // `updateArmSwing` (duration 6)
+    let duration = b.living.arm_swing_duration();
+    if b.arm_swinging {
+        b.arm_swinging_ticks += 1;
+        if b.arm_swinging_ticks >= duration {
+            b.arm_swinging_ticks = 0;
+            b.arm_swinging = false;
+        }
+    } else {
+        b.arm_swinging_ticks = 0;
+    }
+    b.living.attack_animation_progress = b.arm_swinging_ticks as f32 / duration as f32;
+    pose_after(b);
+    if !counted {
+        b.base.ticks = ticks;
+    }
+    // `LivingEntity.rideTick`, `PlayerEntity.rideTick`
+    b.living.last_walk_progress = b.living.walk_progress;
+    b.living.walk_progress = 0.0;
+    b.base.fall_distance = 0.0;
+    b.last_bob = b.bob;
+    b.bob = 0.0;
+}
+
+/// A server game's rider for a tick (`Entity.rideTick`): its own tick first (what the frames interpolate from is the seat of the last
+/// tick), then `vehicle.updateRiderPositon()`: a `setPosition`, which keeps the previous place (`updatePositionAndAngles` would make
+/// the last place this one and the model, the line of a rod and the hand's lighting would stand still between the packets). The angles
+/// are the mouse's.
+pub fn seat_rider(b: &mut PlayerEntity, seat: (f64, f64, f64), yaw: f32, pitch: f32) {
+    ride_tick(b, true);
+    b.base.eye_height_sneak_offset = 0.0;
+    b.base.set_position(seat.0, seat.1, seat.2);
+    b.base.yaw = yaw;
+    b.living.pitch = pitch;
 }
 
 /// After the body's tick: `LivingEntity.mobTick`'s head (`headYaw = yaw` of a locally controlled entity), the limb swing at the end of

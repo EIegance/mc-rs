@@ -177,7 +177,7 @@ final class SceneEntities {
         Entity e = SceneKinds.build(world, s);
         s.entity = e;
         e.world = world;
-        if (!s.kind.equals("painting") && !s.kind.equals("knot")) {
+        if (!s.kind.equals("painting") && !s.kind.equals("knot") && !s.kind.equals("itemframe")) {
             e.setPosition(s.x, s.y, s.z);
         }
         return e;
@@ -186,7 +186,7 @@ final class SceneEntities {
     /** Everything the renderers read, set from the line (called after every client tick). */
     static void pin(Spec s) {
         Entity e = s.entity;
-        if (s.kind.equals("painting") || s.kind.equals("knot")) {
+        if (s.kind.equals("painting") || s.kind.equals("knot") || s.kind.equals("itemframe")) {
             // a hanging entity's place comes from its block position and direction
             return;
         }

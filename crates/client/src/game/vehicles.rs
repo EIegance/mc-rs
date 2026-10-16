@@ -43,15 +43,22 @@ impl RideInput {
 /// there, 1.62 up). The box is what `Entity.move` keeps right and is left alone: a box rebuilt from the position drifts below the
 /// ground by a rounding error and the body falls through it.
 pub(super) fn to_server_view(p: &mut PlayerEntity) {
+    let y = p.base.y;
     p.base.eye_height = 0.0;
     p.base.eye_height_sneak_offset = 0.0;
     p.base.y = p.base.shape.min_y;
+    // (what a frame lerps from moves with it: `lastY` is the same player's place one tick ago)
+    p.living.last_y += p.base.y - y;
 }
 
 /// The client's view again: the eyes 1.62 above the feet.
 pub(super) fn to_client_view(p: &mut PlayerEntity) {
+    let y = p.base.y;
     p.base.eye_height = 1.62;
     p.base.y = p.base.shape.min_y + p.base.eye_height as f64 - p.base.eye_height_sneak_offset as f64;
+    // (`lastY` was the feet's one tick ago in the server's view: the eyes' now. The model, the line of a fishing rod and the camera of
+    // a rider drew from the feet's `lastY` up to the eyes' `y`, the whole 1.62 each tick)
+    p.living.last_y += p.base.y - y;
 }
 
 /// What the crosshair is on besides the block: an entity, or one part of the ender dragon.
@@ -508,6 +515,125 @@ mod tests {
         let (Some(Entity::Player(p)), Some(Entity::Minecart(m))) = (w.entity_map.get(&id), w.entity_map.get(&cart_id)) else { panic!("the entities") };
         assert_eq!(p.base.vehicle, None, "off");
         assert_eq!(m.base.rider, None);
+    }
+
+    /// The drawn position of a rider and of its cart at a partial tick, each between its own previous and current place
+    /// (`lastX + (x - lastX) * tickDelta`, as `render_entity` takes them).
+    fn drawn(last: (f64, f64, f64), now: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
+        (last.0 + (now.0 - last.0) * t, last.1 + (now.1 - last.1) * t, last.2 + (now.2 - last.2) * t)
+    }
+
+    /// Riding in the sandbox, tick by tick as `walk_body` / `simulate` do it (the rider's own tick, the body mirrored into the world as the
+    /// server's view, the world's tick, the mirror read back as the client's): at every partial tick the model is where the cart is
+    /// plus the same seat. It drew from the stale `lastX` and the feet's `lastY`: a sweep over the whole way between two ticks, or
+    /// 1.62 blocks up each tick.
+    #[test]
+    fn a_rider_in_the_sandbox_moves_with_its_cart_at_every_partial_tick() {
+        let mut w = plateau();
+        for x in 2..60 {
+            w.set_block_with_metadata(x, 64, 8, 66, 1, 3);
+        }
+        let cart = w.new_minecart(0, 6.5, 64.0625, 8.5);
+        let cart_id = w.add_entity_id(cart).expect("the cart is added");
+        let mut body = survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        survival::place(&mut body, 5.0, 64.0, 8.5, 270.0, 0.0);
+        body.spawn_protection_ticks = 0;
+        let id = w.add_player_entity(Entity::Player(Box::new((*body).clone())));
+        body.base.id = id;
+        w.entity_map.remove(&id);
+        w.player_interact_entity(&mut body, cart_id);
+        assert_eq!(body.base.vehicle, Some(cart_id), "mounted");
+        // (the client view after the mount: the eyes up, the previous values where the walk left them)
+        to_client_view(&mut body);
+        if let Some(Entity::Minecart(m)) = w.entity_map.get_mut(&cart_id) {
+            m.base.velocity_x = 0.3;
+        }
+        let mut seat: Option<(f64, f64, f64)> = None;
+        let mut swung = false;
+        for tick in 0..30 {
+            // a click on the way: the arm swings on (`updateArmSwing` runs in the rider's tick too)
+            if tick == 5 {
+                hand::start_swing(&mut body);
+            }
+            let progress = body.living.attack_animation_progress;
+            // walk_body: the rider's own tick (the world's tick of the mirror counts the tick: not this one)
+            let counted = body.base.ticks;
+            third_person::ride_tick(&mut body, false);
+            assert_eq!(body.base.ticks, counted, "tick {tick}");
+            // put_mirror
+            let mut copy = (*body).clone();
+            to_server_view(&mut copy);
+            w.entity_map.insert(id, Entity::Player(Box::new(copy)));
+            w.players = vec![(8.0, 64.0, 8.5)];
+            w.player_ids = vec![id];
+            w.tick_entities();
+            // mirror_out
+            let (Some(Entity::Player(p)), Some(Entity::Minecart(m))) = (w.entity_map.get(&id), w.entity_map.get(&cart_id)) else { panic!("the entities") };
+            let mut nb = p.clone();
+            to_client_view(&mut nb);
+            body = nb;
+            // what the hand lerps (`getAttackAnimationProgress`) goes on from where the last tick left it
+            assert_eq!(body.living.last_attack_animation_progress, progress, "tick {tick}");
+            swung |= body.living.attack_animation_progress > 0.0;
+            let (rl, rn) = ((body.living.last_x, body.living.last_y, body.living.last_z), (body.base.x, body.base.y, body.base.z));
+            let (cl, cn) = ((m.last_x, m.last_y, m.last_z), (m.base.x, m.base.y, m.base.z));
+            if tick < 2 {
+                continue;
+            }
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let (r, c) = (drawn(rl, rn, t), drawn(cl, cn, t));
+                let d = (r.0 - c.0, r.1 - c.1, r.2 - c.2);
+                let s0 = *seat.get_or_insert(d);
+                assert!((d.0 - s0.0).abs() < 1.0e-9 && (d.1 - s0.1).abs() < 1.0e-9 && (d.2 - s0.2).abs() < 1.0e-9, "tick {tick} partial {t}: the rider is {d:?} from the cart, was {s0:?}");
+            }
+        }
+        assert!(swung && !body.arm_swinging, "the swing ran its course on the cart");
+        assert!(w.entity_map.get(&cart_id).is_some_and(|c| c.base().x > 8.0), "the cart rolled");
+        let seat = seat.expect("sampled");
+        assert!(seat.0.abs() < 1.0e-9 && seat.2.abs() < 1.0e-9 && seat.1 > 0.5 && seat.1 < 2.5, "a seat above the cart: {seat:?}");
+    }
+
+    /// A server game's rider (`seat_rider`) behind a vehicle that moves 0.4 a tick: the model is on its seat at every partial tick (the
+    /// seat of the last tick and of this one, not the one place it was put at).
+    #[test]
+    fn a_rider_of_a_server_game_stays_on_its_seat_between_ticks() {
+        let mut w = plateau();
+        let mut body = survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        survival::place(&mut body, 5.0, 64.0, 8.5, 270.0, 0.0);
+        let mut seat_offset: Option<f64> = None;
+        for tick in 0..20 {
+            let at = |k: i32| (2.0 + 0.4 * k as f64, 64.5 + 0.1 * k as f64, 8.5 + 0.3 * k as f64);
+            let (last_cart, cart) = (at(tick), at(tick + 1));
+            let ticks = body.base.ticks;
+            // (the eyes ride 1.1 above the cart's middle)
+            third_person::seat_rider(&mut body, (cart.0, cart.1 + 1.1, cart.2), 270.0, 0.0);
+            assert_eq!(body.base.ticks, ticks + 1, "the server game's rider counts its own ticks");
+            assert_eq!((body.living.last_x, body.base.x), (if tick == 0 { 5.0 } else { last_cart.0 }, cart.0), "tick {tick}");
+            if tick == 0 {
+                continue;
+            }
+            for t in [0.0, 0.3, 0.6, 1.0] {
+                let r = drawn((body.living.last_x, body.living.last_y, body.living.last_z), (body.base.x, body.base.y, body.base.z), t);
+                let c = drawn(last_cart, cart, t);
+                let s = *seat_offset.get_or_insert(r.1 - c.1);
+                assert!((r.0 - c.0).abs() < 1.0e-9 && (r.1 - c.1 - s).abs() < 1.0e-9 && (r.2 - c.2).abs() < 1.0e-9, "tick {tick} partial {t}: rider {r:?} cart {c:?}");
+            }
+        }
+    }
+
+    /// The two views change `y` and the `lastY` a frame lerps from together: a body drawn between two ticks does not sweep 1.62 blocks.
+    #[test]
+    fn the_views_move_the_previous_height_with_the_height() {
+        let mut w = plateau();
+        let mut b = survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        survival::place(&mut b, 8.5, 64.0, 8.5, 0.0, 0.0);
+        b.living.last_y = b.base.y - 0.25;
+        let gap = b.base.y - b.living.last_y;
+        to_server_view(&mut b);
+        assert!((b.base.y - b.living.last_y - gap).abs() < 1.0e-9, "the feet's last is the feet's y less the same step");
+        b.base.y += 0.1;
+        to_client_view(&mut b);
+        assert!((b.base.y - b.living.last_y - (gap + 0.1)).abs() < 1.0e-9);
     }
 
     /// A sneaking click on a tame adult horse reports `OpenHorseMenu` as an entity event, which the world keeps (no server hooks)

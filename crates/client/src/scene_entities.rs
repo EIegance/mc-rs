@@ -203,6 +203,16 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
             h.set_direction(s.i("dir", 2));
             Entity::Hanging(h)
         }
+        // (x y z: the wall block; `dir` default 2, `id` / `dmg` the item shown, `rot` its rotation)
+        "itemframe" => {
+            let mut h = mc_core::entity::HangingEntity::bare(false, 0);
+            (h.block_x, h.block_y, h.block_z) = (x as i32, y as i32, z as i32);
+            h.set_direction(s.i("dir", 2));
+            if s.i("id", 0) > 0 {
+                h.kind = mc_core::entity::HangingKind::ItemFrame { item: Some(ItemStack::new(s.i("id", 0), 1, s.i("dmg", 0))), rotation: s.i("rot", 0) % 4, drop_chance: 1.0, item_version: 0 };
+            }
+            Entity::Hanging(h)
+        }
         "bobber" => {
             // `thrower=me`: the camera's own player (id 0, which no scene entity has); `thrower=<N>`: the player of entity N
             let thrower = match s.kv.get("thrower").map(String::as_str) {
@@ -249,12 +259,13 @@ pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) 
 /// The camera's own player standing where the camera is (a `view=` scene; the local player's `yOffset` is 1.62 and its y the eye's):
 /// pinned as the oracle's pin leaves it - at rest, the tick counter 200, looking where the camera does.
 pub fn own_player(camera: (f64, f64, f64, f32, f32)) -> Entity {
-    own_player_at(camera, (camera.3, camera.4))
+    own_player_at(camera, (camera.3, camera.4), (camera.0, camera.1, camera.2))
 }
 
-/// The same drawn between the previous tick's `(yaw, pitch)` and the camera's (a `lastyaw` / `lastpitch` scene, or a frame of the
-/// game): the model's head yaw (`lastHeadYaw`) and pitch (`lastPitch`) are the last ones, the body stands settled.
-pub fn own_player_at(camera: (f64, f64, f64, f32, f32), last: (f32, f32)) -> Entity {
+/// The same drawn between the previous tick's `(yaw, pitch)` and place and the camera's (a `lastyaw` / `lastx` scene, or a frame of
+/// the game): the model's head yaw (`lastHeadYaw`) and pitch (`lastPitch`) are the last ones, and so are `lastYaw` and `lastX / Y / Z`
+/// (the thrower of a fishing line reads them); the body stands settled.
+pub fn own_player_at(camera: (f64, f64, f64, f32, f32), last: (f32, f32), last_pos: (f64, f64, f64)) -> Entity {
     let mut w = World::new(true);
     // (the constructor's spawn search needs the chunks around the origin)
     for cx in -1..2 {
@@ -284,6 +295,8 @@ pub fn own_player_at(camera: (f64, f64, f64, f32, f32), last: (f32, f32)) -> Ent
     p.base.ticks = 200;
     p.living.last_head_yaw = last.0;
     p.living.last_pitch = last.1;
+    p.living.last_yaw = last.0;
+    (p.living.last_x, p.living.last_y, p.living.last_z) = last_pos;
     Entity::Player(Box::new(p))
 }
 
