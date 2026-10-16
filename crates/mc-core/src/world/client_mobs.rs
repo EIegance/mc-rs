@@ -43,8 +43,18 @@ pub struct ClientOut {
     pub particles: Vec<ClientParticle>,
 }
 
+/// What a saddled horse reads of its rider (`HorseBaseEntity.moveRelative`): the angles it takes over and `forwardSpeed`.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientRider {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub forward: f32,
+}
+
 /// What a client mob reads of the other entities the client knows.
 pub struct ClientMobCtx<'a> {
+    /// The rider of this mob (`rider`), if the client has one: the local player, a remote player or a mob.
+    pub rider: Option<ClientRider>,
     /// The ender crystals: world id and box.
     pub crystals: &'a [(u64, Aabb)],
     /// An entity by network id: its position and eye height (the wither's side heads look at them). The local player is one.
@@ -93,7 +103,7 @@ impl World {
         self.remote_mob_move = true;
         self.living_check_water_pub(&mut b.base, &mut b.living);
         b.base.first_tick = false;
-        self.client_living_physics(&mut b.base, &mut b.living, lerped);
+        self.client_living_physics(&mut b.base, &mut b.living, lerped, None);
         if b.roosting {
             b.base.velocity_x = 0.0;
             b.base.velocity_y = 0.0;
@@ -109,7 +119,7 @@ impl World {
 
     /// `LivingEntity.mobTick` as a client runs it (`lerpSteps` is 0 when it did not interpolate: not locally controlled -> the damping;
     /// no AI), then `moveRelative` - the `Entity.move` with its sounds.
-    fn client_living_physics(&mut self, e: &mut EntityBase, l: &mut LivingBase, lerped: bool) {
+    fn client_living_physics(&mut self, e: &mut EntityBase, l: &mut LivingBase, lerped: bool, rider: Option<ClientRider>) {
         if !lerped {
             e.velocity_x *= 0.98;
             e.velocity_y *= 0.98;
@@ -142,9 +152,53 @@ impl World {
             self.living_move(e, l);
         } else if l.flying_mob {
             self.flying_move_relative(e, l, s, f);
+        } else if l.horse.is_some() {
+            self.horse_client_move_relative(e, l, s, f, rider);
         } else {
             self.living_travel(e, l, s, f, None);
         }
+    }
+
+    /// `HorseBaseEntity.moveRelative(sideways, forwards)` on a client (`isMultiplayer`). A saddled horse with a rider takes the rider's
+    /// angles and does not move itself at all (`setSpeed` and `super.moveRelative` are the server's): the packets carry it, the
+    /// walk is read off the distance they moved it. Any other horse has the plain step height and air speed and travels like a mob.
+    fn horse_client_move_relative(&mut self, e: &mut EntityBase, l: &mut LivingBase, sideways: f32, forwards: f32, rider: Option<ClientRider>) {
+        let saddled = l.horse.as_ref().expect("a horse").flag(4);
+        let Some(r) = rider.filter(|_| saddled) else {
+            e.step_height = 0.5f32;
+            l.speed_in_air = 0.02f32;
+            self.living_travel(e, l, sideways, forwards, None);
+            return;
+        };
+        e.yaw = r.yaw;
+        l.last_yaw = r.yaw;
+        l.pitch = r.pitch * 0.5f32;
+        // setRotation(yaw, pitch)
+        e.yaw %= 360.0f32;
+        l.pitch %= 360.0f32;
+        l.head_yaw = e.yaw;
+        l.body_yaw = e.yaw;
+        if r.forward <= 0.0f32 {
+            l.horse.as_mut().expect("a horse").sound_ticks = 0;
+        }
+        // (the jump: `jumpStrength` is only ever set by the server's packet handler, never on a client)
+        assert!(l.horse.as_ref().expect("a horse").jump_strength == 0.0f32, "a jump of a ridden horse on a client is not ported");
+        e.step_height = 1.0f32;
+        l.speed_in_air = l.speed * 0.1f32;
+        if e.on_ground {
+            let h = l.horse.as_mut().expect("a horse");
+            h.jump_strength = 0.0f32;
+            h.in_air = false;
+        }
+        l.last_walk_animation_speed = l.walk_animation_speed;
+        let dx = e.x - l.last_x;
+        let dz = e.z - l.last_z;
+        let mut s = sqrt_d(dx * dx + dz * dz) * 4.0f32;
+        if s > 1.0 {
+            s = 1.0;
+        }
+        l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
+        l.walk_animation_progress += l.walk_animation_speed;
     }
 
     fn client_mob_tick_inner(&mut self, c: &mut PathMob, lerped: bool, lerp: &mut ClientLerp, ctx: &ClientMobCtx) {
@@ -182,7 +236,7 @@ impl World {
             _ => {}
         }
         // LivingEntity.mobTick
-        self.client_living_physics(&mut c.base, &mut c.living, lerped);
+        self.client_living_physics(&mut c.base, &mut c.living, lerped, ctx.rider);
         // the class' own mobTick
         match kind {
             MobKind::Chicken => Self::chicken_client_tick(c),

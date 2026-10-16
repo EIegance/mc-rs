@@ -63,6 +63,20 @@ fn trace_body() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
 }
 
+/// What the keys make of a rider's input fields: `KeyboardInput.tick` (the sneaking key scales both by 0.3), then `LivingEntity.mobTick`'s
+/// `sidewaysSpeed *= 0.98F; forwardSpeed *= 0.98F`. `LocalClientPlayerEntity.tick` sends the fields after the tick's `mobTick`
+/// (`PlayerInputPacket(sidewaysSpeed, forwardSpeed, ...)`), so a vehicle (the server's horse, the client's boat) reads these
+/// numbers, not the keys'. Returns `(sideways, forward)`.
+pub(super) fn ride_input(keys: &WalkKeys) -> (f32, f32) {
+    let mut forward = (keys.forward as i32 - keys.back as i32) as f32;
+    let mut sideways = (keys.left as i32 - keys.right as i32) as f32;
+    if keys.sneak {
+        forward = (forward as f64 * 0.3) as f32;
+        sideways = (sideways as f64 * 0.3) as f32;
+    }
+    (sideways * 0.98f32, forward * 0.98f32)
+}
+
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
 pub fn client_world(info: &LoginInfo) -> World {
     let mut w = World::new(info.dimension != -1 && info.dimension != 1);
@@ -584,6 +598,8 @@ impl Game {
             world.day_time += 1;
         }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
+        // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
+        r.net.entities.own_look = Some((self.yaw, self.pitch));
         let events = r.net.tick(&mut world);
         // `PlayerEntity.fishingBobber` of the local player: the first person hand shows the cast rod and the third person body a stick
         if let Some(b) = self.body.as_mut() {
@@ -783,16 +799,12 @@ impl Game {
                 // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
                 let seat = w.vehicle_rider_position(&e.entity, &b.base, true, false);
                 super::third_person::seat_rider(b, seat, yaw, pitch);
+                super::third_person::rider_body_on(b, &e.entity);
                 b.base.velocity_x = 0.0;
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;
                 self.pos = (b.base.x, b.base.y, b.base.z);
-                let mut forward = (keys.forward as i32 - keys.back as i32) as f32;
-                let mut sideways = (keys.left as i32 - keys.right as i32) as f32;
-                if keys.sneak {
-                    forward = (forward as f64 * 0.3) as f32;
-                    sideways = (sideways as f64 * 0.3) as f32;
-                }
+                let (sideways, forward) = ride_input(keys);
                 r.net.entities.local_ride = Some((forward, yaw));
                 r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
                 return;
@@ -1539,6 +1551,21 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    /// The rider's input fields as the server gets them (`KeyboardInput.tick`, then `mobTick`'s `*= 0.98F`).
+    #[test]
+    fn a_riders_input_is_scaled_by_0_98_after_the_sneak_factor() {
+        use super::ride_input;
+        let none = WalkKeys::default();
+        assert_eq!(ride_input(&none), (0.0, 0.0));
+        assert_eq!(ride_input(&WalkKeys { forward: true, ..none }), (0.0, 0.98f32));
+        assert_eq!(ride_input(&WalkKeys { back: true, ..none }), (0.0, -0.98f32));
+        assert_eq!(ride_input(&WalkKeys { forward: true, back: true, ..none }), (0.0, 0.0));
+        assert_eq!(ride_input(&WalkKeys { left: true, ..none }), (0.98f32, 0.0));
+        assert_eq!(ride_input(&WalkKeys { right: true, ..none }), (-0.98f32, 0.0));
+        // (the sneak key makes it 0.3 first: `(float)(1.0F * 0.3)`)
+        assert_eq!(ride_input(&WalkKeys { forward: true, left: true, sneak: true, ..none }), (0.3f32 * 0.98f32, 0.3f32 * 0.98f32));
+    }
+
     use super::*;
 
     /// D232 (play-test 2: "in the End, block breaks and places are not shown until a server restart"): the world made for a dimension of a
