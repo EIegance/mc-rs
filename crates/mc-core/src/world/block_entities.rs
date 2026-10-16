@@ -10,6 +10,7 @@ use super::*;
 use crate::block_entity::BlockEntity;
 use crate::chunk::BlockPos;
 use crate::item::ItemStack;
+use mc_jvm::JString;
 
 const CHEST: i32 = 54;
 const DISPENSER: i32 = 23;
@@ -65,6 +66,19 @@ impl World {
                 }
             }
         }
+    }
+
+    /// `CommandBlockBlockEntity.setCommand(command)` on the block entity at (x, y, z) (`markDirty`: the neighbouring
+    /// comparators), then `World.notifyBlockChanged` (the watchers get the block's update and its block entity packet), as
+    /// `MC|AdvCdm` does; false (nothing happens) when there is no command block entity there.
+    pub fn command_block_set_command(&mut self, x: i32, y: i32, z: i32, command: JString) -> bool {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Command { command: c, .. }) => *c = command,
+            _ => return false,
+        }
+        self.block_entity_mark_dirty(x, y, z);
+        self.notify_block_changed(x, y, z);
+        true
     }
 
     /// `ChestBlockEntity.setItem(slot, stack)` on the chest at (x, y, z), then `markDirty` (with a world:

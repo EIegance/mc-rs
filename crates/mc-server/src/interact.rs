@@ -498,6 +498,49 @@ impl Net {
         world.sign_update(eid, pk.x, pk.y, pk.z, &mut lines);
     }
 
+    /// `MC|AdvCdm` (`ServerPlayNetworkHandler.handleCustomPayload`): the command the client typed into a command block's
+    /// editor. "advMode.notEnabled" when the server does not run command blocks (`enable-command-block`), "advMode.notAllowed"
+    /// unless the player is an operator of level 2 in creative mode; else the payload (x, y, z ints and a string of at most
+    /// 256 chars) is read and a command block entity there gets the command (`setCommand`: `markDirty`), the block is
+    /// flagged for an update (the block entity packet reaches the watchers) and "advMode.setCommand.success" (the command as
+    /// its argument) is sent. A payload that cannot be read (too short, a string too long or of negative length: an
+    /// exception that vanilla prints) or a position without a command block does nothing.
+    pub(crate) fn command_block_payload(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
+        let tick = self.ticks;
+        let msg = |key: &str, args: &[&str]| mc_net::packets_gen::ChatMessage {
+            message: mc_net::JString::from(crate::chat::translatable(key, None, args).as_str()),
+            system: true,
+        };
+        if !self.command_blocks {
+            return self.send_chat(idx, tick, &msg("advMode.notEnabled", &[]));
+        }
+        let conn = self.players[idx].conn;
+        let eid = self.players[idx].eid;
+        let creative = match &world.entity_map[&eid] {
+            Entity::Player(p) => p.abilities.creative_mode,
+            _ => unreachable!(),
+        };
+        if !(self.source_can_use(&crate::commands::Source::Player(conn), 2, "") && creative) {
+            return self.send_chat(idx, tick, &msg("advMode.notAllowed", &[]));
+        }
+        // DataInputStream over the payload (a missing one: NullPointerException): readInt x3, Packet.readString(256)
+        let Some(d) = data else { return };
+        if d.len() < 14 {
+            return;
+        }
+        let int = |o: usize| i32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let (x, y, z) = (int(0), int(4), int(8));
+        let len = i16::from_be_bytes([d[12], d[13]]);
+        if !(0..=256).contains(&len) || d.len() < 14 + 2 * len as usize {
+            return;
+        }
+        let units: Vec<u16> = (0..len as usize).map(|k| u16::from_be_bytes([d[14 + 2 * k], d[15 + 2 * k]])).collect();
+        let command = String::from_utf16(&units).expect("a command with an unpaired surrogate is not ported");
+        if world.command_block_set_command(x, y, z, mc_net::JString::from(command.as_str())) {
+            self.send_chat(idx, tick, &msg("advMode.setCommand.success", &[&command]));
+        }
+    }
+
     /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255).
     pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
         let eid = self.players[idx].eid;
