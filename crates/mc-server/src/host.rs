@@ -176,6 +176,19 @@ impl Host {
         io(&mut self.server);
         self.server.tick();
         io(&mut self.server);
+        self.after_tick(true)
+    }
+
+    /// One `MinecraftServer.tick()` of an integrated server: the connection listener's work (`connection`) runs inside the tick
+    /// where `tickWorlds` ticks the connections ([`Server::tick_with`]); there is no console. Then the same housekeeping as
+    /// [`Host::tick`], except that a `stop` does not save here: the run loop ends and `shutdown()` saves (`running = false`
+    /// only). Returns true when `stop` asked the server to end.
+    pub fn tick_with(&mut self, connection: impl FnOnce(&mut Server)) -> bool {
+        self.server.tick_with(connection);
+        self.after_tick(false)
+    }
+
+    fn after_tick(&mut self, save_on_stop: bool) -> bool {
         self.server.net().console_lines.clear();
         // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
         if self.server.net().ticks % 900 == 0 {
@@ -191,7 +204,9 @@ impl Host {
             (std::mem::take(&mut net.save_requested), net.stop_requested)
         };
         if stop_asked {
-            self.shutdown();
+            if save_on_stop {
+                self.shutdown();
+            }
         } else if save_asked {
             self.save(false);
         }
