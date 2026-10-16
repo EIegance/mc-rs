@@ -973,7 +973,6 @@ impl Game {
             } else if self.sky_darkness > 0.0 {
                 self.sky_darkness -= 0.0125;
             }
-            self.tick_fov(ctx);
             self.tick_light_map();
         }
     }
@@ -1222,6 +1221,9 @@ impl Game {
         // `Minecraft.tick`: `if (!paused) gui.tick()`, `gameRenderer.tick()` (the hand's equip animation): the game menu stops them,
         // the inventories and the sleep screen do not
         if !paused {
+            // (`GameRenderer.tick` runs `tickFov` first and BEFORE `world.tickEntities` ticks the player: the multiplier eases towards
+            // the speed of the tick before - a sprint that starts in tick N shows in the FOV from tick N + 1)
+            self.tick_fov(ctx);
             self.tick_hand();
             if let Some((_, t)) = self.message.as_mut() {
                 *t -= 1;
@@ -3683,6 +3685,26 @@ impl Game {
             eprintln!("[cam] frame ms={} age={} partial={:.4} eye={:.5} prev={:.5} pos={:.5} off={:.5}", trace_ms(), self.age, partial, cam.1, self.prev.1, self.pos.1, self.body.as_ref().map_or(0.0, |b| b.base.eye_height_sneak_offset));
         }
         let fov = self.camera_fov(ctx, cam, partial, true);
+        if trace_cam() {
+            // the view bobbing's inputs and the FOV multiplier of this frame (P18d: what the sneak key changes besides the eye)
+            let (last, now) = ctx.movement_fov.get();
+            if let Some(b) = self.body.as_ref() {
+                eprintln!(
+                    "[bob] age={} partial={:.4} fovMult={:.6} fov={:.5} wd={:.6} lwd={:.6} bob={:.6} lbob={:.6} tilt={:.6} ltilt={:.6} sprint={}",
+                    self.age,
+                    partial,
+                    last + (now - last) * partial,
+                    fov,
+                    b.base.walk_distance,
+                    self.last_walk_distance,
+                    b.bob,
+                    b.last_bob,
+                    b.living.tilt,
+                    b.living.last_tilt,
+                    b.base.sprinting
+                );
+            }
+        }
         // (the hand has its own: 70 degrees, whatever the options and the speed)
         let hand_fov = self.camera_fov(ctx, cam, partial, false);
         // the lightmap: recomputed once per tick (`lightMapDirty`) with that frame's partial tick for the night vision pulse; a scene

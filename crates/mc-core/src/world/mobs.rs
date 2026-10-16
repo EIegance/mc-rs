@@ -1205,7 +1205,9 @@ impl World {
             self.living_check_fall_damage(e, l, m.dy);
         }
         Self::move_zero_velocity(e, &m);
-        if l.makes_steps && e.vehicle.is_none() {
+        // (`this.makesSteps() && !var20 && this.vehicle == null`: a sneaking player on the ground makes no walk distance - the view
+        // bobbing's phase stands still - and no step sound)
+        if l.makes_steps && !m.sneak_edge && e.vehicle.is_none() {
             let (dx, mut dy, dz) = (e.x - x0, e.y - y0, e.z - z0);
             let id = self.block_under_feet(e);
             if id != 65 {
