@@ -24,6 +24,7 @@ from pathlib import Path
 
 OVERLAY = "golden-overlay"
 MANIFEST = "MANIFEST.sha256"
+NESTED = {"screens"}  # dirs of per-scene dirs: promoted entry by entry
 ENV = "MCR_GOLDEN_OVERLAY"
 def repo_root_of(file):
     """The checkout root two levels above `file` (tools/scripts/golden_paths.py), or None when the file sits shallower: the
@@ -202,6 +203,18 @@ def promote(overlay, shared):
     for p in sorted(overlay.iterdir()):
         n = p.name
         if n == MANIFEST or n.endswith(".tmp") or n.startswith(".promote-"):
+            continue
+        if n in NESTED and p.is_dir() and not is_link(p):
+            # a container of per-scene dirs (screens/<scene>): promote its entries one by one, never the container as a
+            # whole (replacing it wiped every other scene's capture on 2026-10-16)
+            sub_done, sub_total, sub_failed = promote(p, shared / n)
+            done += [f"{n}/{x}" for x in sub_done]
+            total += sub_total
+            failed.update({f"{n}/{k}": v for k, v in sub_failed.items()})
+            try:
+                p.rmdir()
+            except OSError:
+                pass
             continue
         size = dir_bytes(p)[1] if p.is_dir() and not is_link(p) else p.stat().st_size
         try:

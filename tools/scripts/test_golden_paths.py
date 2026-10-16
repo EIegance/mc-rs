@@ -116,6 +116,8 @@ class Promote(Tree):
         (self.shared / "gzd.golden.gz").write_bytes(b"old gz")
         (self.shared / "screens" / "scene").mkdir(parents=True)
         (self.shared / "screens" / "scene" / "stale.txt").write_bytes(b"stale")
+        (self.shared / "screens" / "other").mkdir()
+        (self.shared / "screens" / "other" / "vanilla.png").write_bytes(b"other scene")  # must survive the promotion
         gp.merge_manifest(self.shared / gp.MANIFEST, {"keep.golden": "aa", "old.golden": "bb", "gzd.golden.gz": "cc"})
         self.ov.mkdir()
         (self.ov / "old.golden").write_bytes(b"new plain")
@@ -126,13 +128,14 @@ class Promote(Tree):
         gp.merge_manifest(self.ov / gp.MANIFEST, {"old.golden": "b2", "gzd.golden": "c2"})
         done, total, failed = gp.promote(self.ov, self.shared)
         self.assertEqual(failed, {})
-        self.assertEqual(sorted(done), ["gzd.golden", "old.golden", "screens"])
+        self.assertEqual(sorted(done), ["gzd.golden", "old.golden", "screens/scene"])
         self.assertEqual(total, len(b"new plain") + len(b"fresh plain") + len(b"png"))
         self.assertEqual((self.shared / "old.golden").read_bytes(), b"new plain")
         self.assertEqual((self.shared / "gzd.golden").read_bytes(), b"fresh plain")
         self.assertFalse((self.shared / "gzd.golden.gz").exists())  # the older compressed copy is gone
         self.assertEqual((self.shared / "keep.golden").read_bytes(), b"keep\n")
         self.assertEqual(sorted(p.name for p in (self.shared / "screens" / "scene").iterdir()), ["vanilla.png"])
+        self.assertEqual((self.shared / "screens" / "other" / "vanilla.png").read_bytes(), b"other scene")  # 2026-10-16 wipe
         self.assertEqual(gp.read_manifest(self.shared / gp.MANIFEST),
                          {"keep.golden": "aa", "old.golden": "b2", "gzd.golden": "c2"})
         self.assertEqual([p.name for p in self.ov.iterdir()], ["junk.golden.tmp"])  # an unfinished temp stays; no manifest left
