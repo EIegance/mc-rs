@@ -108,6 +108,13 @@ pub struct Ctx {
     textures: HashMap<String, Texture>,
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
+    /// The frame each animated sprite of the blocks atlas shows now (RGBA, by sprite name): `TextureAtlas.updateAnimations` writes
+    /// into the one atlas every block draws from, so the held and inventory blocks (textures of their own here, `bind_sprite`, and
+    /// the hand's atlas copy, `bind_atlas_sprite`) follow it: the portal, fire, water and lava animate there too. A sprite not in
+    /// here is still at its first frame.
+    block_frames: HashMap<String, Vec<u8>>,
+    /// The animation tick a scene pinned the block atlas to (`pin_block_sprites`).
+    pinned_block_anim: Option<i32>,
     /// The stitched blocks (0) and items (1) atlases as textures, built when a held or dropped item first needs them
     /// (`bind_atlas_sprite`): the coordinates of a sprite are the atlas's own, so the GPU samples exactly as the original's.
     atlases: [Option<(atlas::Atlas, Texture)>; 2],
@@ -168,6 +175,39 @@ impl Ctx {
                 t.bind();
                 special_sprites::upload(size, rgba);
             }
+        }
+    }
+
+    /// A block-atlas sprite changed its frame (`TextureAtlasSprite.tick` -> `TextureUtil.upload` into the atlas): the copies this
+    /// context holds - the sprite as a texture of its own and its rectangle of the hand's atlas - take the frame too.
+    pub fn set_block_frame(&mut self, name: &str, size: i32, argb: &[u32]) {
+        let mut rgba = Vec::with_capacity(argb.len() * 4);
+        for &c in argb {
+            rgba.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
+        }
+        if let Some(t) = self.textures.get(&format!("#sprite/0/{name}")) {
+            t.bind();
+            special_sprites::upload(size, &rgba);
+        }
+        if let Some((a, t)) = self.atlases[0].as_ref() {
+            let s = a.sprite(name);
+            if s.name == name {
+                t.bind();
+                unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
+            }
+        }
+        self.block_frames.insert(name.to_string(), rgba);
+    }
+
+    /// A scene pins every animated block sprite to the frame `anim % frames` (`SceneShot.pinSprites`): the atlas this context's
+    /// held and inventory blocks draw from shows it too.
+    pub fn pin_block_sprites(&mut self, atlas: &atlas::Atlas, anim: i32) {
+        if self.pinned_block_anim == Some(anim) {
+            return;
+        }
+        self.pinned_block_anim = Some(anim);
+        for s in atlas.sprites.iter().filter(|s| s.is_animated()) {
+            self.set_block_frame(&s.name, s.width, s.frame_at(anim));
         }
     }
 
@@ -250,6 +290,18 @@ impl Ctx {
         if self.atlases[i].is_none() {
             let a = if i == 0 { atlas::Atlas::stitch(&mut self.res, 16384) } else { atlas::Atlas::stitch_items(&mut self.res, 16384) };
             let mut img = a.first_frames_image();
+            if i == 0 {
+                for (n, rgba) in &self.block_frames {
+                    let s = a.sprite(n);
+                    let size = s.width as usize;
+                    if s.name == *n && rgba.len() == size * size * 4 {
+                        for py in 0..size {
+                            let to = ((s.y as usize + py) * img.width as usize + s.x as usize) * 4;
+                            img.rgba[to..to + size * 4].copy_from_slice(&rgba[py * size * 4..(py + 1) * size * 4]);
+                        }
+                    }
+                }
+            }
             if i == 1 {
                 for n in ["compass", "clock"] {
                     if let Some((size, rgba)) = self.special.current(n) {
@@ -288,6 +340,12 @@ impl Ctx {
                 if img.height > img.width {
                     img.rgba.truncate((img.width * img.width * 4) as usize);
                     img.height = img.width;
+                }
+                // an animated block sprite shows the frame the blocks atlas is at
+                if let Some(rgba) = name.filter(|_| atlas == 0).and_then(|n| self.block_frames.get(n)) {
+                    if rgba.len() == img.rgba.len() {
+                        img.rgba.copy_from_slice(rgba);
+                    }
                 }
                 // the compass and the clock show the frame their sprite is at (`CompassSprite` / `ClockSprite`, D202)
                 if let Some((size, rgba)) = name.filter(|_| atlas == 1).and_then(|n| self.special.current(n)) {
@@ -843,6 +901,7 @@ impl App {
                         g.check_outline_dump(d);
                     }
                     g.set_scene_hand(s.hand);
+                    g.scene_crack = s.extra.crack;
                     g.perspective = s.extra.view;
                     g.set_scene_particles(s.particles.clone());
                 }
@@ -1933,6 +1992,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 freeze: num("simfreeze", 0.0) as i32,
             }),
             outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
+            crack: keys.get("crack").and_then(|v| {
+                let n: Vec<i32> = v.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect();
+                (n.len() == 4).then(|| ((n[0], n[1], n[2]), n[3]))
+            }),
         }),
         entities: scene_entities::lines(&text),
         particles: particles::scene::parse(&text, &std::fs::read_to_string(game_dir.join("particles.txt")).unwrap_or_default()).map(Box::new),
@@ -2073,6 +2136,8 @@ impl ApplicationHandler for App {
             res,
             special,
             atlases: [None, None],
+            block_frames: HashMap::new(),
+            pinned_block_anim: None,
             local,
             look: None,
             tess: Tesselator::new(),

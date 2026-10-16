@@ -161,6 +161,8 @@ pub struct Game {
     /// `TextureAtlas.animatedSprites` with their `activeFrame` / `frameTicks`; a scene that pins the frames switches it off.
     atlas_anim: crate::atlas::AtlasAnimator,
     anim_pinned: bool,
+    /// The scene's animation tick, handed to the context's held / inventory block sprites at the next world render.
+    pin_block_anim: Option<i32>,
     /// A scene's pinned book animation was made.
     tables_pinned: bool,
     /// `options.ambientOcclusion` as the chunks are compiled.
@@ -224,6 +226,8 @@ pub struct Game {
     pub scene_name_tags: bool,
     /// A scene with the block outline drawn (`outline=x:y:z`, D209; the HUD stays off).
     pub scene_outline: bool,
+    /// A scene's `crack=x:y:z:stage` (`WorldRenderer.updateBlockMiningProgress` made by the scene, not by mining).
+    pub scene_crack: Option<((i32, i32, i32), i32)>,
     /// A scene with the HUD drawn (`hotbar=...`, D209).
     pub scene_hud: bool,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
@@ -477,6 +481,7 @@ impl Game {
             atlas,
             atlas_anim,
             anim_pinned: false,
+            pin_block_anim: None,
             tables_pinned: false,
             ao: w.ao,
             colors,
@@ -514,6 +519,7 @@ impl Game {
             scene_entities: Vec::new(),
             scene_name_tags: false,
             scene_outline: false,
+            scene_crack: None,
             scene_hud: false,
             lightmap_dirty: true,
             lightmap_pixels: [0; 256],
@@ -909,7 +915,7 @@ impl Game {
         self.renderer.drop_outside_window(|x, z| chunks.contains_key(&(x, z)));
     }
 
-    pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+    pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
         }
@@ -923,7 +929,11 @@ impl Game {
         self.reload_renderers(ctx);
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the block atlas's animated sprites
         if !paused && !self.anim_pinned {
-            self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture());
+            for (i, frame) in self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture()) {
+                let s = &self.atlas.sprites[i];
+                ctx.set_block_frame(&s.name, s.width, &s.frames[frame]);
+            }
+            self.renderer.atlas_texture().bind();
             // `MC_ATLAS_DUMP=<dir>`: the atlas texture as the GPU holds it after every tick (raw: width, height as u32, RGBA), for checks
             if let Some(dir) = std::env::var("MC_ATLAS_DUMP").ok().filter(|_| self.age < 80) {
                 let (w, h) = (self.atlas.width, self.atlas.height);
@@ -1183,6 +1193,7 @@ impl Game {
     /// A scene pins `WorldRenderer.ticks` (the clouds' drift) to its `anim`.
     pub fn pin_render_ticks(&mut self, ticks: i32) {
         self.anim_pinned = true;
+        self.pin_block_anim = Some(ticks);
         self.render_ticks = ticks;
         self.renderer.set_atlas(&self.atlas, ticks);
     }
@@ -3691,6 +3702,9 @@ impl Game {
     /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
+        if let Some(anim) = self.pin_block_anim {
+            ctx.pin_block_sprites(&self.atlas, anim);
+        }
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
         if trace_cam() {
@@ -3894,17 +3908,10 @@ impl Game {
                 render_world::draw_outline(b, cam);
             }
         }
-        if let Some((pos, stage)) = self.remote.as_ref().map_or(self.mining.crack, |r| r.inter.crack) {
-            let (id, meta) = self
-                .world
-                .as_ref()
-                .and_then(|w| w.chunk(pos.0 >> 4, pos.2 >> 4))
-                .map_or((0, 0), |c| (c.get_block(pos.0 & 15, pos.1, pos.2 & 15), c.get_metadata(pos.0 & 15, pos.1, pos.2 & 15)));
-            // (the block is gone this frame: no overlay) ... a missing block is drawn as stone, like vanilla's fallback
-            let b = Self::bounds_of(if id == 0 { 1 } else { id }, meta);
+        if let Some((pos, stage)) = self.remote.as_ref().map_or(self.mining.crack, |r| r.inter.crack).or(self.scene_crack) {
             let d = (pos.0 as f64 - cam.0, pos.1 as f64 - cam.1, pos.2 as f64 - cam.2);
             if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0 {
-                render_world::draw_mining_progress(&self.atlas, self.renderer.atlas_id(), stage, d, b.map(|v| v as f32));
+                self.render_mining_progress(cam, pos, stage);
             }
         }
         {
@@ -4238,6 +4245,47 @@ impl Game {
         let cell = crate::sky::brightness_table(dim)[self.raw_brightness(x, y, z).clamp(0, 15) as usize];
         let far = (3 - ctx.options.view_distance) as f32 / 3.0;
         cell * (1.0 - far) + far
+    }
+
+    /// `WorldRenderer.renderMiningProgress` for one block: `BlockRenderer.renderMiningProgress` = the block's own `tesselateInWorld`
+    /// (its `updateShape` bounds and shapes: a cake, a slab, stairs, a fence) with the `destroy_stage_N` sprite forced onto every face,
+    /// uncolored, offset by the camera; a missing block is stone. Blended `(DST_COLOR, SRC_COLOR)` at alpha 0.5 with polygon offset.
+    fn render_mining_progress(&self, cam: (f64, f64, f64), pos: (i32, i32, i32), stage: i32) {
+        use crate::block_renderer::BlockView;
+        let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        let chunks = match self.world.as_ref() {
+            Some(w) => w.chunk_map(),
+            None => &self.view_chunks,
+        };
+        let view = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
+        let id = view.get_block(pos.0, pos.1, pos.2);
+        let sprite = self.atlas.sprite(&format!("destroy_stage_{stage}"));
+        let mut r = crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao);
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::DST_COLOR, gl::SRC_COLOR);
+            gl::BindTexture(gl::TEXTURE_2D, self.renderer.atlas_id());
+            gl::Color4f(1.0, 1.0, 1.0, 0.5);
+            gl::PushMatrix();
+            gl::Enable(gl::ALPHA_TEST);
+            gl::PolygonOffset(-3.0, -3.0);
+            gl::Enable(gl::POLYGON_OFFSET_FILL);
+        }
+        r.tess.begin();
+        r.tess.offset(-cam.0, -cam.1, -cam.2);
+        r.tess.uncolored();
+        r.set_forced_sprite(Some(sprite));
+        r.tesselate_in_world(if id > 0 { id } else { 1 }, pos.0, pos.1, pos.2);
+        r.set_forced_sprite(None);
+        r.tess.end();
+        unsafe {
+            gl::PolygonOffset(0.0, 0.0);
+            gl::Disable(gl::POLYGON_OFFSET_FILL);
+            gl::PopMatrix();
+            gl::Disable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        }
     }
 
     /// The box `renderBlockOutline` draws for the block at a cell (see `BlockRenderer::selection_box`); None for air.

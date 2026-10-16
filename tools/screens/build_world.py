@@ -591,6 +591,17 @@ def world_ents():
     return w
 
 
+def world_crack():
+    """P25: blocks whose bounds are not the full cube, to be cracked: cakes (whole and bitten), a bottom slab, a top slab, a fence."""
+    w = world_ents()
+    w.set(15, 4, 4, 92, 0)
+    w.set(17, 4, 4, 92, 3)
+    w.set(19, 4, 4, 44, 0)
+    w.set(21, 4, 4, 44, 8)
+    w.set(23, 4, 4, 85, 0)
+    return w
+
+
 def world_ents_end():
     """D232: the entities world with the fire of two ender crystals (netherrack under fire: the crystal's `tick` puts fire where it stands,
     and the original client's copy of the world would show it at once) at (8, 6, 10) and (12, 6, 10)."""
@@ -995,7 +1006,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():

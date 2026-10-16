@@ -1,0 +1,15 @@
+# P7: the hotbar with animated block sprites (nether portal, fire, still water, lava, end portal) at animation tick 3
+world=ents
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+opt.fancyGraphics=false
+anim=3
+hotbar=90:1:0:0,51:1:0:0,8:1:0:0,10:1:0:0,119:1:0:0
+hotbarsel=0

@@ -1,0 +1,12 @@
+# P25: the crack overlay on a bitten cake (the cake's own bounds, not the full cube)
+world=crack
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=5.62
+z=7.5
+yaw=180
+pitch=20
+crack=17:4:4:8
