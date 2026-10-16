@@ -12,11 +12,11 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R3 | Land `worktree-agent-a3274edfa2130e55e` (122412c): D1 disk guard (remote.py refuses jobs below the free-disk estimate, `--force-disk`, `disk` dry-run, mutate cleans target1..n-1; oracle.py drops matching rerun goldens); test_remote.py 13 OK. Same batch as R0. | S | coordinator | waiting on R0 |
 | R4 | Land `worktree-agent-abd5e8bb923806df2` (0642be1): U2 minecart display blocks (furnace/TNT/hopper, TNT fuse, data 20-22, event 10, vehicle shadows); screens 153/153. Chest was already drawn (user may run an old dist build). Open: spawner cart mob, furnace smoke, PrimedTnt / Wither shadow offsets. Same batch as R0. | S | coordinator | waiting on R0 |
 | R5 | Land `worktree-agent-aa99369f14ce412d8` (c619d63): U3 F5 head pitch smooth (`updateLocalPlayerCamera` moves last angles too; also first-person lag); scenes view_back_turn / view_front_turn 0.000 %, 152/152 (before R4's scenes). Expect a scene-list merge conflict with R4. | S | coordinator | waiting on R0 |
+| R6 | Land `worktree-agent-a0a36b1687ed4bcce` (0a2f0a6): U1 /tp - lang loaders rewrite %d/%.2f to %s (Locale.loadFrom), sandbox tp moves the camera, mc_serve camera prev on every teleport; check_tp_far.py 13/13, oracle_tpfar. Open: missing format arg should print `Format error:`; sandbox tp while riding does not dismount. Same batch as R0. | S | coordinator | waiting on R0 |
 
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
-| U1 | running porter. (user, 2026-10-15) `/tp` far away: vanilla moves the client and camera instantly and the world loads around the player; ours leaves the player floating stuck until a right click. Chat shows a garbled `%`-string instead of "Teleported X to x,y,z": `commands.tp.success.coordinates` is `%.2f` but sandbox `commands.rs:514` (and server `commands/player.rs:233`?) pass string args; vanilla passes Doubles. Check sandbox and mc_serve paths, client position packet handling in unloaded chunks | S | Sonnet | user report |
 | 1 | running architect (spec). Single-player through the real server (vanilla's integrated server on its own thread); also removes the sandbox's own load order (decisions pending/tree-population.md) | L | Opus spec, then Sonnet | REVIEW_2026-10-15 item 7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
