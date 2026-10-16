@@ -1,0 +1,243 @@
+//! `sim=` scenes (P18b): the camera's player of a viewed scene walks for real.
+//!
+//! The oracle (`SceneShot`) lets its client player stand pinned until client tick `base`, then ticks it with the key script of the scene
+//! (`InputClientPlayerEntity.tick` on the integrated server's chunks) and freezes the client after live tick `freeze`; the frame is
+//! drawn at the scene's partial tick between the last two ticks. The port ticks its own body the way a server game does
+//! (`tick_remote_body`: the angles, [`third_person::pose_before`], `WalkClient::tick`, [`third_person::pose_after`]) on the chunks of the
+//! saved world, so the camera (`prev`, `pos`), the first person eye (`eyeHeightSneakOffset`) and the limbs of the third person body
+//! are what its production code makes of those keys.
+
+use super::*;
+use mc_core::entity::PlayerEntity;
+use mc_core::world::{WalkClient, WalkKeys};
+
+/// `f b l r j s`: the keys of one script entry.
+fn keys_of(s: &str) -> WalkKeys {
+    WalkKeys { forward: s.contains('f'), back: s.contains('b'), left: s.contains('l'), right: s.contains('r'), jump: s.contains('j'), sneak: s.contains('s'), sprint: false }
+}
+
+/// The keys live tick `n` reads: the last script entry at or before it.
+fn keys_at(sim: &crate::worlds::SceneSim, n: i32) -> WalkKeys {
+    sim.keys.iter().filter(|(t, _)| *t <= n).max_by_key(|(t, _)| *t).map_or_else(WalkKeys::default, |(_, k)| keys_of(k))
+}
+
+/// One live tick of the scene's body, in the order of a server game's `tick_remote_body`: the mouse's angles, the previous angles of the
+/// pose, the body's tick for the keys, the pose after it.
+fn tick_body(w: &mut World, b: &mut PlayerEntity, walk: &mut WalkClient, camera: (f64, f64, f64, f32, f32), keys: &WalkKeys) {
+    b.base.yaw = camera.3;
+    b.living.pitch = camera.4;
+    third_person::pose_before(b);
+    walk.tick(w, b, keys);
+    third_person::pose_after(b);
+}
+
+/// The camera's player after `sim.freeze` live ticks from the pinned pose, and where it was before the last one.
+fn run(w: &mut World, sim: &crate::worlds::SceneSim, camera: (f64, f64, f64, f32, f32)) -> Option<(Box<PlayerEntity>, (f64, f64, f64))> {
+    let Entity::Player(mut b) = crate::scene_entities::own_player(camera) else { return None };
+    // (the oracle's scene world is a creative one)
+    crate::survival::set_mode(&mut b, true);
+    let mut walk = WalkClient::default();
+    let mut prev = (b.base.x, b.base.y, b.base.z);
+    for n in 1..=sim.freeze {
+        prev = (b.base.x, b.base.y, b.base.z);
+        tick_body(w, &mut b, &mut walk, camera, &keys_at(sim, n));
+    }
+    Some((b, prev))
+}
+
+impl Game {
+    /// Ticks the camera's player `sim.freeze` times from the scene's pinned pose and leaves the camera, the previous tick's place and the
+    /// body of the third person view as that left them.
+    pub fn run_scene_sim(&mut self, sim: &crate::worlds::SceneSim, camera: (f64, f64, f64, f32, f32)) {
+        let mut w = World::new(true);
+        for c in self.view_chunks.values() {
+            w.insert_chunk(c.clone());
+        }
+        let Some((b, prev)) = run(&mut w, sim, camera) else { return };
+        self.pos = (b.base.x, b.base.y, b.base.z);
+        self.prev = prev;
+        self.scene_prev = Some(prev);
+        self.yaw = camera.3;
+        self.pitch = camera.4;
+        self.last_yaw = camera.3;
+        self.last_pitch = camera.4;
+        self.scene_body = Some(b);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worlds::SceneSim;
+
+    /// A flat world: a stone floor at y 3 (its top at 4.0) under the chunks around the origin, as the scene world's grass.
+    fn floor_world() -> World {
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                blocks[bx << 11 | bz << 7 | 3] = 1;
+            }
+        }
+        let mut w = World::new(true);
+        for cx in 0..3 {
+            for cz in 0..3 {
+                w.insert_chunk(mc_core::chunk::Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        w
+    }
+
+    /// The scene's camera: an eye 1.62 above the floor (a hair more: the first tick must not start inside it).
+    const CAMERA: (f64, f64, f64, f32, f32) = (16.5, 5.620001, 20.5, 0.0, 10.0);
+
+    #[test]
+    fn the_key_script_holds_an_entry_until_the_next() {
+        let sim = SceneSim { keys: vec![(3, "s".into()), (13, String::new())], freeze: 14 };
+        assert!(!keys_at(&sim, 2).sneak);
+        assert!(keys_at(&sim, 3).sneak && keys_at(&sim, 12).sneak);
+        assert!(!keys_at(&sim, 13).sneak);
+        let both = SceneSim { keys: vec![(1, "fj".into())], freeze: 1 };
+        let k = keys_at(&both, 1);
+        assert!(k.forward && k.jump && !k.back && !k.left && !k.right && !k.sneak);
+        let jump = SceneSim { keys: vec![(1, "j".into())], freeze: 1 };
+        let k = keys_at(&jump, 1);
+        assert!(k.jump && !k.forward && !k.sneak);
+    }
+
+    /// P18b (the user's F5 report): the local player's `limbSwing` advanced twice a tick - once in the body's tick (`living_travel`, the end
+    /// of `LivingEntity.travel`) and once more in the pose after it - so the legs ran at twice the speed. The oracle's client walks the
+    /// same keys (`sim_walk_f5_*`): `limbSwingAmount` follows the tick's distance by 0.4, `limbSwing` adds it once.
+    #[test]
+    fn a_walking_body_swings_its_limbs_once_a_tick() {
+        let mut w = floor_world();
+        let sim = SceneSim { keys: vec![(3, "f".into())], freeze: 12 };
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        let mut walk = WalkClient::default();
+        // (a body that has some turning to do: its angle of the tick before is what the pose keeps)
+        b.living.body_yaw = 10.0;
+        b.living.last_body_yaw = 10.0;
+        let mut moved = 0;
+        for n in 1..=sim.freeze {
+            let (x0, z0) = (b.base.x, b.base.z);
+            let (speed0, progress0) = (b.living.walk_animation_speed, b.living.walk_animation_progress);
+            let body0 = b.living.body_yaw;
+            tick_body(&mut w, &mut b, &mut walk, CAMERA, &keys_at(&sim, n));
+            let (dx, dz) = (b.base.x - x0, b.base.z - z0);
+            let target = (((dx * dx + dz * dz).sqrt() as f32) * 4.0f32).min(1.0);
+            let speed = speed0 + (target - speed0) * 0.4f32;
+            let l = &b.living;
+            assert_eq!(l.last_walk_animation_speed, speed0, "tick {n}");
+            assert_eq!(l.walk_animation_speed, speed, "tick {n}");
+            assert_eq!(l.walk_animation_progress, progress0 + speed, "tick {n}");
+            // (`World.tickEntity` counts the tick, `Entity.baseTick` keeps the body's angles of the tick before)
+            assert_eq!(b.base.ticks, 200 + n, "tick {n}");
+            assert_eq!(l.last_body_yaw, body0, "tick {n}");
+            moved += (dz > 0.0) as i32;
+        }
+        assert!(moved >= 8, "the body walked: {moved} ticks of 12");
+        assert!(b.living.walk_animation_speed > 0.5, "the amount settles near 0.86 at a walk: {}", b.living.walk_animation_speed);
+    }
+
+    /// The pose after a tick leaves the limbs alone (the body's own tick swung them); a rider's tick, which runs no travel of the port's,
+    /// swings them itself - once.
+    #[test]
+    fn the_pose_after_a_tick_does_not_swing_but_a_ride_tick_swings_once() {
+        let mut w = floor_world();
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        let _ = &mut w;
+        b.living.walk_animation_speed = 0.5;
+        b.living.last_walk_animation_speed = 0.1;
+        b.living.walk_animation_progress = 3.0;
+        third_person::pose_after(&mut b);
+        assert_eq!((b.living.walk_animation_speed, b.living.walk_animation_progress), (0.5, 3.0));
+        // (`Entity.rideTick`: nothing moved the body, the amount falls by 0.4 of itself)
+        third_person::ride_tick(&mut b, true);
+        assert_eq!(b.living.last_walk_animation_speed, 0.5);
+        assert_eq!(b.living.walk_animation_speed, 0.5 + (0.0 - 0.5) * 0.4f32);
+        assert_eq!(b.living.walk_animation_progress, 3.0 + b.living.walk_animation_speed);
+    }
+
+    /// `Entity.move` multiplies `eyeHeightSneakOffset` by 0.4 every tick and the sneak key sets it to 0.2 first: the eye sinks 0.08 in the
+    /// tick the key goes down and rises by what is left of the offset (0.048, 0.019, 0.008 ...) after it. The oracle's camera does the
+    /// same (`sim_sneak_on*` / `sim_sneak_off*`: the frames between two ticks are pixel for pixel the same); the port draws the
+    /// previous tick's eye and this one's, which is the whole of the smoothing vanilla has.
+    #[test]
+    fn the_eye_sinks_in_one_tick_and_rises_by_a_decaying_offset() {
+        let mut w = floor_world();
+        let sim = SceneSim { keys: vec![(3, "s".into()), (13, String::new())], freeze: 17 };
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        let mut walk = WalkClient::default();
+        let mut eyes = Vec::new();
+        for n in 1..=sim.freeze {
+            tick_body(&mut w, &mut b, &mut walk, CAMERA, &keys_at(&sim, n));
+            eyes.push(b.base.y);
+        }
+        assert_eq!(eyes.len(), 17);
+        let floor = 4.0 + 1.62f32 as f64;
+        // standing: the eye is 1.62 above the floor; sneaking from tick 3: 0.08 lower, and it stays
+        assert!((eyes[1] - floor).abs() < 1e-6, "{eyes:?}");
+        for e in &eyes[2..12] {
+            assert!((e - (floor - 0.08)).abs() < 1e-6, "{eyes:?}");
+        }
+        // let go at tick 13: the offset 0.08 decays by 0.4 a tick
+        let mut off = 0.08f64;
+        for e in &eyes[12..] {
+            off *= 0.4;
+            assert!((e - (floor - off)).abs() < 1e-5, "{eyes:?}");
+        }
+    }
+
+    /// The camera of a `sim=` scene is drawn between the last two ticks: `run` hands back where the body was before the last one.
+    #[test]
+    fn the_scene_keeps_the_place_before_its_last_tick() {
+        let mut w = floor_world();
+        let sim = SceneSim { keys: vec![(1, "s".into())], freeze: 1 };
+        let (b, prev) = run(&mut w, &sim, CAMERA).expect("a player");
+        assert!(prev.1 > b.base.y, "the eye was higher before the last tick: {prev:?} {}", b.base.y);
+        let sim = SceneSim { keys: vec![(1, "s".into())], freeze: 6 };
+        let (b, prev) = run(&mut w, &sim, CAMERA).expect("a player");
+        assert_eq!(prev.1, b.base.y, "the offset is steady while the key is held");
+        // (the oracle's scene world is a creative one)
+        assert!(b.abilities.creative_mode && b.abilities.allow_flying && !b.abilities.flying);
+    }
+
+    /// `limbSwingAmount` aims at four times the distance of the tick, at most 1.
+    #[test]
+    fn the_limb_swing_aims_at_four_times_the_distance_up_to_one() {
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        // (an eighth of a block: the amount aims at 0.5)
+        b.living.last_x = b.base.x - 0.125;
+        third_person::swing_limbs(&mut b);
+        assert_eq!(b.living.walk_animation_speed, 0.5f32 * 0.4f32);
+        // (and the same along z)
+        b.living.walk_animation_speed = 0.0;
+        b.living.last_x = b.base.x;
+        b.living.last_z = b.base.z - 0.125;
+        third_person::swing_limbs(&mut b);
+        assert_eq!(b.living.walk_animation_speed, 0.5f32 * 0.4f32);
+        b.living.last_z = b.base.z;
+        b.living.walk_animation_speed = 0.0;
+        b.living.walk_animation_progress = 0.0;
+        b.living.last_x = b.base.x - 2.0;
+        third_person::swing_limbs(&mut b);
+        assert_eq!(b.living.walk_animation_speed, 0.4f32, "a long move aims at 1, not at 8");
+        assert_eq!(b.living.walk_animation_progress, 0.4f32);
+        // (between 1 and 2: 0.375 of a block is 1.5)
+        b.living.walk_animation_speed = 0.0;
+        b.living.last_x = b.base.x - 0.375;
+        third_person::swing_limbs(&mut b);
+        assert_eq!(b.living.walk_animation_speed, 0.4f32);
+    }
+
+    /// `LivingEntity.tick`'s body turn: a body that moved 0.1 in x and z turns towards 45 degrees behind its yaw (`atan2(dz, dx) - 90`):
+    /// 0.3 of the way.
+    #[test]
+    fn the_body_turns_towards_where_it_moved() {
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        b.living.body_yaw = 0.0;
+        b.living.last_x = b.base.x - 0.1;
+        b.living.last_z = b.base.z - 0.1;
+        third_person::pose_after(&mut b);
+        assert!((b.living.body_yaw - -13.5).abs() < 1e-3, "{}", b.living.body_yaw);
+    }
+}

@@ -95,6 +95,17 @@ public final class SceneShot extends Minecraft {
     private boolean inventoryOpened;
     /** The scene's particles (D178): made once the world is up, frozen as constructed after every client tick. */
     private SceneParticles particles;
+    /**
+     * sim=&lt;base&gt; (P18b): live physics. The player is pinned (flying, noClip, at the scene's x y z) until client tick {@code base}; from the next
+     * tick it is a real walking player (gravity, collisions, {@code InputClientPlayerEntity.tick}) driven by the key script
+     * {@code simkeys=&lt;tick&gt;:&lt;keys&gt;;...} (keys: f b l r j s; from live tick N on, until the next entry) and the client stops ticking after
+     * live tick {@code simfreeze}: the frame (at the scene's partial tick) shows the state those ticks left.
+     */
+    private boolean simOn;
+    private int simBase;
+    private boolean simFrozen;
+    private int simFreeze;
+    private final java.util.TreeMap<Integer, String> simKeys = new java.util.TreeMap<Integer, String>();
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -102,6 +113,19 @@ public final class SceneShot extends Minecraft {
         this.scene = scene;
         this.out = out;
         this.save = scene.getProperty("save", "scene");
+        if (scene.getProperty("sim") != null) {
+            simOn = true;
+            simBase = Integer.parseInt(scene.getProperty("sim").trim());
+            simFreeze = Integer.parseInt(scene.getProperty("simfreeze", "0").trim());
+            String ks = scene.getProperty("simkeys", "");
+            for (String e : ks.split(";")) {
+                if (e.trim().isEmpty()) {
+                    continue;
+                }
+                String[] kv = e.trim().split(":", -1);
+                simKeys.put(Integer.parseInt(kv[0].trim()), kv.length > 1 ? kv[1].trim() : "");
+            }
+        }
         long time = Long.parseLong(scene.getProperty("time", "6000"));
         commands.add("/gamerule doDaylightCycle false");
         commands.add("/gamerule doMobSpawning false");
@@ -199,7 +223,9 @@ public final class SceneShot extends Minecraft {
 
     @Override
     public void tick() {
-        super.tick();
+        if (!simFrozen) {
+            super.tick();
+        }
         if (this.world == null || this.player == null) {
             return;
         }
@@ -213,9 +239,52 @@ public final class SceneShot extends Minecraft {
         }
         try {
             pin();
+            simStep();
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private boolean simLive() {
+        return simOn && ticksInWorld > simBase;
+    }
+
+    /** The live physics of {@code sim=}: the switch at the base tick, the state log, the freeze, the keys of the next tick. */
+    private void simStep() throws Exception {
+        if (!simOn) {
+            return;
+        }
+        int s = ticksInWorld - simBase;
+        net.minecraft.entity.living.player.PlayerEntity pl = this.player;
+        if (s == 0) {
+            pl.abilities.flying = false;
+            pl.noClip = false;
+            pl.velocityX = pl.velocityY = pl.velocityZ = 0.0;
+            pl.walkAnimationSpeed = pl.lastWalkAnimationSpeed = pl.walkAnimationProgress = 0.0F;
+            pl.eyeHeightSneakOffset = 0.0F;
+        }
+        if (s >= 1 && !simFrozen) {
+            System.out.println("SIM s=" + s + " x=" + pl.x + " y=" + pl.y + " z=" + pl.z + " lastX=" + pl.lastX + " lastY=" + pl.lastY + " lastZ=" + pl.lastZ
+                + " off=" + pl.eyeHeightSneakOffset + " limbAmt=" + pl.walkAnimationSpeed + " lastLimbAmt=" + pl.lastWalkAnimationSpeed
+                + " limbSwing=" + pl.walkAnimationProgress + " yaw=" + pl.yaw + " bodyYaw=" + pl.bodyYaw + " lastBodyYaw=" + pl.lastBodyYaw + " ticks=" + pl.ticks
+                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying);
+        }
+        if (s >= simFreeze && s >= 1 && !simFrozen) {
+            simFrozen = true;
+            System.out.println("SIM frozen after live tick " + s);
+        }
+        if (simFrozen) {
+            return;
+        }
+        // the keys the next tick (s + 1) reads: the last entry at or before it
+        java.util.Map.Entry<Integer, String> e = simKeys.floorEntry(s + 1);
+        String k = e == null ? "" : e.getValue();
+        this.options.forwardKey.pressed = k.indexOf('f') >= 0;
+        this.options.backKey.pressed = k.indexOf('b') >= 0;
+        this.options.leftKey.pressed = k.indexOf('l') >= 0;
+        this.options.rightKey.pressed = k.indexOf('r') >= 0;
+        this.options.jumpKey.pressed = k.indexOf('j') >= 0;
+        this.options.sneakKey.pressed = k.indexOf('s') >= 0;
     }
 
     private void pin() throws Exception {
@@ -311,7 +380,9 @@ public final class SceneShot extends Minecraft {
             // view=<N> (D214): options.perspective (1 behind the player, 2 in front of it); the player is drawn, its tick counter pinned
             // for the idle arm sway of the model
             this.options.perspective = Integer.parseInt(scene.getProperty("view"));
-            this.player.ticks = 200;
+            if (!simLive()) {
+                this.player.ticks = 200;
+            }
         }
         if (scene.getProperty("hurt") != null) {
             // hurt=<damagedTimer>:<damagedTime>:<damagedSwingDir>: the camera's tilt after a hit (applyHurtCam)
@@ -340,11 +411,14 @@ public final class SceneShot extends Minecraft {
             Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "itemInUse").set(this.player, this.player.inventory.getSelectedItem());
             Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "itemUseTimer").setInt(this.player, Integer.parseInt(scene.getProperty("use")));
         }
-        this.player.abilities.flying = true;
-        this.player.noClip = true;
+        if (!simLive()) {
+            this.player.abilities.flying = true;
+            this.player.noClip = true;
+        }
         double x = d("x"), y = d("y"), z = d("z");
         float yaw = f("yaw", "0"), pitch = f("pitch", "0");
         Entity p = this.player;
+        if (!simLive()) {
         p.x = p.lastX = p.prevX = x;
         p.y = p.lastY = p.prevY = y;
         p.z = p.lastZ = p.prevZ = z;
@@ -365,7 +439,8 @@ public final class SceneShot extends Minecraft {
         }
         p.lastYaw = f("lastyaw", String.valueOf(yaw));
         p.lastPitch = f("lastpitch", String.valueOf(pitch));
-        if (scene.getProperty("view") != null && scene.getProperty("lastyaw") != null) {
+        }
+        if (!simLive() && scene.getProperty("view") != null && scene.getProperty("lastyaw") != null) {
             // a third person frame drawn mid-turn (U3): the head's yaw lerps from the previous tick's (the tick's baseTick made
             // lastHeadYaw = headYaw, the mobTick headYaw = yaw); the camera lerps lastYaw / lastPitch the same way
             this.player.headYaw = yaw;
@@ -457,8 +532,9 @@ public final class SceneShot extends Minecraft {
         float fogBrightness = cell * (1.0F - far) + far;
         Names.field(GameRenderer.class, "fogBrightness").setFloat(gr, fogBrightness);
         Names.field(GameRenderer.class, "lastFogBrightness").setFloat(gr, fogBrightness);
-        Names.field(GameRenderer.class, "movementFovMultiplier").setFloat(gr, 1.1F);
-        Names.field(GameRenderer.class, "lastFov").setFloat(gr, 1.1F);
+        // (sim=: a walking player's multiplier is 1.0)
+        Names.field(GameRenderer.class, "movementFovMultiplier").setFloat(gr, simOn ? 1.0F : 1.1F);
+        Names.field(GameRenderer.class, "lastFov").setFloat(gr, simOn ? 1.0F : 1.1F);
         Field tf = Names.field(Minecraft.class, "timer");
         Object timer = tf.get(this);
         Field pt = Names.field(tf.getType(), "partialTick");
