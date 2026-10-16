@@ -105,8 +105,14 @@ impl World {
                 if self.rstorch_should_burn_out(x, y, z, true) {
                     self.torch_burnouts += 1;
                     self.torch_burnout_log.push((x, y, z));
-                    self.random.next_float();
-                    self.random.next_float();
+                    // `world.playSound(x + 0.5F, y + 0.5F, z + 0.5F, "random.fizz", 0.5F, 2.6F + (r - r) * 0.8F)`: the two
+                    // `world.random` floats, the sound to the players in range (the SoundEvent packet)
+                    let (r1, r2) = (self.random.next_float(), self.random.next_float());
+                    let pitch = 2.6f32 + (r1 - r2) * 0.8f32;
+                    let (sx, sy, sz) = ((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
+                    self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+                    // `RedstoneTorchBlock.tick`: five smoke particles from the tick's Random (`random`, which is `world.random`).
+                    // The server's `addParticle` is empty, so nothing is sent for them.
                     for _ in 0..5 {
                         self.random.next_double();
                         self.random.next_double();
