@@ -45,7 +45,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 1.3 | landed f30c45b. Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
 | 1.4 | landed 6ed310f. M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.5 | done b9a9816 (LAN: `mc_server::lan`, /publish, OpenToLanScreen, LAN list; oracle worldintegratedlan; live --server lan passes 8 two-player scenarios; 828 passed; screens 161/161). Golden copied to GCP by hand. Lands after D2. Open: `sounds` scenario hears 1 of 2 door events on --server rust too (pre-existing). | S-M | Sonnet | |
-| 1.6 | Default switch, migrate sandbox checks, soak gate | M | Sonnet | spec 3.6 |
+| 1.6 | running porter. Default switch, migrate sandbox checks, soak gate | M | Sonnet | spec 3.6 |
 | 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
