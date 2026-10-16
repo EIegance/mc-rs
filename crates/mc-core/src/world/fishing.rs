@@ -197,8 +197,16 @@ impl World {
             }
         }
         if let Some(hid) = hit_entity {
-            // takeDamage(DamageSource.thrown(this, thrower), 0): hooked when it took the hit
-            if self.thrown_damage_entity(hid, Some(t.thrower), None) {
+            // takeDamage(DamageSource.thrown(this, thrower), 0): hooked when it took the hit. (The bobber that is hit goes on with its
+            // own tick: what the hit does to it - an ender crystal's blast pushes everything near, it included, and marks it damaged
+            // - must reach this very object, not the map's copy of this tick's start: the copy is replaced by the current state for
+            // the call and taken back.)
+            self.entity_map.insert(t.base.id, Entity::Bobber(t.clone()));
+            let hooked = self.thrown_damage_entity(hid, Some(t.thrower), None);
+            if let Some(Entity::Bobber(b)) = self.entity_map.get(&t.base.id) {
+                *t = b.clone();
+            }
+            if hooked {
                 t.hooked_entity = Some(hid);
             }
         } else if block_hit.is_some() {

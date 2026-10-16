@@ -646,6 +646,8 @@ impl World {
                 self.entity_map.insert(hid, Entity::Fireball(other));
                 hit
             }
+            // EnderCrystalEntity.takeDamage(DamageSource.fireball(..), amount): any damage makes it explode (true)
+            Some(Entity::Crystal(_)) => self.crystal_take_damage(hid),
             other => panic!("a fireball hurting {other:?} is not ported"),
         }
     }
