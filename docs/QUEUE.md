@@ -10,13 +10,13 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
 | R13 | Land `worktree-agent-ade04533954ac4b63` (768485f, on top of R12): P1 squids - the sandbox cleared `world.players` before `tick_entities`, so nothing ever despawned (`World::tick_sandbox`); server path already vanilla (oracle_squidocean 890 ticks identical; vanilla itself overshoots the water cap, ~20 squid). 509 passed, 4/4 mutants. | S | coordinator | after R12 |
 | R14 | Land `worktree-agent-ac93b07233aec624a` (81f96f9): slice 1.3 client on the integrated server behind `--integrated [DIR]` (transport enum, loading stages, pause, Save and Quit joins); check_multiplayer_net --server integrated 24 scenarios, screens 155/155, 788 passed. | S | coordinator | after R13 |
+| R15 | Land `worktree-agent-a938dbf87ce7490ac` (8cfd5ba): P4 jitter - billboards use lerped camera angles (fishing line, drops, xp, name tags), item-frame item at tickDelta 0 + birch borders, sandbox + server riding interpolation (`ride_tick`, `seat_rider`); screens 161/161, 282 client tests, 15/15 mutants. Hand-in-minecart not reproduced. Open: entity frustum culling missing; lead holder reads the sandbox mirror. | S | coordinator | after R14 |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
 | P2 | FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
 | P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
-| P4 | running porter. Client jitter family: fishing line, items in item frames, riding any vehicle in third person, the hand while riding a minecart (same class as the fixed vehicle / F5 / sheep-head interpolation bugs) | M | Sonnet (Opus diagnosis if it recurs) | partialTicks interpolation of entity render positions / riding offsets |
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
 | P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
