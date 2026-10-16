@@ -2,7 +2,7 @@
 //! and the commands of `net.minecraft.server.command` and its `dedicated` / `integrated` packages. One implementation serves
 //! the chat packet (3), the console queue (`DedicatedServer.queueCommand`) and the tab-completion packet (203).
 //!
-//! Not ported: `spreadplayers` and `debug` (the sender gets a "not ported" line instead of vanilla's reply).
+//! Not ported: `debug` and `publish` (the sender gets a "not ported" line instead of vanilla's reply).
 
 pub mod admin;
 mod basic;
@@ -10,6 +10,7 @@ pub mod jv;
 pub mod player;
 mod scoreboard;
 mod selector;
+mod spread;
 pub mod text;
 
 use crate::Net;
@@ -446,8 +447,9 @@ impl Net {
             "banlist" => self.cmd_banlist(src, args),
             "whitelist" => self.cmd_whitelist(src, args),
             "scoreboard" => self.cmd_scoreboard(world, src, args),
+            "spreadplayers" => self.cmd_spreadplayers(world, src, args),
             // (not ported: said so instead of an approximation)
-            "spreadplayers" | "debug" | "publish" => {
+            "debug" | "publish" => {
                 let t = Tx::lit(format!("/{name} is not ported in this build"));
                 self.source_message(src, &t);
                 Ok(())

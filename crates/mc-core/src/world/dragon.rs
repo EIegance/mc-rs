@@ -8,7 +8,7 @@
 //! after the dragon, as `WorldChunk.getEntities` does, and the player's packets name them by the network ids that follow
 //! the dragon's own.
 //!
-//! Not ported (panics): a projectile meeting a part, the dragon hurting a mob (only players are), its target leaving the world.
+//! Not ported (panics): the dragon hurting a mob (only players are), its target leaving the world.
 #![allow(clippy::too_many_arguments)]
 
 use super::mobs::Attacker;
@@ -663,6 +663,15 @@ pub fn part_shape(w: &World, id: u64) -> Option<(Aabb, (f64, f64, f64))> {
     let (did, k) = dragon_part_of(id)?;
     match w.entity_map.get(&did) {
         Some(Entity::PathMob(m)) => m.living.dragon.as_ref().map(|d| (d.parts[k].shape, (d.parts[k].x, d.parts[k].y, d.parts[k].z))),
+        _ => None,
+    }
+}
+
+/// The `height` of a pseudo id's part.
+pub fn part_height(w: &World, id: u64) -> Option<f32> {
+    let (did, k) = dragon_part_of(id)?;
+    match w.entity_map.get(&did) {
+        Some(Entity::PathMob(m)) => m.living.dragon.as_ref().map(|d| d.parts[k].height),
         _ => None,
     }
 }

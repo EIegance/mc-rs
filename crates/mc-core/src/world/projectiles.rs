@@ -143,17 +143,23 @@ impl World {
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(t.base.id), &area) {
-            assert!(super::dragon::dragon_part_of(id).is_none(), "a throwable hitting an ender dragon part is not ported");
-            let e = &self.entity_map[&id];
-            if !e.has_collision() {
-                continue;
-            }
-            // (var10 != var8 || ticksInAir >= 5)
-            if Some(id) == thrower && t.ticks_in_air < 5 {
-                continue;
-            }
+            // (an ender dragon's part: `EnderDragonPart.hasCollision()` is true, the box is its own)
+            let shape = match super::dragon::part_shape(self, id) {
+                Some((shape, _)) => shape,
+                None => {
+                    let e = &self.entity_map[&id];
+                    if !e.has_collision() {
+                        continue;
+                    }
+                    // (var10 != var8 || ticksInAir >= 5)
+                    if Some(id) == thrower && t.ticks_in_air < 5 {
+                        continue;
+                    }
+                    e.base().shape
+                }
+            };
             let g = 0.3f32 as f64;
-            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
@@ -302,6 +308,26 @@ impl World {
     /// `BoatEntity.takeDamage` (a swing, 0 damage; a creative thrower breaks it). Other kinds panic.
     /// The result is `takeDamage`'s (a fishing bobber hooks the entity when it is true; `kind` None).
     pub(super) fn thrown_damage_entity(&mut self, hid: u64, thrower: Option<u64>, kind: Option<ThrownKind>) -> bool {
+        // `EnderDragonPart.takeDamage(DamageSource.thrown(..), 0)` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always
+        // true; only a thrower that is a player (the source's attacker) goes on to hurt the dragon (a dispensed one has none)
+        if let Some((did, part)) = super::dragon::dragon_part_of(hid) {
+            let source = match thrower {
+                Some(tid) if matches!(self.entity_map.get(&tid), Some(Entity::Player(_))) || (!self.entity_map.contains_key(&tid) && self.player_names.contains_key(&tid)) => {
+                    let (x, y, z) = match self.entity_map.get(&tid) {
+                        Some(e) => (e.base().x, e.base().y, e.base().z),
+                        None => match self.removed_positions.get(&tid) {
+                            Some(p) => *p,
+                            None => panic!("a throwable whose thrower is gone is not ported"),
+                        },
+                    };
+                    super::dragon::DragonDamage::Player(Attacker { id: tid, x, y, z, player: true, living: true })
+                }
+                _ => super::dragon::DragonDamage::Other,
+            };
+            // (the amount is 0 for a snowball (no blaze), an egg, a pearl and a fishing bobber)
+            let _ = kind;
+            return self.dragon_part_take_damage(did, part, source, 0.0f32);
+        }
         // (a player stays in the map while it is hurt: the hurt copy replaces it)
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
@@ -739,7 +765,10 @@ impl World {
         // `EnderDragonPart.takeDamage` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always true; only a player's arrow
         // (the source's attacker is a player) goes on to hurt the dragon. The part is no `LivingEntity`: no stuck arrow.
         if let Some((did, part)) = super::dragon::dragon_part_of(hid) {
-            assert!(!(a.base.on_fire_timer > 0 || a.base.fire_flag), "a burning arrow hitting an ender dragon part is not ported");
+            // `if (isOnFire() && !(entity instanceof EndermanEntity)) entity.setOnFireFor(5)`: the part burns (the dragon ticks it)
+            if a.base.on_fire_timer > 0 || a.base.fire_flag {
+                self.entity_set_on_fire_for(hid, 5);
+            }
             let source = match self.arrow_attacker(a) {
                 at if at.player => super::dragon::DragonDamage::Player(at),
                 _ => super::dragon::DragonDamage::Other,

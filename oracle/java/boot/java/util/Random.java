@@ -55,6 +55,14 @@ public class Random implements java.io.Serializable {
             StackTraceElement[] st = new Throwable().getStackTrace();
             // [0] pickSeed, [1] Random.<init>(), [2] the caller
             if (st.length > 2 && st[2].getClassName().equals("java.lang.Math$RandomNumberGeneratorHolder")) pickedMath = true;
+            // /spreadplayers: its own new Random() (made in SpreadPlayersCommand.spreadPlayers) takes the seed the probe set
+            if (st.length > 2) {
+                String sc = System.getProperty("oracle.spreadClass");
+                if (sc != null && st[2].getClassName().equals(sc)) {
+                    String ss = System.getProperty("oracle.spreadSeed");
+                    if (ss != null) return Long.parseLong(ss);
+                }
+            }
             if (e != null) {
                 if (st.length > 2 && st[2].getMethodName().equals("<init>") && st[2].getClassName().equals(e)) {
                     synchronized (Random.class) {

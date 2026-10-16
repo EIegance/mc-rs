@@ -203,6 +203,8 @@ pub struct Net {
     /// `new Random()` of `/weather` and `Collections.shuffle`'s Random, unpinned in vanilla: the oracle pins them.
     pub cmd_random: Option<JavaRandom>,
     pub shuffle_random: Option<JavaRandom>,
+    /// The seeds of the `new Random()` of `/spreadplayers`, one per run, unpinned in vanilla: the oracle pins them (the clock when none is left).
+    pub spread_seeds: std::collections::VecDeque<i64>,
     /// `WorldData.defaultGameMode` ("GameType") and `force-gamemode`; `hardcore`.
     pub default_game_mode: i32,
     pub force_game_mode: bool,
@@ -301,6 +303,7 @@ impl Net {
             console_lines: Vec::new(),
             cmd_random: None,
             shuffle_random: None,
+            spread_seeds: std::collections::VecDeque::new(),
             default_game_mode: 0,
             force_game_mode: false,
             hardcore: false,
