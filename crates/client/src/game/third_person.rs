@@ -192,6 +192,16 @@ pub fn seat_rider(b: &mut PlayerEntity, seat: (f64, f64, f64), yaw: f32, pitch: 
     b.living.pitch = pitch;
 }
 
+/// The end of `PlayerEntity.rideTick` (after `Entity.rideTick` seated the player): on a pig the body is the pig's
+/// (`bodyYaw = ((PigEntity)vehicle).bodyYaw`; the angles it had before the tick are the mouse's, which `seat_rider` set).
+pub fn rider_body_on(b: &mut PlayerEntity, vehicle: &mc_core::entity::Entity) {
+    if let mc_core::entity::Entity::PathMob(pig) = vehicle {
+        if pig.kind == mc_core::entity::MobKind::Pig {
+            b.living.body_yaw = pig.living.body_yaw;
+        }
+    }
+}
+
 /// After the body's tick: `LivingEntity.mobTick`'s head (`headYaw = yaw` of a locally controlled entity), the limb swing at the end of
 /// `travel`, and `LivingEntity.tick`'s body turn (`bodyMovement`) with its range checks; `World.tickEntity` counts `ticks`.
 pub fn pose_after(b: &mut PlayerEntity) {
@@ -267,7 +277,30 @@ pub fn pose_after(b: &mut PlayerEntity) {
 
 #[cfg(test)]
 mod tests {
-    use super::update_local_player_camera;
+    use super::{rider_body_on, update_local_player_camera};
+    use mc_core::entity::{Entity, MobKind};
+    use mc_core::world::World;
+
+    /// `PlayerEntity.rideTick` on a pig: the rider's body is the pig's - not on a cow or a horse, whose riders turn their own bodies.
+    #[test]
+    fn the_body_of_a_rider_on_a_pig_is_the_pigs() {
+        let mut w = World::new(true);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let mut body = w.new_server_player("Rider", (8, 63, 8), 10, 0);
+        body.living.body_yaw = 12.0;
+        let mut pig = w.new_animal(MobKind::Pig, 1.0, 64.0, 1.0);
+        pig.living.body_yaw = 77.0;
+        rider_body_on(&mut body, &Entity::PathMob(pig.clone()));
+        assert_eq!(body.living.body_yaw, 77.0);
+        body.living.body_yaw = 12.0;
+        let cow = w.new_animal(MobKind::Cow, 1.0, 64.0, 1.0);
+        rider_body_on(&mut body, &Entity::PathMob(cow));
+        assert_eq!(body.living.body_yaw, 12.0);
+    }
 
     fn lerp(last: f32, now: f32, t: f32) -> f32 {
         last + (now - last) * t

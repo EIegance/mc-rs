@@ -308,7 +308,8 @@ def compile_server_probe():
     classes = out / "classes"
     classes.mkdir(parents=True, exist_ok=True)
     nested_tiny()
-    srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
+    # (the integrated probe needs the client jar: `compile_client_world_probe` compiles it, with the rest)
+    srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")] if p.name != "IntegratedProbe.java"]
     subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn", "-cp", str(SERVER_NAMED),
                     "-d", str(classes), *srcs], check=True)
     probe = out / "probe-official.jar"

@@ -426,6 +426,9 @@ pub struct Entities {
     pub own_id: Option<i32>,
     /// The local rider's `(forwardSpeed, yaw)` while the player rides a boat: what `BoatEntity.tick` reads.
     pub local_ride: Option<(f32, f32)>,
+    /// The local player's `(yaw, pitch)` as the horse it rides reads them (`HorseBaseEntity.moveRelative`: `rider.yaw`, `rider.pitch`),
+    /// set by the game before the table's tick.
+    pub own_look: Option<(f32, f32)>,
     /// The local player's place and eye height (what a wither's side heads look at).
     pub own_pos: Option<(f64, f64, f64, f32)>,
     /// The sounds the entities' own ticks made this tick (the dragon's wings): the connection hands them on.
@@ -449,7 +452,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None }
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -1073,7 +1076,9 @@ impl Entities {
         let Some(r) = self.map.get_mut(&id) else { return };
         match action {
             1 => {
-                if !r.swinging || r.swing_ticks >= 4 || r.swing_ticks < 0 {
+                // `LivingEntity.swingArm`: half of `getArmSwingDuration()` (6; haste and mining fatigue change it)
+                let half = living_of(&mut r.entity).map_or(6, |l| l.arm_swing_duration()) / 2;
+                if !r.swinging || r.swing_ticks >= half || r.swing_ticks < 0 {
                     r.swing_ticks = -1;
                     r.swinging = true;
                 }
@@ -1329,7 +1334,7 @@ impl Entities {
             // the collisions, and the class' own animations (a chicken's wings, a squid, a slime's stretch, the dragon's flight history)
             let mut mob_ticked = false;
             if let Entity::PathMob(m) = &mut *e {
-                use mc_core::world::client_mobs::{crystals_of, ClientLerp, ClientMobCtx};
+                use mc_core::world::client_mobs::{crystals_of, ClientLerp, ClientMobCtx, ClientRider};
                 let mut lerp = ClientLerp { steps: *steps, x: target.0, y: target.1, z: target.2, yaw: target.3, pitch: target.4 };
                 let dragon = m.kind == mc_core::entity::MobKind::EnderDragon;
                 let lerped = !dragon && World::client_lerp(&mut m.base, &mut m.living, &mut lerp);
@@ -1344,7 +1349,19 @@ impl Entities {
                         (b.x, b.y, b.z, living_ref(&r.entity).map_or(0.0, |l| l.eye_height(b)))
                     })
                 };
-                let ctx = ClientMobCtx { crystals: &crystals, entity: &lookup };
+                // what a saddled horse reads of its rider (`rider.yaw`, `rider.pitch`, `rider.forwardSpeed`)
+                let rider = m.base.rider.and_then(|rid| {
+                    if Some(rid as i32) == own_id {
+                        let (yaw, pitch) = self.own_look?;
+                        return Some(ClientRider { yaw, pitch, forward: self.local_ride.map_or(0.0, |l| l.0) });
+                    }
+                    match &map.get(&(rid as i32))?.entity {
+                        Entity::Player(p) => Some(ClientRider { yaw: p.base.yaw, pitch: p.living.pitch, forward: p.living.forward_speed }),
+                        Entity::PathMob(p) => Some(ClientRider { yaw: p.base.yaw, pitch: p.living.pitch, forward: p.living.forward_speed }),
+                        _ => None,
+                    }
+                });
+                let ctx = ClientMobCtx { rider, crystals: &crystals, entity: &lookup };
                 let out = world.client_mob_tick(m, lerped, &mut lerp, &ctx);
                 sounds.extend(out.sounds);
                 particles.extend(out.particles);
@@ -1387,16 +1404,17 @@ impl Entities {
                     l.death_ticks += 1;
                 }
                 // LivingEntity.updateArmSwingProgress
+                let duration = l.arm_swing_duration();
                 if *swinging {
                     *swing_ticks += 1;
-                    if *swing_ticks >= 8 {
+                    if *swing_ticks >= duration {
                         *swing_ticks = 0;
                         *swinging = false;
                     }
                 } else {
                     *swing_ticks = 0;
                 }
-                l.attack_animation_progress = *swing_ticks as f32 / 8.0f32;
+                l.attack_animation_progress = *swing_ticks as f32 / duration as f32;
                 // the limbs
                 let dx = x - l.last_x;
                 let dz = z - l.last_z;
@@ -1593,6 +1611,129 @@ mod tests {
                 w.set_block_with_metadata(x, 3, z, 1, 0, 0);
             }
         }
+    }
+
+    fn horse_flags(v: i32) -> Option<Vec<Option<SyncedEntry>>> {
+        Some(vec![Some(SyncedEntry { type_: 2, id: 16, value: Some(SyncedValue::Int(v)), dirty: true })])
+    }
+
+    /// `HorseBaseEntity.moveRelative` on a client: a saddled horse with a rider takes the rider's angles at once (yaw as it is, pitch
+    /// halved, the head and the body with the yaw) and moves by the packets alone - not by the velocity the server told it, which an
+    /// unsaddled or unridden horse (an ordinary mob) goes on by between the packets.
+    #[test]
+    fn a_ridden_saddled_horse_takes_its_riders_angles_and_is_moved_by_the_packets_alone() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        // 5: tame (2) and saddled (4), ridden by the player; 6: the same horse without a rider; 7: ridden, but no saddle
+        assert!(e.add_mob(5, 100, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &horse_flags(2 | 4)));
+        assert!(e.add_mob(6, 100, (12 * 32, 4 * 32, 8 * 32), 0, 0, 0, &horse_flags(2 | 4)));
+        assert!(e.add_mob(7, 100, (16 * 32, 4 * 32, 8 * 32), 0, 0, 0, &horse_flags(2)));
+        e.attach(1, 5, 1);
+        e.own_look = Some((120.0, 40.0));
+        e.local_ride = Some((0.98, 120.0));
+        for id in [5, 6, 7] {
+            e.velocity(id, (2000, 0, 0));
+        }
+        {
+            let Entity::PathMob(m) = &mut e.map.get_mut(&5).unwrap().entity else { unreachable!() };
+            m.living.horse.as_mut().unwrap().sound_ticks = 7;
+        }
+        for _ in 0..6 {
+            e.tick(&mut w);
+        }
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.living.horse.as_ref().unwrap().sound_ticks, 7, "the rider pushes forward (forwardSpeed 0.98): the counter runs on");
+        assert_eq!((m.base.yaw, m.living.last_yaw), (120.0, 120.0), "the rider's yaw, at once");
+        assert_eq!(m.living.pitch, 20.0, "half of the rider's pitch");
+        assert_eq!((m.living.head_yaw, m.living.body_yaw), (120.0, 120.0));
+        assert!((m.base.x - 8.0).abs() < 1e-9 && (m.base.z - 8.0).abs() < 1e-9, "it did not move on its own: {} {}", m.base.x, m.base.z);
+        assert_eq!(m.base.step_height, 1.0);
+        let Entity::PathMob(unridden) = &e.map[&6].entity else { unreachable!() };
+        assert!(unridden.base.x > 12.5, "without a rider the velocity carries it: {}", unridden.base.x);
+        assert_eq!(unridden.base.step_height, 0.5);
+        assert_eq!(unridden.base.yaw, 0.0, "and nothing turns it");
+        let Entity::PathMob(unsaddled) = &e.map[&7].entity else { unreachable!() };
+        assert!(unsaddled.base.x > 16.5, "a rider without a saddle does not steer it: {}", unsaddled.base.x);
+        // the walk is read off the distance the packets moved it
+        e.moved(&mut w, 5, (16, 0, 0), None);
+        e.tick(&mut w);
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        // (a third of the 0.5 block to the packet: 0.1667 * 4 = 0.667, the amount goes 0.4 of the way to it)
+        assert!((m.base.x - (8.0 + 0.5 / 3.0)).abs() < 1e-9, "{}", m.base.x);
+        assert!((m.living.walk_animation_speed - 0.4 * 0.5 / 3.0 * 4.0).abs() < 1e-4, "{}", m.living.walk_animation_speed);
+        assert_eq!(m.living.walk_animation_progress, m.living.walk_animation_speed);
+        for _ in 0..3 {
+            e.tick(&mut w);
+        }
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert!((m.base.x - 8.5).abs() < 1e-9, "moved by the lerp to the packet alone: {}", m.base.x);
+        // the rider lets go of the key: `forwardSpeed <= 0` resets the counter
+        e.local_ride = Some((0.0, 120.0));
+        e.tick(&mut w);
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.living.horse.as_ref().unwrap().sound_ticks, 0);
+    }
+
+    /// The same horse under a remote player: the player's angles (and `forwardSpeed` 0: the sound counter is reset).
+    #[test]
+    fn a_horse_under_a_remote_player_takes_that_players_angles() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        assert!(e.add_mob(5, 100, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &horse_flags(2 | 4)));
+        e.add_player(9, "Rider", (8 * 32, 5 * 32, 8 * 32), 64, 32, 0, &None);
+        e.attach(9, 5, 1);
+        {
+            let Entity::PathMob(m) = &mut e.map.get_mut(&5).unwrap().entity else { unreachable!() };
+            m.living.horse.as_mut().unwrap().sound_ticks = 7;
+        }
+        e.tick(&mut w);
+        let (ryaw, rpitch) = match &e.map[&9].entity {
+            Entity::Player(p) => (p.base.yaw, p.living.pitch),
+            _ => unreachable!(),
+        };
+        assert!(ryaw != 0.0, "the rider looks somewhere ({ryaw})");
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.base.yaw, ryaw);
+        assert_eq!(m.living.pitch, rpitch * 0.5);
+        assert_eq!(m.living.horse.as_ref().unwrap().sound_ticks, 0);
+    }
+
+    /// `LivingEntity.updateArmSwing`: a swing lasts `getArmSwingDuration()` = 6 ticks (not 8), and a new one starts only when the
+    /// running one is past half of it.
+    #[test]
+    fn a_remote_players_swing_lasts_six_ticks() {
+        let mut w = world();
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.add_player(9, "Swinger", (3 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None);
+        e.animation(9, 1);
+        let progress = |e: &Entities| match &e.map[&9].entity {
+            Entity::Player(p) => p.living.attack_animation_progress,
+            _ => unreachable!(),
+        };
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            e.tick(&mut w);
+            seen.push(progress(&e));
+            if seen.len() == 3 {
+                // (a second swing packet in the first half - 2 ticks into the 6 - restarts nothing)
+                e.animation(9, 1);
+            }
+        }
+        assert_eq!(seen, vec![0.0, 1.0 / 6.0, 2.0 / 6.0, 3.0 / 6.0, 4.0 / 6.0, 5.0 / 6.0, 0.0, 0.0]);
+        assert!(!e.map[&9].swinging);
+        // past half of it (3 ticks in), the packet starts a new swing
+        e.animation(9, 1);
+        for _ in 0..4 {
+            e.tick(&mut w);
+        }
+        e.animation(9, 1);
+        e.tick(&mut w);
+        assert_eq!(progress(&e), 0.0, "restarted: the tick after the packet is the first of a swing");
     }
 
     /// `ChickenEntity.mobTick` on a client: a chicken falling off a ledge glides (its fall is slowed) and flaps its wings the whole
