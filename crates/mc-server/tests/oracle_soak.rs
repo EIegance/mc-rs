@@ -14,7 +14,7 @@ use common::*;
 use mc_golden::{Record, TickStream};
 
 /// The records bucketed by their tick (the first value).
-const TICK_OPS: &[&str] = &["sent", "sentx", "sent2", "sent2x", "estate", "wfill", "tickstate", "tickorder", "spawnorder"];
+const TICK_OPS: &[&str] = &["sent", "sentx", "sent2", "sent2x", "estate", "wfill", "tickstate", "tickorder", "spawnorder", "enbt"];
 /// The records applied as soon as they are read (the client packets are queued for their tick; the others are keyed by
 /// network id).
 const GLOBAL_OPS: &[&str] = &["clientpkt", "clientpkt2", "attrhash", "leaderuuid", "calendar"];
