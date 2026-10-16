@@ -18,7 +18,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
 | P8 | No particles trailing a thrown eye of ender | S | Sonnet | `EntityEnderEye.onUpdate` client particles |
 | P9 | No redstone torch burn-out sound | S | Sonnet | `BlockRedstoneTorch` burnout `random.fizz` + smoke |
-| P10 | running porter (deadline 22:15 UTC). Outer-corner stairs: vanilla's ray trace passes through the missing quarter (you can interact through it); ours is solid (screenshots). Parity (rule 1) | S | Sonnet | `BlockStairs.collisionRayTrace` / bounds iteration |
+| P10 | done a99a8705 (lands next): client aim uses vanilla's 8-octant stair ray trace (`stairs_ray_shape`), crosshair passes the missing step; 23,520-ray test bit-identical to `World::ray_trace`, oracle_shapes; 902 passed. Open: no screen scene; client aim keeps its own voxel walk. | S | Sonnet | |
 | P11 | Book and quill: still needs porting (client screen + server) | M | Sonnet | MC|BEdit / MC|BSign exist server-side; check the client |
 | P12 | Particle effects on players (potion swirls etc.) | S | Sonnet | `EntityLivingBase.updatePotionEffects` client particles |
 | P13 | Arrows, falling blocks and mobs do not travel through dimension portals | M | Sonnet | `Entity.travelToDimension` for non-players |
