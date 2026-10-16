@@ -23,7 +23,7 @@ session start and once ~30 min after launching an Opus.
 - **Otherwise:** keep the current fleet.
 - **Last 30 min of the window:** land and verify. Start new work only when the projection is under 10%.
 
-**Fleet:** two Sonnet porters running continuously (user, 2026-10-15), plus a Haiku when there is chore work. One Opus `architect` is
+**Fleet:** three to four Sonnet porters running continuously (user, 2026-10-16: experiment with a 4th, hourly checks), plus a Haiku when there is chore work. One Opus `architect` is
 fine for an important task (refining the code base, performance, a hard spec or review). It costs about three Sonnets,
 so it runs instead of other agents, not on top of them. Never Fable.
 

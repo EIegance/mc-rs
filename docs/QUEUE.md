@@ -16,7 +16,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P1 | running porter. Too many squids, all spawning at once on a fresh world (screenshots: Rust ocean full of squid vs vanilla almost none; E: 18/295 vs 10/133) | M | Sonnet | spawner caps / water creature cap, initial chunk population, `SpawnerAnimals` |
 | P2 | FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
 | P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
-| P4 | Client jitter family: fishing line, items in item frames, riding any vehicle in third person, the hand while riding a minecart (same class as the fixed vehicle / F5 / sheep-head interpolation bugs) | M | Sonnet (Opus diagnosis if it recurs) | partialTicks interpolation of entity render positions / riding offsets |
+| P4 | running porter. Client jitter family: fishing line, items in item frames, riding any vehicle in third person, the hand while riding a minecart (same class as the fixed vehicle / F5 / sheep-head interpolation bugs) | M | Sonnet (Opus diagnosis if it recurs) | partialTicks interpolation of entity render positions / riding offsets |
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
 | P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
