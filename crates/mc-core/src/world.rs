@@ -55,6 +55,7 @@ mod hoppers;
 mod dispense;
 mod fireworks;
 mod spawn_eggs;
+mod egg_baby;
 pub mod signs;
 mod projectiles;
 mod fishing;

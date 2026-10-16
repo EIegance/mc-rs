@@ -224,8 +224,8 @@ impl World {
     /// `PlayerEntity.interact(target)` (a right-click on an entity): `MobEntity.interact` (the lead, `leash.rs`), the kind's `interactMob` - a cow given a bucket (milk), a sheep given shears (wool), an animal fed its
     /// breeding item (wheat; carrots for pigs; seeds for chickens) at age 0 and out of love: one used up (not in
     /// creative), love for 600 ticks, entity event 18; a saddled pig is ridden (not ported) - and, when that returned
-    /// false, the held item's `interact` (a saddle on a pig; a dye on a sheep and a name tag, `mob_items.rs`). Curing and spawn eggs are not ported; otherwise
-    /// nothing happens.
+    /// false, the held item's `interact` (a saddle on a pig; a dye on a sheep and a name tag, `mob_items.rs`). A spawn egg on a passive mob makes a baby of
+    /// its kind (`egg_baby.rs`); curing is not ported; otherwise nothing happens.
     pub fn player_interact_entity(&mut self, p: &mut PlayerEntity, target: u64) {
         match self.entity_map.get(&target) {
             Some(Entity::Minecart(_)) => {
@@ -251,8 +251,8 @@ impl World {
         }
         let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else {
             if matches!(self.entity_map.get(&target), Some(Entity::Bat(_))) {
-                // a bat has no interactMob: the held item's interact (a name tag); other items do nothing
-                assert!(held != Some(383), "a spawn egg on a bat is not ported");
+                // a bat has no interactMob (AmbientMobEntity: false): the held item's interact (a name tag); other items,
+                // a spawn egg included, do nothing
                 if held.is_some() {
                     self.mob_item_interact(p, target, sel);
                 }
@@ -327,6 +327,11 @@ impl World {
             self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });
             return;
         }
+        // PassiveEntity.interactMob with a spawn egg in hand: true for every passive mob (the egg's kind makes a baby; B1)
+        if held == Some(383) && super::egg_baby::is_passive(kind) {
+            self.passive_spawn_egg(p, target, sel);
+            return;
+        }
         // PigEntity.interactMob: a saddled pig that nobody else rides is ridden by the player
         let pig_saddled = matches!(m.living.loot, Loot::Pig { saddled: true });
         let pig_baby = m.living.baby;
@@ -335,8 +340,7 @@ impl World {
             self.player_start_riding(p, Some(target));
             return;
         }
-        // (a spawn egg on a mob does nothing here: `SpawnEggItem` does not override `Item.interact`, which is false; the use in the air that
-        // follows spawns the mob)
+        // (a spawn egg on a non-passive mob does nothing here: `SpawnEggItem` does not override `Item.interact`, which is false)
         // the held item's interact(player, living): SaddleItem on a pig (true for any pig). In creative it works on a
         // copy of the stack, so nothing is used up.
         if kind == MobKind::Pig && held == Some(329) {
