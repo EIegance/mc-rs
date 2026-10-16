@@ -123,6 +123,18 @@ fn add_explosion_velocity(b: &mut PlayerEntity, v: (f32, f32, f32)) {
 
 /// The body of `minecraft.player`: made away from the real world (the chunks around the player may not be there yet) and put
 /// where the first position packet says.
+/// `handlePlayerXp`: the body's experience, and the level in the shared player too (`sync_levels` does nothing in a server game: the
+/// enchanting table's and the anvil's screens read the level from the shared player, so the server's packet 43 has to set it - they
+/// refused every survival click at level 0).
+fn apply_xp(body: Option<&mut PlayerEntity>, player: &SharedPlayer, progress: f32, total: i32, level: i32) {
+    if let Some(b) = body {
+        b.xp_progress = progress;
+        b.xp = total;
+        b.xp_level = level;
+    }
+    player.borrow_mut().xp_level = level;
+}
+
 fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
     let mut scratch = World::new(true);
     for cx in 0..2 {
@@ -283,6 +295,21 @@ impl Game {
         format!("{id}:{meta} dimension {} dirty-tracking {}", w.dimension, w.track_dirty)
     }
 
+    /// Scripted runs: look at the middle of the first server entity called `name` (its box's middle height, as `isLookedAtBy` aims).
+    pub fn script_lookat_entity(&mut self, name: &str) {
+        let target = self.remote.as_ref().and_then(|r| {
+            r.net.entities.map.values().find(|e| e.kind.eq_ignore_ascii_case(name) || e.name.eq_ignore_ascii_case(name)).map(|e| {
+                let b = e.entity.base();
+                (b.x, (b.shape.min_y + b.shape.max_y) / 2.0, b.z)
+            })
+        });
+        if let Some((x, y, z)) = target {
+            self.script_lookat(x, y, z);
+        } else {
+            eprintln!("[client] lookatent:{name}: no such entity");
+        }
+    }
+
     /// Scripted runs: look at the point (x, y, z) from the eyes.
     pub fn script_lookat(&mut self, x: f64, y: f64, z: f64) {
         let (dx, dy, dz) = (x - self.pos.0, y - self.pos.1, z - self.pos.2);
@@ -394,6 +421,7 @@ impl Game {
                             }
                             mc_core::entity::MobKind::Sheep => v.push(format!("{}:sheep;g={g};eat={};yaw={:.1};body={:.1};head={:.1}", e.id, m.eat_grass_timer, m.base.yaw, m.living.body_yaw, m.living.head_yaw)),
                             mc_core::entity::MobKind::Wolf => v.push(format!("{}:wolf;g={g};wet={};shaking={};shake={:.3};roll={:.3}", e.id, m.tame.wet as i32, m.tame.shaking as i32, m.tame.shake_progress, m.tame.head_roll)),
+                            mc_core::entity::MobKind::Enderman => v.push(format!("{}:ender;angry={}", e.id, m.living.ender_angry as i32)),
                             _ if m.living.leashed => v.push(format!("{}:{:?};leash={}", e.id, m.kind, m.living.leash_holder.map_or(-1, |h| h as i64))),
                             _ => {}
                         }
@@ -412,7 +440,7 @@ impl Game {
         });
         let moving = self.world.as_ref().map_or(0, |w| w.moving_list.len());
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}} fx=[{}] ench={:?}",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -444,7 +472,9 @@ impl Game {
                     .join(";")
             }),
             moving,
-            anim
+            anim,
+            self.body.as_ref().map_or(String::new(), |b| b.living.effects.values().map(|e| format!("{}:{}:{}", e.id, e.amplifier, e.duration)).collect::<Vec<_>>().join(";")),
+            p.open.as_ref().map_or([0; 3], |o| o.menu.enchant.costs)
         )
     }
 
@@ -949,13 +979,7 @@ impl Game {
                     b.saturation = saturation;
                 }
             }
-            Event::Xp { progress, total, level } => {
-                if let Some(b) = self.body.as_mut() {
-                    b.xp_progress = progress;
-                    b.xp = total;
-                    b.xp_level = level;
-                }
-            }
+            Event::Xp { progress, total, level } => apply_xp(self.body.as_deref_mut(), &self.player, progress, total, level),
             Event::Slot { window, slot, item } => {
                 let mut guard = self.player.borrow_mut();
                 let p = &mut *guard;
@@ -1611,6 +1635,19 @@ mod tests {
         assert_eq!(w.get_block(5, 4, 5), 33);
         // (no dust and no item entity from a client's copy of the event)
         assert!(w.entity_map.is_empty());
+    }
+
+    /// The server's packet 43 sets the level the enchanting table's and the anvil's screens test (the shared player's).
+    #[test]
+    fn the_servers_experience_packet_sets_the_shared_players_level() {
+        let player = std::rc::Rc::new(std::cell::RefCell::new(crate::player::SandboxPlayer::new()));
+        let mut b = make_remote_body("Leveller", false);
+        assert_eq!(player.borrow().xp_level, 0);
+        apply_xp(Some(&mut b), &player, 0.5, 100, 7);
+        assert_eq!((b.xp_progress, b.xp, b.xp_level), (0.5, 100, 7));
+        assert_eq!(player.borrow().xp_level, 7);
+        apply_xp(None, &player, 0.0, 0, 3);
+        assert_eq!(player.borrow().xp_level, 3);
     }
 
     /// The blast's push is added to the body's velocity as it is (D204).
