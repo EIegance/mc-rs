@@ -541,6 +541,16 @@ impl Net {
         }
     }
 
+    /// `ServerPlayerInteractionManager.useItem` after a stack changed: with no item in use, `setMenu(playerMenu)`, the player's own
+    /// menu (networkId 0) and the cursor, whatever menu is open (the open menu stays open). The contents go out now.
+    fn send_player_menu(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        if !with_player(world, eid, |_w, p| p.item_in_use.is_some()) {
+            with_player(world, eid, |w, p| w.player_menu_snapshot(p));
+            self.drain_entity_events(world);
+        }
+    }
+
     /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255).
     pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
         let eid = self.players[idx].eid;
@@ -580,11 +590,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_throw(p, id));
                 self.drain_entity_events(world);
                 if used {
-                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
-                    if !in_use {
-                        assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
-                        self.send_menu_contents(world, idx);
-                    }
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 381 {
                 // EnderEyeItem.startUsing (D163), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
@@ -592,8 +598,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_ender_eye(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "throwing an eye with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if splash {
                 // PotionItem.startUsing (a splash potion): the stack, the sound, the PotionEntity; then
@@ -601,19 +606,14 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_throw_potion(p));
                 self.drain_entity_events(world);
                 if used {
-                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
-                    if !in_use {
-                        assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "throwing with a menu open is not ported");
-                        self.send_menu_contents(world, idx);
-                    }
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 374 {
                 // GlassBottleItem.startUsing, then useItem: a changed stack is stored and the menu sent again
                 let used = with_player(world, eid, |w, p| w.player_use_glass_bottle(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a glass bottle with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if matches!(id, 325..=327) {
                 // BucketItem.startUsing (D145), then ServerPlayerInteractionManager.useItem: a changed stack is stored and,
@@ -621,16 +621,14 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_bucket(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a bucket with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 398 {
                 // CarrotOnAStickItem.startUsing, then ServerPlayerInteractionManager.useItem
                 let used = with_player(world, eid, |w, p| w.player_use_carrot_stick(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a carrot on a stick with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 383 {
                 // SpawnEggItem.startUsing (an egg used on water), then ServerPlayerInteractionManager.useItem: a changed stack is
@@ -639,11 +637,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_spawn_egg(p));
                 self.drain_entity_events(world);
                 if used {
-                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
-                    if !in_use {
-                        with_player(world, eid, |w, p| w.player_menu_snapshot(p));
-                        self.drain_entity_events(world);
-                    }
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 395 {
                 // EmptyMapItem.startUsing, then ServerPlayerInteractionManager.useItem: the slot is set and, with no item in use,
@@ -651,8 +645,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_empty_map(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using an empty map with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 333 {
                 // BoatItem.startUsing, then ServerPlayerInteractionManager.useItem: a changed stack is stored and, with no item
@@ -660,8 +653,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_boat(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a boat with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if id == 346 {
                 // FishingRodItem.startUsing (the cast, or the line reeled in with the rod's wear), then
@@ -670,8 +662,7 @@ impl Net {
                 let used = with_player(world, eid, |w, p| w.player_use_fishing_rod(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a fishing rod with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if sword {
                 with_player(world, eid, |_w, p| mc_core::world::World::player_start_using(p, 72000));
@@ -682,8 +673,7 @@ impl Net {
                 // (setMenu(playerMenu): nothing in use); an occupied slot changes nothing
                 let equipped = with_player(world, eid, |w, p| w.player_equip_armor(p));
                 if equipped {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "equipping armour with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    self.send_player_menu(world, idx);
                 }
             } else if mc_core::world::mining::use_not_ported(id) {
                 panic!("using item {id} is not ported");
@@ -691,11 +681,7 @@ impl Net {
             if food || id == 261 || sword || milk {
                 // getUseDuration() > 0 (32, 72000): the stack counts as used; without an item in use the player's menu is
                 // sent again (setMenu(playerMenu)); the slot sync below is for items with no duration only
-                let using = with_player(world, eid, |_w, p| p.item_in_use.is_some());
-                if !using {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none()), "using an item with a menu open is not ported");
-                    self.send_menu_contents(world, idx);
-                }
+                self.send_player_menu(world, idx);
                 return;
             }
         } else if y < 255 || face != 1 && y < 256 {
