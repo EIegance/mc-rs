@@ -5,7 +5,7 @@ with a player body (vanilla physics: collision, gravity, sprint, sneak, swimming
 blocks (in survival with real mining times, drops and tool wear), place blocks, pick blocks from a creative
 inventory, open crafting tables, chests, furnaces, dispensers, droppers and hoppers, light TNT, flip levers, pour
 water and lava. The body cannot be hurt yet, and there is no health, hunger or saving. It is a
-testing tool, not a port of the vanilla UI (see D58 in `docs/DECISIONS.md`).
+testing tool, not a port of the vanilla UI (see D58b in `docs/DECISIONS.md`).
 
 ## Run it
 
