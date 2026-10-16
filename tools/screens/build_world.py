@@ -892,6 +892,31 @@ TNT_STATIONS = [(24, 24, "layers"), (56, 24, "mix"), (24, 56, "water"), (88, 24,
 TNT_WITNESS = [(38, 40, 58, 60), (102, 40, 122, 60), (38, 105, 58, 125)]
 
 
+def world_d210(portal=False):
+    """D210 on the integrated server (tools/scripts/check_d210.py, check_remesh.py): the stone floor of `mp_net` (y 3, 240..300 x 230..300)
+    under open air, the world spawn at (264, 4, 250) (a new player appears within 10 blocks of it). Survival, commands allowed. `portal`: the
+    floor is at y 69 instead (no slime spawns below y 40 when nothing is there to stand on; slimes killed the player on the y 3 floor in a
+    slime chunk) with an obsidian frame for a nether portal in the x-y plane at z 236, north of every place a player can appear: columns
+    x 262 / 265, rows y 69 / 73 (the bottom row is flush with the floor; the portal is 2 wide, 3 high; flint and steel on the top of the bottom row lights it); spawn (264, 70, 250)."""
+    w = World()
+    w.game_type = 0
+    w.generator = "default"
+    w.ring = 40
+    if portal:
+        w.fill(240, 69, 230, 300, 69, 300, 1)
+        w.fill(262, 69, 236, 265, 69, 236, 49)
+        w.fill(262, 73, 236, 265, 73, 236, 49)
+        w.fill(262, 70, 236, 262, 72, 236, 49)
+        w.fill(265, 70, 236, 265, 72, 236, 49)
+    else:
+        w.fill(240, 3, 230, 300, 3, 300, 1)
+    return w
+
+
+def world_d210_portal():
+    return world_d210(portal=True)
+
+
 def world_tnt():
     """D204: four stations on a stone floor (y 3) under open air, each a TNT block in front of a wall five thick and seven high:
     layers (stone, dirt, sand, gravel, cobblestone, planks, glass from the floor up) with an obsidian shield in its middle and
@@ -970,7 +995,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():

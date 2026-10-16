@@ -9,12 +9,14 @@ of water; a cluster of TNT blocks). The server is our `mc_serve` (default) or Mo
 (`blocks:` step). When the client has left, the server saves its world (`save-all`, `stop`) and this script reads the region file:
 for every station the client's box must equal the server's (id and data, every cell), and the crater must exist (cells changed).
 
-The sandbox (`--sandbox`: single player, no server) opens the same world with `MC_SANDBOX_PLAY=tnt` (crates/client/src/game/play.rs):
-the client lights each station's TNT through the real use path, and the run checks that every station has a crater and that the
-witness boxes are untouched; the numbers are printed next to the server runs'.
+Single player is the default (`--server integrated`, slice 1.6): the same script on the client's own integrated server (`mc-client --integrated`,
+a copy of the world, the flint and steel through the client's console); the client's boxes are compared with the world the server saved
+when the script's `quit` ended the game. The legacy sandbox (`--sandbox`: single player without a server) opens the same world with
+`MC_SANDBOX_PLAY=tnt` (crates/client/src/game/play.rs): the client lights each station's TNT through the real use path, and the run checks
+that every station has a crater and that the witness boxes are untouched; kept for the release that keeps `--sandbox`.
 
-    python -I tools/scripts/check_tnt_crater.py [--server rust|original] [--sandbox] [--no-build] [--stations N]
-Output: run/tnt-crater[-original]/{server.log, client.log}; prints `TNT CRATER OK` or `TNT CRATER FAILED: why`.
+    python -I tools/scripts/check_tnt_crater.py [--server integrated|rust|original] [--sandbox] [--no-build] [--stations N]
+Output: run/tnt-crater[-integrated|-original]/{server.log, client.log}; prints `TNT CRATER OK` or `TNT CRATER FAILED: why`.
 """
 import argparse
 import os
@@ -99,7 +101,7 @@ def run_sandbox(a) -> int:
     world = work / "game" / "saves" / "tnt"
     subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "tnt", str(world)], check=True)
     initial = Region(world)
-    cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--open", "play:tnt", "--no-tips"]
+    cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--sandbox", "--open", "play:tnt", "--no-tips"]
     cl = Proc(cmd, work / "client.log", env={**os.environ, "MC_SANDBOX_PLAY": "tnt", "MC_BG_FPS": "30", "MC_NO_FOCUS": "1"})
     try:
         end = time.time() + 600
@@ -140,11 +142,98 @@ def run_sandbox(a) -> int:
     return 0
 
 
+def compare(text, saved, initial, stations, work, label) -> int:
+    """The client's printed boxes (`[client] blocks`) against the server's saved world `saved`: every station has a crater on the client and
+    the client's cells are the server's."""
+    got = {}
+    for m in re.finditer(r"\[client\] blocks (\S+): ([0-9a-f]*)", text):
+        n = [int(v) for v in m.group(1).split(",")]
+        got[tuple(n)] = m.group(2)
+    have = Region(saved)
+    failed = 0
+    for x, z, kind in stations:
+        for what, b in (("station", box_of(x, z)), ("witness", witness_of(x, z))):
+            hexs = got.get(b)
+            if hexs is None:
+                print(f"{what} {x},{z} ({kind}): the client printed no blocks")
+                failed += 1
+                continue
+            client_blocks = [(int(hexs[i:i + 2], 16), int(hexs[i + 2:i + 4], 16)) for i in range(0, len(hexs), 4)]
+            changed = decayed = 0
+            diffs = []
+            for (pos, c) in zip(cells(b), client_blocks):
+                s = have.block(*pos)
+                # (leaves: the decay bits 4 and 8 are the server's own, never sent)
+                if (s[0], s[1] & 3 if s[0] == 18 else s[1]) != (c[0], c[1] & 3 if c[0] == 18 else c[1]):
+                    if c[0] == 18 and s[0] == 0:
+                        decayed += 1  # a leaf that decayed on the server after the client printed its box
+                    else:
+                        diffs.append((pos, c, s))
+                if c != initial.block(*pos):
+                    changed += 1
+            print(f"{what} {x},{z} ({kind}): {len(client_blocks)} cells, {changed} changed from the built world on the client, "
+                  f"{len(diffs)} differ from the server's saved world ({decayed} leaves decayed since)")
+            for d in diffs[:6]:
+                print(f"    {d[0]}: client {d[1]} server {d[2]}")
+            if what == "station" and changed == 0:
+                print("    no crater: the client never changed a cell")
+                failed += 1
+            if len(diffs) > max(2, len(client_blocks) // 1000):
+                failed += 1
+    if failed:
+        print(f"TNT CRATER FAILED: {failed} station check(s) failed (see {work})")
+        return 1
+    print(f"TNT CRATER OK ({label}): the client's blocks are the server's at every station")
+    return 0
+
+
+def run_integrated(a) -> int:
+    """Single player on the integrated server: the client opens a copy of the TNT world (`--integrated`), the script is the one the server
+    games run, the flint and steel comes through the client's console (stdin). The saved world is the server's: it is written when the
+    script's `quit` ends the game."""
+    exe = ".exe" if os.name == "nt" else ""
+    client = ROOT / "target" / "release" / f"mc-client{exe}"
+    jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
+    work = ROOT / "run" / "tnt-crater-integrated"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    (work / "game").mkdir()
+    (work / "game" / "options.txt").write_text("pauseOnLostFocus:false\ndifficulty:1\n")
+    world_src = ROOT / "run" / "tnt_world"
+    shutil.rmtree(world_src, ignore_errors=True)
+    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "tnt", str(world_src)], check=True)
+    initial = Region(world_src)
+    shutil.copytree(world_src, work / "world")
+    stations = build_world.TNT_STATIONS[: a.stations]
+    script = "|".join(script_for(stations))
+    cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--username", NAME, "--no-tips", "--integrated", str(work / "world"), "--do", script]
+    cl = Proc(cmd, work / "client.log", stdin=True, env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", "MC_STDIN_CHAT": "1", "MC_INTEGRATED_VIEW": "4"})
+    try:
+        if not cl.wait_for("step: lookat", 240):
+            print("TNT CRATER FAILED: the client did not reach the first station (harness failure): " + cl.text()[-500:])
+            return 1
+        time.sleep(1.0)
+        cl.send(f"give {NAME} 259 1")
+        end = time.time() + 60 * len(stations) * 4 + 120
+        while cl.p.poll() is None and time.time() < end:
+            if "[client] DEAD" in cl.text():
+                print("TNT CRATER FAILED: the player died (harness failure)")
+                return 1
+            time.sleep(0.5)
+        if cl.p.poll() is None:
+            print("TNT CRATER FAILED: the client did not finish in time (harness failure): " + cl.text()[-500:])
+            return 1
+        text = cl.text()
+    finally:
+        cl.stop()
+    return compare(text, work / "world", initial, stations, work, "integrated server")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--server", choices=("rust", "original"), default="rust")
+    ap.add_argument("--server", choices=("rust", "original", "integrated"), default="integrated")
     ap.add_argument("--no-build", action="store_true")
-    ap.add_argument("--sandbox", action="store_true", help="single player: no server, the scripted sandbox")
+    ap.add_argument("--sandbox", action="store_true", help="the legacy sandbox (`--sandbox`: single player without a server, scripted)")
     ap.add_argument("--stations", type=int, default=len(build_world.TNT_STATIONS))
     a = ap.parse_args()
     exe = ".exe" if os.name == "nt" else ""
@@ -154,6 +243,8 @@ def main() -> int:
         subprocess.run([testpar.cargo_exe(env), "build", "--release", *pk], cwd=ROOT, env=env, check=True)
     if a.sandbox:
         return run_sandbox(a)
+    if a.server == "integrated":
+        return run_integrated(a)
     client = ROOT / "target" / "release" / f"mc-client{exe}"
     jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
     work = ROOT / "run" / ("tnt-crater" if a.server == "rust" else "tnt-crater-original")
@@ -206,47 +297,8 @@ def main() -> int:
         t_end = time.time() + 60
         while server.proc.p.poll() is None and time.time() < t_end:
             time.sleep(0.3)
-        got = {}
-        for m in re.finditer(r"\[client\] blocks (\S+): ([0-9a-f]*)", text):
-            n = [int(v) for v in m.group(1).split(",")]
-            got[tuple(n)] = m.group(2)
         saved = server.dir / "mpcheck" if a.server == "original" else work / "world"
-        have = Region(saved)
-        failed = 0
-        for x, z, kind in stations:
-            for what, b in (("station", box_of(x, z)), ("witness", witness_of(x, z))):
-                hexs = got.get(b)
-                if hexs is None:
-                    print(f"{what} {x},{z} ({kind}): the client printed no blocks")
-                    failed += 1
-                    continue
-                client_blocks = [(int(hexs[i:i + 2], 16), int(hexs[i + 2:i + 4], 16)) for i in range(0, len(hexs), 4)]
-                changed = decayed = 0
-                diffs = []
-                for (pos, c) in zip(cells(b), client_blocks):
-                    s = have.block(*pos)
-                    # (leaves: the decay bits 4 and 8 are the server's own, never sent)
-                    if (s[0], s[1] & 3 if s[0] == 18 else s[1]) != (c[0], c[1] & 3 if c[0] == 18 else c[1]):
-                        if c[0] == 18 and s[0] == 0:
-                            decayed += 1  # a leaf that decayed on the server after the client printed its box
-                        else:
-                            diffs.append((pos, c, s))
-                    if c != initial.block(*pos):
-                        changed += 1
-                print(f"{what} {x},{z} ({kind}): {len(client_blocks)} cells, {changed} changed from the built world on the client, "
-                      f"{len(diffs)} differ from the server's saved world ({decayed} leaves decayed since)")
-                for d in diffs[:6]:
-                    print(f"    {d[0]}: client {d[1]} server {d[2]}")
-                if what == "station" and changed == 0:
-                    print("    no crater: the client never changed a cell")
-                    failed += 1
-                if len(diffs) > max(2, len(client_blocks) // 1000):
-                    failed += 1
-        if failed:
-            print(f"TNT CRATER FAILED: {failed} station check(s) failed (see {work})")
-            return 1
-        print(f"TNT CRATER OK ({a.server} server): the client's blocks are the server's at every station")
-        return 0
+        return compare(text, saved, initial, stations, work, f"{a.server} server")
     finally:
         if cl is not None:
             cl.stop()

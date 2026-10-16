@@ -1,9 +1,13 @@
-"""Live check of the block atlas animation (D202): runs the Rust client in the sandbox with MC_ATLAS_DUMP, which writes the
+"""Live check of the block atlas animation (D202): runs the Rust client (single player on the integrated server since slice 1.6; `--sandbox`
+for the legacy sandbox scene) with MC_ATLAS_DUMP, which writes the
 atlas texture after every client tick, and compares every animated sprite's rectangle with the frame vanilla's
 `TextureAtlasSprite.tick` would have uploaded (an independent re-implementation of the tick in this script, from the
 `.mcmeta` files of the jar and the sprite positions of a captured atlas). Prints `ANIM OK <n> ticks` or the first difference.
 
-    python -I tools/scripts/check_anim.py [--ticks N]
+    python -I tools/scripts/check_anim.py [--ticks N] [--sandbox]
+
+The atlas animates in `Minecraft.tick` (`if (!paused) textureManager.tick()`), so the n-th dump is the atlas after n animation ticks whatever
+the game's own age is (the downloading screen of a server game pauses it for a tick or two); the dumps are taken in order.
 """
 import json
 import os
@@ -43,10 +47,12 @@ def main():
         dump = tmp / "dump"
         dump.mkdir()
         game_dir = tmp / "game"
-        env = dict(os.environ, MC_ATLAS_DUMP=str(dump), MC_SANDBOX_PLAY="anim", MC_NO_FOCUS="1")
-        subprocess.run([str(CLIENT), "--jar", str(JAR), "--gameDir", str(game_dir), "--open", "new:5", "--no-tips",
+        sandbox = "--sandbox" in sys.argv
+        env = dict(os.environ, MC_ATLAS_DUMP=str(dump), MC_NO_FOCUS="1", **({"MC_SANDBOX_PLAY": "anim"} if sandbox else {}))
+        subprocess.run([str(CLIENT), "--jar", str(JAR), "--gameDir", str(game_dir), *(["--sandbox"] if sandbox else []), "--open", "new:5", "--no-tips",
                         "--screenshot", str(tmp / "s.png"), "--frames", str(ticks * 3 + 60)], env=env, timeout=240,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        dumps = sorted(dump.glob("atlas_*.raw"), key=lambda f: int(f.stem.split("_")[1]))
 
         def frame_px(n, idx):
             w, h, px = strips[n]
@@ -78,10 +84,10 @@ def main():
                     new = s["idx"][s["active"]]
                     if old != new:
                         s["shown"] = new
-            f = dump / f"atlas_{t - 1}.raw"
-            if not f.exists():
-                print(f"ANIM FAIL: no dump for tick {t} ({f.name}); the game did not run that long")
+            if t > len(dumps):
+                print(f"ANIM FAIL: no dump for tick {t} ({len(dumps)} dumps); the game did not run that long")
                 return 1
+            f = dumps[t - 1]
             raw = f.read_bytes()
             aw = int.from_bytes(raw[0:4], "little")
             body = raw[8:]

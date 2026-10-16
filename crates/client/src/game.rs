@@ -1167,9 +1167,11 @@ impl Game {
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
             // (the sandbox's Ctrl sprint key is not vanilla: a server game sprints by the double tap of forward only)
             let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: false };
-            // D210: the scripted check of a server game (`MC_SANDBOX_PLAY=d210:remote`, see play_d210.rs)
-            if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
-                self.scripted_play("d210:remote");
+            // D210: the scripted checks of a server game (`MC_REMOTE_PLAY=d210:remote|place|throw`, also `MC_SANDBOX_PLAY=d210:remote` for
+            // a game on `mc_serve`; the single-player game is a server game as well, see play_d210.rs)
+            let remote_play = std::env::var("MC_REMOTE_PLAY").ok().or_else(|| std::env::var("MC_SANDBOX_PLAY").ok().filter(|m| m == "d210:remote"));
+            if let Some(mode) = remote_play.filter(|m| m.starts_with("d210:")) {
+                self.scripted_play(&mode);
             }
             // (the integrated server's game behind a pausing screen: `ClientWorld.tick` - the connection, the entities - is
             // `if (!paused)`; the server thread does not tick either)
@@ -5076,6 +5078,15 @@ impl GameMenuScreen {
     pub fn new() -> Self {
         Self { base: Base::default() }
     }
+
+    /// The "Open to LAN" button: `OpenToLanScreen` over the integrated server's game (the sandbox has no server to publish).
+    fn open_to_lan(&self, ctx: &Ctx) -> Action {
+        if ctx.integrated {
+            Action::Open(Box::new(crate::lan_screen::OpenToLanScreen::new()))
+        } else {
+            Action::Open(Box::new(MessageScreen::not_ported(ctx, "lanServer.title", "Open to LAN")))
+        }
+    }
 }
 
 impl Screen for GameMenuScreen {
@@ -5090,7 +5101,8 @@ impl Screen for GameMenuScreen {
         self.base.buttons.push(Button::new(4, w2 - 100, h4 + 24 + o, &t("menu.returnToGame")));
         self.base.buttons.push(Button::sized(0, w2 - 100, h4 + 96 + o, 98, 20, &t("menu.options")));
         self.base.buttons.push(Button::sized(7, w2 + 2, h4 + 96 + o, 98, 20, &t("menu.shareToLan")));
-        if ctx.multiplayer {
+        // (`isSingleplayer() && !server.isPublished()`)
+        if ctx.multiplayer || ctx.lan_published {
             self.base.button(7).active = false;
         }
         self.base.buttons.push(Button::sized(5, w2 - 100, h4 + 48 + o, 98, 20, &t("gui.achievements")));
@@ -5114,11 +5126,24 @@ impl Screen for GameMenuScreen {
                 4 => return Action::ResumeGame,
                 5 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.achievements", "Achievements"))),
                 6 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.stats", "Statistics"))),
-                7 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "lanServer.title", "Open to LAN"))),
+                7 => return self.open_to_lan(ctx),
                 _ => {}
             }
         }
         Action::None
+    }
+
+    /// `--do screen:lan` / `screen:resume`: the button's click.
+    fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
+        match what {
+            "lan" if self.base.button(7).active => Some(self.open_to_lan(ctx)),
+            "lan" => {
+                eprintln!("[client] screen:lan: the button is not active");
+                Some(Action::None)
+            }
+            "resume" => Some(Action::ResumeGame),
+            _ => Some(Action::None),
+        }
     }
 
     /// Escape: `openScreen(null)` and lock the mouse (back to the game).

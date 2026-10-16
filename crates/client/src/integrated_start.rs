@@ -27,6 +27,8 @@ pub struct Integrated {
     remote: Option<Box<Remote>>,
     /// The login packet was handled: the game is on the connection.
     pub joined: bool,
+    /// "Open to LAN" was asked for and the server has not answered yet.
+    publish_pending: bool,
 }
 
 impl Integrated {
@@ -48,6 +50,18 @@ impl Integrated {
     /// `LocalConnection.setPaused` (the game loop sets it when `Minecraft.paused` changes; a plain store every frame is the same).
     pub fn set_paused(&self, paused: bool) {
         self.pipe.set_paused(paused);
+    }
+
+    /// `IntegratedServer.publish(mode, allowCommands)` (the Open to LAN screen's button): the server thread opens the listener on its next
+    /// pass, [`App::poll_publish`] shows its answer.
+    pub fn publish(&mut self, game_mode: i32, allow_commands: bool) {
+        self.publish_pending = true;
+        self.pipe.publish(game_mode, allow_commands);
+    }
+
+    /// `IntegratedServer.isPublished()`.
+    pub fn is_published(&self) -> bool {
+        self.pipe.is_published()
     }
 }
 
@@ -104,7 +118,7 @@ impl App {
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
         let pipe = handle.pipe.clone();
-        self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false });
+        self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false });
         self.clear_stack();
         self.stack.push(Box::new(LoadingScreen::new(title)));
         self.init_top();
@@ -119,6 +133,9 @@ impl App {
         }
         if i.remote.is_none() {
             if i.pipe.is_finished() {
+                if let Some(message) = i.pipe.error().filter(|m| i.pipe.crashed() && !m.contains("not ported")) {
+                    self.game_crashed(&message);
+                }
                 let reason = i.pipe.error().unwrap_or_else(|| "The integrated server ended before the game started.".into());
                 self.stop_integrated();
                 let screen = DisconnectedScreen::new("disconnect.lost", "disconnect.genericReason".into(), Some(vec![reason]));
@@ -160,11 +177,74 @@ impl App {
         }
     }
 
+    /// `Minecraft.gameCrashed(report)` after `integratedServerCrashed`: the server thread threw (`MinecraftServer.run` already wrote its
+    /// `crash-reports/crash-DATE-server.txt` and `shutdown()` saved the players and the worlds), the client's main loop sees `crashed`,
+    /// prints the report, writes `crash-reports/crash-DATE-client.txt` in the game directory and ends the program (`System.exit(-1)`,
+    /// `-2` when the report could not be saved). There is no way back to the title screen. A panic that says "not ported" is not this:
+    /// it is a gap of this port and shows as a lost connection ([`crate::net_client::Failure::from_closed`]).
+    pub(crate) fn game_crashed(&mut self, message: &str) -> ! {
+        self.stop_integrated();
+        let record = mc_server::crash::last_panic().filter(|r| r.message == message).unwrap_or(mc_server::crash::PanicRecord { message: message.to_string(), ..Default::default() });
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let text = mc_server::crash::crash_report_text(secs, "Exception in server tick loop", &record, -1);
+        println!("{text}");
+        let dir = self.game_dir.join("crash-reports");
+        let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
+        let code = match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
+            Ok(()) => {
+                println!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+                -1
+            }
+            Err(_) => {
+                println!("#@?@# Game crashed! Crash report could not be saved. #@?@#");
+                -2
+            }
+        };
+        std::process::exit(code)
+    }
+
     /// `Minecraft.setWorld(null)` for the server: stops it and waits for its thread. The game (and with it the connection's quit packet)
     /// has to be gone first.
     pub(crate) fn stop_integrated(&mut self) {
         if let Some(i) = self.integrated.take() {
             i.stop();
+        }
+    }
+
+    /// The server thread's answer to "Open to LAN": the chat line (`Text.translatable("commands.publish.started", port)`, or the literal
+    /// "commands.publish.failed"), and the game stops pausing once it is published.
+    pub(crate) fn poll_publish(&mut self) {
+        let (Some(i), Some(ctx)) = (self.integrated.as_mut(), self.ctx.as_mut()) else { return };
+        // (a `/publish` typed in the chat publishes it as well)
+        ctx.lan_published = i.is_published();
+        if !i.publish_pending {
+            return;
+        }
+        if let Some(port) = i.pipe.take_publish_result() {
+            i.publish_pending = false;
+            let text = crate::lan_screen::publish_message(ctx, port.as_deref());
+            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
+    }
+
+    /// `MC_MENU_DO`: one scripted click on the menu screens per frame (before any game), for the harness.
+    pub(crate) fn run_menu_script(&mut self, event_loop: &ActiveEventLoop) {
+        if self.game.is_some() || self.menu_script.is_empty() {
+            return;
+        }
+        let Some(step) = self.menu_script.pop_front() else { return };
+        let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        if name != "screen" {
+            eprintln!("[client] unknown menu step {step}");
+            return;
+        }
+        let (Some(ctx), Some(s)) = (self.ctx.as_mut(), self.stack.last_mut()) else {
+            self.menu_script.push_front(step);
+            return;
+        };
+        match s.script_screen(ctx, arg) {
+            Some(a) => self.handle(a, event_loop),
+            None => self.menu_script.push_front(step),
         }
     }
 

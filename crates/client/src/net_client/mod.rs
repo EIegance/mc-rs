@@ -50,6 +50,9 @@ pub enum Failure {
     Kicked(String),
     /// `onDisconnect(reason, args)`: the language key of the reason and its arguments ("Connection Lost").
     Lost { key: String, args: Option<Vec<String>> },
+    /// The integrated server's thread threw (`Minecraft.integratedServerCrashed`): vanilla's game crashes with the report and exits. A
+    /// panic that says "not ported" is a gap of this port, not a crash: it is a [`Failure::Lost`] with the message.
+    Crashed(String),
 }
 
 impl Failure {
@@ -58,12 +61,19 @@ impl Failure {
         match self {
             Failure::Kicked(reason) => ("disconnect.disconnected", "disconnect.genericReason".into(), Some(vec![reason.clone()])),
             Failure::Lost { key, args } => ("disconnect.lost", key.clone(), args.clone()),
+            Failure::Crashed(message) => ("disconnect.lost", "disconnect.genericReason".into(), Some(vec![message.clone()])),
         }
     }
 
     /// `RemoteConnection`'s read errors: the end of the stream, anything else is an internal exception.
     pub fn from_closed(reason: &str) -> Failure {
-        if let Some(message) = reason.strip_prefix(conn::SERVER_ERROR) {
+        if let Some(message) = reason.strip_prefix(conn::SERVER_CRASH) {
+            if message.contains("not ported") {
+                Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![message.to_string()]) }
+            } else {
+                Failure::Crashed(message.to_string())
+            }
+        } else if let Some(message) = reason.strip_prefix(conn::SERVER_ERROR) {
             // the integrated server ended with an error (vanilla's crash screen would end the game: the message is shown instead)
             Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![message.to_string()]) }
         } else if reason == "End of stream" {
@@ -77,6 +87,7 @@ impl Failure {
         match self {
             Failure::Kicked(r) => format!("kicked: {r}"),
             Failure::Lost { key, args } => format!("lost: {key} {args:?}"),
+            Failure::Crashed(m) => format!("crashed: {m}"),
         }
     }
 }
@@ -1101,6 +1112,88 @@ mod tests {
         assert!(pipe.stop_requested(), "the owner's quit packet was handled and stopped the server");
     }
 
+    /// "Open to LAN" (`IntegratedServer.publish`): the listener on a free port (the loopback here), a second player joining it through the
+    /// ordinary handshake and key exchange, in the game mode the screen chose and without cheats; chat goes both ways through the connection
+    /// phase of the tick (the pipe's owner and the socket's guest are in one game); the guest leaving does not stop the server, the owner
+    /// leaving does.
+    #[test]
+    fn a_published_game_takes_a_second_player_over_the_network() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut cfg = IntegratedConfig::new(host_config(tmp.path()), "McOwner");
+        cfg.lan_net = Some(mc_server::lan::LanNet { host: Some(std::net::Ipv4Addr::LOCALHOST) });
+        let mut server = IntegratedServer::open(cfg, pipe.clone()).expect("the world opens");
+        server.step();
+        let mut owner = Remote::local(pipe.clone(), "McOwner", settings());
+        let give_up = Instant::now() + Duration::from_secs(120);
+        loop {
+            server.step();
+            match owner.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(Instant::now() < give_up, "no login for the owner"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // the Open to LAN screen's click: creative for the others, cheats off
+        assert!(!pipe.is_published());
+        pipe.publish(1, false);
+        server.step();
+        let port: u16 = pipe.take_publish_result().expect("answered at the next pass").expect("a port").parse().expect("a number");
+        assert!(pipe.is_published() && port > 0);
+        let conn = Remote::open("127.0.0.1", port).expect("the LAN game takes connections");
+        let mut guest = Remote::new(conn, "127.0.0.1", port as i32, "McGuest", settings());
+        let info = loop {
+            server.step();
+            match guest.pump_login() {
+                Ok(Some(info)) => break info,
+                Ok(None) => {
+                    assert!(Instant::now() < give_up, "no login for the guest: {:?}", guest.log);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(f) => panic!("the guest's login failed: {f:?}"),
+            }
+        };
+        assert_eq!(info.game_mode, 1, "the players who join get the game mode of the screen");
+        assert!(!server.host.server.net().is_op("McGuest"), "and no cheats");
+        assert_eq!(server.host.server.net().players.len(), 2);
+        guest.send_chat("hello from the lan");
+        owner.send_chat("hello from the owner");
+        let (mut world_o, mut world_g) = (World::new(true), World::new(true));
+        let (mut owner_heard, mut guest_heard) = (false, false);
+        while !(owner_heard && guest_heard) {
+            assert!(Instant::now() < give_up, "owner heard {owner_heard} guest heard {guest_heard}");
+            server.step();
+            for e in owner.tick(&mut world_o) {
+                if let Event::Chat(m) = e {
+                    owner_heard |= m.contains("hello from the lan");
+                }
+            }
+            for e in guest.tick(&mut world_g) {
+                if let Event::Chat(m) = e {
+                    guest_heard |= m.contains("hello from the owner");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // the guest leaves (the socket's 255): the game goes on
+        guest.disconnect();
+        for _ in 0..10 {
+            server.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!pipe.stop_requested(), "a guest leaving does not stop the server");
+        assert_eq!(server.host.server.net().players.len(), 1, "the guest is gone");
+        // the owner leaves: the server stops, the listener closes
+        owner.disconnect();
+        server.step();
+        server.step();
+        assert!(pipe.stop_requested(), "the owner's logout stops the server");
+        server.shutdown();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the listener closed with the server");
+    }
+
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the
     /// connection; the game shows the first as the reason.
     #[test]
@@ -1137,6 +1230,60 @@ mod tests {
         // (the kick is queued before the pipe reads as closed: it is what the client sees)
         assert!(matches!(&failure, Failure::Kicked(r) if r == "Server closed"), "{failure:?}");
         handle.join().expect("the server thread ends cleanly");
+    }
+
+    /// What the integrated server's end says to the client: an exception of its thread crashes the game (`Minecraft.integratedServerCrashed`
+    /// -> `gameCrashed`), except a "not ported" guard of this port, which is a lost connection with the message; a world that did not open
+    /// and an ended server are lost connections as before.
+    #[test]
+    fn the_end_of_the_integrated_server_is_a_crash_only_for_a_real_exception() {
+        use conn::{SERVER_CRASH, SERVER_ERROR};
+        assert!(matches!(Failure::from_closed(&format!("{SERVER_CRASH}index out of bounds")), Failure::Crashed(m) if m == "index out of bounds"));
+        match Failure::from_closed(&format!("{SERVER_CRASH}an ender dragon part in water is not ported")) {
+            Failure::Lost { key, args } => {
+                assert_eq!(key, "disconnect.genericReason");
+                assert_eq!(args, Some(vec!["an ender dragon part in water is not ported".to_string()]));
+            }
+            other => panic!("a not-ported guard is a lost connection: {other:?}"),
+        }
+        assert!(matches!(Failure::from_closed(&format!("{SERVER_ERROR}level.dat could not be read")), Failure::Lost { .. }));
+        assert!(matches!(Failure::from_closed("End of stream"), Failure::Lost { .. }));
+    }
+
+    /// A server whose tick panics (`MinecraftServer.run`'s `catch (Throwable)`, here the crash-safety hook of `Net.test_panic_tick`) is a crash
+    /// to the client: the game ends with the report (`Minecraft.integratedServerCrashed` -> `gameCrashed`), after the world was saved.
+    #[test]
+    fn a_server_whose_tick_panics_crashes_the_game() {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = mc_server::integrated::IntegratedConfig::new(host_config(tmp.path()), "McLocal");
+        cfg.setup = Some(Box::new(|net, _| net.test_panic_tick = Some(40)));
+        let handle = mc_server::integrated::IntegratedServer::spawn(cfg);
+        let pipe = handle.pipe.clone();
+        let give_up = Instant::now() + Duration::from_secs(180);
+        while !pipe.is_ready() && !pipe.is_finished() {
+            assert!(Instant::now() < give_up, "the server never became ready");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut world = World::new(true);
+        let mut logged_in = false;
+        let failure = loop {
+            assert!(Instant::now() < give_up, "no failure: {:?}", remote.log);
+            if !logged_in {
+                match remote.pump_login() {
+                    Ok(Some(_)) => logged_in = true,
+                    Ok(None) => {}
+                    Err(f) => break f,
+                }
+            } else if let Some(f) = remote.tick(&mut world).into_iter().find_map(|e| if let Event::Disconnected(f) = e { Some(f) } else { None }) {
+                break f;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(&failure, Failure::Crashed(m) if m.contains("tick 40 panics")), "{failure:?}");
+        assert!(pipe.crashed());
+        assert!(handle.join().is_err());
     }
 
     /// A world that cannot be opened ends the server thread with its message, and the connection shows it (the disconnect screen's

@@ -49,6 +49,10 @@ fn verdict(ok: bool, what: &str) -> bool {
 impl Game {
     pub(super) fn play_d210(&mut self, what: &str) {
         match what {
+            // (a server game - the integrated server's too - does the same by the packets)
+            "torch" => self.d210_torch(),
+            "place" if self.remote.is_some() => self.d210_remote_place(),
+            "throw" if self.remote.is_some() => self.d210_remote_throw(),
             "place" => self.d210_place(),
             "throw" => self.d210_throw(),
             "watch" => self.d210_watch(),
@@ -243,12 +247,12 @@ impl Game {
         self.player.borrow().inv.items[..9].iter().position(|s| s.as_ref().is_some_and(|s| s.id == id))
     }
 
-    /// A server game: see the module comment. `rt` counts the ticks since the items arrived.
-    fn d210_remote(&mut self) {
+    /// A server game's scripted check waits here until the items it needs are in the hotbar (the harness gives them on the console once
+    /// `[d210] remote ready` is printed), then counts: the value is the tick since they arrived, 1 for the first.
+    fn d210_remote_gate(&mut self, ids: &[i32]) -> Option<i32> {
         if self.remote.is_none() || self.age < 60 || self.world.is_none() {
-            return;
+            return None;
         }
-        let ids = [120, 381, 131, 287, 1, 332];
         let rt = STATE.with(|s| s.borrow().rt);
         if rt == 0 {
             if self.age % 40 == 0 {
@@ -261,9 +265,315 @@ impl Game {
                 eprintln!("[d210] FAIL no items arrived");
                 std::process::exit(1);
             }
-            return;
+            return None;
         }
         STATE.with(|s| s.borrow_mut().rt += 1);
+        Some(rt)
+    }
+
+    /// The feet cell the player stands on: (x, z, y of the top solid block under the feet).
+    fn d210_ground(&self) -> Option<(i32, i32, i32)> {
+        let (bx, bz) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        let feet = (self.pos.1 - 1.62).floor() as i32;
+        self.d210_surface(bx, bz, feet).map(|sy| (bx, bz, sy))
+    }
+
+    /// `place` by the packets (the integrated server's game, or `mc_serve`'s): the sandbox's twelve end portal frames on a ring five blocks
+    /// north of the player (the facing follows the yaw of the position packets), the twelve eyes (nine portal blocks), and the tripwire hooks
+    /// on three pillars and a pane of glass five blocks south. Items: 120 x16, 381 x64, 131 x16, 287 x4, 1 x8, 20 x1 (the harness's
+    /// `give`s; the eyes are many because the client sends a use in the air after each click on a frame: `remote_use_item` predicts only the
+    /// placing of blocks, so an eye that vanilla's client counts as used goes out as a throw as well). The world needs 20 x 20 blocks of open ground.
+    fn d210_remote_place(&mut self) {
+        let Some(rt) = self.d210_remote_gate(&[120, 381, 131, 287, 1, 20]) else { return };
+        let slot = |s: &Game, id: i32| s.d210_slot(id).unwrap_or(0);
+        let select = |s: &mut Game, id: i32| {
+            let k = slot(s, id);
+            s.player.borrow_mut().select(k);
+        };
+        let (bx, bz, sy) = STATE.with(|s| s.borrow().ground.first().copied()).unwrap_or((0, 0, 0));
+        let (cx, cz) = (bx, bz - 5);
+        let pz = bz + 3;
+        // the four sides of the ring: (yaw, the cells), facings 0 / 2 / 3 / 1 as the sandbox's check wants them
+        type Side = (f32, [(i32, i32); 3], i32);
+        let sides: [Side; 4] = [
+            (180.0, [(cx - 1, cz - 2), (cx, cz - 2), (cx + 1, cz - 2)], 0),
+            (0.0, [(cx - 1, cz + 2), (cx, cz + 2), (cx + 1, cz + 2)], 2),
+            (90.0, [(cx - 2, cz - 1), (cx - 2, cz), (cx - 2, cz + 1)], 3),
+            (270.0, [(cx + 2, cz - 1), (cx + 2, cz), (cx + 2, cz + 1)], 1),
+        ];
+        let click = |s: &mut Game, x: i32, y: i32, z: i32, face: usize| {
+            s.target = None;
+            s.aim_block(x, y, z, face);
+            s.use_item();
+        };
+        match rt {
+            1 => {
+                let Some((x, z, y)) = self.d210_ground() else {
+                    eprintln!("[d210] FAIL no ground under the player");
+                    std::process::exit(1);
+                };
+                // the ring (5 x 5), the pillars' row and the standing spot must be open
+                let free = (-3..=3).all(|dx| (-8..=8).all(|dz| self.block_at(x + dx, y + 1, z + dz).0 == 0 && self.block_at(x + dx, y + 2, z + dz).0 == 0)) && (-8..=8).all(|dx| self.block_at(x + dx, y + 1, z + 3).0 == 0);
+                if !free || !matches!(self.block_at(x, y, z).0, 1 | 2 | 3 | 12 | 13) {
+                    eprintln!("[d210] FAIL not enough open ground round the player at {x} {y} {z}");
+                    std::process::exit(1);
+                }
+                STATE.with(|s| s.borrow_mut().ground = vec![(x, z, y)]);
+                eprintln!("[d210] ring centre {} {} on ground y {y}", x, z - 5);
+                select(self, 120);
+            }
+            // each side: turn (the position packet carries the yaw), then three clicks two ticks apart
+            r @ 3..=34 if (r - 3) % 8 == 0 => {
+                let i = ((r - 3) / 8) as usize;
+                self.yaw = sides[i].0;
+                self.pitch = 30.0;
+            }
+            r @ 5..=36 if (r - 5) % 2 == 0 && (r - 3) % 8 != 0 && ((r - 3) % 8) <= 6 => {
+                let i = ((r - 3) / 8) as usize;
+                let j = (((r - 3) % 8) / 2 - 1) as usize;
+                let (x, z) = sides[i].1[j];
+                click(self, x, sy, z, 1);
+            }
+            40 => {
+                let mut ok = true;
+                for (_, cells, meta) in &sides {
+                    for &(x, z) in cells {
+                        let got = self.block_at(x, sy + 1, z);
+                        self.d210_check(got == (120, *meta), &format!("frame at {x} {z}: {got:?}, wanted (120, {meta})"));
+                        ok &= got.0 == 120;
+                    }
+                }
+                if !ok {
+                    eprintln!("[d210] FAIL the frames were not placed");
+                }
+                select(self, 381);
+            }
+            r @ 42..=64 if r % 2 == 0 => {
+                // the eyes: the top of each frame
+                let k = ((r - 42) / 2) as usize;
+                let (x, z) = sides[k / 3].1[k % 3];
+                click(self, x, sy + 1, z, 1);
+            }
+            70 => {
+                let mut portal = 0;
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        if self.block_at(cx + dx, sy + 1, cz + dz).0 == 119 {
+                            portal += 1;
+                        }
+                    }
+                }
+                let eyes = sides.iter().all(|(_, cells, _)| cells.iter().all(|&(x, z)| self.block_at(x, sy + 1, z).1 & 4 == 4));
+                self.d210_check(eyes, "every frame has its eye");
+                self.d210_check(portal == 9, &format!("the portal: {portal} of 9 blocks"));
+                select(self, 1);
+            }
+            // the pillars (stone on the ground, then a pane of glass), five blocks south of the ring's centre line
+            72 | 74 | 76 => {
+                let x = [bx - 6, bx - 2, bx + 3][((rt - 72) / 2) as usize];
+                click(self, x, sy, pz, 1);
+            }
+            77 => select(self, 20),
+            78 => click(self, bx + 7, sy, pz, 1),
+            82 => {
+                let stone = [bx - 6, bx - 2, bx + 3].iter().all(|&x| self.block_at(x, sy + 1, pz).0 == 1);
+                let glass = self.block_at(bx + 7, sy + 1, pz).0 == 20;
+                self.d210_check(stone && glass, &format!("the pillars stand: stone {stone}, glass {glass}"));
+                select(self, 131);
+            }
+            // a pair along x: the east face of the left pillar, a string on the ground between, the west face of the right pillar
+            84 => click(self, bx - 6, sy + 1, pz, 5),
+            86 => select(self, 287),
+            88 => click(self, bx - 4, sy, pz, 1),
+            90 => select(self, 131),
+            92 => click(self, bx - 2, sy + 1, pz, 4),
+            // the lone pillar: a hook on each of its four sides; the top face of the ground and the side of glass take none
+            r @ (94 | 96 | 98 | 100) => click(self, bx + 3, sy + 1, pz, [2, 3, 4, 5][((r - 94) / 2) as usize]),
+            102 => click(self, bx + 5, sy, pz, 1),
+            104 => click(self, bx + 7, sy + 1, pz, 4),
+            110 => {
+                let b = |s: &Game, x: i32, z: i32| s.block_at(x, sy + 1, z);
+                let (left, right) = (b(self, bx - 5, pz), b(self, bx - 3, pz));
+                self.d210_check(left == (131, 3 | 4) && right == (131, 1 | 4), &format!("the pair along x: {left:?} {right:?}, wanted attached (131, 7) and (131, 5)"));
+                let sides_got = [b(self, bx + 3, pz + 1), b(self, bx + 3, pz - 1), b(self, bx + 4, pz), b(self, bx + 2, pz)];
+                self.d210_check(sides_got == [(131, 0), (131, 2), (131, 3), (131, 1)], &format!("a hook on each side of a pillar: {sides_got:?}, wanted metadata 0, 2, 3, 1"));
+                let (top, glass) = (b(self, bx + 5, pz), b(self, bx + 6, pz));
+                self.d210_check(top.0 == 0 && glass.0 == 0, &format!("no hook on a top face or on glass: {top:?} {glass:?}"));
+                self.d210_finish("place");
+            }
+            _ => {}
+        }
+    }
+
+    /// `torch` (D181) by the packets (the integrated server's game, or `mc_serve`'s): a torch placed 5 blocks inside a chunk (`x & 15 == 5`,
+    /// `z & 15 == 5`) on the ground near the player; the sections across the chunk edges (beside it and diagonal to it, not face-adjacent
+    /// to the torch's section) must get new meshes with the new light within 15 ticks of the block change. Item: 50 x4 (the `give`). Prints
+    /// `[torch]` lines and `[torch] result PASS` / `FAIL`, then ends the run.
+    fn d210_torch(&mut self) {
+        let Some(rt) = self.d210_remote_gate(&[50]) else { return };
+        let (bx, bz) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
+        let feet = (self.pos.1 - 1.62).floor() as i32;
+        match rt {
+            1 => {
+                // the ground cell 5 blocks into its chunk that is nearest to the player (within the server's reach)
+                let mut best: Option<(i32, i32, i32, i32)> = None;
+                for x in bx - 7..=bx + 7 {
+                    for z in bz - 7..=bz + 7 {
+                        if x & 15 != 5 || z & 15 != 5 {
+                            continue;
+                        }
+                        let Some(sy) = self.d210_surface(x, z, feet) else { continue };
+                        let d = (x - bx).pow(2) + (z - bz).pow(2);
+                        if self.block_at(x, sy + 1, z).0 == 0 && d <= 50 && best.is_none_or(|b| d < b.3) {
+                            best = Some((x, sy, z, d));
+                        }
+                    }
+                }
+                let Some((x, sy, z, _)) = best else {
+                    eprintln!("[torch] result FAIL: no open ground cell 5 blocks into its chunk near the player");
+                    std::process::exit(1);
+                };
+                STATE.with(|s| s.borrow_mut().ground = vec![(x, z, sy)]);
+                // the baseline: every section that matters is compiled once more with its hash taken
+                self.mesh_hashes = Some((Default::default(), Default::default()));
+                let (cx, cz, sk) = (x >> 4, z >> 4, sy >> 4);
+                for k in [(cx, sk, cz), (cx - 1, sk, cz), (cx, sk, cz - 1), (cx - 1, sk, cz - 1)] {
+                    self.mesh.mark_section(k);
+                }
+                let slot = self.d210_slot(50).unwrap_or(0);
+                self.player.borrow_mut().select(slot);
+                eprintln!("[torch] ground cell {x} {sy} {z}");
+            }
+            12 => {
+                let (x, z, sy) = STATE.with(|s| s.borrow().ground[0]);
+                if let Some(h) = self.mesh_hashes.as_mut() {
+                    h.1 = h.0.clone();
+                }
+                self.target = None;
+                self.aim_block(x, sy, z, 1);
+                self.use_item();
+                eprintln!("[torch] clicked {x} {sy} {z}");
+            }
+            13..=40 => {
+                let (x, z, sy) = STATE.with(|s| s.borrow().ground[0]);
+                let (cx, cz, sk) = (x >> 4, z >> 4, sy >> 4);
+                // the ground's top faces read the light of the cells above them: the section across the x edge, across the z edge, and the diagonal one
+                let watch = [(cx - 1, sk, cz), (cx, sk, cz - 1), (cx - 1, sk, cz - 1)];
+                let Some((now, base)) = self.mesh_hashes.as_ref() else { return };
+                let changed: Vec<bool> = watch.iter().map(|k| now.get(k) != base.get(k)).collect();
+                let tick = rt - 12;
+                let placed = self.block_at(x, sy + 1, z).0 == 50;
+                if changed.iter().all(|&c| c) && placed {
+                    eprintln!("[torch] {tick} ticks after the click: sections {watch:?} re-meshed {changed:?}");
+                    eprintln!("[torch] result PASS after {tick} ticks");
+                    std::process::exit(0);
+                }
+                if rt == 40 {
+                    eprintln!("[torch] {tick} ticks after the click: torch placed {placed}, sections {watch:?} re-meshed {changed:?}");
+                    eprintln!("[torch] result FAIL: not all re-meshed within the time");
+                    std::process::exit(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `throw` by the packets: a snowball, an experience bottle and a splash potion thrown looking east at pitch -20 / -30 / -30. Each
+    /// spawns where the formulas put it (0.16 to the side, 0.1 under the eyes) with the velocity of the aim (speed 1.5 / 0.7 / 0.5, the 20
+    /// degrees higher aim of the last two), within the spread of the aim; the stack has one item fewer. Items: 332 x8, 384 x8, 373:16421 x8.
+    fn d210_remote_throw(&mut self) {
+        // (item, entity kind, pitch, power, pitch offset)
+        const KINDS: [(i32, &str, f64, f64, f64); 3] = [(332, "snowball", -20.0, 1.5, 0.0), (384, "xpbottle", -30.0, 0.7, -20.0), (373, "potion", -30.0, 0.5, -20.0)];
+        let Some(rt) = self.d210_remote_gate(&[332, 384, 373]) else { return };
+        let k = ((rt - 3).max(0) / 20) as usize;
+        let phase = (rt - 3).max(0) % 20;
+        if rt < 3 {
+            return;
+        }
+        if k >= KINDS.len() {
+            self.d210_finish("throw");
+            return;
+        }
+        let (item, kind, pitch, power, offset) = KINDS[k];
+        let count = |s: &Game| -> Vec<i32> { s.remote.as_ref().map_or(Vec::new(), |r| r.net.entities.map.values().filter(|e| e.kind == kind).map(|e| e.id).collect()) };
+        match phase {
+            0 => {
+                let slot = self.d210_slot(item).unwrap_or(0);
+                self.player.borrow_mut().select(slot);
+                self.yaw = 270.0;
+                self.pitch = pitch as f32;
+                // the stack and the entities before the throw
+                let before = self.player.borrow().selected_stack().map(|s| s.size);
+                let known = count(self);
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.cells.clear();
+                    s.cells.push((before.unwrap_or(-1), 0, 0));
+                    s.track.clear();
+                    s.ground = known.iter().map(|&i| (i, 0, 0)).collect();
+                });
+            }
+            3 => {
+                self.target = None;
+                self.use_item();
+                // the formulas, from where the player stands
+                let feet = self.pos.1 - 1.62;
+                STATE.with(|s| s.borrow_mut().track.push((self.pos.0, feet, self.pos.2)));
+            }
+            4..=16 => {
+                if STATE.with(|s| s.borrow().results.len()) >= (k + 1) * 3 {
+                    return;
+                }
+                let known: Vec<i32> = STATE.with(|s| s.borrow().ground.iter().map(|g| g.0).collect());
+                let found = self.remote.as_ref().and_then(|r| {
+                    r.net.entities.map.values().find(|e| e.kind == kind && !known.contains(&e.id)).map(|e| {
+                        let b = e.entity.base();
+                        ((b.x, b.y, b.z), (b.velocity_x, b.velocity_y, b.velocity_z))
+                    })
+                });
+                let Some((p, v)) = found else { return };
+                let (px, feet, pz) = STATE.with(|s| s.borrow().track[0]);
+                let pi = std::f64::consts::PI;
+                let (yaw, po) = (270.0f64, pitch + offset);
+                let start = (px - (yaw / 180.0 * pi).cos() * 0.16, feet + 1.52, pz - (yaw / 180.0 * pi).sin() * 0.16);
+                let dir = (-(yaw / 180.0 * pi).sin() * (pitch / 180.0 * pi).cos() * 0.4, -(po / 180.0 * pi).sin() * 0.4, (yaw / 180.0 * pi).cos() * (pitch / 180.0 * pi).cos() * 0.4);
+                let m = (dir.0 * dir.0 + dir.1 * dir.1 + dir.2 * dir.2).sqrt();
+                let vm = (dir.0 / m * power, dir.1 / m * power, dir.2 / m * power);
+                // the flight the formulas give, tick by tick (`ThrownEntity.onUpdate`: move, then the drag and the gravity): the server has
+                // ticked the entity before its spawn packet is made (entities tick before the tracker, the use is handled after both), and
+                // the client has ticked it since: the first sighting is a tick or two into the flight
+                let gravity = [0.03, 0.07, 0.05][k];
+                let mut flight = vec![(start, vm)];
+                for _ in 0..4 {
+                    let (q, w) = *flight.last().expect("the start");
+                    flight.push(((q.0 + w.0, q.1 + w.1, q.2 + w.2), (w.0 * 0.99, w.1 * 0.99 - gravity, w.2 * 0.99)));
+                }
+                let dist = |a: (f64, f64, f64), b: (f64, f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt();
+                let (at, dp) = (0..flight.len()).map(|i| (i, dist(p, flight[i].0))).min_by(|a, b| a.1.total_cmp(&b.1)).expect("a flight");
+                let dv = dist(v, flight[at].1);
+                eprintln!("[d210] {kind} first seen at {:.3} {:.3} {:.3} velocity {:.3} {:.3} {:.3}: the formulas' flight is there after {at} ticks (off by {dp:.3}, velocity off by {dv:.3})", p.0, p.1, p.2, v.0, v.1, v.2);
+                // (the spawn packet's position is in 1/32 blocks, the velocity in 1/8000 of a block a tick; the aim's spread is a gaussian of 0.0075)
+                self.d210_check(dp < 0.1 && at <= 3, &format!("item {kind}: it flies as the formulas say from 0.1 under the eyes ({at} ticks in, off by {dp:.3})"));
+                self.d210_check(dv < 0.1, &format!("item {item}: the velocity follows the aim and the speed {power} (off by {dv:.3})"));
+                self.d210_check(true, &format!("item {item}: thrown"));
+            }
+            18 => {
+                let (before, _, _) = STATE.with(|s| s.borrow().cells[0]);
+                let after = self.player.borrow().selected_stack().map(|s| s.size);
+                self.d210_check(after == Some(before - 1), &format!("item {item}: one fewer in the stack ({before} -> {after:?})"));
+            }
+            // nothing came: the check failed
+            19 if STATE.with(|s| s.borrow().results.len()) < (k + 1) * 4 - 1 => {
+                eprintln!("[d210] FAIL no {kind} came");
+                std::process::exit(1);
+            }
+            _ => {}
+        }
+    }
+
+    /// A server game: see the module comment. `rt` counts the ticks since the items arrived.
+    fn d210_remote(&mut self) {
+        let Some(rt) = self.d210_remote_gate(&[120, 381, 131, 287, 1, 332]) else { return };
         // where the player stands: the block cell, the feet
         let (bx, bz) = (self.pos.0.floor() as i32, self.pos.2.floor() as i32);
         let slot = |s: &Game, id: i32| s.d210_slot(id).unwrap_or(0);

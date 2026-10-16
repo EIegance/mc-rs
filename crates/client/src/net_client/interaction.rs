@@ -322,6 +322,126 @@ mod tests {
         assert_eq!(digs[1], "14: x=8;y=63;z=8;face=255;action=1;");
     }
 
+    /// A plateau of `floor` (y 0..=63) round the origin chunk and a player standing on it (`mining.rs`' sandbox tests had this set-up).
+    fn plateau(floor: u8) -> (World, PlayerEntity) {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = floor;
+                }
+            }
+        }
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        let mut b = w.new_server_player("t", (8, 64, 8), 0, 0);
+        b.base.eye_height = 1.62;
+        b.living.sends_sounds = false;
+        b.base.on_ground = true;
+        b.base.x = 8.5;
+        b.base.y = 64.0 + 1.62;
+        b.base.z = 8.5;
+        (w, b)
+    }
+
+    fn hold(b: &mut PlayerEntity, id: Option<i32>) {
+        b.selected_slot = 0;
+        b.inventory.items[0] = id.map(|i| ItemStack::new(i, 1, 0));
+    }
+
+    /// Clicks and holds the button on the block (8, 63, 8) until it is gone: the number of ticks, the click's included.
+    fn ticks_to_break(net: &mut Remote, w: &mut World, b: &PlayerEntity) -> i32 {
+        let mut inter = Interaction::default();
+        let mut n = 0;
+        while w.get_block(8, 63, 8) != 0 {
+            n += 1;
+            assert!(n < 1000, "never broke");
+            if n == 1 {
+                inter.start(net, w, b, false, 8, 63, 8, 1);
+            }
+            inter.tick(net, w, b, false, 8, 63, 8, 1);
+        }
+        n
+    }
+
+    /// The vanilla figures: stone is 7.5 s by hand (the hand cannot harvest it), 1.15 s with a wooden pickaxe and 0.4 s with an iron one;
+    /// dirt by hand 0.75 s (moved from the sandbox's `mining.rs`; `mc-server`'s `singleplayer_migrated::mining_figures` has the speeds).
+    #[test]
+    fn stone_and_dirt_take_the_vanilla_ticks() {
+        for (floor, tool, ticks, name) in [(1u8, None, 150, "stone by hand"), (1, Some(270), 23, "stone, wooden pickaxe"), (1, Some(257), 8, "stone, iron pickaxe"), (3, None, 15, "dirt by hand")] {
+            let (mut net, _peer) = remote();
+            let (mut w, mut b) = plateau(floor);
+            hold(&mut b, tool);
+            let n = ticks_to_break(&mut net, &mut w, &b);
+            assert!((ticks..=ticks + 1).contains(&n), "{name}: {n} ticks");
+        }
+    }
+
+    #[test]
+    fn the_crack_stage_follows_the_progress() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(1);
+        hold(&mut b, Some(257));
+        let mut m = Interaction::default();
+        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        assert_eq!(m.crack, None, "stage -1 at the start");
+        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        // two ticks of 0.1333: 0.2667 -> (int)(2.667) - 1 = 1
+        assert_eq!(m.crack, Some(((8, 63, 8), 1)));
+        m.stop(&mut net);
+        assert_eq!(m.crack, None);
+        assert_eq!(m.progress, 0.0);
+    }
+
+    #[test]
+    fn the_cooldown_after_a_break_is_five_ticks() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(3);
+        hold(&mut b, None);
+        let mut m = Interaction::default();
+        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        loop {
+            m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+            if m.cooldown == 5 {
+                break;
+            }
+        }
+        assert_eq!(w.get_block(8, 63, 8), 0);
+        for left in (0..5).rev() {
+            m.tick(&mut net, &mut w, &b, false, 8, 62, 8, 1);
+            assert_eq!(m.cooldown, left);
+            assert_eq!(w.get_block(8, 62, 8), 3, "still there during the cooldown");
+        }
+    }
+
+    #[test]
+    fn creative_breaks_at_once_and_every_five_ticks() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(1);
+        hold(&mut b, None);
+        let mut m = Interaction::default();
+        m.start(&mut net, &mut w, &b, true, 8, 63, 8, 1);
+        assert_eq!(w.get_block(8, 63, 8), 0);
+        // the click's own tick (handleMouseDown follows handleMouseClick in the same tick)
+        m.tick(&mut net, &mut w, &b, true, 8, 62, 8, 1);
+        assert_eq!(w.get_block(8, 62, 8), 1);
+        let mut broke_at = Vec::new();
+        for t in 1..=11 {
+            let before = w.get_block(8, 62, 8);
+            m.tick(&mut net, &mut w, &b, true, 8, 62, 8, 1);
+            if before != 0 && w.get_block(8, 62, 8) == 0 {
+                broke_at.push(t);
+                w.set_block_with_metadata(8, 62, 8, 1, 0, 3);
+            }
+        }
+        assert_eq!(broke_at, vec![5, 11]); // after a break the cooldown is 5 and counts from the next tick
+    }
+
     #[test]
     fn placing_sends_the_slot_then_the_use_with_the_stack_and_the_cursor() {
         let (mut net, mut peer) = remote();

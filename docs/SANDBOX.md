@@ -1,4 +1,16 @@
-# The sandbox build (hands-on testing)
+# The sandbox build (hands-on testing) - LEGACY, behind `--sandbox`
+
+> **Since integrated-server slice 1.6 single player is the integrated server** (`Minecraft.startGame`: the client starts an `IntegratedServer`
+> thread and plays through the in-memory `LocalConnection`, the same packets and rules as a dedicated server; docs/decisions/pending/
+> integrated-server-spec.md). Singleplayer -> world list -> play / create goes through it by default: saving, commands, the pause menu,
+> Open to LAN and the deaths are the server's. **This page describes the old sandbox**, which stays for one release behind `--sandbox`
+> (and is implied by any `MC_SANDBOX_*` demo mode and by `--gui <container>`, which build their scenes in the sandbox's own world) and is
+> deleted in slice 7. Its keys that vanilla does not have (F4, P, Ctrl sprint) and everything below about the sandbox's own world, body
+> and demo modes apply to `--sandbox` only. The scripted checks that used it (`check_d210.py`, `check_interactions.py`,
+> `check_remesh.py`, `check_anim.py`, `check_tnt_crater.py`, `check_tp_far.py`) run on the integrated server by default and keep their
+> sandbox variants under `--sandbox`. The test knobs of the integrated path (not vanilla): `MC_STDIN_CHAT=1` (stdin lines are chat
+> lines), `MC_INTEGRATED_VIEW=N` (view distance), `MC_REMOTE_PLAY=d210:...` (scripted checks of a server game), `MC_AUTO_RESPAWN=1`,
+> `--do @FILE` (the steps in a file) and `--open new:SEED[:cheats]`.
 
 A playable-ish build of the Rust client for trying what the port implements: walk around a **live, ticking** world
 with a player body (vanilla physics: collision, gravity, sprint, sneak, swimming, ladders, creative flight), break

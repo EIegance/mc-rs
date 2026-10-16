@@ -19,8 +19,17 @@ thread and the memory connection); the "console" is the client's stdin (`MC_STDI
 `/give X 4 64`, the world is a cheats world, so the owner is an operator), and the "server log" is the client's own output. One player
 at a time: the scenarios that need a second player at once (playerlist, sounds, download, pvp, remote_cart, remote_high, remote_boat) wait for LAN.
 
-Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original|integrated] [--only menus,tables,more,entities,riding,...] [--no-build]
-Output: run/multiplayer-net[-original|-integrated]/<scenario>/{server.log, *.log}
+``--server lan`` (Open to LAN, Slice 1.5): the first client is the HOST (the integrated server of ``--server integrated``, the world of the
+scenario, ``MC_LAN_HOST=127.0.0.1`` so that the listener, the pinger and the detector stay on the loopback); the harness publishes the game with
+the console line ``publish`` (the chat command ``/publish``; the owner of the cheats world is an operator) and reads the port from the chat reply
+"Local game hosted on port N"; every later client joins that port with ``--connect 127.0.0.1:N`` as a second player of the same world. The
+"console" is the host's stdin (``give X 4 64`` is the host's chat line ``/give X 4 64``: lines sent before the host is up wait for it). Runs the
+scenarios of two players at once (playerlist, sounds, download, pvp, pvpcrit, remote_cart, remote_high, remote_boat) and ``lanscreen``: the screens
+(game menu -> Open to LAN with creative and cheats -> Start LAN World; the multiplayer screen's LAN list: the joiner is started on it, a detector
+hears the host's pinger and the harness's ``MC_MENU_DO=screen:lan`` clicks the entry).
+
+Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original|integrated|lan] [--only menus,tables,more,entities,riding,...] [--no-build]
+Output: run/multiplayer-net[-original|-integrated|-lan]/<scenario>/{server.log, *.log}
 """
 import argparse
 import os
@@ -76,6 +85,23 @@ class IntegratedProc:
             c.stop()
 
 
+class LanProc(IntegratedProc):
+    """The console of a LAN run: the host's chat (the first client). Lines sent before the host is in the game wait for it."""
+
+    def __init__(self):
+        super().__init__()
+        self.pending = []
+
+    def send(self, line):
+        if not self.clients:
+            self.pending.append(line)
+            return
+        host = self.clients[0]
+        if host.p.poll() is not None:
+            raise Abort(f"console line {line!r}: the host client has ended (harness failure)")
+        host.send(line)
+
+
 class IntegratedServer:
     """What `RustServer` is to `mc_serve`, for the integrated server: the world copy, the client as the server."""
 
@@ -98,6 +124,23 @@ class IntegratedServer:
     def logged_in(self, text, name):
         return "[net] logged in:" in text
 
+class LanServer(IntegratedServer):
+    """The integrated server of the host client, published to the LAN: the login of the host is its own, the others' is the host's log."""
+
+    kind = "lan"
+
+    def __init__(self, work, port, seed, build, world_src=None):
+        super().__init__(work, port, seed, build, world_src)
+        self.proc = LanProc()
+        self.host_name = None
+        self.port = None  # the port of the published game
+
+    def logged_in(self, text, name):
+        if name == self.host_name:
+            return bool(self.proc.clients) and "[net] logged in:" in self.proc.clients[0].text()
+        return f"{name} [" in text and " logged in" in text
+
+
 # the items given: (id, count) in hotbar order
 GIVES = [(4, 64), (5, 16), (58, 1), (54, 1), (61, 1), (263, 8), (4, 32), (17, 8), (280, 4)]
 
@@ -114,6 +157,12 @@ CENTRES = {  # the centre of each block to look at (the eye is at 5.62)
     "anvil": (270.5, 4.5, 260.5),
     "hopper": (274.5, 4.4, 260.5),
 }
+
+
+def linger(run, ticks):
+    """A LAN run: the first client is the host, and the game ends with it. A scenario whose first client is done before the other one
+    keeps it in the world for `ticks` more ticks."""
+    return [f"wait:{ticks}"] if run.a.server == "lan" else []
 
 
 def arrive():
@@ -136,7 +185,7 @@ class Run:
         exe = ".exe" if os.name == "nt" else ""
         self.client = ROOT / "target" / "release" / f"mc-client{exe}"
         self.jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-        self.base = ROOT / "run" / {"rust": "multiplayer-net", "original": "multiplayer-net-original", "integrated": "multiplayer-net-integrated"}[a.server]
+        self.base = ROOT / "run" / {"rust": "multiplayer-net", "original": "multiplayer-net-original", "integrated": "multiplayer-net-integrated", "lan": "multiplayer-net-lan"}[a.server]
         shutil.rmtree(self.base, ignore_errors=True)
         self.base.mkdir(parents=True)
         self.worlds = {}  # the deterministic worlds built so far: {build_world name: directory}
@@ -163,9 +212,9 @@ class Run:
             (self.work / d).mkdir()
             # (a window that is not focused would open the game menu: `pauseOnLostFocus`)
             # (the integrated server's difficulty is the options': easy, as `mc_serve`'s default)
-            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n" + ("difficulty:1\n" if self.a.server == "integrated" else ""))
+            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n" + ("difficulty:1\n" if self.a.server in ("integrated", "lan") else ""))
         self.port = free_port()
-        cls = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer}[self.a.server]
+        cls = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer, "lan": LanServer}[self.a.server]
         self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world(WORLD_OF.get(scenario, "mp_net")))
         self.server.start()
         if self.server.ready is not None and not self.server.proc.wait_for(self.server.ready, 600):
@@ -181,7 +230,7 @@ class Run:
         self.procs = []
         if self.server is None:
             return
-        if self.a.server == "integrated":
+        if self.a.server in ("integrated", "lan"):
             self.server = None
             return
         try:
@@ -194,7 +243,47 @@ class Run:
             self.server.proc.stop()
             self.server = None
 
-    def spawn(self, name, script, log, game="game-a", env=None):
+    def publish_lan(self, host, name, screen):
+        """The host client is in the game: the console's `publish` (or the script's own clicks on the screens, `screen`), then the port of the
+        reply; what was sent to the console before the host existed follows."""
+        if not host.wait_for("[net] logged in:", 240):
+            raise Abort(f"{name}: the host client did not log in to its own server (harness failure): " + host.text()[-600:])
+        if not screen:
+            host.send("publish")
+        if not host.wait_for("Local game hosted on port", 240):
+            raise Abort(f"{name}: no 'Local game hosted on port' chat line (harness failure): " + host.text()[-600:])
+        self.server.port = int(re.search(r"Local game hosted on port (\d+)", host.text()).group(1))
+        for line in self.server.proc.pending:
+            host.send(line)
+            time.sleep(0.4)
+        self.server.proc.pending = []
+
+    def spawn(self, name, script, log, game="game-a", env=None, screen=False, lan_list=False):
+        """`screen`: the first (host) client's script publishes by itself; `lan_list`: a joiner that starts on the multiplayer screen and clicks
+        the LAN entry (`MC_MENU_DO`) instead of connecting to the port."""
+        if self.a.server == "lan":
+            host = not self.server.proc.clients
+            env = {"MC_LAN_HOST": "127.0.0.1", **(env or {})}
+            if host:
+                self.server.host_name = name
+                cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
+                       "--integrated", str(self.work / "world"), "--do", script]
+                env = {"MC_STDIN_CHAT": "1", "MC_INTEGRATED_VIEW": "4", **env}
+            elif lan_list:
+                cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
+                       "--open", "multiplayer", "--do", script]
+                env = {"MC_MENU_DO": "screen:lan", **env}
+            else:
+                if self.server.port is None:
+                    raise Abort(f"{name}: the host's game was never published (harness failure)")
+                cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
+                       "--connect", f"127.0.0.1:{self.server.port}", "--do", script]
+            p = Proc(cmd, self.work / log, stdin=host, env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", **env})
+            self.procs.append(p)
+            self.server.proc.clients.append(p)
+            if host:
+                self.publish_lan(p, name, screen)
+            return p
         if self.a.server == "integrated":
             if self.server.proc.live():
                 raise Abort(f"{name}: a second player at once needs LAN (slice 5): the single-player checks run one client at a time")
@@ -892,7 +981,7 @@ def scenario_pvp(run):
     knocks the victim out of the crosshair, so the attacker walks up to it again before each of the next two (a fixed look and no walk
     let the later punches miss, on the original server too)."""
     victim, attacker = "McVictim", "McAttacker"
-    b = run.spawn(victim, "|".join(["untilhurt", "wait:100", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
+    b = run.spawn(victim, "|".join(["untilhurt", "wait:150", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
     steps = ["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before"]
     for _ in range(3):
@@ -1195,7 +1284,7 @@ def scenario_remote_boat(run):
     shot = (run.work / "remote-boat.png").as_posix()
     run.server.proc.send("time set 6000")
     steps_a = ["untilitem:36", "wait:10", "slotitem:333", "lookat:281.5,3.9,267.5", "wait:8", "use", "wait:15", "untilentity:boat", "wait:20",
-               "lookat:281.5,3.9,267.5", "wait:8", "use", "untilride", "wait:10", "dump:ridden", "keys:f,22", "wait:5", "dump:rowed", "wait:60", "dump:late", "quit"]
+               "lookat:281.5,3.9,267.5", "wait:8", "use", "untilride", "wait:10", "dump:ridden", "keys:f,22", "wait:5", "dump:rowed", "wait:60", "dump:late", *linger(run, 400), "quit"]
     a = run.spawn(rider, "|".join(["stand:279.5,267.5", "wait:10", "look:0,90", *steps_a]), "rower.log")
     run.check(wait_login(run, rider), f"{rider}: the client is in")
     run.server.proc.send("gamemode 1 " + rider)
@@ -1549,10 +1638,40 @@ def scenario_pause(run):
     run.check("[client] the integrated server stopped" in tb, "pause: the end of the client (the window closing) stopped the server and waited for it")
 
 
+def scenario_lanscreen(run):
+    """Slice 1.5, the LAN run only: Open to LAN through the screens. The host opens the game menu (the game pauses), clicks "Open to LAN",
+    chooses creative and "Allow Cheats: ON" and "Start LAN World": the chat says "Local game hosted on port N" (`commands.publish.started`),
+    the game no longer pauses behind the menu (`isGamePaused`: the host's clock goes on with the game menu open). The joiner starts on the
+    multiplayer screen: its `LanServerDetector` hears the host's `LanServerPinger` (the datagram `[MOTD]..[/MOTD][AD]port[/AD]`), the entry is
+    selected and joined; it is in creative mode (the screen's game mode) and an operator (the screen's cheats): its `/give` works."""
+    host, guest = "McHost", "McGuest"
+    steps_h = ["wait:20", "time:a", "key:1", "wait:5", "time:b", "wait:30", "time:c", "screen:lan", "wait:3", "screen:mode", "screen:cheats", "screen:start",
+               "wait:20", "esc", "wait:10", "key:1", "wait:5", "time:d", "wait:60", "time:e", "esc", "wait:600", "dump:host", "quit"]
+    a = run.spawn(host, "|".join(steps_h), "host.log", screen=True)
+    run.check(wait_login(run, host), f"{host}: the host is in")
+    text_a_so_far = a.text()
+    run.check(f"[CHAT] Local game hosted on port {run.server.port}" in text_a_so_far, f"lanscreen: the chat says 'Local game hosted on port {run.server.port}' (commands.publish.started)")
+    b = run.spawn(guest, "|".join(["untilcreative", "wait:10", "say:/give McGuest 4 3", "wait:40", "dump:guest", "quit"]), "guest.log", game="game-b", lan_list=True)
+    run.check(wait_login(run, guest, timeout=120), f"{guest}: the joiner is in (through the LAN list)")
+    tb = run.finish(b, timeout=200)
+    ta = run.finish(a, timeout=200)
+    run.check("joining the LAN game" in tb and f"127.0.0.1:{run.server.port}" in tb, "lanscreen: the multiplayer screen listed the host's game (address and port from the datagram)")
+    t = {m.group(1): int(m.group(2)) for m in re.finditer(r"\[client\] time (\w+): (-?\d+)", ta)}
+    run.check(set("abcde") <= set(t), f"lanscreen: the host printed its clocks ({t})")
+    if set("abcde") <= set(t):
+        run.check(t["c"] == t["b"], f"lanscreen: the game pauses behind the menu before it is published ({t['b']} -> {t['c']})")
+        run.check(t["e"] >= t["d"] + 40, f"lanscreen: a published game does not pause behind the game menu ({t['d']} -> {t['e']})")
+    db = dumps(tb).get("guest")
+    run.check(db is not None, "lanscreen: the joiner printed its dump")
+    if db:
+        run.check(any(v.startswith("4*3@") for v in steady(db["w0"]).values()), f"lanscreen: the joiner is an operator (its /give gave 3 cobblestone: {steady(db['w0'])})")
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "pvpcrit": scenario_pvpcrit, "critcow": scenario_critcow, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "pvpcrit": scenario_pvpcrit, "critcow": scenario_critcow, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause, "lanscreen": scenario_lanscreen}
 ORIGINAL_ONLY = set()
 INTEGRATED_ONLY = {"pause"}
+LAN_ONLY = {"lanscreen"}
 # the scenarios with a second player at the same time: the integrated server has one until LAN (slice 5)
 NEEDS_PEER = {"playerlist", "sounds", "download", "pvp", "pvpcrit", "remote_cart", "remote_high", "remote_boat"}
 WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "remote_endcreative": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
@@ -1560,7 +1679,7 @@ WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_drag
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--server", choices=("rust", "original", "integrated"), default="rust")
+    ap.add_argument("--server", choices=("rust", "original", "integrated", "lan"), default="rust")
     ap.add_argument("--only", default=None, help="comma separated; default: all")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
@@ -1570,12 +1689,17 @@ def main() -> int:
         pk = ["-p", "client"] + (["-p", "mc-server"] if a.server == "rust" else [])
         subprocess.run([testpar.cargo_exe(env), "build", "--release", *pk], cwd=ROOT, env=env, check=True)
     run = Run(a)
-    server_class = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer}[a.server]
+    server_class = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer, "lan": LanServer}[a.server]
     for f in (run.client, run.jar, *server_class(run.base, 0, 0, False).files()):
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
             return 2
-    names = a.only.split(",") if a.only else [n for n in SCENARIOS if (a.server == "original" or n not in ORIGINAL_ONLY) and (a.server != "integrated" or n not in NEEDS_PEER) and (a.server == "integrated" or n not in INTEGRATED_ONLY)]
+    if a.only:
+        names = a.only.split(",")
+    elif a.server == "lan":
+        names = [n for n in SCENARIOS if n in NEEDS_PEER or n in LAN_ONLY]
+    else:
+        names = [n for n in SCENARIOS if (a.server == "original" or n not in ORIGINAL_ONLY) and (a.server != "integrated" or n not in NEEDS_PEER) and (a.server == "integrated" or n not in INTEGRATED_ONLY) and n not in LAN_ONLY]
     for name in names:
         print(f"--- {name} ({a.server} server)")
         before = len(run.results)

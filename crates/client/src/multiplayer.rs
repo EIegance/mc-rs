@@ -1,5 +1,6 @@
 //! `MultiplayerScreen` with servers.dat (`ServerList`), `AddServerScreen` (add / edit) and `DirectConnectScreen`.
-//! Not ported: pinging servers and LAN discovery. Joining opens `ConnectScreen` (`connect.rs`).
+//! LAN discovery (`LanServerDetector` / `LanServerList`, in `mc_server::lan`) is ported. Not ported: pinging servers.
+//! Joining opens `ConnectScreen` (`connect.rs`).
 
 use crate::gui::{self, Button};
 use crate::screen::{render_background, Action, Base, ConfirmScreen, Screen};
@@ -7,8 +8,10 @@ use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
 use mc_core::nbt::{self, NamedCompound, Nbt, NbtCompound, NbtList};
 use mc_jvm::JString;
+use mc_server::lan::{LanNet, LanServer, LanServerDetector, LanServerList};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// `ServerListEntry`.
 #[derive(Clone, Debug, Default)]
@@ -88,6 +91,11 @@ pub struct MultiplayerScreen {
     ticks: i32,
     dialog: Dialog,
     new_server: Rc<RefCell<ServerEntry>>,
+    /// `lanServerList` (the detector's thread fills it), `lanServerDetector` (None once the screen was left: `removed()` interrupts it, and
+    /// coming back does not start it again) and `lanServers` (what `tick` last copied).
+    lan_list: Arc<Mutex<LanServerList>>,
+    detector: Option<LanServerDetector>,
+    lan: Vec<LanServer>,
 }
 
 impl MultiplayerScreen {
@@ -101,12 +109,33 @@ impl MultiplayerScreen {
             ticks: 0,
             dialog: Dialog::None,
             new_server: Default::default(),
+            lan_list: Default::default(),
+            detector: None,
+            lan: Vec::new(),
         }
     }
 
-    /// One entry per server plus the LAN "Scanning" line.
+    /// One entry per server and per LAN game heard, plus the LAN "Scanning" line.
     fn size(&self) -> usize {
-        self.servers.len() + 1
+        self.servers.len() + self.lan.len() + 1
+    }
+
+    /// `removed()`: the detector is interrupted when the screen is left for another one (a dialog, the connect screen, a refresh).
+    fn leaving(&mut self, action: &Action) {
+        if matches!(action, Action::Open(_) | Action::Connect(_) | Action::Replace(_) | Action::Reinit | Action::Back | Action::Close | Action::Title) {
+            self.detector = None;
+        }
+    }
+
+    /// `selectServer(index)`: a server of the list, or a LAN game (`new ServerListEntry(motd, "address:port")`).
+    fn select_server(&self, ctx: &Ctx, index: usize) -> Action {
+        if index < self.servers.len() {
+            self.connect(ctx, &self.servers[index].ip)
+        } else if let Some(l) = self.lan.get(index - self.servers.len()) {
+            self.connect(ctx, &l.port)
+        } else {
+            Action::None
+        }
     }
 
     /// `connectToServer(server)`: `new ConnectScreen(this, minecraft, server)`.
@@ -131,12 +160,7 @@ impl MultiplayerScreen {
                     self.selected,
                 )));
             }
-            1 => {
-                if (self.selected as usize) < self.servers.len() {
-                    let ip = self.servers[self.selected as usize].ip.clone();
-                    return self.connect(ctx, &ip);
-                }
-            }
+            1 => return self.select_server(ctx, self.selected as usize),
             4 => {
                 self.dialog = Dialog::Direct;
                 self.new_server = Rc::new(RefCell::new(ServerEntry { name: t("selectServer.defaultName"), ..Default::default() }));
@@ -168,102 +192,8 @@ impl MultiplayerScreen {
         }
         Action::None
     }
-}
 
-impl Screen for MultiplayerScreen {
-    fn repeat_events(&self) -> bool {
-        true
-    }
-
-    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
-        self.base.set_size(width, height);
-        if !self.initialized {
-            self.initialized = true;
-            self.servers = load_servers(ctx);
-            self.list = ListWidget::new(width, height, 32, height - 64, 36);
-        } else {
-            self.list.set_bounds(width, height, 32, height - 64);
-        }
-        let t = |k: &str| ctx.lang.translate(k);
-        let (w2, h) = (width / 2, height);
-        self.base.buttons.push(Button::sized(7, w2 - 154, h - 28, 70, 20, &t("selectServer.edit")));
-        self.base.buttons.push(Button::sized(2, w2 - 74, h - 28, 70, 20, &t("selectServer.delete")));
-        self.base.buttons.push(Button::sized(1, w2 - 154, h - 52, 100, 20, &t("selectServer.select")));
-        self.base.buttons.push(Button::sized(4, w2 - 50, h - 52, 100, 20, &t("selectServer.direct")));
-        self.base.buttons.push(Button::sized(3, w2 + 4 + 50, h - 52, 100, 20, &t("selectServer.add")));
-        self.base.buttons.push(Button::sized(8, w2 + 4, h - 28, 70, 20, &t("selectServer.refresh")));
-        self.base.buttons.push(Button::sized(0, w2 + 4 + 76, h - 28, 75, 20, &t("gui.cancel")));
-        let valid = self.selected >= 0 && (self.selected as usize) < self.size();
-        for id in [1, 7, 2] {
-            self.base.button(id).active = valid;
-        }
-    }
-
-    fn tick(&mut self, _ctx: &mut Ctx) {
-        self.ticks += 1;
-    }
-
-    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
-        render_background(ctx, self.base.width, self.base.height);
-        let n = self.size();
-        if let Some((i, double)) = self.list.input(ctx, mouse_x, mouse_y, n, n as i32 * 36) {
-            if i < self.servers.len() {
-                let prev = self.selected;
-                self.selected = i as i32;
-                let join = true; // protocol is unknown without pinging: treated as compatible
-                let own = i < self.servers.len();
-                self.base.button(1).active = join;
-                self.base.button(7).active = own;
-                self.base.button(2).active = own;
-                if double && join {
-                    ctx.pending = Some(self.connect(ctx, &self.servers[i].ip));
-                } else if own && ctx.shift && prev >= 0 && (prev as usize) < self.servers.len() {
-                    self.servers.swap(prev as usize, i);
-                    save_servers(ctx, &self.servers);
-                }
-            }
-        }
-        let (scanning, hidden) = (ctx.lang.translate("lanServer.scanning"), ctx.lang.translate("selectServer.hiddenAddress"));
-        let title = ctx.lang.translate("multiplayer.title");
-        let servers = self.servers.clone();
-        let hide_all = ctx.options.hide_server_address;
-        let (w, ticks) = (self.base.width, self.ticks);
-        let selected = if self.selected >= 0 { Some(self.selected as usize) } else { None };
-        self.list.draw(ctx, n, n as i32 * 36, selected, &mut |ctx, i, x, y, _h| {
-            if i < servers.len() {
-                let s = &servers[i];
-                gui::draw_string(ctx, &s.name, x + 2, y + 1, 16777215);
-                gui::draw_string(ctx, "\u{a7}8Pinging is not ported", x + 2, y + 12, 8421504);
-                let addr = if !hide_all && !s.hide_address { s.ip.clone() } else { hidden.clone() };
-                gui::draw_string(ctx, &addr, x + 2, y + 12 + 11, 3158064);
-                unsafe { render_gl::gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-                ctx.bind("textures/gui/icons.png");
-                gui::draw_texture(&mut ctx.tess, 0.0, x + 205, y, 0, 176 + 5 * 8, 10, 8);
-            } else {
-                gui::draw_centered_string(ctx, &scanning, w / 2, y + 1, 16777215);
-                let dots = match ticks / 3 % 4 {
-                    1 | 3 => "o O o",
-                    2 => "o o O",
-                    _ => "O o o",
-                };
-                gui::draw_centered_string(ctx, dots, w / 2, y + 12, 8421504);
-            }
-        });
-        gui::draw_centered_string(ctx, &title, w / 2, 20, 16777215);
-        self.base.render_buttons(ctx, mouse_x, mouse_y);
-    }
-
-    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
-        for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
-            let a = self.button_clicked(ctx, id);
-            if !matches!(a, Action::None) {
-                return a;
-            }
-        }
-        Action::None
-    }
-
-    fn key_pressed(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
+    fn key_pressed_inner(&mut self, ctx: &mut Ctx, _chr: char, key: i32) -> Action {
         use crate::keys::*;
         let sel = self.selected;
         if key == 59 {
@@ -297,6 +227,148 @@ impl Screen for MultiplayerScreen {
             return self.button_clicked(ctx, 1);
         }
         Action::None
+    }
+}
+
+impl Screen for MultiplayerScreen {
+    fn repeat_events(&self) -> bool {
+        true
+    }
+
+    fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        if !self.initialized {
+            self.initialized = true;
+            self.servers = load_servers(ctx);
+            self.lan_list = Default::default();
+            match LanServerDetector::start(self.lan_list.clone(), &LanNet::from_env()) {
+                Ok(d) => self.detector = Some(d),
+                Err(e) => eprintln!("Unable to start LAN server detection: {e}"),
+            }
+            self.list = ListWidget::new(width, height, 32, height - 64, 36);
+        } else {
+            self.list.set_bounds(width, height, 32, height - 64);
+        }
+        let t = |k: &str| ctx.lang.translate(k);
+        let (w2, h) = (width / 2, height);
+        self.base.buttons.push(Button::sized(7, w2 - 154, h - 28, 70, 20, &t("selectServer.edit")));
+        self.base.buttons.push(Button::sized(2, w2 - 74, h - 28, 70, 20, &t("selectServer.delete")));
+        self.base.buttons.push(Button::sized(1, w2 - 154, h - 52, 100, 20, &t("selectServer.select")));
+        self.base.buttons.push(Button::sized(4, w2 - 50, h - 52, 100, 20, &t("selectServer.direct")));
+        self.base.buttons.push(Button::sized(3, w2 + 4 + 50, h - 52, 100, 20, &t("selectServer.add")));
+        self.base.buttons.push(Button::sized(8, w2 + 4, h - 28, 70, 20, &t("selectServer.refresh")));
+        self.base.buttons.push(Button::sized(0, w2 + 4 + 76, h - 28, 75, 20, &t("gui.cancel")));
+        let valid = self.selected >= 0 && (self.selected as usize) < self.size();
+        for id in [1, 7, 2] {
+            self.base.button(id).active = valid;
+        }
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) {
+        self.ticks += 1;
+        let mut list = self.lan_list.lock().unwrap_or_else(|e| e.into_inner());
+        if list.has_servers {
+            self.lan = list.servers().to_vec();
+            list.refresh();
+        }
+    }
+
+    fn removed(&mut self) {
+        self.detector = None;
+    }
+
+    /// `--do screen:lan` / `MC_MENU_DO=screen:lan`: select the first LAN game heard and press "Join Server" (not possible until one was heard).
+    fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
+        if what != "lan" {
+            eprintln!("[client] screen:{what}: this screen has no such step");
+            return Some(Action::None);
+        }
+        if self.lan.is_empty() {
+            return None;
+        }
+        eprintln!("[client] joining the LAN game {} ({})", self.lan[0].motd, self.lan[0].port);
+        self.selected = self.servers.len() as i32;
+        let a = self.select_server(ctx, self.servers.len());
+        self.leaving(&a);
+        Some(a)
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        let n = self.size();
+        if let Some((i, double)) = self.list.input(ctx, mouse_x, mouse_y, n, n as i32 * 36) {
+            if i < self.servers.len() + self.lan.len() {
+                let prev = self.selected;
+                self.selected = i as i32;
+                let join = true; // protocol is unknown without pinging: treated as compatible
+                let own = i < self.servers.len();
+                self.base.button(1).active = join;
+                self.base.button(7).active = own;
+                self.base.button(2).active = own;
+                if double && join {
+                    let a = self.select_server(ctx, i);
+                    self.leaving(&a);
+                    ctx.pending = Some(a);
+                } else if own && ctx.shift && prev >= 0 && (prev as usize) < self.servers.len() {
+                    self.servers.swap(prev as usize, i);
+                    save_servers(ctx, &self.servers);
+                }
+            }
+        }
+        let (scanning, hidden) = (ctx.lang.translate("lanServer.scanning"), ctx.lang.translate("selectServer.hiddenAddress"));
+        let title = ctx.lang.translate("multiplayer.title");
+        let servers = self.servers.clone();
+        let lan = self.lan.clone();
+        let lan_title = ctx.lang.translate("lanServer.title");
+        let hide_all = ctx.options.hide_server_address;
+        let (w, ticks) = (self.base.width, self.ticks);
+        let selected = if self.selected >= 0 { Some(self.selected as usize) } else { None };
+        self.list.draw(ctx, n, n as i32 * 36, selected, &mut |ctx, i, x, y, _h| {
+            if i < servers.len() {
+                let s = &servers[i];
+                gui::draw_string(ctx, &s.name, x + 2, y + 1, 16777215);
+                gui::draw_string(ctx, "\u{a7}8Pinging is not ported", x + 2, y + 12, 8421504);
+                let addr = if !hide_all && !s.hide_address { s.ip.clone() } else { hidden.clone() };
+                gui::draw_string(ctx, &addr, x + 2, y + 12 + 11, 3158064);
+                unsafe { render_gl::gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+                ctx.bind("textures/gui/icons.png");
+                gui::draw_texture(&mut ctx.tess, 0.0, x + 205, y, 0, 176 + 5 * 8, 10, 8);
+            } else if i < servers.len() + lan.len() {
+                // `renderLanServerEntry`
+                let l = &lan[i - servers.len()];
+                gui::draw_string(ctx, &lan_title, x + 2, y + 1, 16777215);
+                gui::draw_string(ctx, &l.motd, x + 2, y + 12, 8421504);
+                let addr = if !hide_all { l.port.clone() } else { hidden.clone() };
+                gui::draw_string(ctx, &addr, x + 2, y + 12 + 11, 3158064);
+            } else {
+                gui::draw_centered_string(ctx, &scanning, w / 2, y + 1, 16777215);
+                let dots = match ticks / 3 % 4 {
+                    1 | 3 => "o O o",
+                    2 => "o o O",
+                    _ => "O o o",
+                };
+                gui::draw_centered_string(ctx, dots, w / 2, y + 12, 8421504);
+            }
+        });
+        gui::draw_centered_string(ctx, &title, w / 2, 20, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
+            let a = self.button_clicked(ctx, id);
+            if !matches!(a, Action::None) {
+                self.leaving(&a);
+                return a;
+            }
+        }
+        Action::None
+    }
+
+    fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
+        let a = self.key_pressed_inner(ctx, chr, key);
+        self.leaving(&a);
+        a
     }
 
     fn confirm_result(&mut self, ctx: &mut Ctx, result: bool, id: i32) -> Action {

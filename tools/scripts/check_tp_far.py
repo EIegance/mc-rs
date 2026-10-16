@@ -2,15 +2,17 @@
 where to (`commands.tp.success.coordinates` = `Teleported %s to %.2f,%.2f,%.2f`, which the client's language loader turns into
 `%s,%s,%s`: the Doubles come out as `Double.toString`, e.g. `20000.5,80.0,-20000.5`).
 
-Two runs of the Rust client, each against a world with commands allowed (`tools/screens/build_world.py mp_net`: a stone floor around the
+Three runs of the Rust client, each against a world with commands allowed (`tools/screens/build_world.py mp_net`: a stone floor around the
 spawn, the rest generated):
-  sandbox  the single-player world (`--open play:tpfar`): `/tp NAME 20000.5 80 -20000.5` typed as a chat line
-  server   the client against our `mc_serve` bound to 127.0.0.1 (the player is made an operator on the console first)
+  integrated  the single-player world on the integrated server (`--integrated DIR`, the default way to play): `/tp NAME 20000.5 80 -20000.5`
+              typed as a chat line (the cheats world makes the owner an operator)
+  sandbox     the legacy single-player world (`--sandbox --open play:tpfar`), the same line; kept for the release that keeps `--sandbox`
+  server      the client against our `mc_serve` bound to 127.0.0.1 (the player is made an operator on the console first)
 Neither run gets any input after the chat line: the `state` / `dump` steps only read. The camera (the `pos` of both) must be at the target
 within 3 ticks of the command, the chat must have the exact line, and some ticks later the body must have fallen (it ticks: the chunk it
 stands in was loaded around the new camera; a body that waits for a chunk nobody loads stays at its y for good).
 
-Run: python -I tools/scripts/check_tp_far.py [--only sandbox,server] [--no-build]
+Run: python -I tools/scripts/check_tp_far.py [--only integrated,sandbox,server] [--no-build]
 Output: run/tp-far/<scenario>/{client.log,server.log}
 """
 import argparse
@@ -65,7 +67,7 @@ def scenario_sandbox(a, results):
     subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "mp_net", str(work / "game" / "saves" / "tpfar")], check=True)
     exe = ".exe" if os.name == "nt" else ""
     cmd = [str(ROOT / "target" / "release" / f"mc-client{exe}"), "--jar", str(ROOT / "vendor-private" / "1.6.4" / "client.jar"),
-           "--gameDir", str(work / "game"), "--username", name, "--no-tips", "--open", "play:tpfar"]
+           "--gameDir", str(work / "game"), "--username", name, "--no-tips", "--sandbox", "--open", "play:tpfar"]
     # (the sandbox has no `--do` script: `MC_SANDBOX_PLAY=tp:X,Y,Z` types the command at tick 40 and prints the camera, see game/play.rs)
     cl = Proc(cmd, work / "client.log", env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", "MC_SANDBOX_PLAY": "tp:" + ",".join(str(v) for v in TARGET)})
     try:
@@ -90,8 +92,12 @@ def scenario_sandbox(a, results):
         print("\n".join(l for l in text.splitlines() if "[CHAT]" in l))
 
 
-def scenario_server(a, results):
-    name = "McTpMp"
+def scenario_server(a, results, kind="rust"):
+    """The client against a server: `mc_serve` (`kind` rust) or the integrated server of the client itself (`integrated`: the cheats world
+    makes the owner an operator, the console is the client's stdin)."""
+    name = "McTpMp" if kind == "rust" else "McTpSp"
+    label = "server" if kind == "rust" else kind
+    a = argparse.Namespace(**{**vars(a), "server": kind})
     run = m.Run(a)
     check = lambda c, w: (print(("ok      " if c else "FAILED  ") + w), results.append(c))
     try:
@@ -99,16 +105,17 @@ def scenario_server(a, results):
         # (the cheats: `/tp` needs level 2)
         cl = run.spawn(name, "|".join(tp_steps(name, "dump")), "client.log")
         m.wait_login(run, name)
-        run.server.proc.send(f"op {name}")
+        if kind == "rust":
+            run.server.proc.send(f"op {name}")
         text = run.finish(cl, timeout=HARD_TIMEOUT)
         d = m.dumps(text)
         have = {"before", "t3", "t13", "late"} <= set(d)
-        check(have, f"server: the client printed its dumps ({sorted(d)})")
+        check(have, f"{label}: the client printed its dumps ({sorted(d)})")
         if have:
             # (the dump's pos is the eye: feet = y - 1.62)
-            check_positions(check, "server", *(d[k]["pos"] for k in ("before", "t3", "t13", "late")), yoff=1.62)
+            check_positions(check, label, *(d[k]["pos"] for k in ("before", "t3", "t13", "late")), yoff=1.62)
         want = "[CHAT] " + LINE.format(name=name)
-        check(want in text, f"server: the chat says '{want[7:]}'")
+        check(want in text, f"{label}: the chat says '{want[7:]}'")
         if want not in text:
             print("\n".join(l for l in text.splitlines() if "[CHAT]" in l))
     except m.Abort as e:
@@ -131,11 +138,11 @@ def main():
         env = testpar.cargo_env()
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "mc-server"], cwd=ROOT, env=env, check=True)
     a.no_build = True
-    names = a.only.split(",") if a.only else ["sandbox", "server"]
+    names = a.only.split(",") if a.only else ["integrated", "sandbox", "server"]
     results = []
     for n in names:
         print(f"--- {n}")
-        {"sandbox": scenario_sandbox, "server": scenario_server}[n](a, results)
+        {"sandbox": scenario_sandbox, "server": scenario_server, "integrated": lambda a, r: scenario_server(a, r, "integrated")}[n](a, results)
     bad = results.count(False)
     if bad:
         print(f"\n{bad} checks FAILED")

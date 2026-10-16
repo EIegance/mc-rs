@@ -1,0 +1,2 @@
+{"worldintegratedlan": {"level-seed": "3", "level-type": "DEFAULT", "mode": "lan", "boot": true, "client": true,
+                        "main": "oracle.IntegratedProbe", "spawn-animals": "true", "spawn-monsters": "true"}}

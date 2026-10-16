@@ -54,6 +54,15 @@ struct Shared {
     stage: Mutex<Option<String>>,
     /// Why the server ended abnormally (a failed open, a crash): the client's disconnect screen shows it.
     error: Mutex<Option<String>>,
+    /// `error` is an exception of the server thread (`MinecraftServer.run`'s `catch (Throwable)`: `onServerCrashed`), not a world that
+    /// could not be opened.
+    crashed: AtomicBool,
+    /// The client's "Open to LAN" (`IntegratedServer.publish(mode, allowCommands)` is a call on the client thread in vanilla): the
+    /// request waits for the server thread's next pass (it is served while the game is paused too), the answer is the port or none.
+    publish_request: Mutex<Option<(i32, bool)>>,
+    publish_result: Mutex<Option<Option<String>>>,
+    /// `IntegratedServer.isPublished()`: the game is open to the LAN (the client no longer pauses it).
+    published: AtomicBool,
 }
 
 /// The connection between the client and the integrated server. Cloning shares it (the client keeps one end, the server
@@ -89,6 +98,23 @@ impl MemoryPipe {
     /// Client: everything the server has sent so far, in order.
     pub fn recv_all(&self) -> Vec<Vec<u8>> {
         lock(&self.0.to_client).drain(..).collect()
+    }
+
+    /// Client: `IntegratedServer.publish(defaultGameMode, allowCommands)` (the "Open to LAN" screen): asks the server thread, which
+    /// answers through [`MemoryPipe::take_publish_result`] (the port, or `None`: "commands.publish.failed").
+    pub fn publish(&self, game_mode: i32, allow_commands: bool) {
+        *lock(&self.0.publish_result) = None;
+        *lock(&self.0.publish_request) = Some((game_mode, allow_commands));
+    }
+
+    /// Client: the answer to [`MemoryPipe::publish`], once, when the server has made it.
+    pub fn take_publish_result(&self) -> Option<Option<String>> {
+        lock(&self.0.publish_result).take()
+    }
+
+    /// Client: `IntegratedServer.isPublished()`.
+    pub fn is_published(&self) -> bool {
+        self.0.published.load(Ordering::SeqCst)
     }
 
     /// Client: `LocalConnection.setPaused` (the game loop: a pausing screen in single-player, not published).
@@ -135,12 +161,32 @@ impl MemoryPipe {
         lock(&self.0.error).clone()
     }
 
+    /// Client: the server thread ended with an exception (`MinecraftServer.onServerCrashed`: `Minecraft.integratedServerCrashed`), not
+    /// because the world could not be opened.
+    pub fn crashed(&self) -> bool {
+        self.0.crashed.load(Ordering::SeqCst)
+    }
+
     fn set_stage(&self, stage: Option<&str>) {
         *lock(&self.0.stage) = stage.map(str::to_string);
     }
 
     fn fail(&self, message: String) {
         *lock(&self.0.error) = Some(message);
+    }
+
+    /// `fail` for an exception of the thread (a panic).
+    fn fail_crash(&self, message: String) {
+        self.0.crashed.store(true, Ordering::SeqCst);
+        self.fail(message);
+    }
+
+    fn take_publish(&self) -> Option<(i32, bool)> {
+        lock(&self.0.publish_request).take()
+    }
+
+    fn set_publish_result(&self, port: Option<String>) {
+        *lock(&self.0.publish_result) = Some(port);
     }
 
     fn take_login(&self) -> Option<String> {
@@ -309,7 +355,13 @@ impl Link {
             self.conn = Some(net.players[idx].conn);
             self.buf.clear();
         }
-        // (`ListenThread.tick()` of a published game: LAN is not ported yet)
+        // `ListenThread.tick()` of a published game: the pending connections' login, the sockets' players' packets (queued for this tick)
+        if let Some(lan) = server.net().lan.clone() {
+            let tick = server.net().ticks;
+            if let Some(listener) = lan.borrow_mut().listener.as_mut() {
+                listener.poll_at(server, tick);
+            }
+        }
         for chunk in self.pipe.take_client_bytes() {
             self.buf.extend_from_slice(&chunk);
         }
@@ -337,6 +389,16 @@ impl Link {
     /// The tick's end: what the connection was sent goes into the pipe (and a player who left is let go of: its last packets,
     /// then the pipe reads as closed).
     fn flush(&mut self, server: &mut Server) {
+        self.flush_owner(server);
+        // (the players on the LAN sockets: what the tick sent them goes out now)
+        if let Some(lan) = server.net().lan.clone() {
+            if let Some(listener) = lan.borrow_mut().listener.as_mut() {
+                listener.flush(server);
+            }
+        }
+    }
+
+    fn flush_owner(&mut self, server: &mut Server) {
         let Some(conn) = self.conn else { return };
         let net = server.net();
         let mut out = Vec::new();
@@ -379,11 +441,13 @@ pub struct IntegratedConfig {
     pub owner: String,
     /// Run on the `Net` after the defaults (the game mode and hardcore of the level), before the first save: ops, rules ...
     pub setup: Option<Setup>,
+    /// The interface Open to LAN uses (tests: the loopback); `None`: `MC_LAN_HOST` or vanilla's every interface.
+    pub lan_net: Option<crate::lan::LanNet>,
 }
 
 impl IntegratedConfig {
     pub fn new(host: HostConfig, owner: &str) -> Self {
-        IntegratedConfig { host, owner: owner.to_string(), setup: None }
+        IntegratedConfig { host, owner: owner.to_string(), setup: None, lan_net: None }
     }
 }
 
@@ -451,7 +515,7 @@ impl IntegratedServer {
     /// hook there), then the stage is cleared.
     pub fn open(cfg: IntegratedConfig, pipe: MemoryPipe) -> Result<IntegratedServer, String> {
         pipe.set_stage(Some("menu.loadingLevel"));
-        let IntegratedConfig { host, owner, setup } = cfg;
+        let IntegratedConfig { host, owner, setup, lan_net } = cfg;
         let opened = Host::open_integrated(host, |net, level| {
             net.default_game_mode = level.game_type;
             net.hardcore = level.hardcore;
@@ -462,15 +526,22 @@ impl IntegratedServer {
         pipe.set_stage(None);
         let mut opened = opened?;
         apply_rules(&mut opened, &owner);
-        Ok(Self::from_host(opened, pipe, &owner))
+        let mut server = Self::from_host(opened, pipe, &owner);
+        if let (Some(n), Some(lan)) = (lan_net, server.host.server.net().lan.clone()) {
+            lan.borrow_mut().net = n;
+        }
+        Ok(server)
     }
 
     /// Wraps an open [`Host`] (the tests build theirs). Network mode is on: packets go to the outboxes the pipe flushes.
     pub fn from_host(mut host: Host, pipe: MemoryPipe, owner: &str) -> IntegratedServer {
+        let motd = format!("{owner} - {}", host.level.level_name);
         let net = host.server.net();
         net.net_mode = true;
         net.track_connection_losses = true;
         net.memory_connections = true;
+        // (`IntegratedServer.init`: `setMotd(username + " - " + world name)`; `publish` opens the listener and the pinger later)
+        net.lan = Some(std::rc::Rc::new(std::cell::RefCell::new(crate::lan::LanHost::new(&motd))));
         IntegratedServer {
             host,
             link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new(), unported_seen: Default::default() },
@@ -497,6 +568,7 @@ impl IntegratedServer {
     /// game skips `MinecraftServer.tick()` (no world tick, no `ticks++`, no packets handled). Otherwise one tick with the
     /// connection phase inside it, then the outbox goes into the pipe.
     pub fn tick(&mut self) {
+        self.serve_publish();
         let was = self.paused;
         self.paused = self.is_paused();
         if !was && self.paused {
@@ -509,6 +581,10 @@ impl IntegratedServer {
         }
         let Self { host, link, .. } = self;
         let stop = host.tick_with(|server| link.connection_phase(server));
+        // (`/publish` published the game inside the tick: the client's `isPublished()` reads the same flag)
+        if host.server.net().lan.as_ref().is_some_and(|l| l.borrow().published) {
+            link.pipe.0.published.store(true, Ordering::SeqCst);
+        }
         // `deleteWorldAndStop` (the owner died in a hardcore world): the world's folder is deleted, nothing is saved from then on
         if host.server.net().delete_world_requested && host.dir.exists() {
             eprintln!("Deleting the world {}", host.dir.display());
@@ -524,6 +600,19 @@ impl IntegratedServer {
             link.pipe.request_stop();
         }
         link.flush(&mut host.server);
+    }
+
+    /// The client's "Open to LAN" (`publish`), run on this thread: the screen that asked has paused the game, so this is not behind the
+    /// pause check. The answer (and `isPublished`) go back through the pipe.
+    pub fn serve_publish(&mut self) {
+        let Some((mode, cheats)) = self.link.pipe.take_publish() else { return };
+        let net = self.host.server.net();
+        let lan = net.lan.clone().expect("an integrated server has its LAN host");
+        let port = lan.borrow_mut().publish(net, mode, cheats);
+        if lan.borrow().published {
+            self.link.pipe.0.published.store(true, Ordering::SeqCst);
+        }
+        self.link.pipe.set_publish_result(port);
     }
 
     /// One `IntegratedServer.tick()` and the end of a run-loop pass (`loading = true`), without a thread: the deterministic mode.
@@ -542,6 +631,10 @@ impl IntegratedServer {
         link.flush(&mut host.server);
         eprintln!("Saving worlds");
         host.shutdown();
+        // (`shutdown`: the connection listener closes, then the pinger is interrupted)
+        if let Some(lan) = host.server.net().lan.clone() {
+            lan.borrow_mut().close();
+        }
         link.pipe.0.server_closed.store(true, Ordering::SeqCst);
     }
 
@@ -563,7 +656,7 @@ impl IntegratedServer {
             Err(payload) => {
                 let message = crate::crash::payload_message(&*payload);
                 self.host.crash(payload);
-                self.link.pipe.fail(message.clone());
+                self.link.pipe.fail_crash(message.clone());
                 // (what the world still had for the client)
                 let Self { host, link, .. } = self;
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.flush(&mut host.server)));
@@ -606,7 +699,7 @@ impl IntegratedServer {
                     Err(payload) => {
                         let message = crate::crash::payload_message(&*payload);
                         pipe.set_stage(None);
-                        pipe.fail(message.clone());
+                        pipe.fail_crash(message.clone());
                         Err(message)
                     }
                 }
@@ -931,6 +1024,117 @@ mod tests {
         assert!(!got.contains(&252) && !got.contains(&253));
     }
 
+    /// A server whose Open to LAN has no sockets (the answer is a fixed port).
+    fn open_stubbed(dir: &Path) -> IntegratedServer {
+        let mut s = open(dir);
+        s.host.server.net().lan = Some(std::rc::Rc::new(std::cell::RefCell::new(crate::lan::LanHost::stub("steve - integratedworld", 25999))));
+        s
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect()
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn the_motd_of_the_lan_game_is_the_owner_and_the_world() {
+        // `IntegratedServer.init`: `setMotd(getUsername() + " - " + worlds[0].getData().getName())`; `publish` sends `getServerMotd()`
+        let tmp = Temp::new("lan-motd");
+        let mut s = open(tmp.0.as_path());
+        let lan = s.host.server.net().lan.clone().expect("an integrated server has its LAN host");
+        assert_eq!(lan.borrow().motd, "steve - integratedworld");
+        assert!(!lan.borrow().published);
+    }
+
+    #[test]
+    fn a_publish_request_is_served_while_the_game_is_paused() {
+        // the Open to LAN screen pauses the game: the server thread answers anyway (`publish` is a call on the client thread in vanilla)
+        let tmp = Temp::new("lan-paused");
+        let mut s = open_stubbed(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.set_paused(true);
+        s.step();
+        assert_eq!(s.pause_saves, 1);
+        let ticks = s.ticks();
+        assert!(!pipe.is_published());
+        pipe.publish(2, true);
+        s.step();
+        assert_eq!(s.ticks(), ticks, "the game is still paused: no tick");
+        assert_eq!(pipe.take_publish_result(), Some(Some("25999".to_string())));
+        assert_eq!(pipe.take_publish_result(), None, "answered once");
+        assert!(pipe.is_published());
+        let net = s.host.server.net();
+        assert_eq!((net.pm_default_game_mode, net.allow_commands), (Some(2), true), "what the joiners get");
+        assert!(net.is_op("alex"), "`allowCommands` makes everyone an operator");
+    }
+
+    #[test]
+    fn a_new_publish_request_drops_the_answer_nobody_read() {
+        let tmp = Temp::new("lan-stale");
+        let mut s = open_stubbed(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.publish(1, false);
+        s.step();
+        pipe.publish(2, true);
+        assert_eq!(pipe.take_publish_result(), None, "the first answer is not the second request's");
+        s.step();
+        assert_eq!(pipe.take_publish_result(), Some(Some("25999".to_string())));
+    }
+
+    #[test]
+    fn a_publish_that_cannot_open_its_listener_answers_none_and_changes_nothing() {
+        // `getPort()` throws before `published` is set: `publish` answers null ("commands.publish.failed")
+        let tmp = Temp::new("lan-fail");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        let lan = s.host.server.net().lan.clone().unwrap();
+        // (a documentation address: no interface of this machine has it, the bind fails)
+        lan.borrow_mut().net = crate::lan::LanNet { host: Some(std::net::Ipv4Addr::new(203, 0, 113, 1)) };
+        pipe.publish(1, true);
+        s.step();
+        assert_eq!(pipe.take_publish_result(), Some(None));
+        assert!(!pipe.is_published() && !lan.borrow().published);
+        let net = s.host.server.net();
+        assert_eq!((net.pm_default_game_mode, net.allow_commands), (None, false));
+    }
+
+    #[test]
+    fn the_publish_command_answers_with_the_port_and_publishes_in_survival_without_cheats() {
+        // `PublishCommand.run`: `publish(SURVIVAL, false)`, `sendSuccess(source, "commands.publish.started", port)`; an operator's command only
+        let tmp = Temp::new("lan-command");
+        let mut s = open_stubbed(&tmp.0);
+        s.host.server.net().cheats = true;
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.recv_all();
+        pipe.send(frame(&mc_net::packets_gen::ChatMessage { message: mc_net::JString::from("/publish"), system: false }));
+        s.step();
+        let got = pipe.recv_all().concat();
+        assert!(contains(&got, &utf16("commands.publish.started")) && contains(&got, &utf16("25999")), "the reply names the key and the port");
+        assert!(pipe.is_published(), "a command publishes for the client's `isPublished()` too");
+        let net = s.host.server.net();
+        assert_eq!((net.pm_default_game_mode, net.allow_commands), (Some(0), false));
+    }
+
+    #[test]
+    fn the_publish_command_is_for_operators() {
+        let tmp = Temp::new("lan-command-locked");
+        let mut s = open_stubbed(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.send(frame(&mc_net::packets_gen::ChatMessage { message: mc_net::JString::from("/publish"), system: false }));
+        s.step();
+        assert!(!pipe.is_published(), "no cheats: the owner is no operator");
+        assert_eq!(s.host.server.net().pm_default_game_mode, None);
+    }
+
     #[test]
     fn the_connection_phase_follows_the_worlds_of_its_tick() {
         // a player made in tick 2 is not ticked as an entity in it: the worlds tick first, the connection afterwards
@@ -1218,6 +1422,8 @@ mod tests {
         let pipe = handle.pipe.clone();
         let err = handle.join().unwrap_err();
         assert!(err.contains("world directory"), "{err}");
+        // (an exception of the thread, as vanilla's `MinecraftServer.run` catches it: the client's `crashed`)
+        assert!(pipe.crashed());
         assert!(pipe.is_finished());
         assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(!pipe.is_ready());
@@ -1246,8 +1452,12 @@ mod tests {
         let mut cfg = config(&tmp.0);
         cfg.setup = Some(Box::new(|net, _| net.test_panic_tick = Some(3)));
         let handle = IntegratedServer::spawn(cfg);
+        let pipe = handle.pipe.clone();
         let err = handle.join().unwrap_err();
         assert!(err.contains("tick 3 panics"), "{err}");
+        // `MinecraftServer.onServerCrashed` -> `Minecraft.integratedServerCrashed`: the client's game crashes (it exits)
+        assert!(pipe.crashed());
+        assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(tmp.0.join("crash-reports").is_dir(), "the crash report");
         assert!(tmp.0.join("world").join("level.dat").exists());
     }

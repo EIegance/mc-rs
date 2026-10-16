@@ -40,6 +40,7 @@ mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
 mod keys;
+mod lan_screen;
 mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
@@ -145,6 +146,10 @@ pub struct Ctx {
     pub chat: std::rc::Rc<std::cell::RefCell<chat::ChatGui>>,
     /// The world is a server's (`!isIntegratedServerRunning()`): the game menu says "Disconnect".
     pub multiplayer: bool,
+    /// The game is on the integrated server (`isSingleplayer()` with a server of its own): the game menu's "Open to LAN" works.
+    pub integrated: bool,
+    /// `IntegratedServer.isPublished()`: the game is open to the LAN (the game menu's button is off, the game never pauses).
+    pub lan_published: bool,
     /// The F3 frame / tick / chunk-update counters and the F6 overlay (`debug_info`).
     pub perf: debug_info::Perf,
 }
@@ -475,8 +480,9 @@ struct App {
     /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
     /// (like a `--do shot:` step, which only server games have), in order.
     shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
-    /// `--integrated DIR`: single-player goes through the integrated server (`Minecraft.startGame`) instead of the sandbox; the world
-    /// of DIR opens at start, the single-player menu's worlds as well. (The sandbox stays the default until the switch.)
+    /// Single-player goes through the integrated server (`Minecraft.startGame`): the default. `--sandbox` (or an `MC_SANDBOX_*` demo mode)
+    /// keeps the legacy sandbox (D58b) for one release. `--integrated DIR` opens the world of DIR at start (the single-player menu's
+    /// worlds go through the server either way).
     integrated_mode: bool,
     integrated_open: Option<PathBuf>,
     /// `Minecraft.server` and the connection being made to it.
@@ -486,6 +492,9 @@ struct App {
     /// `MC_STDIN_CHAT=1` (test runs, non-vanilla): every line of stdin is a chat line of the player once it stands in the world
     /// ("give X 4 64" is "/give X 4 64"): the harness's console, for the single-player checks.
     stdin_chat: Option<std::sync::mpsc::Receiver<String>>,
+    /// `MC_MENU_DO=screen:WHAT|...` (test runs, non-vanilla): clicks on the menu screens before any game (the multiplayer screen's LAN
+    /// entry), one step per frame, a step that is not possible yet is tried again.
+    menu_script: std::collections::VecDeque<String>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -616,7 +625,8 @@ impl App {
                     worlds::WorldStart::Create(settings) => {
                         // `startGame(folder, name, settings)` for a new world: the folder is generated and saved first (the spawn area,
                         // `level.dat` with the settings), then the integrated server opens it like any save
-                        let title = ctx.lang.translate("menu.generatingLevel");
+                        // (vanilla shows `menu.loadingLevel` for a new world as well: `menu.generatingLevel` is never used)
+                        let title = ctx.lang.translate("menu.loadingLevel");
                         let saves = worlds::saves_dir(ctx);
                         self.integrated_create = Some((saves.join(&settings.folder), settings.name.clone()));
                         self.loading = Some(world_load::start_create_only(saves, settings));
@@ -665,6 +675,7 @@ impl App {
                 self.handle(Action::Open(Box::new(screen)), event_loop);
             }
             Action::JoinRemote(remote, info) => self.join_remote(remote, info),
+            Action::LeftRemote(net_client::Failure::Crashed(message)) => self.game_crashed(&message),
             Action::LeftRemote(failure) => {
                 // handleDisconnect / onDisconnect: the world goes, then the message over the server list over the title
                 self.leave_world();
@@ -681,10 +692,19 @@ impl App {
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
                 ctx.multiplayer = false;
+                ctx.integrated = false;
+                ctx.lan_published = false;
                 ctx.chat.borrow_mut().clear();
                 ctx.world_hardcore = false;
                 self.set_grab(false);
                 self.open_title();
+            }
+            Action::PublishLan(mode, cheats) => {
+                // `OpenToLanScreen`: `openScreen(null)`, then `getServer().publish(mode, cheats)` and the chat line with its answer
+                self.resume();
+                if let Some(i) = self.integrated.as_mut() {
+                    i.publish(mode, cheats);
+                }
             }
             Action::Quit => event_loop.exit(),
         }
@@ -704,6 +724,8 @@ impl App {
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
         ctx.multiplayer = self.integrated.is_none();
+        ctx.integrated = self.integrated.is_some();
+        ctx.lan_published = false;
         if let Some(i) = self.integrated.as_mut() {
             i.joined = true;
         }
@@ -738,6 +760,8 @@ impl App {
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.in_world = false;
             ctx.multiplayer = false;
+            ctx.integrated = false;
+            ctx.lan_published = false;
             ctx.world_hardcore = false;
             ctx.chat.borrow_mut().clear();
         }
@@ -1127,6 +1151,8 @@ impl App {
         }
         self.poll_remote(event_loop);
         self.poll_integrated(event_loop);
+        self.poll_publish();
+        self.run_menu_script(event_loop);
         self.poll_loading(event_loop);
         self.sync_options();
     }
@@ -1465,6 +1491,18 @@ impl App {
                 eprintln!("[client] left the world");
                 event_loop.exit();
             }
+            // screen:WHAT: a click on a button of the open screen by name (the game menu's `lan`, the Open to LAN screen's `mode`, `cheats`,
+            // `start`): the harness's mouse
+            "screen" => {
+                if let (Some(ctx), Some(s)) = (self.ctx.as_mut(), self.stack.last_mut()) {
+                    match s.script_screen(ctx, arg) {
+                        Some(a) => self.handle(a, event_loop),
+                        None => self.script.push_front(step.clone()),
+                    }
+                } else {
+                    eprintln!("[client] screen:{arg}: no screen is open");
+                }
+            }
             // time: the client world's tick count (it stands still while the game is paused)
             "time" => {
                 if let Some(g) = self.game.as_ref() {
@@ -1662,7 +1700,9 @@ impl App {
     /// of our own (the sandbox, or the integrated server's) stops the world. The inventories, the chat and the sleep screen do not,
     /// and a server game never pauses.
     fn game_paused(&self) -> bool {
-        self.game.as_ref().is_some_and(|g| !g.is_remote() || self.integrated_running()) && self.stack.last().is_some_and(|s| s.pauses_game())
+        self.game.as_ref().is_some_and(|g| !g.is_remote() || self.integrated_running())
+            && self.stack.last().is_some_and(|s| s.pauses_game())
+            && !self.integrated.as_ref().is_some_and(|i| i.is_published())
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1721,18 +1761,22 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>: Create New World with default settings and this seed
+                // new:<seed>[:cheats]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
-                let folder = format!("Preview {}", &o[4..]);
+                let (seed, cheats) = match o[4..].strip_suffix(":cheats") {
+                    Some(seed) => (seed, true),
+                    None => (&o[4..], false),
+                };
+                let folder = format!("Preview {seed}");
                 let _ = std::fs::remove_dir_all(saves.join(&folder));
                 Action::StartWorld(worlds::WorldStart::Create(worlds::CreateSettings {
                     folder: folder.clone(),
                     name: folder,
-                    seed: o[4..].parse().unwrap_or(0),
+                    seed: seed.parse().unwrap_or(0),
                     game_type: 0,
                     hardcore: false,
                     structures: true,
-                    allow_commands: false,
+                    allow_commands: cheats,
                     bonus_chest: false,
                     generator: 0,
                     generator_options: String::new(),
@@ -1992,6 +2036,8 @@ impl ApplicationHandler for App {
             chat: Default::default(),
             perf: debug_info::Perf::new(),
             multiplayer: false,
+            integrated: false,
+            lan_published: false,
         };
         ctx.set_language(&language);
         if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
@@ -2164,7 +2210,7 @@ fn main() {
     let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok(),
+        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok() || std::env::var("MC_REMOTE_PLAY").is_ok(),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     let setup = skins::Setup {
@@ -2173,6 +2219,14 @@ fn main() {
         cape: arg("--cape").map(PathBuf::from),
         pack: arg("--resourcepack").map(PathBuf::from),
     };
+    // The legacy sandbox: `--sandbox`, or one of the `MC_SANDBOX_*` demo / script modes or `--gui` container demos (they build things in
+    // the sandbox's own world and drive its body; `--gui chat` is for server games)
+    let sandbox = args.iter().any(|a| a == "--sandbox")
+        || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("MC_SANDBOX_"))
+        || arg("--gui").is_some_and(|g| !g.starts_with("chat"));
+    if sandbox {
+        eprintln!("[client] single-player runs in the legacy sandbox (--sandbox / MC_SANDBOX_* / --gui), not on the integrated server");
+    }
     let mut app = App {
         jar: jar.into(),
         setup,
@@ -2202,7 +2256,14 @@ fn main() {
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         connect: arg("--connect"),
         say: arg("--say"),
-        script: arg("--do").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
+        // (`--do @FILE`: the steps are in a file, separated by `|` or lines: a long script does not fit the command line)
+        script: arg("--do")
+            .map(|d| match d.strip_prefix('@') {
+                Some(file) => std::fs::read_to_string(file).unwrap_or_else(|e| fatal(&format!("{file}: {e}"))),
+                None => d,
+            })
+            .map(|d| d.split(['|', '\n']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default(),
         script_wait: 0,
         script_shot: None,
         walk: arg("--walk").and_then(|n| n.parse().ok()),
@@ -2212,12 +2273,13 @@ fn main() {
         last_sync: None,
         bg,
         paused: false,
-        integrated_mode: arg("--integrated").is_some(),
-        // (`--integrated` alone: the mode only, the single-player menu or `--open play:FOLDER` starts the world)
+        integrated_mode: !sandbox,
+        // (`--integrated` alone: the default mode, the single-player menu or `--open play:FOLDER` starts the world)
         integrated_open: arg("--integrated").filter(|v| !v.starts_with("--")).map(PathBuf::from),
         integrated: None,
         integrated_create: None,
         stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
+        menu_script: std::env::var("MC_MENU_DO").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
             .unwrap_or_default(),

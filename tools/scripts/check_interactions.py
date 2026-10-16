@@ -1,12 +1,18 @@
-"""Scripted check of the item interactions in the sandbox (D207): the drop key, picking up in every game mode, experience orbs in
-creative and the middle click (`Minecraft.doPick`). The server game's side is `check_multiplayer_net.py --only drop,dropcreative,xp,pick`.
+"""Scripted check of the item interactions (D207): the drop key, picking up in every game mode, experience orbs in creative and the middle
+click (`Minecraft.doPick`).
 
-    python -I tools/scripts/check_interactions.py [--no-build]
+    python -I tools/scripts/check_interactions.py [--no-build] [--sandbox]
 
-Runs `MC_SANDBOX_PLAY=drop|drop:all:creative|xp|pick|pick:creative` (crates/client/src/game/play_items.rs) in a fresh world and reads
-its `[hands]` lines. The throw of the drop key is re-derived here from `PlayerEntity.dropItem(stack, false)` and `java.util.Random`
-(the body's Random is pinned to seed 1234 by the script): the item is made 0.3 below the eyes, with 0.3 along the look direction plus
-the scatter of three `nextFloat` draws.
+Single player is the integrated server (slice 1.6), so the default runs the scenarios of `check_multiplayer_net.py --server integrated`:
+`drop` (the key throws one item / `dropcreative` in creative), `xp` (the orbs of two bottles are absorbed and announced), `pick` (the middle
+click in creative). The client is the server there; the numbers are the server's: the item flies where the player looks and comes back after
+its delay, the orbs add up to the experience the client shows, the middle click's item reaches the server's window (a second session).
+
+`--sandbox` is the legacy sandbox variant: it runs `MC_SANDBOX_PLAY=drop|drop:all:creative|xp|pick|pick:creative`
+(crates/client/src/game/play_items.rs) in a fresh world and reads its `[hands]` lines. The throw of the drop key is re-derived here from
+`PlayerEntity.dropItem(stack, false)` and `java.util.Random` (the body's Random is pinned to seed 1234 by the script): the item is made 0.3
+below the eyes, with 0.3 along the look direction plus the scatter of three `nextFloat` draws. (The server's Random cannot be pinned; the
+same formula is the server's `drop_item`, which the pickup oracles cover.)
 """
 import math
 import os
@@ -69,7 +75,7 @@ def run_mode(exe, jar, mode):
     shutil.rmtree(game, ignore_errors=True)
     game.mkdir(parents=True)
     env = dict(os.environ, MC_SANDBOX_PLAY=mode, MC_SOUND="null", MC_SOUND_LOG="1", MC_BG_FPS="30", MC_NO_FOCUS="1")
-    cmd = [str(exe), "--jar", str(jar), "--gameDir", str(game), "--open", "new:42", "--screenshot", str(game / "a.png"), "--frames", "100000", "--no-tips"]
+    cmd = [str(exe), "--jar", str(jar), "--gameDir", str(game), "--sandbox", "--open", "new:42", "--screenshot", str(game / "a.png"), "--frames", "100000", "--no-tips"]
     t = time.time()
     p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
     print(f"--- {mode}: exit {p.returncode} after {time.time() - t:.0f} s")
@@ -141,6 +147,12 @@ def main():
     if "--no-build" not in sys.argv:
         env = testpar.cargo_env()
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"], cwd=ROOT, env=env, check=True)
+    if "--sandbox" not in sys.argv:
+        # the integrated server's scenarios (the numbers are the server's)
+        cmd = [sys.executable, "-I", str(ROOT / "tools" / "scripts" / "check_multiplayer_net.py"), "--server", "integrated", "--only", "drop,dropcreative,xp,pick", "--no-build"]
+        code = subprocess.run(cmd, cwd=ROOT).returncode
+        print("interaction checks passed (integrated server)" if code == 0 else "interaction checks FAILED (integrated server)")
+        return code
     for f in (exe, jar):
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
