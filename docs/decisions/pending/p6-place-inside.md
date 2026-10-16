@@ -30,6 +30,11 @@ constructors, and mobs have no flag), rejected for this slice: the explicit kind
 (`placeinside_matches_oracle`, 30 ticks, every tick's packets and estates identical). Before the crystal change it
 failed at tick 12 with the packets differing (block change of the stone against air).
 
-**Open.** Mobs whose `blocksBuilding` vanilla sets through `LivingEntity` are all `PathMob`/`Bat`/`Player` in the port
+**Mutants** (`tests/mutants/p6_place_inside.py`, `remote.py mutate -n 2 --vm gcp`, 3 mutants): the crystal dropped from
+the list KILLED; `blocks_building = false` in `CrystalEntity::new` SURVIVED (the flag is not read by the port: it is dead
+state, the explicit kind list decides); removing `id != ignore` SURVIVED (equivalent on the current call paths: the placing
+player is taken out of the entity map during packet handling and the sandbox body is never in it).
+
+**Open.** No client unit test (no client placement prediction exists in a server game). Mobs whose `blocksBuilding` vanilla sets through `LivingEntity` are all `PathMob`/`Bat`/`Player` in the port
 (checked against the vanilla `blocksBuilding` assignments: LivingEntity, EnderCrystal, FallingBlock, PrimedTnt,
 Boat, Minecart). Not exercised: a dragon, a squid, a villager inside a placement.
