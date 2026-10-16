@@ -630,7 +630,7 @@ impl Remote {
             62 => {
                 // SoundEventPacket: the place is in eighths (`x / 8.0F`), the pitch in 63rds (`pitch / 63.0F`)
                 let p: mc_net::packets_gen::SoundEvent = raw.parse();
-                ev.push(Event::Sound { name: p.name.to_string(), x: (p.x as f32 / 8.0f32) as f64, y: (p.y as f32 / 8.0f32) as f64, z: (p.z as f32 / 8.0f32) as f64, volume: p.volume, pitch: p.pitch as f32 / 63.0f32 });
+                ev.push(Event::Sound { name: p.name.to_string(), x: (p.x as f32 / 8.0f32) as f64, y: (p.y as f32 / 8.0f32) as f64, z: (p.z as f32 / 8.0f32) as f64, volume: p.volume, pitch: named_sound_pitch(p.pitch) });
             }
             63 => {
                 let p: Particle = raw.parse();
@@ -896,9 +896,22 @@ fn explosion_event(p: &mc_net::packets::Explosion, world: &mut World) -> Event {
     Event::Explosion { x: p.x, y: p.y, z: p.z, power: p.power, blocks, velocity: (p.playerVelocityX, p.playerVelocityY, p.playerVelocityZ) }
 }
 
+/// `SoundEventPacket.getPitch`: the pitch byte the server wrote as `(int)(pitch * 63.0F)`, read back as `pitch / 63.0F`.
+fn named_sound_pitch(byte: i32) -> f32 {
+    byte as f32 / 63.0f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_sound_pitch_is_read_as_a_63rd() {
+        // the button press at 0.6 is written as 37 (0.6F * 63 = 37.8, truncated), the release at 0.5 as 31
+        assert_eq!(named_sound_pitch(37), 37.0f32 / 63.0f32);
+        assert_eq!(named_sound_pitch(31), 31.0f32 / 63.0f32);
+        assert_eq!(named_sound_pitch(0), 0.0);
+    }
 
     /// Packet 60 as the server writes it (offsets from the blast's cell) read back: the cells that go are the server's, and a
     /// stone block a cell-offset away from them stays (D204: the cell was added twice).

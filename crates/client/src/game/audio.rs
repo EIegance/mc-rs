@@ -292,7 +292,7 @@ mod tests {
 
     fn engine() -> SoundEngine {
         let d = tempfile::tempdir().unwrap().keep();
-        for f in ["sound/random/door_open.ogg", "sound/random/door_close.ogg", "sound/dig/stone1.ogg", "sound/step/stone1.ogg", "sound/random/click.ogg", "records/cat.ogg", "sound/random/pop.ogg"] {
+        for f in ["sound/random/door_open.ogg", "sound/random/door_close.ogg", "sound/dig/stone1.ogg", "sound/step/stone1.ogg", "sound/random/click.ogg", "records/cat.ogg", "sound/random/pop.ogg", "sound/random/fizz.ogg"] {
             let p = d.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"x").unwrap();
@@ -319,6 +319,22 @@ mod tests {
         assert_eq!(e.log[2].pos, Some([1.5, 2.5, 3.5]));
         assert_eq!(names[3].0, "cat");
         assert_eq!(names[4], ("random.pop", 0.2));
+    }
+
+    #[test]
+    fn a_fire_put_out_is_the_fizz_of_world_event_1004() {
+        // WorldRenderer.doEvent 1004: playSound(x + 0.5F, y + 0.5F, z + 0.5F, "random.fizz", 0.5F, 2.6F + (r - r) * 0.8F); the
+        // pitch is clamped to paulscode's [0.5, 2.0] (Source.setPitch), so every fizz is at 2.0
+        let mut e = engine();
+        let rng = JavaRandom::new(9);
+        let expect = JavaRandom::new(9);
+        let raw = 2.6f32 + (expect.next_float() - expect.next_float()) * 0.8f32;
+        play_event(&mut e, (0.0, 0.0, 0.0), &EntityEvent::WorldEvent { event: 1004, x: 1, y: 2, z: 3, data: 0, except: None }, &rng);
+        let p = e.log.last().expect("the fizz");
+        assert_eq!((p.name.as_str(), p.volume), ("random.fizz", 0.5));
+        assert_eq!(p.pitch, raw.clamp(0.5, 2.0));
+        assert_eq!(p.pitch, 2.0, "2.6 +- 0.8 is above paulscode's ceiling");
+        assert_eq!(p.pos, Some([1.5, 2.5, 3.5]));
     }
 
     #[test]

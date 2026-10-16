@@ -60,7 +60,10 @@ impl World {
                 it.base.velocity_y = 0.2f32 as f64;
                 it.base.velocity_x = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
                 it.base.velocity_z = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
-                it.random.next_float(); // the fizz sound's pitch
+                // `playSound("random.fizz", 0.4F, 2.0F + nextFloat() * 0.4F)`: `World.playSound(entity, ...)` at `y - yOffset`
+                let pitch = 2.0f32 + it.random.next_float() * 0.4f32;
+                let (sx, sy, sz) = (it.base.x, it.base.y - it.base.eye_height as f64, it.base.z);
+                self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.4f32, pitch, except: None });
             }
             // (`!world.isMultiplayer`: a client that has the items from a server does not merge them)
             if !self.empty_for_missing {
