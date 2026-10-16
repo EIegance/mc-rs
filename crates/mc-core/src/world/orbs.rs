@@ -9,6 +9,30 @@ use crate::entity::{Entity, PlayerEntity, XpOrbEntity};
 use crate::math_helper::floor_d;
 
 impl World {
+    /// What `Entity.move` did to an orb on the way (as `item_move_after`): true when its tick ends (the end portal).
+    pub(super) fn orb_move_after(&mut self, o: &mut XpOrbEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
+        for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                // PortalBlock.onEntityCollision
+                o.base.on_portal_block_collision(lx, lz);
+                continue;
+            }
+            if op == crate::entity::HazardOp::EndPortal {
+                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the orb goes to the overworld's spawn,
+                // elsewhere to the End (the rest of this object's tick is thrown away)
+                self.queue_end_portal_change(Entity::XpOrb(o.clone()));
+                o.base.removed = true;
+                return true;
+            }
+            super::items::small_take_damage(&mut o.base, &mut o.health, 1.0);
+        }
+        if fizz {
+            let pitch = 1.6f32 + (o.random.next_float() - o.random.next_float()) * 0.4f32;
+            self.orb_sound(o, "random.fizz", 0.7f32, pitch);
+        }
+        false
+    }
+
     /// `ExperienceOrbEntity.tick`.
     pub(super) fn orb_tick(&mut self, o: &mut XpOrbEntity) {
         let (lx, lz) = (o.base.x, o.base.z);
@@ -64,24 +88,8 @@ impl World {
         }
         let (vx, vy, vz) = (o.base.velocity_x, o.base.velocity_y, o.base.velocity_z);
         let (damage, fizz) = self.move_entity_ex(&mut o.base, vx, vy, vz, false, true);
-        for op in damage {
-            if op == crate::entity::HazardOp::Portal {
-                // PortalBlock.onEntityCollision
-                o.base.on_portal_block_collision(lx, lz);
-                continue;
-            }
-            if op == crate::entity::HazardOp::EndPortal {
-                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the orb goes to the overworld's spawn,
-                // elsewhere to the End (the rest of this object's tick is thrown away)
-                self.queue_end_portal_change(Entity::XpOrb(o.clone()));
-                o.base.removed = true;
-                return;
-            }
-            super::items::small_take_damage(&mut o.base, &mut o.health, 1.0);
-        }
-        if fizz {
-            let pitch = 1.6f32 + (o.random.next_float() - o.random.next_float()) * 0.4f32;
-            self.orb_sound(o, "random.fizz", 0.7f32, pitch);
+        if self.orb_move_after(o, damage, fizz, lx, lz) {
+            return;
         }
         let mut f = 0.98f32;
         if o.base.on_ground {

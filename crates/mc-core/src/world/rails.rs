@@ -437,7 +437,7 @@ impl World {
     pub(super) fn rail_on_added(&mut self, x: i32, y: i32, z: i32, id: i32) {
         self.rail_update_shape(x, y, z, true);
         if id != RAIL {
-            self.rail_neighbor_changed(x, y, z, id);
+            self.rail_neighbor_changed_as(id, x, y, z, id);
         }
         if id == 28 {
             let m = self.get_block_metadata(x, y, z);
@@ -583,6 +583,12 @@ impl World {
     /// `AbstractRailBlock.neighborChanged` + `updateState` of the rail kinds.
     pub(super) fn rail_neighbor_changed(&mut self, x: i32, y: i32, z: i32, neighbor: i32) {
         let id = self.get_block(x, y, z);
+        self.rail_neighbor_changed_as(id, x, y, z, neighbor);
+    }
+
+    /// `neighborChanged` of the rail block `id` (`this`) for the cell (x, y, z): `onAdded` calls it on `this` although the cell
+    /// may no longer hold the rail (a shape update whose block updates broke it): the drop is `this` block's, the metadata the cell's.
+    fn rail_neighbor_changed_as(&mut self, id: i32, x: i32, y: i32, z: i32, neighbor: i32) {
         let meta = self.get_block_metadata(x, y, z);
         let straight = id != RAIL;
         let shape = if straight { meta & 7 } else { meta };
@@ -603,7 +609,10 @@ impl World {
             drop = true;
         }
         if drop {
-            self.break_block(x, y, z);
+            // dropItems(world, x, y, z, world.getBlockMetadata(x, y, z), 0); world.removeBlock(x, y, z)
+            let m = self.get_block_metadata(x, y, z);
+            self.drop_items(x, y, z, id, m);
+            self.set_block_with_metadata(x, y, z, 0, 0, 3);
         } else if id == RAIL {
             if neighbor > 0 && block::by_id(neighbor).is_some_and(|b| b.is_signal_source) {
                 // RailBlock.updateState: re-shape when a signal source changed next to a rail with 3 possible links

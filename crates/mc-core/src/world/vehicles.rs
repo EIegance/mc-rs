@@ -497,9 +497,13 @@ impl World {
     /// `Entity.move` of a minecart and what it met on the way (`takeDamage`: cactus and fire hurt it for 1).
     fn minecart_move(&mut self, m: &mut MinecartEntity, dx: f64, dy: f64, dz: f64) {
         // Entity.checkFallDamage -> takeFallDamage -> rider.takeFallDamage: a ridden cart landing with a fall is not ported
-        let had_fall = m.base.fall_distance > 0.0 && m.base.rider.is_some();
         let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
-        let _ = (had_fall, fizz);
+        self.minecart_move_after(m, ops, fizz);
+    }
+
+    /// What `Entity.move` meant for a minecart: the burning cart put out by rain (`random.fizz` from its own Random), the fall (a TNT cart
+    /// goes off, the rider takes it), cactus and fire hurting it, the portals.
+    pub(super) fn minecart_move_after(&mut self, m: &mut MinecartEntity, ops: Vec<crate::entity::HazardOp>, fizz: bool) {
         // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
         if m.base.landed_fall > 0.0 {
             // TntMinecartEntity.takeFallDamage: from 3 blocks, it goes off with the distance squared over 100
@@ -529,6 +533,13 @@ impl World {
                 }
                 other => panic!("a minecart meeting {other:?} is not ported"),
             }
+        }
+        // (`Entity.move` ends with the burning check: the damage of the blocks it touched came first)
+        if fizz {
+            // playSound("random.fizz", 0.7F, 1.6F + (r - r) * 0.4F) at its position less yOffset
+            let pitch = 1.6f32 + (m.random.next_float() - m.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (m.base.x, m.base.y - m.base.eye_height as f64, m.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
     }
 
@@ -738,9 +749,11 @@ impl World {
             m.last_pitch = m.pitch;
             if m.damaged_timer > 0 {
                 m.damaged_timer -= 1;
+                m.synced_touched |= 1;
             }
             if m.damage > 0.0 {
                 m.damage -= 1.0;
+                m.synced_touched |= 4;
             }
             if m.base.y < -64.0 {
                 self.minecart_remove(m);
@@ -1014,8 +1027,15 @@ impl World {
             return false;
         }
         m.swing_direction = -m.swing_direction;
+        m.synced_touched |= 2;
+        if m.damaged_timer != 10 {
+            m.synced_touched |= 1;
+        }
         m.damaged_timer = 10;
         m.base.damaged = true;
+        if amount * 10.0f32 != 0.0 {
+            m.synced_touched |= 4;
+        }
         m.damage += amount * 10.0f32;
         if creative || m.damage > 40.0f32 {
             if let Some(r) = m.base.rider {

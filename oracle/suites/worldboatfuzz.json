@@ -1,0 +1,6 @@
+{"worldboatfuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 boatfuzz", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatfuzz2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 boatfuzz2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatfuzz3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 800 boatfuzz3", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}

@@ -1,0 +1,6 @@
+{"worldpistplace": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 260 pistplace", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldpistplace2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 260 pistplace2", "boot": true,
+                     "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldpistplace3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 700 pistplace3", "boot": true,
+                     "spawn-animals": "true", "spawn-monsters": "false"}}

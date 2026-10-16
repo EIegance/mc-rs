@@ -1253,11 +1253,12 @@ impl World {
             }
         }
         let fire_protection = if l.hazard_ops.is_some() { l.fire_protection } else { super::protection::highest_level(&l.equipment, 1) };
-        let (damage, fizz) = self.move_tail(e, l.in_water, fire_protection);
+        let (damage, contact, wet) = self.move_tail_collide(e, l.in_water);
         let damage = if self.remote_mob_move { Vec::new() } else { damage };
         // cactus (CACTUS) and fire (IN_FIRE): armor applies
         if let Some(ops) = l.hazard_ops.as_mut() {
             // a player: the damage is taken by the player code (`player_drain_hazards`), in order
+            let fizz = Self::move_tail_fire(e, contact, wet, fire_protection);
             ops.extend(damage);
             if fizz {
                 ops.push(crate::entity::HazardOp::Fizz);
@@ -1282,6 +1283,8 @@ impl World {
             }
             Self::living_take_damage(self, e, l, 1.0, false, false, None);
         }
+        // (Entity.move: the damage of what it touched came first; a mob that died of it dropped by the fire timer it had then)
+        let fizz = Self::move_tail_fire(e, contact, wet, fire_protection);
         if fizz {
             let pitch = 1.6f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
             if l.sends_sounds {

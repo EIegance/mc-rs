@@ -34,24 +34,8 @@ impl World {
         it.base.no_clip = self.push_away_from(&mut it.base, &mut it.random, x, mid_y, z);
         let (vx, vy, vz) = (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z);
         let (damage, fizz) = self.move_entity_ex(&mut it.base, vx, vy, vz, false, true);
-        for op in damage {
-            if op == crate::entity::HazardOp::Portal {
-                // PortalBlock.onEntityCollision: Entity.onPortalCollision (facing from the position it came from)
-                it.base.on_portal_collision(lx, lz);
-                continue;
-            }
-            if op == crate::entity::HazardOp::EndPortal {
-                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the item goes to the overworld's spawn,
-                // elsewhere to the End (the rest of this object's tick is thrown away)
-                self.queue_end_portal_change(Entity::Item(it.clone()));
-                it.base.removed = true;
-                return;
-            }
-            small_take_damage(&mut it.base, &mut it.health, 1.0);
-        }
-        if fizz {
-            it.random.next_float();
-            it.random.next_float();
+        if self.item_move_after(it, damage, fizz, lx, lz) {
+            return;
         }
         // (int) casts truncate towards zero
         let moved = lx as i32 != it.base.x as i32 || ly as i32 != it.base.y as i32 || lz as i32 != it.base.z as i32;
@@ -60,7 +44,10 @@ impl World {
                 it.base.velocity_y = 0.2f32 as f64;
                 it.base.velocity_x = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
                 it.base.velocity_z = ((it.random.next_float() - it.random.next_float()) * 0.2f32) as f64;
-                it.random.next_float(); // the fizz sound's pitch
+                // playSound("random.fizz", 0.4F, 2.0F + random.nextFloat() * 0.4F): at the item's position less its yOffset
+                let pitch = 2.0f32 + it.random.next_float() * 0.4f32;
+                let (sx, sy, sz) = (it.base.x, it.base.y - it.base.eye_height as f64, it.base.z);
+                self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.4f32, pitch, except: None });
             }
             // (`!world.isMultiplayer`: a client that has the items from a server does not merge them)
             if !self.empty_for_missing {
@@ -94,6 +81,33 @@ impl World {
         self.item_tick(it);
         // (a portal the item touched: the server moves it, not the client)
         self.pending_transfers.clear();
+    }
+
+    /// What `Entity.move` did to an item on the way: a nether portal touched (`onPortalCollision`, facing from `(lx, lz)`), the end portal
+    /// (`changeDimension`: true, the caller's tick ends), cactus and fire hurting it for 1, a burning item put out by rain (the fizz).
+    pub(super) fn item_move_after(&mut self, it: &mut ItemEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
+        for op in damage {
+            if op == crate::entity::HazardOp::Portal {
+                // PortalBlock.onEntityCollision: Entity.onPortalCollision (facing from the position it came from)
+                it.base.on_portal_collision(lx, lz);
+                continue;
+            }
+            if op == crate::entity::HazardOp::EndPortal {
+                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the item goes to the overworld's spawn,
+                // elsewhere to the End (the rest of this object's tick is thrown away)
+                self.queue_end_portal_change(Entity::Item(it.clone()));
+                it.base.removed = true;
+                return true;
+            }
+            small_take_damage(&mut it.base, &mut it.health, 1.0);
+        }
+        if fizz {
+            // Entity.move: a burning item put out by water: playSound("random.fizz", 0.7F, 1.6F + (r - r) * 0.4F)
+            let pitch = 1.6f32 + (it.random.next_float() - it.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (it.base.x, it.base.y - it.base.eye_height as f64, it.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
+        false
     }
 
     /// `Entity.baseTick` for an item: water drag (`ItemEntity.checkWaterCollisions`: the full box, and it does not

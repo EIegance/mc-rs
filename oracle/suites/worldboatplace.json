@@ -1,0 +1,6 @@
+{"worldboatplace": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 260 boatplace", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatplace2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 260 boatplace2", "boot": true,
+                     "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatdeep": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 boatdeep", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"}}

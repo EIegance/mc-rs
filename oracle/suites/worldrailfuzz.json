@@ -1,0 +1,6 @@
+{"worldrailfuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 railfuzz", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldrailfuzz2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 400 railfuzz2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldrailfuzz3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 800 railfuzz3", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}
