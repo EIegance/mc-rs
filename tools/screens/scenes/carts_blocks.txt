@@ -1,0 +1,16 @@
+# U2: minecarts with the block inside - rideable (none), chest, furnace (always the lit furnace), TNT, hopper - day light
+world=ents
+seed=1
+x=16.5
+y=5.8
+z=2.5
+yaw=0
+pitch=12
+time=6000
+weather=clear
+wait=200
+e1=minecart 11.0 4.5 8.5 variant=0 yaw=90 nid=11
+e2=minecart 13.5 4.5 8.5 variant=1 yaw=90 nid=12
+e3=minecart 16.0 4.5 8.5 variant=2 yaw=90 nid=13
+e4=minecart 18.5 4.5 8.5 variant=3 yaw=90 nid=14
+e5=minecart 21.0 4.5 8.5 variant=5 yaw=90 nid=15

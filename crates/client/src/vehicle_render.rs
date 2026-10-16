@@ -198,19 +198,17 @@ pub fn render_minecart(ctx: &mut Ctx, m: &MinecartEntity, p: (f64, f64, f64), mu
         gl::Rotatef(-var24, 0.0, 0.0, 1.0);
     }
     damage_swing(m.damaged_timer, m.damage, m.swing_direction, t);
-    // `getDisplayBlock`: a chest cart shows a chest 8 sixteenths up (`getDefaultDisplayBlockOffset`)
-    if m.variant == 1 {
+    let offset = m.display_block_offset();
+    if let Some(block) = m.display_block() {
+        // (`bindTexture(BLOCKS_LOCATION)`: the block's own sprites are bound by `render_block_as_item`)
         unsafe {
             gl::PushMatrix();
             let s = 0.75f32;
             gl::Scalef(s, s, s);
-            gl::Translatef(0.0, 8.0 / 16.0, 0.0);
-            gl::PushMatrix();
+            gl::Translatef(0.0, offset as f32 / 16.0, 0.0);
         }
-        let brightness = (v.brightness)(&m.base);
-        item_render::render_block_as_item(ctx, 54, 0, brightness);
+        render_block_in_minecart(ctx, m, t, block, m.display_block_meta(), v);
         unsafe {
-            gl::PopMatrix();
             gl::PopMatrix();
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
@@ -219,6 +217,46 @@ pub fn render_minecart(ctx: &mut Ctx, m: &MinecartEntity, p: (f64, f64, f64), mu
     unsafe { gl::Scalef(-1.0, -1.0, 1.0) };
     with_models(|ms| ms.minecart.render(-0.1, SCALE));
     unsafe { gl::PopMatrix() };
+}
+
+/// `MinecartRenderer.renderBlockInMinecart` (a `TntMinecartRenderer` for a TNT cart: the scale pulse before the block and the white
+/// flash over it). The spawner cart's spinning mob (`SpawnerMinecartRenderer`) is not drawn.
+fn render_block_in_minecart(ctx: &mut Ctx, m: &MinecartEntity, t: f32, block: i32, meta: i32, v: &View) {
+    let tnt = m.variant == 3;
+    let fuse = m.fuse_ticks;
+    if tnt && fuse > -1 && fuse as f32 - t + 1.0 < 10.0 {
+        // (the two ifs of the original: 0 below, 1 above; no NaN is possible here)
+        let mut var6 = (1.0 - (fuse as f32 - t + 1.0) / 10.0).clamp(0.0, 1.0);
+        var6 *= var6;
+        var6 *= var6;
+        let var7 = 1.0 + var6 * 0.3;
+        unsafe { gl::Scalef(var7, var7, var7) };
+    }
+    // MinecartRenderer.renderBlockInMinecart: the cart's brightness, `renderAsItem` in a matrix of its own
+    let brightness = (v.brightness)(&m.base);
+    unsafe { gl::PushMatrix() };
+    if !item_render::render_block_as_item(ctx, block, meta, brightness) {
+        panic!("the minecart display block {block}:{meta} is not in the item table");
+    }
+    unsafe { gl::PopMatrix() };
+    if tnt && fuse > -1 && fuse / 5 % 2 == 0 {
+        unsafe {
+            gl::Disable(gl::TEXTURE_2D);
+            gl::Disable(gl::LIGHTING);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::DST_ALPHA);
+            gl::Color4f(1.0, 1.0, 1.0, (1.0 - (fuse as f32 - t + 1.0) / 100.0) * 0.8);
+            gl::PushMatrix();
+        }
+        item_render::render_block_as_item(ctx, 46, 0, 1.0);
+        unsafe {
+            gl::PopMatrix();
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::Disable(gl::BLEND);
+            gl::Enable(gl::LIGHTING);
+            gl::Enable(gl::TEXTURE_2D);
+        }
+    }
 }
 
 /// `BoatRenderer.render`.

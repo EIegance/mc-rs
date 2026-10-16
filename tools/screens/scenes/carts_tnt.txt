@@ -1,0 +1,18 @@
+# U2: TNT carts primed - the scale pulse under 10 ticks, the white flash on every second five ticks, partial tick 0.5
+world=ents
+seed=1
+x=16.5
+y=5.8
+z=2.5
+yaw=0
+pitch=12
+time=6000
+weather=clear
+partial=0.5
+wait=200
+e1=minecart 10.5 4.5 8.5 variant=3 yaw=90 fuse=60 nid=21
+e2=minecart 13.0 4.5 8.5 variant=3 yaw=90 fuse=40 nid=22
+e3=minecart 15.5 4.5 8.5 variant=3 yaw=90 fuse=12 nid=23
+e4=minecart 18.0 4.5 8.5 variant=3 yaw=90 fuse=7 nid=24
+e5=minecart 20.5 4.5 8.5 variant=3 yaw=90 fuse=3 nid=25
+e6=minecart 23.0 4.5 8.5 variant=3 yaw=90 fuse=1 nid=26

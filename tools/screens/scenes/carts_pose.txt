@@ -1,0 +1,17 @@
+# U2: carts turned and tilted between two ticks (the block turns with the cart), a chest, a furnace and a hopper cart, partial 0.4
+world=ents
+seed=1
+x=16.5
+y=5.8
+z=2.5
+yaw=0
+pitch=12
+time=6000
+weather=clear
+partial=0.4
+wait=200
+e1=minecart 12.0 4.5 8.5 variant=1 yaw=35 lyaw=10 pitch=15 lpitch=5 px=11.8 nid=31
+e2=minecart 15.0 4.5 8.5 variant=2 yaw=200 lyaw=190 pitch=-10 lpitch=-20 nid=32
+e3=minecart 18.0 4.5 8.5 variant=5 yaw=120 lyaw=100 pitch=8 lpitch=8 pz=8.3 nid=33
+e4=minecart 21.0 4.5 8.5 variant=3 yaw=0 lyaw=20 pitch=0 nid=34
+e5=boat 24.5 4.3 8.5 yaw=70 lyaw=60 nid=35

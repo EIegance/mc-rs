@@ -164,6 +164,10 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
         "xporb" => Entity::XpOrb(mc_core::entity::XpOrbEntity::new(x, y, z, s.i("xp", 1), 0)),
         "arrow" => Entity::Arrow(mc_core::entity::ArrowEntity::new(x, y, z, 0)),
         "tnt" => Entity::PrimedTnt(mc_core::entity::PrimedTntEntity::new(x, y, z)),
+        // `MinecartEntity.create(world, x, y, z, variant)`: 0 rideable, 1 chest, 2 furnace, 3 TNT, 4 spawner, 5 hopper
+        "minecart" => w.new_minecart(s.i("variant", 0), x, y, z),
+        // `new BoatEntity(world, x, y, z)` (its shadow offset is the vehicles' 0, like the cart's)
+        "boat" => w.new_boat(x, y, z),
         // (x y z: the entity's position, its middle; `block=<id> dmg=<metadata>`)
         "crystal" => {
             let mut c = mc_core::entity::CrystalEntity::new(0);
@@ -301,6 +305,22 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             a.last_yaw = s.f("lyaw", yaw);
         }
         Entity::PrimedTnt(t) => t.fuse = s.i("fuse", 40),
+        // (`fuse=<ticks>`: a TNT cart's `fuseTicks`, -1 unprimed)
+        Entity::Minecart(m) => {
+            m.pitch = s.f("pitch", 0.0);
+            m.last_pitch = s.f("lpitch", m.pitch);
+            m.last_yaw = s.f("lyaw", yaw);
+            (m.last_x, m.last_y, m.last_z) = (s.f64("px", x), s.f64("py", y), s.f64("pz", z));
+            if m.variant == 3 {
+                m.fuse_ticks = s.i("fuse", -1);
+            }
+        }
+        Entity::Boat(b) => {
+            b.pitch = s.f("pitch", 0.0);
+            b.last_pitch = s.f("lpitch", b.pitch);
+            b.last_yaw = s.f("lyaw", yaw);
+            (b.last_x, b.last_y, b.last_z) = (s.f64("px", x), s.f64("py", y), s.f64("pz", z));
+        }
         Entity::Fireball(f) if f.wither => {
             f.charged = s.b("charged");
             f.pitch = s.f("pitch", 0.0);
