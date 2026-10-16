@@ -43,7 +43,11 @@ README = """Minecraft 1.6.4 Rust port - personal test build (contains your own g
 Join a server:   double-click play.bat, enter a name, then Multiplayer > Direct Connect > host:port
 Host a server:   double-click host-server.bat (port 52047; Windows Firewall: allow mc_serve; for internet play forward
                  TCP 52047 on the router; whitelist: type "whitelist on" and "whitelist add NAME" in its console)
-Launcher:        mc-launcher.exe - pick the "Rust port" build (the Java builds are not in this package)
+Launcher:        mc-launcher.exe - starts on the "Rust port" build (the Java builds are not in this package). It finds
+                 mc-client.exe next to itself and the game files in vendor-private\\; its data goes to the "run" folder.
+                 Settings has the checkbox "Performance layer (multithreaded; same game behaviour)", on by default;
+                 off starts the client with MC_PERF_LAYER=0 (one thread, as the faithful core). For play.bat and
+                 host-server.bat set MC_PERF_LAYER=0 yourself to turn the layer off.
 
 Saves and options go to the "game" folder next to play.bat.
 """
@@ -80,6 +84,8 @@ def main(argv):
         for f in legacy.rglob("*"):
             if f.is_file():
                 z.write(f, "MC-RS/vendor-private/1.6.4/assets/virtual/legacy/" + f.relative_to(legacy).as_posix())
+        # the launcher's settings (run/launcher.json, missing fields take their defaults): start on the Rust build
+        z.writestr("MC-RS/run/launcher.json", '{"build": "Rust", "perf_layer": true}\n')
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/host-server.bat", HOST_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/README.txt", README.replace("\n", "\r\n"))

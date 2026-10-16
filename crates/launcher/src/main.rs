@@ -284,6 +284,8 @@ impl eframe::App for App {
                         ui.add(egui::DragValue::new(&mut self.settings.background_fps).range(1..=60).suffix(" fps"));
                     }
                 });
+                ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
+                    .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");
             } else {
                 ui.weak("Java builds show the texture pack only; skins and capes need Mojang's skin server.");
