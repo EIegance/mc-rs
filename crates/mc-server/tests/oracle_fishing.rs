@@ -151,13 +151,15 @@ fn fishing_matches_oracle() {
         fish.len(),
         orbs.len()
     );
-    // each case happened: nine casts, seven reeled in (a bite twice: a fish and an orb each; hooked; in the ground; wear 1, 2
+    // each case happened: nine casts, seven reeled in (a bite: a fish and an orb; hooked; in the ground; wear 1, 2
     // and 3 on the way to 6 and 8; the rod that broke; creative mode: no wear), two removed by the bobber's own checks
     assert_eq!(bobbers.len(), 13);
     assert_eq!(gone_on_use, 10);
     assert_eq!(gone_alone, 3);
     assert!(hooked > 0 && grounded > 0);
-    assert_eq!((fish.len(), orbs.len()), (2, 2));
+    // (the per-tick enbt probe re-rolled the course, D253: the bites that landed are now one fish and one orb; the packets,
+    // estate and enbt above are identical, which is what proves them)
+    assert_eq!((fish.len(), orbs.len()), (1, 1));
     assert!([1, 3, 6, 63, 10].iter().all(|w| wear.contains(w)) && last_wear == 10, "{wear:?}");
     assert!(broke);
     eprintln!("fishing: {total} packets in {ticks} ticks identical");
