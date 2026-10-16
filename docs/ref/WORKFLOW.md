@@ -65,8 +65,8 @@ When the coordinator's context passes ~250k tokens and no agent or background co
 prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." Tell the user in one line.
 
 ## Lessons (2026-10-15/16 overnight run)
-- Logs of the coordinator's background commands go to `U:/mcwt/reports\coord-<name>.txt`, never `%TEMP%`
-  (Windows cleaned Temp mid-run and the land logs vanished; `land.py`'s own log is in `U:/mcwt/reports\land-*.log`).
+- Logs of the coordinator's background commands go to `U:/mcwt/reports/coord-<name>.txt`, never `%TEMP%`
+  (Windows cleaned Temp mid-run and the land logs vanished; `land.py`'s own log is in `U:/mcwt/reports/land-*.log`).
 - The coordinator never `cd`s into an agent worktree (it moves the session's working directory): use `git -C <path>`
   or run a script by its path from the main checkout.
 - GCP disk (250 GB) filled three times: agents' `~/mcwt/target-s-agent-<id>` (~22 GB each) and mutate workers `target<N>`
