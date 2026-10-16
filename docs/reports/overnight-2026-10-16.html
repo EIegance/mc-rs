@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Overnight Build Log</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=VT323&display=swap">
+<style>
+/* Layout: one reading column; a night-to-morning sky band on top, then a timeline spine, then
+   plain sections. Blocks are drawn like placed blocks: square corners, a 2px darker bottom edge. */
+:root {
+  --sky: #dbe9f4;          /* morning sky */
+  --bg: #f6f7f2;           /* page */
+  --fg: #1f2620;           /* text */
+  --muted: #5b6659;        /* secondary text */
+  --grass: #4f8a2f;        /* accent: fixed */
+  --grass-edge: #3a6a21;
+  --dirt: #8a5a35;         /* found to be vanilla */
+  --stone: #77807a;        /* open */
+  --stone-bg: #e6e9e3;
+  --panel: #ffffff;
+  --rule: #d5dad1;
+  --night: #1b2440;
+  --night-fg: #e9eefb;
+  --display: "Silkscreen", "Courier New", monospace;
+  --body: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --data: "VT323", ui-monospace, "Consolas", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --sky: #17223a; --bg: #12161a; --fg: #e7ece4; --muted: #a3ae9f;
+    --grass: #7cc152; --grass-edge: #5a9a35; --dirt: #c9925f; --stone: #a6aea8; --stone-bg: #232a2c;
+    --panel: #1a2024; --rule: #2e373a; --night: #0b0f1d; --night-fg: #e9eefb;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --sky: #17223a; --bg: #12161a; --fg: #e7ece4; --muted: #a3ae9f;
+  --grass: #7cc152; --grass-edge: #5a9a35; --dirt: #c9925f; --stone: #a6aea8; --stone-bg: #232a2c;
+  --panel: #1a2024; --rule: #2e373a; --night: #0b0f1d; --night-fg: #e9eefb;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: var(--body); font-size: 17px; line-height: 1.6;
+}
+.wrap {
+  max-width: 760px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.2; text-wrap: balance; margin: 0; }
+h2 { font-size: 1.35rem; letter-spacing: 0.02em; }
+h3 { font-size: 1rem; letter-spacing: 0.03em; }
+p { margin: 0; }
+a { color: var(--grass); }
+
+/* Sky band: night fades to morning, the shape of the report itself */
+.sky {
+  background: linear-gradient(180deg, var(--night) 0%, #2f3f6b 45%, #8fb6d6 85%, var(--sky) 100%);
+  color: var(--night-fg);
+}
+.sky .wrap { padding-block: 56px 72px; display: grid; gap: 18px; }
+.eyebrow { font-family: var(--data); font-size: 1.35rem; letter-spacing: 0.06em; opacity: 0.85; }
+.sky h1 { font-size: clamp(1.9rem, 6vw, 3rem); }
+.lede { max-width: 60ch; font-size: 1.12rem; }
+.stars { position: relative; height: 0; }
+.stars span { position: absolute; width: 4px; height: 4px; background: #fff; opacity: 0.7; }
+
+/* Number tiles */
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: -40px; }
+.tile {
+  background: var(--panel); border: 1px solid var(--rule); border-bottom: 3px solid var(--rule);
+  padding: 14px 14px 12px; display: grid; gap: 2px; min-width: 0;
+}
+.tile b { font-family: var(--data); font-size: 2.6rem; line-height: 1; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--grass); }
+.tile span { color: var(--muted); font-size: 0.92rem; line-height: 1.35; }
+@media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+section { padding-block: 44px 0; display: grid; gap: 16px; }
+section > p, .prose { max-width: 65ch; }
+.muted { color: var(--muted); }
+
+/* Explainer */
+.explain { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.explain div { border-top: 3px solid var(--grass); padding-top: 10px; display: grid; gap: 4px; min-width: 0; }
+.explain h3 { font-size: 0.9rem; }
+.explain p { font-size: 0.96rem; color: var(--muted); }
+@media (max-width: 640px) { .explain { grid-template-columns: 1fr; } }
+
+/* Status chips */
+.chip {
+  display: inline-block; font-family: var(--data); font-size: 1.05rem; line-height: 1;
+  padding: 4px 7px 3px; letter-spacing: 0.04em; white-space: nowrap; color: #fff;
+}
+.chip.fixed { background: var(--grass); border-bottom: 2px solid var(--grass-edge); }
+.chip.vanilla { background: var(--dirt); }
+.chip.open { background: var(--stone); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chip { color: #111; } }
+:root[data-theme="dark"] .chip { color: #111; }
+
+/* Playtest list */
+.items { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; border-top: 1px solid var(--rule); }
+.items li {
+  display: grid; grid-template-columns: 7.2rem minmax(0, 1fr); gap: 14px; align-items: baseline;
+  padding: 12px 0; border-bottom: 1px solid var(--rule);
+}
+.items li p { min-width: 0; }
+.items li strong { font-weight: 700; }
+@media (max-width: 480px) { .items li { grid-template-columns: 1fr; gap: 6px; } }
+.legend { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 0.95rem; color: var(--muted); align-items: center; }
+.legend span { display: inline-flex; gap: 8px; align-items: center; }
+
+/* Timeline */
+.timeline { list-style: none; margin: 0; padding: 0 0 0 22px; position: relative; display: grid; gap: 18px; }
+.timeline::before { content: ""; position: absolute; left: 6px; top: 6px; bottom: 6px; width: 3px; background: var(--rule); }
+.timeline li { position: relative; display: grid; gap: 2px; }
+.timeline li::before {
+  content: ""; position: absolute; left: -22px; top: 7px; width: 15px; height: 15px;
+  background: var(--panel); border: 3px solid var(--stone);
+}
+.timeline li.win::before { background: var(--grass); border-color: var(--grass-edge); }
+.timeline li.snag::before { background: var(--dirt); border-color: var(--dirt); }
+.time { font-family: var(--data); font-size: 1.2rem; color: var(--muted); line-height: 1; }
+
+/* Callouts */
+.callout { background: var(--stone-bg); padding: 16px 18px; display: grid; gap: 6px; border-left: 4px solid var(--dirt); }
+.callout.green { border-left-color: var(--grass); }
+
+/* Next */
+.next { counter-reset: n; list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.next li { counter-increment: n; display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.next li::before { content: counter(n); font-family: var(--data); font-size: 1.6rem; color: var(--grass); line-height: 1; }
+
+/* Bars */
+.bars { display: grid; gap: 10px; }
+.bar { display: grid; grid-template-columns: 6.8rem minmax(0, 1fr) 3.2rem; gap: 10px; align-items: center; font-size: 0.95rem; }
+.bar .track { height: 14px; background: var(--stone-bg); position: relative; }
+.bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--grass); }
+.bar .fill.over { background: var(--dirt); }
+.bar .cap { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--fg); opacity: 0.55; }
+.bar .v { font-family: var(--data); font-size: 1.25rem; text-align: right; font-variant-numeric: tabular-nums; }
+
+footer { padding-block: 48px 56px; color: var(--muted); font-size: 0.9rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .tile { transition: transform 0.15s ease; }
+  .tile:hover { transform: translateY(-2px); }
+}
+</style>
+</head>
+<body>
+
+<header class="sky">
+  <div class="stars" aria-hidden="true">
+    <span style="left:8%;top:22px"></span><span style="left:23%;top:48px"></span><span style="left:41%;top:14px"></span>
+    <span style="left:58%;top:40px"></span><span style="left:74%;top:18px"></span><span style="left:90%;top:52px"></span>
+  </div>
+  <div class="wrap">
+    <div class="eyebrow">OVERNIGHT · 15 → 16 OCTOBER 2026</div>
+    <h1>One night of rebuilding Minecraft 1.6.4</h1>
+    <p class="lede">I left a team of AI agents working on my Minecraft remake overnight, with no one watching. This is what they built, what they broke and fixed, and what is left for the next session.</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="tiles" aria-label="The night in numbers">
+    <div class="tile"><b>133</b><span>changes merged and published</span></div>
+    <div class="tile"><b>10</b><span>problems from my play tests fixed</span></div>
+    <div class="tile"><b>853</b><span>automatic tests passing at the end</span></div>
+    <div class="tile"><b>161</b><span>screenshots matching the original game pixel for pixel</span></div>
+  </div>
+
+  <section aria-labelledby="what">
+    <h2 id="what">What this project is</h2>
+    <p>I am rebuilding Minecraft Java Edition 1.6.4 (the 2013 version) from scratch in a different programming language, Rust. The goal is a copy that behaves <em>exactly</em> like the original, down to its bugs, so that worlds, servers and old tricks all work the same. After that it becomes a base for mods, a new graphics engine and a launcher.</p>
+    <div class="explain">
+      <div><h3>The original is the judge</h3><p>Every behaviour is checked against the real 1.6.4 game. Scripted scenes run in both, and the results are compared 20 times per second, tick by tick.</p></div>
+      <div><h3>Screens are compared too</h3><p>The look is checked by rendering the same scene in both games and comparing every pixel.</p></div>
+      <div><h3>Tests that test the tests</h3><p>"Mutation runs" break the code on purpose. If no test notices, a test is too weak and gets made stronger.</p></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="biggest">
+    <h2 id="biggest">The big one: single-player now works like the real thing</h2>
+    <p class="prose">In the real game, single-player secretly runs a small server on your own computer, and you connect to it. My remake used a shortcut instead: single-player was simulated inside the game window. That is why some things behaved differently between single-player and multiplayer.</p>
+    <p class="prose">Overnight the agents replaced the shortcut in six steps. Single-player now starts a real local server, like the original, with pausing, saving, loading screens, crash handling, the original's single-player rules, and <strong>Open to LAN</strong> so a friend can join. Before switching it on, the agents played it with scripted bots for 34 minutes without a single crash.</p>
+    <div class="callout green">
+      <h3>Why it matters</h3>
+      <p>Fixes made for multiplayer now also apply to single-player automatically, and many of the oddities I noticed in single-player should simply be gone.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="play">
+    <h2 id="play">What I reported, and what happened</h2>
+    <p>I played both games side by side and wrote down every difference. Each item was either fixed, checked and found to be how the original behaves, or is still open.</p>
+    <div class="legend" aria-hidden="true">
+      <span><i class="chip fixed">FIXED</i> changed to match the original</span>
+      <span><i class="chip vanilla">ORIGINAL</i> the original does this too</span>
+      <span><i class="chip open">OPEN</i> still to do</span>
+    </div>
+    <ul class="items">
+      <li><i class="chip fixed">FIXED</i><p><strong>Teleporting far away</strong> left me floating until I clicked, and the chat showed a garbled message. Now the view jumps instantly and the chat says where you went.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Minecarts with TNT, chests or furnaces</strong> were drawn empty. They now show their block, and a lit TNT cart flashes before it blows.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Third-person head movement</strong> was jerky. It is smooth now, and so is the first-person camera.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Far too many squids.</strong> Nothing in single-player ever despawned. That is fixed. Some early squid are normal: the original also reaches about 20.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Jittery fishing line, items in item frames, and riding in third person.</strong> All now move smoothly between frames, matching the original exactly.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Shooting an end crystal crashed the game.</strong> Arrows and fireballs now blow it up as they should.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Creative mode drops.</strong> Breaking a mob head or a piston head in creative no longer drops an item.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Missing sounds:</strong> items burning in lava and punching out fire now fizz.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Critical hits looked missing.</strong> The damage was already right; the sparkle effect was missing on screen. Added.</p></li>
+      <li><i class="chip fixed">FIXED</i><p><strong>Riding horses and pigs</strong> felt glitchy. The horse now turns with you instantly, riding speed was 2% too fast, and other players' arm swings were too long.</p></li>
+      <li><i class="chip vanilla">ORIGINAL</i><p><strong>Horse sliding</strong> when you let go: measured over 420 ticks, identical to the original.</p></li>
+      <li><i class="chip vanilla">ORIGINAL</i><p><strong>XP pickup and button sounds sounding high</strong>: those are the original's own pitches.</p></li>
+      <li><i class="chip open">OPEN</i><p><strong>Walking legs too fast in third person</strong> and <strong>the crouch camera not easing</strong>: the agent could not see these in its traces, but I can see them in play, so they are first in line for the next session, this time checked with screenshots taken between frames.</p></li>
+      <li><i class="chip open">OPEN</i><p><strong>Lever sound missing</strong>: the server sends it correctly; the next step is to listen for it inside the game.</p></li>
+      <li><i class="chip open">OPEN</i><p><strong>Not started yet:</strong> leads, enderman stare, beacon effects, enchanting, pressure plates, minecart inventories, book and quill, more particles and sounds, arrows through portals, the frame-rate cap, a RAM slider in the launcher. Several may already be fixed by the new single-player server and need a re-check.</p></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="glitch">
+    <h2 id="glitch">Old glitches, kept out on purpose</h2>
+    <p>I tried three famous 1.6.4 glitches: the powered-rail duplication, ghost blocks from a fast piston, and a boat that sinks into the ground. My remake does not have them, and I prefer it that way, so they stay out. Instead, the agents built stress tests around those same contraptions to hunt for <em>other</em> mistakes. It worked: they found and fixed nine hidden bugs, including four crashes (a boat in lava, a boat hitting a lily pad, a rail being placed, a block falling into a moving piston), pistons not pushing mobs, a cow killed by fire dropping raw beef, and players' eyes sitting at the wrong height.</p>
+  </section>
+
+  <section aria-labelledby="night">
+    <h2 id="night">How the night went</h2>
+    <p class="muted">Times are UTC.</p>
+    <ol class="timeline">
+      <li><span class="time">22:00</span><p>Session starts. A big re-check of 245 recorded scenes against the original game begins on a cloud computer.</p></li>
+      <li class="snag"><span class="time">23:05</span><p>My PC restarts unexpectedly, and the cloud computer's disk fills up at the same time. The agents recover, free 97 GB and restart the work.</p></li>
+      <li class="win"><span class="time">00:30</span><p>The teleport, minecart and third-person head fixes are done.</p></li>
+      <li class="win"><span class="time">00:35</span><p>An Opus agent writes the plan for running single-player on a real local server.</p></li>
+      <li class="snag"><span class="time">02:05</span><p>The disk fills for the third time. A disk guard written that night now stops jobs that would not fit.</p></li>
+      <li class="win"><span class="time">04:40</span><p>The first big batch of the night is checked and published.</p></li>
+      <li class="win"><span class="time">06:20</span><p>The game can now connect to its own local server. Squids and jitter fixes published.</p></li>
+      <li class="win"><span class="time">09:00</span><p>Single-player rules match the original's own single-player server.</p></li>
+      <li class="win"><span class="time">10:00</span><p>Open to LAN works: a second player can join a single-player world.</p></li>
+      <li class="win"><span class="time">14:20</span><p>Single-player switches to the real local server by default.</p></li>
+      <li class="win"><span class="time">15:00</span><p>The glitch stress tests are published with their nine bug fixes.</p></li>
+      <li class="win"><span class="time">16:00</span><p>Horse riding fixes published. This report is written.</p></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="snags">
+    <h2 id="snags">Things that went wrong</h2>
+    <div class="callout">
+      <p><strong>The cloud disk filled up three times.</strong> Each agent builds its own copy of the project (about 22 GB), and the recordings of the original game are large. The fix: a guard that checks free space first, and agents that clean up after themselves.</p>
+    </div>
+    <div class="callout">
+      <p><strong>Two long recordings are not repeatable on one cloud computer.</strong> The same scene recorded twice gave slightly different results there, while a second cloud computer was perfectly consistent. The agents keep one version and noted it.</p>
+    </div>
+    <div class="callout">
+      <p><strong>Windows cleaned its temporary folder mid-run</strong> and deleted some log files, which made one success look like a failure. Logs now go to a permanent folder.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="budget">
+    <h2 id="budget">Staying on budget</h2>
+    <p>The agents run on a usage plan with a limit per five hours. The target was to use about 10 to 15% of each five-hour window, spread evenly, and to check every hour. One window went over while I tested running four agents at once.</p>
+    <div class="bars" role="img" aria-label="Usage per five-hour window: about 12, 16, 11 and 11 percent, against a 15 percent ceiling">
+      <div class="bar"><span>22:00–03:00</span><div class="track"><div class="fill" style="width:40%"></div><div class="cap" style="left:50%"></div></div><span class="v">~12%</span></div>
+      <div class="bar"><span>03:00–08:00</span><div class="track"><div class="fill over" style="width:53.3%"></div><div class="cap" style="left:50%"></div></div><span class="v">16%</span></div>
+      <div class="bar"><span>08:00–13:00</span><div class="track"><div class="fill" style="width:36.7%"></div><div class="cap" style="left:50%"></div></div><span class="v">11%</span></div>
+      <div class="bar"><span>13:00–18:00</span><div class="track"><div class="fill" style="width:36.7%"></div><div class="cap" style="left:50%"></div></div><span class="v">~11%</span></div>
+    </div>
+    <p class="muted">Bars run from 0 to 30%; the dark mark is the 15% ceiling.</p>
+  </section>
+
+  <section aria-labelledby="next">
+    <h2 id="next">What comes next</h2>
+    <ol class="next">
+      <li><p>Fix the two things I can still see in play: fast walking legs in third person and the crouch camera.</p></li>
+      <li><p>Re-check my second play test on the new single-player server; many items may be gone already.</p></li>
+      <li><p>Remove the old single-player shortcut for good.</p></li>
+      <li><p>Find out why the game's memory use grows during long sessions (about 45 MB a minute in one test).</p></li>
+      <li><p>Strengthen the tests the mutation runs showed to be weak, especially around rails and pistons.</p></li>
+    </ol>
+  </section>
+
+  <footer>
+    <p>Written from the project's own records: the change history, the work queue, and the coordinator's notes. A fuller technical version is <code>docs/reports/overnight-2026-10-16.md</code> in the project.</p>
+  </footer>
+</main>
+</body>
+</html>
