@@ -2724,6 +2724,7 @@ impl CrystalEntity {
         let mut base = EntityBase::new();
         base.set_size(2.0, 2.0);
         base.eye_height = base.height / 2.0f32;
+        base.blocks_building = true;
         let r = mc_jvm::JavaRandom::new(seed);
         let render_ticks = r.next_int_bounded(100000);
         Self { base, render_ticks, explosion_countdown: 5, data_countdown: 0 }
