@@ -15,7 +15,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | running Haiku (deadline 23:30 UTC). Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
-| P7 | running Sonnet with P25 (deadline 23:30 UTC). Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
+| P7 | done 56efd8f8 (landing): held / GUI animated block sprites (portal, fire, water, lava, end portal) now follow the atlas animation; scenes 0.000 %. | S | Sonnet | |
 | P8 | done (user confirms the trail renders now; 96f5ee70 adds a test): the client eye-of-ender trail is ported (1 portal particle per tick; 4 is the water-bubble branch), new test passes; cause of the user's observation unknown (maybe an old build) - recheck in play | S | Haiku | |
 | P9 | landed eb5d2063: server sent no torch burn-out `random.fizz` (redstone.rs drew the floats only); oracle_torchburn 80 ticks. Vanilla sends NO smoke to clients (`ServerWorldEventListener.addParticle` is empty). | S | Haiku | |
 | P10 | landed c1a80ad2: client aim uses vanilla's 8-octant stair ray trace (`stairs_ray_shape`), crosshair passes the missing step; 23,520-ray test bit-identical to `World::ray_trace`, oracle_shapes; 902 passed. Open: no screen scene; client aim keeps its own voxel walk. | S | Sonnet | |
@@ -30,7 +30,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P20 | re-checked (landed 87c56c6a; table in pending/playtest2-recheck.md). Gameplay: beacons give no effects; no enchanting; no critical hits (server crit was vanilla; the client lacked the crit particles: EmitterParticle ported in 1.3b e052668); command blocks do not execute (known, D-advcdm note); stone pressure plates do not work; pistons lack the start delay; block-break delay between blocks never ends (should be brief, 5 ticks); flying in creative gets stuck in cobwebs | M | Sonnet | check sandbox vs mc_serve; integrated server (item 1) fixes sandbox-only gaps |
 | P21 | re-checked (landed 87c56c6a; table in pending/playtest2-recheck.md). Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
 | P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
-| P25 | running Sonnet with P7 (deadline 23:30 UTC). Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
+| P25 | done 56efd8f8 (landing): fire in hand animates (with P7); the crack overlay is the block's own tesselation with the destroy-stage sprite (fits cake, slabs); scenes crack_cake, crack_slab_top 0.000 %; screens 182/182. | S | Sonnet | |
 | P26 | running Haiku (deadline 23:30 UTC). XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
 
 ## Next
