@@ -295,7 +295,8 @@ def main(argv):
         i = names.index("--tol")
         tol = int(names[i + 1])
         del names[i:i + 2]
-    names = names or sorted(p.stem for p in SCENES.glob("*.txt"))
+    # (a `simlive=` scene logs live frames, not a still: check_crouch_live.py runs it by name)
+    names = names or sorted(p.stem for p in SCENES.glob("*.txt") if "simlive=" not in p.read_text(encoding="utf-8"))
     if cmd == "oracle":
         cp = compile_shot()
         from concurrent.futures import ThreadPoolExecutor

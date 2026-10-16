@@ -102,6 +102,8 @@ public final class SceneShot extends Minecraft {
      * live tick {@code simfreeze}: the frame (at the scene's partial tick) shows the state those ticks left.
      */
     private boolean simOn;
+    /** simlive=1 (P18c): the timer's partial tick is not pinned once the live ticks run, and every frame logs the camera's eye height (LIVEFRAME). */
+    private boolean simLiveLog;
     private int simBase;
     private boolean simFrozen;
     private int simFreeze;
@@ -115,6 +117,7 @@ public final class SceneShot extends Minecraft {
         this.save = scene.getProperty("save", "scene");
         if (scene.getProperty("sim") != null) {
             simOn = true;
+            simLiveLog = scene.getProperty("simlive") != null && !scene.getProperty("simlive").trim().equals("0");
             simBase = Integer.parseInt(scene.getProperty("sim").trim());
             simFreeze = Integer.parseInt(scene.getProperty("simfreeze", "0").trim());
             String ks = scene.getProperty("simkeys", "");
@@ -539,7 +542,9 @@ public final class SceneShot extends Minecraft {
         Object timer = tf.get(this);
         Field pt = Names.field(tf.getType(), "partialTick");
         pt.setAccessible(true);
-        pt.setFloat(timer, f("partial", "0"));
+        if (!(simLiveLog && simLive())) {
+            pt.setFloat(timer, f("partial", "0"));
+        }
         pinSprites(anim);
         pinBlockEntities();
         List<?> dirty = (List<?>) Names.field(WorldRenderer.class, "dirtyChunks").get(this.worldRenderer);
@@ -740,6 +745,21 @@ public final class SceneShot extends Minecraft {
 
         @Override
         public void render() {
+            if (simLiveLog && simLive() && !simFrozen) {
+                try {
+                    Field tf = Names.field(Minecraft.class, "timer");
+                    Object timer = tf.get(SceneShot.this);
+                    Field pt = Names.field(tf.getType(), "partialTick");
+                    pt.setAccessible(true);
+                    float partial = pt.getFloat(timer);
+                    net.minecraft.entity.living.player.PlayerEntity pl = SceneShot.this.player;
+                    double eye = pl.lastY + (pl.y - pl.lastY) * partial;
+                    System.out.println("LIVEFRAME ms=" + (System.nanoTime() / 1000000L) + " tick=" + (ticksInWorld - simBase) + " partial=" + partial + " lastY=" + pl.lastY + " y=" + pl.y
+                        + " eye=" + eye + " off=" + pl.eyeHeightSneakOffset + " sneak=" + SceneShot.this.options.sneakKey.pressed);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
             boolean pinned = pinnedThisFrame;
             pinnedThisFrame = false;
             if (done || !pinned || quietTicks < 1) {

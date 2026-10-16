@@ -838,6 +838,9 @@ impl Game {
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
+        if super::trace_cam() {
+            eprintln!("[cam] tick ms={} age={} y={:.5} off={:.5} sneak={}", super::trace_ms(), self.age, b.base.y, b.base.eye_height_sneak_offset, keys.sneak);
+        }
         if trace_body() {
             eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);
         }
@@ -899,6 +902,9 @@ impl Game {
                 b.base.velocity_x = 0.0;
                 b.base.velocity_y = 0.0;
                 b.base.velocity_z = 0.0;
+                if super::trace_cam() {
+                    eprintln!("[cam] teleport age={} y={:.5} -> {:.5} off={:.5}", self.age, b.base.y, eye_y, b.base.eye_height_sneak_offset);
+                }
                 World::update_position_and_angles(&mut b.base, &mut b.living, x, eye_y, z, yaw, pitch);
                 if trace_body() {
                     eprintln!("[trace] teleport pos={:.6},{:.6},{:.6}", b.base.x, b.base.shape.min_y, b.base.z);
