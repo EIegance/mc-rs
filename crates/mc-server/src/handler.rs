@@ -377,7 +377,8 @@ impl Net {
         self.lost_connection(world, idx, tick);
         if self.net_mode {
             if let Some(p) = self.departed.last_mut() {
-                p.closed_at = Some(sent);
+                // (a connection a 255 already closed stays closed from there: the kick's own 255 is dropped too)
+                p.closed_at.get_or_insert(sent);
             }
         }
     }
@@ -396,7 +397,13 @@ impl Net {
         // `handleDisconnect`: the connection is closed and `onDisconnect` follows when the tick's packets are handled (a memory
         // connection's 255; a socket's is the socket layer's, which never queues it, so it is not one of `HANDLED_IDS`)
         if id == 255 {
-            self.players[idx].close_requested = true;
+            let sp = &mut self.players[idx];
+            sp.close_requested = true;
+            // (closed now: `LocalConnection.send` drops what the rest of the queue's packets, the removal and the handler's
+            // keep-alive send after this point; the first close counts)
+            if self.net_mode && sp.closed_at.is_none() {
+                sp.closed_at = Some(sp.outbox.len());
+            }
             return;
         }
         let mut r = In::new(&bytes[1..]);

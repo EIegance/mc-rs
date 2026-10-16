@@ -41,3 +41,9 @@ packets handled after a disconnect inside one queue (vanilla keeps handling, the
 **Evidence.** `tests/integrated_loopback.rs` (dig scenario, 2370 packets in 160 ticks): pipe == harness with the login inside the
 connection phase (logins at tick 1 and 3); pipe == classic harness (same world state at login) except the keep-alive one tick earlier
 (the login tick's handler tick); threaded login / 40 ticks / 255 / save / join. 16 unit tests (run loop, pause, 255, kick, crash, open failure).
+
+**Review fixes (architect).** (a) `SystemClock` is `System.currentTimeMillis()` (epoch), not a monotonic clock from the server
+start: with `lastWarnTime` 0 the first late pass is capped at once (decision 9's "needs 15 s" holds only for test clocks).
+(b) Decision 5: `closed_at` is taken when the 255 is handled (`LocalConnection.disconnect` sets `closed` then), so what the rest of
+the queue sends is dropped too; a kick after it keeps the first close. (c) `ConnectionListener.tick`: a memory connection's handler
+exception is a `CrashException` (`Net.memory_connections`), not the "Internal server error" kick.

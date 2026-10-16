@@ -183,12 +183,14 @@ pub trait Clock {
     fn sleep(&mut self, ms: u64);
 }
 
-/// The real clock (monotonic, like `System.nanoTime`).
-pub struct SystemClock(std::time::Instant);
+/// The real clock: `MinecraftServer.getTimeMillis()` is `System.currentTimeMillis()`, the wall clock since the epoch (not a
+/// monotonic one: a system time change is "Can't keep up!" / "Time ran backwards!" as in vanilla, and `lastWarnTime`'s
+/// initial 0 is decades behind it, so the first late pass is capped at once, not only after 15 s of server time).
+pub struct SystemClock;
 
 impl SystemClock {
     pub fn new() -> Self {
-        SystemClock(std::time::Instant::now())
+        SystemClock
     }
 }
 
@@ -200,7 +202,11 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn millis(&mut self) -> i64 {
-        self.0.elapsed().as_millis() as i64
+        // (`System.currentTimeMillis()`: a clock before the epoch reads negative)
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_millis() as i64,
+            Err(e) => -(e.duration().as_millis() as i64),
+        }
     }
     fn sleep(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -413,6 +419,7 @@ impl IntegratedServer {
         let net = host.server.net();
         net.net_mode = true;
         net.track_connection_losses = true;
+        net.memory_connections = true;
         IntegratedServer {
             host,
             link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new(), unported_seen: Default::default() },
@@ -681,6 +688,18 @@ mod tests {
     }
 
     #[test]
+    fn the_real_clock_is_the_epoch_clock_so_the_first_late_pass_is_capped() {
+        // `getTimeMillis()` = `System.currentTimeMillis()`: `var1 - lastWarnTime(0) >= 15000` holds from the first pass
+        let mut clock = SystemClock::new();
+        let now = clock.millis();
+        assert!(now > 1_500_000_000_000, "milliseconds since 1970, not since the server started: {now}");
+        let mut rl = RunLoop::new(now);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(now + 5000, &mut c), due(2000), "a 5 s hitch right after the start is capped");
+        assert_eq!(rl.cant_keep_up, 1);
+    }
+
+    #[test]
     fn time_running_backwards_adds_nothing() {
         let mut rl = RunLoop::new(10_000);
         let mut c = Count { ticks: 0, skip: false };
@@ -919,6 +938,27 @@ mod tests {
     }
 
     #[test]
+    fn what_the_packets_after_a_255_send_is_dropped() {
+        // `handleDisconnect` closes the connection when the 255 is handled; `LocalConnection.tick` goes on with the queue (the
+        // chat after it is handled: its broadcast reaches the player's closed connection, where `send` drops it)
+        let tmp = Temp::new("after255");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        s.step();
+        pipe.recv_all();
+        let mut bytes = frame(&Disconnect { reason: JString::from("disconnect.quitting") });
+        bytes.extend(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("hi"), system: false }));
+        pipe.send(bytes);
+        s.step();
+        let after = ids(pipe.recv_all());
+        assert!(!after.contains(&3), "the chat's broadcast went to a closed connection: {after:?}");
+        assert!(s.host.server.net().players.is_empty());
+        assert!(pipe.stop_requested() && pipe.server_closed());
+    }
+
+    #[test]
     fn the_server_closing_kicks_the_player_with_server_closed() {
         let tmp = Temp::new("closed");
         let mut s = open(&tmp.0);
@@ -1068,6 +1108,22 @@ mod tests {
         assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(!pipe.is_ready());
         assert_eq!(pipe.loading_stage(), None);
+    }
+
+    #[test]
+    fn a_packet_that_panics_crashes_the_integrated_server_instead_of_kicking() {
+        // `ConnectionListener.tick`: an exception of a memory connection's handler is a `CrashException` ("Ticking memory
+        // connection"), the dedicated server's kick ("Internal server error") is for the other connections
+        let tmp = Temp::new("pktcrash");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        s.host.server.net().test_panic_packet = Some(16);
+        pipe.send(frame(&mc_net::packets_gen::SelectSlot { slot: 3 }));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.step()));
+        let payload = r.expect_err("the tick panics");
+        assert!(crate::crash::payload_message(&*payload).contains("packet 16"));
     }
 
     #[test]

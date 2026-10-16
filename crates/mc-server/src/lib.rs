@@ -195,6 +195,9 @@ pub struct Net {
     /// while `track_connection_losses` is set (the owner's ends the server). The dedicated server leaves it off.
     pub connection_losses: Vec<String>,
     pub track_connection_losses: bool,
+    /// The connections are memory connections (the integrated server): `ConnectionListener.tick` turns a handler's exception
+    /// into a crash ("Ticking memory connection") instead of kicking the player with "Internal server error".
+    pub memory_connections: bool,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
     /// (`op-permission-level`), whether this is a dedicated server (else an integrated one), `isSingleplayer()`, the world's
     /// `allowCommands` (cheats), the integrated server's user, `PlayerManager.allowCommands`.
@@ -300,6 +303,7 @@ impl Net {
             next_conn: 1,
             connection_losses: Vec::new(),
             track_connection_losses: false,
+            memory_connections: false,
             ops: mc_jvm::JavaHashMap::new(),
             op_level: 4,
             dedicated: true,
@@ -798,7 +802,8 @@ impl Net {
             // the others go on; what the handler would have done after the exception does not happen
             let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_incoming(world, idx, &b)));
             if let Err(payload) = handled {
-                if self.contain_packet_panic(world, conn, &*payload) {
+                // (`var2.connection instanceof LocalConnection`: the exception is rethrown as a crash of the server)
+                if !self.memory_connections && self.contain_packet_panic(world, conn, &*payload) {
                     return;
                 }
                 std::panic::resume_unwind(payload);
@@ -824,14 +829,9 @@ impl Net {
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
             if self.players[i].close_requested {
                 let name = self.players[i].name.clone();
-                let sent_before = self.players[i].outbox.len();
+                // (`handleDisconnect` closed the connection when the 255 was handled: `closed_at`, set then, cuts what the
+                // packets after it, this removal and the keep-alive send)
                 self.lost_connection(world, i, tick);
-                // (`handleDisconnect` closed the connection first: `LocalConnection.send` drops what is sent after it)
-                if self.net_mode {
-                    if let Some(p) = self.departed.last_mut() {
-                        p.closed_at = Some(sent_before);
-                    }
-                }
                 if self.track_connection_losses {
                     self.connection_losses.push(name);
                 }
