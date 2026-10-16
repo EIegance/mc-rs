@@ -63,7 +63,10 @@ impl Failure {
 
     /// `RemoteConnection`'s read errors: the end of the stream, anything else is an internal exception.
     pub fn from_closed(reason: &str) -> Failure {
-        if reason == "End of stream" {
+        if let Some(message) = reason.strip_prefix(conn::SERVER_ERROR) {
+            // the integrated server ended with an error (vanilla's crash screen would end the game: the message is shown instead)
+            Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![message.to_string()]) }
+        } else if reason == "End of stream" {
             Failure::Lost { key: "disconnect.endOfStream".into(), args: None }
         } else {
             Failure::Lost { key: "disconnect.genericReason".into(), args: Some(vec![format!("Internal exception: {reason}")]) }
@@ -236,13 +239,25 @@ impl Remote {
         Connection::open(host, port)
     }
 
+    /// `new ClientNetworkHandler(minecraft, server)`: the client's end of the integrated server's pipe. No handshake and no key
+    /// exchange (`LocalConnection`): the server's next connection phase makes the player and sends the login packet, so this starts
+    /// at the login.
+    pub fn local(pipe: mc_server::integrated::MemoryPipe, username: &str, settings: Settings) -> Remote {
+        pipe.connect(username);
+        Self::start(Connection::memory(pipe), Phase::WaitLogin, "localhost", 0, username, settings)
+    }
+
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
     pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });
         conn.flush();
+        Self::start(conn, Phase::WaitKey, host, port, username, settings)
+    }
+
+    fn start(conn: Connection, phase: Phase, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         Remote {
             conn,
-            phase: Phase::WaitKey,
+            phase,
             settings,
             host: host.to_string(),
             port,
@@ -951,4 +966,207 @@ mod tests {
         assert_eq!((offers[0].primary.id, offers[0].primary.size, offers[0].result.id, offers[0].secondary.is_none(), offers[0].is_disabled()), (4, 8, 388, true, false));
         assert_eq!((offers[1].secondary.as_ref().map(|s| s.id), offers[1].is_disabled()), (Some(263), true));
     }
+
+    // ---- the integrated server's local connection (`Remote::local`, `Connection::memory`)
+
+    fn settings() -> Settings {
+        Settings { language: "en_US".into(), view_distance: 3, chat_visibility: 0, chat_colors: true, difficulty: 2, show_cape: true }
+    }
+
+    fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
+        mc_server::host::HostConfig {
+            dir: dir.join("world"),
+            world_name: "local".into(),
+            seed: 4242,
+            level_type: "default".into(),
+            generate_structures: true,
+            generator_settings: String::new(),
+            game_mode: 0,
+            difficulty: 2,
+            monsters: false,
+            spawn_animals: false,
+            pvp: true,
+            view_distance: 3,
+            max_players: 8,
+            spawn_protection: 0,
+            allow_flight: true,
+            files: dir.to_path_buf(),
+        }
+    }
+
+    /// The client's side of `Minecraft.startGame` on the memory transport: the server thread opens the world (the stage shows meanwhile),
+    /// the client connects once it is ready (no handshake, no key exchange: the phase starts at the login), the login packet arrives, the
+    /// world's chunks and the first position packet follow, a chat line makes the round trip, and the quit packet ends the connection
+    /// and stops the server (the owner logging out), which saves the player as the thread ends.
+    #[test]
+    fn a_local_connection_logs_in_plays_and_leaves() {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = mc_server::integrated::IntegratedServer::spawn(mc_server::integrated::IntegratedConfig::new(host_config(tmp.path()), "McLocal"));
+        let pipe = handle.pipe.clone();
+        let give_up = Instant::now() + Duration::from_secs(180);
+        let mut staged = false;
+        while !pipe.is_ready() {
+            assert!(Instant::now() < give_up, "the server never became ready (error {:?})", pipe.error());
+            staged |= pipe.loading_stage().as_deref() == Some("menu.loadingLevel");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(staged, "the loading stage was shown while the world opened");
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let info = loop {
+            assert!(Instant::now() < give_up, "no login packet (error {:?})", pipe.error());
+            match remote.pump_login() {
+                Ok(Some(info)) => break info,
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        };
+        assert_eq!((info.dimension, info.game_mode, info.difficulty, info.max_players), (0, 0, 2, 8));
+        assert!(remote.log.iter().any(|l| l.starts_with("logged in:")), "the login was noted: {:?}", remote.log);
+        // the position packet and the chunks, then a chat line that comes back as the server's `chat.type.text`
+        let mut world = World::new(true);
+        let (mut chat, mut position) = (false, false);
+        remote.send_chat("hello through the pipe");
+        while !(position && chat) {
+            assert!(Instant::now() < give_up, "position {position} chunks {} chat {chat}: {:?}", remote.chunks_loaded, remote.log);
+            for e in remote.tick(&mut world) {
+                match e {
+                    Event::Chat(m) => chat |= m.contains("hello through the pipe"),
+                    Event::Teleport { .. } => position = true,
+                    Event::Disconnected(f) => panic!("disconnected: {f:?}"),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(remote.chunks_loaded > 0, "chunks came through the pipe");
+        // (the counters of the log: what really crossed, not a wrapped difference)
+        assert!((1..1 << 20).contains(&remote.bytes_sent()) && (1..1 << 24).contains(&remote.bytes_received()), "{} / {}", remote.bytes_sent(), remote.bytes_received());
+        // Save and Quit: the quit packet (the owner's logout stops the server), then the thread is joined
+        remote.disconnect();
+        assert!(remote.closed());
+        // (no `request_stop` from here: the owner's logout stops the server by itself, as the quit packet is handled)
+        while !pipe.stop_requested() {
+            assert!(Instant::now() < give_up, "the quit packet did not stop the server");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        handle.join().expect("the server thread ends cleanly");
+        assert!(tmp.path().join("world").join("players").join("McLocal.dat").exists(), "the player was saved as the server stopped");
+    }
+
+    /// Save and Quit behind the game menu: the client's end is paused (`LocalConnection.setPaused`), then it leaves. The quit ends the pause
+    /// (`LocalConnection.stop()`: a closed connection never pauses the server), so the server handles the quit packet - it would never
+    /// tick again otherwise - and stops; it did not save for a pause that never began.
+    #[test]
+    fn leaving_a_paused_game_does_not_leave_the_server_paused() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        pipe.set_paused(true);
+        remote.disconnect();
+        server.step();
+        server.step();
+        assert_eq!(server.pause_saves, 0, "a client that left does not pause the server");
+        assert!(pipe.stop_requested(), "the owner's quit packet was handled and stopped the server");
+    }
+
+    /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the
+    /// connection; the game shows the first as the reason.
+    #[test]
+    fn the_end_of_the_server_is_a_kick_then_the_end_of_the_connection() {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = mc_server::integrated::IntegratedServer::spawn(mc_server::integrated::IntegratedConfig::new(host_config(tmp.path()), "McLocal"));
+        let pipe = handle.pipe.clone();
+        let give_up = Instant::now() + Duration::from_secs(180);
+        while !pipe.is_ready() {
+            assert!(Instant::now() < give_up, "the server never became ready (error {:?})", pipe.error());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        loop {
+            assert!(Instant::now() < give_up);
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // `MinecraftServer.stop()` from outside (not the owner leaving): `shutdown()` kicks everyone
+        pipe.request_stop();
+        let mut world = World::new(true);
+        let failure = loop {
+            assert!(Instant::now() < give_up, "no failure: {:?}", remote.log);
+            let found = remote.tick(&mut world).into_iter().find_map(|e| if let Event::Disconnected(f) = e { Some(f) } else { None });
+            if let Some(f) = found {
+                break f;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // (the kick is queued before the pipe reads as closed: it is what the client sees)
+        assert!(matches!(&failure, Failure::Kicked(r) if r == "Server closed"), "{failure:?}");
+        handle.join().expect("the server thread ends cleanly");
+    }
+
+    /// A world that cannot be opened ends the server thread with its message, and the connection shows it (the disconnect screen's
+    /// reason) instead of a bare end of stream.
+    #[test]
+    fn a_server_that_fails_to_open_tells_the_connection_why() {
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = host_config(tmp.path());
+        std::fs::create_dir_all(&cfg.dir).unwrap();
+        // (a level.dat of the McRegion format: the original converts it when it loads it; that is not ported, the open fails with the message)
+        let mut level = mc_core::level::NewLevel {
+            seed: 1,
+            generator_name: "default".into(),
+            generator_options: String::new(),
+            game_type: 0,
+            map_features: true,
+            spawn: (0, 64, 0),
+            level_name: "old".into(),
+            hardcore: false,
+            allow_commands: false,
+            last_played: 0,
+            size_on_disk: 0,
+        }
+        .to_nbt();
+        if let Some(mc_core::nbt::Nbt::Compound(d)) = level.get_mut("Data") {
+            d.put("version", mc_core::nbt::Nbt::Int(19132));
+        }
+        let raw = mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: level }).unwrap();
+        std::fs::write(cfg.dir.join("level.dat"), mc_core::compression::gzip_compress(&raw)).unwrap();
+        let handle = mc_server::integrated::IntegratedServer::spawn(mc_server::integrated::IntegratedConfig::new(cfg, "McLocal"));
+        let pipe = handle.pipe.clone();
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while !pipe.is_finished() {
+            assert!(Instant::now() < give_up, "the server thread never ended");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!pipe.is_ready());
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        match remote.pump_login() {
+            Err(Failure::Lost { key, args }) => {
+                assert_eq!(key, "disconnect.genericReason");
+                let message = pipe.error().expect("the server's message");
+                assert_eq!(args, Some(vec![message]));
+            }
+            other => panic!("expected the server's message as the reason, got {other:?}"),
+        }
+        assert!(handle.join().is_err());
+    }
 }
+

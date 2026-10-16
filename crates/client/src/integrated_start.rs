@@ -1,0 +1,203 @@
+//! Single-player through the integrated server (`Minecraft.startGame`, `setWorld(null)`, `isGamePaused`), behind `--integrated DIR`.
+//!
+//! `startGame` makes the `IntegratedServer` and starts its "Server thread" ([`IntegratedServer::spawn`]), shows `menu.loadingLevel`
+//! with the server's loading stage while it opens the world (`while (!server.isLoading())`), then makes the `ClientNetworkHandler`
+//! on the local connection ([`Remote::local`]); the login packet arrives through the pipe and the game goes on as a server game
+//! (`App::join_remote`: `DownloadingTerrainScreen` until the first position). The pause is `Minecraft.paused`'s: a pausing screen
+//! over this game tells the server thread through the pipe. Leaving (`GameMenuScreen`'s button, a lost connection, the window
+//! closing) ends the connection with the quit packet, stops the server and waits for its thread (vanilla does not wait; the saved
+//! state is the same and no second start can race the first one's save).
+
+use crate::connect::{client_settings, DisconnectedScreen};
+use crate::game::LoadingScreen;
+use crate::net_client::Remote;
+use crate::screen::{Action, MessageScreen};
+use crate::{worlds, App, Ctx};
+use mc_core::level::{LevelData, NewLevel};
+use mc_server::host::HostConfig;
+use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe};
+use mc_server::Net;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use winit::event_loop::ActiveEventLoop;
+
+/// `Minecraft.server` and the client's end of its connection, until the login arrives (then the game owns the [`Remote`]).
+pub struct Integrated {
+    handle: Option<Handle>,
+    pipe: MemoryPipe,
+    remote: Option<Box<Remote>>,
+    /// The login packet was handled: the game is on the connection.
+    pub joined: bool,
+}
+
+impl Integrated {
+    /// `Minecraft.setWorld(null)`'s `server.stop()` (`running = false`), after the connection ended: the server thread saves the players
+    /// and the worlds in `shutdown()`; this waits for it.
+    fn stop(mut self) {
+        // (a connection that never got into the game says goodbye as it is dropped)
+        drop(self.remote.take());
+        self.pipe.close_client();
+        self.pipe.request_stop();
+        if let Some(h) = self.handle.take() {
+            match h.join() {
+                Ok(()) => eprintln!("[client] the integrated server stopped"),
+                Err(e) => eprintln!("[client] the integrated server ended with an error: {e}"),
+            }
+        }
+    }
+
+    /// `LocalConnection.setPaused` (the game loop sets it when `Minecraft.paused` changes; a plain store every frame is the same).
+    pub fn set_paused(&self, paused: bool) {
+        self.pipe.set_paused(paused);
+    }
+}
+
+/// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
+/// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, no spawn
+/// protection (`MinecraftServer.isSpawnProtected` is false: only the dedicated server has it). `MC_INTEGRATED_VIEW` (test runs,
+/// not vanilla) lowers the view distance.
+fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostConfig {
+    let view = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    HostConfig {
+        dir,
+        world_name: name.to_string(),
+        seed: level.seed,
+        level_type: "default".into(),
+        generate_structures: level.map_features,
+        generator_settings: String::new(),
+        game_mode: level.game_type,
+        difficulty: ctx.options.difficulty,
+        monsters: ctx.options.difficulty > 0,
+        spawn_animals: true,
+        pvp: true,
+        view_distance: view,
+        max_players: 8,
+        spawn_protection: 0,
+        allow_flight: true,
+        files: ctx.game_dir.clone(),
+    }
+}
+
+/// The lines of stdin on a thread (`MC_STDIN_CHAT`).
+pub fn stdin_lines() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("stdin-chat".into()).spawn(move || {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdin.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let l = line.trim();
+                    if !l.is_empty() && tx.send(l.to_string()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+impl App {
+    /// `Minecraft.startGame(saveName, name, settings)` for the world in `dir`: the server thread starts, the loading screen shows
+    /// until [`App::poll_integrated`] sees it ready.
+    pub(crate) fn start_integrated(&mut self, dir: PathBuf, name: String, event_loop: &ActiveEventLoop) {
+        let ctx = self.ctx.as_mut().unwrap();
+        let Some(level) = worlds::read_level_dir(&dir) else {
+            let screen = MessageScreen::new(&ctx.lang.translate("selectWorld.title"), &[&format!("{}: level.dat could not be read.", dir.display())]);
+            self.handle(Action::Open(Box::new(screen)), event_loop);
+            return;
+        };
+        let owner = ctx.local.name.clone();
+        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level), &owner);
+        // `IntegratedServer.isOp`: the owner of a world with cheats on (`allowCommands`) is an operator (`PlayerManager.isOp`)
+        cfg.setup = Some(Box::new(move |net: &mut Net, level: &NewLevel| {
+            net.dedicated = false;
+            net.singleplayer = true;
+            net.cheats = level.allow_commands;
+            net.single_user = owner;
+        }));
+        let title = ctx.lang.translate("menu.loadingLevel");
+        eprintln!("[client] starting the integrated server");
+        let handle = IntegratedServer::spawn(cfg);
+        let pipe = handle.pipe.clone();
+        self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false });
+        self.clear_stack();
+        self.stack.push(Box::new(LoadingScreen::new(title)));
+        self.init_top();
+    }
+
+    /// The client thread's side of `startGame`'s loop and of the login: the loading stage on the screen while the server opens the
+    /// world, then the connection to it, then the login packet.
+    pub(crate) fn poll_integrated(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(i) = self.integrated.as_mut() else { return };
+        if i.joined {
+            return;
+        }
+        if i.remote.is_none() {
+            if i.pipe.is_finished() {
+                let reason = i.pipe.error().unwrap_or_else(|| "The integrated server ended before the game started.".into());
+                self.stop_integrated();
+                let screen = DisconnectedScreen::new("disconnect.lost", "disconnect.genericReason".into(), Some(vec![reason]));
+                self.handle(Action::Replace(Box::new(screen)), event_loop);
+                return;
+            }
+            let ready = i.pipe.is_ready();
+            let stage = i.pipe.loading_stage();
+            let ctx = self.ctx.as_ref().unwrap();
+            let text = stage.map(|k| ctx.lang.translate(&k)).unwrap_or_default();
+            if ready {
+                let remote = Remote::local(i.pipe.clone(), &ctx.local.name, client_settings(ctx));
+                i.remote = Some(Box::new(remote));
+            }
+            if let Some(l) = self.stack.last_mut() {
+                l.set_status(&text);
+            }
+            return;
+        }
+        let mut remote = i.remote.take().expect("checked above");
+        match remote.pump_login() {
+            Ok(Some(info)) => {
+                self.handle(Action::JoinRemote(remote, info), event_loop);
+                // the same client tick goes on reading the queue (`LocalConnection.tick` handles everything that arrived): the first
+                // position packet, sent right behind the login, closes the downloading screen before the frame ends - the screen would
+                // pause the game (and the server) for the frames in between
+                if let (Some(g), Some(ctx)) = (self.game.as_mut(), self.ctx.as_ref()) {
+                    g.tick_remote_network(ctx);
+                }
+                self.poll_remote(event_loop);
+            }
+            Ok(None) => i.remote = Some(remote),
+            Err(f) => {
+                drop(remote);
+                self.stop_integrated();
+                let (title, reason, args) = f.screen();
+                self.handle(Action::Replace(Box::new(DisconnectedScreen::new(title, reason, args))), event_loop);
+            }
+        }
+    }
+
+    /// `Minecraft.setWorld(null)` for the server: stops it and waits for its thread. The game (and with it the connection's quit packet)
+    /// has to be gone first.
+    pub(crate) fn stop_integrated(&mut self) {
+        if let Some(i) = self.integrated.take() {
+            i.stop();
+        }
+    }
+
+    /// `Minecraft.isSingleplayer()`: a game on the integrated server.
+    pub(crate) fn integrated_running(&self) -> bool {
+        self.integrated.as_ref().is_some_and(|i| i.joined)
+    }
+
+    /// The lines the harness typed on stdin (`MC_STDIN_CHAT`) are the player's chat.
+    pub(crate) fn drain_stdin_chat(&mut self) {
+        let (Some(rx), Some(ctx)) = (self.stdin_chat.as_ref(), self.ctx.as_ref()) else { return };
+        while let Ok(line) = rx.try_recv() {
+            eprintln!("[client] console: /{line}");
+            ctx.chat.borrow_mut().outgoing.push(format!("/{line}"));
+        }
+    }
+}

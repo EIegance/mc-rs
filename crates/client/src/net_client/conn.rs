@@ -1,8 +1,10 @@
-//! The client's socket: `RemoteConnection` (the packet framing, AES/CFB8 after the key exchange) without any threads -
-//! non-blocking, polled once per tick. Offline mode only: the key exchange is answered with a fresh secret, but the
-//! session server is never contacted (the server id must be `-`, see `Remote`).
+//! The client's connection: `RemoteConnection` (the packet framing, AES/CFB8 after the key exchange) over a non-blocking socket,
+//! or `LocalConnection` (the integrated server's [`MemoryPipe`]: whole packets, no encryption), without any threads of its own -
+//! polled once per tick. Offline mode only: the key exchange is answered with a fresh secret, but the session server is never
+//! contacted (the server id must be `-`, see `Remote`).
 
 use mc_net::{In, NetError, Out, Packet};
+use mc_server::integrated::MemoryPipe;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -26,6 +28,9 @@ impl Raw {
     }
 }
 
+/// The prefix of `Connection.closed` when the integrated server ended with an error (its message follows).
+pub const SERVER_ERROR: &str = "integrated server: ";
+
 /// Why [`Connection::open`] failed.
 #[derive(Debug)]
 pub enum OpenError {
@@ -35,8 +40,14 @@ pub enum OpenError {
     Other(String),
 }
 
+/// What the packets travel over: a socket (`RemoteConnection`) or the integrated server's pipe (`LocalConnection`).
+enum Transport {
+    Tcp(TcpStream),
+    Memory(MemoryPipe),
+}
+
 pub struct Connection {
-    stream: TcpStream,
+    transport: Transport,
     rbuf: Vec<u8>,
     wbuf: Vec<u8>,
     enc: Option<Cfb8>,
@@ -62,7 +73,16 @@ impl Connection {
         let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(OpenError::Failed)?;
         stream.set_nonblocking(true).map_err(OpenError::Failed)?;
         let _ = stream.set_nodelay(true);
-        Ok(Self { stream, rbuf: Vec::new(), wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 })
+        Ok(Self::with(Transport::Tcp(stream)))
+    }
+
+    /// The client's end of an integrated server's pipe (`new LocalConnection(...)`): packets cross whole and in the clear.
+    pub fn memory(pipe: MemoryPipe) -> Self {
+        Self::with(Transport::Memory(pipe))
+    }
+
+    fn with(transport: Transport) -> Self {
+        Self { transport, rbuf: Vec::new(), wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
     }
 
     /// Queues a packet (id, body).
@@ -85,10 +105,20 @@ impl Connection {
         self.secret = Some(*secret);
     }
 
-    /// Writes what the socket takes.
+    /// Writes what the socket takes (the pipe takes everything).
     pub fn flush(&mut self) {
+        let stream = match &mut self.transport {
+            Transport::Tcp(stream) => stream,
+            Transport::Memory(pipe) => {
+                if !self.wbuf.is_empty() && self.closed.is_none() {
+                    self.sent += self.wbuf.len() as u64;
+                    pipe.send(std::mem::take(&mut self.wbuf));
+                }
+                return;
+            }
+        };
         while !self.wbuf.is_empty() && self.closed.is_none() {
-            match self.stream.write(&self.wbuf) {
+            match stream.write(&self.wbuf) {
                 Ok(0) => break,
                 Ok(n) => {
                     self.sent += n as u64;
@@ -108,6 +138,13 @@ impl Connection {
     /// reader see the end of the stream before the main thread handled the packet ("lost connection: disconnect.endOfStream" instead
     /// of "disconnect.quitting"), and a socket closed with unread data is reset, which discards the packet too.
     pub fn finish(&mut self) {
+        if let Transport::Memory(pipe) = &self.transport {
+            // `LocalConnection`: the packet is handed over at once; `stop()` of this end (`setWorld(null)`) is all that is left
+            let pipe = pipe.clone();
+            self.flush();
+            pipe.close_client();
+            return;
+        }
         let end = std::time::Instant::now() + Duration::from_millis(500);
         while !self.wbuf.is_empty() && self.closed.is_none() && std::time::Instant::now() < end {
             self.flush();
@@ -115,10 +152,11 @@ impl Connection {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+        let Transport::Tcp(stream) = &mut self.transport else { return };
         let end = std::time::Instant::now() + Duration::from_millis(2000);
         let mut buf = [0u8; 16384];
         while std::time::Instant::now() < end {
-            match self.stream.read(&mut buf) {
+            match stream.read(&mut buf) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
@@ -128,9 +166,31 @@ impl Connection {
     }
 
     fn fill(&mut self) {
+        let stream = match &mut self.transport {
+            Transport::Tcp(stream) => stream,
+            Transport::Memory(pipe) => {
+                if self.closed.is_some() {
+                    return;
+                }
+                // (the end is read before the queue: what the server sent before it ended is all in the queue by then)
+                let gone = pipe.server_closed() || pipe.is_finished();
+                for chunk in pipe.recv_all() {
+                    self.received += chunk.len() as u64;
+                    self.rbuf.extend_from_slice(&chunk);
+                }
+                if gone {
+                    // a server that ended with an error (a failed open, a crash) says why; else `LocalConnection`'s close
+                    self.closed = Some(match pipe.error() {
+                        Some(message) => format!("{SERVER_ERROR}{message}"),
+                        None => "End of stream".into(),
+                    });
+                }
+                return;
+            }
+        };
         let mut buf = [0u8; 16384];
         while self.closed.is_none() {
-            match self.stream.read(&mut buf) {
+            match stream.read(&mut buf) {
                 Ok(0) => {
                     self.closed = Some("End of stream".into());
                 }

@@ -14,8 +14,13 @@ D195 added: download (the body ticks and falls in empty chunks; the original ser
 sounds (packets 61 / 62), playerlist (201, Tab), creative / creativeinv (107), trade (100 type 6, MC|TrList, MC|TrSel), horse and horseride
 (100 type 11, the inventory key on a horse), ridequit (a saved `Riding`), and riding now ends with the dismount on both servers.
 
-Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original] [--only menus,tables,more,entities,riding,...] [--no-build]
-Output: run/multiplayer-net[-original]/<scenario>/{server.log, *.log}
+``--server integrated`` (single-player, Slice 1.3): the client IS the server (`mc-client --integrated <copied world>`: the integrated server
+thread and the memory connection); the "console" is the client's stdin (`MC_STDIN_CHAT=1`: `give X 4 64` is the player's chat line
+`/give X 4 64`, the world is a cheats world, so the owner is an operator), and the "server log" is the client's own output. One player
+at a time: the scenarios that need a second player at once (playerlist, sounds, download, pvp, remote_cart, remote_high, remote_boat) wait for LAN.
+
+Run: python -I tools/scripts/check_multiplayer_net.py [--server rust|original|integrated] [--only menus,tables,more,entities,riding,...] [--no-build]
+Output: run/multiplayer-net[-original|-integrated]/<scenario>/{server.log, *.log}
 """
 import argparse
 import os
@@ -30,6 +35,68 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
 import testpar  # noqa: E402
 from check_multiplayer import OriginalServer, Proc, RustServer, free_port  # noqa: E402
+
+
+class IntegratedProc:
+    """The server's console of a single-player run: the clients it started, one at a time (the client is the server)."""
+
+    def __init__(self):
+        self.clients = []
+
+    @property
+    def p(self):
+        return self
+
+    def poll(self):
+        return None if any(c.p.poll() is None for c in self.clients) else 0
+
+    def live(self):
+        return [c for c in self.clients if c.p.poll() is None]
+
+    def text(self):
+        return "".join(c.text() for c in self.clients)
+
+    def wait_for(self, marker, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            if marker in self.text():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def send(self, line):
+        """A console line is a chat line of the player (the client adds the slash)."""
+        live = self.live()
+        if not live:
+            raise Abort(f"console line {line!r}: no client is running (harness failure)")
+        live[-1].send(line)
+
+    def stop(self):
+        for c in self.clients:
+            c.stop()
+
+
+class IntegratedServer:
+    """What `RustServer` is to `mc_serve`, for the integrated server: the world copy, the client as the server."""
+
+    kind = "integrated"
+    ready = None
+    stop_reason = "lost:"
+
+    def __init__(self, work, port, seed, build, world_src=None):
+        exe = ".exe" if os.name == "nt" else ""
+        self.exe = ROOT / "target" / "release" / f"mc-client{exe}"
+        self.work, self.world_src = work, world_src
+        self.proc = IntegratedProc()
+
+    def files(self):
+        return [self.exe]
+
+    def start(self):
+        shutil.copytree(self.world_src, self.work / "world")
+
+    def logged_in(self, text, name):
+        return "[net] logged in:" in text
 
 # the items given: (id, count) in hotbar order
 GIVES = [(4, 64), (5, 16), (58, 1), (54, 1), (61, 1), (263, 8), (4, 32), (17, 8), (280, 4)]
@@ -69,7 +136,7 @@ class Run:
         exe = ".exe" if os.name == "nt" else ""
         self.client = ROOT / "target" / "release" / f"mc-client{exe}"
         self.jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-        self.base = ROOT / "run" / ("multiplayer-net" if a.server == "rust" else "multiplayer-net-original")
+        self.base = ROOT / "run" / {"rust": "multiplayer-net", "original": "multiplayer-net-original", "integrated": "multiplayer-net-integrated"}[a.server]
         shutil.rmtree(self.base, ignore_errors=True)
         self.base.mkdir(parents=True)
         self.worlds = {}  # the deterministic worlds built so far: {build_world name: directory}
@@ -95,12 +162,13 @@ class Run:
         for d in ("game-a", "game-b"):
             (self.work / d).mkdir()
             # (a window that is not focused would open the game menu: `pauseOnLostFocus`)
-            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n")
+            # (the integrated server's difficulty is the options': easy, as `mc_serve`'s default)
+            (self.work / d / "options.txt").write_text("pauseOnLostFocus:false\n" + ("difficulty:1\n" if self.a.server == "integrated" else ""))
         self.port = free_port()
-        cls = RustServer if self.a.server == "rust" else OriginalServer
+        cls = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer}[self.a.server]
         self.server = cls(self.work, self.port, self.a.seed, not self.a.no_build, world_src=self.world(WORLD_OF.get(scenario, "mp_net")))
         self.server.start()
-        if not self.server.proc.wait_for(self.server.ready, 600):
+        if self.server.ready is not None and not self.server.proc.wait_for(self.server.ready, 600):
             print("the server did not start:\n" + self.server.proc.text()[-2000:], file=sys.stderr)
             raise SystemExit(1)
 
@@ -113,6 +181,9 @@ class Run:
         self.procs = []
         if self.server is None:
             return
+        if self.a.server == "integrated":
+            self.server = None
+            return
         try:
             if self.server.proc.p.poll() is None:
                 self.server.proc.send("stop")
@@ -124,11 +195,20 @@ class Run:
             self.server = None
 
     def spawn(self, name, script, log, game="game-a", env=None):
-        cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
-               "--connect", f"127.0.0.1:{self.port}", "--do", script]
+        if self.a.server == "integrated":
+            if self.server.proc.live():
+                raise Abort(f"{name}: a second player at once needs LAN (slice 5): the single-player checks run one client at a time")
+            cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
+                   "--integrated", str(self.work / "world"), "--do", script]
+            env = {"MC_STDIN_CHAT": "1", "MC_INTEGRATED_VIEW": "4", **(env or {})}
+        else:
+            cmd = [str(self.client), "--jar", str(self.jar), "--gameDir", str(self.work / game), "--username", name, "--no-tips",
+                   "--connect", f"127.0.0.1:{self.port}", "--do", script]
         # agents' test clients: at most 30 frames a second while unfocused (MC_BG_FPS, not vanilla; D205)
-        p = Proc(cmd, self.work / log, env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", **(env or {})})
+        p = Proc(cmd, self.work / log, stdin=self.a.server == "integrated", env={**os.environ, "MC_BG_FPS": "30", "MC_NO_FOCUS": "1", **(env or {})})
         self.procs.append(p)
+        if self.a.server == "integrated":
+            self.server.proc.clients.append(p)
         return p
 
     def finish(self, p, timeout=100):
@@ -1384,15 +1464,50 @@ def scenario_remote_endcreative(run):
     run.check(name in run.server.proc.text()[len(log):] or run.server.proc.p.poll() is None, "remote_endcreative: the server still answers")
 
 
+def scenario_pause(run):
+    """Slice 1.3, the integrated server only: the game menu pauses the game (`Minecraft.paused`, `LocalConnection.setPaused`): the client
+    world's clock stands still while the menu is open, the server thread saves once as it pauses ("Saving and pausing game...") and the
+    game goes on when the menu closes; "Save and Quit to Title" ends the connection, stops the server and waits for it (players saved),
+    and the end of a client (the window closing) does the same."""
+    name = "McPause"
+    steps = ["wait:10", "time:a", "key:1", "wait:5", "time:b", "wait:60", "time:c", "esc", "wait:30", "time:d", "leave"]
+    a = start_player(run, name, steps, "pause-a.log", gives=[])
+    text = run.finish(a, timeout=120)
+    t = {m.group(1): int(m.group(2)) for m in re.finditer(r"\[client\] time (\w+): (-?\d+)", text)}
+    ok = set("abcd") <= set(t)
+    run.check(ok, f"pause: the client printed its clocks ({t})")
+    if not ok:
+        print(text[-3000:])
+        return
+    run.check(t["b"] >= t["a"], f"pause: the clock runs before the menu ({t['a']} -> {t['b']})")
+    run.check(t["c"] == t["b"], f"pause: the clock stands still behind the game menu ({t['b']} -> {t['c']} over 60 ticks)")
+    run.check(t["d"] >= t["c"] + 20, f"pause: the game goes on when the menu closes ({t['c']} -> {t['d']})")
+    cut = text.index("[client] step: key:1")
+    run.check("Saving and pausing game..." not in text[:cut], "pause: the login did not pause the game (the position packet closes the downloading screen in the login's tick)")
+    after = text[cut:]
+    run.check(after.count("Saving and pausing game...") == 1, f"pause: the server saved once as the game paused ({after.count('Saving and pausing game...')})")
+    run.check("[client] left the world" in text and "[client] the integrated server stopped" in text,
+              "pause: Save and Quit stopped the server and waited for its thread")
+    run.check("Saving worlds" in text, "pause: the server saved the worlds as it stopped")
+    run.check((run.work / "world" / "players" / f"{name}.dat").exists(), "pause: the player was saved")
+    b = run.spawn(name, "|".join(["wait:20", "dump:again", "quit"]), "pause-b.log", game="game-b")
+    tb = run.finish(b)
+    run.check("again" in dumps(tb), "pause: the second session came back in the saved world")
+    run.check("[client] the integrated server stopped" in tb, "pause: the end of the client (the window closing) stopped the server and waited for it")
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause}
 ORIGINAL_ONLY = set()
+INTEGRATED_ONLY = {"pause"}
+# the scenarios with a second player at the same time: the integrated server has one until LAN (slice 5)
+NEEDS_PEER = {"playerlist", "sounds", "download", "pvp", "remote_cart", "remote_high", "remote_boat"}
 WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "remote_endcreative": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--server", choices=("rust", "original"), default="rust")
+    ap.add_argument("--server", choices=("rust", "original", "integrated"), default="rust")
     ap.add_argument("--only", default=None, help="comma separated; default: all")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--seed", type=int, default=3)
@@ -1402,11 +1517,12 @@ def main() -> int:
         pk = ["-p", "client"] + (["-p", "mc-server"] if a.server == "rust" else [])
         subprocess.run([testpar.cargo_exe(env), "build", "--release", *pk], cwd=ROOT, env=env, check=True)
     run = Run(a)
-    for f in (run.client, run.jar, *(RustServer if a.server == "rust" else OriginalServer)(run.base, 0, 0, False).files()):
+    server_class = {"rust": RustServer, "original": OriginalServer, "integrated": IntegratedServer}[a.server]
+    for f in (run.client, run.jar, *server_class(run.base, 0, 0, False).files()):
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
             return 2
-    names = a.only.split(",") if a.only else [n for n in SCENARIOS if a.server == "original" or n not in ORIGINAL_ONLY]
+    names = a.only.split(",") if a.only else [n for n in SCENARIOS if (a.server == "original" or n not in ORIGINAL_ONLY) and (a.server != "integrated" or n not in NEEDS_PEER) and (a.server == "integrated" or n not in INTEGRATED_ONLY)]
     for name in names:
         print(f"--- {name} ({a.server} server)")
         before = len(run.results)

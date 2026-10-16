@@ -191,6 +191,11 @@ impl Game {
         self.new_remote_body(mode);
     }
 
+    /// `World.time` as the client counts it (`--do time`).
+    pub fn script_time(&self) -> i64 {
+        self.world.as_ref().map_or(-1, |w| w.time)
+    }
+
     pub fn is_remote(&self) -> bool {
         self.remote.is_some()
     }
@@ -496,6 +501,29 @@ impl Game {
             r.net.bytes_received(),
             r.net.bytes_sent()
         )]
+    }
+
+    /// `DownloadingTerrainScreen.tick` of a paused game (the integrated server's: the screen pauses it, as every screen that does not
+    /// say otherwise): the keep-alive every 20 ticks, and the network handler, which reads the packets and applies them. The world and
+    /// the body do not tick (`Minecraft.tick`: `if (!paused)`).
+    pub fn tick_remote_network(&mut self, ctx: &Ctx) {
+        let Some(mut r) = self.remote.take() else { return };
+        if !r.started {
+            r.ticks += 1;
+            if r.ticks % 20 == 0 {
+                r.net.send(&KeepAlive { timeMillis: 0 });
+            }
+        }
+        let Some(mut world) = self.world.take() else {
+            self.remote = Some(r);
+            return;
+        };
+        let events = r.net.tick(&mut world);
+        self.world = Some(world);
+        for e in events {
+            self.remote_event(ctx, &mut r, e);
+        }
+        self.remote = Some(r);
     }
 
     /// What `ClientNetworkHandler` does in a client tick, then the player's own update (`LocalClientPlayerEntity.tick`).
