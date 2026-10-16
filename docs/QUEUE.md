@@ -6,7 +6,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Running
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
+| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
@@ -38,7 +38,6 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 |---|---|---|---|---|
 | M1 | running porter. Client memory grows ~45 MB/min during the integrated soak (260 MB -> 1.85 GB in 34 min): find the leak (chunk meshes / textures / entity maps / packet buffers) | M | Sonnet | pending/integrated-server-slice6.md |
 | M2 | `remote_use_item` predicts only block placing: an eye of ender clicked on an end portal frame is also thrown in the air (client prediction vs vanilla `onItemUse` then `onItemRightClick`) | S | Haiku | |
-| D2 | running Haiku. Golden overlay bugs: `remote.py promote` crashes on the VMs (golden_paths path bug), mutate baselines cannot see a snapshot's overlay. Blocks landing branches captured after ed17740 (P23, P22, 1.5) | S | Haiku | tools/scripts/golden_paths.py, remote.py, mutate.py |
 | 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
 | 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
 | 1.2b | Integrated follow-ups (Opus review): after a kick mid-queue vanilla keeps handling the queue on the removed player and runs onDisconnect again (port stops); 2501-packet cap per handler tick; slice2 note wording | S | Sonnet | pending/integrated-server-slice2.md |
