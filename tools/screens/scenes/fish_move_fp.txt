@@ -1,0 +1,20 @@
+# P4: a cast fishing rod in the first person while the player and the bobber move between two ticks (partial 0.5): the line leaves the
+# rod's tip, which is the thrower's place and angles lerped by the partial tick, to the bobber's lerped place
+world=pond
+seed=1
+x=16.5
+y=5.62
+z=1.5
+lastx=16.1
+lasty=5.6
+lastz=1.0
+yaw=0
+lastyaw=-12
+pitch=20
+lastpitch=14
+time=6000
+weather=clear
+wait=200
+partial=0.5
+hand=346
+e1=bobber 16.9 3.75 6.0 thrower=me px=17.2 py=3.8 pz=5.7

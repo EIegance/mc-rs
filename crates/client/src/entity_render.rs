@@ -2339,7 +2339,8 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
 /// `ItemRenderer.render` with `forceRotation` (the item an item frame shows: no spin, no `bobOffset`, a larger scale).
 pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32, force: bool) {
     let stack = &it.stack;
-    let t = v.partial;
+    // (`ItemFrameRenderer.renderDisplayItem` renders its item through `EntityRenderDispatcher.render(item, 0, 0, 0, 0, 0)`: tickDelta 0)
+    let t = if force { 0.0 } else { v.partial };
     let hover = if force { 0.0 } else { hover_start(it.base.id) };
     let var11 = sin((it.age as f32 + t) / 10.0 + hover) * 0.1 + 0.1;
     let var12 = ((it.age as f32 + t) / 20.0 + hover) * DEG;

@@ -1327,6 +1327,10 @@ impl Game {
         }
         // on a vehicle the body does not walk: its keys are the rider's input, the vehicle's tick carries it (D169)
         if self.riding() {
+            // (`Entity.rideTick`: the player's own tick - the previous place and angles, the swing - before the vehicle seats it)
+            if let Some(b) = self.body.as_mut() {
+                third_person::ride_tick(b, false);
+            }
             self.set_ride_keys(keys);
             return;
         }
@@ -4203,9 +4207,8 @@ impl Game {
             };
             if self.remote.is_none() && self.world.is_none() {
                 if id == 0 {
-                    let Entity::Player(mut p) = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch)) else { return None };
-                    // (the oracle's pin: `lastYaw = yaw` exactly, after the range checks of its ticks)
-                    p.living.last_yaw = p.base.yaw;
+                    // (the oracle's pin: `lastYaw` and `lastX / Y / Z` as the scene gave them, after the range checks of its ticks)
+                    let Entity::Player(mut p) = crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch), self.prev) else { return None };
                     if let Some(h) = self.scene_hand {
                         (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
                     }
@@ -4226,10 +4229,19 @@ impl Game {
                         _ => None,
                     }
                 }
-                None => match self.world.as_ref()?.entity_map.get(&id)? {
-                    Entity::Player(p) => Some(of_player(p, Some(id) == self.mirror_id)),
-                    _ => None,
-                },
+                None => {
+                    // the local player is the body (its angles follow the mouse every frame and its eyes are its `y`); the world's
+                    // mirror of it is the server's view, ticked once per tick
+                    if Some(id) == self.mirror_id {
+                        if let Some(b) = self.body.as_ref() {
+                            return Some(of_player(b, true));
+                        }
+                    }
+                    match self.world.as_ref()?.entity_map.get(&id)? {
+                        Entity::Player(p) => Some(of_player(p, Some(id) == self.mirror_id)),
+                        _ => None,
+                    }
+                }
             }
         };
         let map = |id: i32| self.world.as_ref().and_then(|w| w.maps.get(&id));
@@ -4237,11 +4249,12 @@ impl Game {
         let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
             crate::block_renderer::BlockRenderer::new(&cells, &self.atlas, &self.colors, self.fancy, self.ao).render_falling_block(id, meta, x, y, z);
         };
+        let billboard = self.billboard_angles(partial);
         let view = crate::entity_render::View {
             cam,
             partial,
-            yaw: self.billboard_yaw(),
-            pitch: self.pitch,
+            yaw: billboard.0,
+            pitch: billboard.1,
             fancy: ctx.options.fancy_graphics,
             light: &light,
             shadow_block: &block,
@@ -4265,7 +4278,7 @@ impl Game {
             crate::entity_render::begin();
             // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
             if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
-                let mut e = crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch));
+                let mut e = crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch), self.prev);
                 // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
                 if let Entity::Player(p) = &mut e {
                     // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)

@@ -4,6 +4,7 @@ import net.minecraft.entity.EnderCrystalEntity;
 import net.minecraft.entity.EnderEyeEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.FishingBobberEntity;
+import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.decoration.LeadKnotEntity;
 import net.minecraft.entity.living.mob.monster.boss.WitherEntity;
 import net.minecraft.entity.projectile.WitherSkullEntity;
@@ -161,6 +162,15 @@ final class SceneKinds {
                 return new LeadKnotEntity(w, (int) s.x, (int) s.y, (int) s.z);
             case "painting":
                 return new PaintingEntity(w, (int) s.x, (int) s.y, (int) s.z, s.i("dir", 2), s.s("motive", "Kebab"));
+            case "itemframe": {
+                // x y z: the wall block; dir (default 2); id / dmg: the item shown (none without id); rot: its rotation
+                ItemFrameEntity f = new ItemFrameEntity(w, (int) s.x, (int) s.y, (int) s.z, s.i("dir", 2));
+                if (s.i("id", 0) > 0) {
+                    f.setDisplayItem(new ItemStack(s.i("id", 0), 1, s.i("dmg", 0)));
+                    f.setItemRotation(s.i("rot", 0));
+                }
+                return f;
+            }
             case "horse":
                 return new HorseBaseEntity(w);
             case "player":

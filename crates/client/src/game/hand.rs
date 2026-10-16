@@ -245,7 +245,15 @@ impl Game {
                 )
             }
             // a scene: the pinned swing, nothing in use, the angles still
-            (None, Some(h)) => (h.swing, h.use_timer, false, self.pitch, self.yaw, self.pitch, self.yaw),
+            (None, Some(h)) => (
+                h.swing,
+                h.use_timer,
+                false,
+                self.last_pitch + (self.pitch - self.last_pitch) * partial,
+                self.last_yaw + (self.yaw - self.last_yaw) * partial,
+                self.pitch,
+                self.yaw,
+            ),
             (None, None) => return,
         };
         let var2 = self.hand.last_height + (self.hand.height - self.hand.last_height) * partial;

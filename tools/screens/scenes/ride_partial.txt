@@ -1,0 +1,17 @@
+# P4: riders drawn between two ticks: a zombie in a cart and a player in a boat, each rider and vehicle having moved the same way (the
+# rider sits where the vehicle put it): at partial 0.4 the model stays on its seat
+world=ents
+seed=1
+x=16.5
+y=5.8
+z=2.5
+yaw=0
+pitch=12
+time=6000
+weather=clear
+partial=0.4
+wait=200
+e1=minecart 12.0 4.5 8.5 yaw=35 lyaw=10 px=11.6 pz=8.3 nid=31
+e2=zombie 12.0 5.025 8.5 yaw=35 lyaw=10 px=11.6 pz=8.3 ride=1 held=267
+e3=boat 16.5 4.3 8.5 yaw=70 lyaw=60 px=16.1 pz=8.6
+e4=player 16.5 4.8 8.5 yaw=70 lyaw=60 px=16.1 pz=8.6 ride=3
