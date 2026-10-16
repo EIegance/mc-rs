@@ -38,6 +38,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
+| M1 | Client memory grows ~45 MB/min during the integrated soak (260 MB -> 1.85 GB in 34 min): find the leak (chunk meshes / textures / entity maps / packet buffers) | M | Sonnet | pending/integrated-server-slice6.md |
+| M2 | `remote_use_item` predicts only block placing: an eye of ender clicked on an end portal frame is also thrown in the air (client prediction vs vanilla `onItemUse` then `onItemRightClick`) | S | Haiku | |
 | D2 | running Haiku. Golden overlay bugs: `remote.py promote` crashes on the VMs (golden_paths path bug), mutate baselines cannot see a snapshot's overlay. Blocks landing branches captured after ed17740 (P23, P22, 1.5) | S | Haiku | tools/scripts/golden_paths.py, remote.py, mutate.py |
 | 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
 | 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
@@ -45,7 +47,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 1.3 | landed f30c45b. Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
 | 1.4 | landed 6ed310f. M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.5 | done b9a9816 (LAN: `mc_server::lan`, /publish, OpenToLanScreen, LAN list; oracle worldintegratedlan; live --server lan passes 8 two-player scenarios; 828 passed; screens 161/161). Golden copied to GCP by hand. Lands after D2. Open: `sounds` scenario hears 1 of 2 door events on --server rust too (pre-existing). | S-M | Sonnet | |
-| 1.6 | running porter. Default switch, migrate sandbox checks, soak gate | M | Sonnet | spec 3.6 |
+| 1.6 | done fa8ce69 (contains 1.5): single-player = integrated server by default, `--sandbox` legacy; soak 34 min + 2 LAN bots 0 panics; spawn eggs on mobs fixed; vanilla crash handling ported; checks migrated; 841 passed, screens 161/161. Landing. | M | Sonnet | |
 | 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
