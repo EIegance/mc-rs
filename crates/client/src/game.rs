@@ -333,6 +333,9 @@ pub struct Game {
     last_world_render: Option<std::time::Instant>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
     remote: Option<Box<remote::RemoteGame>>,
+    /// `DownloadingTerrainScreen` is the open screen (set by the app before each tick): while the game is paused its `tick` is the
+    /// one thing that still runs, the network handler's.
+    pub downloading_screen: bool,
     /// The client's particles (`ParticleManager`, D178): the layers, the block displays and the events' particles.
     particles: crate::particles::ParticleManager,
 }
@@ -551,6 +554,7 @@ impl Game {
             scene_mark: None,
             last_world_render: None,
             remote: None,
+            downloading_screen: false,
         }
     }
 
@@ -1167,7 +1171,13 @@ impl Game {
             if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
                 self.scripted_play("d210:remote");
             }
-            self.tick_remote(ctx, playing, &keys);
+            // (the integrated server's game behind a pausing screen: `ClientWorld.tick` - the connection, the entities - is
+            // `if (!paused)`; the server thread does not tick either)
+            if !paused {
+                self.tick_remote(ctx, playing, &keys);
+            } else if self.downloading_screen {
+                self.tick_remote_network(ctx);
+            }
             return;
         }
         if !playing {
