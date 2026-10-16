@@ -1,0 +1,15 @@
+# P18b: first person, the sneak key let go 3 tick(s) ago after 10 ticks down, partial 0.5 (the offset 0.08 decays by 0.4 a tick)
+world=ents
+seed=1
+x=16.5
+y=5.620001
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.5
+sim=100
+simkeys=3:s;13:
+simfreeze=15

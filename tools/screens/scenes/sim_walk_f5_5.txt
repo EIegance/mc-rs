@@ -1,0 +1,16 @@
+# P18b: F5 behind, forward key down for 5 tick(s) from rest, partial 0.5 (limbSwing / limbSwingAmount of the local player)
+world=ents
+seed=1
+x=16.5
+y=5.620001
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.5
+sim=100
+simkeys=3:f
+simfreeze=7
+view=1

@@ -1,0 +1,15 @@
+# P18b: first person, the sneak key down for 2 tick(s), drawn at partial 0.5 (the eye sinks 0.08 between ticks)
+world=ents
+seed=1
+x=16.5
+y=5.620001
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.5
+sim=100
+simkeys=3:s
+simfreeze=4

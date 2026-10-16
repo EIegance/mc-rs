@@ -220,6 +220,17 @@ pub struct SceneExtra {
     pub inv_items: Vec<(usize, i32, i32, i32)>,
     /// `creative=<tab>` (D22x, with `inventory=`): the creative screen at that tab instead of the survival inventory.
     pub creative_tab: Option<i32>,
+    /// `sim=<base>` (P18b): the camera's player is a live walking body (see [`SceneSim`]).
+    pub sim: Option<SceneSim>,
+}
+
+/// `sim=<base>`, `simkeys=<tick>:<keys>;...` and `simfreeze=<n>` (P18b): the oracle's player is pinned (flying, at the scene's x y z) until
+/// client tick `base`, then walks for real with the keys of the script (`f b l r j s`, from live tick N until the next entry) and stops
+/// ticking after live tick `freeze`. The port runs the same ticks of its own on the saved chunks: `Game::run_scene_sim`.
+#[derive(Clone, Debug, Default)]
+pub struct SceneSim {
+    pub keys: Vec<(i32, String)>,
+    pub freeze: i32,
 }
 
 /// What a scene pins of the camera's player besides its position (D176): `hand=<id>[:<damage>]` (the first person hand is drawn; id 0:

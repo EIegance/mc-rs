@@ -824,6 +824,11 @@ impl App {
                     g.debug |= s.debug;
                     g.fov_pin = Some(1.1);
                     g.pin_camera(s.camera, s.last_camera);
+                    // `sim=`: a walking player (the multiplier of the field of view is 1.0, not the flying player's 1.1)
+                    if let Some(sim) = s.extra.sim.as_ref() {
+                        g.fov_pin = Some(1.0);
+                        g.run_scene_sim(sim, s.camera);
+                    }
                     // (pinned from the start, not from the first frame: a tick that runs before it - the timer catches up
                     // after a slow load, more likely with the performance layer's threads competing - would step the torch
                     // flicker with `Math.random()` and the lightmap of the capture would differ by a level here and there)
@@ -1894,6 +1899,21 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                     .collect()
             }),
             hotbar_selected: num("hotbarsel", 0.0) as usize,
+            sim: keys.get("sim").map(|_| worlds::SceneSim {
+                keys: keys
+                    .get("simkeys")
+                    .map(|v| {
+                        v.split(';')
+                            .filter(|e| !e.trim().is_empty())
+                            .map(|e| {
+                                let (n, k) = e.split_once(':').unwrap_or((e, ""));
+                                (n.trim().parse().unwrap_or(0), k.trim().to_string())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                freeze: num("simfreeze", 0.0) as i32,
+            }),
             outline_dump: keys.get("outlinedump").and_then(|_| std::fs::read_to_string(game_dir.join("outline.txt")).ok()),
         }),
         entities: scene_entities::lines(&text),

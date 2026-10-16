@@ -168,6 +168,7 @@ pub fn ride_tick(b: &mut PlayerEntity, counted: bool) {
         b.arm_swinging_ticks = 0;
     }
     b.living.attack_animation_progress = b.arm_swinging_ticks as f32 / duration as f32;
+    swing_limbs(b);
     pose_after(b);
     if !counted {
         b.base.ticks = ticks;
@@ -202,14 +203,12 @@ pub fn rider_body_on(b: &mut PlayerEntity, vehicle: &mc_core::entity::Entity) {
     }
 }
 
-/// After the body's tick: `LivingEntity.mobTick`'s head (`headYaw = yaw` of a locally controlled entity), the limb swing at the end of
-/// `travel`, and `LivingEntity.tick`'s body turn (`bodyMovement`) with its range checks; `World.tickEntity` counts `ticks`.
-pub fn pose_after(b: &mut PlayerEntity) {
-    b.base.ticks += 1;
-    let (x, z, yaw, on_ground) = (b.base.x, b.base.z, b.base.yaw, b.base.on_ground);
+/// The end of `LivingEntity.travel`: the limb swing. `limbSwingAmount` follows the distance the tick moved the body (`lastX` / `lastZ` are
+/// the tick's start), `limbSwing` adds it. Once a tick: a walking body does it inside its tick (`World::living_travel`, so
+/// [`pose_after`] must not), a rider's tick runs no travel of the port's and calls this itself.
+pub fn swing_limbs(b: &mut PlayerEntity) {
+    let (x, z) = (b.base.x, b.base.z);
     let l = &mut b.living;
-    l.head_yaw = yaw;
-    // the end of LivingEntity.travel
     l.last_walk_animation_speed = l.walk_animation_speed;
     let dx = x - l.last_x;
     let dz = z - l.last_z;
@@ -219,6 +218,18 @@ pub fn pose_after(b: &mut PlayerEntity) {
     }
     l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
     l.walk_animation_progress += l.walk_animation_speed;
+}
+
+/// After the body's tick: `LivingEntity.mobTick`'s head (`headYaw = yaw` of a locally controlled entity) and `LivingEntity.tick`'s body
+/// turn (`bodyMovement`) with its range checks; `World.tickEntity` counts `ticks`. The limbs are not here: the body's own tick swung them
+/// (`living_travel`), and a second swing made the legs run twice as fast in the third person view (P18b).
+pub fn pose_after(b: &mut PlayerEntity) {
+    b.base.ticks += 1;
+    let (x, z, yaw, on_ground) = (b.base.x, b.base.z, b.base.yaw, b.base.on_ground);
+    let l = &mut b.living;
+    l.head_yaw = yaw;
+    let dx = x - l.last_x;
+    let dz = z - l.last_z;
     // LivingEntity.tick
     let moved = (dx * dx + dz * dz) as f32;
     let mut turn_to = l.body_yaw;
