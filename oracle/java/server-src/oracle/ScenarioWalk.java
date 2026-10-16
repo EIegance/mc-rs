@@ -208,4 +208,9 @@ final class ScenarioWalk extends Scenario {
         // the server only runs PlayerEntity.tick from a move packet's handler (ServerPlayerEntity.tickPlayer); call it by hand
         c.p.tickPlayer();
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

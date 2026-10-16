@@ -264,4 +264,9 @@ final class ScenarioTrade extends Scenario {
             for (Step s : steps) s.run(c);
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

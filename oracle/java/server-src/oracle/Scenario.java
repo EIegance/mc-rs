@@ -65,6 +65,15 @@ abstract class Scenario {
         return true;
     }
 
+    /**
+     * Whether the per-tick NBT hash of every player ({@code pnbt}, {@code npnbt}, {@code xpnbt}: EnbtProbe.recordPlayer) is
+     * recorded. Off by default (older goldens stay valid: writing the data renames the inventory's stack tags, which makes the
+     * next tick's menu sync resend them); a scenario opts in, or the environment variable ORACLE_PNBT is set.
+     */
+    boolean pnbt() {
+        return false;
+    }
+
     /** The scenario class for a variant name, or null (a built-in variant or none). */
     static Scenario byName(String variant) {
         if (variant == null || variant.isEmpty()) return null;

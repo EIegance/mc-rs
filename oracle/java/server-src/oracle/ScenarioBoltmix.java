@@ -191,4 +191,9 @@ final class ScenarioBoltmix extends Scenario {
         }
         if (i % 20 == 5 && i > 20) PotionUtil.setHealth(c, 20.0F);
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

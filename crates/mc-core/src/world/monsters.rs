@@ -447,6 +447,24 @@ impl World {
         }
     }
 
+    /// What the oracle probe's per-tick `writeNbtWithoutId` of every player (`pnbt`) leaves behind: `PlayerInventory.writeNbt`
+    /// renames the tags of the main slots and the armour (not the cursor), `EnderChestInventory.toNbt` those of the ender chest.
+    pub fn touch_player_tags(&mut self) {
+        let rename = |st: &mut Option<ItemStack>| {
+            if let Some(n) = st.as_mut().and_then(|s| s.nbt.as_mut()) {
+                n.name = mc_jvm::JString::from("tag");
+            }
+        };
+        for id in self.entity_order.clone() {
+            if let Some(Entity::Player(p)) = self.entity_map.get_mut(&id) {
+                for s in p.inventory.items.iter_mut().chain(p.inventory.armor.iter_mut()) {
+                    rename(s);
+                }
+                p.ender_items.iter_mut().for_each(rename);
+            }
+        }
+    }
+
     /// `World.getMoonSize()`.
     pub(super) fn moon_size(&self) -> f32 {
         const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];

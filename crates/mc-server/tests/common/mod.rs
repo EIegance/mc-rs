@@ -236,6 +236,7 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
         }
     }
     compare_enbt(records, world, t, &op.replace("estate", "enbt"));
+    compare_pnbt(records, world, t, &op.replace("estate", "pnbt"));
     want.len()
 }
 
@@ -255,6 +256,35 @@ pub fn enbt_compound(world: &mc_core::world::World, e: &mc_core::entity::Entity)
     mc_core::entity_nbt::zero_uuids(&mut n);
     mc_core::entity_nbt::canonical_modifiers(&mut n);
     Some(n)
+}
+
+/// The key-by-key difference of the original's NBT `w` (from an `enbtfull` / `pnbtfull` record) and the port's `n`.
+pub fn nbt_key_diff(w: &mc_core::nbt::NbtCompound, n: &mc_core::nbt::NbtCompound) -> String {
+    let mut msg = String::new();
+    for (key, v) in w.iter() {
+        match n.get_j(key) {
+            None => msg += &format!(" missing {key}\n"),
+            Some(o) if format!("{o:?}") != format!("{v:?}") => {
+                // (the first difference of the two renderings, with its surroundings)
+                let (a, b) = (format!("{v:?}"), format!("{o:?}"));
+                let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                let from = at.saturating_sub(120);
+                let cut = |s: &str| s.get(from..(at + 120).min(s.len())).unwrap_or("").to_string();
+                msg += &format!(" {key}: differs at char {at}\n   want ...{}\n   have ...{}\n", cut(&a), cut(&b));
+                if a.len() < 4000 {
+                    let lines = |s: &str| s.replace("Compound({", "\n     Compound({");
+                    msg += &format!("   whole want {}\n   whole have {}\n", lines(&a), lines(&b));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (key, _) in n.iter() {
+        if w.get_j(key).is_none() {
+            msg += &format!(" extra {key}\n");
+        }
+    }
+    msg
 }
 
 /// The `enbt` records of tick `t` (`EnbtProbe`: the hash of every non-player entity's saved NBT after the tick, in the
@@ -289,30 +319,7 @@ pub fn compare_enbt(records: &[Record], world: &mut mc_core::world::World, t: i3
         }
         let mut msg = format!("{op} tick {t}: entity {nid} (record #{k}, want nid {}): saved NBT differs\n", r.v(1).i());
         if let Some(f) = records.iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
-            let w = mc_core::nbt::read(f.bytes(2)).unwrap().compound;
-            for (key, v) in w.iter() {
-                match n.get_j(key) {
-                    None => msg += &format!(" missing {key}\n"),
-                    Some(o) if format!("{o:?}") != format!("{v:?}") => {
-                        // (the first difference of the two renderings, with its surroundings)
-                        let (a, b) = (format!("{v:?}"), format!("{o:?}"));
-                        let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-                        let from = at.saturating_sub(120);
-                        let cut = |s: &str| s.get(from..(at + 120).min(s.len())).unwrap_or("").to_string();
-                        msg += &format!(" {key}: differs at char {at}\n   want ...{}\n   have ...{}\n", cut(&a), cut(&b));
-                        if a.len() < 4000 {
-                            let lines = |s: &str| s.replace("Compound({", "\n     Compound({");
-                            msg += &format!("   whole want {}\n   whole have {}\n", lines(&a), lines(&b));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for (key, _) in n.iter() {
-                if w.get_j(key).is_none() {
-                    msg += &format!(" extra {key}\n");
-                }
-            }
+            msg += &nbt_key_diff(&mc_core::nbt::read(f.bytes(2)).unwrap().compound, n);
         } else {
             msg += &format!(" have {n:?}\n (recapture with ORACLE_ENBTFULL={t}-{t} for the original's NBT)\n");
         }
@@ -320,6 +327,59 @@ pub fn compare_enbt(records: &[Record], world: &mut mc_core::world::World, t: i3
     }
     // the probe's writeNbt renamed the stacks' tags ("tag") in the live entities: the next tick's equipment sync sees it
     world.touch_listed_tags();
+}
+
+/// A player's save data as the probe's `EnbtProbe.recordPlayer` writes it (`writeNbtWithoutId`: the port's save writer,
+/// then the `Riding` chain of its vehicle), UUIDs zeroed, Modifiers sorted.
+pub fn pnbt_compound(world: &mc_core::world::World, p: &mc_core::entity::PlayerEntity) -> mc_core::nbt::NbtCompound {
+    let mut n = mc_core::entity_nbt::write_player(p);
+    if let Some(v) = p.base.vehicle {
+        if let Some(r) = world.entity_map.get(&v).and_then(|ve| mc_core::entity_nbt::write_entity_riding(world, ve)) {
+            n.put("Riding", mc_core::nbt::Nbt::Compound(r));
+        }
+    }
+    mc_core::entity_nbt::zero_uuids(&mut n);
+    mc_core::entity_nbt::canonical_modifiers(&mut n);
+    n
+}
+
+/// The `pnbt` records of tick `t` (`EnbtProbe.recordPlayer`: the hash of every player's save data after the tick, in the
+/// world's list order; `npnbt` / `xpnbt` for the Nether / the End): the same players, the same hashes. Active only when the
+/// golden has such records (a scenario opts in with `pnbt()`, or ORACLE_PNBT). On a difference the key-by-key difference
+/// (with `pnbtfull`: recapture with `ORACLE_ENBTFULL=<t>-<t>`) and the port's NBT are printed. Writing the data renames the
+/// inventory's stack tags in the original: the port replays it.
+pub fn compare_pnbt(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) {
+    use mc_core::entity::Entity;
+    if !records.iter().any(|r| r.op == op) {
+        return;
+    }
+    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
+    let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
+    for id in &world.entity_order {
+        if let Entity::Player(p) = &world.entity_map[id] {
+            have.push((p.base.network_id, pnbt_compound(world, p)));
+        }
+    }
+    let full = format!("{op}full");
+    for k in 0..have.len().max(want.len()) {
+        let (Some((nid, n)), Some(r)) = (have.get(k), want.get(k)) else {
+            let list = |v: Vec<i32>| format!("{v:?}");
+            panic!("{op} tick {t}: the players differ: want {} have {}", list(want.iter().map(|r| r.v(1).i()).collect()), list(have.iter().map(|h| h.0).collect()));
+        };
+        let bytes = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), n).expect("player NBT encodes");
+        if *nid == r.v(1).i() && fnv64(&bytes) == r.v(2).l() {
+            continue;
+        }
+        let mut msg = format!("{op} tick {t}: player {nid} (record #{k}, want nid {}): saved NBT differs\n", r.v(1).i());
+        if let Some(f) = records.iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
+            msg += &nbt_key_diff(&mc_core::nbt::read(f.bytes(2)).unwrap().compound, n);
+        } else {
+            msg += &format!(" have {n:?}\n (recapture with ORACLE_ENBTFULL={t}-{t} ORACLE_PNBT=1 for the original's NBT)\n");
+        }
+        panic!("{msg}");
+    }
+    // the probe's writeNbtWithoutId renamed the stacks' tags ("tag") in every player's inventory and ender chest
+    world.touch_player_tags();
 }
 
 /// The mob `Entities.create(kind, world)` makes for an entity id the probes place (not initialized), at a position.

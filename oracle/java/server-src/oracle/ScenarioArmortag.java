@@ -42,4 +42,9 @@ final class ScenarioArmortag extends StageMode {
             t += 6;
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

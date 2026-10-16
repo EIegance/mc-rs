@@ -68,6 +68,30 @@ final class EnbtProbe {
         if (e.removed || !e.writeNbt(c)) return;
         EntityNbtProbe.zeroUuids(c);
         canon(c);
+        emit(lines, op, tick, e.networkId, c);
+    }
+
+    /**
+     * The player's record {@code <op> i:tick i:networkId l:hash} (op "pnbt", "npnbt", "xpnbt"): the hash of
+     * {@code writeNbtWithoutId} (the save data of players/NAME.dat, its Riding chain included), UUIDs zeroed (the player's own and
+     * the attribute modifiers'), Modifiers sorted like the entities'. Nothing else in a player's data depends on the run: the
+     * inventory, the abilities, the hunger and the effects are plain state. Writing the data renames the stacks' tags of the
+     * inventory (main slots, armour) and the ender chest, like the periodic save does: the port replays it (touch_player_tags).
+     */
+    static void recordPlayer(List<String> lines, String op, int tick, Entity p) {
+        NbtCompound c = new NbtCompound();
+        p.writeNbtWithoutId(c);
+        EntityNbtProbe.zeroUuids(c);
+        canon(c);
+        emit(lines, op, tick, p.networkId, c);
+    }
+
+    /** Whether the players' hash is recorded for this scenario: the scenario opts in, or ORACLE_PNBT is set. */
+    static boolean pnbt(Scenario scn) {
+        return System.getenv("ORACLE_PNBT") != null || (scn != null && scn.pnbt());
+    }
+
+    private static void emit(List<String> lines, String op, int tick, int networkId, NbtCompound c) {
         byte[] bytes;
         try {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
@@ -81,7 +105,7 @@ final class EnbtProbe {
             h ^= (b & 0xffL);
             h *= 0x100000001b3L;
         }
-        lines.add(op + " i:" + tick + " i:" + e.networkId + " l:" + h);
-        if (tick >= FROM && tick <= TO) lines.add(op + "full i:" + tick + " i:" + e.networkId + " " + ServerProbe.hex(bytes));
+        lines.add(op + " i:" + tick + " i:" + networkId + " l:" + h);
+        if (tick >= FROM && tick <= TO) lines.add(op + "full i:" + tick + " i:" + networkId + " " + ServerProbe.hex(bytes));
     }
 }

@@ -1295,6 +1295,10 @@ final class PlayerProbe {
                     if (scn == null || scn.enbt()) EnbtProbe.record(lines, "enbt", i, e);
                 }
             }
+            if (EnbtProbe.pnbt(scn)) {
+                // every player's save data hash after the tick (`pnbt`), in the world's entity order
+                for (Object o : world.entities) if (o instanceof ServerPlayerEntity) EnbtProbe.recordPlayer(lines, "pnbt", i, (Entity) o);
+            }
             lines.add("pstate i:" + i + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.x)) + " d:"
                     + Long.toHexString(Double.doubleToRawLongBits(p.y)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(p.z))
                     + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.yaw)) + " f:" + Integer.toHexString(Float.floatToRawIntBits(p.pitch))
