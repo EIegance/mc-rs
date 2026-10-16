@@ -224,7 +224,12 @@ final class SceneKinds {
             LivingEntity m = (LivingEntity) e;
             for (int i = 0; i < SLOTS.length; i++) {
                 int id = s.i(SLOTS[i], 0);
-                m.setEquipment(i, id > 0 ? new ItemStack(id, 1, s.i(SLOTS[i] + "dmg", 0)) : null);
+                ItemStack worn = id > 0 ? new ItemStack(id, 1, s.i(SLOTS[i] + "dmg", 0)) : null;
+                if (worn != null && s.i("ench", 0) > 0) {
+                    // ench=<level> (EN): every worn / held stack carries Protection <level> (the glint)
+                    worn.addEnchantment(net.minecraft.enchantment.Enchantment.PROTECTION, s.i("ench", 0));
+                }
+                m.setEquipment(i, worn);
             }
         }
         if (e instanceof PigEntity) {

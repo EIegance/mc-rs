@@ -226,6 +226,21 @@ pub struct SceneExtra {
     pub creative_tab: Option<i32>,
     /// `sim=<base>` (P18b): the camera's player is a live walking body (see [`SceneSim`]).
     pub sim: Option<SceneSim>,
+    /// `enchgui=<mouseX>:<mouseY>`, `enchcosts=a:b:c`, `enchseed=<n>`, `enchitem=<id>`, `enchlevel=<n>`, `enchbook=<pageAngle>:<nextPageAngle>:<turningSpeed>:<nextTurningSpeed>`
+    /// (EN): the enchanting table's screen open with these costs, seed and item in its slot, the player's level and the book's animation
+    /// fields (the oracle pins them on its screen after every tick: the screen's own `Random` is unseeded).
+    pub ench: Option<SceneEnch>,
+}
+
+/// A scene's open enchanting screen (see [`SceneExtra::ench`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneEnch {
+    pub mouse: (i32, i32),
+    pub costs: [i32; 3],
+    pub seed: i64,
+    pub item: i32,
+    pub level: i32,
+    pub book: [f32; 4],
 }
 
 /// `sim=<base>`, `simkeys=<tick>:<keys>;...` and `simfreeze=<n>` (P18b): the oracle's player is pinned (flying, at the scene's x y z) until
