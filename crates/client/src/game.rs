@@ -2211,16 +2211,12 @@ impl Game {
         w.log_client_particles = true;
         let result = catch_unwind(AssertUnwindSafe(|| {
             // random ticks need a player; the entities tick without one in the overworld (a mirrored body is one for them)
-            w.players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
+            let players = if ticking || pid.is_some() { vec![(eye.0, eye.1 - 1.62, eye.2)] } else { Vec::new() };
             if let Some(id) = pid {
                 w.player_ids = vec![id];
             }
-            w.tick_server();
-            if pid.is_none() {
-                w.players.clear();
-            }
-            w.lightning_strikes.clear();
-            w.tick_entities();
+            // (the body is a player of the world's list for the whole tick, the mobs' despawn rules look for it: P1)
+            w.tick_sandbox(players);
             // an item frame holding a map, every 10th tick (`EntityTracker`): the frame's marker on the map, the update of each player
             if let (true, Some(id)) = (frame_tick, pid) {
                 let frames: Vec<u64> = w

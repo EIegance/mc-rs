@@ -79,6 +79,18 @@ pub struct Weather {
 }
 
 impl World {
+    /// One tick of a world the single-player sandbox runs itself (the integrated server's `ServerWorld.tick`, then
+    /// `tickEntities`): `players` (the feet positions) are the world's players for BOTH halves. The entities need them as
+    /// well as the spawner and the random ticks: `MobEntity.checkDespawn` looks for the nearest player and removes a mob
+    /// beyond 128 blocks at once (32 after 600 ticks, 1 in 800); with no player in the list nothing ever despawns and the
+    /// natural spawner's mobs pile up until its caps (P1: a new world's ocean full of squid, hundreds of entities).
+    pub fn tick_sandbox(&mut self, players: Vec<(f64, f64, f64)>) {
+        self.players = players;
+        self.tick_server();
+        self.lightning_strikes.clear();
+        self.tick_entities();
+    }
+
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
         for &id in &self.player_ids {
