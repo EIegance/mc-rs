@@ -2,7 +2,7 @@
 //! their constructors (the field values, the random draws in vanilla's order), their `tick`, `getLightLevel` and
 //! `render` overrides. A kind's fields that vanilla keeps on the subclass are in [`Kind`]'s variants.
 //!
-//! Not ported: the fireworks particles (`FireworksParticles`), `EmitterParticle` and `EntityPickupParticle` (the
+//! Not ported: the fireworks particles (`FireworksParticles`) and `EntityPickupParticle` (the
 //! last draws an entity). Their factory names are reported by the manager, not drawn.
 
 #![allow(clippy::too_many_arguments)] // the constructors take vanilla's argument lists
@@ -46,6 +46,9 @@ pub enum Kind {
     Spell { misc_tex_offset: i32 },
     Suspended,
     WaterBubble,
+    /// `EmitterParticle` (a critical hit's sparks around its target): the target's network id, the particle name it emits
+    /// (`magicCrit`) and the target's box as the manager last saw it (x, min y, z, width, height).
+    Emitter { target: i32, magic: bool, bx: (f64, f64, f64, f32, f32) },
 }
 
 /// A particle the tick created (`World.addParticle` from inside a particle's tick): the factory name and arguments.
@@ -76,7 +79,7 @@ pub fn atlas_type(kind: &Kind) -> usize {
     match kind {
         Kind::Block | Kind::HugeExplosion { .. } => 1,
         Kind::Item => 2,
-        Kind::Footstep { .. } | Kind::LargeExplosion { .. } => 3,
+        Kind::Footstep { .. } | Kind::LargeExplosion { .. } | Kind::Emitter { .. } => 3,
         _ => 0,
     }
 }
@@ -292,6 +295,38 @@ pub fn footstep(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
 
 pub fn huge_explosion(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     Particle::new_moving(Kind::HugeExplosion { max_age: 8 }, x, y, z, 0.0, 0.0, 0.0, rnd)
+}
+
+/// `EmitterParticle(world, target, type)`: a particle at the target's middle with the target's velocity (the base constructor's draws),
+/// lifetime 3. The constructor's own `tick()` is the caller's.
+pub fn emitter(rnd: Rnd, target: i32, magic: bool, bx: (f64, f64, f64, f32, f32), velocity: (f64, f64, f64)) -> Particle {
+    let (x, min_y, z, _width, height) = bx;
+    let mut p = Particle::new_moving(Kind::Emitter { target, magic, bx }, x, min_y + (height / 2.0f32) as f64, z, velocity.0, velocity.1, velocity.2, rnd);
+    p.lifetime = 3;
+    p.age = 0;
+    p
+}
+
+/// `EmitterParticle.tick`: sixteen tries of a point in the unit sphere (three own `nextFloat`s each), a spark of the type at the
+/// scaled point inside the target's box; the particle goes after its third tick.
+fn emitter_tick(p: &mut Particle, rnd: Rnd, spawns: &mut Vec<Spawn>) {
+    let Kind::Emitter { magic, bx: (tx, tmin_y, tz, width, height), .. } = p.kind.clone() else { return };
+    for _ in 0..16 {
+        let var2 = (rnd.next_float() * 2.0f32 - 1.0f32) as f64;
+        let var4 = (rnd.next_float() * 2.0f32 - 1.0f32) as f64;
+        let var6 = (rnd.next_float() * 2.0f32 - 1.0f32) as f64;
+        // (`!(sum > 1.0)`: the floats are finite, so it is `sum <= 1.0`)
+        if var2 * var2 + var4 * var4 + var6 * var6 <= 1.0 {
+            let x = tx + var2 * f(width) / 4.0;
+            let y = tmin_y + (height / 2.0f32) as f64 + var4 * f(height) / 4.0;
+            let z = tz + var6 * f(width) / 4.0;
+            spawns.push(Spawn { name: if magic { "magicCrit" } else { "crit" }, x, y, z, vx: var2, vy: var4 + 0.2, vz: var6 });
+        }
+    }
+    p.age += 1;
+    if p.age >= p.lifetime {
+        p.removed = true;
+    }
 }
 
 /// `LargeExplosionParticle(textureManager, world, x, y, z, vx, vy, vz)`.
@@ -575,6 +610,7 @@ pub fn tick(p: &mut Particle, world: &mut World, math: &JavaRandom, spawns: &mut
 fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spawn>, player: Option<PlayerView>) {
     match p.kind.clone() {
         Kind::Block | Kind::Item => base(p, world),
+        Kind::Emitter { .. } => emitter_tick(p, rnd, spawns),
         Kind::Cloud { .. } => {
             p.last_x = p.x;
             p.last_y = p.y;
@@ -1062,7 +1098,7 @@ pub fn render(p: &mut Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas,
             sized_base(p, var8, initial_size, t, atlas, tick, view, cam);
         }
         Kind::Footstep { max_age } => footstep_render(p, t, tick, view, cam, light, max_age),
-        Kind::HugeExplosion { .. } => {}
+        Kind::HugeExplosion { .. } | Kind::Emitter { .. } => {}
         Kind::LargeExplosion { max_age, scale_factor } => large_explosion_render(p, t, tick, view, cam, max_age, scale_factor),
         Kind::LiquidDrip { .. } => p.render_base(t, atlas, tick, view, cam),
     }

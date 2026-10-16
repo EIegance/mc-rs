@@ -398,6 +398,7 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
         60 => MobKind::Silverfish,
         61 => MobKind::Blaze,
         62 => MobKind::MagmaCube,
+        63 => MobKind::EnderDragon,
         66 => MobKind::Witch,
         90 => MobKind::Pig,
         91 => MobKind::Sheep,

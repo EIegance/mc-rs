@@ -436,21 +436,42 @@ impl World {
 
     /// `Entity.tick()` (`baseTick`, server side) of the dragon's part `k`, as `EnderDragonEntity.mobTick` calls it before placing the
     /// part: a burning part (`setOnFireFor` by a fireball) takes `DamageSource.ON_FIRE` for 1 whenever its timer is a multiple of 20
-    /// (`EnderDragonPart.takeDamage` -> the dragon turns), then the timer runs down. A part in water (it would be put out), lava or the
-    /// void, and the portal steps, are not reached: the box is checked.
+    /// (`EnderDragonPart.takeDamage` -> the dragon turns), then the timer runs down. A part in water splashes and is put out
+    /// (`checkWaterCollisions`); lava, the void and the portal steps are not reached: the box is checked.
     fn dragon_part_tick(&mut self, c: &mut PathMob, d: &mut DragonState, k: usize) {
-        let p = d.parts[k];
-        let wet = p.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
-        assert!(!self.contains_material_pub(&wet, Material::Water), "an ender dragon part in water is not ported");
+        // checkWaterCollisions: the part as a plain entity (its box, its velocity the current pushes, its Random, its flags)
+        let mut e = crate::entity::EntityBase::new();
+        e.id = u64::MAX;
+        {
+            let p = &d.parts[k];
+            (e.x, e.y, e.z) = (p.x, p.y, p.z);
+            e.width = p.width;
+            e.height = p.height;
+            e.shape = p.shape;
+            (e.velocity_x, e.velocity_y, e.velocity_z) = p.velocity;
+            e.first_tick = p.first_tick;
+            e.on_fire_timer = p.fire;
+        }
+        {
+            let p = &mut d.parts[k];
+            self.check_water_collisions(&mut e, &mut p.in_water, &p.random, true);
+            p.velocity = (e.velocity_x, e.velocity_y, e.velocity_z);
+            p.fire = e.on_fire_timer;
+        }
+        let p = d.parts[k].clone();
         let hot = p.shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
         assert!(!self.contains_material_pub(&hot, Material::Lava), "an ender dragon part in lava is not ported");
-        assert!(p.y >= -64.0, "an ender dragon part in the void is not ported");
+        // (`y < -64.0` is false for a NaN, which a part placed from a dragon that never found its segments can have)
+        if p.y < -64.0 {
+            panic!("an ender dragon part in the void is not ported (part {k} at {})", p.y);
+        }
         if p.fire > 0 {
             if p.fire % 20 == 0 {
                 self.dragon_hit_part(c, d, k, DragonDamage::Other, 1.0f32);
             }
             d.parts[k].fire -= 1;
         }
+        d.parts[k].first_tick = false;
     }
 
     /// `part.setOnFireFor(seconds)` of the dragon `id`'s part `k` (a living entity's armour would shorten it; a part wears none).

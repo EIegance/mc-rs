@@ -142,6 +142,8 @@ pub enum Event {
     SelfStatus(i8),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
+    /// `handleEntityAnimation` (18) 6 / 7: a critical hit's sparks (`EmitterParticle`, "magicCrit" for 7) on the entity.
+    Emitter { id: i32, magic: bool },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
     /// `handleEntityVelocity` (28) of the local player's own entity: its velocity is set (`lerpVelocity`), what the server's body
@@ -463,6 +465,9 @@ impl Remote {
             18 => {
                 let p: EntityAnimation = raw.parse();
                 self.entities.animation(p.id, p.action);
+                if p.action == 6 || p.action == 7 {
+                    ev.push(Event::Emitter { id: p.id, magic: p.action == 7 });
+                }
             }
             20 => {
                 let p: AddPlayer = raw.parse();

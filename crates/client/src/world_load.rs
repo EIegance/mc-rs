@@ -93,6 +93,26 @@ pub fn start(
     rx
 }
 
+/// A new world for the integrated server: [`create`] runs on a worker thread (the terrain of the spawn area, the region files, `level.dat`
+/// with the game mode, hardcore, cheats and structures flags) and the generated world is dropped again: the integrated server opens the
+/// folder as it opens any save (`MinecraftServer.loadWorld`). The result's `dir` and `notes` are what the caller needs.
+pub fn start_create_only(saves: PathBuf, s: CreateSettings) -> mpsc::Receiver<Progress> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("world-create".into())
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut result = create(&saves, &s, &tx);
+            if let Ok(w) = &mut result {
+                // (the live world was made on this thread: it is dropped here, as `SendWorld` requires)
+                drop(w.world.take());
+            }
+            let _ = tx.send(Progress::Done(Box::new(result)));
+        })
+        .expect("thread");
+    rx
+}
+
 fn stage(tx: &mpsc::Sender<Progress>, s: &str) {
     let _ = tx.send(Progress::Stage(s.into()));
 }
@@ -546,6 +566,40 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(saved == relit, "the saved chunks hold the light after the light-gap pass");
+    }
+
+    /// The integrated server's new world (`start_create_only`): the folder is generated and saved with the settings in `level.dat`, and the
+    /// generated world itself is not handed over (the server opens the folder).
+    #[test]
+    fn a_world_created_for_the_integrated_server_is_only_a_folder() {
+        let dir = std::env::temp_dir().join(format!("mc-rust-s13b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = CreateSettings {
+            folder: "made".into(),
+            name: "made".into(),
+            seed: 7,
+            game_type: 1,
+            hardcore: false,
+            structures: false,
+            allow_commands: true,
+            bonus_chest: true,
+            generator: 0,
+            generator_options: String::new(),
+        };
+        let rx = start_create_only(dir.clone(), settings);
+        let result = loop {
+            match rx.recv().expect("the thread answers") {
+                Progress::Stage(_) => {}
+                Progress::Done(r) => break *r,
+            }
+        };
+        let w = result.expect("created");
+        assert!(w.world.is_none(), "the generated world is dropped on its thread");
+        assert!(w.notes.iter().any(|n| n.contains("bonus chest")), "the bonus chest is reported as not ported: {:?}", w.notes);
+        let level = crate::worlds::read_level_dir(&dir.join("made")).expect("level.dat");
+        assert_eq!((level.seed, level.game_type, level.map_features, level.allow_commands, level.hardcore), (7, 1, false, true, false));
+        assert!(dir.join("made").join("region").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// D233: a single-player world is saved when it is left and loaded again as it was: a block put into it, the player's

@@ -764,6 +764,25 @@ def scenario_throws(run):
     run.check(d["closed"]["cursor"] == "", "throws: nothing is left on the cursor")
 
 
+def scenario_critcow(run):
+    """One player: a punch on the way down at a cow is critical (1.5 half hearts of its 10 instead of 1) and the client shows the sparks
+    (packet 18, action 6: `EmitterParticle`). What the playtest of the integrated server reported as "no critical hits"."""
+    name = "McCrit"
+    steps = ["untilentity:cow", "wait:5", "goto:cow", "wait:20", "keys:j,1", "wait:9", "attack", "wait:3", "dump:hit", "wait:10", "dump:after", "quit"]
+    a = run.spawn(name, "|".join(steps), "critcow.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a)
+    d = dumps(text)
+    if "hit" not in d or "after" not in d:
+        run.check(False, "critcow: the dumps were printed")
+        print(text[-2500:])
+        return
+    cow = d["after"]["table"].get("cow", [None])[0]
+    run.check(cow is not None and cow[4] == 8.5, f"critcow: the punch on the way down was critical, 1.5 half hearts of the cow's 10 ({cow and cow[4]})")
+    m = re.search(r"dump hit: .*? crits=(\d+)", text)
+    run.check(m is not None and int(m.group(1)) > 0, f"critcow: the sparks of the critical hit are shown ({m and m.group(1)} crit particles)")
+
+
 def scenario_tables(run):
     """Windows opened by blocks: a crafting table (the 3x3 grid and its result, shift click on the result), a chest (what goes in is
     there when it is opened again), a furnace (the server's progress properties and the smelted result)."""
@@ -869,12 +888,17 @@ def scenario_entities(run):
 
 
 def scenario_pvp(run):
-    """Packet 7 against a player: three punches take three half hearts, and a right click on a player is harmless."""
+    """Packet 7 against a player: three punches take three half hearts, and a right click on a player is harmless. The first punch
+    knocks the victim out of the crosshair, so the attacker walks up to it again before each of the next two (a fixed look and no walk
+    let the later punches miss, on the original server too)."""
     victim, attacker = "McVictim", "McAttacker"
-    b = run.spawn(victim, "|".join(["untilhurt", "wait:40", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
+    b = run.spawn(victim, "|".join(["untilhurt", "wait:100", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
-    a = run.spawn(attacker, "|".join(["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before", "attack", "wait:12", "attack", "wait:12",
-                                      "attack", "wait:12", "use", "wait:30", "dump:after", "quit"]), "pvp-a.log")
+    steps = ["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before"]
+    for _ in range(3):
+        steps += ["wait:14", "goto:" + victim, "wait:6", "goto:" + victim, "attack"]
+    steps += ["use", "wait:30", "dump:after", "quit"]
+    a = run.spawn(attacker, "|".join(steps), "pvp-a.log")
     run.check(wait_login(run, attacker), f"{attacker}: the client is in")
     ta = run.finish(a)
     tb = run.finish(b)
@@ -884,8 +908,37 @@ def scenario_pvp(run):
     if "victim" not in db or "after" not in da:
         print(ta[-2000:], tb[-2000:])
         return
-    run.check(db["victim"]["health"] == 17.0, f"pvp: three punches took 3 half hearts from the victim ({db['victim']['health']})")
+    # (how many of the punches land depends on the knockback and the walk: the original server gave 19.0, 18.0 and 18.5 here, a critical
+    # punch while the attacker steps off a ledge; the exact damage is checked by `pvpcrit`)
+    h = db["victim"]["health"]
+    run.check(17.0 <= h < 20.0, f"pvp: the punches took half hearts from the victim ({h})")
     run.check(da["after"]["health"] == 20.0, "pvp: the attacker is unhurt")
+
+
+def scenario_pvpcrit(run):
+    """A punch while falling is critical (`PlayerEntity.attackTargetEntityWithCurrentItem`: fallDistance > 0, not on the ground): 1.5 half
+    hearts instead of 1, and the server sends the sparks (packet 18, action 6: `EmitterParticle`). The attacker jumps next to the
+    victim and punches on the way down (its movement packets carry the fall)."""
+    victim, attacker = "McVictim", "McAttacker"
+    b = run.spawn(victim, "|".join(["untilhurt", "wait:60", "dump:victim", "quit"]), "pvpcrit-b.log", game="game-b")
+    run.check(wait_login(run, victim), f"{victim}: the client is in")
+    steps = ["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before"]
+    steps += ["goto:" + victim, "wait:20", "keys:j,1", "wait:9", "attack", "wait:3", "dump:hit", "wait:30"]
+    steps += ["dump:after", "quit"]
+    a = run.spawn(attacker, "|".join(steps), "pvpcrit-a.log")
+    run.check(wait_login(run, attacker), f"{attacker}: the client is in")
+    ta = run.finish(a)
+    tb = run.finish(b)
+    da, db = dumps(ta), dumps(tb)
+    if "victim" not in db or "after" not in da:
+        run.check(False, "pvpcrit: the dumps were printed")
+        print(ta[-2000:], tb[-2000:])
+        return
+    h = db["victim"]["health"]
+    run.check(h < 20.0, f"pvpcrit: the victim was hit ({h})")
+    m = re.search(r"dump hit: .*? crits=(\d+)", ta)
+    run.check(m is not None and int(m.group(1)) > 0, f"pvpcrit: the attacker saw the sparks of the critical hit (packet 18, action 6: {m and m.group(1)} crit particles)")
+    run.check(h == 18.5, f"pvpcrit: the punch on the way down was critical, 1.5 half hearts ({h})")
 
 
 def scenario_riding(run):
@@ -1497,11 +1550,11 @@ def scenario_pause(run):
 
 
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "pvpcrit": scenario_pvpcrit, "critcow": scenario_critcow, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause}
 ORIGINAL_ONLY = set()
 INTEGRATED_ONLY = {"pause"}
 # the scenarios with a second player at the same time: the integrated server has one until LAN (slice 5)
-NEEDS_PEER = {"playerlist", "sounds", "download", "pvp", "remote_cart", "remote_high", "remote_boat"}
+NEEDS_PEER = {"playerlist", "sounds", "download", "pvp", "pvpcrit", "remote_cart", "remote_high", "remote_boat"}
 WORLD_OF = {"remote_boat": "mp_render", "remote_ents": "mp_remote", "remote_dragon": "mp_dragon", "remote_dispense": "mp_remote", "remote_piston": "mp_remote", "remote_fall": "mp_remote", "remote_end": "mp_end", "remote_mobs": "mp_mobs", "remote_endcreative": "mp_end", "horse": "mp_net_ents", "horseride": "mp_net_ents", "trade": "mp_net_ents"}  # the scenarios that need more than the plain world
 
 
