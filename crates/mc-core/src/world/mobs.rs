@@ -641,6 +641,16 @@ impl World {
         if l.horse.is_some() {
             self.horse_drop_inventory_and_chest(e, l);
         }
+        // CreeperEntity.die: after `super.die(source)`, a creeper whose damage source names a skeleton (either type: `instanceof
+        // SkeletonEntity`; the object counts even when it has left the world) drops a random music disc, `dropItem(RECORD_13 + nextInt(12), 1)`
+        if matches!(l.loot, Loot::Creeper) {
+            if let Some(a) = attacker {
+                if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(m)) if m.kind == MobKind::Skeleton) {
+                    let id = 2256 + l.random.next_int_bounded(2267 - 2256 + 1);
+                    self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
+                }
+            }
+        }
     }
 
     /// `MobEntity.dropEquipment(hitByPlayer, lootingLevel 0)`: each piece of equipment, when a player hit the mob (no

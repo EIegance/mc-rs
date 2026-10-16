@@ -345,32 +345,39 @@ impl World {
         Aabb::new(x as f64 + d, y as f64, z as f64 + d, (x + 1) as f64 - d, y as f64 + 0.25, (z + 1) as f64 - d)
     }
 
-    /// `calculateOutputSignal`: stone plates (MOBS) react to living entities, wooden ones (EVERYTHING) to any entity
-    /// that cannot avoid traps; weighted plates sum the item stacks (gold 64, iron 640 in 1.6.4) into `ceil(min / w * 15)`.
+    /// `Entity.canAvoidTraps()`: only a bat does (`BatEntity`). An id with no entity in the map is a part of an ender dragon (an
+    /// `Entity`, not a bat).
+    fn avoids_traps(&self, id: u64) -> bool {
+        matches!(self.entity_map.get(&id), Some(Entity::Bat(_)))
+    }
+
+    /// `calculateOutputSignal`: stone plates (MOBS: `getEntitiesOfType(LivingEntity.class, box)`: a player, a mob; a bat is one but avoids traps) and wooden ones
+    /// (EVERYTHING: `getEntities(null, box)`) press for the first entity that cannot avoid traps; weighted plates sum the item stacks
+    /// (gold 64, iron 640 in 1.6.4) into `ceil(min / w * 15)`.
     fn plate_calculate_output(&mut self, id: i32, x: i32, y: i32, z: i32) -> i32 {
         let b = Self::plate_bounds(x, y, z);
         let ids = self.entities_in_box(None, &b);
         match id {
             70 => {
                 for i in ids {
-                    if matches!(self.entity_map[&i], Entity::Bat(_) | Entity::PathMob(_)) {
+                    if matches!(self.entity_map.get(&i), Some(Entity::PathMob(_) | Entity::Player(_))) {
                         return 15;
                     }
                 }
                 0
             }
             72 => {
-                if ids.is_empty() {
-                    0
-                } else {
+                if ids.iter().any(|&i| !self.avoids_traps(i)) {
                     15
+                } else {
+                    0
                 }
             }
             _ => {
                 let weight = if id == 147 { 64 } else { 640 };
                 let mut sum = 0;
                 for i in ids {
-                    if let Entity::Item(it) = &self.entity_map[&i] {
+                    if let Some(Entity::Item(it)) = self.entity_map.get(&i) {
                         sum += it.stack.size;
                         if sum >= weight {
                             break;
@@ -418,7 +425,8 @@ impl World {
             (0.0625f32, 0.15625f32)
         };
         let b = Aabb::new(x as f64, y as f64 + y0 as f64, z as f64, (x + 1) as f64, y as f64 + y1 as f64, (z + 1) as f64);
-        let now = !self.entities_in_box(None, &b).is_empty();
+        // (`TripwireBlock.updateOutputState`: any entity that cannot avoid traps - a bat passes through)
+        let now = self.entities_in_box(None, &b).iter().any(|&i| !self.avoids_traps(i));
         if now && !was {
             m |= 1;
         }

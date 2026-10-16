@@ -475,6 +475,22 @@ impl Screen for ContainerScreen {
         }
     }
 
+    /// `--do screen:enchant:N` / `screen:beacon:P,S`: the enchanting table's button N (`clickMenuButton`), the beacon's Done with the
+    /// effects P and S (`MC|Beacon`): the clicks of the live checks of the integrated server.
+    fn script_screen(&mut self, _ctx: &mut Ctx, what: &str) -> Option<Action> {
+        if let (Kind::Enchant, Some(n)) = (self.kind, what.strip_prefix("enchant:")) {
+            self.player.borrow_mut().click_open_menu_button(n.parse().unwrap_or(0));
+            return Some(Action::None);
+        }
+        if let (Kind::Beacon, Some(e)) = (self.kind, what.strip_prefix("beacon:")) {
+            let (p, s) = e.split_once(',').unwrap_or((e, "0"));
+            self.player.borrow_mut().beacon_confirm(p.parse().unwrap_or(0), s.parse().unwrap_or(0));
+            return Some(Action::Close);
+        }
+        eprintln!("[client] screen:{what}: this screen has no such step");
+        Some(Action::None)
+    }
+
     fn script_page(&mut self, page: i32) {
         if self.kind == Kind::Trade {
             self.trade.page = page;
