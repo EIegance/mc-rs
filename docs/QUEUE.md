@@ -19,6 +19,26 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R10 | Land `worktree-agent-a1e961ded7b81be91` (db535a2): item 14 pnbt (opt-in; on in zombieattack, walk, effects, potions, tooluse, enchant, pvp, trade, boltmix, armortag, recaptured on GCP); fixes extinguish timer, player eye height; D253 combat mutant killed. MUST land in the R0 batch (shared goldens already have pnbt). Open: respiration underwater. | S | coordinator | waiting on R0 |
 | R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
 
+## Playtest 2026-10-16 (user; listed, not started)
+| # | Item | Size | Model | Notes |
+|---|---|---|---|---|
+| P1 | Too many squids, all spawning at once on a fresh world (screenshots: Rust ocean full of squid vs vanilla almost none; E: 18/295 vs 10/133) | M | Sonnet | spawner caps / water creature cap, initial chunk population, `SpawnerAnimals` |
+| P2 | FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
+| P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
+| P4 | Client jitter family: fishing line, items in item frames, riding any vehicle in third person, the hand while riding a minecart (same class as the fixed vehicle / F5 / sheep-head interpolation bugs) | M | Sonnet (Opus diagnosis if it recurs) | partialTicks interpolation of entity render positions / riding offsets |
+| P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
+| P6 | Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
+| P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
+| P8 | No particles trailing a thrown eye of ender | S | Sonnet | `EntityEnderEye.onUpdate` client particles |
+| P9 | No redstone torch burn-out sound | S | Sonnet | `BlockRedstoneTorch` burnout `random.fizz` + smoke |
+| P10 | Outer-corner stairs: vanilla's ray trace passes through the missing quarter (you can interact through it); ours is solid (screenshots). Parity (rule 1) | S | Sonnet | `BlockStairs.collisionRayTrace` / bounds iteration |
+| P11 | Book and quill: still needs porting (client screen + server) | M | Sonnet | MC|BEdit / MC|BSign exist server-side; check the client |
+| P12 | Particle effects on players (potion swirls etc.) | S | Sonnet | `EntityLivingBase.updatePotionEffects` client particles |
+| P13 | Arrows, falling blocks and mobs do not travel through dimension portals | M | Sonnet | `Entity.travelToDimension` for non-players |
+| P14 | Edge-case investigation (do NOT hand-code the glitches; user): powered-rail duplication with pistons pulling rails (vanilla: placed powered rail breaks and drops twice; ours: clean) | M | Sonnet | oracle probe of the contraption + soak / mutants on piston-rail interactions; if the probe diverges, port vanilla's real logic so the behaviour follows |
+| P15 | Edge-case investigation (same rule): fast piston on a redstone clock + block placement -> vanilla ghost blocks / dupes; ours places cleanly | M | Sonnet | oracle probe + soak on piston / placement timing (client prediction vs server) |
+| P16 | Edge-case investigation (same rule): boat placed on ground then bumped sinks slightly in vanilla, entering drops you and the boat into the block; ours just pushes it | S | Sonnet | oracle probe of boat entity collisions / `EntityBoat` push |
+
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
