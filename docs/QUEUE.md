@@ -17,6 +17,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R8 | Land `worktree-agent-a686d24e04fbcae9c` (e755ee7): item 9 `/spreadplayers` (seed pinned via boot Random `oracle.spreadClass`), throwables / burning arrows / bobbers on dragon parts; oracle_spread, oracle_dragonhits. Open: spreadplayers across dimensions, hooked part of a gone dragon (panic); drop NOT_PORTED rows. `-p mc-server` mutate hit a rustc ICE on oracle_farmland. | S | coordinator | waiting on R0 |
 | R9 | Land `worktree-agent-a154d2aa802208ee4` (8ba63ad = 1.1 + 1.2 + Opus review fixes: close point at the 255, wall-clock run loop, packet panic crashes the integrated server). Replaces landing R7 / ab2219112ff681531 separately. | S | coordinator | waiting on R0 |
 | R10 | Land `worktree-agent-a1e961ded7b81be91` (db535a2): item 14 pnbt (opt-in; on in zombieattack, walk, effects, potions, tooluse, enchant, pvp, trade, boltmix, armortag, recaptured on GCP); fixes extinguish timer, player eye height; D253 combat mutant killed. MUST land in the R0 batch (shared goldens already have pnbt). Open: respiration underwater. | S | coordinator | waiting on R0 |
+| R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
 
 ## Next
 | # | Item | Size | Model | Brief |
@@ -35,7 +36,6 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
-| 12 | running general-purpose Sonnet (based on D1 branch). Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
 | 13 | Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
 | 15 | `a_bobber_floats_in_a_pond_and_eases_towards_the_packets` flaky on GCP (2 of 5). Six mc-jvm `java_math.rs` survivors, the other D239 survivors; `a_sandbox_throw_follows_the_original` fails on Linux; `worldnight` nondeterministic on the Oracle VM | S | Sonnet | docs/MUTANTS_VM.md newest section |
