@@ -2179,6 +2179,32 @@ mod tests {
         assert!(particles.iter().any(|p| p.name == "splash"), "spray");
     }
 
+    /// `EnderEyeEntity.tick` on a client (the server's velocity carries it): one portal particle a tick (the not-in-water branch
+    /// of the original: one `addParticle("portal")`, not four), behind it - at its place less a quarter of its velocity and 0.5
+    /// down, with the Random's 0.6 jitter in x and z - and with its velocity.
+    #[test]
+    fn an_eye_of_ender_trails_a_portal_particle_behind_it() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_object(2, 72, (8 * 32, 12 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        e.velocity(2, (800, 0, 800));
+        let mut portals = Vec::new();
+        for k in 1..=3 {
+            let ps: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "portal").collect();
+            assert_eq!(ps.len(), 1, "tick {k}: one portal particle");
+            portals.push((ps[0].clone(), 8.0 + 0.1 * k as f64));
+        }
+        for (p, x) in &portals {
+            assert!((p.pos.0 - (x - 0.025)).abs() <= 0.3 + 1e-9, "x {} within 0.3 of {}", p.pos.0, x - 0.025);
+            assert!((p.pos.2 - (x - 0.025)).abs() <= 0.3 + 1e-9, "z {} within 0.3 of {}", p.pos.2, x - 0.025);
+            assert_eq!(p.pos.1, 11.5, "0.5 under the eye (12.0; no vertical velocity)");
+            assert!((p.vel.0 - 0.1).abs() < 1e-12 && p.vel.1 == 0.0 && (p.vel.2 - 0.1).abs() < 1e-12, "the eye's velocity: {:?}", p.vel);
+        }
+        let eye = e.map.get(&2).expect("the eye");
+        assert!((eye.entity.base().x - 8.3).abs() < 1e-9, "the eye moved by its velocity each tick: {}", eye.entity.base().x);
+    }
+
     /// `BlazeEntity.mobTick` on a client: two puffs of smoke a tick, the fall slowed to 0.6 a tick, the crackle now and then.
     #[test]
     fn a_remote_blaze_smokes_and_glides() {
