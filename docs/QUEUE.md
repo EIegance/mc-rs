@@ -6,9 +6,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Running
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| R0 | landed 2a4e19b (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
+| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 | R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
-| R12 | Land `worktree-agent-a47f318ba9d69a620` (d5e6f78): P17 projectiles on end crystals (arrows, fireballs; bobber push on the live object) + FIX for D1's `oracle.py` as_completed bug that crashes every world capture (main has the bug since the R0 batch merge!). crystalhits 400 ticks identical, 507 passed. Land next, before R11 (R11 carries the same buggy D1 code: resolve the oracle.py conflict in favour of this fix). | S | coordinator | next land |
 | R13 | Land `worktree-agent-ade04533954ac4b63` (768485f, on top of R12): P1 squids - the sandbox cleared `world.players` before `tick_entities`, so nothing ever despawned (`World::tick_sandbox`); server path already vanilla (oracle_squidocean 890 ticks identical; vanilla itself overshoots the water cap, ~20 squid). 509 passed, 4/4 mutants. | S | coordinator | after R12 |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
