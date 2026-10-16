@@ -17,7 +17,13 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
-| 1 | running architect (spec). Single-player through the real server (vanilla's integrated server on its own thread); also removes the sandbox's own load order (decisions pending/tree-population.md) | L | Opus spec, then Sonnet | REVIEW_2026-10-15 item 7 |
+| 1.1 | running porter. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
+| 1.2 | Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
+| 1.3 | Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
+| 1.4 | Integrated rules + IntegratedProbe oracle | M | Sonnet, Opus checks probe | spec 3.4 |
+| 1.5 | LAN | S-M | Sonnet | spec 3.5 |
+| 1.6 | Default switch, migrate sandbox checks, soak gate | M | Sonnet | spec 3.6 |
+| 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
 | 5 | Item sprites from the atlas for GUI items, particles, vehicles, potions, fireballs | S | Sonnet | decisions pending/scene-pixels.md |
