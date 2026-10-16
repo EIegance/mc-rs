@@ -481,6 +481,8 @@ struct App {
     integrated_open: Option<PathBuf>,
     /// `Minecraft.server` and the connection being made to it.
     integrated: Option<integrated_start::Integrated>,
+    /// A new world being generated for the integrated server (its folder and name): when the loading thread is done the server opens it.
+    integrated_create: Option<(PathBuf, String)>,
     /// `MC_STDIN_CHAT=1` (test runs, non-vanilla): every line of stdin is a chat line of the player once it stands in the world
     /// ("give X 4 64" is "/give X 4 64"): the harness's console, for the single-player checks.
     stdin_chat: Option<std::sync::mpsc::Receiver<String>>,
@@ -611,10 +613,18 @@ impl App {
                         let dir = worlds::saves_dir(ctx).join(folder);
                         self.start_integrated(dir, name, event_loop);
                     }
-                    _ => {
-                        let screen = screen::MessageScreen::not_ported(ctx, "selectWorld.create", "Creating a world on the integrated server");
-                        self.handle(Action::Open(Box::new(screen)), event_loop);
+                    worlds::WorldStart::Create(settings) => {
+                        // `startGame(folder, name, settings)` for a new world: the folder is generated and saved first (the spawn area,
+                        // `level.dat` with the settings), then the integrated server opens it like any save
+                        let title = ctx.lang.translate("menu.generatingLevel");
+                        let saves = worlds::saves_dir(ctx);
+                        self.integrated_create = Some((saves.join(&settings.folder), settings.name.clone()));
+                        self.loading = Some(world_load::start_create_only(saves, settings));
+                        self.clear_stack();
+                        self.stack.push(Box::new(game::LoadingScreen::new(title)));
+                        self.init_top();
                     }
+                    worlds::WorldStart::Scene(_) => unreachable!("scenes are not started on the integrated server"),
                 }
             }
             Action::StartWorld(what) => {
@@ -759,6 +769,24 @@ impl App {
         }
         let Some(result) = done else { return };
         self.loading = None;
+        if let Some((dir, name)) = self.integrated_create.take() {
+            match result {
+                Ok(w) => {
+                    for n in &w.notes {
+                        eprintln!("[client] {n}");
+                    }
+                    self.start_integrated(dir, name, event_loop);
+                }
+                Err(e) => {
+                    eprintln!("[client] {e}");
+                    self.open_title();
+                    let lines: Vec<&str> = e.lines().collect();
+                    let screen = screen::MessageScreen::new("Could not start the world", &lines);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                }
+            }
+            return;
+        }
         match result {
             Ok(w) => {
                 let ctx = self.ctx.as_mut().unwrap();
@@ -2188,6 +2216,7 @@ fn main() {
         // (`--integrated` alone: the mode only, the single-player menu or `--open play:FOLDER` starts the world)
         integrated_open: arg("--integrated").filter(|v| !v.starts_with("--")).map(PathBuf::from),
         integrated: None,
+        integrated_create: None,
         stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())

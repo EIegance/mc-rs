@@ -293,16 +293,23 @@ impl World {
     }
 
     fn living_check_water(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+        let sends_sounds = l.sends_sounds;
+        self.check_water_collisions(e, &mut l.in_water, &l.random, sends_sounds);
+    }
+
+    /// `Entity.checkWaterCollisions` of any entity: `in_water` is its `inWater`, `random` its own Random, `sends_sounds` whether the
+    /// splash sound is sent (a living entity's `sends_sounds`; a plain entity always plays it).
+    pub(super) fn check_water_collisions(&mut self, e: &mut EntityBase, in_water: &mut bool, random: &mc_jvm::JavaRandom, sends_sounds: bool) {
         let b = e.shape.grown(0.0, -0.4f32 as f64, 0.0).contract(0.001, 0.001, 0.001);
         if self.apply_liquid_drag_pub(&b, Material::Water, e) {
-            if !l.in_water && !e.first_tick {
+            if !*in_water && !e.first_tick {
                 // the splash: the sound (volume from the velocity, the pitch's 2 floats), then 3 and 2 floats per particle
                 let mut volume = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.2f32;
                 if volume > 1.0f32 {
                     volume = 1.0f32;
                 }
-                let pitch = 1.0f32 + (l.random.next_float() - l.random.next_float()) * 0.4f32;
-                if l.sends_sounds {
+                let pitch = 1.0f32 + (random.next_float() - random.next_float()) * 0.4f32;
+                if sends_sounds {
                     self.living_sound(e, "liquid.splash", volume, pitch);
                 }
                 let n = 1.0f32 + e.width * 20.0f32;
@@ -310,9 +317,9 @@ impl World {
                 let surface = floor_d(e.shape.min_y) as f32 + 1.0f32;
                 let mut k = 0;
                 while (k as f32) < n {
-                    let dx = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dz = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dvy = l.random.next_float() * 0.2f32;
+                    let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dvy = random.next_float() * 0.2f32;
                     if self.remote_mob_move {
                         self.remote_particles.push(super::client_ticks::ClientParticle {
                             name: "bubble".into(),
@@ -324,8 +331,8 @@ impl World {
                 }
                 let mut k = 0;
                 while (k as f32) < n {
-                    let dx = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dz = (l.random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+                    let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
                     if self.remote_mob_move {
                         self.remote_particles.push(super::client_ticks::ClientParticle {
                             name: "splash".into(),
@@ -337,10 +344,10 @@ impl World {
                 }
             }
             e.fall_distance = 0.0;
-            l.in_water = true;
+            *in_water = true;
             e.on_fire_timer = 0;
         } else {
-            l.in_water = false;
+            *in_water = false;
         }
     }
 
@@ -1720,7 +1727,7 @@ impl World {
             // EnderDragonEntity(): noClip, immuneToFire, targetY 100; its state and its seven parts
             base.no_clip = true;
             base.immune_to_fire = true;
-            living.dragon = Some(Box::new(crate::entity::DragonState::new()));
+            living.dragon = Some(Box::new(crate::entity::DragonState::new_seeded(self.entity_randoms)));
             living.fall_damage = false;
             living.checks_fall = false;
         }

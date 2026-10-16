@@ -692,6 +692,24 @@ impl World {
                         t.base.yaw = t.last_yaw;
                     }
                 }
+                // (a living entity's `prevRotationPitch` / `prevRotationYaw`: a dragon that flies from its own target, 0 / 0, has a NaN
+                // velocity and then a NaN yaw)
+                Entity::PathMob(m) => {
+                    if bad(m.living.pitch as f64) {
+                        m.living.pitch = m.living.last_pitch;
+                    }
+                    if bad(m.base.yaw as f64) {
+                        m.base.yaw = m.living.last_yaw;
+                    }
+                }
+                Entity::Bat(m) => {
+                    if bad(m.living.pitch as f64) {
+                        m.living.pitch = m.living.last_pitch;
+                    }
+                    if bad(m.base.yaw as f64) {
+                        m.base.yaw = m.living.last_yaw;
+                    }
+                }
                 _ => {}
             }
         }

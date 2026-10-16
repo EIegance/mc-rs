@@ -1317,7 +1317,7 @@ pub enum MobKind {
 }
 
 /// One `EnderDragonPart` of the dragon: its position (`setPositionAndAngles(x, y, z, 0, 0)`), its size and its box.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct DragonPart {
     pub x: f64,
     pub y: f64,
@@ -1328,14 +1328,23 @@ pub struct DragonPart {
     /// `onFireTimer` (`Entity.setOnFireFor`): a part is a plain `Entity` the dragon ticks, so it burns and takes the fire damage
     /// every 20 ticks (which turns the dragon: `EnderDragonEntity.takeDamage(part, source, amount)`).
     pub fire: i32,
+    /// `Entity.velocityX / Y / Z`: a part never moves, but the water's current pushes it (`checkWaterCollisions`), and its splash
+    /// sound takes its volume from that.
+    pub velocity: (f64, f64, f64),
+    /// `Entity.inWater` and `firstTick` (true until the part's first `baseTick` ends).
+    pub in_water: bool,
+    pub first_tick: bool,
+    /// The part's own `Random` (`Entity.<init>`: the seed the oracle's counter gave it, the dragon's plus one for the head, and so on).
+    pub random: mc_jvm::JavaRandom,
 }
 
 impl DragonPart {
-    /// `new EnderDragonPart(dragon, name, width, height)`: `setSize` on an entity at the origin (the box is not centred).
-    pub fn new(width: f32, height: f32) -> Self {
+    /// `new EnderDragonPart(dragon, name, width, height)`: `setSize` on an entity at the origin (the box is not centred); `seed` is
+    /// its Random's.
+    pub fn new(width: f32, height: f32, seed: i64) -> Self {
         let mut b = EntityBase::new();
         b.set_size(width, height);
-        Self { x: 0.0, y: 0.0, z: 0.0, width, height, shape: b.shape, fire: 0 }
+        Self { x: 0.0, y: 0.0, z: 0.0, width, height, shape: b.shape, fire: 0, velocity: (0.0, 0.0, 0.0), in_water: false, first_tick: true, random: mc_jvm::JavaRandom::new(seed) }
     }
 
     /// `setPositionAndAngles(x, y, z, 0, 0)` (an `Entity`'s eye height 0): the box around the position.
@@ -1381,6 +1390,12 @@ pub struct DragonState {
 impl DragonState {
     /// `new EnderDragonEntity(world)`: the parts' sizes, `targetY = 100`.
     pub fn new() -> Self {
+        Self::new_seeded(0)
+    }
+
+    /// [`DragonState::new`] for a dragon whose own Random has the seed `seed`: its seven parts are constructed right after it, so
+    /// their Randoms have the next seven.
+    pub fn new_seeded(seed: i64) -> Self {
         Self {
             target_x: 0.0,
             target_y: 100.0,
@@ -1388,13 +1403,13 @@ impl DragonState {
             segments: [[0.0; 3]; 64],
             latest_segment: -1,
             parts: [
-                DragonPart::new(6.0, 6.0),
-                DragonPart::new(8.0, 8.0),
-                DragonPart::new(4.0, 4.0),
-                DragonPart::new(4.0, 4.0),
-                DragonPart::new(4.0, 4.0),
-                DragonPart::new(4.0, 4.0),
-                DragonPart::new(4.0, 4.0),
+                DragonPart::new(6.0, 6.0, seed + 1),
+                DragonPart::new(8.0, 8.0, seed + 2),
+                DragonPart::new(4.0, 4.0, seed + 3),
+                DragonPart::new(4.0, 4.0, seed + 4),
+                DragonPart::new(4.0, 4.0, seed + 5),
+                DragonPart::new(4.0, 4.0, seed + 6),
+                DragonPart::new(4.0, 4.0, seed + 7),
             ],
             last_wing_position: 0.0,
             wing_position: 0.0,

@@ -693,6 +693,10 @@ impl Game {
             self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
         }
         // `Minecraft.tick`: the random displays around the player and the particles' ticks (the client's world makes no events here)
+        if let Some(r) = self.remote.take() {
+            self.fill_emit_boxes(&r);
+            self.remote = Some(r);
+        }
         let body = self.body.as_ref().map(|b| crate::particles::kinds::PlayerView { x: b.base.x, y: b.base.y, z: b.base.z, min_y: b.base.shape.min_y, velocity_y: b.base.velocity_y });
         if let Some(w) = self.world.as_mut() {
             crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
@@ -843,6 +847,19 @@ impl Game {
     }
 
     /// One thing a packet asked of the game.
+    /// The boxes an `EmitterParticle` follows: every entity the server told about, and the local player's body under its own id.
+    fn fill_emit_boxes(&mut self, r: &RemoteGame) {
+        let boxes = &mut self.particles.emit_boxes;
+        boxes.clear();
+        for (id, e) in r.net.entities.map.iter() {
+            let b = e.entity.base();
+            boxes.insert(*id, (b.x, b.shape.min_y, b.z, b.width, b.height));
+        }
+        if let (Some(id), Some(b)) = (r.net.entities.own_id, self.body.as_ref()) {
+            boxes.insert(id, (b.base.x, b.base.shape.min_y, b.base.z, b.base.width, b.base.height));
+        }
+    }
+
     fn remote_event(&mut self, ctx: &Ctx, r: &mut RemoteGame, ev: Event) {
         match ev {
             Event::Chat(raw) => {
@@ -1213,6 +1230,21 @@ impl Game {
                 if let Some(w) = self.world.as_mut() {
                     self.particles.settings.camera = self.pos;
                     self.particles.try_add(w, &name, x, y, z, vx, vy, vz);
+                }
+            }
+            Event::Emitter { id, magic } => {
+                // `new EmitterParticle(world, entity[, "magicCrit"])`: the entity is the server's, or the local player's own body
+                self.fill_emit_boxes(r);
+                let velocity = match self.body.as_ref().filter(|_| r.net.entities.own_id == Some(id)) {
+                    Some(b) => (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z),
+                    None => r.net.entities.map.get(&id).map_or((0.0, 0.0, 0.0), |e| {
+                        let b = e.entity.base();
+                        (b.velocity_x, b.velocity_y, b.velocity_z)
+                    }),
+                };
+                if let Some(w) = self.world.as_mut() {
+                    self.particles.settings.camera = self.pos;
+                    self.particles.add_emitter(w, id, magic, velocity);
                 }
             }
             Event::Status { status, x, y, z, width, height } => {

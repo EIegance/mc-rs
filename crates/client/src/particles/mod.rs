@@ -17,6 +17,8 @@ pub mod kinds;
 pub mod rain;
 pub mod scene;
 #[cfg(test)]
+mod emitter_tests;
+#[cfg(test)]
 mod sound_tests;
 
 use crate::atlas::Atlas;
@@ -69,6 +71,9 @@ pub struct ParticleManager {
     weather_sound_attempts: i32,
     /// The `FireworksParticles.Starter`s alive (their sounds only: see [`fireworks`]).
     starters: Vec<fireworks::Starter>,
+    /// The boxes of the entities an `EmitterParticle` may follow, by network id: (x, min y, z, width, height). The game fills it
+    /// before the particles tick (the server's entities are not in the world).
+    pub emit_boxes: std::collections::HashMap<i32, (f64, f64, f64, f32, f32)>,
 }
 
 /// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
@@ -101,6 +106,7 @@ impl ParticleManager {
             rain_random: JavaRandom::new(0),
             weather_sound_attempts: 0,
             starters: Vec::new(),
+            emit_boxes: std::collections::HashMap::new(),
         }
     }
 
@@ -175,6 +181,11 @@ impl ParticleManager {
             let mut i = 0;
             while i < self.layers[l].len() {
                 let mut spawns: Vec<Spawn> = Vec::new();
+                if let Kind::Emitter { target, bx, .. } = &mut self.layers[l][i].kind {
+                    if let Some(b) = self.emit_boxes.get(target) {
+                        *bx = *b;
+                    }
+                }
                 kinds::tick(&mut self.layers[l][i], world, &self.math, &mut spawns, player);
                 for s in spawns {
                     self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
@@ -186,6 +197,21 @@ impl ParticleManager {
                 }
             }
         }
+    }
+
+    /// `new EmitterParticle(world, target[, "magicCrit"])` added to the manager (`handleEntityAnimation` 6 / 7): the constructor's own
+    /// `tick()` makes the first sparks. `velocity` is the target's. Does nothing for a target the box map does not have.
+    pub fn add_emitter(&mut self, world: &mut World, target: i32, magic: bool, velocity: (f64, f64, f64)) {
+        let Some(&bx) = self.emit_boxes.get(&target) else { return };
+        let own = self.next_own();
+        let mut p = kinds::emitter(Rnd { own: &own, math: &self.math }, target, magic, bx, velocity);
+        p.rand = own;
+        let mut spawns: Vec<Spawn> = Vec::new();
+        kinds::tick(&mut p, world, &self.math, &mut spawns, None);
+        for s in spawns {
+            self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+        }
+        self.add(p);
     }
 
     /// `WorldRenderer.addParticle(type, x, y, z, vx, vy, vz)` (`tryAddParticle`): the particle of that name, if the
