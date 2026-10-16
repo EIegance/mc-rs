@@ -6,7 +6,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Running
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
+| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
@@ -53,5 +53,4 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
-| 13 | running (zero-token VM job, started 06:45 UTC 2026-10-16). Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
 | 15 | `a_bobber_floats_in_a_pond_and_eases_towards_the_packets` flaky on GCP (2 of 5). Six mc-jvm `java_math.rs` survivors, the other D239 survivors; `a_sandbox_throw_follows_the_original` fails on Linux; `worldnight` nondeterministic on the Oracle VM | S | Sonnet | docs/MUTANTS_VM.md newest section |
