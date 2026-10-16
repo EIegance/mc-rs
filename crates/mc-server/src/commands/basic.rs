@@ -222,6 +222,18 @@ impl Net {
         Ok(())
     }
 
+    /// `PublishCommand.run`: `server.publish(SURVIVAL, false)` (the listener, the pinger, new players start in survival and are no operators), and
+    /// the answer to the sender: the port, or "commands.publish.failed" (`sendSuccess`: the other operators are told as well).
+    pub(super) fn cmd_publish(&mut self, src: &Source) -> R<()> {
+        let lan = self.lan.clone().unwrap_or_else(|| panic!("/publish without an integrated server is not ported"));
+        let port = lan.borrow_mut().publish(self, 0, false);
+        match port {
+            Some(port) => self.send_success(src, 0, "commands.publish.started", vec![Tx::lit(port)]),
+            None => self.send_success(src, 0, "commands.publish.failed", vec![]),
+        }
+        Ok(())
+    }
+
     // ---- help
 
     pub(super) fn cmd_help(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {

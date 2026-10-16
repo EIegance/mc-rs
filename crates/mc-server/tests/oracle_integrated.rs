@@ -13,6 +13,11 @@
 //!   packet handled by the next tick (`onDisconnect` of the owner stops the server).
 //! - `worldintegratedhard` (hardcore): difficulty 3 whatever the client sends, the login's hardcore flag, and the owner's death
 //!   deleting the world (`deleteWorldAndStop`).
+//! - `worldintegratedlan`: Open to LAN. `/publish` (the original's own reply text with the port, twice), the Open to LAN screen's click
+//!   (`publish(CREATIVE, true)` between two ticks), and what each leaves for the players who join (`published`, the player manager's
+//!   default game mode, its `allowCommands`, `isOp`). The sockets are not in the golden (a random port, the multicast): the probe's server
+//!   answers a fixed port, the port's `LanHost` is the stub; the metadata of the pinger's datagram and the detector's parsing are the
+//!   original's static helpers (`ping` records).
 //! - `worldintegratedload`: Save and Quit, then the same world opened again by a second `IntegratedServer` (records with the prefix
 //!   `b`): the owner's `Player` tag is read back from level.dat (position, game mode, inventory), not the unsaved manager default.
 
@@ -26,6 +31,7 @@ use mc_core::world::storage::RegionStorage;
 use mc_golden::{load, Record};
 use mc_server::host::{apply_world_rules, Host, HostConfig};
 use mc_server::integrated::{apply_rules, split_packets, IntegratedConfig, IntegratedServer, MemoryPipe};
+use mc_server::lan::{get_metadata, parse_motd, parse_port, LanHost};
 use mc_server::{fnv, Server};
 use std::path::PathBuf;
 
@@ -247,6 +253,7 @@ enum Variant {
     Locked,
     Hard,
     Load,
+    Lan,
 }
 
 /// The first session: the dig world as `integrated_loopback` builds it (the probe's world: seed 3, warmed up, its entities dropped),
@@ -316,7 +323,12 @@ fn first_session(records: &[Record], tmp: &Temp, variant: Variant) -> (Integrate
     let mut host = Host { server, level, dir: dir.clone(), files: tmp.0.clone() };
     apply_rules(&mut host, "probe");
     let pipe = MemoryPipe::new();
-    (IntegratedServer::from_host(host, pipe.clone(), "probe"), pipe)
+    let mut s = IntegratedServer::from_host(host, pipe.clone(), "probe");
+    if variant == Variant::Lan {
+        // (the probe's `publish` has no sockets either: it answers 25999)
+        s.host.server.net().lan = Some(std::rc::Rc::new(std::cell::RefCell::new(LanHost::stub("probe - world", 25999))));
+    }
+    (s, pipe)
 }
 
 /// The second session: the world the first one saved, opened as the client does (`IntegratedServer::open`), the probe's pins applied.
@@ -379,6 +391,7 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
     let mut paused_done = false;
     let mut quitting = false;
     let mut fell = false;
+    let mut published = false;
     let mut eid = None;
     pipe.connect("probe");
     let mut total = 0usize;
@@ -390,6 +403,14 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
                 pipe.send(b.clone());
                 sent_script[k] = true;
             }
+        }
+        if let Some(r) = records.iter().find(|r| r.op == op("lanpublish") && r.v(0).i() == t) {
+            // the Open to LAN screen's click between two ticks: the server thread's next pass answers it, ahead of the pause check
+            let want_port = u16s(records.iter().find(|r| r.op == op("lanport") && r.v(0).i() == t).expect("lanport"), 1);
+            pipe.publish(r.v(1).i(), r.v(2).z());
+            s.serve_publish();
+            assert_eq!(pipe.take_publish_result(), Some(Some(want_port)), "publish's answer");
+            published = true;
         }
         if let Some(r) = records.iter().find(|r| r.op == op("falldamage") && r.v(0).i() == t) {
             if !fell {
@@ -483,6 +504,13 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
             compare_rules(&records[rr], &mut s.host.server);
             compare_canlogin(records, rr + 1, pre, &mut s.host.server);
         }
+        if let Some(r) = records.iter().find(|r| r.op == op("lan") && r.v(0).i() == t) {
+            // what the game keeps for the players who join: published, `PlayerManager.defaultGameMode` (null: -1), `allowCommands`, `isOp(other)`
+            let net = s.host.server.net();
+            let have = (pipe.is_published() as i32, net.pm_default_game_mode.unwrap_or(-1), net.allow_commands as i32, net.is_op("other") as i32);
+            let want = (r.v(1).z() as i32, r.v(2).i(), r.v(3).z() as i32, r.v(4).z() as i32);
+            assert_eq!(have, want, "tick {t}: published, the manager's game mode, allowCommands, isOp(other)");
+        }
         // (the last tick's packets are compared after the shutdown's)
         let last = stop.map(|(a, k)| if k == 0 { a } else { i32::MAX }).unwrap_or(i32::MAX);
         if t != last {
@@ -516,6 +544,7 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
     if let Some(r) = records.iter().rev().find(|r| r.op == op("rules")) {
         compare_rules(r, &mut s.host.server);
     }
+    assert_eq!(published, records.iter().any(|r| r.op == op("lanpublish")), "the screen's publish was made");
     eprintln!("{file} ({}): {total} packets in {last_tick} ticks identical", if pre.is_empty() { "first session" } else { "second session" });
     (total, last_tick)
 }
@@ -537,6 +566,30 @@ fn scenario(file: &str, variant: Variant) {
         let (mut s2, pipe2) = second_session(&records, &tmp);
         drive(&mut s2, &pipe2, &records, "b", file);
     }
+}
+
+#[test]
+fn integrated_lan_matches_oracle() {
+    scenario("worldintegratedlan.golden", Variant::Lan);
+}
+
+/// `LanServerPinger.getMetadata` / `parseMotd` / `parsePort` of the original on the probe's strings: what the pinger sends and what the
+/// detector makes of a datagram.
+#[test]
+fn the_lan_datagram_matches_oracle() {
+    let records = load("worldintegratedlan.golden");
+    let pings: Vec<&Record> = records.iter().filter(|r| r.op == "ping").collect();
+    assert!(pings.len() >= 12, "the probe's ping records");
+    for r in pings {
+        let metadata = u16s(r, 0);
+        assert_eq!(parse_motd(&metadata), u16s(r, 1), "parseMotd({metadata:?})");
+        let want = if matches!(r.tokens[2], mc_golden::Token::Units(_)) { Some(u16s(r, 2)) } else { None };
+        assert_eq!(parse_port(&metadata), want, "parsePort({metadata:?})");
+    }
+    let first = records.iter().find(|r| r.op == "ping").unwrap();
+    assert_eq!(get_metadata("probe - world", "25999"), u16s(first, 0), "getMetadata(motd, port)");
+    let second = records.iter().filter(|r| r.op == "ping").nth(1).unwrap();
+    assert_eq!(get_metadata("", ""), u16s(second, 0));
 }
 
 #[test]

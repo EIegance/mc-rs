@@ -34,7 +34,7 @@ import net.minecraft.world.storage.AnvilWorldStorageSource;
 import net.minecraft.world.storage.WorldStorage;
 
 /**
- * Suites worldintegrated* (variant words "cheats", "locked", "hard"): the ORIGINAL {@code IntegratedServer} (client jar: it is not in
+ * Suites worldintegrated* (variant words "cheats", "locked", "hard", "load", "lan"): the ORIGINAL {@code IntegratedServer} (client jar: it is not in
  * the server jar) on a {@code Minecraft} instance made without a constructor ({@code Unsafe.allocateInstance}: gameDir, session and
  * options set by reflection), started the way {@code Minecraft.startGame} does (level.dat from the settings, then
  * {@code new IntegratedServer}, {@code init()}), ticked directly (no run loop thread: one {@code IntegratedServer.tick()} per step)
@@ -46,6 +46,8 @@ import net.minecraft.world.storage.WorldStorage;
  *   rules:   rules i:tick ...   canlogin u:name (u:reason | none)   cmd u:name ...   (the integrated server's flags and registry)
  *   script:  clientpkt i:tick x:bytes   cpause i:doneTicks i:pausedSteps   cstop i:doneTicks i:variant   (what the client did)
  *   per tick (the server ticked): sent / sentx, tickstate, tickorder, estate, pstate
+ *   lan:     ping u:metadata u:motd (u:port | none) (LanServerPinger's static helpers), lanpublish i:tick i:mode z:cheats (the Open to LAN
+ *            screen's click: {@code publish(mode, cheats)} between ticks), lan i:tick z:published i:pmDefaultMode z:pmAllowCommands z:isOp(other)
  *   files:   leveldat1 i:tick x:bytes (after the pause save), playerdat1, leveldat x:bytes, playerdat x:bytes (after shutdown())
  * </pre>
  */
@@ -163,6 +165,59 @@ final class IntegratedProbe {
         }
     }
 
+    /**
+     * The "lan" variant's server: {@code IntegratedServer.publish} without its sockets. The original opens a {@code ListenThread} on the
+     * port {@code HttpUtil.getLocalPort()} found free and starts a {@code LanServerPinger} that multicasts to 224.0.2.60:4445; neither
+     * can be a golden (a random port, the network), so this keeps the rest of the method (the published flag, the player manager's
+     * game mode and cheats for the players who join) and answers a fixed port. The command's own text is the original's.
+     */
+    static final class LanServer extends IntegratedServer {
+        LanServer(Minecraft mc, String save, String name, WorldSettings settings) {
+            super(mc, save, name, settings);
+        }
+
+        @Override public String publish(WorldSettings.GameMode defaultGameMode, boolean allowCommands) {
+            try {
+                Names.field(IntegratedServer.class, "published").setBoolean(this, true);
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException(e);
+            }
+            this.getPlayerManager().setDefaultGameMode(defaultGameMode);
+            this.getPlayerManager().setAllowCommands(allowCommands);
+            return "25999";
+        }
+    }
+
+    /** {@code ping}: what the pinger sends and the detector parses, by the original's static helpers. */
+    static void ping(List<String> lines) {
+        String[] metadata = {
+            net.minecraft.server.integrated.LanServerPinger.getMetadata("probe - world", "25999"),
+            net.minecraft.server.integrated.LanServerPinger.getMetadata("", ""),
+            "[MOTD]a[/MOTD][AD]1[/AD]",
+            "[MOTD]a[/MOTD][AD]1[/AD][AD]2[/AD]",
+            "[AD]7[/AD][MOTD]a[/MOTD][AD]1[/AD]",
+            "[MOTD]a[/MOTD][MOTD]b[/MOTD][AD]1[/AD]",
+            "[MOTD]a[/MOTD][AD]1",
+            "[MOTD]a[/MOTD]1[/AD]",
+            "[MOTD]open",
+            "[/MOTD][MOTD]x",
+            "[MOTD][/MOTD][AD][/AD]",
+            "hello",
+        };
+        for (String m : metadata) {
+            String port = net.minecraft.server.integrated.LanServerPinger.parsePort(m);
+            lines.add("ping " + u(m) + " " + u(net.minecraft.server.integrated.LanServerPinger.parseMotd(m)) + " " + (port == null ? "none" : u(port)));
+        }
+    }
+
+    /** {@code lan}: the published flag and what the player manager keeps for the players who join. */
+    static void lanState(List<String> lines, IntegratedServer server, int tick) throws Exception {
+        net.minecraft.server.PlayerManager pm = server.getPlayerManager();
+        Object mode = Names.field(net.minecraft.server.PlayerManager.class, "defaultGameMode").get(pm);
+        lines.add("lan i:" + tick + " z:" + (server.isPublished() ? 1 : 0) + " i:" + (mode == null ? -1 : ((WorldSettings.GameMode) mode).getId())
+                + " z:" + (Names.field(net.minecraft.server.PlayerManager.class, "allowCommands").getBoolean(pm) ? 1 : 0) + " z:" + (pm.isOp("other") ? 1 : 0));
+    }
+
     // ------------------------------------------------------------------------------------------------ helpers
 
     static String u(String s) {
@@ -278,7 +333,7 @@ final class IntegratedProbe {
         File work;
         List<String> lines = new ArrayList<String>();
         Minecraft mc;
-        boolean locked, hard, load;
+        boolean locked, hard, load, lan;
     }
 
     /** A line list whose lines get a prefix (the second session's records: bsent, btickstate ...). */
@@ -303,6 +358,7 @@ final class IntegratedProbe {
         e.locked = variant.equals("locked");
         e.hard = variant.equals("hard");
         e.load = variant.equals("load");
+        e.lan = variant.equals("lan");
         net.minecraft.stat.Stats.init(); // first statement of MinecraftServer.main (static-init order)
         e.work = new File("").getAbsoluteFile();
         File work = e.work;
@@ -323,6 +379,7 @@ final class IntegratedProbe {
         Names.field(Minecraft.class, "INSTANCE").set(null, mc);
         e.mc = mc;
         lines.add("idraw l:" + draw);
+        if (e.lan) ping(lines);
         session(e, "", false);
         if (e.load) {
             // the owner logs in from level.dat's Player compound, not from players/probe.dat: the file goes before the world is opened again
@@ -342,7 +399,7 @@ final class IntegratedProbe {
      * session of a "load" run opens what the first one saved: its records carry the prefix b.
      */
     static void session(Env env, String pre, boolean second) throws Exception {
-        boolean locked = env.locked, hard = env.hard, load = env.load;
+        boolean locked = env.locked, hard = env.hard, load = env.load, lan = env.lan;
         File work = env.work;
         Minecraft mc = env.mc;
         List<String> allLines = env.lines;
@@ -370,7 +427,8 @@ final class IntegratedProbe {
             ServerProbe.resetEntityRandoms();
             Names.field(Entity.class, "nextNetworkId").setInt(null, 0); // (the port's World starts counting at 0)
         }
-        IntegratedServer server = second ? new ProbeServer(mc, "world", "world", settings, allLines, tick) : new IntegratedServer(mc, "world", "world", settings);
+        IntegratedServer server = second ? new ProbeServer(mc, "world", "world", settings, allLines, tick)
+                : lan ? new LanServer(mc, "world", "world", settings) : new IntegratedServer(mc, "world", "world", settings);
         if (!(Boolean) call(server, "init")) throw new IllegalStateException("integrated server init failed");
         File worldDir = new File(new File(work, "saves"), "world");
         ServerWorld world = server.worlds[0];
@@ -462,7 +520,7 @@ final class IntegratedProbe {
         int pauseSteps = 0;       // paused steps still to run
         boolean pausedDone = false;
         boolean finished = false;
-        int endTick = hard ? 36 : locked ? 48 : load ? (second ? 10 : 16) : 62;
+        int endTick = hard ? 36 : locked ? 48 : load ? (second ? 10 : 16) : lan ? 16 : 62;
         for (int iter = 0; iter < 400 && !finished; iter++) {
             int done = ticksF.getInt(server);
             int t = done + 1;
@@ -489,6 +547,15 @@ final class IntegratedProbe {
                         if (t == 9) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/defaultgamemode adventure"));
                     } else if (t == 6) {
                         send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/give probe 1 5"));
+                    }
+                } else if (lan) {
+                    // Open to LAN: the /publish command (twice: a second publish keeps the listener), the screen's click with creative and
+                    // cheats between the ticks, then /publish again (survival, no cheats)
+                    if (t == 5 || t == 6 || t == 12) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/publish"));
+                    if (t == 9) {
+                        lines.add("lanpublish i:" + t + " i:1 z:1");
+                        String port = server.publish(WorldSettings.GameMode.CREATIVE, true);
+                        lines.add("lanport i:" + t + " " + u(String.valueOf(port)));
                     }
                 } else if (!hard) {
                     if (t == 5) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/seed"));
@@ -519,7 +586,7 @@ final class IntegratedProbe {
                     send(client, lines, t, new net.minecraft.network.packet.DisconnectPacket("disconnect.quitting"));
                     client.stop();
                 }
-                if (!hard && !locked && !load && done == 40 && !pausedDone) {
+                if (!hard && !locked && !load && !lan && done == 40 && !pausedDone) {
                     // the game menu opens: the client pauses the connection, the server saves once and stops ticking for 3 steps
                     pausedDone = true;
                     pauseSteps = 3;
@@ -574,6 +641,7 @@ final class IntegratedProbe {
                     lines.add("psave i:" + t + " " + ServerProbe.hex(bytes(pc)));
                 }
                 if (t == 8 || t == 9 || t == 10 || t == 11 || t == 12 || t == 13 || t == 14) rules(lines, server, t);
+                if (lan && t >= 4 && t <= 15) lanState(lines, server, t);
             }
             // the end of the script
             if (hard) {

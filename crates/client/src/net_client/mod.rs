@@ -1088,6 +1088,88 @@ mod tests {
         assert!(pipe.stop_requested(), "the owner's quit packet was handled and stopped the server");
     }
 
+    /// "Open to LAN" (`IntegratedServer.publish`): the listener on a free port (the loopback here), a second player joining it through the
+    /// ordinary handshake and key exchange, in the game mode the screen chose and without cheats; chat goes both ways through the connection
+    /// phase of the tick (the pipe's owner and the socket's guest are in one game); the guest leaving does not stop the server, the owner
+    /// leaving does.
+    #[test]
+    fn a_published_game_takes_a_second_player_over_the_network() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut cfg = IntegratedConfig::new(host_config(tmp.path()), "McOwner");
+        cfg.lan_net = Some(mc_server::lan::LanNet { host: Some(std::net::Ipv4Addr::LOCALHOST) });
+        let mut server = IntegratedServer::open(cfg, pipe.clone()).expect("the world opens");
+        server.step();
+        let mut owner = Remote::local(pipe.clone(), "McOwner", settings());
+        let give_up = Instant::now() + Duration::from_secs(120);
+        loop {
+            server.step();
+            match owner.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(Instant::now() < give_up, "no login for the owner"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // the Open to LAN screen's click: creative for the others, cheats off
+        assert!(!pipe.is_published());
+        pipe.publish(1, false);
+        server.step();
+        let port: u16 = pipe.take_publish_result().expect("answered at the next pass").expect("a port").parse().expect("a number");
+        assert!(pipe.is_published() && port > 0);
+        let conn = Remote::open("127.0.0.1", port).expect("the LAN game takes connections");
+        let mut guest = Remote::new(conn, "127.0.0.1", port as i32, "McGuest", settings());
+        let info = loop {
+            server.step();
+            match guest.pump_login() {
+                Ok(Some(info)) => break info,
+                Ok(None) => {
+                    assert!(Instant::now() < give_up, "no login for the guest: {:?}", guest.log);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(f) => panic!("the guest's login failed: {f:?}"),
+            }
+        };
+        assert_eq!(info.game_mode, 1, "the players who join get the game mode of the screen");
+        assert!(!server.host.server.net().is_op("McGuest"), "and no cheats");
+        assert_eq!(server.host.server.net().players.len(), 2);
+        guest.send_chat("hello from the lan");
+        owner.send_chat("hello from the owner");
+        let (mut world_o, mut world_g) = (World::new(true), World::new(true));
+        let (mut owner_heard, mut guest_heard) = (false, false);
+        while !(owner_heard && guest_heard) {
+            assert!(Instant::now() < give_up, "owner heard {owner_heard} guest heard {guest_heard}");
+            server.step();
+            for e in owner.tick(&mut world_o) {
+                if let Event::Chat(m) = e {
+                    owner_heard |= m.contains("hello from the lan");
+                }
+            }
+            for e in guest.tick(&mut world_g) {
+                if let Event::Chat(m) = e {
+                    guest_heard |= m.contains("hello from the owner");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // the guest leaves (the socket's 255): the game goes on
+        guest.disconnect();
+        for _ in 0..10 {
+            server.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!pipe.stop_requested(), "a guest leaving does not stop the server");
+        assert_eq!(server.host.server.net().players.len(), 1, "the guest is gone");
+        // the owner leaves: the server stops, the listener closes
+        owner.disconnect();
+        server.step();
+        server.step();
+        assert!(pipe.stop_requested(), "the owner's logout stops the server");
+        server.shutdown();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the listener closed with the server");
+    }
+
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the
     /// connection; the game shows the first as the reason.
     #[test]
