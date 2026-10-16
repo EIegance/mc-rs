@@ -192,7 +192,10 @@ def render_rust(name, exe):
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
-    r = subprocess.run(cmd, cwd=game, env={**os.environ, "MC_NO_FOCUS": "1"}, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    env = {**os.environ, "MC_NO_FOCUS": "1"}
+    if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
+        env["MC_SCENE_FBO"] = "1"  # the original drew this scene into a framebuffer object (its window could not be that size)
+    r = subprocess.run(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
     if "outlinedump" in keys:
         # a shape check, not a picture: the client prints the differences and the summary (exit 3 on a difference)

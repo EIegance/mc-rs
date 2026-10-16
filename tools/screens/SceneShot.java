@@ -43,6 +43,7 @@ import oracle.Names;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.Display;
 import org.lwjgl.opengl.DisplayMode;
+import org.lwjgl.opengl.EXTFramebufferObject;
 import org.lwjgl.opengl.GL11;
 
 /**
@@ -76,6 +77,14 @@ public final class SceneShot extends Minecraft {
     private int ticksInWorld;
     private int quietTicks;
     private boolean pinnedThisFrame;
+    /**
+     * The frame is drawn into a framebuffer object of the scene's size and read from there when the window cannot be that size: Windows
+     * clamps a window to the desktop (+ borders), the part beyond is never drawn and the capture has black bars (2026-10-16: a 1440 px wide
+     * desktop and the 2000x1125 leaves scenes; the bars started at 1444 px). The port draws such a scene into a framebuffer object too
+     * ({@code # offscreen} in chunks.txt, screens.py sets MC_SCENE_FBO): the same GPU rasterizes the default framebuffer and a framebuffer
+     * object slightly differently (isolated pixels on shared edges and depth ties). SCENESHOT_FBO=1 forces it, =0 forbids it.
+     */
+    private int fbo, fboColor, fboDepth;
     private boolean done;
     private int commandStep;
     private final List<String> commands = new ArrayList<String>();
@@ -576,6 +585,10 @@ public final class SceneShot extends Minecraft {
         } else {
             quietTicks = 0;
         }
+        if (savePhase == 2) {
+            // the frame that follows this tick is the one the Hook captures: draw it into the framebuffer object if the window is too small
+            bindCaptureFramebuffer(sw, sh);
+        }
         pinnedThisFrame = true;
     }
 
@@ -776,10 +789,60 @@ public final class SceneShot extends Minecraft {
         }
     }
 
+    /** True when the window of the scene's size does not fit on the desktop (or SCENESHOT_FBO=1): the capture frame is drawn offscreen. */
+    private static boolean needsOffscreen(int sw, int sh) {
+        if ("1".equals(System.getenv("SCENESHOT_FBO"))) {
+            return true;
+        }
+        if ("0".equals(System.getenv("SCENESHOT_FBO"))) {
+            return false;
+        }
+        DisplayMode desktop = Display.getDesktopDisplayMode();
+        return sw > desktop.getWidth() || sh > desktop.getHeight();
+    }
+
+    private void bindCaptureFramebuffer(int sw, int sh) {
+        if (fbo == 0) {
+            if (!needsOffscreen(sw, sh)) {
+                return;
+            }
+            DisplayMode desktop = Display.getDesktopDisplayMode();
+            int max = GL11.glGetInteger(EXTFramebufferObject.GL_MAX_RENDERBUFFER_SIZE_EXT);
+            if (sw > max || sh > max) {
+                throw new IllegalStateException("SceneShot: the scene is " + sw + "x" + sh + " but the desktop is " + desktop.getWidth() + "x"
+                    + desktop.getHeight() + " and the GPU's largest renderbuffer is " + max + ": cannot capture at this size on this machine");
+            }
+            System.out.println("SceneShot: window " + sw + "x" + sh + " vs desktop " + desktop.getWidth() + "x" + desktop.getHeight()
+                + (("1".equals(System.getenv("SCENESHOT_FBO"))) ? " (SCENESHOT_FBO=1)" : " does not fit") + ": drawing the capture frame offscreen");
+            fbo = EXTFramebufferObject.glGenFramebuffersEXT();
+            fboColor = EXTFramebufferObject.glGenRenderbuffersEXT();
+            fboDepth = EXTFramebufferObject.glGenRenderbuffersEXT();
+            EXTFramebufferObject.glBindRenderbufferEXT(EXTFramebufferObject.GL_RENDERBUFFER_EXT, fboColor);
+            EXTFramebufferObject.glRenderbufferStorageEXT(EXTFramebufferObject.GL_RENDERBUFFER_EXT, GL11.GL_RGBA8, sw, sh);
+            EXTFramebufferObject.glBindRenderbufferEXT(EXTFramebufferObject.GL_RENDERBUFFER_EXT, fboDepth);
+            EXTFramebufferObject.glRenderbufferStorageEXT(EXTFramebufferObject.GL_RENDERBUFFER_EXT, org.lwjgl.opengl.GL14.GL_DEPTH_COMPONENT24, sw, sh);
+            EXTFramebufferObject.glBindFramebufferEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT, fbo);
+            EXTFramebufferObject.glFramebufferRenderbufferEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT, EXTFramebufferObject.GL_COLOR_ATTACHMENT0_EXT,
+                EXTFramebufferObject.GL_RENDERBUFFER_EXT, fboColor);
+            EXTFramebufferObject.glFramebufferRenderbufferEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT, EXTFramebufferObject.GL_DEPTH_ATTACHMENT_EXT,
+                EXTFramebufferObject.GL_RENDERBUFFER_EXT, fboDepth);
+            int status = EXTFramebufferObject.glCheckFramebufferStatusEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT);
+            if (status != EXTFramebufferObject.GL_FRAMEBUFFER_COMPLETE_EXT) {
+                throw new IllegalStateException("SceneShot: the offscreen framebuffer is incomplete (0x" + Integer.toHexString(status) + ")");
+            }
+        }
+        EXTFramebufferObject.glBindFramebufferEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT, fbo);
+    }
+
     private void capture() throws Exception {
         int w = this.width, h = this.height;
         GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-        GL11.glReadBuffer(GL11.GL_BACK);
+        if (fbo != 0) {
+            EXTFramebufferObject.glBindFramebufferEXT(EXTFramebufferObject.GL_FRAMEBUFFER_EXT, fbo);
+            GL11.glReadBuffer(EXTFramebufferObject.GL_COLOR_ATTACHMENT0_EXT);
+        } else {
+            GL11.glReadBuffer(GL11.GL_BACK);
+        }
         ByteBuffer buf = BufferUtils.createByteBuffer(w * h * 3);
         GL11.glReadPixels(0, 0, w, h, GL11.GL_RGB, GL11.GL_UNSIGNED_BYTE, buf);
         BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
@@ -805,6 +868,10 @@ public final class SceneShot extends Minecraft {
             }
         }
         cw.write("# size " + w + "x" + h + " tick " + ticksInWorld + " paused-at " + pausedAt + "\n");
+        if (fbo != 0) {
+            // the frame was drawn into a framebuffer object: the port's render of this scene is drawn into one too (screens.py)
+            cw.write("# offscreen " + w + "x" + h + "\n");
+        }
         // the camera as resolved ("spawn+N" keys): the Rust side pins the same eye
         cw.write("# camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z") + "\n");
         cw.close();

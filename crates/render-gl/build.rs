@@ -6,7 +6,7 @@ use std::path::Path;
 fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
     let mut file = File::create(Path::new(&out).join("gl_bindings.rs")).unwrap();
-    Registry::new(Api::Gl, (2, 1), Profile::Compatibility, Fallbacks::All, [])
+    Registry::new(Api::Gl, (2, 1), Profile::Compatibility, Fallbacks::All, ["GL_EXT_framebuffer_object"])
         .write_bindings(GlobalGenerator, &mut file)
         .unwrap();
 }
