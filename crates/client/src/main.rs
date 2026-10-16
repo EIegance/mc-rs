@@ -1291,6 +1291,12 @@ impl App {
                     g.script_lookat(n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0));
                 }
             }
+            // lookatent:NAME: the eyes turn to the middle of the first entity of that name (kind) the server told about
+            "lookatent" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.script_lookat_entity(arg);
+                }
+            }
             "goto" => {
                 if let Some(g) = self.game.as_mut() {
                     g.script_goto(arg);

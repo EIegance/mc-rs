@@ -71,7 +71,17 @@ impl World {
         p.living.fire_protection = super::protection::highest_level(&p.inventory.armor, 1);
         // PlayerEntity.makesSteps: a flying player makes no steps
         p.living.makes_steps = !p.abilities.flying;
+        // (a packet's handler holds the player outside the entity map; in the original it is a world entity all the while: the plates and
+        // the string the move touches look the entities up in the world's lists, and `check_block_collisions` writes the moved body into
+        // the map's entry, so a copy stands in for the player until the move is done)
+        let stand_in = !self.entity_map.contains_key(&p.base.id);
+        if stand_in {
+            self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
+        }
         self.living_move_by(&mut p.base, &mut p.living, dx, dy, dz);
+        if stand_in {
+            self.entity_map.remove(&p.base.id);
+        }
         self.player_drain_hazards(p);
     }
 
