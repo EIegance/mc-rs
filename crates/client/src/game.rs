@@ -717,15 +717,19 @@ impl Game {
         self.message = Some((t, 160));
     }
 
-    /// Mouse look (`EntityRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.setAngles`).
+    /// Mouse look (`GameRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.updateLocalPlayerCamera` of the camera's player,
+    /// every frame): the angles move at once and the previous tick's angles move by the same amount, so the frame's lerp of them
+    /// (the camera, the model's head pitch in F5) follows the mouse and not the ticks.
     pub fn look(&mut self, ctx: &Ctx, dx: f64, dy: f64) {
         let f = ctx.options.sensitivity * 0.6 + 0.2;
         let f = f * f * f * 8.0;
         let (mx, my) = (dx as f32 * f, -dy as f32 * f);
         let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
-        self.yaw += mx * 0.15;
-        self.pitch -= my * inv * 0.15;
-        self.pitch = self.pitch.clamp(-90.0, 90.0);
+        third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
+        // (the same entity: the body's own fields, which the model of the third person views reads)
+        if let Some(b) = self.body.as_mut() {
+            third_person::update_local_player_camera(&mut b.base.yaw, &mut b.living.pitch, &mut b.living.last_yaw, &mut b.living.last_pitch, mx, my * inv);
+        }
     }
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
@@ -4257,7 +4261,7 @@ impl Game {
             crate::entity_render::begin();
             // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
             if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
-                let mut e = crate::scene_entities::own_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch));
+                let mut e = crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch));
                 // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
                 if let Entity::Player(p) = &mut e {
                     // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)

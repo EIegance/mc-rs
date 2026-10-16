@@ -365,6 +365,12 @@ public final class SceneShot extends Minecraft {
         }
         p.lastYaw = f("lastyaw", String.valueOf(yaw));
         p.lastPitch = f("lastpitch", String.valueOf(pitch));
+        if (scene.getProperty("view") != null && scene.getProperty("lastyaw") != null) {
+            // a third person frame drawn mid-turn (U3): the head's yaw lerps from the previous tick's (the tick's baseTick made
+            // lastHeadYaw = headYaw, the mobTick headYaw = yaw); the camera lerps lastYaw / lastPitch the same way
+            this.player.headYaw = yaw;
+            this.player.lastHeadYaw = p.lastYaw;
+        }
         // remove every other entity (the Rust side renders the save without them)
         List<Entity> others = new ArrayList<Entity>();
         if (specs == null) {

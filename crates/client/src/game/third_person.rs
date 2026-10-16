@@ -97,6 +97,24 @@ impl Game {
     }
 }
 
+/// `Entity.updateLocalPlayerCamera(yaw, pitch)`: a frame's mouse turn. The angles move (the pitch clamped to +-90) and the previous
+/// tick's angles by the same amount, so what the frame lerps between them keeps following the mouse.
+#[allow(clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
+pub fn update_local_player_camera(yaw: &mut f32, pitch: &mut f32, last_yaw: &mut f32, last_pitch: &mut f32, turn: f32, tilt: f32) {
+    let var3 = *pitch;
+    let var4 = *yaw;
+    *yaw = (*yaw as f64 + turn as f64 * 0.15) as f32;
+    *pitch = (*pitch as f64 - tilt as f64 * 0.15) as f32;
+    if *pitch < -90.0 {
+        *pitch = -90.0;
+    }
+    if *pitch > 90.0 {
+        *pitch = 90.0;
+    }
+    *last_pitch += *pitch - var3;
+    *last_yaw += *yaw - var4;
+}
+
 /// The part of `Entity.baseTick` / `LivingEntity.baseTick` the drawing needs, before the body's tick: the previous body and head angles.
 pub fn pose_before(b: &mut PlayerEntity) {
     let l = &mut b.living;
@@ -174,5 +192,57 @@ pub fn pose_after(b: &mut PlayerEntity) {
     }
     while l.head_yaw - l.last_head_yaw >= 180.0 {
         l.last_head_yaw += 360.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_local_player_camera;
+
+    fn lerp(last: f32, now: f32, t: f32) -> f32 {
+        last + (now - last) * t
+    }
+
+    #[test]
+    fn a_mouse_turn_moves_the_previous_tick_angles_with_the_current_ones() {
+        // the tick left last = current; frames of mouse turns before the next tick: what the frame lerps stays the live angle
+        let (mut yaw, mut pitch, mut last_yaw, mut last_pitch) = (30.0f32, 10.0f32, 30.0f32, 10.0f32);
+        for (turn, tilt) in [(12.5f32, -3.0f32), (40.0, 7.5), (-5.0, 20.0)] {
+            update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, turn, tilt);
+            for t in [0.0f32, 0.25, 0.5, 1.0] {
+                assert!((lerp(last_yaw, yaw, t) - yaw).abs() < 1e-3);
+                assert!((lerp(last_pitch, pitch, t) - pitch).abs() < 1e-3);
+            }
+        }
+        assert!((yaw - (30.0 + (12.5 + 40.0 - 5.0) * 0.15)).abs() < 1e-3);
+        // (a downward tilt of the mouse raises the pitch: it is `pitch - tilt * 0.15`)
+        assert!((pitch - (10.0 + (3.0 - 7.5 - 20.0) * 0.15)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_turn_of_a_tick_stays_between_the_ticks() {
+        // last = 10, current = 30 at a tick; a further mouse turn of 100 (15 degrees) shifts both by 15
+        let (mut yaw, mut pitch, mut last_yaw, mut last_pitch) = (30.0f32, 0.0f32, 10.0f32, 0.0f32);
+        update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 100.0, 0.0);
+        assert!((yaw - 45.0).abs() < 1e-4 && (last_yaw - 25.0).abs() < 1e-4);
+        assert!((lerp(last_yaw, yaw, 0.5) - 35.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_pitch_clamps_at_ninety_and_the_previous_one_moves_by_the_clamped_change() {
+        let (mut yaw, mut pitch, mut last_yaw, mut last_pitch) = (0.0f32, 89.0f32, 0.0f32, 80.0f32);
+        update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 0.0, -100.0);
+        assert_eq!((pitch, last_pitch), (90.0, 81.0));
+        update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 0.0, 2000.0);
+        assert_eq!(pitch, -90.0);
+        assert_eq!(last_pitch, 81.0 - 180.0);
+    }
+    #[test]
+    fn a_pitch_a_little_past_ninety_is_clamped() {
+        let (mut yaw, mut pitch, mut last_yaw, mut last_pitch) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 0.0, 600.3);
+        assert_eq!(pitch, -90.0);
+        update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 0.0, -1200.2);
+        assert_eq!(pitch, 90.0);
     }
 }
