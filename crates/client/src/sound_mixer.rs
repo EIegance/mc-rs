@@ -240,6 +240,9 @@ fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, cha
 }
 
 impl Output for MixerOutput {
+    fn cache_bytes(&self) -> usize {
+        self.cache.values().map(|d| d.data.len() * 2).sum()
+    }
     fn play(&mut self, v: NewVoice) {
         let path = self.root.join(&v.file);
         match v.kind {

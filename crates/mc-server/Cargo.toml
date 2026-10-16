@@ -23,6 +23,8 @@ mc-golden = { path = "../mc-golden" }
 perf-probe = []
 # The performance layer (docs/PERF.md round 2), off by default.
 perf-layer = ["mc-core/perf-layer"]
+# Slice M1: a counting global allocator in `mc_serve` (MC_MEMSTAT=1 prints the live heap and the world's counters every 600 ticks). Off by default.
+memstat = []
 
 [[example]]
 name = "perf_probe"

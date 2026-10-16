@@ -192,6 +192,26 @@ impl MeshQueue {
         }
     }
 
+    /// Forgets the columns `gone` names: their dirty sections leave the list and their flags are reset (a position outside the
+    /// window has no render chunk in vanilla; if it comes back it is marked and compiled like a new one).
+    pub fn prune_columns(&mut self, gone: impl Fn(i32, i32) -> bool) {
+        let dirty: Vec<Key> = self
+            .cols
+            .iter()
+            .filter(|c| gone(c.x, c.z))
+            .flat_map(|c| (0..16).filter(move |&sy| c.mask >> sy & 1 != 0).map(move |sy| (c.x, sy, c.z)))
+            .collect();
+        for k in dirty {
+            self.remove(k);
+        }
+        self.state.retain(|&(x, z), _| !gone(x, z));
+    }
+
+    /// Slice M1 (`MC_MEMSTAT`): the dirty columns, their index, the per-column flags and the perf layer's hint list.
+    pub fn mem_counts(&self) -> [usize; 4] {
+        [self.cols.len(), self.col_index.len(), self.state.len(), self.touched.as_ref().map_or(0, Vec::len)]
+    }
+
     /// Keeps the sections marked from now on (`take_touched`).
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn keep_touched(&mut self) {
@@ -678,6 +698,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pruned_columns_leave_the_dirty_list_and_forget_their_flags() {
+        // slice M1: a teleport left the old columns' marks (and compiled flags) in the queue for ever
+        let mut m = q();
+        for sy in 0..16 {
+            m.mark_section((100, sy, 100));
+            m.mark_section((0, sy, 0));
+        }
+        m.compiled((100, 3, 100), false);
+        m.compiled((0, 3, 0), false);
+        assert_eq!(m.mem_counts()[..3], [2, 2, 2]);
+        m.prune_columns(|x, z| x >= 100 && z >= 100);
+        assert_eq!(m.len(), 16, "only the column at the origin is still dirty");
+        assert_eq!(m.mem_counts()[..3], [1, 1, 1], "the column, its index entry and its flags are gone");
+        assert!(m.is_dirty((0, 5, 0)) && !m.is_dirty((100, 5, 100)));
+        assert!(m.state.contains_key(&(0, 0)) && !m.state.contains_key(&(100, 100)), "the flags of the kept column stay, the pruned one's go");
+        // what is left still comes out in the order it was marked in
+        let (order, _) = m.take_next((8.0, 8.0, 8.0), false);
+        assert_eq!(order.first(), Some(&(0, 0, 0)));
+        // a pruned column that is marked again is a new one
+        m.mark_section((100, 2, 100));
+        assert!(m.is_dirty((100, 2, 100)));
+        assert_eq!(m.mem_counts()[..3], [2, 2, 1]);
     }
 
     #[test]

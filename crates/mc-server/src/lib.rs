@@ -978,6 +978,26 @@ impl Server {
         }
     }
 
+    /// Slice M1 (`MC_MEMSTAT`): the sizes of the server's collections that could grow, the overworld's and the other worlds'.
+    pub fn mem_counts(&mut self) -> Vec<(&'static str, usize)> {
+        let mut v = self.world.mem_counts();
+        let net = self.net();
+        v.push(("net_players", net.players.len()));
+        v.push(("net_departed", net.departed.len()));
+        v.push(("net_sent", net.players.iter().chain(net.departed.iter()).map(|p| p.sent.len()).sum()));
+        v.push(("net_outbox", net.players.iter().chain(net.departed.iter()).map(|p| p.outbox.len()).sum()));
+        v.push(("net_incoming", net.players.iter().map(|p| p.incoming.len()).sum()));
+        v.push(("net_pending_chunks", net.players.iter().map(|p| p.pending_chunks.len()).sum()));
+        v.push(("net_console", net.console_lines.len()));
+        v.push(("net_holders", net.chunk_map.holders.len()));
+        v.push(("net_tracked", net.entity_map.entities.len()));
+        v.push(("net_others", net.others.len()));
+        v.push(("net_others_chunks", net.others.iter().map(|o| o.world.mem_counts()[0].1).sum()));
+        v.push(("net_others_regions", net.others.iter().map(|o| o.world.mem_counts()[6].1).sum()));
+        v.push(("net_others_region_MB", net.others.iter().map(|o| o.world.mem_counts()[7].1).sum()));
+        v
+    }
+
     pub fn net(&mut self) -> &mut Net {
         let net = self.world.hooks.as_mut().expect("the server's state").as_any_mut().downcast_mut::<Net>().expect("a Net");
         // (the performance layer: whoever looks at the packet streams sees every packet in place)

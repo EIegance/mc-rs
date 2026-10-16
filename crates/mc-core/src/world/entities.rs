@@ -16,6 +16,10 @@ use mc_jvm::JavaRandom;
 
 /// How many left-the-world objects [`World::ghosts`] keeps.
 const GHOST_LIMIT: usize = 2048;
+/// How many entities [`World::removed_positions`] (with the names and eye heights) remembers: a goal, an arrow's shooter or a
+/// tamed animal's owner holds the Java object for as long as it lives, which is not for ever (slice M1: the three tables grew by
+/// every entity that left the world, ~50 bytes each, for as long as the server ran).
+const REMOVED_LIMIT: usize = 16384;
 
 /// What `Entity.move` wanted (`dx0` ..) and got after the collisions.
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +127,7 @@ impl World {
     /// What is remembered of an entity that left the world (a living one may still be some arrow's shooter or attacker): its last
     /// position and, for a mob or a player, its display name.
     pub(super) fn note_removed(&mut self, id: u64, gone: &Entity) {
-        self.removed_positions.insert(id, (gone.base().x, gone.base().y, gone.base().z));
+        self.remember_removed(id, (gone.base().x, gone.base().y, gone.base().z));
         let name = match gone {
             Entity::PathMob(c) => Some(super::hazards::path_mob_name(c)),
             Entity::Bat(b) => Some(super::hazards::bat_name(b)),
@@ -142,9 +146,26 @@ impl World {
         self.removed_eyes.insert(id, eye);
     }
 
+    /// Stores where the entity `id` was when it left, and forgets the oldest quarter of what is remembered when
+    /// [`REMOVED_LIMIT`] is passed.
+    fn remember_removed(&mut self, id: u64, pos: (f64, f64, f64)) {
+        if self.removed_positions.insert(id, pos).is_none() {
+            self.removed_order.push_back(id);
+        }
+        if self.removed_order.len() > REMOVED_LIMIT {
+            for _ in 0..REMOVED_LIMIT / 4 {
+                if let Some(old) = self.removed_order.pop_front() {
+                    self.removed_positions.remove(&old);
+                    self.removed_names.remove(&old);
+                    self.removed_eyes.remove(&old);
+                }
+            }
+        }
+    }
+
     /// Where the object of the removed entity `id` stands now (a respawned player's old object is moved by the new one's teleport).
     pub fn set_ghost_position(&mut self, id: u64, pos: (f64, f64, f64)) {
-        self.removed_positions.insert(id, pos);
+        self.remember_removed(id, pos);
         if let Some(g) = self.ghosts.get_mut(&id) {
             let b = g.base_mut();
             b.x = pos.0;
@@ -423,7 +444,7 @@ impl World {
         }
         let gone = self.entity_map.remove(&id);
         if let Some(g) = &gone {
-            self.removed_positions.insert(id, (g.base().x, g.base().y, g.base().z));
+            self.remember_removed(id, (g.base().x, g.base().y, g.base().z));
             self.bury(id, g);
         }
         gone
@@ -1805,5 +1826,30 @@ mod add_log_tests {
             w.log_entity_added(i, "Item");
         }
         assert_eq!(w.entity_add_log.len(), 100);
+    }
+
+    #[test]
+    fn what_is_remembered_of_removed_entities_is_bounded_and_forgets_the_oldest() {
+        // slice M1: the three tables grew by every entity that left the world, for as long as the server ran
+        let mut w = World::new(true);
+        for id in 0..(4 * REMOVED_LIMIT as u64) {
+            w.remember_removed(id, (id as f64, 64.0, 0.0));
+            w.removed_names.insert(id, "Zombie");
+            w.removed_eyes.insert(id, 1.62);
+            assert!(w.removed_order.len() <= REMOVED_LIMIT + 1);
+            // (only the oldest quarter goes at an overflow: once full it never holds less than three quarters)
+            assert!(id < REMOVED_LIMIT as u64 || w.removed_order.len() >= REMOVED_LIMIT * 3 / 4, "{id}");
+        }
+        for t in [w.removed_positions.len(), w.removed_names.len(), w.removed_eyes.len()] {
+            assert!((REMOVED_LIMIT * 3 / 4..=REMOVED_LIMIT + 1).contains(&t), "{t}");
+        }
+        let newest = 4 * REMOVED_LIMIT as u64 - 1;
+        assert_eq!(w.removed_positions.get(&newest), Some(&(newest as f64, 64.0, 0.0)));
+        assert!(!w.removed_positions.contains_key(&0), "the oldest are gone");
+        // the same entity noted again is not queued twice
+        let n = w.removed_order.len();
+        w.remember_removed(newest, (1.0, 2.0, 3.0));
+        assert_eq!(w.removed_order.len(), n);
+        assert_eq!(w.removed_positions.get(&newest), Some(&(1.0, 2.0, 3.0)));
     }
 }
