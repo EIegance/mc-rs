@@ -249,6 +249,12 @@ pub fn sleeping_player(camera: (f64, f64, f64, f32, f32), bed: (i32, i32, i32)) 
 /// The camera's own player standing where the camera is (a `view=` scene; the local player's `yOffset` is 1.62 and its y the eye's):
 /// pinned as the oracle's pin leaves it - at rest, the tick counter 200, looking where the camera does.
 pub fn own_player(camera: (f64, f64, f64, f32, f32)) -> Entity {
+    own_player_at(camera, (camera.3, camera.4))
+}
+
+/// The same drawn between the previous tick's `(yaw, pitch)` and the camera's (a `lastyaw` / `lastpitch` scene, or a frame of the
+/// game): the model's head yaw (`lastHeadYaw`) and pitch (`lastPitch`) are the last ones, the body stands settled.
+pub fn own_player_at(camera: (f64, f64, f64, f32, f32), last: (f32, f32)) -> Entity {
     let mut w = World::new(true);
     // (the constructor's spawn search needs the chunks around the origin)
     for cx in -1..2 {
@@ -276,6 +282,8 @@ pub fn own_player(camera: (f64, f64, f64, f32, f32)) -> Entity {
         crate::game::third_person::pose_after(&mut p);
     }
     p.base.ticks = 200;
+    p.living.last_head_yaw = last.0;
+    p.living.last_pitch = last.1;
     Entity::Player(Box::new(p))
 }
 

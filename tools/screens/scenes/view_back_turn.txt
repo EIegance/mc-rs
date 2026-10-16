@@ -1,0 +1,17 @@
+# U3: F5 behind, drawn mid-turn: yaw 10 -> 30 and pitch -5 -> 25 at partial 0.5 (the head yaw and pitch lerp, the camera too)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=30
+lastyaw=10
+lastpitch=-5
+partial=0.5
+pitch=25
+time=6000
+weather=clear
+wait=200
+view=1
+e1=pig 15.0 4 6.0 yaw=200
+e2=zombie 18.0 4 6.5 yaw=160
