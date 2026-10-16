@@ -6,7 +6,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Running
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
+| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
@@ -29,7 +29,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P19 | Entities / mobs: leads do nothing (item drops under the entity); staring at an enderman does not anger it; creepers killed by skeletons drop no music disc; breaking monster-egg stone in creative spawns no silverfish | M | Sonnet | many may be sandbox-only: check on mc_serve first |
 | P20 | Gameplay: beacons give no effects; no enchanting; no critical hits (server crit was vanilla; the client lacked the crit particles: EmitterParticle ported in 1.3b e052668); command blocks do not execute (known, D-advcdm note); stone pressure plates do not work; pistons lack the start delay; block-break delay between blocks never ends (should be brief, 5 ticks); flying in creative gets stuck in cobwebs | M | Sonnet | check sandbox vs mc_serve; integrated server (item 1) fixes sandbox-only gaps |
 | P21 | Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
-| P22 | Creative drops: breaking a mob head drops it; breaking a piston via its head drops a piston (vanilla creative drops nothing) | S | Sonnet | |
+| P22 | running Haiku porter. Creative drops: breaking a mob head drops it; breaking a piston via its head drops a piston (vanilla creative drops nothing) | S | Sonnet | |
 | P23 | running Haiku porter. Sounds: no lever sound; buttons and XP orbs pitched slightly up; no fire burning / extinguish sound; no item-burning-in-lava sound | S | Sonnet | pitch: Random draw / float formula |
 | P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
 | P25 | Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
