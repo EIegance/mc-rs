@@ -3263,38 +3263,40 @@ impl World {
         found
     }
 
-    /// `AnimalBreedGoal.breed`: the child (`makeChild`: a lamb's colour mixes its parents' dyes), both parents 6000
-    /// and out of love, the child -24000 at the animal's position, the hearts' draws (the animal's Random) and an orb
-    /// of 1 to 7.
-    fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
-        let mut child = if ax.kind == MobKind::Horse {
-            let Some(Entity::PathMob(mate_mob)) = self.entity_or_ghost(mate).cloned() else { panic!("the mate of a horse was never in the world") };
-            self.horse_make_child(l, &mate_mob)
+    /// `PassiveEntity.makeChild(mate)` of an animal kind (the child is not placed or added): a horse's foal from both
+    /// parents (`horse_make_child`), a new kind otherwise; a villager's `initialize(null)`; a wolf's and an ocelot's owner
+    /// and tame state; a sheep's colour mixed from both parents' dyes (the parent's Random for the fallback). `l` is the
+    /// parent's living state (its Random draws), `tame` its tameable state, `mate` the other parent (the parent itself for
+    /// a spawn egg).
+    pub(super) fn animal_make_child(&mut self, kind: MobKind, l: &mut LivingBase, tame: &crate::entity::TameState, mate: &PathMob) -> PathMob {
+        let mut child = if kind == MobKind::Horse {
+            self.horse_make_child(l, mate)
         } else {
-            self.new_animal(ax.kind, 0.0, 0.0, 0.0)
+            self.new_animal(kind, 0.0, 0.0, 0.0)
         };
-        if ax.kind == MobKind::Wolf && !ax.tame.owner.trim().is_empty() {
+        if kind == MobKind::Villager {
+            // VillagerEntity.makeChild: initialize(null)
+            self.initialize_kind(&mut child);
+        }
+        if kind == MobKind::Wolf && !tame.owner.trim().is_empty() {
             // WolfEntity.makeChild: the owner's name, tamed
-            child.tame.owner = ax.tame.owner.clone();
+            child.tame.owner = tame.owner.clone();
             child.tame.set_tamed(true);
             child.living.max_health = 20.0;
         }
-        if ax.kind == MobKind::Ocelot && ax.tame.tamed {
+        if kind == MobKind::Ocelot && tame.tamed {
             // OcelotEntity.makeChild: the owner's name, tamed, the same skin
-            child.tame.owner = ax.tame.owner.clone();
+            child.tame.owner = tame.owner.clone();
             child.tame.set_tamed(true);
-            child.tame.variant = ax.tame.variant;
+            child.tame.variant = tame.variant;
         }
-        if ax.kind == MobKind::Sheep {
+        if kind == MobKind::Sheep {
             let color = |l: &Loot| match l {
                 Loot::Sheep { color, .. } => *color,
                 _ => unreachable!(),
             };
             let mine = 15 - color(&l.loot);
-            let theirs = match self.entity_or_ghost(mate) {
-                Some(Entity::PathMob(o)) => 15 - color(&o.living.loot),
-                _ => unreachable!(),
-            };
+            let theirs = 15 - color(&mate.living.loot);
             let grid = [Some(crate::item::ItemStack::new(351, 1, mine)), Some(crate::item::ItemStack::new(351, 1, theirs))];
             let mixed = crate::crafting::result(&crate::crafting::Grid { width: 2, height: 1, items: &grid }).expect("a dye mix");
             let dye = match mixed {
@@ -3309,6 +3311,15 @@ impl World {
             };
             child.living.loot = Loot::Sheep { sheared: false, color: 15 - dye };
         }
+        child
+    }
+
+    /// `AnimalBreedGoal.breed`: the child (`makeChild`: a lamb's colour mixes its parents' dyes), both parents 6000
+    /// and out of love, the child -24000 at the animal's position, the hearts' draws (the animal's Random) and an orb
+    /// of 1 to 7.
+    fn animal_breed(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
+        let Some(Entity::PathMob(mate_mob)) = self.entity_or_ghost(mate).cloned() else { panic!("the mate of an animal was never in the world") };
+        let mut child = self.animal_make_child(ax.kind, l, &ax.tame, &mate_mob);
         ax.age = 6000;
         l.baby = false;
         if let Some(Entity::PathMob(o)) = self.entity_or_ghost_mut(mate) {

@@ -231,7 +231,7 @@ fn the_drop_key_throws_where_the_player_looks() {
 /// the spawn egg item does not override `Item.interact` (false) and no mob interprets an egg, so the click on a mob does nothing (the use in
 /// the air that follows spawns the mob).
 #[test]
-fn a_spawn_egg_clicked_on_a_mob_does_nothing() {
+fn a_spawn_egg_clicked_on_a_cow_makes_a_calf() {
     let (mut w, mut b) = plateau(1);
     let id = w.add_player_entity(Entity::Player(Box::new(b.clone())));
     b.base.id = id;
@@ -241,6 +241,10 @@ fn a_spawn_egg_clicked_on_a_mob_does_nothing() {
     b.selected_slot = 0;
     let mobs = |w: &World| w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(_))).count();
     w.player_interact_entity(&mut b, cow);
-    assert_eq!(b.inventory.items[0].as_ref().map(|s| (s.id, s.size)), Some((383, 3)), "the egg is not used up");
-    assert_eq!(mobs(&w), 1, "and no mob came of it");
+    // PassiveEntity.interactMob: the cow's egg makes a baby cow (-24000), and the egg is used up (survival)
+    assert_eq!(b.inventory.items[0].as_ref().map(|s| (s.id, s.size)), Some((383, 2)), "the egg is used up");
+    assert_eq!(mobs(&w), 2, "and a calf came of it");
+    let calf = w.entity_map.iter().find_map(|(k, e)| matches!(e, Entity::PathMob(m) if *k != cow).then_some(*k)).expect("the calf");
+    let Entity::PathMob(m) = &w.entity_map[&calf] else { unreachable!() };
+    assert!(m.living.baby, "a baby");
 }

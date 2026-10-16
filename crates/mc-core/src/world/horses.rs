@@ -275,7 +275,10 @@ impl World {
     /// golden carrot or apple puts a tame horse of age 0 in love.
     pub(super) fn horse_interact(&mut self, p: &mut PlayerEntity, target: u64, held: Option<i32>, sel: usize) -> bool {
         let creative = p.abilities.creative_mode;
-        assert!(held != Some(383), "spawn eggs on horses are not ported");
+        // HorseBaseEntity.interactMob: a spawn egg goes to super.interactMob (the passive egg, `egg_baby.rs`)
+        if held == Some(383) {
+            return false;
+        }
         let Some(Entity::PathMob(m)) = self.entity_map.get(&target) else { return false };
         let h = m.living.horse.as_ref().expect("a horse");
         let (tame, ty, saddled) = (h.flag(2), h.htype, h.flag(4));
