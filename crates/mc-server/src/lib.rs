@@ -12,6 +12,7 @@ pub mod data;
 pub mod deferred;
 pub mod dimension;
 pub mod handler;
+pub mod host;
 pub mod tracker;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
