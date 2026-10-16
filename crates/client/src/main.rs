@@ -32,6 +32,7 @@ mod frame_log;
 mod profile;
 mod frustum;
 mod game;
+mod integrated_start;
 mod gui;
 mod hotkeys;
 mod inventory_screen;
@@ -474,6 +475,15 @@ struct App {
     /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
     /// (like a `--do shot:` step, which only server games have), in order.
     shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
+    /// `--integrated DIR`: single-player goes through the integrated server (`Minecraft.startGame`) instead of the sandbox; the world
+    /// of DIR opens at start, the single-player menu's worlds as well. (The sandbox stays the default until the switch.)
+    integrated_mode: bool,
+    integrated_open: Option<PathBuf>,
+    /// `Minecraft.server` and the connection being made to it.
+    integrated: Option<integrated_start::Integrated>,
+    /// `MC_STDIN_CHAT=1` (test runs, non-vanilla): every line of stdin is a chat line of the player once it stands in the world
+    /// ("give X 4 64" is "/give X 4 64"): the harness's console, for the single-player checks.
+    stdin_chat: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -593,6 +603,20 @@ impl App {
                 self.init_top();
                 self.handle(next, event_loop);
             }
+            Action::StartWorld(what) if self.integrated_mode && !matches!(what, worlds::WorldStart::Scene(_)) => {
+                // `--integrated`: `Minecraft.startGame` (the server thread, `menu.loadingLevel`, the login through the pipe)
+                let ctx = self.ctx.as_mut().unwrap();
+                match what {
+                    worlds::WorldStart::Load { folder, name } => {
+                        let dir = worlds::saves_dir(ctx).join(folder);
+                        self.start_integrated(dir, name, event_loop);
+                    }
+                    _ => {
+                        let screen = screen::MessageScreen::not_ported(ctx, "selectWorld.create", "Creating a world on the integrated server");
+                        self.handle(Action::Open(Box::new(screen)), event_loop);
+                    }
+                }
+            }
             Action::StartWorld(what) => {
                 let ctx = self.ctx.as_mut().unwrap();
                 let colors = self
@@ -641,7 +665,9 @@ impl App {
             Action::QuitWorld => {
                 sound::world_changed();
                 self.save_game();
+                // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
+                self.stop_integrated();
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
                 ctx.multiplayer = false;
@@ -666,7 +692,11 @@ impl App {
         let world = game::remote::loaded_world(&info, &name, atlas, colors, ctx.options.ambient_occlusion, ctx.options.fancy_graphics);
         ctx.in_world = true;
         ctx.world_hardcore = info.hardcore;
-        ctx.multiplayer = true;
+        // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
+        ctx.multiplayer = self.integrated.is_none();
+        if let Some(i) = self.integrated.as_mut() {
+            i.joined = true;
+        }
         ctx.chat.borrow_mut().clear();
         let mut g = game::Game::new(ctx, world);
         g.enter_remote(remote, info);
@@ -694,6 +724,7 @@ impl App {
     fn leave_world(&mut self) {
         sound::world_changed();
         self.game = None;
+        self.stop_integrated();
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.in_world = false;
             ctx.multiplayer = false;
@@ -1008,6 +1039,7 @@ impl App {
                 }
             }
         }
+        let paused = self.game_paused();
         let ctx = self.ctx.as_mut().unwrap();
         // in the game the wheel picks the hotbar slot; otherwise the tick drains LWJGL's mouse queue: wheel turns
         // not taken by a list since the last render are lost
@@ -1021,7 +1053,6 @@ impl App {
             s.tick(ctx);
         }
         let playing = self.stack.is_empty();
-        let paused = self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game());
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
         if !paused {
             let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
@@ -1034,6 +1065,7 @@ impl App {
             if std::mem::take(&mut ctx.wake_up) {
                 g.wake_up();
             }
+            g.downloading_screen = self.stack.last().is_some_and(|s| s.is_downloading_terrain());
             g.tick(ctx, playing, paused);
             // `minecraft.player` of the inventory screens' model: the live body after this tick
             if let Some(s) = self.stack.last_mut().filter(|s| s.wants_preview()) {
@@ -1066,13 +1098,14 @@ impl App {
             self.handle(Action::ResumeGame, event_loop);
         }
         self.poll_remote(event_loop);
+        self.poll_integrated(event_loop);
         self.poll_loading(event_loop);
         self.sync_options();
     }
 
     /// What a server game asks of the screens: the downloading screen closes on the first position packet (`openScreen(null)`),
     /// opens again for another dimension, and a lost connection shows its message. A scripted run says its line here.
-    fn poll_remote(&mut self, event_loop: &ActiveEventLoop) {
+    pub(crate) fn poll_remote(&mut self, event_loop: &ActiveEventLoop) {
         let Some(g) = self.game.as_mut().filter(|g| g.is_remote()) else { return };
         let failure = g.take_remote_failure();
         let again = g.take_downloading_again();
@@ -1106,6 +1139,9 @@ impl App {
         }
         if ready {
             self.run_script(event_loop);
+        }
+        if ready {
+            self.drain_stdin_chat();
         }
         if ready {
             if let Some(line) = self.say.take() {
@@ -1394,6 +1430,19 @@ impl App {
                 self.save_game();
                 event_loop.exit();
             }
+            // leave: `GameMenuScreen`'s button (Save and Quit to Title: the quit packet, the integrated server stops and saves), then the
+            // client ends
+            "leave" => {
+                self.handle(Action::QuitWorld, event_loop);
+                eprintln!("[client] left the world");
+                event_loop.exit();
+            }
+            // time: the client world's tick count (it stands still while the game is paused)
+            "time" => {
+                if let Some(g) = self.game.as_ref() {
+                    eprintln!("[client] time {arg}: {}", g.script_time());
+                }
+            }
             "state" => {
                 if let Some(g) = self.game.as_ref() {
                     eprintln!("[client] state {}", g.script_state());
@@ -1465,7 +1514,7 @@ impl App {
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
-            self.paused = self.game_paused();
+            self.update_paused();
             frame_log::end_frame();
             self.bg.wait_hidden();
             return;
@@ -1569,14 +1618,23 @@ impl App {
         });
         self.sync_frame_rate(pace);
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
-        self.paused = self.game_paused();
+        self.update_paused();
         frame_log::end_frame();
     }
 
+    /// `Minecraft.paused` as `runGameLoop` leaves it, and `LocalConnection.setPaused` for the integrated server's thread.
+    fn update_paused(&mut self) {
+        self.paused = self.game_paused();
+        if let Some(i) = self.integrated.as_ref() {
+            i.set_paused(self.paused);
+        }
+    }
+
     /// `isSingleplayer() && screen != null && screen.shouldPauseGame()`: only a pausing screen (the game menu, the options) over a game
-    /// of our own stops the world. The inventories, the chat and the sleep screen do not, and a server game never pauses.
+    /// of our own (the sandbox, or the integrated server's) stops the world. The inventories, the chat and the sleep screen do not,
+    /// and a server game never pauses.
     fn game_paused(&self) -> bool {
-        self.game.as_ref().is_some_and(|g| !g.is_remote()) && self.stack.last().is_some_and(|s| s.pauses_game())
+        self.game.as_ref().is_some_and(|g| !g.is_remote() || self.integrated_running()) && self.stack.last().is_some_and(|s| s.pauses_game())
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1618,6 +1676,11 @@ impl App {
         }
         if let Some(address) = self.connect.take() {
             self.handle(Action::Connect(address), event_loop);
+            return;
+        }
+        if let Some(dir) = self.integrated_open.take() {
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.start_integrated(dir, name, event_loop);
             return;
         }
         let Some(open) = self.open.clone() else { return };
@@ -2026,6 +2089,15 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// The window closed (or a scripted run ended): the integrated server's game says goodbye and the server stops and saves, as the
+    /// `Save and Quit` button does.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.integrated.is_some() {
+            self.game = None;
+            self.stop_integrated();
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // minimized with the background cap: the loop runs the ticks itself (a minimized window may get no redraws)
         if self.pace() == bg_fps::Pace::Hidden {
@@ -2112,6 +2184,11 @@ fn main() {
         last_sync: None,
         bg,
         paused: false,
+        integrated_mode: arg("--integrated").is_some(),
+        // (`--integrated` alone: the mode only, the single-player menu or `--open play:FOLDER` starts the world)
+        integrated_open: arg("--integrated").filter(|v| !v.starts_with("--")).map(PathBuf::from),
+        integrated: None,
+        stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
             .unwrap_or_default(),

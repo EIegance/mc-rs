@@ -27,7 +27,11 @@ pub fn saves_dir(ctx: &Ctx) -> PathBuf {
 
 /// `getData(saveName)`: level.dat, else level.dat_old; None when neither reads.
 pub fn read_level(saves: &Path, folder: &str) -> Option<LevelData> {
-    let dir = saves.join(folder);
+    read_level_dir(&saves.join(folder))
+}
+
+/// `getData` of the save in `dir`.
+pub fn read_level_dir(dir: &Path) -> Option<LevelData> {
     for file in ["level.dat", "level.dat_old"] {
         let path = dir.join(file);
         if !path.exists() {
