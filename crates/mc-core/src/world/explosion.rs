@@ -859,38 +859,47 @@ impl World {
     /// octant 7 (kept in `block_bounds`, where `getCollisionShape` reads it until a collision resets it).
     #[allow(clippy::too_many_arguments)]
     fn stairs_ray_hit(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
-        const ROTATIONS: [[usize; 2]; 8] = [[2, 6], [3, 7], [2, 3], [6, 7], [0, 4], [1, 5], [0, 1], [4, 5]];
-        let corner = |t: i32| -> [f64; 6] {
-            let h = |k: i32| 0.5f32 * k as f32;
-            [
-                h(t % 2) as f64,
-                h(t / 2 % 2) as f64,
-                h(t / 4 % 2) as f64,
-                (0.5f32 + h(t % 2)) as f64,
-                (0.5f32 + h(t / 2 % 2)) as f64,
-                (0.5f32 + h(t / 4 % 2)) as f64,
-            ]
-        };
-        let mut hits: [Option<Hit>; 8] = [None; 8];
-        for (t, hit) in hits.iter_mut().enumerate() {
-            *hit = ray_hit_point(&corner(t as i32), x, y, z, from, to);
-        }
-        self.block_bounds.insert(id, corner(7));
-        let rot = ROTATIONS[((meta & 3) + if meta & 4 == 4 { 4 } else { 0 }) as usize];
-        for r in rot {
-            hits[r] = None;
-        }
-        let mut best = 0.0f64;
-        let mut found = None;
-        for &(face, p) in hits.iter().flatten() {
-            let d = (to.0 - p.0) * (to.0 - p.0) + (to.1 - p.1) * (to.1 - p.1) + (to.2 - p.2) * (to.2 - p.2);
-            if d > best {
-                best = d;
-                found = Some(RayHit { x, y, z, face, point: p });
-            }
-        }
-        found
+        self.block_bounds.insert(id, stairs_octant(7));
+        stairs_ray_shape(meta, x, y, z, from, to)
     }
+}
+
+/// The bounds `StairsBlock.updateShape` gives octant `t` (`isCorner`, `stairType`): half a block in each axis (floats).
+fn stairs_octant(t: i32) -> [f64; 6] {
+    let h = |k: i32| 0.5f32 * k as f32;
+    [
+        h(t % 2) as f64,
+        h(t / 2 % 2) as f64,
+        h(t / 4 % 2) as f64,
+        (0.5f32 + h(t % 2)) as f64,
+        (0.5f32 + h(t / 2 % 2)) as f64,
+        (0.5f32 + h(t / 4 % 2)) as f64,
+    ]
+}
+
+/// `StairsBlock.rayTrace` for a stair with metadata `meta` at (x, y, z), without the side effect on the shared bounds:
+/// the six octants the stair fills are ray traced, the hit farthest from `to` wins. It depends on the metadata only (no
+/// neighbour), so the client aims with it too (the missing quarter / half of a stair lets the ray through).
+pub fn stairs_ray_shape(meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
+    const ROTATIONS: [[usize; 2]; 8] = [[2, 6], [3, 7], [2, 3], [6, 7], [0, 4], [1, 5], [0, 1], [4, 5]];
+    let mut hits: [Option<Hit>; 8] = [None; 8];
+    for (t, hit) in hits.iter_mut().enumerate() {
+        *hit = ray_hit_point(&stairs_octant(t as i32), x, y, z, from, to);
+    }
+    let rot = ROTATIONS[((meta & 3) + if meta & 4 == 4 { 4 } else { 0 }) as usize];
+    for r in rot {
+        hits[r] = None;
+    }
+    let mut best = 0.0f64;
+    let mut found = None;
+    for &(face, p) in hits.iter().flatten() {
+        let d = (to.0 - p.0) * (to.0 - p.0) + (to.1 - p.1) * (to.1 - p.1) + (to.2 - p.2) * (to.2 - p.2);
+        if d > best {
+            best = d;
+            found = Some(RayHit { x, y, z, face, point: p });
+        }
+    }
+    found
 }
 
 /// `Block.rayTrace` after `updateShape`: the nearest of the six intersections with the bounds' face planes that lies

@@ -64,7 +64,7 @@ mod potions;
 mod brewing;
 mod mobs;
 pub mod ai;
-pub use explosion::RayHit;
+pub use explosion::{stairs_ray_shape, RayHit};
 mod items;
 mod orbs;
 mod spawner;
