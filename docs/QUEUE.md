@@ -13,12 +13,13 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R4 | Land `worktree-agent-abd5e8bb923806df2` (0642be1): U2 minecart display blocks (furnace/TNT/hopper, TNT fuse, data 20-22, event 10, vehicle shadows); screens 153/153. Chest was already drawn (user may run an old dist build). Open: spawner cart mob, furnace smoke, PrimedTnt / Wither shadow offsets. Same batch as R0. | S | coordinator | waiting on R0 |
 | R5 | Land `worktree-agent-aa99369f14ce412d8` (c619d63): U3 F5 head pitch smooth (`updateLocalPlayerCamera` moves last angles too; also first-person lag); scenes view_back_turn / view_front_turn 0.000 %, 152/152 (before R4's scenes). Expect a scene-list merge conflict with R4. | S | coordinator | waiting on R0 |
 | R6 | Land `worktree-agent-a0a36b1687ed4bcce` (0a2f0a6): U1 /tp - lang loaders rewrite %d/%.2f to %s (Locale.loadFrom), sandbox tp moves the camera, mc_serve camera prev on every teleport; check_tp_far.py 13/13, oracle_tpfar. Open: missing format arg should print `Format error:`; sandbox tp while riding does not dismount. Same batch as R0. | S | coordinator | waiting on R0 |
+| R7 | Land `worktree-agent-ab5cc346e5267a804` (92e3bbf): slice 1.1 host library (`mc_server::host`, mc_serve a shell); export checks OK, crash_safety, 12/12 mutants. Same batch as R0, after R2 (mc_serve.rs line). | S | coordinator | waiting on R0 |
 
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
-| 1.1 | running porter. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
-| 1.2 | Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
+| 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
+| 1.2 | running porter. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
 | 1.3 | Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
 | 1.4 | Integrated rules + IntegratedProbe oracle | M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.5 | LAN | S-M | Sonnet | spec 3.5 |
