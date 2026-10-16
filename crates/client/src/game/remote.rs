@@ -869,7 +869,7 @@ impl Game {
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
         if super::trace_cam() {
-            eprintln!("[cam] tick ms={} age={} y={:.5} off={:.5} sneak={}", super::trace_ms(), self.age, b.base.y, b.base.eye_height_sneak_offset, keys.sneak);
+            eprintln!("[cam] tick ms={} age={} y={:.5} off={:.5} sneak={} fwd={} x={:.3} z={:.3}", super::trace_ms(), self.age, b.base.y, b.base.eye_height_sneak_offset, keys.sneak, keys.forward, b.base.x, b.base.z);
         }
         if trace_body() {
             eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);

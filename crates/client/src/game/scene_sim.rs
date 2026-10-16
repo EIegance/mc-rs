@@ -243,6 +243,56 @@ mod tests {
         }
     }
 
+    /// P18d: sneaking while walking (the user's "the camera animates like a view bobbing when I crouch"). `Entity.move` adds no walk distance
+    /// (`makesSteps() && !var20`: `var20` = on the ground, sneaking, a player) and plays no step sound while a player sneaks on the ground:
+    /// the bobbing's phase stands still and its amplitude (`bob`, eased 0.4 of the way to the horizontal speed) decays to the sneaking
+    /// speed's 0.0354 instead of the walk's 0.1. The original's live game (`sim_live_sneakwalk`: a double-tap sprint at tick 10, forward + sneak
+    /// from tick 34 to 63, forward to 93) logged these ticks' `walkDistance` / `lastWalkDistance` / `bob` / `lastBob` / sprinting.
+    #[test]
+    fn a_sneaking_player_adds_no_walk_distance_and_the_bobbing_follows_the_originals() {
+        // (live tick, walkDistance, lastWalkDistance, bob, lastBob, sprinting) after that tick
+        #[rustfmt::skip]
+        const VANILLA: [(i32, f32, f32, f32, f32, bool); 20] = [
+            (13, 0.22643898f32, 0.19933881f32, 0.037239797f32, 0.04562555f32, false),
+            (14, 0.31767568f32, 0.22643898f32, 0.05555404f32, 0.037239797f32, true),
+            (16, 0.58930624f32, 0.4439309f32, 0.083999455f32, 0.07333243f32, true),
+            (20, 1.2375897f32, 1.0712633f32, 0.09792633f32, 0.096543886f32, true),
+            (30, 2.918838f32, 2.7504728f32, 0.09998746f32, 0.0999791f32, true),
+            (33, 3.4239433f32, 3.255574f32, 0.09999729f32, 0.09999549f32, true),
+            (34, 3.4239433f32, 3.4239433f32, 0.09988172f32, 0.09999729f32, false),
+            (35, 3.4239433f32, 3.4239433f32, 0.0881263f32, 0.09988172f32, false),
+            (36, 3.4239433f32, 3.4239433f32, 0.07469245f32, 0.0881263f32, false),
+            (40, 3.4239433f32, 3.4239433f32, 0.04361543f32, 0.04798395f32, false),
+            (50, 3.4239433f32, 3.4239433f32, 0.035433106f32, 0.03548069f32, false),
+            (63, 3.4239433f32, 3.4239433f32, 0.03535783f32, 0.035357904f32, false),
+            (64, 3.503958f32, 3.4239433f32, 0.050340027f32, 0.03535783f32, false),
+            (65, 3.606446f32, 3.503958f32, 0.067509644f32, 0.050340027f32, false),
+            (70, 4.223096f32, 4.094892f32, 0.097473554f32, 0.09578925f32, false),
+            (90, 6.811827f32, 6.6823115f32, 0.099999905f32, 0.099999845f32, false),
+            (93, 7.200374f32, 7.0708585f32, 0.09999998f32, 0.099999964f32, false),
+            (94, 7.2710896f32, 7.200374f32, 0.0857404f32, 0.09999998f32, false),
+            (95, 7.3097f32, 7.2710896f32, 0.06549851f32, 0.0857404f32, false),
+            (100, 7.352008f32, 7.352008f32, 0.00856564f32, 0.014276068f32, false),
+        ];
+        let mut w = floor_world();
+        let script = [(10, "f"), (12, ""), (14, "f"), (34, "fs"), (64, "f"), (94, "")];
+        let sim = SceneSim { keys: script.iter().map(|&(t, k)| (t, k.to_string())).collect(), freeze: 100 };
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        crate::survival::set_mode(&mut b, true);
+        let mut walk = WalkClient::default();
+        let near = |a: f32, b: f32| (a - b).abs() <= 2e-6 + 1e-5 * b.abs();
+        for n in 1..=sim.freeze {
+            // (`Game::tick_world` keeps the walk distance before the body's tick: `lastWalkDistance`)
+            let last = b.base.walk_distance;
+            tick_body(&mut w, &mut b, &mut walk, CAMERA, &keys_at(&sim, n));
+            if let Some(&(_, wd, lwd, bob, lbob, sprint)) = VANILLA.iter().find(|v| v.0 == n) {
+                let got = (b.base.walk_distance, last, b.bob, b.last_bob);
+                assert!(near(got.0, wd) && near(got.1, lwd) && near(got.2, bob) && near(got.3, lbob), "tick {n}: port {got:?} vanilla {:?}", (wd, lwd, bob, lbob));
+                assert_eq!(b.base.sprinting, sprint, "tick {n}: sprinting");
+            }
+        }
+    }
+
     /// The camera of a `sim=` scene is drawn between the last two ticks: `run` hands back where the body was before the last one.
     #[test]
     fn the_scene_keeps_the_place_before_its_last_tick() {

@@ -536,8 +536,11 @@ public final class SceneShot extends Minecraft {
         Names.field(GameRenderer.class, "fogBrightness").setFloat(gr, fogBrightness);
         Names.field(GameRenderer.class, "lastFogBrightness").setFloat(gr, fogBrightness);
         // (sim=: a walking player's multiplier is 1.0)
-        Names.field(GameRenderer.class, "movementFovMultiplier").setFloat(gr, simOn ? 1.0F : 1.1F);
-        Names.field(GameRenderer.class, "lastFov").setFloat(gr, simOn ? 1.0F : 1.1F);
+        // (simlive=1: pinned only until the live ticks run - P18d, the sprint / sneak FOV easing is the point of the scene)
+        if (!(simLiveLog && simLive())) {
+            Names.field(GameRenderer.class, "movementFovMultiplier").setFloat(gr, simOn ? 1.0F : 1.1F);
+            Names.field(GameRenderer.class, "lastFov").setFloat(gr, simOn ? 1.0F : 1.1F);
+        }
         Field tf = Names.field(Minecraft.class, "timer");
         Object timer = tf.get(this);
         Field pt = Names.field(tf.getType(), "partialTick");
@@ -754,6 +757,12 @@ public final class SceneShot extends Minecraft {
                     float partial = pt.getFloat(timer);
                     net.minecraft.entity.living.player.PlayerEntity pl = SceneShot.this.player;
                     double eye = pl.lastY + (pl.y - pl.lastY) * partial;
+                    GameRenderer grl = SceneShot.this.gameRenderer;
+                    float lastFov = Names.field(GameRenderer.class, "lastFov").getFloat(grl);
+                    float nowFov = Names.field(GameRenderer.class, "movementFovMultiplier").getFloat(grl);
+                    System.out.println("LIVEBOB tick=" + (ticksInWorld - simBase) + " partial=" + partial + " fovMult=" + (lastFov + (nowFov - lastFov) * partial)
+                        + " wd=" + pl.walkDistance + " lwd=" + pl.lastWalkDistance + " bob=" + pl.bob + " lbob=" + pl.lastBob + " tilt=" + pl.tilt + " ltilt=" + pl.lastTilt
+                        + " sprint=" + pl.isSprinting() + " sneak=" + SceneShot.this.options.sneakKey.pressed);
                     System.out.println("LIVEFRAME ms=" + (System.nanoTime() / 1000000L) + " tick=" + (ticksInWorld - simBase) + " partial=" + partial + " lastY=" + pl.lastY + " y=" + pl.y
                         + " eye=" + eye + " off=" + pl.eyeHeightSneakOffset + " sneak=" + SceneShot.this.options.sneakKey.pressed);
                 } catch (Exception e) {

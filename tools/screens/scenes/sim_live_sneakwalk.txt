@@ -1,0 +1,17 @@
+# P18d: live frames while WALKING: a double-tap sprint from live tick 10 (f, f), sneak (forward + sneak) from tick 34 to 63, plain walking to 93, then still;
+# every frame logs the view-bobbing inputs and the FOV multiplier (LIVEBOB) and the eye (LIVEFRAME)
+world=ents
+seed=1
+x=16.5
+y=5.620001
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=300
+partial=0.5
+sim=100
+simlive=1
+simkeys=10:f;12:;14:f;34:fs;64:f;94:
+simfreeze=140

@@ -30,6 +30,8 @@ pub(super) struct MoveResult {
     pub dx: f64,
     pub dy: f64,
     pub dz: f64,
+    /// `var20` of `Entity.move`: on the ground, sneaking, a player (the edge clamp; no walk distance or step sound this move).
+    pub sneak_edge: bool,
 }
 
 /// How many entries [`World::entity_add_log`] keeps.
@@ -940,7 +942,8 @@ impl World {
         }
         // `this.onGround && this.isSneaking() && this instanceof PlayerEntity` (`portal_player`: players only); a sneaking
         // ocelot does walk off an edge
-        if e.on_ground && e.sneaking && e.portal_player {
+        let sneak_edge = e.on_ground && e.sneaking && e.portal_player;
+        if sneak_edge {
             // a sneaking player does not walk off an edge: each component shrinks by 0.05 while nothing is a block below
             let step = 0.05;
             let shrink = |v: f64| if v < step && v >= -step { 0.0 } else if v > 0.0 { v - step } else { v + step };
@@ -1047,7 +1050,7 @@ impl World {
         e.colliding_vertically = dy0 != dy;
         e.on_ground = dy0 != dy && dy0 < 0.0;
         e.colliding = e.colliding_horizontally || e.colliding_vertically;
-        MoveResult { dx0, dy0, dz0, dx, dy, dz }
+        MoveResult { dx0, dy0, dz0, dx, dy, dz, sneak_edge }
     }
 
     /// `Entity.checkFallDamage` (`takeFallDamage` only passes it to a rider: none).

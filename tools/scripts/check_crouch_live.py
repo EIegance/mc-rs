@@ -33,17 +33,17 @@ V_ON, V_OFF = 10, 30
 STEPS = ["wait:300", "sneak:on", "wait:20", "sneak:off", "wait:30", "quit"]
 
 
-def vanilla_log(recapture):
+def vanilla_log(recapture, scene=SCENE):
     for base in ("golden-overlay", "golden"):
-        log = ROOT / "oracle" / base / "screens" / SCENE / "client.log"
+        log = ROOT / "oracle" / base / "screens" / scene / "client.log"
         if log.exists() and not recapture:
             return log
-    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", SCENE], cwd=ROOT, check=True, timeout=900)
+    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", scene], cwd=ROOT, check=True, timeout=900)
     for base in ("golden-overlay", "golden"):
-        log = ROOT / "oracle" / base / "screens" / SCENE / "client.log"
+        log = ROOT / "oracle" / base / "screens" / scene / "client.log"
         if log.exists():
             return log
-    raise SystemExit(f"{SCENE}: no client.log after the capture")
+    raise SystemExit(f"{scene}: no client.log after the capture")
 
 
 def vanilla_frames(log):
@@ -55,7 +55,9 @@ def vanilla_frames(log):
     return frames
 
 
-def run_port(fps, build):
+def run_port(fps, build, steps=None, work=None):
+    work = work or WORK
+    steps = steps or STEPS
     if build:
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
@@ -63,13 +65,13 @@ def run_port(fps, build):
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"], cwd=ROOT, env=env, check=True)
     if not EXE.exists() or not JAR.exists():
         raise SystemExit(f"missing {EXE} or {JAR}")
-    shutil.rmtree(WORK, ignore_errors=True)
-    game = WORK / "game"
+    shutil.rmtree(work, ignore_errors=True)
+    game = work / "game"
     game.mkdir(parents=True)
     (game / "options.txt").write_text("pauseOnLostFocus:false\ndifficulty:0\n")
-    script = WORK / "script.txt"
-    script.write_text("\n".join(STEPS))
-    log = WORK / "port.log"
+    script = work / "script.txt"
+    script.write_text("\n".join(steps))
+    log = work / "port.log"
     cmd = [str(EXE), "--jar", str(JAR), "--gameDir", str(game), "--username", "Cam", "--no-tips", "--do", "@" + str(script), "--open", "new:7:cheats"]
     env = dict(os.environ, MC_NO_FOCUS="1", MC_TRACE_CAM="1", MC_SCRIPT_DEAD_OK="1", MC_BG_FPS=str(fps))
     with open(log, "w") as f:
