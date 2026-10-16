@@ -19,7 +19,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R10 | Land `worktree-agent-a1e961ded7b81be91` (db535a2): item 14 pnbt (opt-in; on in zombieattack, walk, effects, potions, tooluse, enchant, pvp, trade, boltmix, armortag, recaptured on GCP); fixes extinguish timer, player eye height; D253 combat mutant killed. MUST land in the R0 batch (shared goldens already have pnbt). Open: respiration underwater. | S | coordinator | waiting on R0 |
 | R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
 
-## Playtest 2026-10-16 (user; listed, not started)
+## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
 | P1 | Too many squids, all spawning at once on a fresh world (screenshots: Rust ocean full of squid vs vanilla almost none; E: 18/295 vs 10/133) | M | Sonnet | spawner caps / water creature cap, initial chunk population, `SpawnerAnimals` |
@@ -38,6 +38,16 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P14 | Edge-case investigation (do NOT hand-code the glitches; user): powered-rail duplication with pistons pulling rails (vanilla: placed powered rail breaks and drops twice; ours: clean) | M | Sonnet | oracle probe of the contraption + soak / mutants on piston-rail interactions; if the probe diverges, port vanilla's real logic so the behaviour follows |
 | P15 | Edge-case investigation (same rule): fast piston on a redstone clock + block placement -> vanilla ghost blocks / dupes; ours places cleanly | M | Sonnet | oracle probe + soak on piston / placement timing (client prediction vs server) |
 | P16 | Edge-case investigation (same rule): boat placed on ground then bumped sinks slightly in vanilla, entering drops you and the boat into the block; ours just pushes it | S | Sonnet | oracle probe of boat entity collisions / `EntityBoat` push |
+| P17 | CRASH: a projectile hitting an end crystal panics (`projectiles.rs:848` "an entity without collision", then `entities.rs:47` no entry for key) - sandbox, in the End | S | Sonnet | first of the playtest-2 list |
+| P18 | Movement / animation: walk/run limb animation too fast; no interpolation rising from crouch; horses have no slide when ridden; riding animals glitched (screenshots in `.gib/Playtest 2 notes/`); no swing animation breaking blocks while riding | M | Sonnet | limbSwing, sneak eye-height lerp, horse movement |
+| P19 | Entities / mobs: leads do nothing (item drops under the entity); staring at an enderman does not anger it; creepers killed by skeletons drop no music disc; breaking monster-egg stone in creative spawns no silverfish | M | Sonnet | many may be sandbox-only: check on mc_serve first |
+| P20 | Gameplay: beacons give no effects; no enchanting; no critical hits; command blocks do not execute (known, D-advcdm note); stone pressure plates do not work; pistons lack the start delay; block-break delay between blocks never ends (should be brief, 5 ticks); flying in creative gets stuck in cobwebs | M | Sonnet | check sandbox vs mc_serve; integrated server (item 1) fixes sandbox-only gaps |
+| P21 | Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
+| P22 | Creative drops: breaking a mob head drops it; breaking a piston via its head drops a piston (vanilla creative drops nothing) | S | Sonnet | |
+| P23 | Sounds: no lever sound; buttons and XP orbs pitched slightly up; no fire burning / extinguish sound; no item-burning-in-lava sound | S | Sonnet | pitch: Random draw / float formula |
+| P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
+| P25 | Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
+| P26 | XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
 
 ## Next
 | # | Item | Size | Model | Brief |
