@@ -122,6 +122,15 @@ impl World {
             return;
         }
         if let Some(h) = t.hooked_entity {
+            // a hooked ender dragon part (`takeDamage` is true): it never gets `removed`, the bobber follows its box
+            if super::dragon::dragon_part_of(h).is_some() {
+                let Some((shape, (px, _, pz))) = super::dragon::part_shape(self, h) else { panic!("a bobber hooked to an ender dragon part whose dragon is gone is not ported") };
+                let height = super::dragon::part_height(self, h).expect("the part's height");
+                t.base.x = px;
+                t.base.y = shape.min_y + height as f64 * 0.8;
+                t.base.z = pz;
+                return;
+            }
             match self.entity_map.get(&h) {
                 Some(e) if !e.base().removed => {
                     let b = e.base();
@@ -164,16 +173,22 @@ impl World {
         let mut hit_entity = None;
         let mut best = 0.0f64;
         for id in self.entities_in_box(Some(t.base.id), &area) {
-            assert!(super::dragon::dragon_part_of(id).is_none(), "a fishing bobber hitting an ender dragon part is not ported");
-            let e = &self.entity_map[&id];
-            if !e.has_collision() {
-                continue;
-            }
-            if id == t.thrower && t.in_air_ticks < 5 {
-                continue;
-            }
+            // (an ender dragon's part: `EnderDragonPart.hasCollision()` is true, the box is its own)
+            let shape = match super::dragon::part_shape(self, id) {
+                Some((shape, _)) => shape,
+                None => {
+                    let e = &self.entity_map[&id];
+                    if !e.has_collision() {
+                        continue;
+                    }
+                    if id == t.thrower && t.in_air_ticks < 5 {
+                        continue;
+                    }
+                    e.base().shape
+                }
+            };
             let g = 0.3f32 as f64;
-            if let Some(p) = e.base().shape.grown(g, g, g).clip(from, to) {
+            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
