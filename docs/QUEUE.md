@@ -6,10 +6,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Running
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
+| R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; R14 (slice 1.3) + R15 (jitter) landed f30c45b (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 | R11 | Land `worktree-agent-ad5d172debe64f15c` (8da2c55, contains D1 = R3): per-worktree golden overlays (`oracle/golden-overlay/`, `golden_paths.py`, mc-golden lookup, land.py promote + `promote-vm`, `remote.py promote`). Land in the batch AFTER R0 (it changes land.py itself). Untested on a real VM; `.claude/settings.json` deny rule covers only `oracle/golden` (user decides on the overlay); `atlas.rs` tests read the shared dir directly. | S | coordinator | after R0 batch |
-| R14 | Land `worktree-agent-ac93b07233aec624a` (81f96f9): slice 1.3 client on the integrated server behind `--integrated [DIR]` (transport enum, loading stages, pause, Save and Quit joins); check_multiplayer_net --server integrated 24 scenarios, screens 155/155, 788 passed. | S | coordinator | after R13 |
-| R15 | Land `worktree-agent-a938dbf87ce7490ac` (8cfd5ba): P4 jitter - billboards use lerped camera angles (fishing line, drops, xp, name tags), item-frame item at tickDelta 0 + birch borders, sandbox + server riding interpolation (`ride_tick`, `seat_rider`); screens 161/161, 282 client tests, 15/15 mutants. Hand-in-minecart not reproduced. Open: entity frustum culling missing; lead holder reads the sandbox mirror. | S | coordinator | after R14 |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
@@ -44,7 +42,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
 | 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
 | 1.2b | Integrated follow-ups (Opus review): after a kick mid-queue vanilla keeps handling the queue on the removed player and runs onDisconnect again (port stops); 2501-packet cap per handler tick; slice2 note wording | S | Sonnet | pending/integrated-server-slice2.md |
-| 1.3 | done (81f96f9) -> R14. Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
+| 1.3 | landed f30c45b. Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
 | 1.4 | running porter. Integrated rules + IntegratedProbe oracle | M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.3b | From slice 1.3: `pvp` scenario fails on `--server rust` (victim health 19.0 vs 17.0: critical hits? see P20) - check on the base commit; `remote_dragon`: a dragon part in water panics (not ported); create-world in `--integrated` shows not ported | S | Sonnet | pending/integrated-server-slice3.md |
 | 1.5 | LAN | S-M | Sonnet | spec 3.5 |
