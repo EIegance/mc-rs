@@ -2189,6 +2189,11 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Slice M1: `cargo build --features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them).
+#[cfg(feature = "memstat")]
+#[global_allocator]
+static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
+
 fn main() {
     frame_log::init();
     #[cfg(feature = "perf-probe")]

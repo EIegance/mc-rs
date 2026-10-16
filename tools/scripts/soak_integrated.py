@@ -214,6 +214,26 @@ class Child:
         self.f.close()
 
 
+def serve_only(a, server, bot_exe, port, start, budget, samples):
+    """Slice M1: mc_serve and the bots alone for the whole time; the server's working set every `--sample` seconds, the verdict in summary.txt."""
+    bots = Child([str(bot_exe), "--host", "127.0.0.1", "--port", str(port), "--bots", str(a.bots), "--prefix", "SoakBot", "--seed", str(a.seed), "--minutes", f"{a.minutes:.1f}"],
+                 WORK / "bots.log")
+    try:
+        nxt = time.time() + a.sample
+        while time.time() < start + budget and server.p.poll() is None:
+            if time.time() >= nxt:
+                nxt += a.sample
+                samples.append((int(time.time() - start), rss_mb(server.p.pid)))
+                print(f"[soak] {int(time.time() - start)} s: mc_serve {samples[-1][1]} MB", flush=True)
+            time.sleep(0.5)
+    finally:
+        bots.stop()
+    out = [f"soak of mc_serve alone: seed {a.seed}, view {a.view}, bots {a.bots}, {(time.time() - start) / 60:.1f} min", f"  mc_serve memory samples (s, MB): {samples[::max(1, len(samples) // 12)]}"]
+    out += ["  bots:"] + ["    " + l for l in bots.text().splitlines() if l.startswith("SoakBot") or l.startswith("----")]
+    (WORK / "summary.txt").write_text("\n".join(out), encoding="utf-8")
+    print("\n".join(out))
+
+
 PROBLEMS = re.compile(r"panicked at|Encountered an unexpected exception|Game crashed|not ported|Can't keep up|Failed to handle packet|Internal server error|DEAD|integrated server ended with an error")
 
 
@@ -224,14 +244,32 @@ def main():
     ap.add_argument("--bots", type=int, default=2)
     ap.add_argument("--view", type=int, default=10, help="the server's view distance (vanilla 10)")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--memstat", action="store_true", help="slice M1: build with the counting allocator (client feature memstat), MC_MEMSTAT=1: [memstat] lines in the client log")
+    ap.add_argument("--target-dir", default=None, help="the cargo target dir of the client (default: target)")
+    ap.add_argument("--work", default=None, help="the output directory (default: run/soak-integrated)")
+    ap.add_argument("--server", choices=["integrated", "serve"], default="integrated",
+                    help="slice M1: `serve`: the client is a plain multiplayer client on a mc_serve process (127.0.0.1), not the integrated server")
+    ap.add_argument("--serve-port", type=int, default=25777)
+    ap.add_argument("--no-client", action="store_true", help="slice M1, with --server serve: no client, only mc_serve and the bots (the server's own memory)")
+    ap.add_argument("--sample", type=float, default=60.0, help="seconds between the memory samples")
     a = ap.parse_args()
-    client = ROOT / "target" / "release" / f"mc-client{EXE}"
-    bot_exe = ROOT / "target" / "release" / f"mc_bot{EXE}"
+    global WORK
+    if a.work:
+        WORK = Path(a.work)
+    tdir = Path(a.target_dir) if a.target_dir else ROOT / "target"
+    client = tdir / "release" / f"mc-client{EXE}"
+    bot_exe = tdir / "release" / f"mc_bot{EXE}"
+    serve_exe = tdir / "release" / f"mc_serve{EXE}"
     jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
     if not a.no_build:
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "mc-server"], cwd=ROOT, env=env, check=True)
-    for f in (client, jar) + ((bot_exe,) if a.bots else ()):
+        if a.target_dir:
+            env["CARGO_TARGET_DIR"] = str(tdir)
+        cmd = [testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "mc-server"] + (["--features", "client/memstat"] if a.memstat else [])
+        subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+    if a.no_client:
+        a.server = "serve"
+    for f in (client, jar) + ((bot_exe,) if a.bots else ()) + ((serve_exe,) if a.server == "serve" else ()):
         if not f.exists():
             print(f"missing {f}")
             return 2
@@ -248,28 +286,48 @@ def main():
     bots = None
     port = None
     run = 0
+    server = None
+    serve_port = a.serve_port
     try:
+        if a.server == "serve":
+            sdir = WORK / "serve"
+            (sdir / "files").mkdir(parents=True)
+            server = Child([str(serve_exe), "--seed", str(a.seed), "--port", str(serve_port), "--view", str(a.view), "--op", NAME] + [x for i in range(1, a.bots + 1) for x in ("--op", f"SoakBot{i}")] + ["--jar", str(jar),
+                            "--world", str(sdir / "world"), "--files", str(sdir / "files"), "--host", "127.0.0.1"], WORK / "server.log")
+            t0 = time.time()
+            while "Done." not in server.text() and time.time() < t0 + 240 and server.p.poll() is None:
+                time.sleep(0.5)
+            print(f"[soak] mc_serve pid {server.p.pid}: {'up' if 'Done.' in server.text() else 'NOT up'} after {time.time() - t0:.0f} s")
+            start = time.time()
+            hard_end = start + budget + 420
+            if a.no_client:
+                serve_only(a, server, bot_exe, serve_port, start, budget, samples)
+                return 0
         while time.time() < start + budget - 20 and time.time() < hard_end and run < 8:
             run += 1
             left = start + budget - time.time()
             ticks = int(left * 20 * 0.97)
             # the client plays at 20 ticks a second, plus the loading: the script ends a little before the budget
-            publish_at = int(ticks * 0.3) if a.bots and run == 1 else None
+            publish_at = int(ticks * 0.3) if a.bots and run == 1 and a.server == "integrated" else None
             script = WORK / f"script-{run}.txt"
             script.write_text("\n".join(script_steps(rng, ticks, publish_at)))
             log = WORK / f"client-{run}.log"
             cmd = [str(client), "--jar", str(jar), "--gameDir", str(game), "--username", NAME, "--no-tips", "--do", "@" + str(script)]
-            if run == 1:
+            if a.server == "serve":
+                cmd += ["--connect", f"127.0.0.1:{serve_port}"]
+            elif run == 1:
                 cmd += ["--open", f"new:{a.seed}:cheats"]
             else:
                 cmd += ["--integrated", str(game / "saves" / f"Preview {a.seed}")]
             env = dict(os.environ, MC_BG_FPS="30", MC_NO_FOCUS="1", MC_STDIN_CHAT="1", MC_AUTO_RESPAWN="1", MC_SCRIPT_DEAD_OK="1", RUST_BACKTRACE="1",
                        MC_INTEGRATED_VIEW=str(a.view), MC_LAN_HOST="127.0.0.1")
+            if a.memstat:
+                env["MC_MEMSTAT"] = "1"
             c = Child(cmd, log, env=env, stdin=True)
             print(f"[soak] run {run}: client pid {c.p.pid}, {left / 60:.1f} min left, script {len(script.read_text().splitlines())} steps")
             logged_in = False
             next_event = None
-            next_sample = time.time() + 60
+            next_sample = time.time() + a.sample
             seen = 0
             early = False
             while c.p.poll() is None and time.time() < hard_end:
@@ -284,6 +342,8 @@ def main():
                     next_event = now + rng.uniform(4, 14)
                 if bots is None and a.bots and port is None:
                     m = re.search(r"Local game hosted on port (\d+)", c.text())
+                    if m is None and a.server == "serve" and logged_in and now - start > 0.3 * budget:
+                        m = re.match(r"(\d+)", str(serve_port))
                     if m:
                         port = int(m.group(1))
                         left_min = max(1.0, (start + budget - now) / 60 - 0.5)
@@ -291,7 +351,7 @@ def main():
                                      WORK / "bots.log")
                         print(f"[soak] the game is on the LAN at port {port}: {a.bots} bots for {left_min:.1f} min")
                 if now >= next_sample:
-                    next_sample = now + 60
+                    next_sample = now + a.sample
                     mb = rss_mb(c.p.pid)
                     samples.append((int(now - start), mb))
                     text = c.text()
@@ -300,7 +360,8 @@ def main():
                     seen = n
                     for l in new[:5]:
                         print(f"[soak] {int(now - start)} s: {l.strip()[:200]}")
-                    print(f"[soak] {int(now - start)} s: client {mb} MB, {len(c.lines)} log lines")
+                    smb = rss_mb(server.p.pid) if server is not None else None
+                    print(f"[soak] {int(now - start)} s: client {mb} MB, {len(c.lines)} log lines" + (f", mc_serve {smb} MB" if server is not None else ""), flush=True)
                 # a "not ported" panic ends the world: the client shows the disconnect screen and waits there for ever
                 if logged_in and "[client] the integrated server ended with an error" in c.text() and now > start + 5:
                     time.sleep(3)
@@ -321,6 +382,8 @@ def main():
             print(f"[soak] run {run}: exit {code} at {time.time() - start:.0f} s, {len(found)} problem lines")
             if code == 0 and "[client] left the world" in text:
                 break
+            if a.server == "serve":
+                break
             if time.time() < start + budget - 60:
                 print(f"[soak] run {run} ended early ({code}): reopening the world")
                 # the first thing after a reopen is somewhere else (the same state would hit the same gap again)
@@ -328,6 +391,8 @@ def main():
     finally:
         if bots is not None:
             bots.stop()
+        if server is not None:
+            server.stop()
     elapsed = time.time() - start
     bot_text = bots.text() if bots is not None else ""
     out = [f"soak of the integrated server: seed {a.seed}, view {a.view}, bots {a.bots}, {elapsed / 60:.1f} min wall clock, runs {runs}"]

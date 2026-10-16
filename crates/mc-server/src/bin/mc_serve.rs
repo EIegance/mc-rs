@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 /// gitignored under this name).
 const DEFAULT_LEVEL_NAME: &str = "world-rs";
 
+/// Slice M1: `--features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them with the world's counters).
+#[cfg(feature = "memstat")]
+#[global_allocator]
+static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
+
 fn main() {
     mc_server::crash::install_panic_hook();
     let mut seed_arg: Option<i64> = None;
@@ -180,7 +185,12 @@ fn main() {
                 }
             }
             // (`Listener::poll` before and after the tick: login and 255 between ticks)
-            host.tick(|server| listener.poll(server))
+            let stop = host.tick(|server| listener.poll(server));
+            if mc_core::memstat::enabled() && host.server.net().ticks % 600 == 0 {
+                let t = host.server.net().ticks;
+                mc_core::memstat::report(&format!("server t={t}"), &host.server.mem_counts());
+            }
+            stop
         }));
         match step {
             Ok(true) => return,

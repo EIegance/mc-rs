@@ -600,6 +600,10 @@ impl IntegratedServer {
             link.pipe.request_stop();
         }
         link.flush(&mut host.server);
+        if mc_core::memstat::enabled() && host.server.net().ticks % 600 == 0 {
+            let t = host.server.net().ticks;
+            mc_core::memstat::report(&format!("server t={t}"), &host.server.mem_counts());
+        }
     }
 
     /// The client's "Open to LAN" (`publish`), run on this thread: the screen that asked has paused the game, so this is not behind the

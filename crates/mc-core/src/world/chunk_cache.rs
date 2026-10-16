@@ -4,6 +4,46 @@
 use super::*;
 
 impl World {
+    /// Slice M1 (`MC_MEMSTAT`): the sizes of everything in the world that could grow without bound.
+    pub fn mem_counts(&self) -> Vec<(&'static str, usize)> {
+        let (regions, region_bytes) = self.storage.as_ref().map_or((0, 0), |s| s.mem_stats());
+        vec![
+            ("chunks", self.chunks.len()),
+            ("chunk_list", self.chunk_list.len()),
+            ("to_unload", self.chunks_to_unload.len()),
+            ("saved_chunks", self.saved_chunks.len()),
+            ("saved_entities", self.saved_entities.len()),
+            ("foreign", self.foreign_entities.len()),
+            ("regions", regions),
+            ("region_MB", region_bytes >> 20),
+            ("entities", self.entity_map.len()),
+            ("entity_order", self.entity_order.len()),
+            ("sections", self.entity_sections.len()),
+            ("removed_ents", self.removed_entities.len()),
+            ("removed_pos", self.removed_positions.len()),
+            ("removed_names", self.removed_names.len()),
+            ("removed_eyes", self.removed_eyes.len()),
+            ("ghosts", self.ghosts.len()),
+            ("add_log", self.entity_add_log.len()),
+            ("be_list", self.be_list.len()),
+            ("dropped_items", self.dropped_items.len()),
+            ("item_spawns", self.item_spawns.len()),
+            ("portal_log", self.portal_log.len()),
+            ("burnout", self.torch_burnout_log.len()),
+            ("spawned_animals", self.spawned_animals.len()),
+            ("player_names", self.player_names.len()),
+            ("spawn_chunks", self.spawn_chunks.len()),
+            ("dirty", self.dirty.len()),
+            ("light_dirty", self.light_dirty.len()),
+            ("heard", self.heard.len()),
+            ("events", self.entity_events.len()),
+            ("changed_blocks", self.changed_blocks.len()),
+            ("client_particles", self.client_particles.len()),
+            ("remote_sounds", self.remote_sounds.len()),
+            ("remote_particles", self.remote_particles.len()),
+        ]
+    }
+
     /// `ServerChunkCache.unloadChunk(x, z)` for a dimension with a spawn point: chunks within 128 blocks of the spawn
     /// point (by their centre) stay.
     pub fn queue_chunk_unload(&mut self, cx: i32, cz: i32) {

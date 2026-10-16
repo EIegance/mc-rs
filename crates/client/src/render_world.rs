@@ -280,6 +280,9 @@ pub struct WorldRenderer {
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
     prev_cam: (f64, f64, f64),
+    /// The slots have been sorted round the camera since the window was (re)made: their origins say which sections the window
+    /// holds (`in_window`). False until the first `render_pass`.
+    window_sorted: bool,
 }
 
 /// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
@@ -304,6 +307,7 @@ impl WorldRenderer {
             slots: Vec::new(),
             sorted: Vec::new(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
+            window_sorted: false,
         };
         r.reload(view_distance);
         for m in meshes {
@@ -327,6 +331,7 @@ impl WorldRenderer {
         }
         self.sorted = (0..n).collect();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
+        self.window_sorted = false;
     }
 
     /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
@@ -370,6 +375,40 @@ impl WorldRenderer {
         self.atlas
     }
 
+    /// Whether the window has been placed round the camera (`in_window` answers for it); false before the first `render_pass` and
+    /// after a `reload`.
+    pub fn window_known(&self) -> bool {
+        self.window_sorted
+    }
+
+    /// Whether the column `(cx, cz)` is one the window's slots hold now (`WorldRenderer.chunks`, as the last `sortChunks` placed
+    /// them: the window is a torus, a slot holds the column whose origin is its own). The y of a slot is its index, so only the
+    /// column matters.
+    pub fn in_window(&self, cx: i32, cz: i32) -> bool {
+        if self.count_x <= 0 || self.slots.is_empty() {
+            return false;
+        }
+        let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
+        let o = self.slots[((z * 16) * self.count_x + x) as usize].origin;
+        o.0 == cx.wrapping_mul(16) && o.2 == cz.wrapping_mul(16)
+    }
+
+    /// Frees the display lists of the sections of the columns outside the window that `loaded` says are not loaded (vanilla has no
+    /// render chunk for a position outside the window: `sortChunks` gives its `WorldRenderer` another one). Returns how many
+    /// sections were dropped. Only for a known window (`window_known`).
+    pub fn drop_outside_window(&mut self, loaded: impl Fn(i32, i32) -> bool) -> usize {
+        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| !loaded(k.0, k.2) && !self.in_window(k.0, k.2)).collect();
+        for &k in &keys {
+            self.replace(k, None);
+        }
+        keys.len()
+    }
+
+    /// Slice M1 (`MC_MEMSTAT`): the compiled sections and the display lists they hold.
+    pub fn mem_counts(&self) -> [usize; 2] {
+        [self.sections.len(), self.sections.values().map(|l| l.0.iter().filter(|&&n| n != 0).count()).sum()]
+    }
+
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
         if let Some(old) = self.sections.remove(&key) {
@@ -398,6 +437,7 @@ impl WorldRenderer {
     /// `sortChunks(cameraX, cameraY, cameraZ)`: where the slots go, round the camera.
     fn sort_chunks(&mut self, cx: i32, cy: i32, cz: i32) {
         let _ = cy;
+        self.window_sorted = true;
         let (x0, z0) = (cx - 8, cz - 8);
         let span = self.count_x * 16;
         let half = span / 2;
@@ -678,5 +718,64 @@ pub fn draw_mining_progress(sprites: &Atlas, atlas: u32, stage: i32, offset: (f6
         gl::Disable(gl::BLEND);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A renderer without a GL context: no display list is ever made (every `Lists` holds the name 0, which is never deleted), and the
+    /// atlas texture is not deleted (the value is forgotten, not dropped).
+    fn headless(view_distance: i32) -> std::mem::ManuallyDrop<WorldRenderer> {
+        let mut r = WorldRenderer {
+            atlas: Texture(0),
+            atlas_anim: 0,
+            sections: HashMap::default(),
+            view_distance: -1,
+            count_x: 0,
+            count_z: 0,
+            slots: Vec::new(),
+            sorted: Vec::new(),
+            prev_cam: (-9999.0, -9999.0, -9999.0),
+            window_sorted: false,
+        };
+        r.reload(view_distance);
+        std::mem::ManuallyDrop::new(r)
+    }
+
+    #[test]
+    fn the_window_is_known_once_the_slots_are_sorted_round_the_camera() {
+        let mut r = headless(0);
+        assert!(!r.window_known());
+        r.sort_chunks(8, 70, 8);
+        assert!(r.window_known());
+        // 26 x 26 columns round the camera's column (0, 0), the torus' seam on the far side
+        let count = r.count_x;
+        assert_eq!(count, 26);
+        let held = (-40..40).flat_map(|x| (-40..40).map(move |z| (x, z))).filter(|&(x, z)| r.in_window(x, z)).count();
+        assert_eq!(held, (count * count) as usize, "every slot holds exactly one column");
+        assert!(r.in_window(0, 0) && r.in_window(-12, 12) && r.in_window(12, -12));
+        assert!(!r.in_window(300, 300) && !r.in_window(-30, 0));
+        // a teleport 4000 blocks east: the old area is no longer the window's, the new one is
+        r.sort_chunks(4008, 70, 8);
+        assert!(!r.in_window(0, 0) && r.in_window(250, 0));
+        r.reload(0);
+        assert!(!r.window_known(), "a new window starts unsorted: nothing is pruned by it");
+    }
+
+    #[test]
+    fn sections_outside_the_window_and_not_loaded_are_dropped() {
+        let mut r = headless(0);
+        r.sort_chunks(8, 70, 8);
+        for key in [(0, 4, 0), (1, 0, 1), (200, 4, 200), (201, 4, 200), (-200, 1, 7)] {
+            r.sections.insert(key, Lists([0, 0]));
+        }
+        // (201, 200) is loaded still (a small render distance leaves loaded chunks outside the window)
+        let dropped = r.drop_outside_window(|x, z| (x, z) == (201, 200));
+        assert_eq!(dropped, 2, "(200, 200) and (-200, 7): outside the window and not loaded");
+        let mut left: Vec<_> = r.sections.keys().copied().collect();
+        left.sort();
+        assert_eq!(left, vec![(0, 4, 0), (1, 0, 1), (201, 4, 200)]);
     }
 }

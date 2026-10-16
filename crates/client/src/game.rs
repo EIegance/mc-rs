@@ -66,6 +66,8 @@ const VIEW_CHUNKS: i32 = 10;
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
+/// How often (ticks) `prune_render_window` runs.
+const PRUNE_TICKS: i32 = 20;
 
 /// The performance layer's meshing scheduler (PERF.md, round 3): how many `compileChunks` calls `compile_dirty` merges
 /// into one parallel group. It tracks the measured wall time per call (an exponential average over groups, kept across
@@ -823,7 +825,63 @@ impl Game {
     /// One tick of the player body (the vanilla movement of D127 from the key bindings), mining, the
     /// world's tick, and the re-meshing of what changed.
     /// `paused`: the open screen pauses the game (`shouldPauseGame`); the inventory screens do not.
+    /// Slice M1 (`MC_MEMSTAT`): the sizes of what the client keeps (display lists, the dirty queue, worlds, entities, particles, sounds).
+    fn mem_counts(&self) -> Vec<(&'static str, usize)> {
+        let [secs, lists] = self.renderer.mem_counts();
+        let [cols, col_index, state, touched] = self.mesh.mem_counts();
+        let mut v = vec![("sections", secs), ("lists", lists), ("mq_cols", cols), ("mq_index", col_index), ("mq_state", state), ("mq_touched", touched)];
+        if let Some(w) = self.world.as_ref() {
+            for (k, n) in w.mem_counts() {
+                let name = match k {
+                    "chunks" => "w_chunks",
+                    "entities" => "w_entities",
+                    "dirty" => "w_dirty",
+                    "chunk_list" | "be_list" | "removed_ents" | "removed_pos" | "ghosts" | "add_log" | "light_dirty" | "heard" | "events" | "changed_blocks" | "client_particles" | "remote_sounds" | "remote_particles" => k,
+                    _ => continue,
+                };
+                v.push((name, n));
+            }
+        }
+        v.push(("others", self.others.len()));
+        v.push(("others_chunks", self.others.iter().map(|w| w.chunk_map().len()).sum()));
+        v.push(("known", self.known.len()));
+        v.push(("load_queue", self.load_queue.len()));
+        v.push(("pickups", self.pickups.len()));
+        v.push(("particles", self.particles.counts().iter().sum()));
+        if let Some(r) = self.remote.as_ref() {
+            v.push(("net_entities", r.net.entities.map.len()));
+            v.push(("net_log", r.net.log.len()));
+            v.push(("net_online", r.net.online.len()));
+        }
+        if let Some([delayed, log, moving, loops, carts, cache_mb]) = crate::sound::with(|e| e.mem_counts()) {
+            v.extend([("snd_delayed", delayed), ("snd_log", log), ("snd_moving", moving), ("snd_loops", loops), ("snd_carts", carts), ("snd_cache_MB", cache_mb)]);
+        }
+        v
+    }
+
+    /// Slice M1: frees what only a position the window and the loaded chunks have both left could still hold. Vanilla's render
+    /// chunks are the window's slots (`WorldRenderer.chunks`): after a teleport `sortChunks` gives every slot a new position and the
+    /// old sections do not exist any more. The port keys sections by absolute position and kept the display lists and the dirty
+    /// marks of every column it ever compiled, until a re-compile of the column replaced them - which a column far away from
+    /// the camera got last or never: the working set grew with every far teleport (~45 MB a minute in the soak).
+    fn prune_render_window(&mut self) {
+        let Some(w) = self.world.as_ref() else { return };
+        if !self.renderer.window_known() {
+            return;
+        }
+        let chunks = w.chunk_map();
+        let renderer = &self.renderer;
+        self.mesh.prune_columns(|x, z| !chunks.contains_key(&(x, z)) && !renderer.in_window(x, z));
+        self.renderer.drop_outside_window(|x, z| chunks.contains_key(&(x, z)));
+    }
+
     pub fn tick(&mut self, ctx: &Ctx, playing: bool, paused: bool) {
+        if self.age % PRUNE_TICKS == 0 {
+            self.prune_render_window();
+        }
+        if mc_core::memstat::enabled() && self.age % 600 == 0 {
+            mc_core::memstat::report(&format!("client age={}", self.age), &self.mem_counts());
+        }
         self.view_distance = ctx.options.view_distance;
         self.list_playing = playing;
         // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick

@@ -44,6 +44,11 @@ impl RegionStorage {
         }
     }
 
+    /// Slice M1: the region files held in memory and their bytes (the leak hunt's counters).
+    pub fn mem_stats(&self) -> (usize, usize) {
+        (self.regions.len(), self.regions.values().map(|r| r.file().data.len()).sum())
+    }
+
     fn path(&self, rx: i32, rz: i32) -> PathBuf {
         self.dir.join("region").join(format!("r.{rx}.{rz}.mca"))
     }

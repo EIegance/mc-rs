@@ -66,6 +66,10 @@ pub trait Output: Send {
     fn set_loop_position(&mut self, key: i32, pos: [f32; 3]);
     /// `SoundEngine.pause()` / `resume()`: every looping source holds still / goes on.
     fn pause_loops(&mut self, paused: bool);
+    /// Slice M1 (`MC_MEMSTAT`): the bytes of decoded sound files held.
+    fn cache_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// An output that plays nothing (no device, or a test): music counts as playing until stopped.
@@ -224,6 +228,11 @@ fn clamp_pitch(p: f32) -> f32 {
 }
 
 impl SoundEngine {
+    /// Slice M1 (`MC_MEMSTAT`): the sizes of the engine's lists.
+    pub fn mem_counts(&self) -> [usize; 6] {
+        [self.delayed.len(), self.log.len(), self.moving.len(), self.loop_started.len(), self.carts.len(), self.out.cache_bytes() >> 20]
+    }
+
     /// Scans `root` (`assets/virtual/legacy`): the `sound`, `records` and `music` directories (`SoundEngine.load()`).
     pub fn scan(root: &Path, out: Box<dyn Output>, seed: i64) -> Self {
         let mut sounds = Sounds::new(true, seed);
