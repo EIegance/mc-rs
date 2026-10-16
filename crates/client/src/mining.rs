@@ -126,7 +126,9 @@ impl Mining {
         crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         self.target.1 = -1;
         if creative {
-            // the creative server removes the block and drops nothing
+            // the creative server's tryMineBlock: beforeMinedByPlayer (a skull is marked, the piston behind a head goes),
+            // then the removal; nothing drops
+            w.creative_before_mined(x, y, z, id, meta);
             return w.set_block_with_metadata(x, y, z, 0, 0, 3);
         }
         let removed = w.player_mine_block_p(b, x, y, z);
@@ -348,6 +350,46 @@ mod tests {
         m.stop();
         assert_eq!(m.crack, None);
         assert_eq!(m.progress, 0.0);
+    }
+
+    /// P22: a creative break of a mob head or of a piston head drops nothing (`SkullBlock` and `PistonHeadBlock`
+    /// `beforeMinedByPlayer`: the skull is marked, the piston behind the head is removed with no drop); the same breaks in
+    /// survival drop the skull, and the piston (its base, extended) behind the head.
+    #[test]
+    fn creative_breaks_of_heads_drop_nothing() {
+        let items = |w: &World| -> Vec<(i32, i32)> {
+            w.entities()
+                .filter_map(|e| match e {
+                    mc_core::entity::Entity::Item(i) => Some((i.stack.id, i.stack.size)),
+                    _ => None,
+                })
+                .collect()
+        };
+        for creative in [true, false] {
+            // a mob head on the floor (metadata 1)
+            let (mut w, mut b) = setup(1);
+            hold(&mut b, None);
+            w.set_block_with_metadata(8, 64, 8, 144, 1, 2);
+            assert!(Mining::default().finish(&mut w, &mut b, creative, 8, 64, 8));
+            assert_eq!(w.get_block(8, 64, 8), 0);
+            let expect = if creative { vec![] } else { vec![(397, 1)] };
+            assert_eq!(items(&w), expect, "a skull, creative {creative}");
+            // a piston extended upwards (metadata 9) with its head on it (metadata 1)
+            let (mut w, mut b) = setup(1);
+            hold(&mut b, None);
+            // a redstone block under the base first: the powered piston stays extended when it is placed
+            w.set_block_with_metadata(8, 63, 10, 152, 0, 2);
+            w.set_block_with_metadata(8, 64, 10, 33, 9, 2);
+            w.set_block_with_metadata(8, 65, 10, 34, 1, 2);
+            assert_eq!((w.get_block(8, 64, 10), w.get_block_metadata(8, 64, 10)), (33, 9), "placed, creative {creative}");
+            // (the finish's result is false in the creative case, as vanilla's: the base's removal updates the head, which
+            // removes itself, so the head's own removeBlock changes nothing and mineBlock returns false)
+            Mining::default().finish(&mut w, &mut b, creative, 8, 65, 10);
+            assert_eq!(w.get_block(8, 65, 10), 0, "the head is gone");
+            assert_eq!(w.get_block(8, 64, 10), 0, "the piston behind it is gone, creative {creative}");
+            let expect = if creative { vec![] } else { vec![(33, 1)] };
+            assert_eq!(items(&w), expect, "a piston, creative {creative}");
+        }
     }
 
     #[test]
