@@ -32,7 +32,6 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
-| 10 | running triage (Haiku). DECISIONS.md gaps: missing D146, D154, D168, D173-D175, D181, D188, D218; duplicate D58, D193; D240 placeholder | S | Haiku | `grep -n "^## D" docs/DECISIONS.md` |
 | 12 | Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
 | 13 | Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
