@@ -1224,6 +1224,17 @@ impl Entities {
             // PlayerEntity.rideTick of a rider on a pig: the angles and the body are the ones it had
             let kept = (r.entity.base().yaw, pitch_of(&r.entity));
             self.tick_body(world, &mut r, rider, particles);
+            // `LivingEntity.tickStatusEffects` of another entity: it has no effect list on this side, the swirl comes from the colour
+            // (data 7) and the ambient flag (data 8) the server synced
+            if let Some(color) = int(&r.data, 7).filter(|c| *c > 0) {
+                let ambient = byte(&r.data, 8).unwrap_or(0) > 0;
+                let base = r.entity.base().clone();
+                if let Some(l) = living_of(&mut r.entity) {
+                    l.potion_color = color;
+                    l.potion_ambient = ambient;
+                    l.potion_swirl(&base, Some(particles));
+                }
+            }
             if let Some(v) = vehicle {
                 // `vehicle.updateRiderPositon()`
                 if let Some(ve) = self.map.get(&(v as i32)) {

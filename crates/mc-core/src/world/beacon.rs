@@ -85,11 +85,11 @@ impl World {
         b.max_y = 256.0;
         let players: Vec<u64> = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Player(_)))).collect();
         for &id in &players {
-            self.beacon_effect_on(id, EffectInstance { id: primary, duration: 180, amplifier: amp, ambient: true });
+            self.beacon_effect_on(id, EffectInstance { id: primary, duration: 180, amplifier: amp, ambient: true, permanent: false });
         }
         if levels >= 4 && primary != secondary && secondary > 0 {
             for &id in &players {
-                self.beacon_effect_on(id, EffectInstance { id: secondary, duration: 180, amplifier: 0, ambient: true });
+                self.beacon_effect_on(id, EffectInstance { id: secondary, duration: 180, amplifier: 0, ambient: true, permanent: false });
             }
         }
     }

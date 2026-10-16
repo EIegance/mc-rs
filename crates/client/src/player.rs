@@ -148,7 +148,7 @@ pub struct SandboxPlayer {
     /// chosen primary and secondary effects, for the game to set (`beacon_choose`).
     pub beacon_choices: Vec<(i32, i32, i32, i32, i32)>,
     /// `getStatusEffects()` of the body (id, amplifier, duration), in the order of the effect map: the inventory screens list them.
-    pub effects: Vec<(i32, i32, i32)>,
+    pub effects: Vec<(i32, i32, i32, bool)>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;

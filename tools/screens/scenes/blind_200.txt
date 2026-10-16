@@ -1,0 +1,13 @@
+# E1: Blindness (200 ticks left): the fog colour (getFogSize, black while more than 20 ticks remain) and the fog distance of setupFog (5 blocks; opening up over the last second)
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=-4
+time=6000
+weather=clear
+wait=200
+partial=0.5
+blindness=200

@@ -915,8 +915,11 @@ impl World {
             if l.in_water || self.is_in_lava(e) {
                 e.velocity_y += 0.04f32 as f64;
             } else if e.on_ground && l.jumping_cooldown == 0 {
-                // jump: no jump boost; sprinting pushes along the yaw
+                // jump: the jump boost lifts it by (amplifier + 1) * 0.1F; sprinting pushes along the yaw
                 e.velocity_y = 0.42f32 as f64;
+                if let Some(amp) = l.effect_amplifier(super::effects::JUMP_BOOST) {
+                    e.velocity_y += ((amp + 1) as f32 * 0.1f32) as f64;
+                }
                 if l.magma_jump_size > 0 {
                     // MagmaCubeEntity.jump(): velocityY = 0.42F + size * 0.1F, nothing else
                     e.velocity_y = (0.42f32 + l.magma_jump_size as f32 * 0.1f32) as f64;

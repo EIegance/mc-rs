@@ -713,7 +713,7 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             let duration = get_int(c, "Duration").ok()?;
             let ambient = get_boolean(c, "Ambient").ok()?;
             assert!((1..=23).contains(&id), "a status effect with id {id} is not ported");
-            l.effects.insert(id, crate::entity::EffectInstance { id, duration, amplifier, ambient });
+            l.effects.insert(id, crate::entity::EffectInstance { id, duration, amplifier, ambient, permanent: false });
         }
     }
     if n.contains("HealF") {

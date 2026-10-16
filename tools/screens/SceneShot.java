@@ -401,6 +401,28 @@ public final class SceneShot extends Minecraft {
             }
             Names.field(net.minecraft.entity.living.effect.StatusEffectInstance.class, "duration").setInt(inst, Integer.parseInt(scene.getProperty("nightvision")));
         }
+        if (scene.getProperty("blindness") != null) {
+            // blindness=<ticks left> (E1): the player is blind with that duration (pinned each tick like nightvision)
+            net.minecraft.entity.living.effect.StatusEffectInstance binst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.BLINDNESS);
+            if (binst == null) {
+                this.player.addStatusEffect(new net.minecraft.entity.living.effect.StatusEffectInstance(15, 1000));
+                binst = this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.BLINDNESS);
+            }
+            Names.field(net.minecraft.entity.living.effect.StatusEffectInstance.class, "duration").setInt(binst, Integer.parseInt(scene.getProperty("blindness")));
+        }
+        if (scene.getProperty("inveffects") != null) {
+            // inveffects=<id>:<amplifier>,... (E1): permanent status effects of the player (what a server's packet 41 with the duration
+            // 32767 makes): the inventory's effect list shows `**:**`, whatever the ticks that passed
+            for (String it : scene.getProperty("inveffects").split(",")) {
+                String[] f = it.trim().split(":");
+                int eid = Integer.parseInt(f[0]);
+                if (this.player.getEffectInstance(net.minecraft.entity.living.effect.StatusEffect.BY_ID[eid]) == null) {
+                    net.minecraft.entity.living.effect.StatusEffectInstance inst = new net.minecraft.entity.living.effect.StatusEffectInstance(eid, 100000, f.length > 1 ? Integer.parseInt(f[1]) : 0);
+                    inst.setPermanent(true);
+                    this.player.addStatusEffect(inst);
+                }
+            }
+        }
         if (scene.getProperty("fire") != null) {
             // fire=1: the player burns (the flames at the edges of the view)
             this.player.setOnFireFor(100);

@@ -200,7 +200,7 @@ impl WalkClient {
         world.walk_push_away_from(p, x + w, y, z - w);
         world.walk_push_away_from(p, x + w, y, z + w);
         let can_sprint = p.food_level as f32 > 6.0 || p.abilities.allow_flying;
-        if p.base.on_ground && !was_forward && forward >= 0.8f32 && !p.base.sprinting && can_sprint && p.item_in_use.is_none() {
+        if p.base.on_ground && !was_forward && forward >= 0.8f32 && !p.base.sprinting && can_sprint && p.item_in_use.is_none() && !p.living.has_effect(super::effects::BLINDNESS) {
             if self.double_tap_sprint_time == 0 {
                 self.double_tap_sprint_time = 7;
             } else {
@@ -209,7 +209,7 @@ impl WalkClient {
             }
         }
         // (the Rust client's sprint key)
-        if keys.sprint && p.base.on_ground && forward >= 0.8f32 && !sneaking && !p.base.sprinting && can_sprint && p.item_in_use.is_none() {
+        if keys.sprint && p.base.on_ground && forward >= 0.8f32 && !sneaking && !p.base.sprinting && can_sprint && p.item_in_use.is_none() && !p.living.has_effect(super::effects::BLINDNESS) {
             self.set_sprinting(p, true);
         }
         if sneaking {

@@ -220,8 +220,7 @@ def scenario_cart(run):
 
 def scenario_beacon(run):
     """P20 beacons: the window, an iron ingot as the payment, Speed chosen (MC|Beacon); the effect reaches the player within 160 ticks.
-    FAILS until the client handles packets 41 / 42 / 44 (the server sends 41: `[net] packet 41: not handled yet` in the log; follow-up in
-    docs/decisions/pending/playtest2-recheck.md)."""
+    The client handles packets 41 / 42 / 44 (E1): the effect list and the speed attribute show in the dump (fx= / spd=)."""
     name = "McBeaconer"
     steps = ["untilitem:36", "stand:268.5,251.5", "lookat:268.5,4.5,248.5", "wait:5", "use", "untilopen", "wait:100", "dump:open", "click:28,0,1", "wait:10", "dump:paid",
              "screen:beacon:1,0", "wait:20", "dump:chosen", "wait:200", "dump:effect", "quit"]
@@ -235,6 +234,8 @@ def scenario_beacon(run):
         m = re.search(r"open\[[^\]]*\]=\{[^}]*\}", v)
         obs(f"beacon {k}", f"{m.group(0) if m else 'no window'} fx={field(v, 'fx')}")
     run.check("1:0:" in (field(d["effect"], "fx") or ""), f"beacon: the player has Speed ({field(d['effect'], 'fx')})")
+    spd = float(field(d["effect"], "spd") or 0)
+    run.check(abs(spd - 0.1 * 1.2) < 1e-4, f"beacon: the movement speed is the walk speed +20% ({spd})")
 
 
 def scenario_table(run):
