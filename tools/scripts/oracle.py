@@ -393,6 +393,12 @@ def sha256_file(p):
     return h.hexdigest()
 
 
+def drop_matching_rerun(suite, first_hash, second_hash):
+    """Deletes the suite's rerun golden (oracle/build/rerun) when both runs hashed the same; a mismatch keeps it."""
+    if first_hash == second_hash:
+        (BUILD / "rerun" / golden_name(suite)).unlink(missing_ok=True)
+
+
 def capture(cp, out_dir, suites):
     out_dir.mkdir(parents=True, exist_ok=True)
     # Replace only the suites being captured (all of them when none are named).
@@ -433,6 +439,15 @@ def main(argv):
         with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
             futs = {(w, which): ex.submit(capture_world, scp, GOLDEN if which == 0 else BUILD / "rerun", w)
                     for w in todo for which in (0, 1)}
+            # a suite whose two runs have both finished is compared right away: the rerun copy (as big as the golden,
+            # gigabytes for the soak) is deleted when the hashes match and kept when they differ (D1: disk guard)
+            by_future = {f: k for k, f in futs.items()}
+            finished = set()
+            for f in concurrent.futures.as_completed(futs):
+                w = by_future[f][0]
+                finished.add(by_future[f])
+                if (w, 0) in finished and (w, 1) in finished:
+                    drop_matching_rerun(w, futs[(w, 0)].result(), futs[(w, 1)].result())
         for (w, which), f in futs.items():
             (first if which == 0 else second)[golden_name(w)] = f.result()
     bad = [n for n in first if first[n] != second.get(n)]

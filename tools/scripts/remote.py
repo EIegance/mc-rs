@@ -13,13 +13,17 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     new files included, via a temporary commit) in a per-checkout snapshot
   remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM (goldens land in ~/mc-rs/oracle/golden)
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
-  remote.py status [--vm]                           load, running jobs, disk, goldens
+  remote.py status [--vm]                           free disk (first line), load, running jobs, goldens
   remote.py clean [--vm] [--days N]                 remove old snapshot / mutation worktrees, targets and bundles
+  remote.py disk JOB [COUNT] [--vm]                 dry-run of the disk guard: the estimate for JOB (mutate: COUNT workers,
+                                                    capture: COUNT suites or "all"), the free space, the deletable dirs
   remote.py attach JOBID [--vm]                     re-attach to the output of a job that is still running
 
 Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
 the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
-behind other jobs there. Reports come back to U:/mcwt/reports/ (worktree.WT / "reports").
+behind other jobs there. mutate / capture / verify / test refuse to start when the VM has less free disk than the job's
+estimate (DISK_NEED_GB; --force-disk overrides) and name the dirs that can go; mutate removes its extra target dirs
+afterwards (D1: the GCP VM is capped at 250 GB and filled up twice). Reports come back to U:/mcwt/reports/ (worktree.WT / "reports").
 """
 import argparse
 import os
@@ -42,6 +46,18 @@ VMS = {
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
+
+# Disk the VM must have free before a job starts, in GB (D1). mutate: per worker (each builds its own target dir, 11-18 GB);
+# capture: per suite (the golden is written twice, plus the world work dirs), a whole-set capture needs CAPTURE_ALL_GB;
+# verify / test: their snapshot target dirs (release + checked, perf layer).
+DISK_NEED_GB = {"mutate": 15, "capture": 1, "verify": 20, "test": 10}
+CAPTURE_ALL_GB = 50
+CAPTURE_ALL_SUITES = 40
+GB = 1 << 30
+LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
+# Dirs under ~/mcwt the guard may offer for deletion, with how long they must have been idle (minutes): a mutation
+# target dir (target<N>) 30 min, a porter agent's snapshot or target dir (s-agent-*, target-s-agent-*) 2 h.
+DELETABLE = ((re.compile(r"target\d+"), 30), (re.compile(r"target-s-agent-.+"), 120), (re.compile(r"s-agent-.+"), 120))
 
 
 # ---------------------------------------------------------------- ssh plumbing
@@ -214,6 +230,128 @@ def run(vm, kind, snapname, sha, body):
     return job, follow(vm, job)
 
 
+# ---------------------------------------------------------------- disk guard (pure parts first, then the ssh parts)
+def disk_estimate_gb(kind, n=1, suites=()):
+    """Free GB a job needs: mutate n x 15, capture 1 per suite (50 for "all" or >= 40 suites), verify 20, test 10.
+    >>> [disk_estimate_gb("mutate", 8), disk_estimate_gb("verify"), disk_estimate_gb("test")]
+    [120, 20, 10]
+    >>> [disk_estimate_gb("capture", suites=["a", "b"]), disk_estimate_gb("capture", suites=["all"]), disk_estimate_gb("capture", suites=["s"] * 40)]
+    [2, 50, 50]
+    """
+    if kind == "mutate":
+        return DISK_NEED_GB["mutate"] * n
+    if kind == "capture":
+        if "all" in suites or len(suites) >= CAPTURE_ALL_SUITES:
+            return CAPTURE_ALL_GB
+        return DISK_NEED_GB["capture"] * max(len(suites), 1)
+    return DISK_NEED_GB[kind]
+
+
+def parse_df(text):
+    """(total, used, free) bytes from the output of `df -B1 [-P] <path>` (the header and a wrapped filesystem name are fine).
+    >>> parse_df("Filesystem 1-blocks Used Available Use% Mounted on\\n/dev/sda1 200 150 50 75% /")
+    (200, 150, 50)
+    >>> parse_df("Filesystem 1-blocks Used Available Use% Mounted on\\n/dev/mapper/very-long-name\\n 200 150 50 75% /")
+    (200, 150, 50)
+    """
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("Filesystem")]
+    f = " ".join(lines[-2:] if len(lines) > 1 and len(lines[-1].split()) < 6 else lines[-1:]).split()
+    return int(f[1]), int(f[2]), int(f[3])
+
+
+def pick_deletable(entries):
+    """The entries ({name, idle (minutes), bytes, in_use}) the guard may offer for deletion, biggest first: target<N> idle
+    over 30 min, target-s-agent-* / s-agent-* idle over 2 h, never one a running process uses.
+    >>> e = lambda n, i, b, u=False: {"name": n, "idle": i, "bytes": b, "in_use": u}
+    >>> [d["name"] for d in pick_deletable([e("target1", 31, 5), e("target2", 29, 9), e("target3", 99, 7, True), e("target0", 60, 12),
+    ...                                      e("s-agent-x", 121, 1), e("s-agent-y", 119, 3), e("target-verify", 999, 99)])]
+    ['target0', 'target1', 's-agent-x']
+    """
+    out = []
+    for d in entries:
+        if d["in_use"]:
+            continue
+        for rx, minutes in DELETABLE:
+            if rx.fullmatch(d["name"]):
+                if d["idle"] > minutes:
+                    out.append(d)
+                break
+    return sorted(out, key=lambda d: -d["bytes"])
+
+
+def parse_listing(text):
+    """(free bytes, entries) from LIST_DIRS output: `DF <df line>` and `DIR <name> <idle minutes> <KiB> <in use 0/1>` lines.
+    >>> parse_listing("DF /dev/sda1 200 150 50 75% /\\nDIR target1 40 2 0\\nDIR s-agent-a 5 1 1")
+    (50, [{'name': 'target1', 'idle': 40, 'bytes': 2048, 'in_use': False}, {'name': 's-agent-a', 'idle': 5, 'bytes': 1024, 'in_use': True}])
+    """
+    free, entries = None, []
+    for ln in text.splitlines():
+        f = ln.split()
+        if ln.startswith("DF ") and len(f) >= 5:
+            free = parse_df("\n".join(["Filesystem", " ".join(f[1:])]))[2]
+        elif ln.startswith("DIR ") and len(f) == 5:
+            entries.append({"name": f[1], "idle": int(f[2]), "bytes": int(f[3]) * 1024, "in_use": f[4] == "1"})
+    return free, entries
+
+
+def format_refusal(vm, what, need_gb, free, deletable):
+    """The message when a job is refused for lack of disk: free vs needed, the deletable dirs, the override flag."""
+    lines = [f"[remote] {vm}: only {free / GB:.1f} GB free, {what} needs about {need_gb} GB. Not starting (--force-disk overrides)."]
+    if deletable:
+        lines.append(f"[remote] deletable in ~/{REMOTE_WT} (idle, not used by a running process; {sum(d['bytes'] for d in deletable) / GB:.1f} GB in all):")
+        lines += [f"           {d['bytes'] / GB:6.1f} GB  {d['name']}  (idle {d['idle']} min)" for d in deletable]
+        lines.append(f"[remote] delete with: cd ~/{REMOTE_WT} && rm -rf {' '.join(d['name'] for d in deletable[:3])}  (on {vm}; remote.py clean --vm {vm} --days 0 sweeps more)")
+    else:
+        lines.append(f"[remote] no idle target / agent snapshot dir to delete in ~/{REMOTE_WT}; look at `remote.py status --vm {vm}`.")
+    return "\n".join(lines)
+
+
+# one remote snippet: in_use NAME is true when a running process has ~/mcwt/NAME in its command line, cwd or CARGO_TARGET_DIR
+# (fed to `bash -s` on stdin so the ssh command line itself never names a dir)
+IN_USE_SH = r"""
+procs=$(for p in /proc/[0-9]*; do tr '\0' ' ' 2>/dev/null < $p/cmdline; echo; readlink $p/cwd 2>/dev/null; tr '\0' '\n' 2>/dev/null < $p/environ | grep '^CARGO_TARGET_DIR='; done)
+in_use() { printf '%s\n' "$procs" | grep -Eq "mcwt/$1([^A-Za-z0-9_.-]|$)"; }
+"""
+LIST_DIRS = IN_USE_SH + r"""
+df -B1 -P "$HOME" | tail -1 | sed 's/^/DF /'
+now=$(date +%s)
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+for d in target[0-9]* target-s-agent-* s-agent-*; do
+  [ -d "$d" ] || continue
+  newest=$(nice -n 19 find "$d" -maxdepth 2 -printf '%T@\n' 2>/dev/null | sort -n | tail -1); newest=${newest%.*}
+  kb=$(nice -n 19 du -sk "$d" 2>/dev/null | cut -f1)
+  if in_use "$d"; then u=1; else u=0; fi
+  echo "DIR $d $(( (now - ${newest:-0}) / 60 )) ${kb:-0} $u"
+done
+"""
+
+
+def free_bytes(vm):
+    _, out, _ = ssh(vm, "df -B1 -P ~")
+    return parse_df(out.decode())[2]
+
+
+def disk_line(vm):
+    """One prominent line: free GB of the VM's disk."""
+    total, used, free = parse_df(ssh(vm, "df -B1 -P ~")[1].decode())
+    low = f"  ** LOW: under {LOW_FREE_GB} GB **" if free < LOW_FREE_GB * GB else ""
+    return f"[remote] {vm} FREE DISK: {free / GB:.1f} GB of {total / GB:.0f} GB ({100 * used // max(total, 1)}% used){low}"
+
+
+def disk_guard(vm, need_gb, what, force=False):
+    """Refuses (SystemExit) when the VM has less free disk than the job's estimate, listing what can be deleted."""
+    free = free_bytes(vm)
+    if free >= need_gb * GB:
+        print(f"[remote] {vm}: {free / GB:.1f} GB free, {what} needs about {need_gb} GB", flush=True)
+        return
+    if force:
+        print(f"[remote] {vm}: only {free / GB:.1f} GB free, {what} needs about {need_gb} GB; going on (--force-disk)", flush=True)
+        return
+    _, out, _ = ssh(vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
+    free2, entries = parse_listing(out.decode())
+    raise SystemExit(format_refusal(vm, what, need_gb, free if free2 is None else free2, pick_deletable(entries)))
+
+
 def snapname_for_cwd():
     return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
 
@@ -232,6 +370,7 @@ def goldens_note(vm):
 
 
 def cmd_verify(a):
+    disk_guard(a.vm, disk_estimate_gb("verify"), "verify", a.force_disk)
     sha = worktree.rev_parse(a.rev)
     short = sha[:8]
     t0 = time.time()
@@ -254,6 +393,7 @@ def cmd_verify(a):
 def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm gcp] -- <testpar args>")
+    disk_guard(a.vm, disk_estimate_gb("test"), "test", a.force_disk)
     sha = snapshot_commit()
     sync(a.vm, [sha])
     name = snapname_for_cwd()
@@ -267,6 +407,7 @@ def cmd_test(a):
 
 
 def cmd_capture(a):
+    disk_guard(a.vm, disk_estimate_gb("capture", suites=a.suites), f"capture of {len(a.suites)} suite(s)", a.force_disk)
     sha = snapshot_commit()
     sync(a.vm, [sha])
     name = snapname_for_cwd()
@@ -277,6 +418,7 @@ def cmd_capture(a):
 
 
 def cmd_mutate(a):
+    disk_guard(a.vm, disk_estimate_gb("mutate", a.n), f"mutate -n {a.n}", a.force_disk)
     sha = snapshot_commit()
     sync(a.vm, [sha])
     name = snapname_for_cwd()
@@ -292,10 +434,18 @@ def cmd_mutate(a):
         ok = scp_from(a.vm, f"mcwt/reports/{rep}", REPORTS, recursive=True)
         print(f"[remote] report {'fetched to ' + str(REPORTS / rep) if ok else 'could not be fetched: ' + rep}")
     ssh(a.vm, f"rm -f {marker}", check=False)
+    if a.n > 1:
+        # target0 stays warm; the other workers' target dirs (11-18 GB each) go, unless a process still uses one
+        script = IN_USE_SH + (f'cd "$HOME/mcwt" 2>/dev/null || exit 0\nfor i in $(seq 1 {a.n - 1}); do d=target$i; [ -d "$d" ] || continue\n'
+                              'if in_use "$d"; then echo "kept $d (in use)"; else rm -rf "$d"; echo "removed $d"; fi; done\n')
+        _, out, _ = ssh(a.vm, "bash -s", stdin=script.encode(), check=False)
+        print("[remote] " + (out.decode().strip().replace("\n", "; ") or "no extra target dirs to remove"), flush=True)
+    print(disk_line(a.vm), flush=True)
     return rc
 
 
 def cmd_status(a):
+    print(disk_line(a.vm))
     _, out, _ = ssh(a.vm, f"uptime; nproc; free -g | sed -n 2p; df -h ~ | tail -1; ls ~/{REPO}/oracle/golden | wc -l; "
                           "ls /tmp/mcwt-locks 2>/dev/null | tr '\\n' ' '; echo; "
                           "ps -eo pid,etime,pcpu,args --sort=-pcpu | grep -E 'testpar|mutate|oracle.py|verify.py|cargo|java' | grep -v grep | cut -c1-150 | head -12; "
@@ -326,7 +476,24 @@ df -h "$HOME" | tail -1
 def cmd_clean(a):
     _, out, _ = ssh(a.vm, f"FULL={1 if a.full else 0} bash -s", stdin=(CLEAN % a.days).encode())
     sys.stdout.write(out.decode())
+    print(disk_line(a.vm))
     return 0
+
+
+def cmd_disk(a):
+    """Dry-run of the guard: prints the estimate, the free space and the deletable dirs; exit 1 when a job would be refused."""
+    suites = ["all"] if a.count == "all" else ["s"] * int(a.count or 1)
+    n = 1 if a.count == "all" else int(a.count or 1)
+    need = disk_estimate_gb(a.job, n, suites)
+    print(disk_line(a.vm))
+    _, out, _ = ssh(a.vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
+    free, entries = parse_listing(out.decode())
+    free = free_bytes(a.vm) if free is None else free
+    ok = free >= need * GB
+    print(f"[remote] {a.job}{' ' + a.count if a.count else ''} needs about {need} GB: {'would start' if ok else 'would be REFUSED'}")
+    if not ok:
+        print(format_refusal(a.vm, a.job, need, free, pick_deletable(entries)))
+    return 0 if ok else 1
 
 
 def cmd_attach(a):
@@ -345,20 +512,25 @@ def main(argv):
     def vm_arg(p):
         p.add_argument("--vm", choices=sorted(VMS), default="gcp")
 
+    def force_arg(p):
+        p.add_argument("--force-disk", action="store_true", help="start even when the VM has less free disk than the job's estimate")
+
     p = sub.add_parser("sync"); vm_arg(p); p.add_argument("rev", nargs="?"); p.set_defaults(f=cmd_sync)
-    p = sub.add_parser("verify"); vm_arg(p); p.add_argument("rev", nargs="?", default="HEAD")
+    p = sub.add_parser("verify"); vm_arg(p); force_arg(p); p.add_argument("rev", nargs="?", default="HEAD")
     p.add_argument("--no-clippy", action="store_true")
     p.add_argument("--perf-layer", action="store_true", help="verify.py's performance-layer passes (testpar + clippy)")
     p.add_argument("--export", action="store_true", help="verify.py's vanilla-export check (check_world_export.py)")
     p.set_defaults(f=cmd_verify)
-    p = sub.add_parser("test"); vm_arg(p); p.set_defaults(f=cmd_test)
-    p = sub.add_parser("capture"); vm_arg(p); p.add_argument("suites", nargs="+")
+    p = sub.add_parser("test"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_test)
+    p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
-    p = sub.add_parser("mutate"); vm_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)
+    p = sub.add_parser("mutate"); vm_arg(p); force_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)
     p.add_argument("-n", type=int, default=4); p.add_argument("extra", nargs="*"); p.set_defaults(f=cmd_mutate)
     p = sub.add_parser("status"); vm_arg(p); p.set_defaults(f=cmd_status)
     p = sub.add_parser("clean"); vm_arg(p); p.add_argument("--days", type=int, default=3)
     p.add_argument("--full", action="store_true", help="also remove the verify / clippy target dirs"); p.set_defaults(f=cmd_clean)
+    p = sub.add_parser("disk"); vm_arg(p); p.add_argument("job", choices=sorted(DISK_NEED_GB))
+    p.add_argument("count", nargs="?", help="mutate: workers (-n); capture: suites, or all"); p.set_defaults(f=cmd_disk)
     p = sub.add_parser("attach"); vm_arg(p); p.add_argument("job"); p.set_defaults(f=cmd_attach)
     a = ap.parse_args(argv)
     a.args = tail
