@@ -15,14 +15,15 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R6 | Land `worktree-agent-a0a36b1687ed4bcce` (0a2f0a6): U1 /tp - lang loaders rewrite %d/%.2f to %s (Locale.loadFrom), sandbox tp moves the camera, mc_serve camera prev on every teleport; check_tp_far.py 13/13, oracle_tpfar. Open: missing format arg should print `Format error:`; sandbox tp while riding does not dismount. Same batch as R0. | S | coordinator | waiting on R0 |
 | R7 | Land `worktree-agent-ab5cc346e5267a804` (92e3bbf): slice 1.1 host library (`mc_server::host`, mc_serve a shell); export checks OK, crash_safety, 12/12 mutants. Same batch as R0, after R2 (mc_serve.rs line). | S | coordinator | waiting on R0 |
 | R8 | Land `worktree-agent-a686d24e04fbcae9c` (e755ee7): item 9 `/spreadplayers` (seed pinned via boot Random `oracle.spreadClass`), throwables / burning arrows / bobbers on dragon parts; oracle_spread, oracle_dragonhits. Open: spreadplayers across dimensions, hooked part of a gone dragon (panic); drop NOT_PORTED rows. `-p mc-server` mutate hit a rustc ICE on oracle_farmland. | S | coordinator | waiting on R0 |
-| R9 | Land `worktree-agent-ab2219112ff681531` (e2c5a86, contains 1.1): slice 1.2 integrated thread + memory pipe; loopback 2370 packets match, 44/44 mutants. After the Opus review (may add a fix commit on its own branch). After R7. | S | coordinator | waiting on R0 + review |
+| R9 | Land `worktree-agent-a154d2aa802208ee4` (8ba63ad = 1.1 + 1.2 + Opus review fixes: close point at the 255, wall-clock run loop, packet panic crashes the integrated server). Replaces landing R7 / ab2219112ff681531 separately. | S | coordinator | waiting on R0 |
 | R10 | Item 14 (pnbt) MUST land in the same batch as R0: it recaptured shared GCP goldens with `pnbt` lines (e.g. worldenchant at 01:32), which main's tests do not understand (`oracle_enchant` fails without it). | S | coordinator | agent running |
 
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
 | 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
-| 1.2 | done (e2c5a86) -> R9; Opus review running. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
+| 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
+| 1.2b | Integrated follow-ups (Opus review): after a kick mid-queue vanilla keeps handling the queue on the removed player and runs onDisconnect again (port stops); 2501-packet cap per handler tick; slice2 note wording | S | Sonnet | pending/integrated-server-slice2.md |
 | 1.3 | Client on the pipe behind `--integrated` | M | Sonnet | spec 3.3 |
 | 1.4 | Integrated rules + IntegratedProbe oracle | M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.5 | LAN | S-M | Sonnet | spec 3.5 |
