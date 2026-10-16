@@ -1231,7 +1231,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
 /// `bindTexture(mob, layer, tickDelta)` and the decoration model's render for one layer, in the normal pass.
 #[allow(clippy::too_many_arguments)]
 fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) {
-    if armored(k) && draw_armor_layer(ctx, r, k, layer, a, bright, eq) {
+    if armored(k) && draw_armor_layer(ctx, r, k, layer, a, ticks, bright, eq) {
         unsafe {
             gl::Disable(gl::BLEND);
             gl::Enable(gl::ALPHA_TEST);
@@ -1469,8 +1469,9 @@ fn armor_model<'a>(r: &'a mut Renderers, k: &Kind, layer: i32, eq: &Equip) -> Op
 }
 
 /// One armour layer in the normal pass: the material's texture, the cloth colour, the model; a leather piece then
-/// draws its overlay texture uncoloured. (The enchantment glint is not drawn.) True when something was drawn.
-fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, bright: f32, eq: &Equip) -> bool {
+/// draws its overlay texture uncoloured. True when something was drawn.
+#[allow(clippy::too_many_arguments)]
+fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) -> bool {
     if layer > 3 {
         return false;
     }
@@ -1492,6 +1493,45 @@ fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &
         unsafe { gl::Color3f(bright, bright, bright) };
         let m = armor_model(r, k, layer, eq).expect("the armour model of a drawn layer");
         m.render(&aa, SCALE);
+    }
+    // `(var18 & 15) == 15` (`hasEnchantments()`): the glint over the armour model, two scrolling passes
+    if stack.nbt.as_ref().is_some_and(|n| n.contains("ench")) {
+        let m = armor_model(r, k, layer, eq).expect("the armour model of a drawn layer");
+        ctx.bind("textures/misc/enchanted_item_glint.png");
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::Color4f(0.5, 0.5, 0.5, 1.0);
+            gl::DepthFunc(gl::EQUAL);
+            gl::DepthMask(gl::FALSE);
+        }
+        for i in 0..2 {
+            let fi = i as f32;
+            unsafe {
+                gl::Disable(gl::LIGHTING);
+                let var22 = 0.76f32;
+                gl::Color4f(0.5 * var22, 0.25 * var22, 0.8 * var22, 1.0);
+                gl::BlendFunc(gl::SRC_COLOR, gl::ONE);
+                gl::MatrixMode(GL_TEXTURE);
+                gl::LoadIdentity();
+                let var23 = ticks * (0.001f32 + fi * 0.003f32) * 20.0f32;
+                let var24 = 0.33333334f32;
+                gl::Scalef(var24, var24, var24);
+                gl::Rotatef(30.0 - fi * 60.0, 0.0, 0.0, 1.0);
+                gl::Translatef(0.0, var23, 0.0);
+                gl::MatrixMode(GL_MODELVIEW);
+            }
+            m.render(&aa, SCALE);
+        }
+        unsafe {
+            gl::Color4f(1.0, 1.0, 1.0, 1.0);
+            gl::MatrixMode(GL_TEXTURE);
+            gl::DepthMask(gl::TRUE);
+            gl::LoadIdentity();
+            gl::MatrixMode(GL_MODELVIEW);
+            gl::Enable(gl::LIGHTING);
+            gl::Disable(gl::BLEND);
+            gl::DepthFunc(gl::LEQUAL);
+        }
     }
     true
 }
@@ -2424,8 +2464,14 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                     gl::Translatef(-0.5, -0.25, -((depth + 0.021875) * layers as f32 / 2.0));
                     for _ in 0..layers {
                         gl::Translatef(0.0, 0.0, depth + 0.021875);
+                        // (`this.bindTexture(...)` at the top of each layer: the glint below leaves its own texture bound)
+                        ctx.bind_atlas_sprite(atlas, sprite);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
                         draw_extruded(u_max, v_min, u_min, v_max, 16, 16, depth);
+                        if item_render::has_enchantment_glint(stack) {
+                            // the glint passes of `ItemRenderer.render` (255 x 255 quads), after every layer
+                            crate::equipment_render::hand_glint(ctx, 255);
+                        }
                     }
                     gl::PopMatrix();
                 }

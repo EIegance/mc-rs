@@ -446,7 +446,7 @@ pub(crate) fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32,
 }
 
 /// `EnchantingTableBookModel` with `setupAnimation(walk, speed, bob, yaw, pitch, scale)`.
-struct BookModel {
+pub(crate) struct BookModel {
     left_cover: Part,
     right_cover: Part,
     left_page: Part,
@@ -457,7 +457,7 @@ struct BookModel {
 }
 
 impl BookModel {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mk = |u: i32, v: i32, x: f32, y: f32, z: f32, w: i32, h: i32, d: i32| {
             let mut p = Part::new((64, 32), u, v);
             p.add_box(x, y, z, w, h, d, 0.0);
@@ -477,7 +477,7 @@ impl BookModel {
     }
 
     /// `render(entity, walkAnimationProgress, walkAnimationSpeed, bob, yaw, pitch, scale)`.
-    fn render(&mut self, walk: f32, speed: f32, bob: f32, yaw: f32, scale: f32) {
+    pub(crate) fn render(&mut self, walk: f32, speed: f32, bob: f32, yaw: f32, scale: f32) {
         use mc_core::math_helper::sin;
         let var8 = (sin(walk * 0.02) * 0.1 + 1.25) * yaw;
         self.left_cover.rotation_y = PI + var8;

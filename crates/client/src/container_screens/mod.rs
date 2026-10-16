@@ -179,6 +179,8 @@ pub struct ContainerScreen {
     player: SharedPlayer,
     kind: Kind,
     phrases: enchanting_table::Phrases,
+    /// The enchanting screen's book animation.
+    book: enchanting_table::BookState,
     /// The trade screen's page and buttons.
     trade: trade::State,
     /// The anvil screen's rename field (made by `init`).
@@ -199,7 +201,7 @@ impl ContainerScreen {
             Some(MenuKind::Trade(ctx)) => ctx.offer_index,
             _ => 0,
         };
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None }
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -273,7 +275,7 @@ impl Container for ContainerScreen {
         self.player.borrow_mut().click_open_menu(id, click_data, action);
     }
 
-    fn render_menu_background(&mut self, ctx: &mut Ctx, _delta: f32, mouse_x: i32, mouse_y: i32) {
+    fn render_menu_background(&mut self, ctx: &mut Ctx, delta: f32, mouse_x: i32, mouse_y: i32) {
         match self.kind {
             Kind::CraftingTable => crafting_table::render_background(ctx, &self.st),
             Kind::Chest { rows } => chest::render_background(ctx, &self.st, rows),
@@ -283,7 +285,7 @@ impl Container for ContainerScreen {
             }
             Kind::Dispenser => dispenser::render_background(ctx, &self.st),
             Kind::Hopper => hopper::render_background(ctx, &self.st),
-            Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, mouse_x, mouse_y),
+            Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, &self.book, delta, mouse_x, mouse_y),
             // (the brew time is the stand's window property 0, kept in the first of the furnace fields)
             Kind::Brewing => {
                 let timer = self.player.borrow().open.as_ref().map_or(0, |o| o.furnace.0);
@@ -379,6 +381,11 @@ impl Screen for ContainerScreen {
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
+        if self.kind == Kind::Enchant {
+            let costs = self.player.borrow().open.as_ref().map_or([0; 3], |o| o.menu.enchant.costs);
+            let slot0 = self.player.borrow().open_slot(0);
+            self.book.tick(slot0, costs);
+        }
         if self.kind == Kind::Trade {
             trade::tick(&self.player, &mut self.trade);
         }

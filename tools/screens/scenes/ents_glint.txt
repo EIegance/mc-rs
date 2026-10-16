@@ -1,0 +1,19 @@
+# EN: the enchantment glint over worn armour (`LivingEntityRenderer`: two scrolling passes of enchanted_item_glint.png over the armour model, scrolled by the
+# entity's ticks + partial, so pinned: ticks=37): players and a zombie in enchanted leather (with its overlay), iron and diamond. Nothing is held (the
+# held item's glint scrolls with the real clock).
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+e1=player 12.0 4 8.5 yaw=190 ticks=37 ench=1 helmet=314 chest=315 legs=316 boots=317
+e2=player 14.5 4 8.5 yaw=180 ticks=37 ench=1 helmet=306 chest=307 legs=308 boots=309
+e3=player 17.0 4 8.5 yaw=180 ticks=37 ench=1 helmet=298 chest=299 legs=300 boots=301
+e4=player 19.5 4 8.5 yaw=160 ticks=37 ench=1 helmet=310 chest=311 legs=312 boots=313
+e5=zombie 14.0 4 5.5 yaw=180 ticks=61 ench=1 helmet=306 chest=307 legs=308 boots=309
+e6=zombie 17.0 4 5.5 yaw=180 ticks=61 ench=1 chest=299 legs=300

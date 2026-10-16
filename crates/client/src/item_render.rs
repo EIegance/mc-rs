@@ -68,6 +68,17 @@ pub fn stack_of(e: &crate::item_gui_table::Entry) -> ItemStack {
     }
 }
 
+/// `ItemStack.hasEnchantmentGlint()` = `Item.hasEnchantmentGlint(stack)`: the default is `stack.hasEnchantments()` (an
+/// `ench` tag); an enchanted book, an experience bottle, a golden apple (metadata > 0), a nether star, a potion (with
+/// effects) and a written book override it (the table's `glint` holds those, by metadata).
+pub fn has_enchantment_glint(stack: &ItemStack) -> bool {
+    match stack.id {
+        // EnchantedBookItem, ExperienceBottleItem, GoldenAppleItem, NetherStarItem, PotionItem, WrittenBookItem
+        403 | 384 | 322 | 399 | 373 | 387 => gui(stack).is_some_and(|g| g.glint),
+        _ => stack.nbt.as_ref().is_some_and(|n| n.contains("ench")),
+    }
+}
+
 /// The GUI data of a stack: the exact entry, else the item at metadata 0 (stacks the table has never seen).
 pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
     let idx = item_index();
@@ -174,6 +185,12 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
         Some(g) => g.tooltip.iter().map(|s| resolve(s, lang)).collect(),
         None => vec![hover_name(stack, lang)],
     };
+    // the enchantments: after the item's own hover text (none for an enchantable item), before the attribute modifiers' blank line
+    let ench = enchantment_lines(stack, lang);
+    if !ench.is_empty() {
+        let at = lines.iter().skip(1).position(|l| l.is_empty()).map_or(lines.len(), |p| p + 1);
+        lines.splice(at..at, ench);
+    }
     // a custom name is shown in italics (`Formatting.ITALIC`)
     if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
         lines[0] = format!("\u{a7}o{name}");
@@ -196,9 +213,43 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     lines
 }
 
-/// `getRarity().formatting`.
+/// `getRarity().formatting`: `Item.getRarity` is RARE (aqua, 11) for a stack with an `ench` tag and COMMON (white, 15) otherwise; the items that
+/// override it (enchanted books, golden apples, music discs) are in the table.
 pub fn rarity(stack: &ItemStack) -> i32 {
-    gui(stack).map_or(15, |g| g.rarity)
+    let table = gui(stack).map_or(15, |g| g.rarity);
+    if table == 15 && stack.nbt.as_ref().is_some_and(|n| n.contains("ench")) {
+        11
+    } else {
+        table
+    }
+}
+
+/// The translation key of an enchantment id (`Enchantment.getTranslationKey`), read from the table's enchanted book of that enchantment.
+fn enchantment_key(id: i32) -> Option<String> {
+    let book = ITEMS.iter().find(|g| g.id == mc_core::item::ENCHANTED_BOOK && g.ench.is_some_and(|(e, _)| e == id))?;
+    let line = book.tooltip.get(1)?;
+    let start = line.find('\u{e000}')? + '\u{e000}'.len_utf8();
+    let end = line.find('\u{e001}')?;
+    Some(line[start..end].to_string())
+}
+
+/// `ItemStack.getTooltip`'s enchantment lines: `Enchantment.getName(level)` of every entry of the `ench` list (`getShort` reads a missing
+/// `id` / `lvl` as 0).
+fn enchantment_lines(stack: &ItemStack, lang: &Lang) -> Vec<String> {
+    let Some(list) = stack.nbt.as_ref().and_then(|n| n.get_list("ench")) else { return Vec::new() };
+    let short = |c: &mc_core::nbt::NbtCompound, k: &str| match c.get(k) {
+        Some(Nbt::Short(v)) => *v as i32,
+        _ => 0,
+    };
+    list.elements
+        .iter()
+        .filter_map(|e| {
+            let Nbt::Compound(c) = e else { return None };
+            let (id, lvl) = (short(c, "id"), short(c, "lvl"));
+            let key = enchantment_key(id)?;
+            Some(format!("{} {}", lang.translate(&key), lang.translate(&format!("enchantment.level.{lvl}"))))
+        })
+        .collect()
 }
 
 /// `Lighting`: the two GUI / item lights.
@@ -1047,7 +1098,7 @@ impl ItemRenderer {
     pub fn render_gui_item_with_glint(&mut self, ctx: &mut Ctx, stack: Option<&ItemStack>, x: i32, y: i32) {
         let Some(stack) = stack else { return };
         self.render_gui_item(ctx, stack, x, y);
-        if gui(stack).is_some_and(|g| g.glint) {
+        if has_enchantment_glint(stack) {
             unsafe {
                 gl::DepthFunc(gl::GREATER);
                 gl::Disable(gl::LIGHTING);
@@ -1155,6 +1206,35 @@ fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Item.hasEnchantmentGlint`: an `ench` tag gives it, except on the items that override it (a plain golden apple has none).
+    #[test]
+    fn glint_follows_the_item() {
+        let mut sword = ItemStack::new(276, 1, 0);
+        assert!(!has_enchantment_glint(&sword));
+        mc_core::enchant::add_enchantment(&mut sword, 16, 2);
+        assert!(has_enchantment_glint(&sword));
+        let mut apple = ItemStack::new(322, 1, 0);
+        mc_core::enchant::add_enchantment(&mut apple, 16, 2);
+        assert!(!has_enchantment_glint(&apple));
+        assert!(has_enchantment_glint(&ItemStack::new(322, 1, 1)));
+        assert!(has_enchantment_glint(&enchanted_book(34, 3)));
+    }
+
+    /// `getRarity` (RARE with an `ench` tag) and the enchantment lines of the tooltip, before the attribute block.
+    #[test]
+    fn enchanted_items_show_their_enchantments() {
+        let lang = Lang::load(b"item.swordDiamond.name=Diamond Sword\nenchantment.damage.all=Sharpness\nenchantment.level.2=II\nattribute.modifier.plus.0=+%d %s\nattribute.name.generic.attackDamage=Attack Damage\n");
+        let mut sword = ItemStack::new(276, 1, 0);
+        assert_eq!(rarity(&sword), 15);
+        let plain = tooltip(&sword, false, &lang);
+        mc_core::enchant::add_enchantment(&mut sword, 16, 2);
+        assert_eq!(rarity(&sword), 11);
+        let t = tooltip(&sword, false, &lang);
+        assert_eq!(t[0], plain[0]);
+        assert_eq!(t[1], "Sharpness II");
+        assert_eq!(&t[2..], &plain[1..]);
+    }
 
     #[test]
     fn tooltips_resolve_with_the_language_file() {

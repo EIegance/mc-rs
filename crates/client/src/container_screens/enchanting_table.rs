@@ -1,12 +1,17 @@
 //! `EnchantingTableScreen` (enchanting_table.png) over `EnchantingTableMenu`'s slots: the three enchantment buttons with
 //! their costs and the phrase in the standard galactic alphabet (`EnchantingPhrases`, seeded with the menu's `seed`).
-//! The book model (`EnchantingTableBookModel`) and its page animation are not drawn.
+//! The book model (`EnchantingTableBookModel`) is drawn in its own 320 x 240 viewport with the page animation of
+//! `tickEnchantingScreen` (`BookState`).
 
 use crate::container::ContainerState;
 use crate::player::SharedPlayer;
 use crate::Ctx;
+use mc_core::item::ItemStack;
 use mc_jvm::JavaRandom;
 use render_gl::gl;
+
+const GL_PROJECTION: u32 = 0x1701;
+const GL_MODELVIEW: u32 = 0x1700;
 
 /// The item slot at (25, 47), then the player's inventory (1-27) and hotbar (28-36).
 pub fn slot_pos(i: usize) -> (i32, i32) {
@@ -55,6 +60,194 @@ impl Default for Phrases {
     }
 }
 
+/// `ItemStack.matches(a, b)`: both empty, or the same size, id, metadata and tag.
+fn stacks_match(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.size == b.size
+                && a.id == b.id
+                && a.metadata == b.metadata
+                && match (&a.nbt, &b.nbt) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => format!("{x:?}") == format!("{y:?}"),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// A scene's pinned book animation (`pageAngle`, `nextPageAngle`, `turningSpeed`, `nextTurningSpeed`): the screen does not tick it.
+static PINNED_BOOK: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
+
+/// `enchbook=` of a scene: the next screen made has these animation fields and keeps them.
+pub fn pin_book(v: Option<[f32; 4]>) {
+    *PINNED_BOOK.lock().unwrap() = v;
+}
+
+/// The page animation fields of `EnchantingTableScreen` (and its own `new Random()`).
+pub struct BookState {
+    pinned: bool,
+    random: JavaRandom,
+    pub ticks_open: i32,
+    pub next_page_angle: f32,
+    pub page_angle: f32,
+    pub approximate_page_angle: f32,
+    pub page_rotation_speed: f32,
+    pub next_turning_speed: f32,
+    pub turning_speed: f32,
+    item_to_enchant: Option<ItemStack>,
+}
+
+#[allow(clippy::manual_clamp)] // (the vanilla `if` chain, kept as written)
+impl BookState {
+    pub fn new() -> Self {
+        let pin = *PINNED_BOOK.lock().unwrap();
+        let mut b = Self {
+            pinned: pin.is_some(),
+            random: JavaRandom::new(crate::clock_seed()),
+            ticks_open: 0,
+            next_page_angle: 0.0,
+            page_angle: 0.0,
+            approximate_page_angle: 0.0,
+            page_rotation_speed: 0.0,
+            next_turning_speed: 0.0,
+            turning_speed: 0.0,
+            item_to_enchant: None,
+        };
+        if let Some([page, next_page, turning, next_turning]) = pin {
+            b.page_angle = page;
+            b.next_page_angle = next_page;
+            b.turning_speed = turning;
+            b.next_turning_speed = next_turning;
+        }
+        b
+    }
+
+    /// `tickEnchantingScreen()`: `slot0` is the table's item, `costs` the three offered levels.
+    pub fn tick(&mut self, slot0: Option<ItemStack>, costs: [i32; 3]) {
+        if self.pinned {
+            return;
+        }
+        if !stacks_match(slot0.as_ref(), self.item_to_enchant.as_ref()) {
+            self.item_to_enchant = slot0;
+            loop {
+                let a = self.random.next_int_bounded(4);
+                let b = self.random.next_int_bounded(4);
+                self.approximate_page_angle += (a - b) as f32;
+                if !(self.next_page_angle <= self.approximate_page_angle + 1.0 && self.next_page_angle >= self.approximate_page_angle - 1.0) {
+                    break;
+                }
+            }
+        }
+        self.ticks_open += 1;
+        self.page_angle = self.next_page_angle;
+        self.turning_speed = self.next_turning_speed;
+        let any = costs.iter().any(|&c| c != 0);
+        if any {
+            self.next_turning_speed += 0.2;
+        } else {
+            self.next_turning_speed -= 0.2;
+        }
+        if self.next_turning_speed < 0.0 {
+            self.next_turning_speed = 0.0;
+        }
+        if self.next_turning_speed > 1.0 {
+            self.next_turning_speed = 1.0;
+        }
+        let mut var5 = (self.approximate_page_angle - self.next_page_angle) * 0.4;
+        let var4 = 0.2f32;
+        if var5 < -var4 {
+            var5 = -var4;
+        }
+        if var5 > var4 {
+            var5 = var4;
+        }
+        self.page_rotation_speed += (var5 - self.page_rotation_speed) * 0.9;
+        self.next_page_angle += self.page_rotation_speed;
+    }
+
+    /// `renderMenuBackground`'s book: the model in the 320 x 240 viewport centred in the window, lit by `Lighting.turnOn()`.
+    pub fn render(&self, ctx: &mut Ctx, tick_delta: f32) {
+        use crate::item_render::lighting;
+        // `Window`: the GUI scale and the scaled size
+        let (w, h) = (ctx.display_width, ctx.display_height);
+        let max = if ctx.options.gui_scale == 0 { 1000 } else { ctx.options.gui_scale };
+        let mut scale = 1;
+        while scale < max && w / (scale + 1) >= 320 && h / (scale + 1) >= 240 {
+            scale += 1;
+        }
+        let sw = (w as f64 / scale as f64).ceil() as i32;
+        let sh = (h as f64 / scale as f64).ceil() as i32;
+        unsafe {
+            gl::PushMatrix();
+            gl::MatrixMode(GL_PROJECTION);
+            gl::PushMatrix();
+            gl::LoadIdentity();
+            gl::Viewport((sw - 320) / 2 * scale, (sh - 240) / 2 * scale, 320 * scale, 240 * scale);
+            gl::Translatef(-0.34, 0.23, 0.0);
+        }
+        render_gl::glu_perspective(90.0, 1.3333334, 9.0, 80.0);
+        let var7 = 1.0f32;
+        unsafe {
+            gl::MatrixMode(GL_MODELVIEW);
+            gl::LoadIdentity();
+        }
+        lighting::turn_on();
+        unsafe {
+            gl::Translatef(0.0, 3.3, -16.0);
+            gl::Scalef(var7, var7, var7);
+            let var8 = 5.0f32;
+            gl::Scalef(var8, var8, var8);
+            gl::Rotatef(180.0, 0.0, 0.0, 1.0);
+        }
+        ctx.bind("textures/entity/enchanting_table_book.png");
+        let var9 = self.turning_speed + (self.next_turning_speed - self.turning_speed) * tick_delta;
+        unsafe {
+            gl::Rotatef(20.0, 1.0, 0.0, 0.0);
+            gl::Translatef((1.0 - var9) * 0.2, (1.0 - var9) * 0.1, (1.0 - var9) * 0.25);
+            gl::Rotatef(-(1.0 - var9) * 90.0 - 90.0, 0.0, 1.0, 0.0);
+            gl::Rotatef(180.0, 1.0, 0.0, 0.0);
+        }
+        let fast_floor = |x: f32| mc_core::math_helper::fast_floor(x as f64) as f32;
+        let var10 = self.page_angle + (self.next_page_angle - self.page_angle) * tick_delta + 0.25;
+        let var11 = self.page_angle + (self.next_page_angle - self.page_angle) * tick_delta + 0.75;
+        let mut var20 = (var10 - fast_floor(var10)) * 1.6 - 0.3;
+        let mut var21 = (var11 - fast_floor(var11)) * 1.6 - 0.3;
+        if var20 < 0.0 {
+            var20 = 0.0;
+        }
+        if var21 < 0.0 {
+            var21 = 0.0;
+        }
+        if var20 > 1.0 {
+            var20 = 1.0;
+        }
+        if var21 > 1.0 {
+            var21 = 1.0;
+        }
+        unsafe { gl::Enable(crate::item_render::RESCALE_NORMAL) };
+        crate::block_entity_render::BookModel::new().render(0.0, var20, var21, var9, 0.0625);
+        unsafe { gl::Disable(crate::item_render::RESCALE_NORMAL) };
+        lighting::turn_off();
+        unsafe {
+            gl::MatrixMode(GL_PROJECTION);
+            gl::Viewport(0, 0, ctx.display_width, ctx.display_height);
+            gl::PopMatrix();
+            gl::MatrixMode(GL_MODELVIEW);
+            gl::PopMatrix();
+        }
+        lighting::turn_off();
+    }
+}
+
+impl Default for BookState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Which of the three buttons the mouse is over (`mouseX - (x + 60)` in 0..108, `mouseY - (y + 14 + 19 k)` in 0..19).
 pub fn button_at(st: &ContainerState, mouse_x: i32, mouse_y: i32) -> Option<i32> {
     (0..3).find(|&k| {
@@ -63,11 +256,13 @@ pub fn button_at(st: &ContainerState, mouse_x: i32, mouse_y: i32) -> Option<i32>
     })
 }
 
-pub fn render_background(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlayer, phrases: &mut Phrases, mouse_x: i32, mouse_y: i32) {
+#[allow(clippy::too_many_arguments)]
+pub fn render_background(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlayer, phrases: &mut Phrases, book: &BookState, tick_delta: f32, mouse_x: i32, mouse_y: i32) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     ctx.bind("textures/gui/container/enchanting_table.png");
     let (x, y) = (st.x, st.y);
     crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x, y, 0, 0, st.background_width, st.background_height);
+    book.render(ctx, tick_delta);
     let (costs, seed, level, creative) = {
         let p = player.borrow();
         let m = &p.open.as_ref().expect("an open enchanting table menu").menu;
@@ -131,6 +326,50 @@ mod tests {
             assert!((3..=4).contains(&x.split(' ').count()), "{x}");
             assert!(x.split(' ').all(|w| WORDS.split(' ').any(|k| k == w)));
         }
+    }
+
+    /// `tickEnchantingScreen`: the book opens by 0.2 a tick while a cost is offered and closes by 0.2 without one (clamped to 0..1); a changed
+    /// item moves the approximate page angle at least 1 away from the page angle (the `do ... while` loop); the page turn speed is capped at 0.2.
+    #[test]
+    fn the_book_opens_and_turns_pages() {
+        let mut b = BookState::new();
+        b.tick(None, [0, 0, 0]);
+        assert_eq!((b.next_turning_speed, b.ticks_open), (0.0, 1));
+        let sword = Some(ItemStack::new(276, 1, 0));
+        b.tick(sword.clone(), [5, 15, 30]);
+        assert_eq!((b.turning_speed, b.next_turning_speed), (0.0, 0.2));
+        assert!(b.approximate_page_angle.abs() > 1.0);
+        for _ in 0..10 {
+            b.tick(sword.clone(), [5, 15, 30]);
+            assert!(b.page_rotation_speed.abs() <= 0.2);
+        }
+        assert_eq!((b.turning_speed, b.next_turning_speed), (1.0, 1.0));
+        // the same item again: the page angle is not moved; no costs: the book closes
+        let approx = b.approximate_page_angle;
+        for _ in 0..7 {
+            b.tick(sword.clone(), [0, 0, 0]);
+        }
+        assert_eq!(b.approximate_page_angle, approx);
+        assert_eq!(b.next_turning_speed, 0.0);
+        // the page turn: speed 0.4 of the distance (here under the 0.2 cap), eased in by 0.9; then the angle follows the speed
+        let mut turn = BookState::new();
+        turn.item_to_enchant = None;
+        turn.approximate_page_angle = 0.25;
+        turn.tick(None, [0, 0, 0]);
+        assert_eq!(turn.page_rotation_speed, (0.25f32 * 0.4 - 0.0) * 0.9);
+        assert_eq!(turn.next_page_angle, turn.page_rotation_speed);
+        // a bigger stack is another item (`ItemStack.matches` compares the size too); one offered cost is enough to open the book
+        b.tick(Some(ItemStack::new(276, 2, 0)), [0, 0, 0]);
+        assert_eq!(b.item_to_enchant.as_ref().map(|s| s.size), Some(2));
+        let mut one = BookState::new();
+        one.tick(None, [5, 0, 0]);
+        assert_eq!(one.next_turning_speed, 0.2);
+        // a pinned book (a scene) does not move
+        pin_book(Some([1.5, 1.7, 1.0, 1.0]));
+        let mut p = BookState::new();
+        pin_book(None);
+        p.tick(None, [0, 0, 0]);
+        assert_eq!((p.page_angle, p.next_page_angle, p.turning_speed, p.next_turning_speed, p.ticks_open), (1.5, 1.7, 1.0, 1.0, 0));
     }
 
     /// The buttons are 108 x 19 at (60, 14 + 19 k) of the panel.

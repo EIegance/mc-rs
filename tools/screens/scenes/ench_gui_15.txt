@@ -1,0 +1,20 @@
+# EN: the enchanting table screen with a sword in its slot and the costs 5 / 15 / 30 of 15 bookshelves for a player at level 20: the first two buttons are
+# lit (the mouse is on the second: the highlighted button and text colour), the third is too dear (dark button, dimmed phrase, red cost); the book
+# is open and mid page flip (pinned: pageAngle 1.5 -> 1.7, turning speed 1).
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+enchgui=225:78
+enchcosts=5:15:30
+enchseed=123456789
+enchitem=276
+enchlevel=20
+enchbook=1.5:1.7:1.0:1.0
+invitems=0:276:1:0,1:257:1:0,2:340:3:0,3:307:1:0

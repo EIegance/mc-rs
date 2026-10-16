@@ -306,7 +306,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -549,6 +549,45 @@ public final class SceneShot extends Minecraft {
             }
             allowScreen = false;
         }
+        String eg = scene.getProperty("enchgui");
+        if (eg != null && ticksInWorld >= 100) {
+            // enchgui=<mouseX>:<mouseY> (EN): the enchanting table's screen (its menu on the client world, no table needed); enchcosts=a:b:c,
+            // enchseed, enchitem=<id>, enchlevel, enchbook=<pageAngle>:<nextPageAngle>:<turningSpeed>:<nextTurningSpeed> are pinned after every
+            // tick (the screen's own Random is unseeded)
+            if (!(this.screen instanceof PinnedEnchant)) {
+                System.out.println("SceneShot: opening the enchanting screen at tick " + ticksInWorld);
+                String[] m = eg.split(":");
+                allowScreen = true;
+                this.openScreen(new PinnedEnchant(this.player, this.world, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+                allowScreen = false;
+            }
+            if (this.screen instanceof PinnedEnchant) {
+                Object menu = Names.field(net.minecraft.client.gui.screen.game.inventory.EnchantingTableScreen.class, "enchantingMenu").get(this.screen);
+                int item = Integer.parseInt(scene.getProperty("enchitem", "0").trim());
+                net.minecraft.inventory.menu.EnchantingTableMenu em = (net.minecraft.inventory.menu.EnchantingTableMenu) menu;
+                net.minecraft.item.ItemStack stack = item == 0 ? null : new net.minecraft.item.ItemStack(item, 1, 0);
+                if (!net.minecraft.item.ItemStack.matches(em.getSlot(0).getItem(), stack)) {
+                    em.getSlot(0).setItem(stack);
+                }
+                String[] c = scene.getProperty("enchcosts", "0:0:0").trim().split(":");
+                int[] costs = (int[]) Names.field(net.minecraft.inventory.menu.EnchantingTableMenu.class, "enchantingCosts").get(menu);
+                for (int i = 0; i < 3; i++) {
+                    costs[i] = Integer.parseInt(c[i].trim());
+                }
+                Names.field(net.minecraft.inventory.menu.EnchantingTableMenu.class, "seed").setLong(menu, Long.parseLong(scene.getProperty("enchseed", "0").trim()));
+                Names.field(net.minecraft.entity.living.player.PlayerEntity.class, "xpLevel").setInt(this.player, Integer.parseInt(scene.getProperty("enchlevel", "0").trim()));
+                String[] b = scene.getProperty("enchbook", "0:0:0:0").trim().split(":");
+                Class<?> sc = net.minecraft.client.gui.screen.game.inventory.EnchantingTableScreen.class;
+                float pa = Float.parseFloat(b[0]), npa = Float.parseFloat(b[1]), ts = Float.parseFloat(b[2]), nts = Float.parseFloat(b[3]);
+                Names.field(sc, "pageAngle").setFloat(this.screen, pa);
+                Names.field(sc, "nextPageAngle").setFloat(this.screen, npa);
+                Names.field(sc, "approximatePageAngle").setFloat(this.screen, npa);
+                Names.field(sc, "pageRotationSpeed").setFloat(this.screen, 0.0F);
+                Names.field(sc, "turningSpeed").setFloat(this.screen, ts);
+                Names.field(sc, "nextTurningSpeed").setFloat(this.screen, nts);
+                Names.field(sc, "itemToEnchant").set(this.screen, em.getSlot(0).getItem());
+            }
+        }
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -726,6 +765,22 @@ public final class SceneShot extends Minecraft {
 
         PinnedInventory(net.minecraft.entity.living.player.PlayerEntity p, int x, int y) {
             super(p);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The enchanting table's screen with the mouse where the scene says (no title: the translated "Enchant"). */
+    private static final class PinnedEnchant extends net.minecraft.client.gui.screen.game.inventory.EnchantingTableScreen {
+        private final int pinX, pinY;
+
+        PinnedEnchant(net.minecraft.entity.living.player.PlayerEntity p, net.minecraft.world.World w, int x, int y) {
+            super(p.inventory, w, 0, 0, 0, null);
             this.pinX = x;
             this.pinY = y;
         }

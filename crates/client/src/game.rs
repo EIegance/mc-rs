@@ -3534,6 +3534,25 @@ impl Game {
         o.invalid = !valid;
     }
 
+    /// A scene's `enchgui=` (EN): the enchanting table's menu open with `costs`, `seed` and `item` (0: none) in its slot and the player at `level`; a
+    /// table stands five blocks behind the camera (the menu closes when its block is gone).
+    pub fn open_scene_enchant(&mut self, costs: [i32; 3], seed: i64, item: i32, level: i32) {
+        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32 - 5);
+        let mut o = OpenContainer::new(MenuKind::Enchant(x, y, z), "container.enchant");
+        // (a scene's viewed world has no `World` to hold the table: its menu then is never checked for validity)
+        if let Some(w) = self.world.as_mut() {
+            w.set_block_with_metadata(x, y, z, 116, 0, 3);
+            w.enchant_prepare(&mut o.menu);
+        }
+        o.menu.enchant.costs = costs;
+        o.menu.enchant.seed = seed;
+        o.menu.grid = vec![if item == 0 { None } else { Some(ItemStack::new(item, 1, 0)) }];
+        let mut p = self.player.borrow_mut();
+        p.open = Some(o);
+        p.xp_level = level;
+        self.screen_request = true;
+    }
+
     /// `--gui crafting|chest|doublechest|furnace|dispenser|dropper|hopper` (screenshots): builds that block in front
     /// of the camera, with something in it, and opens its menu.
     pub fn open_demo_container(&mut self, kind: &str) -> bool {

@@ -1,0 +1,19 @@
+# EN: the enchanting table screen with no item in its slot (no bookshelves: the costs are 0, the book is closed and still); the mouse is pinned
+# on the second button. The menu, costs, seed and the screen's book fields are pinned by the oracle after every tick (the screen's Random is unseeded).
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+enchgui=225:78
+enchcosts=0:0:0
+enchseed=123456789
+enchitem=0
+enchlevel=30
+enchbook=0:0:0:0
+invitems=0:276:1:0,1:257:1:0,2:340:3:0,3:307:1:0

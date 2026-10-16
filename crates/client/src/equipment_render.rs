@@ -125,8 +125,8 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
             gl::Translatef(-0.9375, -0.0625, 0.0);
         }
         crate::entity_render::draw_extruded(u_max, v_min, u_min, v_max, 16, 16, 0.0625);
-        if layer == 0 && gui.is_some_and(|g| g.glint) {
-            hand_glint(ctx);
+        if layer == 0 && item_render::has_enchantment_glint(stack) {
+            hand_glint(ctx, 256);
         }
         unsafe { gl::Disable(RESCALE_NORMAL) };
     }
@@ -136,7 +136,7 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
 /// The enchantment glint of `ItemInHandRenderer.render` (layer 0 of an item with `hasEnchantmentGlint()`): two scrolling
 /// passes of the glint texture over the extruded sprite, in the colour (0.5, 0.25, 0.8) * 0.76. (`Minecraft.getTime()`
 /// scrolls it: not a pixel-checked path.)
-fn hand_glint(ctx: &mut Ctx) {
+pub(crate) fn hand_glint(ctx: &mut Ctx, size: i32) {
     const GL_TEXTURE: u32 = 0x1702;
     const GL_MODELVIEW: u32 = 0x1700;
     let time = ctx.time_ms();
@@ -158,7 +158,7 @@ fn hand_glint(ctx: &mut Ctx) {
         gl::Translatef(var16, 0.0, 0.0);
         gl::Rotatef(-50.0, 0.0, 0.0, 1.0);
     }
-    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, 256, 256, 0.0625);
+    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, size, size, 0.0625);
     unsafe {
         gl::PopMatrix();
         gl::PushMatrix();
@@ -167,7 +167,7 @@ fn hand_glint(ctx: &mut Ctx) {
         gl::Translatef(-var16, 0.0, 0.0);
         gl::Rotatef(10.0, 0.0, 0.0, 1.0);
     }
-    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, 256, 256, 0.0625);
+    crate::entity_render::draw_extruded(0.0, 0.0, 1.0, 1.0, size, size, 0.0625);
     unsafe {
         gl::PopMatrix();
         gl::MatrixMode(GL_MODELVIEW);

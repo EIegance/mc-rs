@@ -932,6 +932,23 @@ impl App {
                     self.pinned_mouse = Some((mx, my));
                     self.handle(Action::Open(screen), event_loop);
                 }
+                // a scene's `enchgui=<mouseX>:<mouseY>`: the enchanting table's screen over the world, the mouse pinned
+                if let (Some(e), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.ench.clone()), self.game.as_mut()) {
+                    let items = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_items.clone());
+                    {
+                        let mut p = g.player.borrow_mut();
+                        p.creative = false;
+                        p.inv = Default::default();
+                        for (slot, id, count, damage) in items {
+                            p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
+                        }
+                    }
+                    container_screens::enchanting_table::pin_book(Some(e.book));
+                    g.open_scene_enchant(e.costs, e.seed, e.item, e.level);
+                    g.take_screen_request();
+                    self.pinned_mouse = Some(e.mouse);
+                    self.open_container_screen(event_loop);
+                }
                 // --gui ... / MC_SANDBOX_INVENTORY=1: open an inventory at once (for screenshots)
                 let gui = self.gui.clone().or_else(|| std::env::var("MC_SANDBOX_INVENTORY").ok().map(|_| "creative".to_string()));
                 // --gui chat[:TEXT]: the chat screen, with TEXT typed in
@@ -1945,6 +1962,19 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 .collect()
         }),
         creative_tab: keys.get("creative").and_then(|v| v.trim().parse().ok()),
+        ench: keys.get("enchgui").and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());
+            let book: Vec<f32> = keys.get("enchbook").map_or_else(|| vec![0.0; 4], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0.0)).collect());
+            Some(worlds::SceneEnch {
+                mouse: (a.trim().parse().ok()?, b.trim().parse().ok()?),
+                costs: [costs[0], costs[1], costs[2]],
+                seed: keys.get("enchseed").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
+                item: keys.get("enchitem").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
+                level: keys.get("enchlevel").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
+                book: [book[0], book[1], book[2], book[3]],
+            })
+        }),
         moving: (1..)
             .map_while(|n| keys.get(&format!("mb{n}")))
             .map(|l| {

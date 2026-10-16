@@ -464,11 +464,18 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
     if let Entity::Bat(b) = e {
         b.roosting = s.b("roosting");
     }
+    // `ench=<level>` (EN): Protection <level> on every worn / held stack (the armour glint)
+    fn enchanted(mut stack: ItemStack, level: i32) -> ItemStack {
+        if level > 0 {
+            mc_core::enchant::add_enchantment(&mut stack, 0, level);
+        }
+        stack
+    }
     if let Entity::Player(p) = e {
         // RemoteClientPlayerEntity.setEquipment: slot 0 is the selected hotbar slot, 1..4 the armour (boots first)
         let stack = |key: &str| {
             let id = s.i(key, 0);
-            (id > 0).then(|| ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)))
+            (id > 0).then(|| enchanted(ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)), s.i("ench", 0)))
         };
         p.selected_slot = 0;
         p.inventory.items[0] = stack("held");
@@ -481,7 +488,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
         // MobEntity.setEquipment: the held item, boots, leggings, chestplate, helmet
         for (slot, key) in ["held", "boots", "legs", "chest", "helmet"].into_iter().enumerate() {
             let id = s.i(key, 0);
-            m.living.equipment[slot] = (id > 0).then(|| ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)));
+            m.living.equipment[slot] = (id > 0).then(|| enchanted(ItemStack::new(id, 1, s.i(&format!("{key}dmg"), 0)), s.i("ench", 0)));
         }
         match m.kind {
             MobKind::Pig => m.living.loot = Loot::Pig { saddled: s.b("saddled") },
