@@ -17,7 +17,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
 | U1 | running porter. (user, 2026-10-15) `/tp` far away: vanilla moves the client and camera instantly and the world loads around the player; ours leaves the player floating stuck until a right click. Chat shows a garbled `%`-string instead of "Teleported X to x,y,z": `commands.tp.success.coordinates` is `%.2f` but sandbox `commands.rs:514` (and server `commands/player.rs:233`?) pass string args; vanilla passes Doubles. Check sandbox and mc_serve paths, client position packet handling in unloaded chunks | S | Sonnet | user report |
-| 1 | Single-player through the real server (vanilla's integrated server on its own thread); also removes the sandbox's own load order (decisions pending/tree-population.md) | L | Opus spec, then Sonnet | REVIEW_2026-10-15 item 7 |
+| 1 | running architect (spec). Single-player through the real server (vanilla's integrated server on its own thread); also removes the sandbox's own load order (decisions pending/tree-population.md) | L | Opus spec, then Sonnet | REVIEW_2026-10-15 item 7 |
 | 2 | Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
 | 5 | Item sprites from the atlas for GUI items, particles, vehicles, potions, fireballs | S | Sonnet | decisions pending/scene-pixels.md |

@@ -33,4 +33,4 @@ calibration line below, then size the fleet from it.
 **Coordinator cost:** every wake-up re-reads this session's context. Keep turns short, batch landings, and hand off at
 ~250k context (WORKFLOW.md).
 
-Calibration: 20x plan, 2026-10-15 22:10-22:40 UTC: one Sonnet porter alone (235k tokens, 30 min) moved the 5-hour window 1% -> 2%: about 2-3 % an hour (coarse; re-measure over a longer run).
+Calibration: 20x plan, 2026-10-15: one Sonnet ~1 % an hour (22:40-00:22 UTC, 2-3 Sonnets + coordinator moved the window 2 % -> 5 %); first 30-min single-Sonnet reading (1 % -> 2 %) was coarse.
