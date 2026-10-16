@@ -187,6 +187,62 @@ mod tests {
         }
     }
 
+    /// P18c: the crouch camera in live play, frame by frame. The original client (`sim_live_sneak`: the real game loop at about 140 frames
+    /// a second, the sneak key down from live tick 10 to 29) drew these eye heights (relative to the standing eye) at these partial
+    /// ticks; the port's tick states and the frame's lerp give the same numbers: down in the one tick the key goes down, up over the
+    /// decaying offset (0.048, 0.019, 0.008 ...) in the ticks after it. `(ticks after the edge, partial tick, vanilla eye)`.
+    #[test]
+    fn the_live_crouch_curve_is_the_originals_frame_by_frame() {
+        const DOWN: [(usize, f32, f64); 9] = [
+            (0, 0.08502746f32, -0.006802196984148523),
+            (0, 0.5603606f32, -0.044828852011814746),
+            (0, 0.8657432f32, -0.06925946249041637),
+            (1, 0.037520885f32, -0.08000000566244125),
+            (1, 0.53376764f32, -0.08000000566244125),
+            (1, 0.99184155f32, -0.08000000566244125),
+            (2, 0.16361928f32, -0.08000000566244125),
+            (2, 0.6407796f32, -0.08000000566244125),
+            (2, 0.96524864f32, -0.08000000566244125),
+        ];
+        const UP: [(usize, f32, f64); 15] = [
+            (0, 0.14955485f32, -0.07282137230670038),
+            (0, 0.63138235f32, -0.04969365043156948),
+            (0, 0.939752f32, -0.03489190660043029),
+            (1, 0.0939368f32, -0.03019641485588309),
+            (1, 0.5950374f32, -0.020575282883401158),
+            (1, 0.90340704f32, -0.014654585580698765),
+            (2, 0.057591796f32, -0.012357695599646945),
+            (2, 0.57796544f32, -0.008361225884313761),
+            (2, 0.8477889f32, -0.0062889818534968),
+            (3, 0.02124679f32, -0.005054730192409096),
+            (3, 0.5030743f32, -0.00357455606778867),
+            (3, 0.98490185f32, -0.0020943817600622694),
+            (4, 0.1390866f32, -0.001877090594378572),
+            (4, 0.6209141f32, -0.0012850209164838589),
+            (4, 0.94855684f32, -0.0008824134857112753),
+        ];
+        let mut w = floor_world();
+        // the key down for live ticks 10 to 29 (the scene's script `10:s;30:`), 12 ticks after it
+        let sim = SceneSim { keys: vec![(10, "s".into()), (30, String::new())], freeze: 42 };
+        let Entity::Player(mut b) = crate::scene_entities::own_player(CAMERA) else { panic!("a player") };
+        let mut walk = WalkClient::default();
+        // (`tick_world`: the previous tick's place is kept before the body ticks)
+        let mut places = Vec::new();
+        for n in 1..=sim.freeze {
+            let prev = (b.base.x, b.base.y, b.base.z);
+            tick_body(&mut w, &mut b, &mut walk, CAMERA, &keys_at(&sim, n));
+            places.push((prev, (b.base.x, b.base.y, b.base.z)));
+        }
+        let standing = places[8].1 .1;
+        for (edge, curve) in [(10usize, &DOWN[..]), (30, &UP[..])] {
+            for &(after, partial, vanilla) in curve {
+                let (prev, pos) = places[edge - 1 + after];
+                let eye = lerp_camera(prev, pos, partial).1 - standing;
+                assert!((eye - vanilla).abs() < 1e-6, "tick {edge}+{after} partial {partial}: port {eye} vanilla {vanilla}");
+            }
+        }
+    }
+
     /// The camera of a `sim=` scene is drawn between the last two ticks: `run` hands back where the body was before the last one.
     #[test]
     fn the_scene_keeps_the_place_before_its_last_tick() {

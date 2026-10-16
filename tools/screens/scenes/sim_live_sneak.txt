@@ -1,0 +1,16 @@
+# P18c: live frames (not pinned): the sneak key down for 20 ticks from live tick 10, let go for 40 more; every frame logs the eye (LIVEFRAME)
+world=ents
+seed=1
+x=16.5
+y=5.620001
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=300
+partial=0.5
+sim=100
+simlive=1
+simkeys=10:s;30:
+simfreeze=70

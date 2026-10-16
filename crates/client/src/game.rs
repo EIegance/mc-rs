@@ -414,6 +414,25 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 
 /// `WorldRenderer.renderEntities`: `culler.isVisible(entity.shape)` for the camera's own entity (drawn only when it sleeps), against the
 /// frustum of the GL matrices as they stand (the camera's), with the camera at `cam`.
+/// `GameRenderer.transformCamera`: `lastX + (x - lastX) * tickDelta` for each axis (the frame's eye, between the last two ticks; a `float`
+/// partial tick widens to a `double`). This is the whole of the first-person camera's smoothing, the crouch's included.
+fn lerp_camera(prev: (f64, f64, f64), pos: (f64, f64, f64), partial: f32) -> (f64, f64, f64) {
+    let p = partial as f64;
+    (prev.0 + (pos.0 - prev.0) * p, prev.1 + (pos.1 - prev.1) * p, prev.2 + (pos.2 - prev.2) * p)
+}
+
+/// `MC_TRACE_CAM=1`: every frame prints the tick, the partial tick and the camera's eye height (the live crouch curve).
+fn trace_cam() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_CAM").is_some())
+}
+
+/// Milliseconds since the first call (the trace's clock).
+fn trace_ms() -> u128 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis()
+}
+
 fn camera_entity_in_frustum(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64)) -> bool {
     let s = &b.shape;
     Frustum::from_gl().is_visible(cam, [s.min_x, s.min_y, s.min_z], [s.max_x, s.max_y, s.max_z])
@@ -3624,12 +3643,7 @@ impl Game {
     // ---- drawing
 
     fn camera(&self, partial: f32) -> (f64, f64, f64) {
-        let p = partial as f64;
-        (
-            self.prev.0 + (self.pos.0 - self.prev.0) * p,
-            self.prev.1 + (self.pos.1 - self.prev.1) * p,
-            self.prev.2 + (self.pos.2 - self.prev.2) * p,
-        )
+        lerp_camera(self.prev, self.pos, partial)
     }
 
     /// `GameRenderer.getFov(tickDelta, fovChanged)`: 70 degrees, with the options' FOV and the movement multiplier for the world
@@ -3659,6 +3673,9 @@ impl Game {
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
         let far = (256 >> ctx.options.view_distance) as f64;
         let cam = self.camera(partial);
+        if trace_cam() {
+            eprintln!("[cam] frame ms={} age={} partial={:.4} eye={:.5} prev={:.5} pos={:.5} off={:.5}", trace_ms(), self.age, partial, cam.1, self.prev.1, self.pos.1, self.body.as_ref().map_or(0.0, |b| b.base.eye_height_sneak_offset));
+        }
         let fov = self.camera_fov(ctx, cam, partial, true);
         // (the hand has its own: 70 degrees, whatever the options and the speed)
         let hand_fov = self.camera_fov(ctx, cam, partial, false);
