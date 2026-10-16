@@ -368,6 +368,12 @@ public final class SceneShot extends Minecraft {
                     net.minecraft.util.math.Box.of(ox - 1, oy - 1, oz - 1, ox + 2, oy + 2, oz + 2), new ArrayList<net.minecraft.util.math.Box>(), null);
             }
         }
+        // crack=<x>:<y>:<z>:<stage>: the block's crack overlay (WorldRenderer.updateBlockMiningProgress, what a block being broken shows)
+        if (scene.getProperty("crack") != null) {
+            String[] c = scene.getProperty("crack").split(":");
+            this.worldRenderer.updateBlockMiningProgress(0, Integer.parseInt(c[0].trim()), Integer.parseInt(c[1].trim()), Integer.parseInt(c[2].trim()),
+                Integer.parseInt(c[3].trim()));
+        }
         if (scene.getProperty("swing") != null) {
             // the arm's swing progress of this frame (the partial tick is pinned: getAttackAnimationProgress returns the last value)
             float swing = f("swing", "0");

@@ -1,0 +1,13 @@
+# P7: the held block 90 with the block atlas pinned at animation tick 3 (an animated sprite shows the atlas frame in the hand)
+world=ents_torch
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+anim=3
+hand=90

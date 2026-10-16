@@ -211,6 +211,8 @@ pub struct SceneExtra {
     /// `blindness=<ticks left>` (E1): the player has Blindness with that duration (the fog closes in to 5 blocks, black).
     pub blindness: Option<i32>,
     pub outline_dump: Option<String>,
+    /// `crack=x:y:z:stage`: `WorldRenderer.updateBlockMiningProgress` for that block (the crack overlay of a block being broken).
+    pub crack: Option<((i32, i32, i32), i32)>,
     /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
     /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
     pub moving: Vec<SceneMoving>,

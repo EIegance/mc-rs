@@ -1,0 +1,12 @@
+# P25: the crack overlay on a top slab
+world=crack
+seed=1
+time=6000
+weather=clear
+wait=200
+x=21.0
+y=5.62
+z=9.0
+yaw=180
+pitch=20
+crack=21:4:4:3

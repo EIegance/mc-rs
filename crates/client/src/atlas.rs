@@ -179,15 +179,15 @@ impl AtlasAnimator {
     }
 
     /// `TextureAtlas.bindAndTick`: binds the atlas texture and ticks every animated sprite; a sprite whose frame changed
-    /// uploads it (`TextureUtil.upload`: `glTexSubImage2D` of the sprite's rectangle). Returns the uploads made.
-    pub fn tick(&mut self, atlas: &Atlas, texture: Texture) -> usize {
+    /// uploads it (`TextureUtil.upload`: `glTexSubImage2D` of the sprite's rectangle). Returns the (sprite index, frame) uploads made.
+    pub fn tick(&mut self, atlas: &Atlas, texture: Texture) -> Vec<(usize, usize)> {
         texture.bind();
         let changed = self.advance(atlas);
         for &(i, frame) in &changed {
             let s = &atlas.sprites[i];
             upload_sub(&s.frames[frame], s.width, s.height, s.x, s.y);
         }
-        changed.len()
+        changed
     }
 
     /// `TextureAtlasSprite.tick()` of every animated sprite, without the upload: the (sprite index, strip frame) pairs it uploads.
