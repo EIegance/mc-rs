@@ -45,6 +45,7 @@ fn walk_matches_oracle() {
             if let Some(r) = &tp {
                 // a client-like body: eye height 1.62, step height 0.5; moved by hand
                 p.base.eye_height = 1.62;
+                p.eyes_over_y = true;
                 p.base.step_height = 0.5;
                 mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), 0.0);
                 p.base.velocity_x = 0.0;

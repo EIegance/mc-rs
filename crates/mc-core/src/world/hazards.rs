@@ -261,7 +261,12 @@ impl World {
         // The eyes: `y + getEyeHeight()` (`ServerPlayerEntity`: 1.62), whatever `y` is. A server player has `y` at the feet
         // and the offset 0; the walk probe's body (`eyeHeight` 1.62, y at the eyes by hand) has its eyes 1.62 higher still,
         // and `Entity.isSubmergedIn` / `isInWall` add `getEyeHeight()` to that `y` all the same (pnbt: the walk's Air).
-        let eyes = p.base.y + p.living.eye_height(&p.base) as f64;
+        // The sandbox's body (client `make_body`) keeps `y` at the eyes with the height offset 1.62 and stands for the server player
+        // at `y - offset` (a sleeping server player has the offset 0.2 with `y` still at the feet): its eyes are 1.62 over the feet,
+        // not over `y` (D210: the lintel of a nether portal, 3 blocks over the feet, must not suffocate a player standing in it).
+        // Only the walk probe's hand-moved body (`eyes_over_y`) is vanilla's `y + getEyeHeight()` over an eye-high `y`.
+        let offset = if p.eyes_over_y || p.living.sleeping { 0.0 } else { p.base.eye_height as f64 };
+        let eyes = p.base.y - offset + p.living.eye_height(&p.base) as f64;
         if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall_eyes(&p.base, eyes) {
             self.player_take_damage(p, PlayerDamage::InWall, 1.0);
         }
