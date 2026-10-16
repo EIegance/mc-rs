@@ -38,6 +38,8 @@ pub enum Action {
     Connect(String),
     /// T / the command key: `openScreen(new ChatScreen(initial))`.
     OpenChat(String),
+    /// `OpenToLanScreen`'s "Start LAN World": `openScreen(null)`, then `server.publish(gameMode, allowCommands)` (game mode id, cheats).
+    PublishLan(i32, bool),
 }
 
 /// One menu screen. `init` is called on open, when returning from a child screen and on resize.
@@ -56,6 +58,12 @@ pub trait Screen {
     fn script_click(&mut self, _slot: i32, _button: i32, _mode: i32) {}
     /// Scripted runs (`--do page:N`): the trader screen shows offer N, as its page buttons would have it.
     fn script_page(&mut self, _page: i32) {}
+    /// Scripted runs (`--do screen:WHAT`, `MC_MENU_DO`): a click on one of this screen's buttons by name. `None`: not possible yet (the
+    /// step is tried again on the next frame); the default knows nothing.
+    fn script_screen(&mut self, _ctx: &mut Ctx, what: &str) -> Option<Action> {
+        eprintln!("[client] screen:{what}: this screen has no such step");
+        Some(Action::None)
+    }
     /// `shouldPauseGame()`: the world stops while the screen is open.
     fn pauses_game(&self) -> bool {
         true

@@ -40,6 +40,7 @@ mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
 mod keys;
+mod lan_screen;
 mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
@@ -145,6 +146,10 @@ pub struct Ctx {
     pub chat: std::rc::Rc<std::cell::RefCell<chat::ChatGui>>,
     /// The world is a server's (`!isIntegratedServerRunning()`): the game menu says "Disconnect".
     pub multiplayer: bool,
+    /// The game is on the integrated server (`isSingleplayer()` with a server of its own): the game menu's "Open to LAN" works.
+    pub integrated: bool,
+    /// `IntegratedServer.isPublished()`: the game is open to the LAN (the game menu's button is off, the game never pauses).
+    pub lan_published: bool,
     /// The F3 frame / tick / chunk-update counters and the F6 overlay (`debug_info`).
     pub perf: debug_info::Perf,
 }
@@ -486,6 +491,9 @@ struct App {
     /// `MC_STDIN_CHAT=1` (test runs, non-vanilla): every line of stdin is a chat line of the player once it stands in the world
     /// ("give X 4 64" is "/give X 4 64"): the harness's console, for the single-player checks.
     stdin_chat: Option<std::sync::mpsc::Receiver<String>>,
+    /// `MC_MENU_DO=screen:WHAT|...` (test runs, non-vanilla): clicks on the menu screens before any game (the multiplayer screen's LAN
+    /// entry), one step per frame, a step that is not possible yet is tried again.
+    menu_script: std::collections::VecDeque<String>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -681,10 +689,19 @@ impl App {
                 let ctx = self.ctx.as_mut().unwrap();
                 ctx.in_world = false;
                 ctx.multiplayer = false;
+                ctx.integrated = false;
+                ctx.lan_published = false;
                 ctx.chat.borrow_mut().clear();
                 ctx.world_hardcore = false;
                 self.set_grab(false);
                 self.open_title();
+            }
+            Action::PublishLan(mode, cheats) => {
+                // `OpenToLanScreen`: `openScreen(null)`, then `getServer().publish(mode, cheats)` and the chat line with its answer
+                self.resume();
+                if let Some(i) = self.integrated.as_mut() {
+                    i.publish(mode, cheats);
+                }
             }
             Action::Quit => event_loop.exit(),
         }
@@ -704,6 +721,8 @@ impl App {
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
         ctx.multiplayer = self.integrated.is_none();
+        ctx.integrated = self.integrated.is_some();
+        ctx.lan_published = false;
         if let Some(i) = self.integrated.as_mut() {
             i.joined = true;
         }
@@ -738,6 +757,8 @@ impl App {
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.in_world = false;
             ctx.multiplayer = false;
+            ctx.integrated = false;
+            ctx.lan_published = false;
             ctx.world_hardcore = false;
             ctx.chat.borrow_mut().clear();
         }
@@ -1127,6 +1148,8 @@ impl App {
         }
         self.poll_remote(event_loop);
         self.poll_integrated(event_loop);
+        self.poll_publish();
+        self.run_menu_script(event_loop);
         self.poll_loading(event_loop);
         self.sync_options();
     }
@@ -1465,6 +1488,18 @@ impl App {
                 eprintln!("[client] left the world");
                 event_loop.exit();
             }
+            // screen:WHAT: a click on a button of the open screen by name (the game menu's `lan`, the Open to LAN screen's `mode`, `cheats`,
+            // `start`): the harness's mouse
+            "screen" => {
+                if let (Some(ctx), Some(s)) = (self.ctx.as_mut(), self.stack.last_mut()) {
+                    match s.script_screen(ctx, arg) {
+                        Some(a) => self.handle(a, event_loop),
+                        None => self.script.push_front(step.clone()),
+                    }
+                } else {
+                    eprintln!("[client] screen:{arg}: no screen is open");
+                }
+            }
             // time: the client world's tick count (it stands still while the game is paused)
             "time" => {
                 if let Some(g) = self.game.as_ref() {
@@ -1662,7 +1697,9 @@ impl App {
     /// of our own (the sandbox, or the integrated server's) stops the world. The inventories, the chat and the sleep screen do not,
     /// and a server game never pauses.
     fn game_paused(&self) -> bool {
-        self.game.as_ref().is_some_and(|g| !g.is_remote() || self.integrated_running()) && self.stack.last().is_some_and(|s| s.pauses_game())
+        self.game.as_ref().is_some_and(|g| !g.is_remote() || self.integrated_running())
+            && self.stack.last().is_some_and(|s| s.pauses_game())
+            && !self.integrated.as_ref().is_some_and(|i| i.is_published())
     }
 
     /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
@@ -1992,6 +2029,8 @@ impl ApplicationHandler for App {
             chat: Default::default(),
             perf: debug_info::Perf::new(),
             multiplayer: false,
+            integrated: false,
+            lan_published: false,
         };
         ctx.set_language(&language);
         if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
@@ -2218,6 +2257,7 @@ fn main() {
         integrated: None,
         integrated_create: None,
         stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
+        menu_script: std::env::var("MC_MENU_DO").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
             .unwrap_or_default(),

@@ -6,7 +6,7 @@ The server is our Rust one (`mc_serve`, the default) or Mojang's ORIGINAL 1.6.4 
 `run_reference.py` on 127.0.0.1 with online-mode=false). With the original one, `--vanilla-client` also starts the original
 client as a visitor, which a Rust client must then see standing in the world.
 
-Run: python -I tools/scripts/check_multiplayer.py [--server rust|original] [--vanilla-client] [--no-build] [--keep]
+Run: python -I tools/scripts/check_multiplayer.py [--server rust|original|lan] [--vanilla-client] [--no-build] [--keep]
                                                   [--frames N] [--seed N]
 Output: run/multiplayer-check[-original]/{server.log, client*.log, client*.png}. Needs vendor-private/1.6.4/client.jar and a
 window system (the client opens a window, as tools/scripts/screens.py does).
@@ -180,13 +180,18 @@ class OriginalServer:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--server", choices=("rust", "original"), default="rust")
+    ap.add_argument("--server", choices=("rust", "original", "lan"), default="rust",
+                    help="lan: a Rust client opens a world and publishes it (Open to LAN), others join it: the scenarios of `check_multiplayer_net.py --server lan`")
     ap.add_argument("--vanilla-client", action="store_true", help="(original server) the original client visits too")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the world of the server")
     ap.add_argument("--frames", type=int, default=420, help="the screenshot is taken at 1/3 of this many game ticks")
     ap.add_argument("--seed", type=int, default=3)
     a = ap.parse_args()
+    if a.server == "lan":
+        # (the two-player scenarios live in check_multiplayer_net.py; this is the same run under the name the slice's brief used)
+        net = [sys.executable, "-I", str(ROOT / "tools" / "scripts" / "check_multiplayer_net.py"), "--server", "lan", "--seed", str(a.seed)]
+        return subprocess.run(net + (["--no-build"] if a.no_build else []), cwd=ROOT).returncode
     exe = ".exe" if os.name == "nt" else ""
     if not a.no_build:
         env = testpar.cargo_env()

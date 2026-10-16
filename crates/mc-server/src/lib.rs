@@ -14,6 +14,7 @@ pub mod dimension;
 pub mod handler;
 pub mod host;
 pub mod integrated;
+pub mod lan;
 pub mod tracker;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
@@ -199,6 +200,8 @@ pub struct Net {
     /// The connections are memory connections (the integrated server): `ConnectionListener.tick` turns a handler's exception
     /// into a crash ("Ticking memory connection") instead of kicking the player with "Internal server error".
     pub memory_connections: bool,
+    /// The integrated server's Open to LAN (`IntegratedServer.publish`): the listener and the pinger. Shared with the client's pipe handling.
+    pub lan: Option<std::rc::Rc<std::cell::RefCell<lan::LanHost>>>,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
     /// (`op-permission-level`), whether this is a dedicated server (else an integrated one), `isSingleplayer()`, the world's
     /// `allowCommands` (cheats), the integrated server's user, `PlayerManager.allowCommands`.
@@ -322,6 +325,7 @@ impl Net {
             connection_losses: Vec::new(),
             track_connection_losses: false,
             memory_connections: false,
+            lan: None,
             ops: mc_jvm::JavaHashMap::new(),
             op_level: 4,
             dedicated: true,

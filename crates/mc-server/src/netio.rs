@@ -104,6 +104,13 @@ impl Listener {
     /// Reads what the sockets have, runs the login state machines and queues the packets of logged-in players for the
     /// handler of the next server tick; writes what the players were sent.
     pub fn poll(&mut self, server: &mut Server) {
+        let next_tick = server.net().ticks + 1;
+        self.poll_at(server, next_tick);
+    }
+
+    /// [`Listener::poll`] with the tick the packets read are queued for: the next one between ticks; inside a tick's connection phase
+    /// (the integrated server's `ListenThread.tick()`) the tick that is running, whose handlers come right after.
+    pub fn poll_at(&mut self, server: &mut Server, next_tick: i32) {
         while let Ok((stream, a)) = self.listener.accept() {
             let _ = stream.set_nonblocking(true);
             let _ = stream.set_nodelay(true);
@@ -125,11 +132,28 @@ impl Listener {
                 unported_seen: Default::default(),
             });
         }
-        let next_tick = server.net().ticks + 1;
         let mut conns = std::mem::take(&mut self.conns);
         for c in conns.iter_mut() {
             self.service(c, server, next_tick);
         }
+        self.conns = conns;
+        self.reap(server);
+    }
+
+    /// Writes what the players were sent since the last poll (the integrated server calls it at the end of its tick: the packets the
+    /// tick made go out at once, not with the next tick's poll).
+    pub fn flush(&mut self, server: &mut Server) {
+        let mut conns = std::mem::take(&mut self.conns);
+        for c in conns.iter_mut() {
+            Self::write_out(c, server);
+        }
+        self.conns = conns;
+        self.reap(server);
+    }
+
+    /// The connections that ended: a player still in the game is let go of (`onDisconnect`).
+    fn reap(&mut self, server: &mut Server) {
+        let mut conns = std::mem::take(&mut self.conns);
         for c in conns.iter_mut().filter(|c| c.state == State::Closed) {
             // a connection that ends while its player is in the game: onDisconnect
             if let Some(eid) = c.player.take() {
@@ -214,6 +238,11 @@ impl Listener {
                 Self::disconnect(c, "Took too long to log in");
             }
         }
+        Self::write_out(c, server);
+    }
+
+    /// The outbox of the connection's player (or, for one the server let go of, its last packets and the close) into the socket.
+    fn write_out(c: &mut Conn, server: &mut Server) {
         if let Some(eid) = c.player {
             let net = server.net();
             let out = if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {

@@ -5076,6 +5076,15 @@ impl GameMenuScreen {
     pub fn new() -> Self {
         Self { base: Base::default() }
     }
+
+    /// The "Open to LAN" button: `OpenToLanScreen` over the integrated server's game (the sandbox has no server to publish).
+    fn open_to_lan(&self, ctx: &Ctx) -> Action {
+        if ctx.integrated {
+            Action::Open(Box::new(crate::lan_screen::OpenToLanScreen::new()))
+        } else {
+            Action::Open(Box::new(MessageScreen::not_ported(ctx, "lanServer.title", "Open to LAN")))
+        }
+    }
 }
 
 impl Screen for GameMenuScreen {
@@ -5090,7 +5099,8 @@ impl Screen for GameMenuScreen {
         self.base.buttons.push(Button::new(4, w2 - 100, h4 + 24 + o, &t("menu.returnToGame")));
         self.base.buttons.push(Button::sized(0, w2 - 100, h4 + 96 + o, 98, 20, &t("menu.options")));
         self.base.buttons.push(Button::sized(7, w2 + 2, h4 + 96 + o, 98, 20, &t("menu.shareToLan")));
-        if ctx.multiplayer {
+        // (`isSingleplayer() && !server.isPublished()`)
+        if ctx.multiplayer || ctx.lan_published {
             self.base.button(7).active = false;
         }
         self.base.buttons.push(Button::sized(5, w2 - 100, h4 + 48 + o, 98, 20, &t("gui.achievements")));
@@ -5114,11 +5124,24 @@ impl Screen for GameMenuScreen {
                 4 => return Action::ResumeGame,
                 5 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.achievements", "Achievements"))),
                 6 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.stats", "Statistics"))),
-                7 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "lanServer.title", "Open to LAN"))),
+                7 => return self.open_to_lan(ctx),
                 _ => {}
             }
         }
         Action::None
+    }
+
+    /// `--do screen:lan` / `screen:resume`: the button's click.
+    fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
+        match what {
+            "lan" if self.base.button(7).active => Some(self.open_to_lan(ctx)),
+            "lan" => {
+                eprintln!("[client] screen:lan: the button is not active");
+                Some(Action::None)
+            }
+            "resume" => Some(Action::ResumeGame),
+            _ => Some(Action::None),
+        }
     }
 
     /// Escape: `openScreen(null)` and lock the mouse (back to the game).
