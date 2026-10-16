@@ -201,6 +201,9 @@ impl World {
             }
             self.set_block_with_metadata(x, y, z, MOVING_BLOCK, data, 3);
             self.set_moving_block_entity(x, y, z, MovingBlockEntity::create(id, data, data, false, true));
+            // (a sticky piston that pulls a block advances x / y / z to the cell of that block before the sound below: vanilla
+            // plays "tile.piston.in" there)
+            let (mut sx, mut sy, mut sz) = (x, y, z);
             if id == STICKY_PISTON {
                 let (x2, y2, z2) = (x + DX[d] * 2, y + DY[d] * 2, z + DZ[d] * 2);
                 let mut b = self.get_block(x2, y2, z2);
@@ -230,6 +233,7 @@ impl World {
                         self.set_block_with_metadata(fx, fy, fz, 0, 0, 3);
                     }
                 } else {
+                    (sx, sy, sz) = (fx, fy, fz);
                     self.set_block_with_metadata(fx, fy, fz, MOVING_BLOCK, meta, 3);
                     self.set_moving_block_entity(fx, fy, fz, MovingBlockEntity::create(b, meta, data, false, false));
                     self.set_block_with_metadata(x2, y2, z2, 0, 0, 3);
@@ -239,7 +243,7 @@ impl World {
             }
             // playSound(x + 0.5, y + 0.5, z + 0.5, "tile.piston.in", 0.5F, random.nextFloat() * 0.15F + 0.6F)
             let pitch = self.random.next_float() * 0.15f32 + 0.6f32;
-            self.entity_notify(EntityEvent::Sound { name: "tile.piston.in", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.5f32, pitch, except: None });
+            self.entity_notify(EntityEvent::Sound { name: "tile.piston.in", x: sx as f64 + 0.5, y: sy as f64 + 0.5, z: sz as f64 + 0.5, volume: 0.5f32, pitch, except: None });
         }
         true
     }
@@ -458,8 +462,34 @@ impl World {
                 self.entity_map.insert(id, e);
                 continue;
             }
-            let (damage, fizz) = self.move_entity(e.base_mut(), dx, dy, dz, false);
-            assert!(damage.is_empty() && !fizz, "an entity hurt or put out while a piston moves it is not ported");
+            // Entity.move(dx, dy, dz): a mob's is the living one (fall check, step and swim sounds from its own Random, the hazards)
+            match &mut e {
+                crate::entity::Entity::PathMob(m) => self.living_move_by(&mut m.base, &mut m.living, dx, dy, dz),
+                crate::entity::Entity::Bat(b) => self.living_move_by(&mut b.base, &mut b.living, dx, dy, dz),
+                crate::entity::Entity::Item(it) => {
+                    let (lx, lz) = (it.base.x, it.base.z);
+                    let (damage, fizz) = self.move_entity_ex(&mut it.base, dx, dy, dz, false, true);
+                    self.item_move_after(it, damage, fizz, lx, lz);
+                }
+                crate::entity::Entity::XpOrb(o) => {
+                    let (lx, lz) = (o.base.x, o.base.z);
+                    let (damage, fizz) = self.move_entity_ex(&mut o.base, dx, dy, dz, false, true);
+                    self.orb_move_after(o, damage, fizz, lx, lz);
+                }
+                crate::entity::Entity::Boat(b) => {
+                    b.base.in_water = b.in_water;
+                    let (ops, fizz) = self.move_entity_ex(&mut b.base, dx, dy, dz, false, true);
+                    self.boat_move_after(b, ops, fizz);
+                }
+                crate::entity::Entity::Minecart(m) => {
+                    let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
+                    self.minecart_move_after(m, ops, fizz);
+                }
+                other => {
+                    let (damage, fizz) = self.move_entity(other.base_mut(), dx, dy, dz, false);
+                    assert!(damage.is_empty() && !fizz, "an entity hurt or put out while a piston moves it is not ported");
+                }
+            }
             self.entity_map.insert(id, e);
         }
     }

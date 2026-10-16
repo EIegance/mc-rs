@@ -1439,6 +1439,12 @@ impl Net {
         // look was an `update` each time: the entry is dirty
         let flag_history = std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().fire_flag_history);
         let sneak_changed = !std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().sneak_history).is_empty();
+        // a boat's or minecart's swing / damage entries (17 to 19) that were updated since the last look
+        let touched = match world.entity_map.get_mut(&eid) {
+            Some(Entity::Boat(m)) => std::mem::take(&mut m.synced_touched),
+            Some(Entity::Minecart(m)) => std::mem::take(&mut m.synced_touched),
+            _ => 0,
+        };
         {
             let e = &world.entity_map[&eid];
             let t = self.tracked_mut(nid);
@@ -1455,6 +1461,11 @@ impl Net {
             if sneak_changed {
                 // sneaking was set and cleared since the last look: every change was an update, the entry is dirty
                 t.synced.mark_dirty(0);
+            }
+            for (bit, id) in [(1u8, 17), (2, 18), (4, 19)] {
+                if touched & bit != 0 {
+                    t.synced.mark_dirty(id);
+                }
             }
             if let Entity::PathMob(m) = e {
                 // the flags byte went through changes since: it is dirty even when it is back at the value it had

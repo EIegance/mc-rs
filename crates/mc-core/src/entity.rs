@@ -239,6 +239,10 @@ pub struct EntityBase {
     pub height: f32,
     pub eye_height: f32,
     pub eye_height_sneak_offset: f32,
+    /// `Entity.inWater` as `Entity.move` reads it for `isInWaterOrRain` (the burning check): a boat or a firework rocket copies its own
+    /// flag here before it moves; the other movers of `move_entity_ex` never set `inWater` (an item's and an orb's
+    /// `checkWaterCollisions` is overridden, a minecart and a TNT do not tick `Entity`).
+    pub in_water: bool,
     /// The entity flags `setSneaking` (1), `setSprinting` (3) and `setUsingItem` (4) set (players only).
     pub sneaking: bool,
     pub sprinting: bool,
@@ -330,6 +334,7 @@ impl EntityBase {
             height: 1.8,
             eye_height: 0.0,
             eye_height_sneak_offset: 0.0,
+            in_water: false,
             sneaking: false,
             sprinting: false,
             using_item: false,
@@ -658,6 +663,9 @@ pub struct MinecartEntity {
     pub damaged_timer: i32,
     pub swing_direction: i32,
     pub damage: f32,
+    /// The synced entries (bit 0: 17, bit 1: 18, bit 2: 19) an `update` changed since the tracker last looked, even when the value is
+    /// back where it was (the timer counted down and was set to 10 again in one tick): the data watcher's entry is dirty then.
+    pub synced_touched: u8,
     pub custom_name: Option<String>,
     /// A chest cart's 27 slots, a hopper cart's 5 (`InventoryMinecartEntity`).
     pub items: Vec<Option<crate::item::ItemStack>>,
@@ -740,6 +748,7 @@ impl MinecartEntity {
             damaged_timer: 0,
             swing_direction: 1,
             damage: 0.0,
+            synced_touched: 0,
             custom_name: None,
             items: match variant {
                 1 => vec![None; 27],
@@ -790,6 +799,8 @@ pub struct BoatEntity {
     pub damaged_timer: i32,
     pub swing_direction: i32,
     pub damage: f32,
+    /// As `MinecartEntity::synced_touched`.
+    pub synced_touched: u8,
     pub random: mc_jvm::JavaRandom,
     /// `BoatEntity.empty` (a client's flag: no player rides it; `handleAttachEntity` sets it).
     pub empty: bool,
@@ -819,6 +830,7 @@ impl BoatEntity {
             damaged_timer: 0,
             swing_direction: 1,
             damage: 0.0,
+            synced_touched: 0,
             random: mc_jvm::JavaRandom::new(seed),
             empty: true,
             lerp_steps: 0,

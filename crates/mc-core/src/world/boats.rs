@@ -68,12 +68,57 @@ impl World {
             }
             b.base.on_fire_timer -= 1;
         }
-        assert!(!self.is_in_lava(&b.base), "a boat in lava is not ported");
+        if self.is_in_lava(&b.base) {
+            // takeLavaDamage: LAVA 4 (a boat's takeDamage ignores the source: damage + 40), on fire for 15 seconds (a boat wears
+            // nothing: no fire protection); the fall halves
+            if !b.base.immune_to_fire {
+                self.boat_take_damage(b, 4.0f32, None);
+                if b.base.on_fire_timer < 300 {
+                    b.base.on_fire_timer = 300;
+                }
+            }
+            b.base.fall_distance *= 0.5f32;
+        }
         if b.base.y < -64.0 {
             b.base.removed = true;
         }
         b.base.set_fire_flag(b.base.on_fire_timer > 0);
         b.base.first_tick = false;
+        false
+    }
+
+    /// What `Entity.move` meant for a boat: the rider's fall (a boat has no fall of its own in 1.6.4), cactus and fire hurting it for 1, the
+    /// portals, a burning boat put out by water or rain (`random.fizz` from its own Random). True when its tick ends (the end portal).
+    pub(super) fn boat_move_after(&mut self, b: &mut BoatEntity, ops: Vec<crate::entity::HazardOp>, fizz: bool) -> bool {
+        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall
+        if b.base.landed_fall > 0.0 {
+            if let Some(r) = b.base.rider {
+                self.rider_take_fall_damage(r, b.base.landed_fall);
+            }
+        }
+        for op in ops {
+            match op {
+                crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
+                    self.boat_take_damage(b, 1.0, None);
+                }
+                // PortalBlock.onEntityCollision
+                crate::entity::HazardOp::Portal => b.base.on_portal_block_collision(b.last_x, b.last_z),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
+                    self.queue_end_portal_change(Entity::Boat(b.clone()));
+                    b.base.removed = true;
+                    return true;
+                }
+                other => panic!("a boat meeting {other:?} is not ported"),
+            }
+        }
+        // (`Entity.move` ends with the burning check: the damage of the blocks it touched came first)
+        if fizz {
+            // Entity.move: playSound("random.fizz", 0.7F, 1.6F + (r - r) * 0.4F) at its position less yOffset
+            let pitch = 1.6f32 + (b.random.next_float() - b.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (b.base.x, b.base.y - b.base.eye_height as f64, b.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
         false
     }
 
@@ -88,9 +133,11 @@ impl World {
         self.portal_resume = false;
         if b.damaged_timer > 0 {
             b.damaged_timer -= 1;
+            b.synced_touched |= 1;
         }
         if b.damage > 0.0 {
             b.damage -= 1.0;
+            b.synced_touched |= 4;
         }
         b.last_x = b.base.x;
         b.last_y = b.base.y;
@@ -160,35 +207,10 @@ impl World {
             b.base.velocity_z *= 0.5;
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
+        b.base.in_water = b.in_water;
         let (ops, fizz) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
-        if fizz {
-            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
-            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
-            let pitch = 1.6f32 + (b.random.next_float() - b.random.next_float()) * 0.4f32;
-            let (sx, sy, sz) = (b.base.x, b.base.y - b.base.eye_height as f64, b.base.z);
-            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
-        }
-        // Entity.checkFallDamage -> takeFallDamage: the rider takes the fall (a boat has no fall of its own in 1.6.4)
-        if b.base.landed_fall > 0.0 {
-            if let Some(r) = b.base.rider {
-                self.rider_take_fall_damage(r, b.base.landed_fall);
-            }
-        }
-        for op in ops {
-            match op {
-                crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Fire => {
-                    self.boat_take_damage(b, 1.0, None);
-                }
-                // PortalBlock.onEntityCollision
-                crate::entity::HazardOp::Portal => b.base.on_portal_block_collision(b.last_x, b.last_z),
-                crate::entity::HazardOp::EndPortal => {
-                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
-                    self.queue_end_portal_change(Entity::Boat(b.clone()));
-                    b.base.removed = true;
-                    return;
-                }
-                other => panic!("a boat meeting {other:?} is not ported"),
-            }
+        if self.boat_move_after(b, ops, fizz) {
+            return;
         }
         if !b.base.colliding_horizontally || var23 <= 0.2 {
             b.base.velocity_x *= 0.99f32 as f64;
@@ -231,7 +253,8 @@ impl World {
                 if id == 78 {
                     self.set_block_with_metadata(bx, by, bz, 0, 0, 3);
                 } else if id == 111 {
-                    panic!("a boat breaking a lily pad is not ported");
+                    // World.breakBlock(x, y, z, true): the break event (2001), the drops, the block removed
+                    self.break_block_with_drops(bx, by, bz);
                 }
             }
         }
@@ -315,9 +338,11 @@ impl World {
         b.base.first_tick = false;
         if b.damaged_timer > 0 {
             b.damaged_timer -= 1;
+            b.synced_touched |= 1;
         }
         if b.damage > 0.0 {
             b.damage -= 1.0;
+            b.synced_touched |= 4;
         }
         b.last_x = b.base.x;
         b.last_y = b.base.y;
@@ -539,7 +564,14 @@ impl World {
         }
         if !b.base.removed {
             b.swing_direction = -b.swing_direction;
+            b.synced_touched |= 2;
+            if b.damaged_timer != 10 {
+                b.synced_touched |= 1;
+            }
             b.damaged_timer = 10;
+            if amount * 10.0f32 != 0.0 {
+                b.synced_touched |= 4;
+            }
             b.damage += amount * 10.0f32;
             b.base.damaged = true;
             if creative || b.damage > 40.0f32 {

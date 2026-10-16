@@ -1,0 +1,6 @@
+{"worldboatsurf": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 boatsurf", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatsurf2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 boatsurf2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldboatsurf3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 boatsurf3", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}

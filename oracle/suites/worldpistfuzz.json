@@ -1,0 +1,8 @@
+{"worldpistfuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 pistfuzz", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldpistfuzz2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 pistfuzz2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldpistfuzz3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 pistfuzz3", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldpistfuzz4": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 600 pistfuzz4", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}

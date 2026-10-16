@@ -7,6 +7,8 @@ deleted. Each mutant's `old` is the whole line (grown by its neighbours until it
 
 Usage:
   python -I tools/scripts/mutgen.py REV [-o tests/mutants/D112_shear.py] [--max 40] [--path crates/mc-core/src/...]
+  python -I tools/scripts/mutgen.py LABEL --files --path crates/mc-core/src/world/pistons.rs [--path ...] -o tests/mutants/x.py --max 200
+  (--files: every line of the --path files is a candidate, not a commit's added lines)
   (REV: the slice's commit; the diff is REV^..REV; the mutants apply to the current files, so run it at that commit)
 
 Prints the output path and the count; review the list (drop equivalent ones, add ordering / Random mutants by hand).
@@ -47,6 +49,17 @@ def added_lines(rev, paths):
             if path.endswith(".rs") and "/tests/" not in path:
                 out.append((path, line, l[1:]))
             line += 1
+    return out
+
+
+def file_lines(paths):
+    """Every line of the given files as if it had been added (a mutation run over whole files, not a commit's diff)."""
+    out = []
+    for path in paths:
+        text = (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
+        # (the `#[cfg(test)]` module at the end of a file is skipped)
+        end = next((k for k, l in enumerate(text) if l.startswith("#[cfg(test)]")), len(text))
+        out.extend((path, k + 1, l) for k, l in enumerate(text[:end]))
     return out
 
 
@@ -110,11 +123,12 @@ def main(argv):
     ap.add_argument("-o")
     ap.add_argument("--max", type=int, default=40)
     ap.add_argument("--path", action="append")
+    ap.add_argument("--files", action="store_true", help="mutate every line of the --path files (REV is only a label)")
     a = ap.parse_args(argv)
-    rev = subprocess.run(["git", "rev-parse", "--short", a.rev], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    rev = subprocess.run(["git", "rev-parse", "--short", a.rev], cwd=ROOT, capture_output=True, text=True).stdout.strip() or a.rev
     cands = []
     files = {}
-    for path, lineno, text in added_lines(a.rev, a.path):
+    for path, lineno, text in (file_lines(a.path) if a.files else added_lines(a.rev, a.path)):
         if not text.strip() or SKIP.match(text) or DECL.match(text):
             continue
         if path not in files:

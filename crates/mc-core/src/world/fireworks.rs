@@ -102,6 +102,7 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (`makesSteps()` is true: the step logic only plays a sound for a block under it once `distanceMoved` passes
         // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
+        f.base.in_water = f.in_water;
         let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from

@@ -1,0 +1,8 @@
+{"worldrailpower": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 railpower", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldrailwalk": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 railwalk", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldrailwalk2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 railwalk2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldrailwalk3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 600 railwalk3", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}

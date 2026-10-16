@@ -1,0 +1,12 @@
+{"worldhazfuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 hazfuzz", "boot": true,
+                  "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldhazfuzz2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 300 hazfuzz2", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldhazfuzz3": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 600 hazfuzz3", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldhazfuzz4": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 500 hazfuzz4", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldhazfuzz5": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 500 hazfuzz5", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldhazfuzz6": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 500 hazfuzz6", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"}}

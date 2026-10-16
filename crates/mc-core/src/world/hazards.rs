@@ -266,7 +266,9 @@ impl World {
         // not over `y` (D210: the lintel of a nether portal, 3 blocks over the feet, must not suffocate a player standing in it).
         // Only the walk probe's hand-moved body (`eyes_over_y`) is vanilla's `y + getEyeHeight()` over an eye-high `y`.
         let offset = if p.eyes_over_y || p.living.sleeping { 0.0 } else { p.base.eye_height as f64 };
-        let eyes = p.base.y - offset + p.living.eye_height(&p.base) as f64;
+        // (`ServerPlayerEntity.getEyeHeight()` is the constant 1.62F, not the height * 0.85 = 1.53 of `LivingEntity`: found by the
+        // boat-ride oracle, P16: a rider's head 0.09 under a ceiling block)
+        let eyes = p.base.y - offset + 1.62f32 as f64;
         if p.living.is_alive(&p.base) && !p.living.sleeping && self.is_in_wall_eyes(&p.base, eyes) {
             self.player_take_damage(p, PlayerDamage::InWall, 1.0);
         }

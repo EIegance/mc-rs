@@ -815,23 +815,24 @@ impl World {
             f.base.velocity_x *= 0.7f32 as f64;
             f.base.velocity_z *= 0.7f32 as f64;
             f.base.velocity_y *= -0.5;
-            // MOVING_BLOCK (36): a piston's moving block is not ported (it never exists here)
-            assert!(self.get_block(x, y, z) != 36, "a falling block landing in a moving piston block is not ported");
-            f.base.removed = true;
-            assert!(f.block == 12 || f.block == 13 || f.block == 122 || f.block == 145, "falling block {} landing not ported", f.block);
-            if !f.broke_anvil
-                && self.falling_can_place(f.block, x, y, z)
-                && !self.falling_can_fall_through(x, y - 1, z)
-                && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)
-            {
-                // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound; no block entity data
-                if f.block == 145 {
-                    self.do_event(None, 1022, x, y, z, 0);
+            // (a piston's moving block under it: the block neither lands nor drops, the entity keeps falling on)
+            if self.get_block(x, y, z) != 36 {
+                f.base.removed = true;
+                assert!(f.block == 12 || f.block == 13 || f.block == 122 || f.block == 145, "falling block {} landing not ported", f.block);
+                if !f.broke_anvil
+                    && self.falling_can_place(f.block, x, y, z)
+                    && !self.falling_can_fall_through(x, y - 1, z)
+                    && self.set_block_with_metadata(x, y, z, f.block, f.metadata, 3)
+                {
+                    // FallingBlock.onTickFallingBlockEntity: nothing for sand and gravel; the anvil's landing sound; no block entity data
+                    if f.block == 145 {
+                        self.do_event(None, 1022, x, y, z, 0);
+                    }
+                } else if f.dropping && !f.broke_anvil {
+                    // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0, an anvil its wear
+                    let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
+                    self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
                 }
-            } else if f.dropping && !f.broke_anvil {
-                // dropItem(new ItemStack(block, 1, getDropItemMetadata(metadata)), 0): sand and gravel drop damage 0, an anvil its wear
-                let damage = if f.block == 145 { f.metadata >> 2 } else { 0 };
-                self.entity_drop_stack(&f.base, ItemStack::new(f.block, 1, damage), 0.0);
             }
         } else if f.falling_ticks > 100 && !(1..=256).contains(&y) || f.falling_ticks > 600 {
             if f.dropping {
@@ -890,7 +891,7 @@ impl World {
         Self::entity_check_fall(e, m.dy);
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
-        let r = self.move_tail(e, false, 0);
+        let r = self.move_tail(e, e.in_water, 0);
         assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity but an item touching a nether portal is not ported");
         r
     }
@@ -1058,17 +1059,33 @@ impl World {
     /// is the caller's) and whether a burning entity was put out by water (`in_water`: the flag `baseTick` keeps) or
     /// rain (its fizz draws two floats).
     pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool, fire_protection: i32) -> (Vec<crate::entity::HazardOp>, bool) {
+        let (damage, contact, wet) = self.move_tail_collide(e, in_water);
+        let fizz = Self::move_tail_fire(e, contact, wet, fire_protection);
+        (damage, fizz)
+    }
+
+    /// The first half of [`World::move_tail`]: the block collisions and the damage of touching fire (`takeFireDamage(1)`: cactus 1, fire 1
+    /// for the caller to take), then whether the entity touches a fire source and whether it is in water or rain. The caller takes the
+    /// damage - a mob that dies of it drops what its fire timer says *now*, before [`World::move_tail_fire`] runs - and then calls that.
+    pub(super) fn move_tail_collide(&mut self, e: &mut EntityBase, in_water: bool) -> (Vec<crate::entity::HazardOp>, bool, bool) {
         let mut damage = Vec::new();
         self.check_block_collisions(e, &mut damage);
         // fire: isInWaterOrRain (inWater is only updated by baseTick), takeFireDamage changes nothing on these
         let wet = in_water
             || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z))
             || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
-        if self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001)) {
+        let contact = self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001));
+        if contact && !e.immune_to_fire {
             // takeFireDamage(1)
-            if !e.immune_to_fire {
-                damage.push(crate::entity::HazardOp::Fire);
-            }
+            damage.push(crate::entity::HazardOp::Fire);
+        }
+        (damage, contact, wet)
+    }
+
+    /// The second half of [`World::move_tail`]: the fire timer (`contact`: a fire source is touched) and the fizz of a burning entity in
+    /// water or rain.
+    pub(super) fn move_tail_fire(e: &mut EntityBase, contact: bool, wet: bool, fire_protection: i32) -> bool {
+        if contact {
             if !wet {
                 e.on_fire_timer += 1;
                 if e.on_fire_timer == 0 {
@@ -1087,7 +1104,7 @@ impl World {
             e.on_fire_timer = -e.safe_on_fire_time;
             fizz = true;
         }
-        (damage, fizz)
+        fizz
     }
 
     /// `World.getBlockCollisions(box)`: as `getCollisions` without entities (a boat's box is not in it).
