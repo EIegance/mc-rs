@@ -112,8 +112,13 @@ impl Net {
             return Err(CmdErr::usage("commands.defaultgamemode.usage"));
         }
         let mode = Self::parse_game_mode(&args[0])?;
-        // MinecraftServer.setDefaultGameMode: every world's data; new players start in it
-        self.default_game_mode = mode;
+        // MinecraftServer.setDefaultGameMode: every world's data; new players start in it. (`IntegratedServer.setDefaultGameMode`
+        // gives it to the player manager only: level.dat keeps its GameType, the next login takes the manager's mode.)
+        if self.dedicated {
+            self.default_game_mode = mode;
+        } else {
+            self.pm_default_game_mode = Some(mode);
+        }
         if self.force_game_mode {
             let tick = self.ticks;
             for i in 0..self.players.len() {
@@ -150,13 +155,8 @@ impl Net {
         } else {
             Self::parse_int_range(a, 0, 3)?
         };
-        // MinecraftServer.setDifficulty: every world (a hardcore one stays hard)
-        let hardcore = self.hardcore;
-        let value = if hardcore { 3 } else { d };
-        world.difficulty = value;
-        for o in self.others.iter_mut() {
-            o.world.difficulty = value;
-        }
+        // MinecraftServer.setDifficulty: every world (a hardcore one stays hard; single-player: monsters unless peaceful)
+        self.set_difficulty(world, d);
         self.send_success(src, 0, "commands.difficulty.success", vec![Tx::key(NAMES[d as usize])]);
         Ok(())
     }

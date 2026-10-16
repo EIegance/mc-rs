@@ -60,10 +60,22 @@ impl Host {
     /// lists, commands' English text, ... - the shell's part) and write the first save. The `Err` is a message for stderr after
     /// which the shell stops (a level.dat that is not an Anvil one).
     pub fn open(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel)) -> Result<Host, String> {
+        Self::open_impl(cfg, setup, false)
+    }
+
+    /// [`Host::open`] for an integrated server (`IntegratedServer.init` / `loadWorld`): no save at the start (the client's
+    /// `startGame` made the level.dat of a new world; a world that was loaded is written when the game first saves it, so the
+    /// `Player` data level.dat holds stays until the owner has been saved).
+    pub fn open_integrated(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel)) -> Result<Host, String> {
+        Self::open_impl(cfg, setup, true)
+    }
+
+    fn open_impl(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel), integrated: bool) -> Result<Host, String> {
         let dir = cfg.dir.clone();
         let dat = std::fs::read(dir.join("level.dat")).ok();
         let old = std::fs::read(dir.join("level.dat_old")).ok();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
+        let mut player_data = None;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
                 // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
@@ -85,6 +97,8 @@ impl Host {
                 load_villages(&mut world, &dir);
                 load_scoreboard(&mut world, &dir);
                 load_maps(&mut world, &dir);
+                // (`WorldData.playerData`: the `Player` compound of level.dat, for an integrated server's owner)
+                player_data = data.player.clone();
                 // GameRules (level.dat)
                 for (k, v) in &data.game_rules {
                     world.game_rules.set(&k.to_string_lossy(), &v.to_string_lossy());
@@ -138,14 +152,7 @@ impl Host {
         world.init_weather_and_darkness();
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
-        if level.hardcore {
-            world.difficulty = 3;
-            world.set_allowed_mob_spawns(true, true);
-        } else {
-            world.difficulty = cfg.difficulty;
-            world.set_allowed_mob_spawns(cfg.monsters, cfg.spawn_animals);
-        }
-        world.pvp = cfg.pvp;
+        apply_world_rules(&mut world, &cfg, level.hardcore);
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
         // the Nether: its Randoms are unseeded in the original
         server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
@@ -162,9 +169,13 @@ impl Host {
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
             server.net().test_panic_tick = v.parse().ok();
         }
+        server.net().sp_player_data = player_data;
+        server.net().generator_key = level.generator_name.clone();
         setup(server.net(), &level);
         std::fs::create_dir_all(&dir).expect("the world directory");
-        write_world(&mut server, &dir, &level);
+        if !integrated || dat.is_none() && old.is_none() {
+            write_world(&mut server, &dir, &level);
+        }
         Ok(Host { server, level, dir, files: cfg.files })
     }
 
@@ -217,7 +228,14 @@ impl Host {
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
-        self.level.game_type = self.server.net().default_game_mode;
+        // (`deleteWorldAndStop` set `stopping`: `saveWorlds` does nothing from then on)
+        if self.server.net().delete_world_requested {
+            return;
+        }
+        // (a dedicated server's `/defaultgamemode` changed the level's data; an integrated server's did not)
+        if self.server.net().dedicated {
+            self.level.game_type = self.server.net().default_game_mode;
+        }
         write_world(&mut self.server, &self.dir, &self.level);
     }
 
@@ -251,6 +269,19 @@ impl Host {
     }
 }
 
+/// What `MinecraftServer.setDifficulty` and the server's settings give the overworld at the start: a hardcore world is difficulty 3 with
+/// every spawn allowed; else `cfg.difficulty` with `setAllowedMobSpawns(monsters, animals)`; and `pvp`.
+pub fn apply_world_rules(world: &mut World, cfg: &HostConfig, hardcore: bool) {
+    if hardcore {
+        world.difficulty = 3;
+        world.set_allowed_mob_spawns(true, true);
+    } else {
+        world.difficulty = cfg.difficulty;
+        world.set_allowed_mob_spawns(cfg.monsters, cfg.spawn_animals);
+    }
+    world.pvp = cfg.pvp;
+}
+
 pub fn generator_type(name: &str) -> WorldGeneratorType {
     match name {
         "largeBiomes" => WorldGeneratorType::LargeBiomes,
@@ -279,7 +310,9 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
     // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
     let mut stamped = level.clone();
     stamped.last_played = now_millis();
-    write_level_dat(dir, &server.world.level_dat(&stamped));
+    // (`ServerWorld.saveData`: `storage.saveData(data, playerManager.getSingleplayerData())`: the integrated server's owner)
+    let player = server.net().sp_save.clone();
+    write_level_dat(dir, &server.world.level_dat_with_player(&stamped, player.as_ref()));
 }
 
 /// `System.currentTimeMillis()`.

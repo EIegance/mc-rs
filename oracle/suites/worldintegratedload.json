@@ -1,0 +1,2 @@
+{"worldintegratedload": {"level-seed": "3", "level-type": "DEFAULT", "mode": "load", "boot": true, "client": true,
+                         "main": "oracle.IntegratedProbe", "spawn-animals": "true", "spawn-monsters": "true"}}

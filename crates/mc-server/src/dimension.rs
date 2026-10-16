@@ -12,7 +12,7 @@ use crate::handler::with_player;
 use crate::Net;
 use mc_core::entity::{Entity, PlayerEntity};
 use mc_core::world::World;
-use mc_net::packets::{GameMode, PlayerRespawn, GEN_DEFAULT};
+use mc_net::packets::{GameMode, PlayerRespawn};
 
 impl Net {
     /// Whether the player's base tick would call `changeDimension` this tick (see `World::portal_step`).
@@ -106,7 +106,7 @@ impl Net {
             _ => unreachable!(),
         };
         // (the difficulty is the old world's; the height `getHeight()` is 256 in every dimension)
-        self.send(idx, tick, &PlayerRespawn { dimension: to, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(game_mode)), generatorType: Some(GEN_DEFAULT) });
+        self.send(idx, tick, &PlayerRespawn { dimension: to, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(game_mode)), generatorType: Some(self.generator_type()) });
         // removeEntityNow(player) in the old world (the trackers forget it, the others are told), and onChangedDimension's
         // first half: the old chunk map lets go of the player
         self.carry_tracking = true;

@@ -173,6 +173,10 @@ impl Net {
 
     /// `PlayerManager.canLogin(address, name)`: the reason a player may not log in (a ban, the white list, an IP ban), or None.
     pub fn can_login(&self, ip: &str, name: &str) -> Option<String> {
+        // IntegratedPlayerManager.canLogin: the owner's own name is taken (a LAN guest may not use it)
+        if self.singleplayer && name.eq_ignore_ascii_case(&self.single_user) {
+            return Some("That name is already taken.".to_string());
+        }
         if self.bans.is_banned(name) {
             let e = self.bans.bans.get(&JString::from(name.to_lowercase().as_str()))?;
             return Some(format!("You are banned from this server!

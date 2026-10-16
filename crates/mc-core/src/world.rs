@@ -634,6 +634,9 @@ pub struct World {
     pub last_player_death: Option<(&'static str, Option<&'static str>)>,
     /// `server.properties` `pvp` (default true): `MinecraftServer.isPvpEnabled()`, `ServerPlayerEntity.canAttack`.
     pub pvp: bool,
+    /// `MinecraftServer.isDedicated()` (an integrated server is not): `ServerPlayerEntity.takeDamage` lets a fall hurt a player in
+    /// its first 60 ticks only on a dedicated server with pvp on.
+    pub dedicated: bool,
     /// `World.randomTickLCG` (unseeded in vanilla: `new Random().nextInt()`).
     pub random_tick_lcg: i32,
     /// `World.ambientSoundCooldown` (unseeded in vanilla: `random.nextInt(12000)` at construction).
@@ -866,6 +869,7 @@ impl World {
             pickup_snapshots: Vec::new(),
             last_player_death: None,
             pvp: true,
+            dedicated: true,
             random_tick_lcg: 0,
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),

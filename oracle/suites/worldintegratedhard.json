@@ -1,0 +1,2 @@
+{"worldintegratedhard": {"level-seed": "3", "level-type": "DEFAULT", "mode": "hard", "boot": true, "client": true,
+                         "main": "oracle.IntegratedProbe", "spawn-animals": "true", "spawn-monsters": "true"}}

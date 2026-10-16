@@ -316,6 +316,26 @@ def compile_server_probe():
     return os.pathsep.join([str(probe), str(s.GAME / "server.jar")])
 
 
+def compile_client_world_probe():
+    """The server probe sources (oracle/java/server-src, ServerProbe's helpers and the integrated probe included) compiled against
+    the CLIENT jar, for the suites with "client": true: `IntegratedServer` exists only there (the client jar holds every server
+    class too, under the same names). Run with the client jar behind the probe's."""
+    if not NAMED.exists():
+        raise SystemExit(f"{NAMED} missing: run tools/scripts/setup_reference.py first")
+    out = BUILD / "client-world"
+    s.clear_dir(out)
+    classes = out / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    nested_tiny()
+    libs = [str(p) for p in s.library_jars()]
+    srcs = [str(p) for p in [*SERVER_SRC.rglob("*.java"), *COMMON_SRC.rglob("*.java")]]
+    subprocess.run([str(s.JDK8 / "bin" / "javac"), "-encoding", "UTF-8", "-nowarn",
+                    "-cp", os.pathsep.join([str(NAMED), *libs]), "-d", str(classes), *srcs], check=True)
+    probe = out / "probe-official.jar"
+    remap_to_official(classes, [str(NAMED), *libs], probe)
+    return os.pathsep.join([str(probe), str(s.GAME / "client.jar"), *libs])
+
+
 BOOT_SRC = ORACLE / "java" / "boot"
 
 
@@ -358,7 +378,7 @@ def capture_world(cp, out_dir, suite):
     work = BUILD / "worlds" / f"{suite}-{out_dir.name}"
     s.clear_dir(work)
     work.mkdir(parents=True, exist_ok=True)
-    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid", "stream", "gzip", "test-ticks")}}
+    props = {**SERVER_PROPERTIES, **{k: v for k, v in WORLDS[suite].items() if k not in ("mode", "boot", "heap", "uuid", "stream", "gzip", "test-ticks", "client", "main")}}
     (work / "server.properties").write_text("".join(f"{k}={v}" + chr(10) for k, v in props.items()), encoding="latin-1")
     out_dir.mkdir(parents=True, exist_ok=True)
     # "gzip": the golden is gzip-framed (<suite>.golden.gz; mc_golden reads either)
@@ -375,7 +395,7 @@ def capture_world(cp, out_dir, suite):
     # the suite's test only: how many of the captured ticks the everyday run compares)
     stream = ["-Doracle.stream=1"] if WORLDS[suite].get("stream") else []
     subprocess.run([str(s.JDK8 / "bin" / "java"), f"-Xmx{heap}", *boot, *stream, f"-Doracle.mappings={NESTED_TINY}", "-cp", cp,
-                    "oracle.ServerProbe", str(golden), *mode],
+                    WORLDS[suite].get("main", "oracle.ServerProbe"), str(golden), *mode],
                    cwd=work, check=True, stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     # a plain capture replaces an older copy compressed to save disk (tools/scripts/golden_gz.py)
     stale = golden.with_name(golden.name + ".gz")
@@ -433,15 +453,17 @@ def main(argv):
         first.update(capture(cp, GOLDEN, others))
         second.update(capture(cp, BUILD / "rerun", others))
     if worlds or not argv:
-        scp = compile_server_probe()
         todo = worlds or list(WORLDS)
+        # suites with "client": true run against the client jar (integrated server), the others against the server jar
+        scp = compile_server_probe() if any(not WORLDS[w].get("client") for w in todo) else None
+        ccp = compile_client_world_probe() if any(WORLDS[w].get("client") for w in todo) else None
         if any(WORLDS[w].get("boot") for w in todo):
             compile_boot()
         if any(WORLDS[w].get("uuid") for w in todo):
             compile_boot_uuid()
         # each suite and its rerun are independent processes (own directories, ephemeral loopback ports)
         with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-            futs = {(w, which): ex.submit(capture_world, scp, GOLDEN if which == 0 else BUILD / "rerun", w)
+            futs = {(w, which): ex.submit(capture_world, ccp if WORLDS[w].get("client") else scp, GOLDEN if which == 0 else BUILD / "rerun", w)
                     for w in todo for which in (0, 1)}
             # a suite whose two runs have both finished is compared right away: the rerun copy (as big as the golden,
             # gigabytes for the soak) is deleted when the hashes match and kept when they differ (D1: disk guard)

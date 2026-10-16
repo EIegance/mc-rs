@@ -97,6 +97,12 @@ public class ChunkIo implements Runnable {
     }
 
     public void waitUntilFinished() throws InterruptedException {
+        // a caller that waits for the queue while the probe's gate is shut (the integrated probe's shutdown between two sessions) opens it:
+        // everything was registered before this call, on the server thread, with this thread parked
+        String gate = System.getProperty("oracle.iogate");
+        if (gate != null && gate.startsWith("closed:")) {
+            System.setProperty("oracle.iogate", "open:w" + gate.substring(7));
+        }
         this.waiting = true;
         while (this.registered != this.completed) {
             Thread.sleep(10L);
