@@ -443,7 +443,7 @@ def main(argv):
             # gigabytes for the soak) is deleted when the hashes match and kept when they differ (D1: disk guard)
             by_future = {f: k for k, f in futs.items()}
             finished = set()
-            for f in concurrent.futures.as_completed(futs):
+            for f in concurrent.futures.as_completed(list(futs.values())):
                 w = by_future[f][0]
                 finished.add(by_future[f])
                 if (w, 0) in finished and (w, 1) in finished:
