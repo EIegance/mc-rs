@@ -981,7 +981,7 @@ def scenario_pvp(run):
     knocks the victim out of the crosshair, so the attacker walks up to it again before each of the next two (a fixed look and no walk
     let the later punches miss, on the original server too)."""
     victim, attacker = "McVictim", "McAttacker"
-    b = run.spawn(victim, "|".join(["untilhurt", "wait:100", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
+    b = run.spawn(victim, "|".join(["untilhurt", "wait:150", "dump:victim", "quit"]), "pvp-b.log", game="game-b")
     run.check(wait_login(run, victim), f"{victim}: the client is in")
     steps = ["untilentity:" + victim, "goto:" + victim, "wait:20", "dump:before"]
     for _ in range(3):

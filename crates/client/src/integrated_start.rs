@@ -133,6 +133,9 @@ impl App {
         }
         if i.remote.is_none() {
             if i.pipe.is_finished() {
+                if let Some(message) = i.pipe.error().filter(|m| i.pipe.crashed() && !m.contains("not ported")) {
+                    self.game_crashed(&message);
+                }
                 let reason = i.pipe.error().unwrap_or_else(|| "The integrated server ended before the game started.".into());
                 self.stop_integrated();
                 let screen = DisconnectedScreen::new("disconnect.lost", "disconnect.genericReason".into(), Some(vec![reason]));
@@ -172,6 +175,32 @@ impl App {
                 self.handle(Action::Replace(Box::new(DisconnectedScreen::new(title, reason, args))), event_loop);
             }
         }
+    }
+
+    /// `Minecraft.gameCrashed(report)` after `integratedServerCrashed`: the server thread threw (`MinecraftServer.run` already wrote its
+    /// `crash-reports/crash-DATE-server.txt` and `shutdown()` saved the players and the worlds), the client's main loop sees `crashed`,
+    /// prints the report, writes `crash-reports/crash-DATE-client.txt` in the game directory and ends the program (`System.exit(-1)`,
+    /// `-2` when the report could not be saved). There is no way back to the title screen. A panic that says "not ported" is not this:
+    /// it is a gap of this port and shows as a lost connection ([`crate::net_client::Failure::from_closed`]).
+    pub(crate) fn game_crashed(&mut self, message: &str) -> ! {
+        self.stop_integrated();
+        let record = mc_server::crash::last_panic().filter(|r| r.message == message).unwrap_or(mc_server::crash::PanicRecord { message: message.to_string(), ..Default::default() });
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let text = mc_server::crash::crash_report_text(secs, "Exception in server tick loop", &record, -1);
+        println!("{text}");
+        let dir = self.game_dir.join("crash-reports");
+        let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
+        let code = match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
+            Ok(()) => {
+                println!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+                -1
+            }
+            Err(_) => {
+                println!("#@?@# Game crashed! Crash report could not be saved. #@?@#");
+                -2
+            }
+        };
+        std::process::exit(code)
     }
 
     /// `Minecraft.setWorld(null)` for the server: stops it and waits for its thread. The game (and with it the connection's quit packet)

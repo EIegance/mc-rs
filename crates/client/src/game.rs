@@ -1167,9 +1167,11 @@ impl Game {
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
             // (the sandbox's Ctrl sprint key is not vanilla: a server game sprints by the double tap of forward only)
             let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: false };
-            // D210: the scripted check of a server game (`MC_SANDBOX_PLAY=d210:remote`, see play_d210.rs)
-            if std::env::var("MC_SANDBOX_PLAY").is_ok_and(|m| m == "d210:remote") {
-                self.scripted_play("d210:remote");
+            // D210: the scripted checks of a server game (`MC_REMOTE_PLAY=d210:remote|place|throw`, also `MC_SANDBOX_PLAY=d210:remote` for
+            // a game on `mc_serve`; the single-player game is a server game as well, see play_d210.rs)
+            let remote_play = std::env::var("MC_REMOTE_PLAY").ok().or_else(|| std::env::var("MC_SANDBOX_PLAY").ok().filter(|m| m == "d210:remote"));
+            if let Some(mode) = remote_play.filter(|m| m.starts_with("d210:")) {
+                self.scripted_play(&mode);
             }
             // (the integrated server's game behind a pausing screen: `ClientWorld.tick` - the connection, the entities - is
             // `if (!paused)`; the server thread does not tick either)

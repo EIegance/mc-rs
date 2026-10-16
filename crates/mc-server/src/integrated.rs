@@ -54,6 +54,9 @@ struct Shared {
     stage: Mutex<Option<String>>,
     /// Why the server ended abnormally (a failed open, a crash): the client's disconnect screen shows it.
     error: Mutex<Option<String>>,
+    /// `error` is an exception of the server thread (`MinecraftServer.run`'s `catch (Throwable)`: `onServerCrashed`), not a world that
+    /// could not be opened.
+    crashed: AtomicBool,
     /// The client's "Open to LAN" (`IntegratedServer.publish(mode, allowCommands)` is a call on the client thread in vanilla): the
     /// request waits for the server thread's next pass (it is served while the game is paused too), the answer is the port or none.
     publish_request: Mutex<Option<(i32, bool)>>,
@@ -158,12 +161,24 @@ impl MemoryPipe {
         lock(&self.0.error).clone()
     }
 
+    /// Client: the server thread ended with an exception (`MinecraftServer.onServerCrashed`: `Minecraft.integratedServerCrashed`), not
+    /// because the world could not be opened.
+    pub fn crashed(&self) -> bool {
+        self.0.crashed.load(Ordering::SeqCst)
+    }
+
     fn set_stage(&self, stage: Option<&str>) {
         *lock(&self.0.stage) = stage.map(str::to_string);
     }
 
     fn fail(&self, message: String) {
         *lock(&self.0.error) = Some(message);
+    }
+
+    /// `fail` for an exception of the thread (a panic).
+    fn fail_crash(&self, message: String) {
+        self.0.crashed.store(true, Ordering::SeqCst);
+        self.fail(message);
     }
 
     fn take_publish(&self) -> Option<(i32, bool)> {
@@ -641,7 +656,7 @@ impl IntegratedServer {
             Err(payload) => {
                 let message = crate::crash::payload_message(&*payload);
                 self.host.crash(payload);
-                self.link.pipe.fail(message.clone());
+                self.link.pipe.fail_crash(message.clone());
                 // (what the world still had for the client)
                 let Self { host, link, .. } = self;
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.flush(&mut host.server)));
@@ -684,7 +699,7 @@ impl IntegratedServer {
                     Err(payload) => {
                         let message = crate::crash::payload_message(&*payload);
                         pipe.set_stage(None);
-                        pipe.fail(message.clone());
+                        pipe.fail_crash(message.clone());
                         Err(message)
                     }
                 }
@@ -1407,6 +1422,8 @@ mod tests {
         let pipe = handle.pipe.clone();
         let err = handle.join().unwrap_err();
         assert!(err.contains("world directory"), "{err}");
+        // (an exception of the thread, as vanilla's `MinecraftServer.run` catches it: the client's `crashed`)
+        assert!(pipe.crashed());
         assert!(pipe.is_finished());
         assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(!pipe.is_ready());
@@ -1435,8 +1452,12 @@ mod tests {
         let mut cfg = config(&tmp.0);
         cfg.setup = Some(Box::new(|net, _| net.test_panic_tick = Some(3)));
         let handle = IntegratedServer::spawn(cfg);
+        let pipe = handle.pipe.clone();
         let err = handle.join().unwrap_err();
         assert!(err.contains("tick 3 panics"), "{err}");
+        // `MinecraftServer.onServerCrashed` -> `Minecraft.integratedServerCrashed`: the client's game crashes (it exits)
+        assert!(pipe.crashed());
+        assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
         assert!(tmp.0.join("crash-reports").is_dir(), "the crash report");
         assert!(tmp.0.join("world").join("level.dat").exists());
     }

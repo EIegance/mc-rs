@@ -30,6 +30,8 @@ impl Raw {
 
 /// The prefix of `Connection.closed` when the integrated server ended with an error (its message follows).
 pub const SERVER_ERROR: &str = "integrated server: ";
+/// The prefix when the integrated server's thread panicked (`MinecraftServer.run`'s `catch (Throwable)`; the message follows).
+pub const SERVER_CRASH: &str = "integrated server crashed: ";
 
 /// Why [`Connection::open`] failed.
 #[derive(Debug)]
@@ -181,6 +183,7 @@ impl Connection {
                 if gone {
                     // a server that ended with an error (a failed open, a crash) says why; else `LocalConnection`'s close
                     self.closed = Some(match pipe.error() {
+                        Some(message) if pipe.crashed() => format!("{SERVER_CRASH}{message}"),
                         Some(message) => format!("{SERVER_ERROR}{message}"),
                         None => "End of stream".into(),
                     });

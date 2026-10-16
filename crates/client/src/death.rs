@@ -38,8 +38,9 @@ impl Screen for DeathScreen {
 
     fn tick(&mut self, ctx: &mut Ctx) {
         self.ticks_since_death += 1;
-        // `MC_SANDBOX_RESPAWN=1`: Respawn is pressed by script 5 ticks after the buttons come on (screenshots)
-        if self.ticks_since_death == 25 && std::env::var("MC_SANDBOX_RESPAWN").is_ok() {
+        // `MC_SANDBOX_RESPAWN=1` / `MC_AUTO_RESPAWN=1` (test runs, not vanilla): Respawn is pressed by script 5 ticks after the buttons
+        // come on (screenshots, the soak)
+        if self.ticks_since_death == 25 && (std::env::var("MC_SANDBOX_RESPAWN").is_ok() || std::env::var("MC_AUTO_RESPAWN").is_ok()) {
             ctx.respawn = true;
             ctx.pending = Some(Action::ResumeGame);
         }

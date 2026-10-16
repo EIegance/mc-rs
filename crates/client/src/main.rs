@@ -480,8 +480,9 @@ struct App {
     /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
     /// (like a `--do shot:` step, which only server games have), in order.
     shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
-    /// `--integrated DIR`: single-player goes through the integrated server (`Minecraft.startGame`) instead of the sandbox; the world
-    /// of DIR opens at start, the single-player menu's worlds as well. (The sandbox stays the default until the switch.)
+    /// Single-player goes through the integrated server (`Minecraft.startGame`): the default. `--sandbox` (or an `MC_SANDBOX_*` demo mode)
+    /// keeps the legacy sandbox (D58b) for one release. `--integrated DIR` opens the world of DIR at start (the single-player menu's
+    /// worlds go through the server either way).
     integrated_mode: bool,
     integrated_open: Option<PathBuf>,
     /// `Minecraft.server` and the connection being made to it.
@@ -624,7 +625,8 @@ impl App {
                     worlds::WorldStart::Create(settings) => {
                         // `startGame(folder, name, settings)` for a new world: the folder is generated and saved first (the spawn area,
                         // `level.dat` with the settings), then the integrated server opens it like any save
-                        let title = ctx.lang.translate("menu.generatingLevel");
+                        // (vanilla shows `menu.loadingLevel` for a new world as well: `menu.generatingLevel` is never used)
+                        let title = ctx.lang.translate("menu.loadingLevel");
                         let saves = worlds::saves_dir(ctx);
                         self.integrated_create = Some((saves.join(&settings.folder), settings.name.clone()));
                         self.loading = Some(world_load::start_create_only(saves, settings));
@@ -673,6 +675,7 @@ impl App {
                 self.handle(Action::Open(Box::new(screen)), event_loop);
             }
             Action::JoinRemote(remote, info) => self.join_remote(remote, info),
+            Action::LeftRemote(net_client::Failure::Crashed(message)) => self.game_crashed(&message),
             Action::LeftRemote(failure) => {
                 // handleDisconnect / onDisconnect: the world goes, then the message over the server list over the title
                 self.leave_world();
@@ -1758,18 +1761,22 @@ impl App {
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
-                // new:<seed>: Create New World with default settings and this seed
+                // new:<seed>[:cheats]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
                 let saves = worlds::saves_dir(ctx);
-                let folder = format!("Preview {}", &o[4..]);
+                let (seed, cheats) = match o[4..].strip_suffix(":cheats") {
+                    Some(seed) => (seed, true),
+                    None => (&o[4..], false),
+                };
+                let folder = format!("Preview {seed}");
                 let _ = std::fs::remove_dir_all(saves.join(&folder));
                 Action::StartWorld(worlds::WorldStart::Create(worlds::CreateSettings {
                     folder: folder.clone(),
                     name: folder,
-                    seed: o[4..].parse().unwrap_or(0),
+                    seed: seed.parse().unwrap_or(0),
                     game_type: 0,
                     hardcore: false,
                     structures: true,
-                    allow_commands: false,
+                    allow_commands: cheats,
                     bonus_chest: false,
                     generator: 0,
                     generator_options: String::new(),
@@ -2203,7 +2210,7 @@ fn main() {
     let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok(),
+        _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok() || std::env::var("MC_REMOTE_PLAY").is_ok(),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     let setup = skins::Setup {
@@ -2212,6 +2219,14 @@ fn main() {
         cape: arg("--cape").map(PathBuf::from),
         pack: arg("--resourcepack").map(PathBuf::from),
     };
+    // The legacy sandbox: `--sandbox`, or one of the `MC_SANDBOX_*` demo / script modes or `--gui` container demos (they build things in
+    // the sandbox's own world and drive its body; `--gui chat` is for server games)
+    let sandbox = args.iter().any(|a| a == "--sandbox")
+        || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("MC_SANDBOX_"))
+        || arg("--gui").is_some_and(|g| !g.starts_with("chat"));
+    if sandbox {
+        eprintln!("[client] single-player runs in the legacy sandbox (--sandbox / MC_SANDBOX_* / --gui), not on the integrated server");
+    }
     let mut app = App {
         jar: jar.into(),
         setup,
@@ -2241,7 +2256,14 @@ fn main() {
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         connect: arg("--connect"),
         say: arg("--say"),
-        script: arg("--do").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
+        // (`--do @FILE`: the steps are in a file, separated by `|` or lines: a long script does not fit the command line)
+        script: arg("--do")
+            .map(|d| match d.strip_prefix('@') {
+                Some(file) => std::fs::read_to_string(file).unwrap_or_else(|e| fatal(&format!("{file}: {e}"))),
+                None => d,
+            })
+            .map(|d| d.split(['|', '\n']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default(),
         script_wait: 0,
         script_shot: None,
         walk: arg("--walk").and_then(|n| n.parse().ok()),
@@ -2251,8 +2273,8 @@ fn main() {
         last_sync: None,
         bg,
         paused: false,
-        integrated_mode: arg("--integrated").is_some(),
-        // (`--integrated` alone: the mode only, the single-player menu or `--open play:FOLDER` starts the world)
+        integrated_mode: !sandbox,
+        // (`--integrated` alone: the default mode, the single-player menu or `--open play:FOLDER` starts the world)
         integrated_open: arg("--integrated").filter(|v| !v.starts_with("--")).map(PathBuf::from),
         integrated: None,
         integrated_create: None,

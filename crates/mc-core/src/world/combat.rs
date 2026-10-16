@@ -335,7 +335,8 @@ impl World {
             self.player_start_riding(p, Some(target));
             return;
         }
-        assert!(held != Some(383), "spawn eggs on mobs are not ported");
+        // (a spawn egg on a mob does nothing here: `SpawnEggItem` does not override `Item.interact`, which is false; the use in the air that
+        // follows spawns the mob)
         // the held item's interact(player, living): SaddleItem on a pig (true for any pig). In creative it works on a
         // copy of the stack, so nothing is used up.
         if kind == MobKind::Pig && held == Some(329) {
