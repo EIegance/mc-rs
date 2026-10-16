@@ -9,7 +9,7 @@
 
 use mc_core::entity::PlayerEntity;
 use mc_core::item::ItemStack;
-use mc_core::world::World;
+use mc_core::world::{EntityEvent, World};
 
 /// `SwordItem` ids: a creative player cannot break blocks with a sword in hand.
 const SWORDS: [i32; 5] = [267, 268, 272, 276, 283];
@@ -77,8 +77,10 @@ impl Mining {
         (x, y, z) == self.target && same_tool
     }
 
-    /// `World.extinguishFire(player, x, y, z, face)`: the fire next to the clicked face is put out.
-    fn extinguish_fire(w: &mut World, mut x: i32, mut y: i32, mut z: i32, face: usize) -> bool {
+    /// `World.extinguishFire(player, x, y, z, face)`: the fire next to the clicked face is put out, with world event 1004 (the
+    /// fizz) as the server's broadcast makes it. `local`: the client's own `instaMineBlock` (creative) makes the same event
+    /// first, so the creative player hears two fizzes, as in the original's single player.
+    fn extinguish_fire(w: &mut World, mut x: i32, mut y: i32, mut z: i32, face: usize, local: bool) -> bool {
         match face {
             0 => y -= 1,
             1 => y += 1,
@@ -89,7 +91,12 @@ impl Mining {
             _ => {}
         }
         if w.get_block(x, y, z) == 51 {
-            // (the fizz sound event 1004 is the client's)
+            if local {
+                // `doEvent(player, 1004, ...)` on the client: the fizz is played here
+                w.entity_notify(EntityEvent::WorldEvent { event: 1004, x, y, z, data: 0, except: None });
+            }
+            // the server's `doEvent(null, 1004, ...)`: every player hears it
+            w.entity_notify(EntityEvent::WorldEvent { event: 1004, x, y, z, data: 0, except: None });
             w.set_block_with_metadata(x, y, z, 0, 0, 3);
             true
         } else {
@@ -159,13 +166,13 @@ impl Mining {
         face: usize,
     ) {
         if creative {
-            if !Self::extinguish_fire(w, x, y, z, face) {
+            if !Self::extinguish_fire(w, x, y, z, face, true) {
                 self.finish(w, b, creative, x, y, z);
             }
             self.cooldown = 5;
         } else if !self.is_mining || !self.is_mining_at(b, x, y, z) {
             // (the server: a block being mined is abandoned, the new one starts and puts out a fire beside it)
-            Self::extinguish_fire(w, x, y, z, face);
+            Self::extinguish_fire(w, x, y, z, face, false);
             let id = w.get_block(x, y, z);
             if id > 0 && self.progress == 0.0 {
                 w.player_start_mining(b, x, y, z);
@@ -211,7 +218,7 @@ impl Mining {
             self.cooldown -= 1;
         } else if creative {
             self.cooldown = 5;
-            if !Self::extinguish_fire(w, x, y, z, face) {
+            if !Self::extinguish_fire(w, x, y, z, face, true) {
                 self.finish(w, b, creative, x, y, z);
             }
         } else if self.is_mining_at(b, x, y, z) {
@@ -419,5 +426,25 @@ mod tests {
         assert_eq!(broke_at, vec![5, 11]); // after a break the cooldown is 5 and counts from the next tick
                                            // creative: no drops
         assert_eq!(w.entities().count(), 0);
+    }
+
+    /// The fizz of a fire put out by a click: world event 1004 twice in creative (the client's own `instaMineBlock` first),
+    /// once in survival (the server's broadcast only), and none when there is no fire beside the face.
+    #[test]
+    fn a_fire_put_out_makes_the_fizz_event() {
+        let fizzes = |w: &World| w.entity_events.iter().filter(|e| matches!(e, EntityEvent::WorldEvent { event: 1004, x: 8, y: 64, z: 8, data: 0, .. })).count();
+        // a stone plateau up to y 63; the fire is on it at y 64, and the click is on the stone's top face (face 1)
+        let (mut w, _b) = setup(1);
+        w.log_changes = true;
+        w.set_block_with_metadata(8, 64, 8, 51, 0, 3);
+        assert!(!Mining::extinguish_fire(&mut w, 8, 62, 8, 1, true), "the fire is not two cells up");
+        assert_eq!(fizzes(&w), 0);
+        assert!(Mining::extinguish_fire(&mut w, 8, 63, 8, 1, true));
+        assert_eq!(fizzes(&w), 2, "creative: the local event and the server's");
+        assert_eq!(w.get_block(8, 64, 8), 0);
+        w.entity_events.clear();
+        w.set_block_with_metadata(8, 64, 8, 51, 0, 3);
+        assert!(Mining::extinguish_fire(&mut w, 8, 63, 8, 1, false));
+        assert_eq!(fizzes(&w), 1, "survival: the server's broadcast alone");
     }
 }
