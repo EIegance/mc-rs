@@ -241,7 +241,7 @@ impl World {
 
     /// `ServerPlayerEntity.setMenu(playerMenu)`: the contents of the player's own menu as they are now (and the cursor)
     /// are sent; the packets are made when the event is drained, from this snapshot.
-    pub(super) fn player_menu_snapshot(&mut self, p: &PlayerEntity) {
+    pub fn player_menu_snapshot(&mut self, p: &PlayerEntity) {
         let items: Vec<Option<ItemStack>> = (0..p.menu.slots()).map(|s| crate::menu::slot_of(&p.inventory, &p.menu, s).cloned()).collect();
         self.menu_snapshots.push_back((items, p.inventory.cursor.clone()));
         self.entity_notify(EntityEvent::PlayerMenuContents { player: p.base.id });

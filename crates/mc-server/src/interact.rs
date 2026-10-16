@@ -633,12 +633,17 @@ impl Net {
                     self.send_menu_contents(world, idx);
                 }
             } else if id == 383 {
-                // SpawnEggItem.startUsing (an egg used on water), then ServerPlayerInteractionManager.useItem
+                // SpawnEggItem.startUsing (an egg used on water), then ServerPlayerInteractionManager.useItem: a changed stack is
+                // stored and, with no item in use, setMenu(playerMenu) - the player's own menu (id 0) whatever menu is open, which
+                // stays open. The mob's spawn and its ambient sound go out first (drained before the menu is set).
                 let used = with_player(world, eid, |w, p| w.player_use_spawn_egg(p));
                 self.drain_entity_events(world);
                 if used {
-                    assert!(matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_none() && p.item_in_use.is_none()), "using a spawn egg with a menu open or an item in use is not ported");
-                    self.send_menu_contents(world, idx);
+                    let in_use = with_player(world, eid, |_w, p| p.item_in_use.is_some());
+                    if !in_use {
+                        with_player(world, eid, |w, p| w.player_menu_snapshot(p));
+                        self.drain_entity_events(world);
+                    }
                 }
             } else if id == 395 {
                 // EmptyMapItem.startUsing, then ServerPlayerInteractionManager.useItem: the slot is set and, with no item in use,
