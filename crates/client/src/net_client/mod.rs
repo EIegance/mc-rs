@@ -105,6 +105,11 @@ pub fn open_failure(e: &OpenError, address: &str) -> String {
     }
 }
 
+/// The modifiers of an attribute in packet 44: (amount, operation, uuid).
+pub type WireMods = Vec<(f64, i32, (i64, i64))>;
+/// An attribute of packet 44: (name, base value, modifiers).
+pub type WireAttribute = (String, f64, WireMods);
+
 /// What a packet asks the game to do.
 #[derive(Debug)]
 pub enum Event {
@@ -151,6 +156,14 @@ pub enum Event {
     Particle { name: String, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64 },
     /// `handleEntityEvent` (38) of the player's own entity (hurt, death, the item finished: `PlayerEntity.doEvent`).
     SelfStatus(i8),
+    /// `handleEntityStatusEffect` (41) of the player's own entity.
+    SelfEffect { effect: i32, amplifier: i32, duration: i32 },
+    /// `handleEntityRemoveStatusEffect` (42) of the player's own entity.
+    SelfEffectRemoved(i32),
+    /// `handleEntityAttributes` (44) of the player's own entity: (name, base value, modifiers (amount, operation, uuid)).
+    SelfAttributes(Vec<WireAttribute>),
+    /// `handleEntityData` (40) of the player's own entity: the synced potion colour (7) and ambient flag (8) it carries.
+    SelfPotionData { color: Option<i32>, ambient: Option<bool> },
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handleEntityAnimation` (18) 6 / 7: a critical hit's sparks (`EmitterParticle`, "magicCrit" for 7) on the entity.
@@ -587,6 +600,39 @@ impl Remote {
             40 => {
                 let p: EntityData = raw.parse();
                 self.entities.data(p.id, &p.dataEntries);
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    let (mut color, mut ambient) = (None, None);
+                    for e in p.dataEntries.iter().flatten().flatten() {
+                        match (e.id, &e.value) {
+                            (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
+                            (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
+                            _ => {}
+                        }
+                    }
+                    if color.is_some() || ambient.is_some() {
+                        ev.push(Event::SelfPotionData { color, ambient });
+                    }
+                }
+            }
+            41 => {
+                // handleEntityStatusEffect: `new StatusEffectInstance(effect, duration, amplifier)`, `addStatusEffect` (of a living entity)
+                let p: EntityStatusEffect = raw.parse();
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    ev.push(Event::SelfEffect { effect: p.effect as i32, amplifier: p.amplifier as i32, duration: p.duration as i32 });
+                }
+            }
+            42 => {
+                let p: EntityRemoveStatusEffect = raw.parse();
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    ev.push(Event::SelfEffectRemoved(p.effect as i32));
+                }
+            }
+            44 => {
+                let p: mc_net::packets::EntityAttributes = raw.parse();
+                if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
+                    let entries = p.entries.iter().map(|e| (e.id.to_string(), e.baseValue, e.modifiers.iter().map(|m| (m.value, m.operation, m.id)).collect())).collect();
+                    ev.push(Event::SelfAttributes(entries));
+                }
             }
             43 => {
                 let p: PlayerXp = raw.parse();
@@ -1192,6 +1238,69 @@ mod tests {
         assert!(pipe.stop_requested(), "the owner's logout stops the server");
         server.shutdown();
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the listener closed with the server");
+    }
+
+    /// Packets 41, 42, 44 and 40 of the player's own entity reach the game as events: an effect from `/effect` arrives with its
+    /// amplifier and duration, the movement speed attribute with the speed modifier, the removal with the attribute packet that
+    /// takes the modifier away again.
+    #[test]
+    fn the_effect_packets_of_the_own_player_become_events() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        server.host.server.net().cheats = true;
+        let mut world = World::new(true);
+        let mut events = Vec::new();
+        // (the server's player ticks with the client's movement packets: the client stands where the server put it)
+        let mut at = None;
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, events: &mut Vec<Event>| {
+            for _ in 0..10 {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    if let Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } = e {
+                        at = Some((x, eye_y, feet_y, z, yaw, pitch));
+                    }
+                    events.push(e);
+                }
+            }
+        };
+        run(&mut remote, &mut server, &mut events);
+        events.clear();
+        remote.send_chat("/effect McLocal 1 100 1");
+        run(&mut remote, &mut server, &mut events);
+        assert!(events.iter().any(|e| matches!(e, Event::SelfEffect { effect: 1, amplifier: 1, duration: 2000 })), "the effect: {}", events.len());
+        let speed = events.iter().find_map(|e| match e {
+            Event::SelfAttributes(a) => a.iter().find(|x| x.0 == "generic.movementSpeed").cloned(),
+            _ => None,
+        });
+        let (_, _, mods) = speed.expect("the movement speed attribute is sent with the effect");
+        assert!(mods.iter().any(|m| m.1 == 2 && (m.0 - 0.2f32 as f64 * 2.0).abs() < 1e-9), "{mods:?}");
+        assert!(events.iter().any(|e| matches!(e, Event::SelfPotionData { color: Some(c), .. } if (*c >> 16 & 0xFF).abs_diff(0x7C) <= 1 && (*c >> 8 & 0xFF).abs_diff(0xAF) <= 1)), "the synced colour of Speed: {:?}", events.iter().filter(|e| matches!(e, Event::SelfPotionData { .. } | Event::SelfEffect { .. })).collect::<Vec<_>>());
+        events.clear();
+        remote.send_chat("/effect McLocal 1 0");
+        run(&mut remote, &mut server, &mut events);
+        assert!(events.iter().any(|e| matches!(e, Event::SelfEffectRemoved(1))), "the removal");
+        let speed = events.iter().find_map(|e| match e {
+            Event::SelfAttributes(a) => a.iter().find(|x| x.0 == "generic.movementSpeed").cloned(),
+            _ => None,
+        });
+        assert!(speed.expect("the attribute again").2.is_empty(), "the modifier is gone");
     }
 
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the

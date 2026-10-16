@@ -837,6 +837,7 @@ impl App {
                     g.scene_name_tags = s.name_tags;
                     g.set_scene_outline(s.outline);
                     g.set_scene_night_vision(s.extra.night_vision);
+                    g.set_scene_blindness(s.extra.blindness);
                     g.set_scene_hotbar(s.extra.hotbar.as_deref(), s.extra.hotbar_selected);
                     if let Some(d) = s.extra.outline_dump.as_ref() {
                         g.check_outline_dump(d);
@@ -851,11 +852,13 @@ impl App {
                 // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
                 if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.inventory), self.game.as_ref()) {
                     let (items, tab) = self.scene.as_ref().map_or((Vec::new(), None), |s| (s.extra.inv_items.clone(), s.extra.creative_tab));
+                    let effects = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_effects.clone());
                     {
                         // a fresh survival player (`creative=<tab>`: a creative one): nothing in the inventory but the scene's stacks
                         let mut p = g.player.borrow_mut();
                         p.creative = tab.is_some();
                         p.inv = Default::default();
+                        p.effects = effects.iter().map(|&(id, amp)| (id, amp, 32767, true)).collect();
                         for (slot, id, count, damage) in items {
                             p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
                         }
@@ -1874,6 +1877,14 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 })
                 .collect()
         }),
+        inv_effects: keys.get("inveffects").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .map(|s| {
+                    let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+                })
+                .collect()
+        }),
         creative_tab: keys.get("creative").and_then(|v| v.trim().parse().ok()),
         moving: (1..)
             .map_while(|n| keys.get(&format!("mb{n}")))
@@ -1895,6 +1906,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             })
             .collect(),
             night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
+            blindness: keys.get("blindness").and_then(|v| v.parse().ok()),
             hotbar: keys.get("hotbar").map(|v| {
                 v.split(',')
                     .map(|s| {

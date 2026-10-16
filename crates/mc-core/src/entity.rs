@@ -2022,13 +2022,15 @@ impl AttrMod {
     }
 }
 
-/// A `StatusEffectInstance` (`splash` and `permanent` are never set on the server's entities).
+/// A `StatusEffectInstance` (`splash` is never set; `permanent` is set by a client's packet 41 only).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectInstance {
     pub id: i32,
     pub duration: i32,
     pub amplifier: i32,
     pub ambient: bool,
+    /// `StatusEffectInstance.permanent` (only a client's: the packet's duration is 32767, the inventory shows `**:**`).
+    pub permanent: bool,
 }
 
 /// What `ProtectionEnchantment.getExtraProtection` asks of a `DamageSource` (D197): `isOutOfWorld`, `isFire`, the identity

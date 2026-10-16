@@ -216,7 +216,7 @@ impl Screen for InventoryScreen {
 }
 
 /// `PlayerInventoryScreen.init`'s part: with status effects `x = 160 + (width - backgroundWidth - 200) / 2`. True when it moved.
-pub fn shift_for_effects(st: &mut ContainerState, effects: &[(i32, i32, i32)]) -> bool {
+pub fn shift_for_effects(st: &mut ContainerState, effects: &[(i32, i32, i32, bool)]) -> bool {
     if effects.is_empty() {
         return false;
     }
@@ -255,6 +255,15 @@ pub fn effect_info(id: i32) -> Option<(&'static str, Option<i32>)> {
     })
 }
 
+/// `StatusEffect.getDurationString(instance)`: `**:**` for a permanent instance, else the time left.
+pub fn effect_duration_text(duration: i32, permanent: bool) -> String {
+    if permanent {
+        "**:**".to_string()
+    } else {
+        duration_string(duration)
+    }
+}
+
 /// `StringUtils.getDurationString(ticks)`: minutes and seconds.
 pub fn duration_string(ticks: i32) -> String {
     let mut sec = ticks / 20;
@@ -269,7 +278,7 @@ pub fn duration_string(ticks: i32) -> String {
 
 /// `PlayerInventoryScreen.drawStatusEffects()`: a 140 x 32 plate per effect left of the panel with its icon, name (II, III, IV for
 /// the amplifiers 1 to 3) and the time left, `33` apart (`132 / (n - 1)` with more than five).
-pub fn draw_status_effects(ctx: &mut Ctx, st: &ContainerState, effects: &[(i32, i32, i32)]) {
+pub fn draw_status_effects(ctx: &mut Ctx, st: &ContainerState, effects: &[(i32, i32, i32, bool)]) {
     if effects.is_empty() {
         return;
     }
@@ -283,7 +292,7 @@ pub fn draw_status_effects(ctx: &mut Ctx, st: &ContainerState, effects: &[(i32, 
     if effects.len() > 5 {
         step = 132 / (effects.len() as i32 - 1);
     }
-    for &(id, amplifier, duration) in effects {
+    for &(id, amplifier, duration, permanent) in effects {
         let Some((key, icon)) = effect_info(id) else { continue };
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/container/inventory.png");
@@ -299,7 +308,7 @@ pub fn draw_status_effects(ctx: &mut Ctx, st: &ContainerState, effects: &[(i32, 
             _ => {}
         }
         ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x + 10 + 18, y + 6, 16777215);
-        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &duration_string(duration), x + 10 + 18, y + 6 + 10, 8355711);
+        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &effect_duration_text(duration, permanent), x + 10 + 18, y + 6 + 10, 8355711);
         y += step;
     }
 }
@@ -315,6 +324,8 @@ mod effect_tests {
         assert_eq!(duration_string(20 * 9 + 19), "0:09");
         assert_eq!(duration_string(20 * 75), "1:15");
         assert_eq!(duration_string(3600 * 20), "60:00");
+        assert_eq!(effect_duration_text(20 * 75, false), "1:15");
+        assert_eq!(effect_duration_text(20 * 75, true), "**:**");
     }
 
     /// Speed is the first icon, regeneration the last of the first row, the instant effects have none.

@@ -1040,6 +1040,11 @@ impl Game {
         Some(if duration > 200 { 1.0 } else { 0.7f32 + math_helper::sin((duration as f32 - partial) * std::f32::consts::PI * 0.2f32) * 0.3f32 })
     }
 
+    /// The duration left of the player's Blindness (id 15), when it has it.
+    fn blindness_ticks(&self) -> Option<i32> {
+        self.player.borrow().effects.iter().find(|e| e.0 == 15).map(|e| e.2)
+    }
+
     /// `hotbar=<id>:<count>:<damage>:<pop>,...` of a viewed scene (D209): the creative HUD with those stacks in the hotbar, each with its
     /// `popAnimationTime`, slot `selected` chosen.
     pub fn set_scene_hotbar(&mut self, hotbar: Option<&[(i32, i32, i32, i32)]>, selected: usize) {
@@ -1060,7 +1065,14 @@ impl Game {
     /// `nightvision=<ticks left>` of a viewed scene: the player has the effect with that duration.
     pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
         if let Some(d) = duration {
-            self.player.borrow_mut().effects = vec![(16, 0, d)];
+            self.player.borrow_mut().effects = vec![(16, 0, d, false)];
+        }
+    }
+
+    /// `blindness=<ticks left>` of a viewed scene: the player has the effect with that duration.
+    pub fn set_scene_blindness(&mut self, duration: Option<i32>) {
+        if let Some(d) = duration {
+            self.player.borrow_mut().effects.push((15, 0, d, false));
         }
     }
 
@@ -1382,7 +1394,7 @@ impl Game {
         self.walk_body(keys);
         self.sleep_transition();
         if let Some(b) = self.body.as_ref() {
-            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
+            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration, e.permanent)).collect();
         }
     }
 
@@ -4017,6 +4029,14 @@ impl Game {
         b *= var28;
         let fog_size = if self.sky.flat && self.world.is_none() { 1.0 } else { 0.03125 };
         let mut var14 = cam.1 * fog_size;
+        // (Blindness: the fog colour fades with the time left, black while more than 20 ticks remain)
+        if let Some(duration) = self.blindness_ticks() {
+            if duration < 20 {
+                var14 *= (1.0f32 - duration as f32 / 20.0f32) as f64;
+            } else {
+                var14 = 0.0;
+            }
+        }
         if var14 < 1.0 {
             if var14 < 0.0 {
                 var14 = 0.0;
@@ -4060,7 +4080,26 @@ impl Game {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         let liquid = self.liquid_inside(cam);
-        if matches!(liquid, 8 | 9) {
+        if let Some(duration) = self.blindness_ticks() {
+            // Blindness: linear fog from a quarter of 5 blocks to 5 (opening up over the last second to the render distance)
+            let mut var6 = 5.0f32;
+            if duration < 20 {
+                var6 = 5.0f32 + ((256 >> ctx.options.view_distance) as f32 - 5.0f32) * (1.0f32 - duration as f32 / 20.0f32);
+            }
+            unsafe {
+                gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+                if mode < 0 {
+                    gl::Fogf(gl::FOG_START, 0.0);
+                    gl::Fogf(gl::FOG_END, var6 * 0.8);
+                } else {
+                    gl::Fogf(gl::FOG_START, var6 * 0.25);
+                    gl::Fogf(gl::FOG_END, var6);
+                }
+                if render_gl::has_nv_fog_distance() {
+                    gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
+                }
+            }
+        } else if matches!(liquid, 8 | 9) {
             unsafe {
                 gl::Fogi(gl::FOG_MODE, gl::EXP as i32);
                 gl::Fogf(gl::FOG_DENSITY, 0.1);

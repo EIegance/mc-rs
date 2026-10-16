@@ -208,6 +208,8 @@ pub struct SceneExtra {
     pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
+    /// `blindness=<ticks left>` (E1): the player has Blindness with that duration (the fog closes in to 5 blocks, black).
+    pub blindness: Option<i32>,
     pub outline_dump: Option<String>,
     /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
     /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
@@ -218,6 +220,8 @@ pub struct SceneExtra {
     pub inventory: Option<(i32, i32)>,
     /// `invitems=<slot>:<id>:<count>:<damage>,...` (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part).
     pub inv_items: Vec<(usize, i32, i32, i32)>,
+    /// `inveffects=<id>:<amplifier>,...` (E1, with `inventory=`): permanent status effects of the player (the list shows `**:**`).
+    pub inv_effects: Vec<(i32, i32)>,
     /// `creative=<tab>` (D22x, with `inventory=`): the creative screen at that tab instead of the survival inventory.
     pub creative_tab: Option<i32>,
     /// `sim=<base>` (P18b): the camera's player is a live walking body (see [`SceneSim`]).

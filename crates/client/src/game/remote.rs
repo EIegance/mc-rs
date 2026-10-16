@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::net_client::interaction::Interaction;
-use crate::net_client::{Event, Failure, LoginInfo, Remote};
+use crate::net_client::{Event, Failure, LoginInfo, Remote, WireAttribute, WireMods};
 use mc_core::chunk::Chunk;
 use mc_core::inventory::PlayerInventory;
 use mc_core::menu::MenuKind;
@@ -126,6 +126,42 @@ fn add_explosion_velocity(b: &mut PlayerEntity, v: (f32, f32, f32)) {
 /// `handlePlayerXp`: the body's experience, and the level in the shared player too (`sync_levels` does nothing in a server game: the
 /// enchanting table's and the anvil's screens read the level from the shared player, so the server's packet 43 has to set it - they
 /// refused every survival click at level 0).
+/// `new StatusEffectInstance(effect, duration, amplifier)` of packet 41, `setPermanent(packet.isPermanent())`: the duration 32767. (A later
+/// packet for the same effect combines into the instance and leaves the flag alone.)
+fn effect_of_packet(effect: i32, duration: i32, amplifier: i32) -> mc_core::entity::EffectInstance {
+    let mut inst = mc_core::entity::EffectInstance::new(effect, duration, amplifier);
+    inst.permanent = duration == 32767;
+    inst
+}
+
+fn mods_of(wire: &WireMods) -> Vec<mc_core::entity::AttrMod> {
+    // (`new AttributeModifier(id, "Unknown synced attribute modifier", value, operation)`)
+    wire.iter().map(|&(amount, operation, id)| mc_core::entity::AttrMod { name: mc_jvm::JString::from("Unknown synced attribute modifier"), amount, operation, id }).collect()
+}
+
+/// `ClientNetworkHandler.handleEntityAttributes` for the local player: each attribute the packet names gets the packet's base value and
+/// exactly its modifiers (`setBase`, `clearModifiers`, `addModifier`). The movement speed's base is the walk speed again each tick
+/// (`PlayerEntity.tickMovement`: `setBase(abilities.getWalkSpeed())`), so only its modifiers (the speed effects, the sprint) stay.
+/// Attributes the body does not keep (the follow range, the knockback resistance) are not stored.
+fn apply_attributes(body: &mut PlayerEntity, entries: &[WireAttribute]) {
+    for (name, base, wire) in entries {
+        let mods = mods_of(wire);
+        match name.as_str() {
+            "generic.movementSpeed" => {
+                body.living.speed_mods = mods;
+                body.living.speed_dirty = true;
+            }
+            "generic.maxHealth" => {
+                body.living.max_health = mc_core::entity::attribute_value(*base, &mods) as f32;
+                body.living.health_base = Some(*base);
+                body.living.health_mods = mods;
+            }
+            "generic.attackDamage" => body.attack_mods = mods,
+            _ => {}
+        }
+    }
+}
+
 fn apply_xp(body: Option<&mut PlayerEntity>, player: &SharedPlayer, progress: f32, total: i32, level: i32) {
     if let Some(b) = body {
         b.xp_progress = progress;
@@ -440,7 +476,7 @@ impl Game {
         });
         let moving = self.world.as_ref().map_or(0, |w| w.moving_list.len());
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}} fx=[{}] ench={:?}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}} fx=[{}] spd={:.4} ench={:?}",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -474,6 +510,7 @@ impl Game {
             moving,
             anim,
             self.body.as_ref().map_or(String::new(), |b| b.living.effects.values().map(|e| format!("{}:{}:{}", e.id, e.amplifier, e.duration)).collect::<Vec<_>>().join(";")),
+            self.body.as_ref().map_or(0.0, |b| World::walk_attribute(b)),
             p.open.as_ref().map_or([0; 3], |o| o.menu.enchant.costs)
         )
     }
@@ -736,7 +773,7 @@ impl Game {
             self.sync_use_to_body();
         }
         if let Some(b) = self.body.as_ref() {
-            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration)).collect();
+            self.player.borrow_mut().effects = b.living.effects.values().map(|e| (e.id, e.amplifier, e.duration, e.permanent)).collect();
         }
         // `Minecraft.tick`: the random displays around the player and the particles' ticks (the client's world makes no events here)
         if let Some(r) = self.remote.take() {
@@ -1240,6 +1277,31 @@ impl Game {
                     }
                 }
             }
+            Event::SelfEffect { effect, amplifier, duration } => {
+                if let Some(b) = self.body.as_mut() {
+                    b.living.client_add_effect(false, effect_of_packet(effect, duration, amplifier));
+                }
+            }
+            Event::SelfEffectRemoved(effect) => {
+                if let Some(b) = self.body.as_mut() {
+                    b.living.client_remove_effect(effect);
+                }
+            }
+            Event::SelfAttributes(entries) => {
+                if let Some(b) = self.body.as_mut() {
+                    apply_attributes(b, &entries);
+                }
+            }
+            Event::SelfPotionData { color, ambient } => {
+                if let Some(b) = self.body.as_mut() {
+                    if let Some(c) = color {
+                        b.living.potion_color = c;
+                    }
+                    if let Some(a) = ambient {
+                        b.living.potion_ambient = a;
+                    }
+                }
+            }
             Event::SelfStatus(status) => {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
@@ -1648,6 +1710,137 @@ mod tests {
         assert_eq!(player.borrow().xp_level, 7);
         apply_xp(None, &player, 0.0, 0, 3);
         assert_eq!(player.borrow().xp_level, 3);
+    }
+
+    /// A flat client world (stone under y = 64) with the body standing on it, the world marked `isMultiplayer`.
+    fn flat_client_world() -> (World, Box<PlayerEntity>) {
+        let mut w = World::new(true);
+        w.is_multiplayer = true;
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        for cx in 0..2 {
+            for cz in 0..2 {
+                w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        let mut b = survival::make_body(&mut w, "Tester", (8, 64, 8), false);
+        for _ in 0..10 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        }
+        assert!(b.base.on_ground);
+        (w, b)
+    }
+
+    /// Packets 41 / 42 on the client's player: the effect is stored (an upgrade combined), no modifier appears with it, the removal
+    /// is the bare map removal.
+    #[test]
+    fn the_effect_packets_store_and_remove_without_modifiers() {
+        let mut b = make_remote_body("Effected", false);
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(1, 600, 0));
+        assert_eq!(b.living.effect_amplifier(1), Some(0));
+        assert!(b.living.speed_mods.is_empty(), "the attribute packet brings the modifier, not the effect");
+        // (packet 41 with the duration 32767 is permanent: the inventory shows `**:**`; a later packet does not take the flag away)
+        b.living.client_add_effect(false, effect_of_packet(5, 32767, 0));
+        b.living.client_add_effect(false, effect_of_packet(5, 200, 0));
+        assert!(b.living.effects.get(&5).expect("present").permanent);
+        b.living.client_add_effect(false, effect_of_packet(11, 32766, 0));
+        assert!(!b.living.effects.get(&11).expect("present").permanent);
+        // a stronger one replaces it, a weaker one with a longer time does not
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(1, 100, 2));
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(1, 900, 1));
+        let e = b.living.effects.get(&1).expect("present").clone();
+        assert_eq!((e.amplifier, e.duration), (2, 100));
+        b.living.client_remove_effect(1);
+        assert!(!b.living.has_effect(1));
+        // the undead's immunities are the entity's, not the local player's
+        b.living.client_add_effect(true, mc_core::entity::EffectInstance::new(10, 100, 0));
+        assert!(!b.living.has_effect(10));
+    }
+
+    /// Packet 44 for the local player: the speed modifier it names is the movement speed (and the field of view) of the body; a later
+    /// packet without it takes it away; the maximum health follows the attribute.
+    #[test]
+    fn the_attribute_packet_sets_the_speed_and_the_health_of_the_body() {
+        let mut b = make_remote_body("Fast", false);
+        let plain = Game::adjusted_movement_speed(&b);
+        let speed_id = (0x91AEAA56376B4498u64 as i64, 0x935B2F7F68070635u64 as i64);
+        apply_attributes(&mut b, &[("generic.movementSpeed".to_string(), 0.1f32 as f64, vec![(0.2f32 as f64 * 2.0, 2, speed_id)])]);
+        let attribute = World::walk_attribute(&b);
+        assert!((attribute - b.abilities.walk_speed as f64 * (1.0 + 0.2f32 as f64 * 2.0)).abs() < 1e-12);
+        assert!(Game::adjusted_movement_speed(&b) > plain, "the view widens with the speed");
+        apply_attributes(&mut b, &[("generic.movementSpeed".to_string(), 0.1f32 as f64, vec![])]);
+        assert_eq!(Game::adjusted_movement_speed(&b), plain);
+        apply_attributes(&mut b, &[("generic.maxHealth".to_string(), 20.0, vec![(8.0, 0, (1, 2))])]);
+        assert_eq!(b.living.max_health, 28.0);
+    }
+
+    /// `LivingEntity.tickStatusEffects` with `isMultiplayer`: the time runs down but the effect stays at 0 until packet 42, a poison
+    /// does not hurt the client's copy, and the swirl of the synced colour is spawned (ambient as the second flag says).
+    #[test]
+    fn a_client_body_counts_effects_down_without_removing_or_hurting() {
+        let (mut w, mut b) = flat_client_world();
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(19, 3, 0));
+        let health = b.living.health;
+        for _ in 0..6 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        }
+        assert_eq!(b.living.effects.get(&19).map(|e| e.duration), Some(0), "the time stops at 0 and the effect stays");
+        assert_eq!(b.living.health, health);
+        assert!(!w.entity_events.iter().any(|e| matches!(e, EntityEvent::SelfEffectRemoved { .. })));
+        w.client_particles.clear();
+        b.living.potion_color = 0x7CAFC6;
+        for _ in 0..40 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        }
+        let swirls: Vec<_> = w.client_particles.iter().filter(|p| p.name == "mobSpell").collect();
+        assert!(swirls.len() > 5 && swirls.len() < 35, "about every other tick: {}", swirls.len());
+        let p = swirls[0];
+        assert_eq!(p.vel, (0x7C as f64 / 255.0, 0xAF as f64 / 255.0, 0xC6 as f64 / 255.0));
+        assert!((p.pos.0 - b.base.x).abs() <= 0.3 + 1e-9);
+        let feet = b.base.y - b.base.eye_height as f64;
+        assert!(p.pos.1 >= feet - 1e-9 && p.pos.1 <= feet + b.base.height as f64 + 1e-9, "{} over the feet {feet}", p.pos.1);
+        b.living.potion_ambient = true;
+        w.client_particles.clear();
+        for _ in 0..200 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        }
+        // (an ambient swirl is drawn one in five of the draws that pass: about 20 in 200 ticks, not about 100)
+        assert!(w.client_particles.iter().all(|p| p.name == "mobSpellAmbient") && (3..50).contains(&w.client_particles.len()), "{}", w.client_particles.len());
+    }
+
+    /// `InputClientPlayerEntity.mobTick`: a sprint does not start while the player has Blindness.
+    #[test]
+    fn blindness_stops_a_sprint_from_starting() {
+        let keys = WalkKeys { forward: true, sprint: true, ..WalkKeys::default() };
+        let (mut w, mut b) = flat_client_world();
+        let mut walk = mc_core::world::WalkClient::default();
+        walk.tick(&mut w, &mut b, &keys);
+        assert!(b.base.sprinting, "sprints with the key");
+        let (mut w, mut b) = flat_client_world();
+        b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(15, 100, 0));
+        let mut walk = mc_core::world::WalkClient::default();
+        for _ in 0..3 {
+            walk.tick(&mut w, &mut b, &keys);
+        }
+        assert!(!b.base.sprinting, "blind");
+    }
+
+    /// A jump with Jump Boost II: `velocityY = 0.42F` plus `(amplifier + 1) * 0.1F`.
+    #[test]
+    fn jump_boost_lifts_the_jump() {
+        let (mut w, mut b) = flat_client_world();
+        let mut boosted = b.clone();
+        boosted.living.client_add_effect(false, mc_core::entity::EffectInstance::new(8, 1000, 1));
+        w.player_travel_input(&mut b, 0.0, 0.0, true, false, false);
+        w.player_travel_input(&mut boosted, 0.0, 0.0, true, false, false);
+        let lift = boosted.base.velocity_y - b.base.velocity_y;
+        assert!((lift - (0.2f32 as f64) * 0.98f32 as f64).abs() < 1e-12, "{lift}");
     }
 
     /// The blast's push is added to the body's velocity as it is (D204).

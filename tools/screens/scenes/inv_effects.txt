@@ -1,0 +1,15 @@
+# E1: the survival inventory with status effects (PlayerInventoryScreen: the panel moves right, the effects are listed on its left with their icon,
+# name, level and the permanent duration `**:**` of a packet 41 with the duration 32767); the model turns towards the mouse, pinned at GUI (200, 45)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+inventory=200:45
+inveffects=1:1,5:2,8:3,10:0
+invitems=0:1:64,1:12:64,2:46:3

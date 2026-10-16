@@ -131,7 +131,7 @@ fn speed_modifier_id(id: i32) -> (i64, i64) {
 impl EffectInstance {
     /// `new StatusEffectInstance(id, duration, amplifier)`.
     pub fn new(id: i32, duration: i32, amplifier: i32) -> Self {
-        Self { id, duration, amplifier, ambient: false }
+        Self { id, duration, amplifier, ambient: false, permanent: false }
     }
 
     /// `StatusEffectInstance.combine(other)`.
@@ -154,6 +154,29 @@ impl LivingBase {
 
     pub fn effect_amplifier(&self, id: i32) -> Option<i32> {
         self.effects.get(&id).map(|e| e.amplifier)
+    }
+
+    /// `ClientNetworkHandler.handleEntityStatusEffect`: `addStatusEffect(new StatusEffectInstance(effect, duration, amplifier))` on an
+    /// entity of a multiplayer world: an instance present is combined (`onStatusEffectUpgraded(.., true)`), a new one is stored
+    /// (`onStatusEffectApplied`); both only flag `effectsChanged` there - the attribute modifiers are the server's, they arrive in
+    /// the attribute packet (44).
+    pub fn client_add_effect(&mut self, undead: bool, inst: EffectInstance) {
+        if !Self::can_have_effect(undead, inst.id) {
+            return;
+        }
+        let id = inst.id;
+        if let Some(cur) = self.effects.get_mut(&id) {
+            cur.combine(&inst);
+        } else {
+            self.effects.insert(id, inst);
+        }
+        self.effects_changed = true;
+    }
+
+    /// `ClientNetworkHandler.handleEntityRemoveStatusEffect`: `removeEffect(id)`, which is the bare `statusEffects.remove`: no
+    /// `onStatusEffectRemoved`, so nothing is flagged and no modifier is touched.
+    pub fn client_remove_effect(&mut self, id: i32) {
+        self.effects.remove(&id);
     }
 
     /// `LivingEntity.getArmSwingDuration()`.
@@ -264,7 +287,7 @@ impl LivingBase {
     }
 
     /// `canHaveStatusEffect`: the undead are immune to regeneration and poison.
-    fn can_have_effect(undead: bool, id: i32) -> bool {
+    pub(crate) fn can_have_effect(undead: bool, id: i32) -> bool {
         !(undead && (id == REGENERATION || id == POISON))
     }
 
@@ -294,8 +317,11 @@ impl LivingBase {
 
     /// `tickStatusEffects`' `effectsChanged` block and the particle draws (the server's `addParticle` does nothing, the
     /// arguments are still drawn).
-    fn effects_sync_and_particles(&mut self, e: &mut EntityBase) {
-        if self.effects_changed {
+    fn effects_sync_and_particles(&mut self, e: &mut EntityBase, client: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
+        // (`if (!world.isMultiplayer)`: a client keeps the colour and the flag of its synced data 7 / 8, `effectsChanged` just clears)
+        if self.effects_changed && client.is_some() {
+            self.effects_changed = false;
+        } else if self.effects_changed {
             if self.effects.is_empty() {
                 self.potion_ambient = false;
                 self.potion_color = 0;
@@ -308,6 +334,12 @@ impl LivingBase {
             }
             self.effects_changed = false;
         }
+        self.potion_swirl(e, client);
+    }
+
+    /// The end of `tickStatusEffects`: the particle draws of the synced colour (data 7) and ambient flag (data 8). The server's
+    /// `addParticle` does nothing, the arguments are still drawn; a client (`out`) gets the particle.
+    pub fn potion_swirl(&mut self, e: &EntityBase, client: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
         let color = self.potion_color;
         let ambient = self.potion_ambient;
         if color > 0 {
@@ -316,9 +348,18 @@ impl LivingBase {
                 v &= self.random.next_int_bounded(5) == 0;
             }
             if v && color > 0 {
-                self.random.next_double();
-                self.random.next_double();
-                self.random.next_double();
+                let dx = self.random.next_double();
+                let dy = self.random.next_double();
+                let dz = self.random.next_double();
+                // `world.addParticle(ambient ? "mobSpellAmbient" : "mobSpell", x + (r - 0.5) * width, y + r * height - eyeHeight,
+                // z + (r - 0.5) * width, r, g, b)`: only a client has a world that shows it
+                if let Some(out) = client {
+                    out.push(super::client_ticks::ClientParticle {
+                        name: if ambient { "mobSpellAmbient" } else { "mobSpell" }.into(),
+                        pos: (e.x + (dx - 0.5) * e.width as f64, e.y + dy * e.height as f64 - e.eye_height as f64, e.z + (dz - 0.5) * e.width as f64),
+                        vel: ((color >> 16 & 0xFF) as f64 / 255.0, (color >> 8 & 0xFF) as f64 / 255.0, (color & 0xFF) as f64 / 255.0),
+                    });
+                }
             }
         }
     }
@@ -434,6 +475,10 @@ impl World {
 
     /// `LivingEntity.tickStatusEffects` of a player.
     pub(super) fn player_tick_effects(&mut self, p: &mut PlayerEntity) {
+        if self.is_multiplayer {
+            self.client_player_tick_effects(p);
+            return;
+        }
         for k in p.living.effects.key_list() {
             // StatusEffectInstance.tick
             let Some(inst) = p.living.effects.get(&k).cloned() else { continue };
@@ -457,7 +502,28 @@ impl World {
             }
         }
         let (e, l) = (&mut p.base, &mut p.living);
-        l.effects_sync_and_particles(e);
+        l.effects_sync_and_particles(e, None);
+    }
+
+    /// `LivingEntity.tickStatusEffects` of the local player of a multiplayer world (`world.isMultiplayer`): the durations count down
+    /// and nothing is removed (the server's packet 42 does that); `StatusEffect.apply` does nothing to the client's player
+    /// (`heal` and `takeDamage` of `LocalClientPlayerEntity` are empty, `addExhaustion` is the server's); a multiple of 600 ticks
+    /// flags `effectsChanged`. The swirl is spawned from the colour and the flag of the synced data.
+    pub fn client_player_tick_effects(&mut self, p: &mut PlayerEntity) {
+        for k in p.living.effects.key_list() {
+            let Some(inst) = p.living.effects.get_mut(&k) else { continue };
+            // StatusEffectInstance.tick (the apply is nothing here)
+            if inst.duration > 0 {
+                inst.duration -= 1;
+            }
+            if inst.duration > 0 && inst.duration % 600 == 0 {
+                p.living.effects_changed = true;
+            }
+        }
+        let (e, l) = (&mut p.base, &mut p.living);
+        let mut out = Vec::new();
+        l.effects_sync_and_particles(e, Some(&mut out));
+        self.client_particles.extend(out);
     }
 
     /// `LivingEntity.tickStatusEffects` of a mob.
@@ -511,6 +577,6 @@ impl World {
                 l.effects_changed = true;
             }
         }
-        l.effects_sync_and_particles(e);
+        l.effects_sync_and_particles(e, None);
     }
 }
