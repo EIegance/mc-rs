@@ -16,7 +16,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R7 | Land `worktree-agent-ab5cc346e5267a804` (92e3bbf): slice 1.1 host library (`mc_server::host`, mc_serve a shell); export checks OK, crash_safety, 12/12 mutants. Same batch as R0, after R2 (mc_serve.rs line). | S | coordinator | waiting on R0 |
 | R8 | Land `worktree-agent-a686d24e04fbcae9c` (e755ee7): item 9 `/spreadplayers` (seed pinned via boot Random `oracle.spreadClass`), throwables / burning arrows / bobbers on dragon parts; oracle_spread, oracle_dragonhits. Open: spreadplayers across dimensions, hooked part of a gone dragon (panic); drop NOT_PORTED rows. `-p mc-server` mutate hit a rustc ICE on oracle_farmland. | S | coordinator | waiting on R0 |
 | R9 | Land `worktree-agent-a154d2aa802208ee4` (8ba63ad = 1.1 + 1.2 + Opus review fixes: close point at the 255, wall-clock run loop, packet panic crashes the integrated server). Replaces landing R7 / ab2219112ff681531 separately. | S | coordinator | waiting on R0 |
-| R10 | Item 14 (pnbt) MUST land in the same batch as R0: it recaptured shared GCP goldens with `pnbt` lines (e.g. worldenchant at 01:32), which main's tests do not understand (`oracle_enchant` fails without it). | S | coordinator | agent running |
+| R10 | Land `worktree-agent-a1e961ded7b81be91` (db535a2): item 14 pnbt (opt-in; on in zombieattack, walk, effects, potions, tooluse, enchant, pvp, trade, boltmix, armortag, recaptured on GCP); fixes extinguish timer, player eye height; D253 combat mutant killed. MUST land in the R0 batch (shared goldens already have pnbt). Open: respiration underwater. | S | coordinator | waiting on R0 |
 
 ## Next
 | # | Item | Size | Model | Brief |
@@ -38,5 +38,4 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 12 | Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
 | 13 | Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
-| 14 | running porter. Player NBT per tick (enbt skips players: `combat.rs:574` fire survivor); `oracle_walk` compares only the player; `oracle_enddragon` is `#[ignore]` | M | Sonnet | pending note enbt |
 | 15 | `a_bobber_floats_in_a_pond_and_eases_towards_the_packets` flaky on GCP (2 of 5). Six mc-jvm `java_math.rs` survivors, the other D239 survivors; `a_sandbox_throw_follows_the_original` fails on Linux; `worldnight` nondeterministic on the Oracle VM | S | Sonnet | docs/MUTANTS_VM.md newest section |
