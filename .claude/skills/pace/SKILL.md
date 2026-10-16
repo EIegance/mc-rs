@@ -23,7 +23,7 @@ session start and once ~30 min after launching an Opus.
 - **Otherwise:** keep the current fleet.
 - **Last 30 min of the window:** land and verify. Start new work only when the projection is under 10%.
 
-**Fleet:** two Sonnet porters running continuously, a third when the projection is under 12 % (the 2026-10-16 experiment with 3-4 overshot to 16 %), plus a Haiku when there is chore work. One Opus `architect` is
+**Fleet:** two Sonnet porters running continuously, a third when the projection is under 12 % (the 2026-10-16 experiment with 3-4 overshot to 16 %). Haiku porters (Agent `model: "haiku"`) take the small, well-specified S items (sounds, particles, creative drops, one-method fixes, chores); they cost a fraction of a Sonnet, so one or two can run on top (user, 2026-10-16). A Haiku whose result fails review is re-briefed once, then the item goes to a Sonnet., plus a Haiku when there is chore work. One Opus `architect` is
 fine for an important task (refining the code base, performance, a hard spec or review). It costs about three Sonnets,
 so it runs instead of other agents, not on top of them. Never Fable.
 
