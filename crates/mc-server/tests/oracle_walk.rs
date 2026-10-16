@@ -69,6 +69,8 @@ fn walk_matches_oracle() {
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
+        // the player's save data (`pnbt`, EnbtProbe.recordPlayer): every field of what players/NAME.dat would hold
+        compare_pnbt(&run.records, &mut run.server.world, t, "pnbt");
         // the player's state: position, velocity, fall distance, health, food, saturation, exhaustion
         let s = &states[k];
         match &run.server.world.entity_map[&run.eid] {

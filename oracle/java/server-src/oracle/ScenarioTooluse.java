@@ -144,4 +144,9 @@ class ScenarioTooluse extends Scenario {
             }
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

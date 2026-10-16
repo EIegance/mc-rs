@@ -88,7 +88,10 @@ class ScenarioPortal extends Scenario {
         c.lines.add(sb.toString());
         for (Object o : nw.entities) {
             net.minecraft.entity.Entity e = (net.minecraft.entity.Entity) o;
-            if (e instanceof net.minecraft.server.entity.living.player.ServerPlayerEntity) continue;
+            if (e instanceof net.minecraft.server.entity.living.player.ServerPlayerEntity) {
+                if (EnbtProbe.pnbt(this)) EnbtProbe.recordPlayer(c.lines, "npnbt", t, e);
+                continue;
+            }
             StringBuilder es = new StringBuilder("nestate i:" + t + " i:" + e.networkId);
             for (double v : new double[]{e.x, e.y, e.z, e.velocityX, e.velocityY, e.velocityZ}) es.append(" d:").append(d(v));
             es.append(" f:").append(f(e.yaw)).append(" f:").append(f(e.pitch));

@@ -33,4 +33,9 @@ final class ScenarioZombieattack extends Scenario {
         }
         if (c.i == 90 || c.i == 92 || c.i == 105 || c.i == 120 || c.i == 135 || c.i == 150) interact(c, zombieId, 1);
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

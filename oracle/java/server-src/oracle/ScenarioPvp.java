@@ -103,4 +103,9 @@ class ScenarioPvp extends Scenario {
                     + " i:" + (c.p.inventory.items[1] == null ? -1 : c.p.inventory.items[1].getMetadata()));
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

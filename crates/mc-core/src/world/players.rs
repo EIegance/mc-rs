@@ -342,9 +342,10 @@ impl World {
         }
         // LivingEntity.tick's walk progress, body yaw and angle ranges
         self.living_tick_rest(&mut p.base, &mut p.living, None);
-        // PlayerEntity.tick: extinguished when invulnerable; the cape; the hunger manager
-        if p.base.on_fire_timer > 0 && p.abilities.invulnerable {
-            p.base.on_fire_timer = -p.base.safe_on_fire_time;
+        // PlayerEntity.tick: `isOnFire()` (the timer or the synced flag, set at the end of the base tick) and invulnerable:
+        // `extinguish()` (the timer to 0, not to -safeOnFireTime: that is `Entity.move`'s); the cape; the hunger manager
+        if !p.base.immune_to_fire && (p.base.on_fire_timer > 0 || p.base.fire_flag) && p.abilities.invulnerable {
+            p.base.on_fire_timer = 0;
         }
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         p.cape_tick(x, y, z);

@@ -272,4 +272,9 @@ final class ScenarioEnchant extends Scenario {
             }
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

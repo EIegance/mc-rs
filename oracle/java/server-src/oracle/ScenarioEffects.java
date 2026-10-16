@@ -88,4 +88,9 @@ final class ScenarioEffects extends Scenario {
             if (zombieId >= 0) interact(c, zombieId, 1);
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }

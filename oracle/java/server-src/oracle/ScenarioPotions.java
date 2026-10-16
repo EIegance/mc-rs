@@ -54,4 +54,9 @@ final class ScenarioPotions extends Scenario {
             if (i == g + 39) selectSlot(c, 0);
         }
     }
+
+    @Override
+    boolean pnbt() {
+        return true;
+    }
 }
