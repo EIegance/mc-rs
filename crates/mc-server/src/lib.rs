@@ -34,6 +34,7 @@ pub mod commands;
 pub use mc_core::item_display_names as item_names;
 pub mod menu_net;
 pub mod respawn;
+pub mod singleplayer;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -224,6 +225,19 @@ pub struct Net {
     pub default_game_mode: i32,
     pub force_game_mode: bool,
     pub hardcore: bool,
+    /// `WorldData.getGeneratorType().getKey()` ("default", "flat", "largeBiomes", "default_1_1"): the login and respawn packets carry it.
+    pub generator_key: String,
+    /// The integrated server's player manager (`IntegratedPlayerManager`): `WorldData.playerData`, the `Player` compound level.dat had
+    /// when the world was loaded (the owner's login reads it instead of `players/NAME.dat`) ...
+    pub sp_player_data: Option<mc_core::nbt::NbtCompound>,
+    /// ... `IntegratedPlayerManager.playerData`, the owner's data as last saved (written to level.dat as `Player` by every save; null
+    /// until the owner is first saved) ...
+    pub sp_save: Option<mc_core::nbt::NbtCompound>,
+    /// ... and `PlayerManager.defaultGameMode` (`IntegratedServer.setDefaultGameMode`: `/defaultgamemode`; null at first, it then wins over
+    /// the player's own saved mode). A dedicated server's `/defaultgamemode` changes the level's data instead (`default_game_mode`).
+    pub pm_default_game_mode: Option<i32>,
+    /// `MinecraftServer.deleteWorldAndStop()` was called (the owner died in a hardcore world): the world folder goes, nothing is saved.
+    pub delete_world_requested: bool,
     /// Bans, IP bans, the white list and whether it is enforced; the folder their files live in; `setidletimeout`.
     pub bans: commands::admin::BanList,
     pub ip_bans: commands::admin::BanList,
@@ -325,6 +339,11 @@ impl Net {
             default_game_mode: 0,
             force_game_mode: false,
             hardcore: false,
+            generator_key: "default".to_string(),
+            sp_player_data: None,
+            sp_save: None,
+            pm_default_game_mode: None,
+            delete_world_requested: false,
             bans: Default::default(),
             ip_bans: Default::default(),
             whitelist: mc_jvm::JavaHashMap::new(),
@@ -476,7 +495,11 @@ impl Net {
     /// joining the lists and the chunk map.
     fn on_login(&mut self, world: &mut World, mut p: PlayerEntity, riding: Option<mc_core::nbt::NbtCompound>, tick: i32) -> usize {
         let spawn = world.spawn_point;
-        // copyGameMode: the level's default game mode; the abilities follow it (no connection yet: nothing is sent)
+        // copyGameMode: `PlayerManager.defaultGameMode` (an integrated server's `/defaultgamemode`) when it has one, else the mode the
+        // player has (read from its data) or the level's default; the abilities follow it (no connection yet: nothing is sent)
+        if let Some(m) = self.pm_default_game_mode {
+            p.game_mode = m;
+        }
         apply_game_mode(&mut p);
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         let (yaw, pitch) = (p.base.yaw, p.living.pitch);
@@ -535,8 +558,8 @@ impl Net {
         });
         let login = Login {
             gameVersion: network_id,
-            generatorType: Some(GEN_DEFAULT),
-            hardcore: false,
+            generatorType: Some(self.generator_type()),
+            hardcore: self.hardcore,
             gameMode: Some(GameMode::by_id(p.game_mode)),
             dimension: world.dimension,
             difficulty: world.difficulty as i8,
@@ -597,9 +620,13 @@ impl Net {
                 self.send(idx, tick, &pkt);
             }
         }
-        // initMenu: the player menu's listener is told the 45 empty slots, then the (empty) cursor
-        self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(vec![None; 45]) });
-        self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: None });
+        // initMenu: the player menu's listener is told the 45 slots (what a saved player's inventory holds), then the cursor, then
+        // `addListener`'s `updateListeners()` sends every slot it has not seen: the stacks (nothing for a new player)
+        self.send_menu_contents(world, idx);
+        if let Some(Entity::Player(pl)) = world.entity_map.get(&eid) {
+            let pl = (**pl).clone();
+            self.menu_update_player(&pl, idx, true);
+        }
         // the player's file says it rode something: that is made and mounted (`Entities.create(Riding)`, `teleporting` so it is
         // added whatever its chunk, `addEntity`, `player.startRiding`)
         if let Some(rn) = riding {
@@ -670,8 +697,7 @@ impl Net {
     }
 
     /// `AlphaWorldStorage.savePlayerData(player)`: players/NAME.dat (gzip; via .dat.tmp).
-    pub fn save_player(&self, world: &World, eid: u64, name: &str) {
-        let Some(dir) = &self.player_dir else { return };
+    pub fn save_player(&mut self, world: &World, eid: u64, name: &str) {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
         let mut nbt = mc_core::entity_nbt::write_player(p);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
@@ -680,6 +706,11 @@ impl Net {
             let riding = mc_core::entity_nbt::write_entity_with_rider(ve).expect("a vehicle that can be saved");
             nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
         }
+        // `IntegratedPlayerManager.save`: the owner's data is kept for level.dat (`getSingleplayerData`), then `super.save` writes the file
+        if self.is_owner(name) {
+            self.sp_save = Some(nbt.clone());
+        }
+        let Some(dir) = &self.player_dir else { return };
         let raw = mc_core::nbt::write_ref(&JString::new(), &nbt).expect("player NBT encodes");
         let bytes = mc_core::compression::gzip_compress(&raw);
         let _ = std::fs::create_dir_all(dir);
@@ -692,10 +723,11 @@ impl Net {
     }
 
     /// `PlayerManager.saveAll()`.
-    pub fn save_all_players(&self, world: &World) {
+    pub fn save_all_players(&mut self, world: &World) {
         // (each player's entity is in its dimension's world: the one given)
-        for p in self.players.iter().filter(|p| p.dim == world.dimension) {
-            self.save_player(world, p.eid, &p.name);
+        let mine: Vec<(u64, String)> = self.players.iter().filter(|p| p.dim == world.dimension).map(|p| (p.eid, p.name.clone())).collect();
+        for (eid, name) in mine {
+            self.save_player(world, eid, &name);
         }
     }
 
@@ -1044,8 +1076,17 @@ impl Server {
             let spawn = world.spawn_point;
             let mut p = world.new_server_player(name, spawn, net.spawn_protection, net.default_game_mode);
             let mut riding = None;
-            // PlayerManager.load: the player's file, if it has one
-            if let Some(dir) = &net.player_dir {
+            // PlayerManager.load: the owner of an integrated world gets the `Player` compound level.dat had at the load
+            // (`IntegratedPlayerManager.getSingleplayerData` is the compound level.dat will be saved with: `WorldData.getPlayerData`
+            // is the one read at the start); anyone else, and an owner level.dat had no data for, the player's file, if it has one
+            let level_data = if net.is_owner(name) { net.sp_player_data.clone() } else { None };
+            if let Some(c) = level_data {
+                mc_core::entity_nbt::read_player(&mut p, &c).expect("the player data of level.dat reads");
+                if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
+                    riding = Some(r.clone());
+                }
+                eprintln!("loading single player");
+            } else if let Some(dir) = &net.player_dir {
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {

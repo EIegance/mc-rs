@@ -65,6 +65,8 @@ final class PlayerProbe {
         final List<Object[]> incoming = new ArrayList<Object[]>();
 
         @Override public void interrupt() {}
+        // (the client jar's Connection also has stop(): the integrated probe compiles this file against it; no @Override for the server jar's)
+        public void stop() {}
         @Override public void tick() {
             for (Object[] e : new ArrayList<Object[]>(incoming)) {
                 if ((Integer) e[0] == tick[0]) {

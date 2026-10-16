@@ -13,10 +13,9 @@ use crate::game::LoadingScreen;
 use crate::net_client::Remote;
 use crate::screen::{Action, MessageScreen};
 use crate::{worlds, App, Ctx};
-use mc_core::level::{LevelData, NewLevel};
+use mc_core::level::LevelData;
 use mc_server::host::HostConfig;
 use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe};
-use mc_server::Net;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use winit::event_loop::ActiveEventLoop;
@@ -53,28 +52,16 @@ impl Integrated {
 }
 
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
-/// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, no spawn
-/// protection (`MinecraftServer.isSpawnProtected` is false: only the dedicated server has it). `MC_INTEGRATED_VIEW` (test runs,
-/// not vanilla) lowers the view distance.
+/// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, the base spawn
+/// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
+/// the spawn; see [`HostConfig::integrated`]). `MC_INTEGRATED_VIEW` (test runs, not vanilla) lowers the view distance.
 fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostConfig {
     let view = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
     HostConfig {
-        dir,
-        world_name: name.to_string(),
         seed: level.seed,
-        level_type: "default".into(),
         generate_structures: level.map_features,
-        generator_settings: String::new(),
-        game_mode: level.game_type,
-        difficulty: ctx.options.difficulty,
-        monsters: ctx.options.difficulty > 0,
-        spawn_animals: true,
-        pvp: true,
         view_distance: view,
-        max_players: 8,
-        spawn_protection: 0,
-        allow_flight: true,
-        files: ctx.game_dir.clone(),
+        ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }
 
@@ -111,14 +98,8 @@ impl App {
             return;
         };
         let owner = ctx.local.name.clone();
-        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level), &owner);
-        // `IntegratedServer.isOp`: the owner of a world with cheats on (`allowCommands`) is an operator (`PlayerManager.isOp`)
-        cfg.setup = Some(Box::new(move |net: &mut Net, level: &NewLevel| {
-            net.dedicated = false;
-            net.singleplayer = true;
-            net.cheats = level.allow_commands;
-            net.single_user = owner;
-        }));
+        // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
+        let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level), &owner);
         let title = ctx.lang.translate("menu.loadingLevel");
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);

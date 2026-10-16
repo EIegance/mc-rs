@@ -22,6 +22,7 @@ use crate::{Net, Server};
 use mc_core::level::NewLevel;
 use mc_net::{In, NetError};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -386,6 +387,54 @@ impl IntegratedConfig {
     }
 }
 
+impl HostConfig {
+    /// What `IntegratedServer` runs with (`init`, `IntegratedPlayerManager`, `loadWorld`) for the world in `dir`, given the client's
+    /// difficulty option (`options.difficulty`) and the level's own game mode: offline, animals, NPCs, PvP and flight on, monsters
+    /// unless the difficulty is peaceful (`setDifficulty`), view distance 10 (`IntegratedPlayerManager`), 8 players, the base
+    /// `getSpawnProtectionRadius()` of 16 (it only spreads where a new player appears: `isSpawnProtected` is always false).
+    pub fn integrated(dir: PathBuf, world_name: &str, game_mode: i32, difficulty: i32, files: PathBuf) -> HostConfig {
+        HostConfig {
+            dir,
+            world_name: world_name.to_string(),
+            seed: 0,
+            level_type: "default".into(),
+            generate_structures: true,
+            generator_settings: String::new(),
+            game_mode,
+            difficulty,
+            monsters: difficulty > 0,
+            spawn_animals: true,
+            pvp: true,
+            view_distance: 10,
+            max_players: 8,
+            spawn_protection: 16,
+            allow_flight: true,
+            files,
+        }
+    }
+}
+
+/// The single-player identity of an open world (`IntegratedServer` and its player manager): not dedicated, `isSingleplayer()` with
+/// `owner` as the user, the level's `allowCommands` as the cheats, operator level 4, command blocks on. The world, the Nether and the
+/// End are told they are not dedicated (a fall hurts a new player). The `Player` data of level.dat is already in the `Net`
+/// ([`Host::open_integrated`]); the owner's logout, difficulty and the rest read these flags.
+pub fn apply_rules(host: &mut Host, owner: &str) {
+    let cheats = host.level.allow_commands;
+    let net = host.server.net();
+    net.dedicated = false;
+    net.singleplayer = true;
+    net.cheats = cheats;
+    net.single_user = owner.to_string();
+    net.command_blocks = true;
+    net.op_level = 4;
+    // (the registry is built on first use, from `dedicated`)
+    net.registry = None;
+    for o in net.others.iter_mut() {
+        o.world.dedicated = false;
+    }
+    host.server.world.dedicated = false;
+}
+
 /// `IntegratedServer`: a [`Host`] with the run loop, the pause and the memory connection.
 pub struct IntegratedServer {
     pub host: Host,
@@ -403,7 +452,7 @@ impl IntegratedServer {
     pub fn open(cfg: IntegratedConfig, pipe: MemoryPipe) -> Result<IntegratedServer, String> {
         pipe.set_stage(Some("menu.loadingLevel"));
         let IntegratedConfig { host, owner, setup } = cfg;
-        let opened = Host::open(host, |net, level| {
+        let opened = Host::open_integrated(host, |net, level| {
             net.default_game_mode = level.game_type;
             net.hardcore = level.hardcore;
             if let Some(f) = setup {
@@ -411,7 +460,9 @@ impl IntegratedServer {
             }
         });
         pipe.set_stage(None);
-        Ok(Self::from_host(opened?, pipe, &owner))
+        let mut opened = opened?;
+        apply_rules(&mut opened, &owner);
+        Ok(Self::from_host(opened, pipe, &owner))
     }
 
     /// Wraps an open [`Host`] (the tests build theirs). Network mode is on: packets go to the outboxes the pipe flushes.
@@ -458,6 +509,11 @@ impl IntegratedServer {
         }
         let Self { host, link, .. } = self;
         let stop = host.tick_with(|server| link.connection_phase(server));
+        // `deleteWorldAndStop` (the owner died in a hardcore world): the world's folder is deleted, nothing is saved from then on
+        if host.server.net().delete_world_requested && host.dir.exists() {
+            eprintln!("Deleting the world {}", host.dir.display());
+            let _ = std::fs::remove_dir_all(&host.dir);
+        }
         let losses = std::mem::take(&mut host.server.net().connection_losses);
         // `ServerPlayNetworkHandler.onDisconnect`: the owner's connection ended -> "Stopping singleplayer server as player logged out"
         if losses.contains(&link.owner) {
@@ -782,6 +838,64 @@ mod tests {
         let packets = split_packets(&mut buf).expect("whole packets");
         assert!(buf.is_empty());
         packets.iter().map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn the_login_of_a_loaded_hardcore_large_biomes_world_says_so() {
+        // `LoginPacket(.., world.getData().getGeneratorType(), mode, world.getData().isHardcore(), .., difficulty, .., maxPlayers)`
+        let tmp = Temp::new("hardcore-login");
+        let dir = tmp.0.join("world");
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = NewLevel {
+            seed: 4242,
+            generator_name: "largeBiomes".into(),
+            generator_options: String::new(),
+            game_type: 0,
+            map_features: false,
+            spawn: (0, 64, 0),
+            level_name: "integratedworld".into(),
+            hardcore: true,
+            allow_commands: false,
+            last_played: 0,
+            size_on_disk: 0,
+        };
+        std::fs::write(dir.join("level.dat"), level.to_bytes()).unwrap();
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let mut buf: Vec<u8> = pipe.recv_all().concat();
+        let packets = split_packets(&mut buf).expect("whole packets");
+        assert_eq!(packets[0][0], 1, "the login packet first");
+        let mut login = mc_net::packets::Login::default();
+        mc_net::Packet::read(&mut login, &mut In::new(&packets[0][1..])).expect("decodes");
+        assert_eq!(login.generatorType, Some(mc_net::packets::GEN_LARGE_BIOMES));
+        assert!(login.hardcore, "the hardcore flag");
+        assert_eq!(login.difficulty, 3, "a hardcore world is difficulty 3");
+        assert_eq!(login.maxPlayerCount, 8);
+    }
+
+    #[test]
+    fn defaultgamemode_in_single_player_is_the_player_managers_not_the_levels() {
+        // `IntegratedServer.setDefaultGameMode(mode)` -> `PlayerManager.setDefaultGameMode`: level.dat keeps its GameType, the next login takes the mode
+        let tmp = Temp::new("defaultmode");
+        let mut s = open(&tmp.0);
+        s.host.server.net().cheats = true;
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let chat = mc_net::packets_gen::ChatMessage { message: mc_net::JString::from("/defaultgamemode creative"), system: false };
+        pipe.send(frame(&chat));
+        s.step();
+        let net = s.host.server.net();
+        assert_eq!(net.pm_default_game_mode, Some(1));
+        assert_eq!(net.default_game_mode, 0, "the level's own default stays");
+        let idx = s.host.server.login("alex");
+        let eid = s.host.server.net().players[idx].eid;
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => assert_eq!(p.game_mode, 1, "the next login is in the manager's mode"),
+            _ => unreachable!(),
+        }
     }
 
     #[test]

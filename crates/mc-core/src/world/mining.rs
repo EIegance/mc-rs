@@ -1843,8 +1843,8 @@ impl World {
             return false;
         }
         // ServerPlayerEntity: spawn protection, but not against the void nor (on a dedicated server with pvp on: the
-        // probe's) a fall
-        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld && !(self.pvp && source == PlayerDamage::Fall) {
+        // probe's) a fall (`isDedicated() && isPvpEnabled() && "fall"`: an integrated server's player is protected from falls too)
+        if p.spawn_protection_ticks > 0 && source != PlayerDamage::OutOfWorld && !(self.dedicated && self.pvp && source == PlayerDamage::Fall) {
             return false;
         }
         // ServerPlayerEntity.takeDamage: an entity damage source whose attacker is a player (a blow, a shot, a throw, a

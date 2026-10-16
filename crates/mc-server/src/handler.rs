@@ -277,7 +277,8 @@ impl Net {
         };
         let (mx, my, mz) = (dx.abs().min(vel.0.abs()), dy.abs().min(vel.1.abs()), dz.abs().min(vel.2.abs()));
         let speed2 = mx * mx + my * my + mz * mz;
-        if speed2 > 100.0 {
+        // (the owner of an integrated world may move as fast as it likes)
+        if speed2 > 100.0 && !self.is_owner(&self.players[idx].name) {
             // "moved too quickly" (this is not the owner's singleplayer game): back to where it was
             let (yaw, pitch) = match &world.entity_map[&eid] {
                 Entity::Player(p) => (p.base.yaw, p.living.pitch),
@@ -512,8 +513,12 @@ impl Net {
             204 => {
                 let mut p = mc_net::packets::ClientSettings::default();
                 p.read(&mut r).expect("a well-formed packet");
-                // updateSettings: (language, view distance, chat colors: unused here) the chat visibility, the cape flag
+                // updateSettings: (language, view distance, chat colors: unused here) the chat visibility, the owner's difficulty (an
+                // integrated server's `setDifficulty(packet.getDifficulty())`), the cape flag
                 self.players[idx].chat_visibility = p.chatVisibility;
+                if self.is_owner(&self.players[idx].name) {
+                    self.set_difficulty(world, p.difficulty);
+                }
                 let eid = self.players[idx].eid;
                 with_player(world, eid, |_w, pl| {
                     // setHidesCape(1, !showCape): bit 1 of the player flags

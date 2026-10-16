@@ -158,6 +158,11 @@ impl Registry {
         Self { by_name, all }
     }
 
+    /// The keys of `commandsByName` (every name and alias), in `HashMap` order.
+    pub fn names(&self) -> Vec<String> {
+        self.by_name.keys().map(|k| k.to_string_lossy()).collect()
+    }
+
     pub fn get(&self, name: &str) -> Option<&'static CmdDef> {
         self.by_name.get(&JString::from(name)).map(|&i| &COMMANDS[i])
     }

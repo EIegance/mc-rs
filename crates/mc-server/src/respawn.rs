@@ -5,7 +5,7 @@
 use crate::{abilities_packet, apply_game_mode, Net};
 use mc_core::entity::Entity;
 use mc_core::world::World;
-use mc_net::packets::{GameMode, InventoryMenuContent, PlayerRespawn, GEN_DEFAULT};
+use mc_net::packets::{GameMode, InventoryMenuContent, PlayerRespawn};
 use mc_net::packets_gen::{InventoryMenuSlotContent, PlayerXp, SpawnPoint};
 
 impl Net {
@@ -19,6 +19,11 @@ impl Net {
         if self.players[idx].leaving_the_end {
             // a player that left through the exit portal: PlayerManager.respawn(player, 0, true)
             self.respawn(world, idx, true);
+            return;
+        }
+        // a hardcore world: the end of the game (the owner of an integrated world: the world is deleted; anyone else is banned)
+        if self.hardcore {
+            self.hardcore_death(world, idx);
             return;
         }
         let health = match &world.entity_map[&eid] {
@@ -159,7 +164,7 @@ impl Net {
             let (x, y, z) = (p.base.x, p.base.y + 1.0, p.base.z);
             p.base.set_position(x, y, z);
         }
-        self.send(i, tick, &PlayerRespawn { dimension: 0, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(p.game_mode)), generatorType: Some(GEN_DEFAULT) });
+        self.send(i, tick, &PlayerRespawn { dimension: 0, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(p.game_mode)), generatorType: Some(self.generator_type()) });
         // networkHandler.teleport(x, y, z, yaw, pitch) on the new entity
         let (x, y, z, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
         {
