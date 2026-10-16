@@ -30,7 +30,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P20 | Gameplay: beacons give no effects; no enchanting; no critical hits (server crit was vanilla; the client lacked the crit particles: EmitterParticle ported in 1.3b e052668); command blocks do not execute (known, D-advcdm note); stone pressure plates do not work; pistons lack the start delay; block-break delay between blocks never ends (should be brief, 5 ticks); flying in creative gets stuck in cobwebs | M | Sonnet | check sandbox vs mc_serve; integrated server (item 1) fixes sandbox-only gaps |
 | P21 | Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
 | P22 | running Haiku porter. Creative drops: breaking a mob head drops it; breaking a piston via its head drops a piston (vanilla creative drops nothing) | S | Sonnet | |
-| P23 | running Haiku porter. Sounds: no lever sound; buttons and XP orbs pitched slightly up; no fire burning / extinguish sound; no item-burning-in-lava sound | S | Sonnet | pitch: Random draw / float formula |
+| P23 | done 62e9a33 (lava item fizz; sandbox fire put-out event 1004); lever / button pitch / XP pitch NOT reproduced (server matches vanilla; XP ~2.0 is vanilla) - needs an in-sandbox `MC_SOUND_LOG=1` check; mutants pending the overlay fix (D2). Lands after D2. | S | Haiku | |
 | P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
 | P25 | Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
 | P26 | XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
@@ -38,6 +38,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
+| D2 | running Haiku. Golden overlay bugs: `remote.py promote` crashes on the VMs (golden_paths path bug), mutate baselines cannot see a snapshot's overlay. Blocks landing branches captured after ed17740 (P23, P22, 1.5) | S | Haiku | tools/scripts/golden_paths.py, remote.py, mutate.py |
 | 1.1 | done -> R7. Integrated server slice 1: host library (`mc_server::host` from mc_serve's main) | M | Sonnet | `docs/decisions/pending/integrated-server-spec.md` section 3 |
 | 1.2 | done + reviewed -> R9. Integrated server thread + memory pipe, headless, step mode; Opus review of the ordering | M | Sonnet + Opus review | spec 3.2 |
 | 1.2b | Integrated follow-ups (Opus review): after a kick mid-queue vanilla keeps handling the queue on the removed player and runs onDisconnect again (port stops); 2501-packet cap per handler tick; slice2 note wording | S | Sonnet | pending/integrated-server-slice2.md |
