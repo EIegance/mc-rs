@@ -32,11 +32,11 @@ class Fixture(unittest.TestCase):
         self.gold, self.run, self.scenes = root / "gold", root / "run", root / "scenes"
         for d in (self.gold, self.run, self.scenes):
             d.mkdir()
-        self._saved = (sc.GOLD, sc.RUN, sc.SCENES, sc.VERBOSE)
-        sc.GOLD, sc.RUN, sc.SCENES, sc.VERBOSE = self.gold, self.run, self.scenes, False
+        self._saved = (sc.GOLD, sc.GOLD_SHARED, sc.RUN, sc.SCENES, sc.VERBOSE)
+        sc.GOLD, sc.GOLD_SHARED, sc.RUN, sc.SCENES, sc.VERBOSE = self.gold, self.gold, self.run, self.scenes, False
 
     def tearDown(self):
-        sc.GOLD, sc.RUN, sc.SCENES, sc.VERBOSE = self._saved
+        sc.GOLD, sc.GOLD_SHARED, sc.RUN, sc.SCENES, sc.VERBOSE = self._saved
         self._tmp.cleanup()
 
     def outline(self, name, lines, log):

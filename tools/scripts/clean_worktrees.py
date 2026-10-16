@@ -5,7 +5,8 @@ clean_worktrees.py - delete finished agent worktrees safely (they grow to 6-20 G
 A worktree is deleted only when its branch is merged into main and it has no uncommitted tracked changes. Junctions
 inside it (worktree.py LINKS: oracle/golden, vendor-private, reference, tools/rust, tools/jdk, tools/bin) are removed
 FIRST, without following them, and the deletion only starts when none is left - a recursive delete through a junction
-once wiped the main tree's goldens (2026-10-14). Then the branch is deleted and `git worktree prune` runs.
+once wiped the main tree's goldens (2026-10-14). A worktree whose oracle/golden-overlay still holds files (captures land.py
+has not promoted) is kept. Then the branch is deleted and `git worktree prune` runs.
 
 Usage: python -I tools/scripts/clean_worktrees.py [--dry-run] [--also-unmerged-empty]
 """
@@ -72,6 +73,10 @@ def main(argv):
         dirty = [l for l in git("status", "--porcelain", cwd=d).stdout.splitlines() if not l.startswith("??")] if br else []
         if dirty:
             print(f"[clean] keep {d.name}: {len(dirty)} uncommitted change(s)")
+            continue
+        ov = d / "oracle" / "golden-overlay"  # the worktree's own captures (golden_paths.py): land.py promotes them first
+        if ov.is_dir() and any(ov.iterdir()):
+            print(f"[clean] keep {d.name}: unpromoted golden overlay (python -I tools/scripts/golden_paths.py promote {ov} <main>/oracle/golden)")
             continue
         size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file() and not f.is_symlink()) if not links_in(d) else 0
         if a.dry_run:

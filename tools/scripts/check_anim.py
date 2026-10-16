@@ -15,11 +15,12 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 import screendiff  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 JAR = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-ATLAS_TXT = ROOT / "oracle" / "golden" / "screens" / "plains" / "atlas.txt"
+ATLAS_TXT = golden_paths.find_or_shared("screens/plains/atlas.txt", ROOT)
 CLIENT = ROOT / "target" / "release" / "mc-client.exe"
 SPRITES = ["fire_layer_0", "fire_layer_1", "lava_flow", "lava_still", "portal", "water_flow", "water_still"]
 

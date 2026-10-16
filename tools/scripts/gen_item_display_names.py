@@ -5,10 +5,14 @@ subtypes, and a few larger metadata).
 Run: python -I tools/scripts/oracle.py worldcmds2 && python -I tools/scripts/gen_item_display_names.py
 The differential test crates/mc-server/tests/oracle_cmds2.rs checks the table against the golden file (every record).
 """
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "oracle" / "golden" / "worldcmds2.golden"
+GOLDEN = golden_paths.find_or_shared("worldcmds2.golden", ROOT)  # the worktree overlay first, then the shared dir
 OUT = ROOT / "crates" / "mc-core" / "src" / "item_display_names.rs"
 
 

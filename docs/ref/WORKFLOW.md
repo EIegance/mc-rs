@@ -50,6 +50,8 @@ PERF.md or DECISIONS.md in full.
 `python -I tools/scripts/land.py <branch> [<branch> ...]` merges, renames pending notes, cleans worktrees, frees VM
 disk, runs the GCP verify (`--perf-layer --export`) and the screenshot gate when client / core changed, and pushes.
 It prints one line: `LANDED ...` or `LAND FAILED at <step>: ...`. Land in batches of 2-3 finished branches.
+Each branch's golden overlay (`oracle/golden-overlay`, its own recaptures) is promoted into the shared goldens in the merge
+step, on the PC and on every VM that has it (docs/ref/ORACLE.md); an agent never writes the shared dir.
 Pending decision notes are appended to `docs/DECISIONS.md` with their number (`cat >>`), then `git rm`'d.
 
 ## Wake-ups

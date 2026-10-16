@@ -74,6 +74,71 @@ class Refusal(unittest.TestCase):
         self.assertIn("no idle target", remote.format_refusal("gcp", "test", 10, 0, []))
 
 
+class Overlays(unittest.TestCase):
+    """The golden overlay parts of the guard / status (docs/ref/ORACLE.md)."""
+
+    def test_capture_estimate_adds_the_overlay_copy(self):
+        self.assertEqual(remote.disk_estimate_gb("capture", suites=["a", "b"], shadow_bytes=0), 2)
+        self.assertEqual(remote.disk_estimate_gb("capture", suites=["a", "b"], shadow_bytes=5 * remote.GB + 1), 8)
+        self.assertEqual(remote.disk_estimate_gb("capture", suites=["all"], shadow_bytes=99 * remote.GB), 50)
+        self.assertEqual(remote.disk_estimate_gb("verify", shadow_bytes=remote.GB), 20)
+
+    def test_parse_shadow(self):
+        self.assertEqual(remote.parse_shadow("1000 golden\n100 gz\n"), 1000 + 100 * remote.GZ_RATIO)
+        self.assertEqual(remote.parse_shadow(""), 0)
+
+    def test_parse_and_format(self):
+        text = "DF /dev/sda1 250 240 10 97% /\nOVERLAY s-agent-a 1048576 3\nOVERLAY s-agent-b 2097152 5\nDIR target1 45 1024 0\n"
+        ov = remote.parse_overlays(text)
+        self.assertEqual([o["snap"] for o in ov], ["s-agent-b", "s-agent-a"])
+        lines = remote.format_overlays(ov)
+        self.assertIn("3.0 GB in all in 2 snapshot(s)", lines[0])
+        self.assertIn("s-agent-b/oracle/golden-overlay  (5 files)", lines[1])
+        self.assertIn("none", remote.format_overlays([])[0])
+        free, entries = remote.parse_listing(text)  # the listing parser ignores the OVERLAY lines
+        self.assertEqual((free, [e["name"] for e in entries]), (10, ["target1"]))
+
+    def test_refusal_lists_overlays_and_protects_their_snapshots(self):
+        entries = [entry("s-agent-a", 500, 3), entry("s-agent-b", 500, 2)]
+        protected = {"s-agent-a"}
+        got = remote.pick_deletable(entries, protected)
+        self.assertEqual([d["name"] for d in got], ["s-agent-b"])
+        msg = remote.format_refusal("gcp", "capture", 5, 0, got, [{"snap": "s-agent-a", "bytes": 3 * remote.GB, "files": 2}])
+        self.assertIn("golden overlays: 3.0 GB", msg)
+        self.assertIn("s-agent-a/oracle/golden-overlay", msg)
+
+    def test_snapshot_names(self):
+        self.assertEqual(remote.snapname_for("agent-ab12"), "s-agent-ab12")
+        self.assertEqual(remote.snapname_for("a b"), "s-a_b")
+        self.assertEqual(remote.snapname_for("x" * 60), "s-" + "x" * 40)
+
+    def test_scripts_format_and_protect_overlays(self):
+        remote.CLEAN % 3  # no stray % in the script text
+        self.assertIn("golden-overlay", remote.CLEAN)
+        self.assertIn("OVERLAY", remote.LIST_DIRS)
+        self.assertIn("-e oracle/golden-overlay", remote.SNAP_PREP)
+        self.assertIn("OVERLAY_SRC", remote.SNAP_PREP)
+
+    def test_overlay_loop_runs_under_bash(self):
+        import os
+        import subprocess
+        bash = next((b for b in ("C:/Program Files/Git/bin/bash.exe", "/usr/bin/bash") if os.path.exists(b)), None)
+        if not bash:
+            self.skipTest("no bash")
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            ov = home / "mcwt" / "s-agent-a" / "oracle" / "golden-overlay"
+            ov.mkdir(parents=True)
+            (ov / "x.golden").write_bytes(b"x" * 5000)
+            (ov / "y.golden").write_bytes(b"y")
+            (home / "mcwt" / "s-agent-b" / "oracle").mkdir(parents=True)  # no overlay
+            p = subprocess.run([bash, "-s"], input=remote.OVERLAYS_SH.encode(), capture_output=True,
+                               env={**os.environ, "HOME": home.as_posix()}, timeout=60)
+            got = remote.parse_overlays(p.stdout.decode())
+            self.assertEqual([(o["snap"], o["files"]) for o in got], [("s-agent-a", 2)], p.stderr.decode())
+            self.assertGreaterEqual(got[0]["bytes"], 4096)
+
+
 class RerunDrop(unittest.TestCase):
     def test_match_deletes_mismatch_keeps(self):
         with tempfile.TemporaryDirectory() as td:

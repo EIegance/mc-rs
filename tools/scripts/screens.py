@@ -54,6 +54,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 import oracle as o  # noqa: E402
 import screendiff  # noqa: E402
 import setup_reference as s  # noqa: E402
@@ -62,7 +63,8 @@ import testpar  # noqa: E402
 SRC = s.ROOT / "tools" / "screens"
 SCENES = SRC / "scenes"
 BUILD = SRC / "build"
-GOLD = o.GOLDEN / "screens"
+GOLD = o.GOLDEN / "screens"  # captures go here: the worktree's overlay (golden_paths.py), the shared dir in the main checkout
+GOLD_SHARED = golden_paths.shared_dir(s.ROOT) / "screens"  # a scene without an overlay copy is read from here
 RUN = s.ROOT / "run" / "screens"
 VERBOSE = False
 
@@ -164,9 +166,15 @@ def capture(cp, name):
     print(f"{name}: vanilla capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
 
 
+def gold_dir(name):
+    """The scene's golden dir: the own (overlay) copy when there is one, else the shared one."""
+    own = GOLD / name
+    return own if own.exists() or GOLD_SHARED == GOLD else GOLD_SHARED / name
+
+
 def render_rust(name, exe):
     path, keys, opts = load_scene(name)
-    gold = GOLD / name
+    gold = gold_dir(name)
     if not (gold / "world").exists():
         raise SystemExit(f"{name}: no oracle capture yet (run: screens.py oracle {name})")
     game = RUN / name / "game"
@@ -215,7 +223,7 @@ def diff_outline(name):
     in its own world and printed `outline dump: N blocks, B different` to rust.log. Passes when N is the original's block
     count (no block left out of the comparison) and B is 0. `outline note` lines are blocks the comparison skips by design
     (a random tick changed the block, or a block keeps the bounds of an earlier one): counted and printed, not failures."""
-    gold, log = GOLD / name / "outline.txt", RUN / name / "rust.log"
+    gold, log = gold_dir(name) / "outline.txt", RUN / name / "rust.log"
     missing = [str(p) for p in (gold, log) if not p.exists()]
     if missing:
         print(f"{name:14} MISSING {', '.join(missing)}")
@@ -241,7 +249,7 @@ def diff_scene(name, tol):
     """One scene's verdict: True when it matches. Prints its line; a missing file or a size difference fails the scene."""
     if "outlinedump" in load_scene(name)[1]:
         return diff_outline(name)
-    a, b = GOLD / name / "vanilla.png", RUN / name / "rust.png"
+    a, b = gold_dir(name) / "vanilla.png", RUN / name / "rust.png"
     missing = [str(p) for p in (a, b) if not p.exists()]
     if missing:
         print(f"{name:14} MISSING {', '.join(missing)}")

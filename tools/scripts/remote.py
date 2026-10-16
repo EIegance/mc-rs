@@ -11,19 +11,28 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
   remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
-  remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM (goldens land in ~/mc-rs/oracle/golden)
+  remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
+                                                    ~/mc-rs/oracle/golden; from a worktree they land in the overlay
+                                                    ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
-  remote.py status [--vm]                           free disk (first line), load, running jobs, goldens
+  remote.py status [--vm]                           free disk (first line), load, running jobs, goldens, golden overlays + size
   remote.py clean [--vm] [--days N]                 remove old snapshot / mutation worktrees, targets and bundles
   remote.py disk JOB [COUNT] [--vm]                 dry-run of the disk guard: the estimate for JOB (mutate: COUNT workers,
                                                     capture: COUNT suites or "all"), the free space, the deletable dirs
   remote.py attach JOBID [--vm]                     re-attach to the output of a job that is still running
+  remote.py promote NAME... [--vm]                  promote the golden overlays of worktrees NAME (agent-<id>) into the VM's
+                                                    shared dir (land.py does this after a merge; this is the retry)
 
 Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
 the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
 behind other jobs there. mutate / capture / verify / test refuse to start when the VM has less free disk than the job's
 estimate (DISK_NEED_GB; --force-disk overrides) and name the dirs that can go; mutate removes its extra target dirs
 afterwards (D1: the GCP VM is capped at 250 GB and filled up twice). Reports come back to U:/mcwt/reports/ (worktree.WT / "reports").
+
+Golden overlays (golden_paths.py, docs/ref/ORACLE.md): a job started from a worktree captures into that snapshot's own
+oracle/golden-overlay (jobs from the main checkout get MCR_GOLDEN_OVERLAY=0 and write the shared dir); tests read the overlay
+first. A capture's disk estimate adds the overlay copy of each suite's shared golden; `status` / the guard list the overlays;
+`clean` and the guard never delete a snapshot whose overlay still holds files; land.py promotes them (promote_overlays).
 """
 import argparse
 import os
@@ -53,6 +62,7 @@ REPORTS = worktree.WT / "reports"
 DISK_NEED_GB = {"mutate": 15, "capture": 1, "verify": 20, "test": 10}
 CAPTURE_ALL_GB = 50
 CAPTURE_ALL_SUITES = 40
+GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (about this much bigger)
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 # Dirs under ~/mcwt the guard may offer for deletion, with how long they must have been idle (minutes): a mutation
@@ -172,21 +182,36 @@ def sync(vm, commits):
 SNAP_PREP = r"""
 set -e
 snap="$HOME/mcwt/$SNAPNAME"
-if [ -e "$snap/.git" ]; then git -C "$snap" checkout -q --detach -f "$SHA"; git -C "$snap" clean -fdq -e target -e oracle/golden -e vendor-private -e reference -e tools/rust -e tools/jdk -e tools/bin -e oracle/build;
+if [ -e "$snap/.git" ]; then git -C "$snap" checkout -q --detach -f "$SHA"; git -C "$snap" clean -fdq -e target -e oracle/golden -e oracle/golden-overlay -e vendor-private -e reference -e tools/rust -e tools/jdk -e tools/bin -e oracle/build;
 else mkdir -p "$HOME/mcwt"; git -C "$HOME/mc-rs" worktree prune; rm -rf "$snap"; git -C "$HOME/mc-rs" worktree add -q --detach "$snap" "$SHA"; fi
 for l in oracle/golden vendor-private reference tools/rust tools/jdk tools/bin; do
   [ -e "$snap/$l" ] || { mkdir -p "$(dirname "$snap/$l")"; ln -s "$HOME/mc-rs/$l" "$snap/$l"; }
 done
+# golden overlay (golden_paths.py): a worktree's captures stay in its own snapshot until land.py promotes them. A verify
+# snapshot (OVERLAY_SRC set) borrows the working copy's overlay by symlink; any other symlink there is a stale one.
+ov="$snap/oracle/golden-overlay"
+[ -L "$ov" ] && rm -f "$ov"
+if [ -n "${OVERLAY_SRC:-}" ] && [ -d "$OVERLAY_SRC/oracle/golden-overlay" ] && [ "$OVERLAY_SRC" != "$snap" ] && [ ! -e "$ov" ]; then
+  ln -s "$OVERLAY_SRC/oracle/golden-overlay" "$ov"
+fi
 cd "$snap"
 export MCR_WT="$HOME/mcwt"
 . ./tools/env.sh
 """
 
 
-def start_job(vm, kind, snapname, sha, body):
-    """Starts `body` (bash) detached in snapshot ~/mcwt/<snapname> at <sha>; returns the job id."""
+def overlay_mode():
+    """"1" when this checkout is a linked worktree (its captures go to the snapshot's golden overlay), "0" for the main
+    checkout (captures go to the shared dir ~/mc-rs/oracle/golden)."""
+    return "0" if worktree.main_root().resolve() == ROOT.resolve() else "1"
+
+
+def start_job(vm, kind, snapname, sha, body, env=None):
+    """Starts `body` (bash) detached in snapshot ~/mcwt/<snapname> at <sha>; returns the job id. `env` (name -> value, the
+    value may use $HOME) is exported first; MCR_GOLDEN_OVERLAY (see overlay_mode) always is."""
     job = f"{kind}-{time.strftime('%m%d-%H%M%S')}"
-    script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + SNAP_PREP + body +
+    exports = "".join(f'export {k}="{v}"\n' for k, v in {"MCR_GOLDEN_OVERLAY": overlay_mode(), **(env or {})}.items())
+    script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + exports + SNAP_PREP + body +
               "\n")
     d = f"$HOME/mcwt/jobs/{job}"
     wrapper = (f"mkdir -p {d} && cat > {d}/job.sh && cd {d} && "
@@ -224,27 +249,55 @@ def follow(vm, job):
         raise SystemExit(f"\n[remote] detached; job {job} keeps running on {vm}: remote.py attach {job} --vm {vm}")
 
 
-def run(vm, kind, snapname, sha, body):
-    job = start_job(vm, kind, snapname, sha, body)
+def run(vm, kind, snapname, sha, body, env=None):
+    job = start_job(vm, kind, snapname, sha, body, env)
     print(f"[remote] {vm} job {job} ({sha[:8]})", flush=True)
     return job, follow(vm, job)
 
 
 # ---------------------------------------------------------------- disk guard (pure parts first, then the ssh parts)
-def disk_estimate_gb(kind, n=1, suites=()):
+def disk_estimate_gb(kind, n=1, suites=(), shadow_bytes=0):
     """Free GB a job needs: mutate n x 15, capture 1 per suite (50 for "all" or >= 40 suites), verify 20, test 10.
+    A capture from a worktree writes an overlay copy of each suite while the shared golden stays until land.py promotes
+    it: `shadow_bytes` (the shared goldens of those suites) is added, rounded up to whole GB.
     >>> [disk_estimate_gb("mutate", 8), disk_estimate_gb("verify"), disk_estimate_gb("test")]
     [120, 20, 10]
     >>> [disk_estimate_gb("capture", suites=["a", "b"]), disk_estimate_gb("capture", suites=["all"]), disk_estimate_gb("capture", suites=["s"] * 40)]
     [2, 50, 50]
+    >>> [disk_estimate_gb("capture", suites=["a"], shadow_bytes=3 * GB + 1), disk_estimate_gb("capture", suites=["all"], shadow_bytes=GB)]
+    [5, 50]
     """
     if kind == "mutate":
         return DISK_NEED_GB["mutate"] * n
     if kind == "capture":
         if "all" in suites or len(suites) >= CAPTURE_ALL_SUITES:
             return CAPTURE_ALL_GB
-        return DISK_NEED_GB["capture"] * max(len(suites), 1)
+        return DISK_NEED_GB["capture"] * max(len(suites), 1) + -(-shadow_bytes // GB)
     return DISK_NEED_GB[kind]
+
+
+def parse_shadow(text):
+    """Bytes a worktree capture will hold in its overlay, from `<size> <ext>` lines (one per shared golden of the captured
+    suites; a `gz` one is recaptured plain: GZ_RATIO times as big).
+    >>> parse_shadow("100 golden\\n10 gz\\nnoise")
+    180
+    """
+    total = 0
+    for ln in text.splitlines():
+        f = ln.split()
+        if len(f) == 2 and f[0].isdigit():
+            total += int(f[0]) * (GZ_RATIO if f[1] == "gz" else 1)
+    return total
+
+
+def capture_shadow_bytes(vm, suites):
+    """The shared goldens' size of `suites` on the VM (plain, or gz x GZ_RATIO); 0 for a whole-set capture (flat estimate)."""
+    if "all" in suites or len(suites) >= CAPTURE_ALL_SUITES:
+        return 0
+    script = "".join(f'for f in "$HOME/{REPO}/oracle/golden/"{shlex.quote(s)}.golden "$HOME/{REPO}/oracle/golden/"{shlex.quote(s)}.golden.gz; do '
+                     '[ -f "$f" ] && echo "$(stat -c %s "$f") ${f##*.}"; done\n' for s in suites)
+    _, out, _ = ssh(vm, "bash -s", stdin=script.encode(), check=False)
+    return parse_shadow(out.decode())
 
 
 def parse_df(text):
@@ -259,17 +312,20 @@ def parse_df(text):
     return int(f[1]), int(f[2]), int(f[3])
 
 
-def pick_deletable(entries):
+def pick_deletable(entries, protected=()):
     """The entries ({name, idle (minutes), bytes, in_use}) the guard may offer for deletion, biggest first: target<N> idle
-    over 30 min, target-s-agent-* / s-agent-* idle over 2 h, never one a running process uses.
+    over 30 min, target-s-agent-* / s-agent-* idle over 2 h, never one a running process uses nor one in `protected` (a
+    snapshot whose golden overlay still holds unlanded goldens).
     >>> e = lambda n, i, b, u=False: {"name": n, "idle": i, "bytes": b, "in_use": u}
     >>> [d["name"] for d in pick_deletable([e("target1", 31, 5), e("target2", 29, 9), e("target3", 99, 7, True), e("target0", 60, 12),
     ...                                      e("s-agent-x", 121, 1), e("s-agent-y", 119, 3), e("target-verify", 999, 99)])]
     ['target0', 'target1', 's-agent-x']
+    >>> [d["name"] for d in pick_deletable([e("s-agent-x", 121, 1), e("s-agent-z", 500, 2)], protected={"s-agent-z"})]
+    ['s-agent-x']
     """
     out = []
     for d in entries:
-        if d["in_use"]:
+        if d["in_use"] or d["name"] in protected:
             continue
         for rx, minutes in DELETABLE:
             if rx.fullmatch(d["name"]):
@@ -294,7 +350,30 @@ def parse_listing(text):
     return free, entries
 
 
-def format_refusal(vm, what, need_gb, free, deletable):
+def parse_overlays(text):
+    """The golden overlays from `OVERLAY <snapshot> <KiB> <files>` lines (see OVERLAY_LOOP), biggest first.
+    >>> parse_overlays("OVERLAY s-a 2 3\\nOVERLAY s-b 4096 1\\nDIR x 1 2 0")
+    [{'snap': 's-b', 'bytes': 4194304, 'files': 1}, {'snap': 's-a', 'bytes': 2048, 'files': 3}]
+    """
+    out = []
+    for ln in text.splitlines():
+        f = ln.split()
+        if ln.startswith("OVERLAY ") and len(f) == 4:
+            out.append({"snap": f[1], "bytes": int(f[2]) * 1024, "files": int(f[3])})
+    return sorted(out, key=lambda o: -o["bytes"])
+
+
+def format_overlays(overlays):
+    """Lines for `status` / the refusal: each overlay's snapshot, size and file count, and the total."""
+    if not overlays:
+        return ["[remote] golden overlays: none (every capture has been landed)"]
+    lines = [f"[remote] golden overlays: {sum(o['bytes'] for o in overlays) / GB:.1f} GB in all in {len(overlays)} snapshot(s) "
+             f"(unlanded captures, counted against the disk; land.py promotes them, nothing deletes them):"]
+    lines += [f"           {o['bytes'] / GB:6.1f} GB  ~/{REMOTE_WT}/{o['snap']}/oracle/golden-overlay  ({o['files']} files)" for o in overlays]
+    return lines
+
+
+def format_refusal(vm, what, need_gb, free, deletable, overlays=()):
     """The message when a job is refused for lack of disk: free vs needed, the deletable dirs, the override flag."""
     lines = [f"[remote] {vm}: only {free / GB:.1f} GB free, {what} needs about {need_gb} GB. Not starting (--force-disk overrides)."]
     if deletable:
@@ -303,6 +382,8 @@ def format_refusal(vm, what, need_gb, free, deletable):
         lines.append(f"[remote] delete with: cd ~/{REMOTE_WT} && rm -rf {' '.join(d['name'] for d in deletable[:3])}  (on {vm}; remote.py clean --vm {vm} --days 0 sweeps more)")
     else:
         lines.append(f"[remote] no idle target / agent snapshot dir to delete in ~/{REMOTE_WT}; look at `remote.py status --vm {vm}`.")
+    if overlays:
+        lines += format_overlays(overlays)
     return "\n".join(lines)
 
 
@@ -312,6 +393,16 @@ IN_USE_SH = r"""
 procs=$(for p in /proc/[0-9]*; do tr '\0' ' ' 2>/dev/null < $p/cmdline; echo; readlink $p/cwd 2>/dev/null; tr '\0' '\n' 2>/dev/null < $p/environ | grep '^CARGO_TARGET_DIR='; done)
 in_use() { printf '%s\n' "$procs" | grep -Eq "mcwt/$1([^A-Za-z0-9_.-]|$)"; }
 """
+# the golden overlays of the snapshots (real dirs only: a verify snapshot's is a symlink to the working copy's): one
+# `OVERLAY <snapshot> <KiB> <files>` line each (run in ~/mcwt)
+OVERLAY_LOOP = r"""
+for o in s-*/oracle/golden-overlay; do
+  [ -d "$o" ] && [ ! -L "$o" ] || continue
+  kb=$(nice -n 19 du -sk "$o" 2>/dev/null | cut -f1); n=$(nice -n 19 find "$o" -type f 2>/dev/null | wc -l)
+  echo "OVERLAY ${o%%/*} ${kb:-0} $n"
+done
+"""
+OVERLAYS_SH = 'cd "$HOME/mcwt" 2>/dev/null || exit 0\n' + OVERLAY_LOOP
 LIST_DIRS = IN_USE_SH + r"""
 df -B1 -P "$HOME" | tail -1 | sed 's/^/DF /'
 now=$(date +%s)
@@ -323,7 +414,7 @@ for d in target[0-9]* target-s-agent-* s-agent-*; do
   if in_use "$d"; then u=1; else u=0; fi
   echo "DIR $d $(( (now - ${newest:-0}) / 60 )) ${kb:-0} $u"
 done
-"""
+""" + OVERLAY_LOOP
 
 
 def free_bytes(vm):
@@ -349,11 +440,48 @@ def disk_guard(vm, need_gb, what, force=False):
         return
     _, out, _ = ssh(vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
     free2, entries = parse_listing(out.decode())
-    raise SystemExit(format_refusal(vm, what, need_gb, free if free2 is None else free2, pick_deletable(entries)))
+    overlays = parse_overlays(out.decode())
+    raise SystemExit(format_refusal(vm, what, need_gb, free if free2 is None else free2,
+                                    pick_deletable(entries, {o["snap"] for o in overlays}), overlays))
+
+
+def snapname_for(dirname):
+    """The snapshot name (~/mcwt/<name> on a VM) of a checkout whose directory is called `dirname`."""
+    return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", dirname)[-40:]
 
 
 def snapname_for_cwd():
-    return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
+    return snapname_for(ROOT.name)
+
+
+# ---------------------------------------------------------------- golden overlays: promotion (land.py)
+def promote_script(snaps):
+    """The bash script (for `bash -s`) that promotes the overlay of each snapshot in `snaps` into ~/mc-rs/oracle/golden:
+    golden_paths.py's source goes along (the VM may not have this commit yet). A snapshot a running process uses is skipped."""
+    src = (Path(__file__).resolve().parent / "golden_paths.py").read_text(encoding="utf-8").rstrip("\n")
+    parts = [IN_USE_SH, 'tmp=$(mktemp /tmp/golden_paths.XXXXXX.py)', "cat > \"$tmp\" <<'GOLDEN_PATHS_PY_EOF'", src, "GOLDEN_PATHS_PY_EOF"]
+    for s in snaps:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", s):
+            raise ValueError(f"bad snapshot name {s!r}")
+        parts.append(
+            f'ov="$HOME/{REMOTE_WT}/{s}/oracle/golden-overlay"\n'
+            f'if [ -d "$ov" ] && [ ! -L "$ov" ] && [ -n "$(ls -A "$ov")" ]; then\n'
+            f'  if in_use "{s}"; then echo "SKIPPED {s}: a process runs in it (a capture?); land again when it is done"\n'
+            f'  else out=$(python3 -I "$tmp" promote "$ov" "$HOME/{REPO}/oracle/golden" 2>&1); rc=$?; echo "{s}: $out"; '
+            f'[ $rc = 0 ] || echo "FAILED {s}: promotion exit $rc"; fi\n'
+            "fi")
+    parts.append('rm -f "$tmp"')
+    return "\n".join(parts) + "\n"
+
+
+def promote_overlays(vm, snaps):
+    """Promotes the golden overlays of snapshots `snaps` on `vm` (land.py). Returns (ssh exit code, the script's output
+    lines): the lines that start with FAILED / SKIPPED did not promote, `<snap>: PROMOTED <n> <bytes>` did."""
+    if not snaps:
+        return 0, []
+    rc, out, err = ssh(vm, "bash -s", stdin=promote_script(sorted(set(snaps))).encode(), check=False, retries=2)
+    text = out.decode(errors="replace") + (err.decode(errors="replace") if rc != 0 else "")
+    return rc, [ln for ln in text.splitlines() if ln.strip()]
 
 
 # ---------------------------------------------------------------- commands
@@ -379,8 +507,10 @@ def cmd_verify(a):
     print(f"[remote] goldens on {a.vm}: {note[0]} files{'; a capture is still running there' if 'capture-running' in note else ''}", flush=True)
     flags = (["--no-clippy"] if a.no_clippy else []) + (["--perf-layer"] if a.perf_layer else []) + (["--export"] if a.export else [])
     extra = "".join(f" {f}" for f in flags)
+    # from a worktree the verify snapshot reads that worktree's snapshot overlay too (its unlanded goldens)
+    env = {"OVERLAY_SRC": f"$HOME/{REMOTE_WT}/{snapname_for_cwd()}"} if overlay_mode() == "1" else {}
     job, rc = run(a.vm, "verify", "verify-snap", sha,
-                  f"python3 -I tools/scripts/verify.py {sha}{extra}")
+                  f"python3 -I tools/scripts/verify.py {sha}{extra}", env)
     REPORTS.mkdir(parents=True, exist_ok=True)
     for ext in ("json", "txt"):
         scp_from(a.vm, f"mcwt/reports/verify-{short}.{ext}", REPORTS / f"verify-{short}-{a.vm}.{ext}")
@@ -407,13 +537,17 @@ def cmd_test(a):
 
 
 def cmd_capture(a):
-    disk_guard(a.vm, disk_estimate_gb("capture", suites=a.suites), f"capture of {len(a.suites)} suite(s)", a.force_disk)
+    overlay = overlay_mode() == "1"
+    shadow = capture_shadow_bytes(a.vm, a.suites) if overlay else 0
+    what = f"capture of {len(a.suites)} suite(s)" + (f" (+{shadow / GB:.1f} GB overlay copy of the shared goldens)" if shadow else "")
+    disk_guard(a.vm, disk_estimate_gb("capture", suites=a.suites, shadow_bytes=shadow), what, a.force_disk)
     sha = snapshot_commit()
     sync(a.vm, [sha])
     name = snapname_for_cwd()
     suites = " ".join(shlex.quote(s) for s in a.suites)
     job, rc = run(a.vm, "capture", name, sha, f"python3 -I tools/scripts/oracle.py -j {a.j} {suites}")
-    print(f"[remote] capture exit {rc}; goldens are in ~/{REPO}/oracle/golden on {a.vm} (never copied off)")
+    where = f"~/{REMOTE_WT}/{name}/oracle/golden-overlay (this worktree's own; land.py promotes it)" if overlay else f"~/{REPO}/oracle/golden"
+    print(f"[remote] capture exit {rc}; goldens are in {where} on {a.vm} (never copied off)")
     return rc
 
 
@@ -451,6 +585,8 @@ def cmd_status(a):
                           "ps -eo pid,etime,pcpu,args --sort=-pcpu | grep -E 'testpar|mutate|oracle.py|verify.py|cargo|java' | grep -v grep | cut -c1-150 | head -12; "
                           "ls -d ~/mcwt/jobs/*/ 2>/dev/null | tail -5")
     sys.stdout.write(out.decode())
+    _, ov, _ = ssh(a.vm, "bash -s", stdin=OVERLAYS_SH.encode(), check=False)
+    print("\n".join(format_overlays(parse_overlays(ov.decode()))))
     return 0
 
 
@@ -461,6 +597,8 @@ cd "$HOME/mcwt" 2>/dev/null || exit 0
 # running jobs / locks keep their dirs: only touch things idle for N days (mtime of the dir)
 for d in $(find . -maxdepth 1 -mindepth 1 -type d \( -name 'w[0-9]*' -o -name 's-*' -o -name 'target*' -o -name 'verify*' \) -mtime +$days); do
   case "$d" in ./target-verify|./target-clippy) [ "$FULL" = 1 ] || continue;; esac
+  # a snapshot whose golden overlay still holds files (unlanded captures) stays until land.py promotes them
+  if [ -d "$d/oracle/golden-overlay" ] && [ ! -L "$d/oracle/golden-overlay" ] && [ -n "$(ls -A "$d/oracle/golden-overlay" 2>/dev/null)" ]; then echo "kept $d (unpromoted golden overlay)"; continue; fi
   if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$d" 2>/dev/null || rm -rf "$d"; else rm -rf "$d"; fi
   echo "removed $d"
 done
@@ -490,14 +628,25 @@ def cmd_disk(a):
     free, entries = parse_listing(out.decode())
     free = free_bytes(a.vm) if free is None else free
     ok = free >= need * GB
+    overlays = parse_overlays(out.decode())
     print(f"[remote] {a.job}{' ' + a.count if a.count else ''} needs about {need} GB: {'would start' if ok else 'would be REFUSED'}")
     if not ok:
-        print(format_refusal(a.vm, a.job, need, free, pick_deletable(entries)))
+        print(format_refusal(a.vm, a.job, need, free, pick_deletable(entries, {o["snap"] for o in overlays}), overlays))
+    else:
+        print("\n".join(format_overlays(overlays)))
     return 0 if ok else 1
 
 
 def cmd_attach(a):
     return follow(a.vm, a.job)
+
+
+def cmd_promote(a):
+    """Promotes the golden overlays of the worktrees named (their directory names, e.g. agent-ab12...) on the VM: what land.py
+    does after a merge; for a retry after it reported a VM unreachable or a snapshot busy."""
+    rc, lines = promote_overlays(a.vm, [snapname_for(n) for n in a.names])
+    print("\n".join(lines) or "[remote] nothing to promote")
+    return 1 if rc != 0 or any("FAILED" in ln or ln.startswith("SKIPPED") for ln in lines) else 0
 
 
 def main(argv):
@@ -532,6 +681,8 @@ def main(argv):
     p = sub.add_parser("disk"); vm_arg(p); p.add_argument("job", choices=sorted(DISK_NEED_GB))
     p.add_argument("count", nargs="?", help="mutate: workers (-n); capture: suites, or all"); p.set_defaults(f=cmd_disk)
     p = sub.add_parser("attach"); vm_arg(p); p.add_argument("job"); p.set_defaults(f=cmd_attach)
+    p = sub.add_parser("promote"); vm_arg(p); p.add_argument("names", nargs="+", help="worktree directory names (agent-<id>)")
+    p.set_defaults(f=cmd_promote)
     a = ap.parse_args(argv)
     a.args = tail
     if a.cmd == "mutate" and tail:

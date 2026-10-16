@@ -5,10 +5,14 @@ Run: python -I tools/scripts/oracle.py items && python -I tools/scripts/gen_item
 The differential test crates/mc-core/tests/oracle_items.rs checks the generated tables against the golden file, so a
 stale or hand-edited table fails the tests.
 """
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "oracle" / "golden" / "items.golden"
+GOLDEN = golden_paths.find_or_shared("items.golden", ROOT)  # the worktree overlay first, then the shared dir
 OUT = ROOT / "crates" / "mc-core" / "src" / "item_table.rs"
 
 
