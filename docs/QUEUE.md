@@ -31,7 +31,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P21 | re-checked (landed 87c56c6a; table in pending/playtest2-recheck.md). Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
 | P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
 | P25 | done 56efd8f8 (landing): fire in hand animates (with P7); the crack overlay is the block's own tesselation with the destroy-stage sprite (fits cake, slabs); scenes crack_cake, crack_slab_top 0.000 %; screens 182/182. | S | Sonnet | |
-| P26 | running Haiku (deadline 23:30 UTC). XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
+| P26 | server proven vanilla (17538b1e, oracle_xpbottle: 2002 event, orb spawns, bottle destroy all in the impact tick). REAL client cause, open: remote XP orbs are never ticked on the client (`tick_body` in net_client/entities.rs has no orb branch), so they sit still until the server's 20-tick sync; port the client orb tick (no server-only effects) + a client unit test | S | Sonnet | pending/p26-xp-bottle.md |
 
 ## Next
 | # | Item | Size | Model | Brief |
