@@ -46,6 +46,7 @@ pub mod remote;
 mod particles_demo;
 mod pickup;
 mod play_items;
+mod scene_sim;
 mod scenes;
 mod sleep;
 pub mod third_person;
@@ -234,6 +235,10 @@ pub struct Game {
     math_random: mc_jvm::JavaRandom,
     /// A hand scene (`hand=`): the stack in the hand and the arm's swing progress, pinned (D176).
     scene_hand: Option<crate::worlds::SceneHand>,
+    /// A `sim=` scene's player after its live ticks (the body the third person view draws).
+    scene_body: Option<Box<mc_core::entity::PlayerEntity>>,
+    /// Where that player was before its last live tick (the camera is drawn between this and `scene_body`'s place).
+    scene_prev: Option<(f64, f64, f64)>,
     /// A scene's pinned FOV multiplier (the oracle scenes' camera flies: 1.1); None in play, where `Ctx::movement_fov` (the renderer's
     /// `lastFov` / `movementFovMultiplier`, ticked by `tick_fov`) is read.
     pub fov_pin: Option<f32>,
@@ -497,6 +502,8 @@ impl Game {
             math_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             fov_pin: None,
             scene_hand: None,
+            scene_body: None,
+            scene_prev: None,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             pickups: Vec::new(),
             hands_script: Default::default(),
@@ -562,6 +569,13 @@ impl Game {
 
     /// A scene capture pins the camera every frame (the eye position, yaw, pitch and the previous tick's, which the frame lerps by the partial tick).
     pub fn pin_camera(&mut self, cam: (f64, f64, f64, f32, f32), last: (f64, f64, f64, f32, f32)) {
+        // (a `sim=` scene's camera is where its live ticks left the player: `run_scene_sim`; the viewed game's own ticks would make the last
+        // place this one)
+        if let Some((b, prev)) = self.scene_body.as_deref().zip(self.scene_prev) {
+            self.pos = (b.base.x, b.base.y, b.base.z);
+            self.prev = prev;
+            return;
+        }
         self.pos = (cam.0, cam.1, cam.2);
         self.prev = (last.0, last.1, last.2);
         self.yaw = cam.3;
@@ -4344,7 +4358,10 @@ impl Game {
             crate::entity_render::begin();
             // a `view=` scene: the camera's own player (the first entity of the world's list), drawn from the third person views
             if self.perspective != 0 && self.scene_hand.is_none_or(|h| h.sleep.is_none()) {
-                let mut e = crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch), self.prev);
+                let mut e = match self.scene_body.as_ref() {
+                    Some(b) => Entity::Player(b.clone()),
+                    None => crate::scene_entities::own_player_at((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), (self.last_yaw, self.last_pitch), self.prev),
+                };
                 // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
                 if let Entity::Player(p) = &mut e {
                     // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)
