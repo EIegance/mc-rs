@@ -14,6 +14,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R5 | Land `worktree-agent-aa99369f14ce412d8` (c619d63): U3 F5 head pitch smooth (`updateLocalPlayerCamera` moves last angles too; also first-person lag); scenes view_back_turn / view_front_turn 0.000 %, 152/152 (before R4's scenes). Expect a scene-list merge conflict with R4. | S | coordinator | waiting on R0 |
 | R6 | Land `worktree-agent-a0a36b1687ed4bcce` (0a2f0a6): U1 /tp - lang loaders rewrite %d/%.2f to %s (Locale.loadFrom), sandbox tp moves the camera, mc_serve camera prev on every teleport; check_tp_far.py 13/13, oracle_tpfar. Open: missing format arg should print `Format error:`; sandbox tp while riding does not dismount. Same batch as R0. | S | coordinator | waiting on R0 |
 | R7 | Land `worktree-agent-ab5cc346e5267a804` (92e3bbf): slice 1.1 host library (`mc_server::host`, mc_serve a shell); export checks OK, crash_safety, 12/12 mutants. Same batch as R0, after R2 (mc_serve.rs line). | S | coordinator | waiting on R0 |
+| R8 | Land `worktree-agent-a686d24e04fbcae9c` (e755ee7): item 9 `/spreadplayers` (seed pinned via boot Random `oracle.spreadClass`), throwables / burning arrows / bobbers on dragon parts; oracle_spread, oracle_dragonhits. Open: spreadplayers across dimensions, hooked part of a gone dragon (panic); drop NOT_PORTED rows. `-p mc-server` mutate hit a rustc ICE on oracle_farmland. | S | coordinator | waiting on R0 |
 
 ## Next
 | # | Item | Size | Model | Brief |
@@ -31,10 +32,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
-| 9 | running porter. `/spreadplayers`; throwables / burning arrows on dragon parts (D238); fishing bobber portal / dragon part | S | Sonnet | NOT_PORTED.md |
 | 10 | DECISIONS.md gaps: missing D146, D154, D168, D173-D175, D181, D188, D218; duplicate D58, D193; D240 placeholder | S | Haiku | `grep -n "^## D" docs/DECISIONS.md` |
 | 12 | Per-worktree goldens: a capture in a worktree writes to its own golden dir (overlay over the shared junction), so one agent's recapture cannot wipe or change another's goldens mid-run (today: worldfishing* wiped, 4 tests failing on the PC) | S | Sonnet | tools/scripts/worktree.py, oracle.py, mc-golden lookup |
 | 11 | Mutation runs for slices landed since D240 | S | Haiku (VM) | tools/scripts/mutgen.py, remote.py mutate |
 | 13 | Recapture the Oracle VM's goldens after the enbt probe change (all suites with `estate` lines; list: grep on the VM) | S | none (script) | `remote.py capture ... --vm oracle -j 8` |
-| 14 | Player NBT per tick (enbt skips players: `combat.rs:574` fire survivor); `oracle_walk` compares only the player; `oracle_enddragon` is `#[ignore]` | M | Sonnet | pending note enbt |
+| 14 | running porter. Player NBT per tick (enbt skips players: `combat.rs:574` fire survivor); `oracle_walk` compares only the player; `oracle_enddragon` is `#[ignore]` | M | Sonnet | pending note enbt |
 | 15 | `a_bobber_floats_in_a_pond_and_eases_towards_the_packets` flaky on GCP (2 of 5). Six mc-jvm `java_math.rs` survivors, the other D239 survivors; `a_sandbox_throw_follows_the_original` fails on Linux; `worldnight` nondeterministic on the Oracle VM | S | Sonnet | docs/MUTANTS_VM.md newest section |
