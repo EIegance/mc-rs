@@ -48,6 +48,7 @@ mod pickup;
 mod play_items;
 mod scene_sim;
 mod scenes;
+mod stairs_aim;
 mod sleep;
 pub mod third_person;
 mod usage;
@@ -2670,7 +2671,12 @@ impl Game {
                 if dbg {
                     eprintln!("[ray] o {:?} d {:?} voxel {x} {y} {z} id {id}", o, d);
                 }
-                if id != 0 && !(8..=11).contains(&id) && id != 51 {
+                if stairs_aim::is_stairs(id) {
+                    // StairsBlock.rayTrace: the missing step lets the ray through (the outline stays the full cube)
+                    if let Some(h) = stairs_aim::stairs_aim(view.get_metadata(x, y, z), x, y, z, o, d, reach) {
+                        return Some(h);
+                    }
+                } else if id != 0 && !(8..=11).contains(&id) && id != 51 {
                     // (liquids and fire are not hit - `canRayTrace` - but a nether portal block is: its plane can be aimed at and mined)
                     // (the shape the outline draws: `Block.rayTrace`'s `updateShape` bounds, relative to the cell)
                     let sb = shapes.selection_box(id, x, y, z);
