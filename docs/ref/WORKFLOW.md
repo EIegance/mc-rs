@@ -41,7 +41,7 @@ PERF.md or DECISIONS.md in full.
 4. A decision note `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
 6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
-   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 8 --vm gcp`; every survivor
+   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 2 --vm gcp` (`-n 2`: each worker target is 15-20 GB); every survivor
    is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
    second agent re-reading it later.)
 7. Report <= 200 words: branch + commit, result, evidence, open items.
@@ -63,3 +63,22 @@ When the coordinator's context passes ~250k tokens and no agent or background co
 `docs/PROGRESS.md` (the index, < 50 lines) and `docs/QUEUE.md`, land / push, append any session detail to
 `docs/history/PROGRESS_LOG.md`, then start a fresh session (`mcp__ccd_session__start_session`, context "fresh") whose
 prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." Tell the user in one line.
+
+## Lessons (2026-10-15/16 overnight run)
+- Logs of the coordinator's background commands go to `U:\mcwteports\coord-<name>.txt`, never `%TEMP%`
+  (Windows cleaned Temp mid-run and the land logs vanished; `land.py`'s own log is in `U:\mcwteports\land-*.log`).
+- The coordinator never `cd`s into an agent worktree (it moves the session's working directory): use `git -C <path>`
+  or run a script by its path from the main checkout.
+- GCP disk (250 GB) filled three times: agents' `~/mcwt/target-s-agent-<id>` (~22 GB each) and mutate workers `target<N>`
+  (15-20 GB each) next to a full capture. Briefs say: `remote.py status` 30+ GB free before a job, `mutate -n 2`, delete
+  your `target-s-agent-<id>` when done. After landing, delete landed agents' dirs on the VMs. Run worldsoak captures alone.
+- Goldens: `worldsoak` and `worldnaturaljockey` vary run to run on GCP (known; one variant kept); all 253 suites were
+  deterministic on the Oracle VM. A test that reads its golden through its own record filter must list `enbt` / `pnbt`.
+- Agents that capture write their branch's golden overlay; `land.py` promotes it (fixed 2026-10-16: the VM promote ran a
+  /tmp copy of golden_paths.py). If a promote still fails, `remote.py promote agent-<id> --vm gcp`, then `land.py` again.
+- Usage (20x plan): a Sonnet ~1.2 %/h, an Opus review ~3 Sonnets, a Haiku on a debugging-heavy item costs nearly a
+  Sonnet (250-300k tokens): use Haikus for items with an exact vanilla reference and an existing test. The coordinator at
+  300k+ context costs ~1 %/h by itself: keep its turns short, hand off at ~250k.
+- `start_session` needs the user's own words; when the user is away, the coordinator keeps going in its session
+  (hourly usage cron, morning report cron) and hands off when they return.
+
