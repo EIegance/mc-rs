@@ -211,6 +211,10 @@ def main(argv):
     env["MCR_NO_HEAVY_LOCK"] = "1"
     env["CARGO_PROFILE_RELEASE_INCREMENTAL"] = "true"
     head = worktree.rev_parse("HEAD")
+    # the golden captures of the checkout being tested (a VM snapshot's unlanded overlay): the mutation worktrees read them
+    # first, as the snapshot's own tests do (worktree.link_overlay); None when it has none
+    overlay = worktree.ROOT / worktree.GOLDEN_OVERLAY
+    overlay = overlay if overlay.is_dir() else None
     name = Path(a.mutants).stem
     stamp = time.strftime("%Y%m%d-%H%M%S")
     outdir = worktree.WT / "reports" / f"{name}-{stamp}"
@@ -227,7 +231,7 @@ def main(argv):
     # the baseline: the unmutated tests, once, in a worktree locked the same way the mutants' ones are
     base_num, base_lock = worktree.lock_worktree(a.base)
     try:
-        d0 = worktree.prepare(f"w{base_num}", head)
+        d0 = worktree.prepare(f"w{base_num}", head, overlay=overlay)
         wenv0 = dict(env)
         wenv0["CARGO_TARGET_DIR"] = str(worktree.WT / f"target{base_num}")
         if a.testpar:
@@ -329,7 +333,7 @@ def main(argv):
                 return []
             num, lock = worktree.lock_worktree(a.base + i)
             try:
-                d = worktree.prepare(f"w{num}", head)
+                d = worktree.prepare(f"w{num}", head, overlay=overlay)
                 wenv = dict(env)
                 wenv["CARGO_TARGET_DIR"] = str(worktree.WT / f"target{num}")
                 required = required_crates(d, env, pkgs)

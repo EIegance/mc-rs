@@ -195,6 +195,39 @@ def find_bash():
 
 
 @unittest.skipUnless(find_bash(), "no bash")
+class VmCopyLayout(unittest.TestCase):
+    """The VM's promote runs a copy of golden_paths.py at /tmp/golden_paths.XXXXXX.py (one level deep): the import must not
+    need the checkout root (it was an import-time IndexError), and only the explicit-path CLI / promote() are used there."""
+
+    def test_root_is_none_for_a_shallow_copy(self):
+        self.assertIsNone(gp.repo_root_of(os.path.join(os.sep, "golden_paths.XXXXXX.py")))
+
+    def test_root_is_two_levels_above_tools_scripts(self):
+        here = Path(__file__).resolve()
+        self.assertEqual(gp.repo_root_of(here), here.parents[2])
+        self.assertEqual(gp.ROOT, here.parents[2])
+
+    def test_checkout_paths_refuse_without_a_root(self):
+        with self.assertRaises(SystemExit):
+            gp.shared_dir(None)
+        with self.assertRaises(SystemExit):
+            gp.overlay_dir(None)
+
+    def test_promote_runs_from_a_shallow_copy(self):
+        """The VM case: the module loaded as if it were /golden_paths.XXXXXX.py (one level deep): no import error, ROOT is
+        None, and the explicit-path promote works."""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            src = t / "ov"
+            src.mkdir()
+            (src / "a.golden").write_text("a")
+            g = {"__name__": "gp_shallow", "__file__": os.path.join(os.sep, "golden_paths.XXXXXX.py")}
+            exec(compile(Path(gp.__file__).read_text(encoding="utf-8"), g["__file__"], "exec"), g)
+            self.assertIsNone(g["ROOT"])
+            self.assertEqual(g["main"](["promote", str(src), str(t / "shared")]), 0)
+            self.assertEqual((t / "shared" / "a.golden").read_text(), "a")
+
+
 class VmScript(unittest.TestCase):
     """remote.promote_script run by a local bash against a temp HOME (python3 is a shim for this interpreter)."""
 

@@ -15,8 +15,12 @@ lock_worktree(start) / unlock_worktree(lock): a numbered worktree U:/mcwt/w<N> h
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import golden_paths  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -102,8 +106,9 @@ def rev_parse(rev):
     return git("rev-parse", rev).stdout.strip()
 
 
-def prepare(name, rev="HEAD"):
-    """The worktree `name` at `rev` (a commit id); returns its path."""
+def prepare(name, rev="HEAD", overlay=None):
+    """The worktree `name` at `rev` (a commit id); returns its path. `overlay`: the golden overlay dir the tests in it must
+    read first (the snapshot's own captures, see link_overlay), or None for the shared goldens only."""
     commit = rev_parse(rev)
     d = WT / name
     if not (d / ".git").exists():
@@ -116,7 +121,30 @@ def prepare(name, rev="HEAD"):
         git("checkout", "-q", "--detach", "-f", commit, cwd=d)
         git("clean", "-fdq", *[x for l in ("target", GOLDEN_OVERLAY) + LINKS for x in ("-e", l)], cwd=d)
     link_inputs(d)
+    link_overlay(d, overlay)
     return d
+
+
+def link_overlay(d, overlay):
+    """Makes `<d>/oracle/golden-overlay` a link to `overlay` (another checkout's overlay dir, e.g. the snapshot whose branch
+    is mutation-tested), so the tests in `d` read its unlanded captures first, exactly as the snapshot's own tests do. With
+    overlay None (or a missing dir) an earlier link is removed; a real overlay dir with files is never replaced."""
+    p = Path(d) / GOLDEN_OVERLAY
+    if golden_paths.is_link(p):
+        if overlay is not None and Path(overlay).is_dir() and p.resolve() == Path(overlay).resolve():
+            return
+        os.rmdir(p) if os.name == "nt" else os.unlink(p)
+    elif p.exists():
+        if any(p.iterdir()):
+            raise SystemExit(f"[worktree] {p} holds golden captures (not a link); not replaced by {overlay}")
+        p.rmdir()
+    if overlay is None or not Path(overlay).is_dir():
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(p), str(Path(overlay).resolve())], capture_output=True, check=True)
+    else:
+        p.symlink_to(Path(overlay).resolve(), target_is_directory=True)
 
 
 def link_inputs(d):

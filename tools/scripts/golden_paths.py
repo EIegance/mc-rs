@@ -25,7 +25,15 @@ from pathlib import Path
 OVERLAY = "golden-overlay"
 MANIFEST = "MANIFEST.sha256"
 ENV = "MCR_GOLDEN_OVERLAY"
-ROOT = Path(__file__).resolve().parents[2]
+def repo_root_of(file):
+    """The checkout root two levels above `file` (tools/scripts/golden_paths.py), or None when the file sits shallower: the
+    VM's promote copies this file to /tmp/golden_paths.XXXXXX.py, where parents[2] does not exist (an import-time IndexError
+    that broke every VM promotion). The explicit-path CLI / promote() never need the root."""
+    parents = Path(file).resolve().parents
+    return parents[2] if len(parents) > 2 else None
+
+
+ROOT = repo_root_of(__file__)
 
 
 def is_link(p):
@@ -39,12 +47,19 @@ def is_link(p):
         return False
 
 
+def _root(root):
+    if root is None:
+        raise SystemExit("golden_paths: this copy is not under tools/scripts/, so it has no checkout root; "
+                         "use the explicit-path CLI (promote OVERLAY SHARED)")
+    return Path(root)
+
+
 def shared_dir(root=ROOT):
-    return Path(root) / "oracle" / "golden"
+    return _root(root) / "oracle" / "golden"
 
 
 def overlay_dir(root=ROOT):
-    return Path(root) / "oracle" / OVERLAY
+    return _root(root) / "oracle" / OVERLAY
 
 
 def overlay_active(root=ROOT, env=None):
