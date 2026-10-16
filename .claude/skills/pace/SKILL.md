@@ -23,7 +23,7 @@ session start and once ~30 min after launching an Opus.
 - **Otherwise:** keep the current fleet.
 - **Last 30 min of the window:** land and verify. Start new work only when the projection is under 10%.
 
-**Fleet:** three to four Sonnet porters running continuously (user, 2026-10-16: experiment with a 4th, hourly checks), plus a Haiku when there is chore work. One Opus `architect` is
+**Fleet:** two Sonnet porters running continuously, a third when the projection is under 12 % (the 2026-10-16 experiment with 3-4 overshot to 16 %), plus a Haiku when there is chore work. One Opus `architect` is
 fine for an important task (refining the code base, performance, a hard spec or review). It costs about three Sonnets,
 so it runs instead of other agents, not on top of them. Never Fable.
 
@@ -33,4 +33,4 @@ calibration line below, then size the fleet from it.
 **Coordinator cost:** every wake-up re-reads this session's context. Keep turns short, batch landings, and hand off at
 ~250k context (WORKFLOW.md).
 
-Calibration: 20x plan, 2026-10-15: one Sonnet ~1 % an hour (22:40-00:22 UTC, 2-3 Sonnets + coordinator moved the window 2 % -> 5 %); first 30-min single-Sonnet reading (1 % -> 2 %) was coarse.
+Calibration: 20x plan, 2026-10-16 03:00-08:00 UTC window: 3-4 Sonnets + a ~300k-context coordinator used 16 % (over the 15 % ceiling; last hour 5 %). One Sonnet ~1.2 %/h, the coordinator ~1 %/h at that context. Size: 2 Sonnets + coordinator ~ 3.5 %/h ~ 14-15 % a window; a 3rd only when the projection is under 12 %.
