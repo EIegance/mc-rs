@@ -14,9 +14,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P2 | FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
 | P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
-| P6 | Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
-| P7 | Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
-| P8 | not reproduced (96f5ee70): the client eye-of-ender trail is ported (1 portal particle per tick; 4 is the water-bubble branch), new test passes; cause of the user's observation unknown (maybe an old build) - recheck in play | S | Haiku | |
+| P6 | running Haiku (deadline 23:30 UTC). Blocks can be placed inside yourself | S | Sonnet | `ItemBlock` / `canPlaceEntityOnSide` entity collision check |
+| P7 | running Sonnet with P25 (deadline 23:30 UTC). Nether portal block (id 90) has no animated texture in hand and inventory | S | Sonnet | item render of animated block sprite |
+| P8 | done (user confirms the trail renders now; 96f5ee70 adds a test): the client eye-of-ender trail is ported (1 portal particle per tick; 4 is the water-bubble branch), new test passes; cause of the user's observation unknown (maybe an old build) - recheck in play | S | Haiku | |
 | P9 | done 96f5ee70 (landing with B1, M4): server sent no torch burn-out `random.fizz` (redstone.rs drew the floats only); oracle_torchburn 80 ticks. Vanilla sends NO smoke to clients (`ServerWorldEventListener.addParticle` is empty). | S | Haiku | |
 | P10 | landed c1a80ad2: client aim uses vanilla's 8-octant stair ray trace (`stairs_ray_shape`), crosshair passes the missing step; 23,520-ray test bit-identical to `World::ray_trace`, oracle_shapes; 902 passed. Open: no screen scene; client aim keeps its own voxel walk. | S | Sonnet | |
 | P11 | Book and quill: still needs porting (client screen + server) | M | Sonnet | MC|BEdit / MC|BSign exist server-side; check the client |
@@ -30,12 +30,13 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P20 | re-checked (landed 87c56c6a; table in pending/playtest2-recheck.md). Gameplay: beacons give no effects; no enchanting; no critical hits (server crit was vanilla; the client lacked the crit particles: EmitterParticle ported in 1.3b e052668); command blocks do not execute (known, D-advcdm note); stone pressure plates do not work; pistons lack the start delay; block-break delay between blocks never ends (should be brief, 5 ticks); flying in creative gets stuck in cobwebs | M | Sonnet | check sandbox vs mc_serve; integrated server (item 1) fixes sandbox-only gaps |
 | P21 | re-checked (landed 87c56c6a; table in pending/playtest2-recheck.md). Containers: cannot open the horse inventory while riding; minecart chest / hopper / furnace inventories cannot be opened | S | Sonnet | |
 | P24 | Particles: none when snowballs/eggs hit; none when running (sprint); death smoke should come when the body despawns (20 ticks), not at death; splash potion particles do not spread far enough; no note-block notes; none when shearing a mooshroom | M | Sonnet | |
-| P25 | Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
-| P26 | XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
+| P25 | running Sonnet with P7 (deadline 23:30 UTC). Rendering: handheld fire (id 51) not animated; block-cracking overlay on a cake not fitted to the cake's bounds (screenshot) | S | Sonnet | with P7 (animated portal in hand) |
+| P26 | running Haiku (deadline 23:30 UTC). XP bottle orbs spawn late after the throw | S | Sonnet | `EntityExpBottle.onImpact` timing |
 
 ## Next
 | # | Item | Size | Model | Brief |
 |---|---|---|---|---|
+| EN | running Sonnet (deadline 23:30 UTC). (user) Enchanting end to end vs the original: offered levels per bookshelf count, chosen enchantments, books, level cost, window properties; client screen, glyphs, glint | M | Sonnet | pending/en-enchanting.md |
 | B1 | done 90894a8f (landing with M4, P9): spawn egg on a passive mob makes a vanilla baby (`egg_baby.rs`, `animal_make_child`), oracle_eggbaby 90 ticks (pig, named sheep, mooshroom, villager, horse, chicken, creative; wrong-egg negatives); old test asserted the wrong behaviour, fixed. Open: wolf / ocelot eggs (no baby in golden or port, cause unknown), tamed branches untested. | S | Haiku | |
 | P18d | landed da655134: FOUND - a sneaking player on the ground adds no walk distance / step sound (`Entity.move` makesSteps && !sneaking), so vanilla freezes the view-bob phase and the bob decays; the port kept bobbing. Also FOV ticked one tick early (`tickFov` before the player tick): sneaking out of a sprint eases FOV 1.15 -> 1.0. 752 live frames now match (check_sneak_walk_live.py). Open: rest of GameRenderer.tick (fog, rain, sky) still after the body tick. | S-M | Sonnet | |
 | S1 | landed da655134: this PC's only monitor is a portrait 1440x2560 virtual display, Windows clamped the 2000x1125 capture window -> black bars; scenes larger than the desktop now render offscreen in both clients (`SCENESHOT_FBO`, `MC_SCENE_FBO`); screens 170/170. | S | Sonnet | |
