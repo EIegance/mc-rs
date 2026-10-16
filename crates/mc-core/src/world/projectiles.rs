@@ -874,6 +874,12 @@ impl World {
                 });
                 self.hanging_take_damage(h, creative)
             }
+            // EnderCrystalEntity.takeDamage(arrow source, amount): any damage makes it explode (the fire the arrow set on it stays on
+            // the crystal, `removed` now)
+            Entity::Crystal(_) => {
+                self.entity_map.insert(hid, t);
+                return self.crystal_take_damage(hid);
+            }
             _ => unreachable!("an entity without collision"),
         };
         self.entity_map.insert(hid, t);
