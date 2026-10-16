@@ -372,7 +372,15 @@ impl Net {
     pub(crate) fn disconnect(&mut self, world: &mut World, idx: usize, reason: &str) {
         let tick = self.ticks;
         self.send(idx, tick, &mc_net::packets_gen::Disconnect { reason: mc_net::JString::from(reason) });
+        // (the connection closes right after the 255: what the removal sends after it is dropped by a memory connection)
+        let sent = self.players[idx].outbox.len();
         self.lost_connection(world, idx, tick);
+        if self.net_mode {
+            if let Some(p) = self.departed.last_mut() {
+                // (a connection a 255 already closed stays closed from there: the kick's own 255 is dropped too)
+                p.closed_at.get_or_insert(sent);
+            }
+        }
     }
 
     /// Handles a packet a client sent (id byte first).
@@ -385,6 +393,18 @@ impl Net {
         if self.test_panic_packet == Some(id) {
             let eid = self.players[idx].eid;
             with_player(world, eid, |_w, _p| panic!("crash-safety test: packet {id}"));
+        }
+        // `handleDisconnect`: the connection is closed and `onDisconnect` follows when the tick's packets are handled (a memory
+        // connection's 255; a socket's is the socket layer's, which never queues it, so it is not one of `HANDLED_IDS`)
+        if id == 255 {
+            let sp = &mut self.players[idx];
+            sp.close_requested = true;
+            // (closed now: `LocalConnection.send` drops what the rest of the queue's packets, the removal and the handler's
+            // keep-alive send after this point; the first close counts)
+            if self.net_mode && sp.closed_at.is_none() {
+                sp.closed_at = Some(sp.outbox.len());
+            }
+            return;
         }
         let mut r = In::new(&bytes[1..]);
         let mv = match id {

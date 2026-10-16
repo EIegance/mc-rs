@@ -1,0 +1,1140 @@
+//! The integrated server (single-player), headless: `IntegratedServer.tick` / `MinecraftServer.run` on a "Server thread" and
+//! the in-memory connection the client talks to it through ([`MemoryPipe`], vanilla's `LocalConnection`).
+//!
+//! The world half is [`Host`]; this module adds what is only the integrated server's:
+//! - the **run loop** (`MinecraftServer.run`: a millisecond accumulator, the 2000 ms catch-up cap with its warning, one tick per
+//!   pass while every player sleeps, `sleep(1)`, `loading = true` after the first pass), with an injectable [`Clock`];
+//! - `IntegratedServer.tick`: a paused game does not tick (no `ticks++`, no packet handling) and saves once when it pauses;
+//! - the **connection phase** (`IntegratedConnectionListener.tick`, which `MinecraftServer.tickWorlds` calls after every world's
+//!   tick, entities and tracker): a pending local login (`createForLogin`, `bind`, `onLogin`; no handshake, no encryption), then
+//!   the handlers' tick - the new player's included - which read the packets the client sent (`LocalConnection.readQueue`)
+//!   and answer a 255 (`handleDisconnect` + `onDisconnect`);
+//! - the owner logging out stops the server (`onDisconnect`), `shutdown()` kicks everyone with "Server closed" and saves.
+//!
+//! Frames: the pipe carries byte chunks, each a whole number of packets (the id, then the body, as on a socket without
+//! encryption); the server flushes each connection's outbox once per tick (after the login too, which is inside the tick).
+//! A [`Handle`] runs it on a thread (the `World` is `!Send`: the [`Host`] is built on that thread); [`IntegratedServer::step`]
+//! runs one `IntegratedServer.tick` on the caller's thread for deterministic tests.
+
+use crate::host::{Host, HostConfig};
+use crate::netio::is_queued;
+use crate::{Net, Server};
+use mc_core::level::NewLevel;
+use mc_net::{In, NetError};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The packets the client sent (`LocalConnection.readQueue` of the server's end), as byte chunks.
+    to_server: Mutex<VecDeque<Vec<u8>>>,
+    /// What the server sent, in order.
+    to_client: Mutex<VecDeque<Vec<u8>>>,
+    /// `IntegratedConnectionListener.setConnection(connection, name)`: a login waiting for the next tick's connection phase.
+    login: Mutex<Option<String>>,
+    /// `LocalConnection.paused` of the client's end: set by the client's game loop, read by the server thread.
+    paused: AtomicBool,
+    /// `!MinecraftServer.running` (set by `stop()`: the client's Save and Quit, the owner's logout, a `stop` command).
+    stop: AtomicBool,
+    /// `MinecraftServer.loading` (`isLoading`): true after the run loop's first pass.
+    ready: AtomicBool,
+    /// The server thread has ended.
+    finished: AtomicBool,
+    /// The server ended the player's connection (a kick, `Server closed`): the client reads what is queued, then sees it closed.
+    server_closed: AtomicBool,
+    /// The client's end was stopped (`LocalConnection.stop()`: Save and Quit / the window closed): the game is never paused.
+    client_gone: AtomicBool,
+    /// `MinecraftServer.loadingStage` (a translation key, `None` = no stage).
+    stage: Mutex<Option<String>>,
+    /// Why the server ended abnormally (a failed open, a crash): the client's disconnect screen shows it.
+    error: Mutex<Option<String>>,
+}
+
+/// The connection between the client and the integrated server. Cloning shares it (the client keeps one end, the server
+/// thread the other). Methods named for the client side are what `Minecraft` / `ClientNetworkHandler` do; the server side's
+/// are private to this module.
+#[derive(Clone, Default)]
+pub struct MemoryPipe(Arc<Shared>);
+
+impl MemoryPipe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Client: asks for the login of `name` (`setConnection`; the server's next connection phase makes the player).
+    pub fn connect(&self, name: &str) {
+        self.0.client_gone.store(false, Ordering::SeqCst);
+        self.0.server_closed.store(false, Ordering::SeqCst);
+        *lock(&self.0.login) = Some(name.to_string());
+    }
+
+    /// Client: sends packets (whole packets, each the id then the body).
+    pub fn send(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            lock(&self.0.to_server).push_back(bytes);
+        }
+    }
+
+    /// Client: the next chunk the server sent.
+    pub fn recv(&self) -> Option<Vec<u8>> {
+        lock(&self.0.to_client).pop_front()
+    }
+
+    /// Client: everything the server has sent so far, in order.
+    pub fn recv_all(&self) -> Vec<Vec<u8>> {
+        lock(&self.0.to_client).drain(..).collect()
+    }
+
+    /// Client: `LocalConnection.setPaused` (the game loop: a pausing screen in single-player, not published).
+    pub fn set_paused(&self, paused: bool) {
+        self.0.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Client: `MinecraftServer.stop()` (`running = false`; the loop ends after its pass, then `shutdown()` saves).
+    pub fn request_stop(&self) {
+        self.0.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.0.stop.load(Ordering::SeqCst)
+    }
+
+    /// Client: `LocalConnection.stop()` of its end (`setWorld(null)`): the server no longer treats the game as paused.
+    pub fn close_client(&self) {
+        self.0.client_gone.store(true, Ordering::SeqCst);
+    }
+
+    /// Client: `MinecraftServer.isLoading()`.
+    pub fn is_ready(&self) -> bool {
+        self.0.ready.load(Ordering::SeqCst)
+    }
+
+    /// Client: `MinecraftServer.getLoadingStage()` (`menu.loadingLevel` ..., `None` before and after).
+    pub fn loading_stage(&self) -> Option<String> {
+        lock(&self.0.stage).clone()
+    }
+
+    /// Client: the server ended the connection (read the rest of [`MemoryPipe::recv`] first).
+    pub fn server_closed(&self) -> bool {
+        self.0.server_closed.load(Ordering::SeqCst)
+    }
+
+    /// Client: the server thread has ended (normally, by a crash or because the world did not open).
+    pub fn is_finished(&self) -> bool {
+        self.0.finished.load(Ordering::SeqCst)
+    }
+
+    /// Client: why the server ended abnormally.
+    pub fn error(&self) -> Option<String> {
+        lock(&self.0.error).clone()
+    }
+
+    fn set_stage(&self, stage: Option<&str>) {
+        *lock(&self.0.stage) = stage.map(str::to_string);
+    }
+
+    fn fail(&self, message: String) {
+        *lock(&self.0.error) = Some(message);
+    }
+
+    fn take_login(&self) -> Option<String> {
+        lock(&self.0.login).take()
+    }
+
+    fn take_client_bytes(&self) -> Vec<Vec<u8>> {
+        lock(&self.0.to_server).drain(..).collect()
+    }
+
+    fn push_to_client(&self, bytes: Vec<u8>) {
+        lock(&self.0.to_client).push_back(bytes);
+    }
+}
+
+/// Splits a stream into whole packets (each: the id byte, then the body, as the registry reads it); what is left of a packet
+/// that is not complete yet stays in `buf`. `Err(id)`: a byte the registry has no packet for (or a body it cannot read).
+pub fn split_packets(buf: &mut Vec<u8>) -> Result<Vec<Vec<u8>>, u8> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < buf.len() {
+        let id = buf[pos];
+        let Some(mut p) = mc_net::create(id) else { return Err(id) };
+        let mut r = In::new(&buf[pos + 1..]);
+        match p.read(&mut r) {
+            Err(NetError::Eof) => break,
+            Err(_) => return Err(id),
+            Ok(()) => {}
+        }
+        let end = buf.len() - r.remaining();
+        out.push(buf[pos..end].to_vec());
+        pos = end;
+    }
+    buf.drain(..pos);
+    Ok(out)
+}
+
+/// `System.nanoTime() / 1000000` and `Thread.sleep`, replaceable by a fake in tests.
+pub trait Clock {
+    fn millis(&mut self) -> i64;
+    fn sleep(&mut self, ms: u64);
+}
+
+/// The real clock: `MinecraftServer.getTimeMillis()` is `System.currentTimeMillis()`, the wall clock since the epoch (not a
+/// monotonic one: a system time change is "Can't keep up!" / "Time ran backwards!" as in vanilla, and `lastWarnTime`'s
+/// initial 0 is decades behind it, so the first late pass is capped at once, not only after 15 s of server time).
+pub struct SystemClock;
+
+impl SystemClock {
+    pub fn new() -> Self {
+        SystemClock
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for SystemClock {
+    fn millis(&mut self) -> i64 {
+        // (`System.currentTimeMillis()`: a clock before the epoch reads negative)
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_millis() as i64,
+            Err(e) => -(e.duration().as_millis() as i64),
+        }
+    }
+    fn sleep(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+/// What the run loop ticks: `IntegratedServer.tick()` and `worlds[0].canSkipNight()`.
+pub trait TickTarget {
+    fn tick(&mut self);
+    fn can_skip_night(&self) -> bool;
+}
+
+/// The state of `MinecraftServer.run`'s loop (its locals and `lastWarnTime`).
+#[derive(Debug)]
+pub struct RunLoop {
+    /// `var1`: the time of the previous pass.
+    last: i64,
+    /// `var51`: milliseconds not yet ticked.
+    acc: i64,
+    /// `lastWarnTime`.
+    last_warn: i64,
+    /// How often "Can't keep up!" / "Time ran backwards!" were logged.
+    pub cant_keep_up: u32,
+    pub time_backwards: u32,
+}
+
+impl RunLoop {
+    /// `long var1 = getTimeMillis()` after `init()` returned.
+    pub fn new(now: i64) -> Self {
+        RunLoop { last: now, acc: 0, last_warn: 0, cant_keep_up: 0, time_backwards: 0 }
+    }
+
+    /// The milliseconds the accumulator holds.
+    pub fn pending(&self) -> i64 {
+        self.acc
+    }
+
+    /// One pass of the loop body at time `now` (not the `sleep(1)` and `loading = true` that follow): returns how many times
+    /// `tick()` was called.
+    pub fn pass(&mut self, now: i64, target: &mut impl TickTarget) -> u32 {
+        let mut elapsed = now - self.last;
+        // (the cap applies only when its warning is due: within 15 s of the last one a long gap is ticked in full)
+        if elapsed > 2000 && self.last - self.last_warn >= 15000 {
+            eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
+            self.cant_keep_up += 1;
+            elapsed = 2000;
+            self.last_warn = self.last;
+        }
+        if elapsed < 0 {
+            eprintln!("Time ran backwards! Did the system time change?");
+            self.time_backwards += 1;
+            elapsed = 0;
+        }
+        self.acc += elapsed;
+        self.last = now;
+        let mut ticks = 0;
+        if target.can_skip_night() {
+            target.tick();
+            ticks += 1;
+            self.acc = 0;
+        } else {
+            while self.acc > 50 {
+                self.acc -= 50;
+                target.tick();
+                ticks += 1;
+            }
+        }
+        ticks
+    }
+}
+
+/// The server's end of the pipe and the owner's connection.
+struct Link {
+    pipe: MemoryPipe,
+    /// `MinecraftServer.getUsername()`: the player who owns the world.
+    owner: String,
+    /// The connection number of the player on the pipe (`IntegratedConnectionListener.connected`, `connection`).
+    conn: Option<u32>,
+    /// Bytes read from the client and not yet a whole packet.
+    buf: Vec<u8>,
+    unported_seen: std::collections::BTreeSet<u8>,
+}
+
+impl Link {
+    /// `IntegratedConnectionListener.tick`, up to the handlers' tick (which follows in `Server::tick_with`): a pending login
+    /// makes the player, then what the client sent is handed to the handler's queue for this tick.
+    fn connection_phase(&mut self, server: &mut Server) {
+        if let Some(name) = self.pipe.take_login() {
+            if self.conn.is_some() {
+                // (`createForLogin` kicks a player of the same name: "You logged in from another location")
+                panic!("a second login on the memory connection is not ported");
+            }
+            // `createForLogin(name)`, `connection.bind(playerConnection)`, `onLogin(connection, player)`: no handshake, no key
+            // exchange, no login packets of 252 / 253 / 205
+            let idx = server.login(&name);
+            let net = server.net();
+            // (`LocalConnection.getAddress`: 127.0.0.1:0)
+            net.players[idx].ip = Some("127.0.0.1".to_string());
+            self.conn = Some(net.players[idx].conn);
+            self.buf.clear();
+        }
+        // (`ListenThread.tick()` of a published game: LAN is not ported yet)
+        for chunk in self.pipe.take_client_bytes() {
+            self.buf.extend_from_slice(&chunk);
+        }
+        let Some(conn) = self.conn else {
+            // no player: whatever a client wrote before its login is dropped with its connection
+            self.buf.clear();
+            return;
+        };
+        let packets = split_packets(&mut self.buf).unwrap_or_else(|id| panic!("the memory connection carried a bad packet (id {id})"));
+        let net = server.net();
+        let tick = net.ticks;
+        let Some(idx) = net.players.iter().position(|p| p.conn == conn) else { return };
+        for raw in packets {
+            let id = raw[0];
+            // `LocalConnection.accept`: the handler's `readQueue`, drained by its `tick()`. (Ids 0, 4, 6, 35, 200 are handled at
+            // once on the sender's thread in vanilla; here they wait for the tick like everything else: the socket layer's rule.)
+            if id == 255 || is_queued(id) {
+                server.queue_incoming(idx, tick, raw);
+            } else if self.unported_seen.insert(id) {
+                eprintln!("(ignoring packet {id} from {}: handling it is not ported)", self.owner);
+            }
+        }
+    }
+
+    /// The tick's end: what the connection was sent goes into the pipe (and a player who left is let go of: its last packets,
+    /// then the pipe reads as closed).
+    fn flush(&mut self, server: &mut Server) {
+        let Some(conn) = self.conn else { return };
+        let net = server.net();
+        let mut out = Vec::new();
+        let mut closed = false;
+        if let Some(p) = net.players.iter_mut().find(|p| p.conn == conn) {
+            out = std::mem::take(&mut p.outbox);
+        } else {
+            // the server let the player go (255, a kick, `Server closed`): what it was sent last, then the connection ends
+            net.departed.retain_mut(|p| {
+                if p.conn == conn {
+                    // (`LocalConnection.send` drops what was sent after the connection closed)
+                    if let Some(n) = p.closed_at {
+                        p.outbox.truncate(n);
+                    }
+                    out.append(&mut p.outbox);
+                    closed = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !out.is_empty() {
+            self.pipe.push_to_client(out);
+        }
+        if closed {
+            self.conn = None;
+            self.pipe.0.server_closed.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A hook run on the `Net` while the world opens (see [`IntegratedConfig::setup`]).
+pub type Setup = Box<dyn FnOnce(&mut Net, &NewLevel) + Send>;
+
+/// What [`IntegratedServer::spawn`] needs.
+pub struct IntegratedConfig {
+    pub host: HostConfig,
+    /// The session's user name (`MinecraftServer.getUsername()`): the owner. Its logout ends the server.
+    pub owner: String,
+    /// Run on the `Net` after the defaults (the game mode and hardcore of the level), before the first save: ops, rules ...
+    pub setup: Option<Setup>,
+}
+
+impl IntegratedConfig {
+    pub fn new(host: HostConfig, owner: &str) -> Self {
+        IntegratedConfig { host, owner: owner.to_string(), setup: None }
+    }
+}
+
+/// `IntegratedServer`: a [`Host`] with the run loop, the pause and the memory connection.
+pub struct IntegratedServer {
+    pub host: Host,
+    link: Link,
+    /// `IntegratedServer.paused`.
+    paused: bool,
+    /// How often the game saved because it paused ("Saving and pausing game...").
+    pub pause_saves: u32,
+}
+
+impl IntegratedServer {
+    /// `IntegratedServer.init`, on the calling thread (the world is `!Send`): stage `menu.loadingLevel` while the world opens
+    /// (`Host::open`: load or create, Nether, End, the spawn area; vanilla's `menu.generatingTerrain` stage inside it has no
+    /// hook there), then the stage is cleared.
+    pub fn open(cfg: IntegratedConfig, pipe: MemoryPipe) -> Result<IntegratedServer, String> {
+        pipe.set_stage(Some("menu.loadingLevel"));
+        let IntegratedConfig { host, owner, setup } = cfg;
+        let opened = Host::open(host, |net, level| {
+            net.default_game_mode = level.game_type;
+            net.hardcore = level.hardcore;
+            if let Some(f) = setup {
+                f(net, level);
+            }
+        });
+        pipe.set_stage(None);
+        Ok(Self::from_host(opened?, pipe, &owner))
+    }
+
+    /// Wraps an open [`Host`] (the tests build theirs). Network mode is on: packets go to the outboxes the pipe flushes.
+    pub fn from_host(mut host: Host, pipe: MemoryPipe, owner: &str) -> IntegratedServer {
+        let net = host.server.net();
+        net.net_mode = true;
+        net.track_connection_losses = true;
+        net.memory_connections = true;
+        IntegratedServer {
+            host,
+            link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new(), unported_seen: Default::default() },
+            paused: false,
+            pause_saves: 0,
+        }
+    }
+
+    pub fn pipe(&self) -> &MemoryPipe {
+        &self.link.pipe
+    }
+
+    /// `MinecraftServer.ticks`.
+    pub fn ticks(&mut self) -> i32 {
+        self.host.server.net().ticks
+    }
+
+    /// `IntegratedConnectionListener.isPaused`: a connected, open connection whose client end says paused.
+    fn is_paused(&self) -> bool {
+        self.link.conn.is_some() && !self.link.pipe.0.client_gone.load(Ordering::SeqCst) && self.link.pipe.0.paused.load(Ordering::SeqCst)
+    }
+
+    /// `IntegratedServer.tick()`: the paused flag follows the client's; on the change to paused the game is saved once; a paused
+    /// game skips `MinecraftServer.tick()` (no world tick, no `ticks++`, no packets handled). Otherwise one tick with the
+    /// connection phase inside it, then the outbox goes into the pipe.
+    pub fn tick(&mut self) {
+        let was = self.paused;
+        self.paused = self.is_paused();
+        if !was && self.paused {
+            eprintln!("Saving and pausing game...");
+            self.host.save(false);
+            self.pause_saves += 1;
+        }
+        if self.paused {
+            return;
+        }
+        let Self { host, link, .. } = self;
+        let stop = host.tick_with(|server| link.connection_phase(server));
+        let losses = std::mem::take(&mut host.server.net().connection_losses);
+        // `ServerPlayNetworkHandler.onDisconnect`: the owner's connection ended -> "Stopping singleplayer server as player logged out"
+        if losses.contains(&link.owner) {
+            eprintln!("Stopping singleplayer server as player logged out");
+            link.pipe.request_stop();
+        }
+        if stop {
+            link.pipe.request_stop();
+        }
+        link.flush(&mut host.server);
+    }
+
+    /// One `IntegratedServer.tick()` and the end of a run-loop pass (`loading = true`), without a thread: the deterministic mode.
+    pub fn step(&mut self) {
+        self.tick();
+        self.link.pipe.0.ready.store(true, Ordering::SeqCst);
+    }
+
+    /// `MinecraftServer.shutdown()` (the `finally` of `run`): `PlayerManager.onServerClosed` kicks everyone ("Server closed", the
+    /// players are saved as they leave), then the players and the worlds are saved. The client reads the kick, then the pipe
+    /// reads as closed.
+    pub fn shutdown(&mut self) {
+        eprintln!("Stopping server");
+        self.host.server.close_connections("Server closed");
+        let Self { host, link, .. } = self;
+        link.flush(&mut host.server);
+        eprintln!("Saving worlds");
+        host.shutdown();
+        link.pipe.0.server_closed.store(true, Ordering::SeqCst);
+    }
+
+    /// `MinecraftServer.run` after `init()`: the loop with `clock`, then `shutdown()`. A panic (a feature that is not ported) is
+    /// `run`'s `catch (Throwable)`: the crash report is written and the world saved ([`Host::crash`]); the message is the error.
+    pub fn run(&mut self, clock: &mut impl Clock) -> Result<(), String> {
+        let mut rl = RunLoop::new(clock.millis());
+        let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while !self.link.pipe.stop_requested() {
+                let now = clock.millis();
+                rl.pass(now, self);
+                clock.sleep(1);
+                self.link.pipe.0.ready.store(true, Ordering::SeqCst);
+            }
+            self.shutdown();
+        }));
+        match looped {
+            Ok(()) => Ok(()),
+            Err(payload) => {
+                let message = crate::crash::payload_message(&*payload);
+                self.host.crash(payload);
+                self.link.pipe.fail(message.clone());
+                // (what the world still had for the client)
+                let Self { host, link, .. } = self;
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.flush(&mut host.server)));
+                link.pipe.0.server_closed.store(true, Ordering::SeqCst);
+                Err(message)
+            }
+        }
+    }
+
+    /// Starts the "Server thread" with the real clock.
+    pub fn spawn(cfg: IntegratedConfig) -> Handle {
+        Self::spawn_with_clock(cfg, SystemClock::new())
+    }
+
+    /// [`IntegratedServer::spawn`] with another clock.
+    pub fn spawn_with_clock<C: Clock + Send + 'static>(cfg: IntegratedConfig, clock: C) -> Handle {
+        let pipe = MemoryPipe::new();
+        let mine = pipe.clone();
+        let join = std::thread::Builder::new()
+            .name("Server thread".into())
+            .spawn(move || {
+                struct Done(MemoryPipe);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.0.finished.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _done = Done(pipe.clone());
+                let mut clock = clock;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut server = IntegratedServer::open(cfg, pipe.clone())?;
+                    server.run(&mut clock)
+                }));
+                match result {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(message)) => {
+                        pipe.fail(message.clone());
+                        Err(message)
+                    }
+                    Err(payload) => {
+                        let message = crate::crash::payload_message(&*payload);
+                        pipe.set_stage(None);
+                        pipe.fail(message.clone());
+                        Err(message)
+                    }
+                }
+            })
+            .expect("the server thread starts");
+        Handle { pipe: mine, join: Some(join) }
+    }
+}
+
+impl TickTarget for IntegratedServer {
+    fn tick(&mut self) {
+        IntegratedServer::tick(self);
+    }
+
+    /// `worlds[0].canSkipNight()` (the overworld is in the slot between ticks).
+    fn can_skip_night(&self) -> bool {
+        self.host.server.world.can_skip_night()
+    }
+}
+
+/// A running integrated server: the client's end of the pipe and the thread.
+pub struct Handle {
+    pub pipe: MemoryPipe,
+    join: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl Handle {
+    /// Waits for the server thread (`Err`: it did not open the world, or crashed).
+    pub fn join(mut self) -> Result<(), String> {
+        match self.join.take().expect("joined once").join() {
+            Ok(r) => r,
+            Err(payload) => Err(crate::crash::payload_message(&*payload)),
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.join.as_ref().is_none_or(|j| j.is_finished())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_net::packets_gen::Disconnect;
+    use mc_net::{JString, Out, Packet};
+    use std::path::{Path, PathBuf};
+
+    // ---- the run loop, with a counting target
+
+    struct Count {
+        ticks: u32,
+        skip: bool,
+    }
+    impl TickTarget for Count {
+        fn tick(&mut self) {
+            self.ticks += 1;
+        }
+        fn can_skip_night(&self) -> bool {
+            self.skip
+        }
+    }
+
+    /// The ticks a pass makes of `total` milliseconds: one per 50 while more than 50 are left.
+    fn due(total: i64) -> u32 {
+        if total > 50 { ((total - 1) / 50) as u32 } else { 0 }
+    }
+
+    #[test]
+    fn the_accumulator_ticks_every_50_ms_and_keeps_the_rest() {
+        let mut rl = RunLoop::new(1000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(1049, &mut c), 0, "49 ms: not yet");
+        assert_eq!(rl.pending(), 49);
+        assert_eq!(rl.pass(1051, &mut c), 1, "51 ms in all: more than 50, one tick");
+        assert_eq!(rl.pending(), 1, "the rest stays");
+        assert_eq!(rl.pass(1150, &mut c), 1, "99 ms more: 100 in all, one tick, 50 left (not more than 50)");
+        assert_eq!(rl.pending(), 50);
+        assert_eq!(c.ticks, 2);
+    }
+
+    #[test]
+    fn a_gap_over_2000_ms_is_capped_but_only_when_its_warning_is_due() {
+        // (`var7 > 2000L && var1 - lastWarnTime >= 15000L`: the cap and the warning go together)
+        let mut rl = RunLoop::new(20_000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(25_000, &mut c), due(2000), "5000 ms behind: capped at 2000");
+        assert_eq!(rl.cant_keep_up, 1);
+        assert_eq!(rl.pending(), 50);
+        // 5 s after the warning (`lastWarnTime` is the previous pass's time, 20000): no warning, no cap
+        assert_eq!(rl.pass(30_000, &mut c), due(50 + 5000), "within 15 s of the last warning a long gap is ticked in full");
+        assert_eq!(rl.cant_keep_up, 1);
+        assert_eq!(rl.pass(45_000, &mut c), due(50 + 15_000), "the previous pass was 10 s after the warning: still no cap");
+        assert_eq!(rl.cant_keep_up, 1);
+        // the previous pass (45000) is 25 s after the warning: due again
+        assert_eq!(rl.pass(65_000, &mut c), due(50 + 2000));
+        assert_eq!(rl.cant_keep_up, 2);
+    }
+
+    #[test]
+    fn the_warning_is_due_exactly_15_seconds_after_the_last_one() {
+        // `lastWarnTime = var1`: the time of the pass BEFORE the late one, not the late pass's own time
+        let mut rl = RunLoop::new(20_000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(25_000, &mut c), due(2000));
+        assert_eq!((rl.cant_keep_up, rl.pending()), (1, 50));
+        assert_eq!(rl.pass(35_000, &mut c), due(50 + 10_000), "the previous pass was 5 s after the warning: uncapped");
+        assert_eq!(rl.cant_keep_up, 1);
+        // the previous pass (35000) is exactly 15000 after 20000: `>= 15000L`
+        assert_eq!(rl.pass(60_000, &mut c), due(50 + 2000));
+        assert_eq!(rl.cant_keep_up, 2);
+    }
+
+    #[test]
+    fn a_gap_of_exactly_2000_ms_is_not_late() {
+        let mut rl = RunLoop::new(20_000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(22_000, &mut c), due(2000));
+        assert_eq!(rl.cant_keep_up, 0, "`var7 > 2000L`");
+        assert_eq!(rl.pass(24_001, &mut c), due(50 + 2000), "2001 ms is late, and capped to 2000");
+        assert_eq!(rl.cant_keep_up, 1);
+        assert_eq!(rl.pending(), 50);
+    }
+
+    #[test]
+    fn the_first_warning_needs_15_seconds_of_clock() {
+        // `lastWarnTime` starts at 0: a server that started at 3 s cannot have warned yet, but 3 s is not 15 s apart from 0
+        let mut rl = RunLoop::new(3000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(8000, &mut c), due(5000), "uncapped: 3000 - 0 < 15000");
+        assert_eq!(rl.cant_keep_up, 0);
+        // exactly 15000 is enough (`>=`)
+        let mut rl = RunLoop::new(15_000);
+        assert_eq!(rl.pass(20_000, &mut c), due(2000));
+        assert_eq!(rl.cant_keep_up, 1);
+    }
+
+    #[test]
+    fn the_real_clock_is_the_epoch_clock_so_the_first_late_pass_is_capped() {
+        // `getTimeMillis()` = `System.currentTimeMillis()`: `var1 - lastWarnTime(0) >= 15000` holds from the first pass
+        let mut clock = SystemClock::new();
+        let now = clock.millis();
+        assert!(now > 1_500_000_000_000, "milliseconds since 1970, not since the server started: {now}");
+        let mut rl = RunLoop::new(now);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(now + 5000, &mut c), due(2000), "a 5 s hitch right after the start is capped");
+        assert_eq!(rl.cant_keep_up, 1);
+    }
+
+    #[test]
+    fn time_running_backwards_adds_nothing() {
+        let mut rl = RunLoop::new(10_000);
+        let mut c = Count { ticks: 0, skip: false };
+        assert_eq!(rl.pass(9_000, &mut c), 0);
+        assert_eq!(rl.time_backwards, 1);
+        assert_eq!(rl.pending(), 0);
+        // the clock continues from the earlier time; no time elapsing is not time running backwards
+        assert_eq!(rl.pass(9_000, &mut c), 0);
+        assert_eq!(rl.time_backwards, 1);
+        assert_eq!(rl.pass(9_100, &mut c), 1);
+    }
+
+    #[test]
+    fn sleeping_players_get_one_tick_per_pass_and_no_catch_up_burst() {
+        // `if (worlds[0].canSkipNight()) { tick(); var51 = 0; }`: the night is skipped one tick per pass
+        let mut rl = RunLoop::new(0);
+        let mut c = Count { ticks: 0, skip: true };
+        assert_eq!(rl.pass(1000, &mut c), 1, "a second late: still one tick");
+        assert_eq!(rl.pending(), 0);
+        assert_eq!(rl.pass(1001, &mut c), 1, "a tick even with no time elapsed");
+        c.skip = false;
+        assert_eq!(rl.pass(1101, &mut c), 1, "awake again: 100 ms is 1 tick with 50 left (the accumulator was zeroed)");
+    }
+
+    // ---- a real server on a temporary world
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(tag: &str) -> Temp {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let p = std::env::temp_dir().join(format!("mc-integrated-{tag}-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            Temp(p)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn config(dir: &Path) -> IntegratedConfig {
+        IntegratedConfig::new(
+            HostConfig {
+                dir: dir.join("world"),
+                world_name: "integratedworld".into(),
+                seed: 4242,
+                level_type: "default".into(),
+                generate_structures: true,
+                generator_settings: String::new(),
+                game_mode: 0,
+                difficulty: 2,
+                monsters: false,
+                spawn_animals: false,
+                pvp: true,
+                view_distance: 3,
+                max_players: 8,
+                spawn_protection: 16,
+                allow_flight: true,
+                files: dir.to_path_buf(),
+            },
+            "steve",
+        )
+    }
+
+    fn open(dir: &Path) -> IntegratedServer {
+        IntegratedServer::open(config(dir), MemoryPipe::new()).expect("the world opens")
+    }
+
+    fn frame(p: &dyn Packet) -> Vec<u8> {
+        let mut o = Out::new();
+        p.write(&mut o).expect("encodes");
+        let mut v = vec![p.id()];
+        v.extend_from_slice(&o.buf);
+        v
+    }
+
+    fn ids(chunks: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut buf: Vec<u8> = chunks.concat();
+        let packets = split_packets(&mut buf).expect("whole packets");
+        assert!(buf.is_empty());
+        packets.iter().map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn the_stage_is_loading_level_while_the_world_opens_then_cleared() {
+        let tmp = Temp::new("stage");
+        let pipe = MemoryPipe::new();
+        assert_eq!(pipe.loading_stage(), None);
+        let s = IntegratedServer::open(config(&tmp.0), pipe.clone()).unwrap();
+        assert_eq!(pipe.loading_stage(), None, "cleared when the world is open");
+        assert!(!pipe.is_ready(), "`loading` turns true after the run loop's first pass, not at the end of init");
+        drop(s);
+    }
+
+    #[test]
+    fn the_login_is_made_in_the_connection_phase_and_its_handler_ticks_the_same_tick() {
+        let tmp = Temp::new("login");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        s.step();
+        assert!(pipe.is_ready(), "ready after the first pass");
+        assert!(s.host.server.net().players.is_empty(), "nobody logged in yet");
+        assert!(pipe.recv_all().is_empty(), "no connection: nothing sent");
+        pipe.connect("steve");
+        assert!(s.host.server.net().players.is_empty(), "the login waits for the next tick's connection phase");
+        s.step();
+        let net = s.host.server.net();
+        assert_eq!(net.ticks, 2);
+        assert_eq!(net.players.len(), 1);
+        assert_eq!(net.players[0].handler_ticks, 1, "the new handler ticked in the tick it was made (`super.tick()` follows the login)");
+        assert_eq!(net.players[0].ip.as_deref(), Some("127.0.0.1"));
+        let got = ids(pipe.recv_all());
+        assert_eq!(got[0], 1, "the login packet first: no handshake, no key exchange (252 / 253 / 205)");
+        assert!(!got.contains(&252) && !got.contains(&253));
+    }
+
+    #[test]
+    fn the_connection_phase_follows_the_worlds_of_its_tick() {
+        // a player made in tick 2 is not ticked as an entity in it: the worlds tick first, the connection afterwards
+        let tmp = Temp::new("order");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        s.step();
+        pipe.connect("steve");
+        s.step();
+        let eid = s.host.server.net().players[0].eid;
+        let world = &s.host.server.world;
+        let p = match &world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => p,
+            _ => unreachable!(),
+        };
+        assert_eq!(p.spawn_protection_ticks, 60, "the entity was added after tickEntities: it has not ticked yet");
+        s.step();
+        let p = match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => p,
+            _ => unreachable!(),
+        };
+        assert_eq!(p.spawn_protection_ticks, 59, "ticked in the next tick");
+    }
+
+    #[test]
+    fn a_paused_game_consumes_time_without_ticking_and_does_not_burst_afterwards() {
+        let tmp = Temp::new("pause");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let mut rl = RunLoop::new(1000);
+        assert_eq!(rl.pass(1500, &mut s), 9, "500 ms: nine ticks, 50 ms left (a tick needs more than 50)");
+        let t = s.ticks();
+        assert_eq!(t, 10);
+        pipe.set_paused(true);
+        assert_eq!(rl.pass(2500, &mut s), 20, "the loop still calls tick() for the second that passed (and the 50 ms left)");
+        assert_eq!(s.ticks(), t, "but none of them ticked the server");
+        assert!(rl.pending() <= 50, "the accumulator was consumed");
+        pipe.set_paused(false);
+        assert_eq!(rl.pass(2550, &mut s), 1, "unpaused: the time paused is gone, no burst");
+        assert_eq!(s.ticks(), t + 1);
+    }
+
+    #[test]
+    fn pausing_saves_once() {
+        let tmp = Temp::new("pausesave");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let level = tmp.0.join("world").join("level.dat");
+        std::fs::remove_file(&level).unwrap();
+        pipe.set_paused(true);
+        s.step();
+        assert_eq!(s.pause_saves, 1);
+        assert!(level.exists(), "`saveAll()` + `saveWorlds(false)` when the game pauses");
+        std::fs::remove_file(&level).unwrap();
+        s.step();
+        s.step();
+        assert_eq!(s.pause_saves, 1, "once per pause");
+        assert!(!level.exists(), "paused: nothing is written again");
+        pipe.set_paused(false);
+        s.step();
+        pipe.set_paused(true);
+        s.step();
+        assert_eq!(s.pause_saves, 2);
+        assert!(level.exists());
+    }
+
+    #[test]
+    fn no_player_means_never_paused() {
+        // `IntegratedConnectionListener.isPaused` needs a connected, open connection
+        let tmp = Temp::new("nopause");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.set_paused(true);
+        s.step();
+        assert_eq!(s.ticks(), 1);
+        assert_eq!(s.pause_saves, 0);
+        pipe.connect("steve");
+        s.step();
+        pipe.close_client();
+        s.step();
+        assert_eq!(s.ticks(), 3, "a client whose end was stopped does not pause the game");
+    }
+
+    #[test]
+    fn a_255_ends_the_connection_in_the_tick_and_the_owners_logout_stops_the_server() {
+        let tmp = Temp::new("quit");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        // login in tick 20: its handler's keep-alive is due in tick 40, the tick of a time sync too
+        for _ in 0..19 {
+            s.step();
+        }
+        pipe.connect("steve");
+        for _ in 20..40 {
+            s.step();
+            assert!(s.ticks() < 40);
+        }
+        pipe.recv_all();
+        pipe.send(frame(&Disconnect { reason: JString::from("disconnect.quitting") }));
+        assert!(!pipe.stop_requested());
+        s.step();
+        let after = ids(pipe.recv_all());
+        assert_eq!(s.ticks(), 40);
+        // (the time sync at the start of the tick was sent before the 255 was handled: delivered; the removal's chunk unloads (51) and
+        // the handler's keep-alive after `onDisconnect` (0) go to a closed connection: dropped)
+        assert!(after.contains(&4), "sent before the close: {after:?}");
+        assert!(!after.contains(&51) && !after.contains(&0), "`handleDisconnect` closed the connection: what is sent after it is dropped; got {after:?}");
+        assert!(s.host.server.net().players.is_empty(), "`handleDisconnect` + `onDisconnect`: the player left in the tick");
+        assert!(pipe.stop_requested(), "\"Stopping singleplayer server as player logged out\"");
+        assert!(pipe.server_closed());
+        assert!(tmp.0.join("world").join("players").join("steve.dat").exists(), "the player is saved as it is removed");
+        std::fs::remove_file(tmp.0.join("world").join("level.dat")).unwrap();
+        s.shutdown();
+        assert!(tmp.0.join("world").join("level.dat").exists(), "`shutdown()` saves the worlds");
+    }
+
+    #[test]
+    fn what_the_packets_after_a_255_send_is_dropped() {
+        // `handleDisconnect` closes the connection when the 255 is handled; `LocalConnection.tick` goes on with the queue (the
+        // chat after it is handled: its broadcast reaches the player's closed connection, where `send` drops it)
+        let tmp = Temp::new("after255");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        s.step();
+        pipe.recv_all();
+        let mut bytes = frame(&Disconnect { reason: JString::from("disconnect.quitting") });
+        bytes.extend(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("hi"), system: false }));
+        pipe.send(bytes);
+        s.step();
+        let after = ids(pipe.recv_all());
+        assert!(!after.contains(&3), "the chat's broadcast went to a closed connection: {after:?}");
+        assert!(s.host.server.net().players.is_empty());
+        assert!(pipe.stop_requested() && pipe.server_closed());
+    }
+
+    #[test]
+    fn the_server_closing_kicks_the_player_with_server_closed() {
+        let tmp = Temp::new("closed");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.recv_all();
+        std::fs::remove_file(tmp.0.join("world").join("level.dat")).unwrap();
+        s.shutdown();
+        assert!(tmp.0.join("world").join("level.dat").exists(), "the worlds are saved");
+        let mut buf: Vec<u8> = pipe.recv_all().concat();
+        let packets = split_packets(&mut buf).unwrap();
+        let last = packets.last().expect("the kick");
+        assert_eq!(last[0], 255, "nothing after the kick: the connection is closed (the removal's chunk unloads are dropped)");
+        let mut d = Disconnect::default();
+        d.read(&mut In::new(&last[1..])).unwrap();
+        assert_eq!(d.reason.to_string(), "Server closed");
+        assert!(pipe.server_closed());
+        assert!(tmp.0.join("world").join("players").join("steve.dat").exists());
+    }
+
+    #[test]
+    fn what_the_client_sent_before_the_login_tick_is_handled_in_it() {
+        // the connection phase reads the pipe after the login: a packet sent before the tick is in the handler's queue of that tick
+        let tmp = Temp::new("early");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.send(frame(&mc_net::packets_gen::SelectSlot { slot: 3 }));
+        pipe.connect("steve");
+        s.step();
+        let eid = s.host.server.net().players[0].eid;
+        assert_eq!(s.host.server.net().players[0].incoming.len(), 0, "handled in the login tick");
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => assert_eq!(p.selected_slot, 3),
+            _ => unreachable!(),
+        }
+        // and one sent after the tick waits for the next
+        pipe.send(frame(&mc_net::packets_gen::SelectSlot { slot: 5 }));
+        let eid = s.host.server.net().players[0].eid;
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => assert_eq!(p.selected_slot, 3, "not before the connection phase"),
+            _ => unreachable!(),
+        }
+        s.step();
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => assert_eq!(p.selected_slot, 5),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_spam_kick_of_the_owner_ends_the_connection_and_stops_the_server() {
+        // eleven chat messages in one tick: the handler disconnects the player while its queue is handled (`onDisconnect` follows)
+        let tmp = Temp::new("spam");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.recv_all();
+        for _ in 0..11 {
+            pipe.send(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("hi"), system: false }));
+        }
+        s.step();
+        assert!(s.host.server.net().players.is_empty(), "kicked for spam");
+        assert!(pipe.stop_requested(), "the owner's connection ended: the server stops");
+        assert!(pipe.server_closed());
+        let got = pipe.recv_all();
+        let mut buf: Vec<u8> = got.concat();
+        let packets = split_packets(&mut buf).unwrap();
+        assert_eq!(packets.last().map(|p| p[0]), Some(255), "the kick's 255 is the last the client reads");
+    }
+
+    #[test]
+    fn another_name_leaving_does_not_stop_the_server() {
+        // `getCommandSourceName().equals(getUsername())`: only the owner's logout stops it
+        let tmp = Temp::new("other");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("alex");
+        s.step();
+        pipe.send(frame(&Disconnect { reason: JString::from("disconnect.quitting") }));
+        s.step();
+        assert!(s.host.server.net().players.is_empty());
+        assert!(!pipe.stop_requested());
+        assert!(pipe.server_closed());
+    }
+
+    #[test]
+    fn a_stop_command_ends_the_loop_and_shutdown_does_the_saving() {
+        let tmp = Temp::new("stopcmd");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        let level = tmp.0.join("world").join("level.dat");
+        std::fs::remove_file(&level).unwrap();
+        s.host.server.net().stop_requested = true;
+        s.step();
+        assert!(pipe.stop_requested(), "`stop()`: running = false");
+        assert!(!level.exists(), "the tick does not save: `shutdown()` after the loop does");
+        s.shutdown();
+        assert!(level.exists());
+    }
+
+    #[test]
+    fn the_levels_game_mode_is_the_default_the_player_logs_in_with() {
+        let tmp = Temp::new("mode");
+        let mut cfg = config(&tmp.0);
+        cfg.host.game_mode = 1;
+        let mut s = IntegratedServer::open(cfg, MemoryPipe::new()).expect("opens");
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let eid = s.host.server.net().players[0].eid;
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => assert_eq!(p.game_mode, 1),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn the_run_loop_skips_the_night_when_every_player_has_slept_long_enough() {
+        let tmp = Temp::new("skip");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        assert!(!TickTarget::can_skip_night(&s));
+        let eid = s.host.server.net().players[0].eid;
+        if let Some(mc_core::entity::Entity::Player(p)) = s.host.server.world.entity_map.get_mut(&eid) {
+            p.living.sleeping = true;
+            p.sleeping_time = 100;
+        }
+        s.host.server.world.update_players_sleeping_status(None);
+        assert!(TickTarget::can_skip_night(&s), "`worlds[0].canSkipNight()`");
+        let mut rl = RunLoop::new(0);
+        assert_eq!(rl.pass(1000, &mut s), 1, "one tick per pass, no catch-up");
+    }
+    #[test]
+    fn a_world_that_does_not_open_ends_the_thread_with_the_message() {
+        let tmp = Temp::new("bad");
+        // the world folder is a file: the world cannot be created there
+        std::fs::write(tmp.0.join("world"), b"not a folder").unwrap();
+        let handle = IntegratedServer::spawn(config(&tmp.0));
+        let pipe = handle.pipe.clone();
+        let err = handle.join().unwrap_err();
+        assert!(err.contains("world directory"), "{err}");
+        assert!(pipe.is_finished());
+        assert_eq!(pipe.error().as_deref(), Some(err.as_str()));
+        assert!(!pipe.is_ready());
+        assert_eq!(pipe.loading_stage(), None);
+    }
+
+    #[test]
+    fn a_packet_that_panics_crashes_the_integrated_server_instead_of_kicking() {
+        // `ConnectionListener.tick`: an exception of a memory connection's handler is a `CrashException` ("Ticking memory
+        // connection"), the dedicated server's kick ("Internal server error") is for the other connections
+        let tmp = Temp::new("pktcrash");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        s.host.server.net().test_panic_packet = Some(16);
+        pipe.send(frame(&mc_net::packets_gen::SelectSlot { slot: 3 }));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.step()));
+        let payload = r.expect_err("the tick panics");
+        assert!(crate::crash::payload_message(&*payload).contains("packet 16"));
+    }
+
+    #[test]
+    fn a_panicking_tick_writes_the_report_saves_the_world_and_ends_with_the_message() {
+        let tmp = Temp::new("crash");
+        let mut cfg = config(&tmp.0);
+        cfg.setup = Some(Box::new(|net, _| net.test_panic_tick = Some(3)));
+        let handle = IntegratedServer::spawn(cfg);
+        let err = handle.join().unwrap_err();
+        assert!(err.contains("tick 3 panics"), "{err}");
+        assert!(tmp.0.join("crash-reports").is_dir(), "the crash report");
+        assert!(tmp.0.join("world").join("level.dat").exists());
+    }
+}

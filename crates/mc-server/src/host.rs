@@ -1,0 +1,693 @@
+//! The world-owning half of a server: [`Host`] opens a world folder (loads `level.dat` or creates a new world, makes the
+//! Nether and the End, seeds the unpinned `Random`s), runs one server tick with its housekeeping (the 900-tick save, `save-all` /
+//! `stop`), saves everything (players, the chunks of the three dimensions, villages, scoreboard, maps, `level.dat`) and writes
+//! the crash report and the final save when a tick panicked. `mc_serve` is a shell around it (properties, the TCP listener, the
+//! console, the 50 ms schedule); an integrated server is another.
+//!
+//! This was `mc_serve`'s `main()`; the order of every step, the files written and the log lines are unchanged. A `World` is
+//! `!Send` (D45): a Host is built and used on one thread.
+
+use crate::{Net, Server};
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::level::{LevelLoad, NewLevel};
+use mc_core::world::storage::RegionStorage;
+use mc_core::world::World;
+use std::path::PathBuf;
+
+/// What [`Host::open`] needs (the values `DedicatedSettings` / the command line decide in `mc_serve`).
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    /// The world folder (`level.dat`, `region/`, `DIM-1/`, `DIM1/`, `data/`, `players/`).
+    pub dir: PathBuf,
+    /// `WorldData.setName`: the folder name given, else `level-name`.
+    pub world_name: String,
+    /// The seed of a new world (`level-seed`, `--seed`); a loaded world keeps its own.
+    pub seed: i64,
+    /// `world_type_key(level-type)` of a new world.
+    pub level_type: String,
+    /// `generate-structures` of a new world.
+    pub generate_structures: bool,
+    /// `generator-settings` of a new world.
+    pub generator_settings: String,
+    /// `gamemode` as the level's default game mode id.
+    pub game_mode: i32,
+    /// `difficulty` (a hardcore world is 3 whatever this says).
+    pub difficulty: i32,
+    /// Hostile spawning (`spawn-monsters` and not `--no-monsters`).
+    pub monsters: bool,
+    /// `spawn-animals`.
+    pub spawn_animals: bool,
+    pub pvp: bool,
+    pub view_distance: i32,
+    pub max_players: i32,
+    pub spawn_protection: i32,
+    pub allow_flight: bool,
+    /// Where `crash-reports/` goes.
+    pub files: PathBuf,
+}
+
+/// An open world: the [`Server`] (which owns the three worlds), the level's `level.dat` data and where it lives.
+pub struct Host {
+    pub server: Server,
+    pub level: NewLevel,
+    pub dir: PathBuf,
+    pub files: PathBuf,
+}
+
+impl Host {
+    /// `MinecraftServer.loadWorld` + the dedicated server's world setup: load `cfg.dir` (an Anvil level) or create a new world
+    /// there, make the Nether and the End, put the connection layer in `net_mode`, run `setup` on the `Net` (operators, ban
+    /// lists, commands' English text, ... - the shell's part) and write the first save. The `Err` is a message for stderr after
+    /// which the shell stops (a level.dat that is not an Anvil one).
+    pub fn open(cfg: HostConfig, setup: impl FnOnce(&mut Net, &NewLevel)) -> Result<Host, String> {
+        let dir = cfg.dir.clone();
+        let dat = std::fs::read(dir.join("level.dat")).ok();
+        let old = std::fs::read(dir.join("level.dat_old")).ok();
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
+        let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
+            LevelLoad::Loaded { data, .. } => {
+                // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
+                // no `version` - is converted to the Anvil format before loading)
+                if data.version != 19133 {
+                    return Err(format!(
+                        "{}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported.",
+                        dir.display(),
+                        data.version
+                    ));
+                }
+                eprintln!("Loading {} (seed {})", dir.display(), data.seed);
+                // (`new WorldData(nbt)`: "default" read with generatorVersion 0 is the 1.1 generator)
+                let name = data.generator_key().to_string();
+                let mut world = World::new(true);
+                world.seed_unpinned(t);
+                world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
+                world.storage = Some(RegionStorage::new(&dir));
+                load_villages(&mut world, &dir);
+                load_scoreboard(&mut world, &dir);
+                load_maps(&mut world, &dir);
+                // GameRules (level.dat)
+                for (k, v) in &data.game_rules {
+                    world.game_rules.set(&k.to_string_lossy(), &v.to_string_lossy());
+                    world.apply_game_rule(&k.to_string_lossy());
+                }
+                world.spawn_point = data.spawn;
+                world.time = data.time;
+                world.day_time = data.day_time;
+                world.weather.rain_time = data.rain_time;
+                world.weather.raining = data.raining;
+                world.weather.thunder_time = data.thunder_time;
+                world.weather.thundering = data.thundering;
+                mc_core::server::prepare_spawn_area(&mut world, data.spawn);
+                // (`MinecraftServer.loadWorld`: a dedicated server sets every world's default game mode from `gamemode`;
+                // `World.<init>`: `data.setName(name)`)
+                let level = NewLevel::from_loaded(&data, &cfg.world_name, cfg.game_mode);
+                (world, level)
+            }
+            LevelLoad::Crash(e) => panic!("{e}"),
+            _ => {
+                eprintln!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
+                let type_key = cfg.level_type.as_str();
+                let started = mc_core::server::start_with(cfg.seed, generator_type(type_key), cfg.generate_structures);
+                let mut world = started.world;
+                world.seed_unpinned(t);
+                world.storage = Some(RegionStorage::new(&dir));
+                let level = NewLevel {
+                    seed: cfg.seed,
+                    generator_name: type_key.into(),
+                    generator_options: cfg.generator_settings.clone(),
+                    game_type: cfg.game_mode,
+                    map_features: cfg.generate_structures,
+                    spawn: started.spawn,
+                    level_name: cfg.world_name.clone(),
+                    hardcore: false,
+                    allow_commands: false,
+                    last_played: 0,
+                    size_on_disk: 0,
+                };
+                (world, level)
+            }
+        };
+        // World.randomTickLcg and the ambient sound cooldown: fresh per run in the original
+        let r = mc_jvm::JavaRandom::new(t);
+        world.random_tick_lcg = r.next_int();
+        world.ambient_sound_cooldown = r.next_int_bounded(12000);
+        // the container blocks' own Randoms (unseeded in the original)
+        world.container_seed = r.next_long();
+        // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
+        world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
+        world.init_weather_and_darkness();
+        // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
+        // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
+        if level.hardcore {
+            world.difficulty = 3;
+            world.set_allowed_mob_spawns(true, true);
+        } else {
+            world.difficulty = cfg.difficulty;
+            world.set_allowed_mob_spawns(cfg.monsters, cfg.spawn_animals);
+        }
+        world.pvp = cfg.pvp;
+        let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
+        // the Nether: its Randoms are unseeded in the original
+        server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
+        server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
+        // the End: likewise (its chunks under DIM1)
+        server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
+        server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
+        server.net().net_mode = true;
+        server.track_existing_entities();
+        server.net().player_dir = Some(dir.join("players"));
+        server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
+        server.net().allow_flight = cfg.allow_flight;
+        // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
+        if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
+            server.net().test_panic_tick = v.parse().ok();
+        }
+        setup(server.net(), &level);
+        std::fs::create_dir_all(&dir).expect("the world directory");
+        write_world(&mut server, &dir, &level);
+        Ok(Host { server, level, dir, files: cfg.files })
+    }
+
+    /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
+    /// `Server::tick`; then the console lines of the tick are dropped, the 900-tick save runs (save-off keeps the chunks; the players
+    /// are saved), and `save-all` / `stop` are answered. Returns true when `stop` asked the server to end (already saved).
+    /// A panic of the tick is the caller's to catch (`catch_unwind`) and hand to [`Host::crash`].
+    pub fn tick(&mut self, mut io: impl FnMut(&mut Server)) -> bool {
+        io(&mut self.server);
+        self.server.tick();
+        io(&mut self.server);
+        self.after_tick(true)
+    }
+
+    /// One `MinecraftServer.tick()` of an integrated server: the connection listener's work (`connection`) runs inside the tick
+    /// where `tickWorlds` ticks the connections ([`Server::tick_with`]); there is no console. Then the same housekeeping as
+    /// [`Host::tick`], except that a `stop` does not save here: the run loop ends and `shutdown()` saves (`running = false`
+    /// only). Returns true when `stop` asked the server to end.
+    pub fn tick_with(&mut self, connection: impl FnOnce(&mut Server)) -> bool {
+        self.server.tick_with(connection);
+        self.after_tick(false)
+    }
+
+    fn after_tick(&mut self, save_on_stop: bool) -> bool {
+        self.server.net().console_lines.clear();
+        // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
+        if self.server.net().ticks % 900 == 0 {
+            if self.server.net().saving_disabled {
+                self.server.save_players();
+            } else {
+                self.save(false);
+            }
+        }
+        // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
+        let (save_asked, stop_asked) = {
+            let net = self.server.net();
+            (std::mem::take(&mut net.save_requested), net.stop_requested)
+        };
+        if stop_asked {
+            if save_on_stop {
+                self.shutdown();
+            }
+        } else if save_asked {
+            self.save(false);
+        }
+        stop_asked
+    }
+
+    /// `MinecraftServer.saveAllWorlds`: the level's default game mode is taken from the commands' (`defaultgamemode`), then
+    /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
+    /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
+    pub fn save(&mut self, _silent: bool) {
+        self.level.game_type = self.server.net().default_game_mode;
+        write_world(&mut self.server, &self.dir, &self.level);
+    }
+
+    /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
+    pub fn shutdown(&mut self) {
+        self.save(false);
+    }
+
+    /// `MinecraftServer.run`'s `catch (Throwable)` and `finally`: the crash report is written to `FILES/crash-reports/`, then
+    /// `shutdown()` saves the players and the worlds (the state the panic left; a panic of the save itself is reported, not fatal).
+    pub fn crash(&mut self, payload: Box<dyn std::any::Any + Send>) {
+        let message = crate::crash::payload_message(&*payload);
+        eprintln!("Encountered an unexpected exception: {message}");
+        let record = crate::crash::last_panic().unwrap_or(crate::crash::PanicRecord { message, ..Default::default() });
+        let ticks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.server.net().ticks)).unwrap_or(-1);
+        match crate::crash::write_crash_report(&self.files, "Exception in server tick loop", &record, ticks) {
+            Ok(path) => eprintln!("This crash report has been saved to: {}", path.display()),
+            Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
+        }
+        eprintln!("Stopping server");
+        let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !self.server.recover_after_panic() {
+                eprintln!("(the dimensions could not be put back in place: saving what is there)");
+            }
+            eprintln!("Saving players and worlds");
+            self.shutdown();
+        }));
+        if saved.is_err() {
+            eprintln!("Saving after the crash failed");
+        }
+    }
+}
+
+pub fn generator_type(name: &str) -> WorldGeneratorType {
+    match name {
+        "largeBiomes" => WorldGeneratorType::LargeBiomes,
+        "default_1_1" => WorldGeneratorType::Default11,
+        "default" | "" => WorldGeneratorType::Default,
+        other => panic!("the {other} world type is not ported"),
+    }
+}
+
+fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
+    server.save_players();
+    if let Err(e) = server.world.save_all_chunks() {
+        eprintln!("Saving the chunks failed: {e}");
+    }
+    // (the Nether's chunks: DIM-1/region)
+    if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
+        eprintln!("Saving the Nether's chunks failed: {e}");
+    }
+    // (the End's chunks: DIM1/region)
+    if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
+        eprintln!("Saving the End's chunks failed: {e}");
+    }
+    save_villages(server, dir);
+    save_scoreboard(server, dir);
+    save_maps(server, dir);
+    // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
+    let mut stamped = level.clone();
+    stamped.last_played = now_millis();
+    write_level_dat(dir, &server.world.level_dat(&stamped));
+}
+
+/// `System.currentTimeMillis()`.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// `AlphaWorldStorage.saveData`: the data goes to `level.dat_new`, the previous `level.dat` becomes `level.dat_old`, the new file
+/// becomes `level.dat`. (The original renames the old file away first, leaving a moment without a level.dat; here the old file is
+/// copied and the new one renamed over it: the folder ends up the same, and a crash never leaves it without a level.dat.)
+fn write_level_dat(dir: &std::path::Path, bytes: &[u8]) {
+    let (new, old, dat) = (dir.join("level.dat_new"), dir.join("level.dat_old"), dir.join("level.dat"));
+    if let Err(e) = std::fs::write(&new, bytes) {
+        eprintln!("Saving level.dat failed: {e}");
+        return;
+    }
+    if dat.exists() {
+        let _ = std::fs::copy(&dat, &old);
+    }
+    if let Err(e) = std::fs::rename(&new, &dat) {
+        eprintln!("Saving level.dat failed: {e}");
+        let _ = std::fs::remove_file(&new);
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the villages: `data/villages.dat` (gzip, `{data: ...}`) when it changed.
+fn save_villages(server: &mut Server, dir: &std::path::Path) {
+    if !server.world.villages.dirty {
+        return;
+    }
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let mut root = NbtCompound::new();
+    root.put("data", Nbt::Compound(server.world.villages.to_nbt()));
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving the villages failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("villages.dat.tmp");
+    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("villages.dat")));
+    match result {
+        Ok(()) => server.world.villages.dirty = false,
+        Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the scoreboard: `data/scoreboard.dat` (gzip, `{data: ...}`) when it changed.
+fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
+    if !server.world.scoreboard.dirty {
+        return;
+    }
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let mut root = NbtCompound::new();
+    root.put("data", Nbt::Compound(server.world.scoreboard.to_nbt()));
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving the scoreboard failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("scoreboard.dat.tmp");
+    let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join("scoreboard.dat")));
+    match result {
+        Ok(()) => server.world.scoreboard.dirty = false,
+        Err(e) => eprintln!("Saving the scoreboard failed: {e}"),
+    }
+}
+
+/// `SavedDataStorage.saveAllData` for the maps: `data/map_N.dat` (gzip, `{data: ...}`) of each changed one, and
+/// `data/idcounts.dat` (uncompressed: the last id handed out for "map").
+fn save_maps(server: &mut Server, dir: &std::path::Path) {
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let data = dir.join("data");
+    let ids: Vec<i32> = server.world.maps.iter().filter(|(_, m)| m.dirty).map(|(id, _)| *id).collect();
+    for id in ids {
+        let mut root = NbtCompound::new();
+        root.put("data", Nbt::Compound(server.world.maps[&id].to_nbt()));
+        let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Saving map_{id} failed: {e:?}");
+                continue;
+            }
+        };
+        let gz = mc_core::compression::gzip_compress(&raw);
+        let tmp = data.join(format!("map_{id}.dat.tmp"));
+        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("map_{id}.dat"))));
+        match result {
+            Ok(()) => server.world.maps.get_mut(&id).expect("the map").dirty = false,
+            Err(e) => eprintln!("Saving map_{id} failed: {e}"),
+        }
+    }
+    if let Some(count) = server.world.map_count {
+        let mut c = NbtCompound::new();
+        c.put("map", Nbt::Short(count));
+        if let Ok(raw) = mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c) {
+            let _ = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(data.join("idcounts.dat"), raw));
+        }
+    }
+}
+
+/// `World.<init>` / `SavedDataStorage`: `idcounts.dat` and every `data/map_N.dat` (the original loads a map when an item asks
+/// for it; the result is the same).
+fn load_maps(world: &mut World, dir: &std::path::Path) {
+    let data = dir.join("data");
+    if let Ok(bytes) = std::fs::read(data.join("idcounts.dat")) {
+        match mc_core::nbt::read(&bytes) {
+            Ok(root) => {
+                if let Some(mc_core::nbt::Nbt::Short(c)) = root.compound.get("map") {
+                    world.map_count = Some(*c);
+                }
+            }
+            Err(e) => eprintln!("Failed to load idcounts.dat: {e:?}"),
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&data) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_prefix("map_").and_then(|n| n.strip_suffix(".dat")).and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(m) = root.compound.get_compound("data").and_then(mc_core::world::MapData::from_nbt) {
+                    world.maps.insert(id, m);
+                }
+            }
+            Err(e) => eprintln!("Failed to load map_{id}.dat: {e:?}"),
+        }
+    }
+}
+
+/// `ServerWorld.<init>`: `savedDataStorage.load(SavedScoreboardData.class, "scoreboard")`.
+fn load_scoreboard(world: &mut World, dir: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("scoreboard.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(d) = root.compound.get_compound("data") {
+                    world.scoreboard.read_nbt(d);
+                }
+            }
+            Err(e) => eprintln!("Failed to load scoreboard.dat: {e:?}"),
+        }
+    }
+}
+
+/// `World.<init>`: `savedDataStorage.load(SavedVillageData.class, "villages")`.
+fn load_villages(world: &mut World, dir: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("villages.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if let Some(d) = root.compound.get_compound("data") {
+                    world.villages = mc_core::village::VillageSet::from_nbt(d);
+                }
+            }
+            Err(e) => eprintln!("Failed to load villages.dat: {e:?}"),
+        }
+    }
+}
+
+/// (month, day) of the day `days` after 1970-01-01 (the proleptic Gregorian calendar).
+fn civil_date(days: i64) -> (i32, i32) {
+    // Howard Hinnant's days_from_civil, inverted
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (m as i32, d as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(tag: &str) -> Temp {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let p = std::env::temp_dir().join(format!("mc-host-{tag}-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            Temp(p)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn config(dir: &Path) -> HostConfig {
+        HostConfig {
+            dir: dir.join("world"),
+            world_name: "hostworld".into(),
+            seed: 4242,
+            level_type: "default".into(),
+            generate_structures: true,
+            generator_settings: String::new(),
+            game_mode: 1,
+            difficulty: 2,
+            monsters: false,
+            spawn_animals: true,
+            pvp: false,
+            view_distance: 4,
+            max_players: 7,
+            spawn_protection: 5,
+            allow_flight: true,
+            files: dir.to_path_buf(),
+        }
+    }
+
+    fn open(dir: &Path) -> Host {
+        Host::open(config(dir), |net, level| net.default_game_mode = level.game_type).expect("the world opens")
+    }
+
+    fn saved_time(dir: &Path) -> i64 {
+        let bytes = std::fs::read(dir.join("world").join("level.dat")).expect("level.dat");
+        match mc_core::level::load_level(Some(&bytes), None) {
+            LevelLoad::Loaded { data, .. } => data.time,
+            _ => panic!("level.dat does not load"),
+        }
+    }
+
+    #[test]
+    fn open_creates_the_world_with_its_dimensions_and_a_first_save() {
+        let tmp = Temp::new("open");
+        let host = open(&tmp.0);
+        let w = tmp.0.join("world");
+        assert!(w.join("level.dat").exists());
+        assert_eq!(host.level.seed, 4242);
+        assert_eq!(host.level.level_name, "hostworld");
+        assert_eq!(host.level.game_type, 1);
+        assert_eq!(host.server.world.difficulty, 2);
+        assert!(!host.server.world.spawn_monsters && host.server.world.spawn_animals);
+        let mut host = host;
+        assert!(host.server.net().net_mode);
+        assert!(host.server.net().allow_flight);
+        assert_eq!(host.server.net().player_dir, Some(w.join("players")));
+        assert_eq!(host.server.net().default_game_mode, 1);
+        assert!(host.server.with_nether(|w| w.storage.is_some()));
+        assert!(host.server.with_end(|w| w.storage.is_some()));
+    }
+
+    #[test]
+    fn tick_runs_the_io_hook_before_and_after_the_server_tick() {
+        let tmp = Temp::new("io");
+        let mut host = open(&tmp.0);
+        let mut seen = Vec::new();
+        let stopped = host.tick(|s| seen.push(s.net().ticks));
+        assert!(!stopped);
+        assert_eq!(seen, vec![0, 1]);
+    }
+
+    #[test]
+    fn stop_saves_and_reports_it_and_save_all_saves_without_stopping() {
+        let tmp = Temp::new("stop");
+        let mut host = open(&tmp.0);
+        for _ in 0..3 {
+            host.tick(|_| {});
+        }
+        assert_eq!(saved_time(&tmp.0), 0, "no save yet but the first one");
+        host.server.net().save_requested = true;
+        assert!(!host.tick(|_| {}));
+        assert_eq!(saved_time(&tmp.0), 4);
+        assert!(!host.server.net().save_requested);
+        host.tick(|_| {});
+        assert_eq!(saved_time(&tmp.0), 4);
+        host.server.net().stop_requested = true;
+        assert!(host.tick(|_| {}));
+        assert_eq!(saved_time(&tmp.0), 6);
+    }
+
+    #[test]
+    fn save_takes_the_default_game_mode_from_the_commands() {
+        let tmp = Temp::new("mode");
+        let mut host = open(&tmp.0);
+        host.server.net().default_game_mode = 2;
+        host.save(true);
+        assert_eq!(host.level.game_type, 2);
+        let bytes = std::fs::read(tmp.0.join("world").join("level.dat")).unwrap();
+        match mc_core::level::load_level(Some(&bytes), None) {
+            LevelLoad::Loaded { data, .. } => assert_eq!(data.game_type, 2),
+            _ => panic!("level.dat does not load"),
+        }
+    }
+
+    #[test]
+    fn the_world_saves_every_900_ticks_unless_saving_is_off() {
+        let tmp = Temp::new("auto");
+        let mut host = open(&tmp.0);
+        host.server.net().saving_disabled = true;
+        for _ in 0..900 {
+            host.tick(|_| {});
+        }
+        assert_eq!(saved_time(&tmp.0), 0, "save-off: only the players are written");
+        host.server.net().saving_disabled = false;
+        for _ in 0..900 {
+            host.tick(|_| {});
+        }
+        assert_eq!(saved_time(&tmp.0), 1800);
+    }
+
+    #[test]
+    fn a_saved_world_loads_again_where_it_stopped() {
+        let tmp = Temp::new("reopen");
+        {
+            let mut host = open(&tmp.0);
+            for _ in 0..5 {
+                host.tick(|_| {});
+            }
+            host.shutdown();
+        }
+        let mut cfg = config(&tmp.0);
+        cfg.seed = 1; // a loaded world keeps its own seed
+        cfg.world_name = "again".into();
+        let host = Host::open(cfg, |_, _| {}).expect("the world loads");
+        assert_eq!(host.level.seed, 4242);
+        assert_eq!(host.level.level_name, "again");
+        assert_eq!(host.server.world.time, 5);
+    }
+
+    #[test]
+    fn a_save_writes_the_data_files_and_a_load_reads_them_back() {
+        let tmp = Temp::new("data");
+        let w = tmp.0.join("world");
+        {
+            let mut host = open(&tmp.0);
+            assert!(!w.join("data").join("idcounts.dat").exists());
+            host.server.world.villages.dirty = true;
+            host.server.world.scoreboard.dirty = true;
+            host.server.world.map_count = Some(5);
+            host.save(false);
+            assert!(w.join("data").join("villages.dat").exists());
+            assert!(w.join("data").join("scoreboard.dat").exists());
+            assert!(w.join("data").join("idcounts.dat").exists());
+            // (written, so no longer dirty: the next save leaves the files alone)
+            assert!(!host.server.world.villages.dirty);
+            assert!(!host.server.world.scoreboard.dirty);
+        }
+        let host = Host::open(config(&tmp.0), |_, _| {}).expect("the world loads");
+        assert_eq!(host.server.world.map_count, Some(5));
+    }
+
+    #[test]
+    fn the_entities_of_a_loaded_world_are_shown_to_the_tracker() {
+        let tmp = Temp::new("tracked");
+        {
+            let mut host = open(&tmp.0);
+            let (x, y, z) = host.level.spawn;
+            let item = mc_core::entity::ItemEntity::new(f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5, mc_core::item::ItemStack::new(4, 1, 0));
+            assert!(host.server.world.add_entity(mc_core::entity::Entity::Item(item)));
+            host.save(false);
+        }
+        let mut host = Host::open(config(&tmp.0), |_, _| {}).expect("the world loads");
+        assert!(!host.server.net().entity_map.order().is_empty(), "the saved item and the spawn area's animals are tracked");
+    }
+
+    #[test]
+    fn a_hardcore_world_is_difficulty_3_with_every_spawn_allowed() {
+        let tmp = Temp::new("hardcore");
+        {
+            let mut host = open(&tmp.0);
+            host.level.hardcore = true;
+            host.save(false);
+        }
+        let host = Host::open(config(&tmp.0), |net, level| net.hardcore = level.hardcore).expect("the world loads");
+        assert!(host.level.hardcore);
+        assert_eq!(host.server.world.difficulty, 3);
+        assert!(host.server.world.spawn_monsters && host.server.world.spawn_animals);
+    }
+
+    #[test]
+    fn a_panic_of_the_tick_writes_the_crash_report_and_saves() {
+        let tmp = Temp::new("crash");
+        crate::crash::install_panic_hook();
+        let mut host = open(&tmp.0);
+        host.server.net().test_panic_tick = Some(2);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for _ in 0..5 {
+                host.tick(|_| {});
+            }
+        }));
+        let payload = r.expect_err("the tick panics");
+        host.crash(payload);
+        let reports: Vec<_> = std::fs::read_dir(tmp.0.join("crash-reports")).expect("crash-reports").flatten().collect();
+        assert_eq!(reports.len(), 1);
+        assert!(saved_time(&tmp.0) >= 1);
+    }
+
+    #[test]
+    fn generator_types_and_the_calendar() {
+        assert!(matches!(generator_type("default"), WorldGeneratorType::Default));
+        assert!(matches!(generator_type(""), WorldGeneratorType::Default));
+        assert!(matches!(generator_type("largeBiomes"), WorldGeneratorType::LargeBiomes));
+        assert!(matches!(generator_type("default_1_1"), WorldGeneratorType::Default11));
+        assert_eq!(civil_date(0), (1, 1));
+        assert_eq!(civil_date(59), (3, 1));
+        assert_eq!(civil_date(11_016), (2, 29)); // 2000-02-29
+        assert_eq!(civil_date(20_392), (10, 31)); // 2025-10-31
+    }
+}
