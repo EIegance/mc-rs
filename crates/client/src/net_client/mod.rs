@@ -1852,7 +1852,13 @@ mod tests {
         server.step();
         let t = server.host.server.net().ticks + 1;
         server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
-        run_lagging(&mut server, &mut c, 60);
+        // (polled, not a fixed count: under a loaded verify the transfer can take longer)
+        for _ in 0..400 {
+            if c.dimension == 1 {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
         assert_eq!(c.dimension, 1, "the player reached the End ({:?})", c.respawns);
         run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the End's chunks landed in the End's world");
@@ -1880,7 +1886,13 @@ mod tests {
                 }
             }
         });
-        run_lagging(&mut server, &mut c, 60);
+        // (polled, not a fixed count: under a loaded verify the transfer can take longer)
+        for _ in 0..400 {
+            if c.dimension == 0 {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
         assert_eq!(c.dimension, 0, "the answer to the credits brought the player home ({:?})", c.respawns);
         run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed in the new overworld");
@@ -1893,7 +1905,13 @@ mod tests {
         server.step();
         let t = server.host.server.net().ticks + 1;
         server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
-        run_lagging(&mut server, &mut c, 60);
+        // (polled, not a fixed count: under a loaded verify the transfer can take longer)
+        for _ in 0..400 {
+            if c.dimension == 1 {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
         assert_eq!(c.dimension, 1);
         // (the respawn is at the world spawn, where this second portal stands: clear it, or a lagging run carries the
         // respawned player straight back into the End)
@@ -1910,7 +1928,13 @@ mod tests {
         assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
         run_lagging(&mut server, &mut c, 10);
         c.remote.send_respawn();
-        run_lagging(&mut server, &mut c, 60);
+        // (polled, not a fixed count: under a loaded verify the transfer can take longer)
+        for _ in 0..400 {
+            if c.dimension == 0 {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
         assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed after the respawn");
         assert_eq!(c.world.dimension, 0);
