@@ -221,11 +221,7 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
             assert_eq!(v.to_bits(), r.v(2 + k).d_bits(), "tick {t}: entity {} field {k} ({v} vs {})", b.network_id, r.v(2 + k).d());
         }
         assert_eq!(b.yaw.to_bits(), r.v(8).f_bits(), "tick {t}: entity {} yaw ({} vs {})", b.network_id, b.yaw, r.v(8).f());
-        assert_eq!(pitch.to_bits(), r.v(9).f_bits(), "tick {t}: entity {} pitch", b.network_id);
-        if let Some(h) = head {
-            assert_eq!(h.to_bits(), r.v(10).f_bits(), "tick {t}: entity {} head yaw ({h} vs {})", b.network_id, r.v(10).f());
-        }
-        // the entity's own Random, where the record has it (living entities)
+        // the entity's own (checked first: a diverging Random explains a diverging head) Random, where the record has it (living entities)
         let seed = match e {
             Entity::PathMob(m) => Some(m.living.random.internal_seed()),
             Entity::Bat(m) => Some(m.living.random.internal_seed()),
@@ -233,6 +229,10 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
         };
         if let (Some(s), true) = (seed, r.tokens.len() > 11) {
             assert_eq!(s, r.v(11).l(), "tick {t}: entity {} Random", b.network_id);
+        }
+        assert_eq!(pitch.to_bits(), r.v(9).f_bits(), "tick {t}: entity {} pitch", b.network_id);
+        if let Some(h) = head {
+            assert_eq!(h.to_bits(), r.v(10).f_bits(), "tick {t}: entity {} head yaw ({h} vs {})", b.network_id, r.v(10).f());
         }
     }
     compare_enbt(records, world, t, &op.replace("estate", "enbt"));
@@ -428,7 +428,8 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
 /// the constructor with the position, the velocity set (except for the kinds whose constructor throws them in a random direction:
 /// items, orbs and primed TNT), `addEntity`. Kinds: 1 item (3 cobblestone), 2 orb (value `extra`), 7 egg, 10 arrow, 11 snowball,
 /// 14 ender pearl, 16 splash potion (damage `extra`), 17 experience bottle, 20 primed TNT, 21 falling block (`extra`), 22 firework
-/// rocket, 41 boat, 42 minecart, 90 pig (not initialized, facing 90).
+/// rocket, 41 boat, 42 minecart, 43 - 46 chest / furnace / TNT / hopper minecart, any mob kind `make_mob` knows (not initialized,
+/// facing 90; no velocity set).
 pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, v: (f64, f64, f64), extra: i32) {
     use mc_core::entity::{ArrowEntity, Entity, FallingBlockEntity, FireworkEntity, ItemEntity, PrimedTntEntity, ThrownEntity, ThrownKind, XpOrbEntity};
     let seed = w.entity_randoms;
@@ -455,10 +456,20 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
         22 => Entity::Firework(FireworkEntity::new(x, y, z, Some(&mc_core::item::ItemStack::new(401, 1, 0)), seed)),
         41 => w.new_boat(x, y, z),
         42 => w.new_minecart(0, x, y, z),
-        90 => make_mob(w, 90, x, y, z, 90.0),
+        // 43 chest cart (`extra` 1: stacks of 5 cobblestone in slot 0 and 2 diamonds in slot 13), 44 furnace, 45 TNT, 46 hopper
+        43 | 44 | 45 | 46 => {
+            let mut c = w.new_minecart(match kind { 43 => 1, 44 => 2, 45 => 3, _ => 5 }, x, y, z);
+            if let (43, 1, Entity::Minecart(m)) = (kind, extra, &mut c) {
+                m.items[0] = Some(mc_core::item::ItemStack::new(4, 5, 0));
+                m.items[13] = Some(mc_core::item::ItemStack::new(264, 2, 0));
+            }
+            c
+        }
+        // the mobs `Entities.create(kind, world)` makes (not initialized, facing 90), a bat included
+        50..=52 | 54..=62 | 65 | 66 | 90..=100 | 120 => make_mob(w, kind, x, y, z, 90.0),
         other => panic!("the probe made an entity of kind {other}"),
     };
-    if !matches!(kind, 1 | 2 | 20 | 90) {
+    if !matches!(kind, 1 | 2 | 20 | 43..=46 | 50..=66 | 90..=100 | 120) {
         let b = e.base_mut();
         (b.velocity_x, b.velocity_y, b.velocity_z) = v;
     }

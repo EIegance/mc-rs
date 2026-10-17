@@ -259,7 +259,8 @@ impl eframe::App for App {
                 ui.end_row();
 
                 ui.label("Memory (MB)");
-                ui.add(egui::DragValue::new(&mut self.settings.memory_mb).range(512..=8192).speed(64));
+                ui.add(egui::DragValue::new(&mut self.settings.memory_mb).range(512..=8192).speed(64))
+                    .on_hover_text("The Java builds' heap limit (-Xmx). The Rust client has no JVM heap, so this does not limit it.");
                 ui.end_row();
 
                 ui.label("Local server port");
@@ -284,6 +285,8 @@ impl eframe::App for App {
                         ui.add(egui::DragValue::new(&mut self.settings.background_fps).range(1..=60).suffix(" fps"));
                     }
                 });
+                ui.checkbox(&mut self.settings.uncapped_fps, "Uncapped frame rate (perf testing)")
+                    .on_hover_text("Not vanilla: no vsync and no frame limit for the Rust client (MC_UNCAPPED_FPS=1). The game's own settings are unchanged. Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
                     .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");
