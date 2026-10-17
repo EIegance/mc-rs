@@ -1759,7 +1759,11 @@ pub enum PlayerDamage {
     Thorns { id: u64, x: f64, z: f64, player: bool },
     /// `DamageSource.fireball(fireball, shooter)`: a projectile source whose attacker is the shooter (like an arrow:
     /// not scaled with the difficulty), a fire source (fire resistance blocks it); exhaustion 0.3.
-    Fireball { shooter: u64, x: f64, z: f64 },
+    /// `own`: 0 for a shooter that was a living entity; with no shooter (a dispenser's fire charge, a ghast gone) it is
+    /// `DamageSource.fireball(fireball, null)` = `ProjectileDamageSource("onFire", fireball, fireball)`: the fireball is its own
+    /// attacker (`shooter` is its id, `x` / `z` its position; not a living entity: `setAttacker` never runs, no revenge, the
+    /// record in the damage tracker is not a mob's), 1 a large fireball, 2 a small one (the name in the death message).
+    Fireball { shooter: u64, x: f64, z: f64, own: u8 },
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
     /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens. `player`:
     /// the thrower is a player (without pvp `ServerPlayerEntity.takeDamage` refuses it before that).
@@ -1815,7 +1819,8 @@ impl PlayerDamage {
             PlayerDamage::Arrow { .. } => "arrow",
             PlayerDamage::Player { .. } => "player",
             PlayerDamage::Thorns { .. } => "thorns",
-            PlayerDamage::Fireball { .. } => "fireball",
+            PlayerDamage::Fireball { own: 0, .. } => "fireball",
+            PlayerDamage::Fireball { .. } => "onFire",
             PlayerDamage::Thrown { .. } => "thrown",
             PlayerDamage::Explosion { source: Some(_) } => "explosion.player",
             PlayerDamage::Explosion { source: None } => "explosion",
@@ -1874,7 +1879,7 @@ impl PlayerDamage {
 
     /// `source.getAttacker() instanceof LivingEntity`.
     pub fn attacker_living(self) -> bool {
-        !matches!(self, PlayerDamage::Arrow { living: false, .. })
+        !matches!(self, PlayerDamage::Arrow { living: false, .. } | PlayerDamage::Fireball { own: 1..=2, .. })
     }
 
     /// `source.getAttacker() instanceof PlayerEntity`.
