@@ -1637,6 +1637,7 @@ impl App {
             g.pin_camera(s.camera, s.last_camera);
             g.pin_render_ticks(s.anim);
             g.pin_tables(s.table, (s.camera.0, s.camera.1, s.camera.2));
+            g.pin_chest_lids(s.chest_lid);
         }
         // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
@@ -1880,6 +1881,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         table: keys.get("table").and_then(|t| {
             let (n, s) = t.split_once(':')?;
             Some((n.trim().parse().ok()?, s.trim().parse().ok()?))
+        }),
+        chest_lid: keys.get("chestlid").and_then(|t| {
+            let (n, v) = t.split_once(':')?;
+            Some((n.trim().parse().ok()?, v.trim().parse().ok()?))
         }),
         partial: num("partial", 0.0) as f32,
         name_tags: keys.get("nametags").is_some_and(|v| v != "0"),

@@ -703,6 +703,26 @@ public final class SceneShot extends Minecraft {
                 Names.field(o.getClass(), "ticks").setInt(o, 0);
             }
         }
+        // chestlid=<ticks>:<viewers> (Q3): every chest and ender chest has that many viewers and the lid after that many ticks of its tick() from
+        // rest (redone after every client tick, which has ticked them itself)
+        String lid = scene.getProperty("chestlid");
+        if (lid != null) {
+            String[] ls = lid.split(":");
+            int n = Integer.parseInt(ls[0].trim());
+            int viewers = Integer.parseInt(ls[1].trim());
+            for (Object o : new ArrayList<Object>(this.world.blockEntities)) {
+                boolean chest = o instanceof net.minecraft.block.entity.ChestBlockEntity;
+                if (chest || o instanceof net.minecraft.block.entity.EnderChestBlockEntity) {
+                    Names.field(o.getClass(), "animationProgress").setFloat(o, 0.0F);
+                    Names.field(o.getClass(), "lastAnimationProgress").setFloat(o, 0.0F);
+                    Names.field(o.getClass(), "viewerCount").setInt(o, viewers);
+                    java.lang.reflect.Method tick = Names.method(o.getClass(), "tick");
+                    for (int i = 0; i < n; i++) {
+                        tick.invoke(o);
+                    }
+                }
+            }
+        }
         // table=<ticks>:<seed> (D202): the tables' books after that many ticks of EnchantingTableBlockEntity.tick (the camera's player
         // near) from rest with the shared static RANDOM = new Random(seed); redone after every client tick, which has ticked them itself
         String table = scene.getProperty("table");
@@ -983,6 +1003,28 @@ public final class SceneShot extends Minecraft {
         }
         if (scene.getProperty("dump") != null) {
             dumpLight(new File(out.getParentFile(), "light.txt"));
+        }
+        if (scene.getProperty("chestdump") != null) {
+            // Q3: what the chest renderer read of each chest block entity of the client world (updateShape's neighbours, the cached metadata)
+            Writer xw = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "chests.txt")), "UTF-8");
+            List<String> lines = new ArrayList<String>();
+            for (Object o : new ArrayList<Object>(this.world.blockEntities)) {
+                if (o instanceof net.minecraft.block.entity.ChestBlockEntity) {
+                    Class<?> be = net.minecraft.block.entity.BlockEntity.class;
+                    Class<?> cb = net.minecraft.block.entity.ChestBlockEntity.class;
+                    lines.add(Names.field(be, "x").getInt(o) + " " + Names.field(be, "y").getInt(o) + " " + Names.field(be, "z").getInt(o)
+                        + " type " + Names.field(cb, "chestType").getInt(o) + " double " + Names.field(cb, "doubleChest").getBoolean(o)
+                        + " north " + (Names.field(cb, "northNeighbor").get(o) != null) + " east " + (Names.field(cb, "eastNeighbor").get(o) != null)
+                        + " west " + (Names.field(cb, "westNeighbor").get(o) != null) + " south " + (Names.field(cb, "southNeighbor").get(o) != null)
+                        + " meta " + Names.field(be, "metadata").getInt(o) + " progress " + Names.field(cb, "animationProgress").getFloat(o)
+                        + " viewers " + Names.field(cb, "viewerCount").getInt(o));
+                }
+            }
+            java.util.Collections.sort(lines);
+            for (String l : lines) {
+                xw.write(l + "\n");
+            }
+            xw.close();
         }
         if (scene.getProperty("outlinedump") != null) {
             dumpOutlines(new File(out.getParentFile(), "outline.txt"));

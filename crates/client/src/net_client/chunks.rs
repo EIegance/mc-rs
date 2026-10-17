@@ -79,6 +79,12 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
         }
     }
     populate_height_map_only(chunk);
+    // `for (BlockEntity be : blockEntities.values()) be.clearBlockCache()`: a chest looks at its neighbours again
+    for k in chunk.block_entities.key_list() {
+        if let Some(mc_core::block_entity::BlockEntity::Chest(c)) = chunk.block_entities.get_mut(&k) {
+            c.shape_checked = false;
+        }
+    }
     Ok(())
 }
 
@@ -121,6 +127,8 @@ pub fn apply_chunk(world: &mut World, p: &WorldChunk) -> Result<ChunkEvent, Stri
     let dimension = world.dimension;
     if p.full && world.chunk(cx, cz).is_none() {
         world.insert_chunk(Chunk::empty(cx, cz));
+    } else if p.full {
+        world.client_forget_block_entities(cx, cz);
     }
     let Some(chunk) = world.chunk_mut(cx, cz) else { return Ok(ChunkEvent::Ignored) };
     let data = p.data.as_deref().ok_or("chunk packet without data")?;
@@ -144,6 +152,8 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
         let (cx, cz) = (xs[i], zs[i]);
         if world.chunk(cx, cz).is_none() {
             world.insert_chunk(Chunk::empty(cx, cz));
+        } else {
+            world.client_forget_block_entities(cx, cz);
         }
         let chunk = world.chunk_mut(cx, cz).expect("just inserted");
         let data = datas[i].as_deref().ok_or("bulk chunk without data")?;
@@ -204,6 +214,7 @@ fn set_block_in_chunk(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: 
     if chunk.get_block(lx, y, lz) == id && chunk.get_metadata(lx, y, lz) == meta {
         return false;
     }
+    let old_id = chunk.get_block(lx, y, lz);
     let mut created = false;
     if chunk.sections[(y >> 4) as usize].is_none() {
         if id == 0 {
@@ -214,6 +225,10 @@ fn set_block_in_chunk(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: 
     }
     let s = chunk.sections[(y >> 4) as usize].as_mut().expect("the section exists");
     s.set_block(lx, y & 15, lz, id.clamp(0, 4095));
+    // (`isMultiplayer`: no `onRemoved`; an old block that has a block entity and is not the new block loses it)
+    world.client_block_entity_removed(x, y, z, old_id, id);
+    let chunk = world.chunk_mut(cx, cz).expect("the chunk exists");
+    let s = chunk.sections[(y >> 4) as usize].as_mut().expect("the section exists");
     s.set_metadata(lx, y & 15, lz, meta & 15);
     if created {
         chunk.populate_height_map(has_sky);
@@ -230,6 +245,8 @@ fn set_block_in_chunk(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: 
         chunk.recheck_gap[col] = true;
         chunk.recheck_gaps = true;
     }
+    // (no `onAdded`) a block with a block entity gets one if it has none, and the entity's cached block is forgotten
+    world.client_block_entity_placed(x, y, z, old_id, id);
     true
 }
 

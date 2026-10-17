@@ -1,0 +1,13 @@
+# Q3: the lids of the chest grid after 4 ticks with a viewer (0.1 per tick), drawn between ticks (partial 0.5)
+world=chestgrid
+seed=1
+x=13.0
+y=11.0
+z=6.0
+yaw=0
+pitch=50
+time=6000
+weather=clear
+wait=200
+chestlid=4:1
+partial=0.5

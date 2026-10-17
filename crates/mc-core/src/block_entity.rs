@@ -20,11 +20,13 @@ pub struct ChestBlockEntity {
     pub progress: f32,
     pub last_progress: f32,
     pub ticks: i32,
+    /// `chestType`: -1 until `getChestType()` reads it from the block (0 a chest, 1 a trapped chest); then kept.
+    pub chest_type: i32,
 }
 
 impl Default for ChestBlockEntity {
     fn default() -> Self {
-        Self { inventory: vec![None; 27], custom_name: None, shape_checked: false, neighbors: [None; 4], viewers: 0, progress: 0.0, last_progress: 0.0, ticks: 0 }
+        Self { inventory: vec![None; 27], custom_name: None, shape_checked: false, neighbors: [None; 4], viewers: 0, progress: 0.0, last_progress: 0.0, ticks: 0, chest_type: -1 }
     }
 }
 

@@ -60,30 +60,99 @@ impl View<'_> {
     }
 }
 
+/// The block entities the tile entity loop goes through, in its order (the chunks by position, then the entities by position):
+/// those of a block that has one (`WorldRenderer.updateRenderer` lists `Block.isBlockContainer[id]` blocks' entities only).
+pub fn drawn_entities(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Vec<(i32, i32, i32)> {
+    let view = ChunkMapView::new(chunks, has_sky);
+    let mut keys: Vec<_> = chunks.keys().copied().collect();
+    keys.sort();
+    let mut out = Vec::new();
+    for k in keys {
+        let c = &chunks[&k];
+        let mut list: Vec<(i32, i32, i32)> = c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)).collect();
+        list.sort();
+        out.extend(list.into_iter().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+    }
+    out
+}
+
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
-    let mut keys: Vec<_> = v.chunks.keys().copied().collect();
-    keys.sort();
-    for k in keys {
-        let c = &v.chunks[&k];
-        let mut list: Vec<(i32, i32, i32)> = c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)).collect();
-        list.sort();
-        for (x, y, z) in list {
-            let Some(e) = v.entity(x, y, z) else { continue };
-            let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
-            if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 {
-                continue;
-            }
-            if !has_renderer(e) {
-                continue;
-            }
-            let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
-            render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
-            unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-            let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
-            render(ctx, v, e, (x, y, z), (dx, dy, dz));
+    for (x, y, z) in drawn_entities(v.chunks, v.has_sky) {
+        let Some(e) = v.entity(x, y, z) else { continue };
+        let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
+        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 {
+            continue;
         }
+        if !has_renderer(e) {
+            continue;
+        }
+        let light = ChunkMapView::new(v.chunks, v.has_sky).light_color(x, y, z, 0);
+        render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+        let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
+        render(ctx, v, e, (x, y, z), (dx, dy, dz));
+    }
+}
+
+/// A scene's `chestlid=<ticks>:<viewers>`: each chest and ender chest has `viewers` viewers and its lid after `ticks` ticks of
+/// `ChestBlockEntity.tick` / `EnderChestBlockEntity.tick` from rest (the lid moves by a tenth per tick; the sounds are the world's).
+#[allow(clippy::manual_clamp)] // (the vanilla `if` chain, kept as written)
+pub fn pin_chest_lids(chunks: &mut mc_core::pos_hash::ChunkMap<Chunk>, ticks: i32, viewers: i32) {
+    let lid = || {
+        let (mut last, mut progress) = (0.0f32, 0.0f32);
+        for _ in 0..ticks {
+            last = progress;
+            if viewers == 0 && progress > 0.0 || viewers > 0 && progress < 1.0 {
+                if viewers > 0 {
+                    progress += 0.1f32;
+                } else {
+                    progress -= 0.1f32;
+                }
+                if progress > 1.0 {
+                    progress = 1.0;
+                }
+                if progress < 0.0 {
+                    progress = 0.0;
+                }
+            }
+        }
+        (last, progress)
+    };
+    for c in chunks.values_mut() {
+        for k in c.block_entities.key_list() {
+            match c.block_entities.get_mut(&k) {
+                Some(BlockEntity::Chest(b)) => {
+                    b.viewers = viewers;
+                    (b.last_progress, b.progress) = lid();
+                }
+                Some(BlockEntity::EnderChest(b)) => {
+                    b.viewers = viewers;
+                    (b.last_progress, b.progress) = lid();
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `ChestRenderer.render`'s `blockEntity.updateShape()`, for the chests the tile entity loop reaches (in its order: the chunks by
+/// position, then the entities by position; within `getSquaredViewDistance` 4096): each chest looks at its neighbours if it has not
+/// since the last time the block around it changed, and tells the neighbours it found (so those look again if they disagree).
+/// `render_all` then draws what each found.
+pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) {
+    let chunks = w.chunk_map();
+    let chests: Vec<(i32, i32, i32)> = drawn_entities(chunks, w.has_sky_light)
+        .into_iter()
+        .filter(|&(x, y, z)| chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }), Some(BlockEntity::Chest(_)))))
+        .collect();
+    for (x, y, z) in chests {
+        let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
+        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 {
+            continue;
+        }
+        w.chest_update_shape(x, y, z);
     }
 }
 
@@ -229,15 +298,23 @@ fn render_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::ChestBlockEn
     let var9 = v.meta(x, y, z);
     // (`if (block instanceof ChestBlock && metadata == 0) updateState(world, ..)`: `ChestBlock.updateState` does nothing on a client world -
     // `world.isMultiplayer`, the integrated server's too - so a chest the world generator made keeps metadata 0 and faces 0 / south)
-    let same = |dx: i32, dz: i32| v.block(x + dx, y, z + dz) == id;
-    let west = same(-1, 0);
-    let east = same(1, 0);
-    let north = same(0, -1);
-    let south = same(0, 1);
+    // `getChestType()`: the kind the entity cached, else its block's (0 for anything but a chest)
+    let kind = if c.chest_type != -1 { c.chest_type } else { (id == 146) as i32 };
+    // `blockEntity.updateShape()` ran for the entity just before (`update_chest_shapes`): the neighbours it found, west, east, north, south.
+    // A scene has no world to run it in: the entity is as new, and its first `updateShape` finds the chests of its kind around it.
+    let [west, east, north, south] = if c.shape_checked {
+        c.neighbors.map(|n| n.is_some())
+    } else {
+        let same = |dx: i32, dz: i32| {
+            let b = v.block(x + dx, y, z + dz);
+            (b == 54 || b == 146) && (b == 146) as i32 == kind
+        };
+        [same(-1, 0), same(1, 0), same(0, -1), same(0, 1)]
+    };
     if north || west {
         return;
     }
-    let trapped = id == 146;
+    let trapped = kind == 1;
     let double = east || south;
     let tex = match (double, trapped) {
         (false, true) => "textures/entity/chest/trapped.png",

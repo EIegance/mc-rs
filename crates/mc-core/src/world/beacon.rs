@@ -25,7 +25,10 @@ impl World {
     pub(super) fn beacon_tick(&mut self, x: i32, y: i32, z: i32) {
         if self.time % 80 == 0 {
             self.beacon_update_levels(x, y, z);
-            self.beacon_spread_effects(x, y, z);
+            // (`!this.world.isMultiplayer` in spreadEffects: the server gives the effects)
+            if !self.is_multiplayer {
+                self.beacon_spread_effects(x, y, z);
+            }
         }
     }
 

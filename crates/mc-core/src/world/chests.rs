@@ -26,10 +26,43 @@ impl World {
         }
     }
 
-    /// `isChestOfSameType`: a chest block of the same kind (normal or trapped) as the one at (x, y, z).
-    fn chest_same_type(&mut self, own: i32, x: i32, y: i32, z: i32) -> bool {
+    /// `getChestType()` of the chest block entity at (x, y, z): the kind it read from its block the first time it was asked (0 a chest, 1 a
+    /// trapped chest; kept from then on), 0 - and not kept - when the block there is not a chest.
+    fn chest_type_of(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        let cached = match self.chest_entity(x, y, z) {
+            Some(c) => c.chest_type,
+            None => return 0,
+        };
+        if cached != -1 {
+            return cached;
+        }
         let id = self.get_block(x, y, z);
-        is_chest(id) && id == own
+        if !is_chest(id) {
+            return 0;
+        }
+        let kind = (id == 146) as i32;
+        if let Some(c) = self.chest_entity(x, y, z) {
+            c.chest_type = kind;
+        }
+        kind
+    }
+
+    /// `isChestOfSameType`: a chest block of the given kind (normal or trapped) at (x, y, z).
+    fn chest_same_type(&mut self, kind: i32, x: i32, y: i32, z: i32) -> bool {
+        let id = self.get_block(x, y, z);
+        is_chest(id) && (id == 146) as i32 == kind
+    }
+
+    /// The four `isChestOfSameType` + `getBlockEntity` lookups of `updateShape` (west, east, north, south).
+    fn chest_find_neighbors(&mut self, kind: i32, x: i32, y: i32, z: i32) -> [Option<(i32, i32, i32)>; 4] {
+        let offsets = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+        let mut found = [None; 4];
+        for (k, (dx, dz)) in offsets.iter().enumerate() {
+            if self.chest_same_type(kind, x + dx, y, z + dz) && self.chest_entity(x + dx, y, z + dz).is_some() {
+                found[k] = Some((x + dx, y, z + dz));
+            }
+        }
+        found
     }
 
     /// A block entity is stored at (x, y, z) (none is made).
@@ -38,8 +71,7 @@ impl World {
     }
 
     /// `ChestBlockEntity.updateShape()`.
-    pub(super) fn chest_update_shape(&mut self, x: i32, y: i32, z: i32) {
-        let own = self.get_block(x, y, z);
+    pub fn chest_update_shape(&mut self, x: i32, y: i32, z: i32) {
         let Some(c) = self.chest_entity(x, y, z) else { return };
         if c.shape_checked {
             return;
@@ -47,13 +79,8 @@ impl World {
         c.shape_checked = true;
         c.neighbors = [None; 4];
         // west, east, north, south
-        let offsets = [(-1, 0), (1, 0), (0, -1), (0, 1)];
-        let mut found = [None; 4];
-        for (k, (dx, dz)) in offsets.iter().enumerate() {
-            if self.chest_same_type(own, x + dx, y, z + dz) && self.chest_entity(x + dx, y, z + dz).is_some() {
-                found[k] = Some((x + dx, y, z + dz));
-            }
-        }
+        let kind = self.chest_type_of(x, y, z);
+        let found = self.chest_find_neighbors(kind, x, y, z);
         if let Some(c) = self.chest_entity(x, y, z) {
             c.neighbors = found;
         }
@@ -86,29 +113,51 @@ impl World {
         }
     }
 
-    /// `ChestBlockEntity.markRemoved()`: `updateShape` once more (the neighbours learn it is gone).
-    pub(super) fn chest_removed(&mut self, x: i32, y: i32, z: i32, neighbors: [Option<(i32, i32, i32)>; 4]) {
+    /// `ChestBlockEntity.markRemoved()` of the chest that was at (x, y, z) (`chest_type`: its cached kind, -1 if it never read one;
+    /// the block entity has left the chunk's map by now): `clearBlockCache` makes its `updateShape` run once more - it looks at the world as
+    /// it is now (the chest's own kind is read from the block there if it was never cached: 0 for anything but a chest), finds
+    /// the same-kind chests around it (making their block entities if they have none) and tells each it is removed, so they look
+    /// at their neighbours again.
+    pub(super) fn chest_mark_removed(&mut self, x: i32, y: i32, z: i32, chest_type: i32) {
+        let kind = if chest_type != -1 {
+            chest_type
+        } else {
+            let id = self.get_block(x, y, z);
+            if is_chest(id) {
+                (id == 146) as i32
+            } else {
+                0
+            }
+        };
+        let found = self.chest_find_neighbors(kind, x, y, z);
         let me = (x, y, z);
         for (k, dir) in [(2usize, 0), (3, 2), (1, 1), (0, 3)] {
-            if let Some((nx, ny, nz)) = neighbors[k] {
+            if let Some((nx, ny, nz)) = found[k] {
                 self.chest_combine(nx, ny, nz, me, dir, true);
             }
         }
     }
 
-    /// `ChestBlock.neighborChanged`: `clearBlockCache` (the shape is looked at again).
-    pub(super) fn chest_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+    /// `clearBlockCache()` of the chest at (x, y, z) (`BlockWithBlockEntity` after a change of the block there): the shape is looked at again.
+    pub fn chest_clear_block_cache(&mut self, x: i32, y: i32, z: i32) {
         if let Some(c) = self.chest_entity(x, y, z) {
             c.shape_checked = false;
         }
     }
 
+    /// `ChestBlock.neighborChanged`: `clearBlockCache` (the shape is looked at again).
+    pub(super) fn chest_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+        self.chest_clear_block_cache(x, y, z);
+    }
+
     /// `ChestBlockEntity.tick()`.
     pub(super) fn chest_tick(&mut self, x: i32, y: i32, z: i32) {
         self.chest_update_shape(x, y, z);
+        let multiplayer = self.is_multiplayer;
         let Some(c) = self.chest_entity(x, y, z) else { return };
         c.ticks += 1;
-        let recount = c.viewers != 0 && (c.ticks + x + y + z) % 200 == 0;
+        // (`!this.world.isMultiplayer`: a client's chest has the viewer count the server's block events set)
+        let recount = !multiplayer && c.viewers != 0 && (c.ticks + x + y + z) % 200 == 0;
         if recount {
             // the players within 5 whose menu is a chest menu over this chest
             let b = crate::entity::Aabb::new(x as f64 - 5.0, y as f64 - 5.0, z as f64 - 5.0, (x + 6) as f64, (y + 6) as f64, (z + 6) as f64);
@@ -140,7 +189,10 @@ impl World {
         }
         if viewers > 0 && progress == 0.0f32 && north.is_none() && west.is_none() {
             let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
-            self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: y as f64 + 0.5, z: sz, volume: 0.5f32, pitch, except: None });
+            // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
+            if !self.is_multiplayer {
+                self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: y as f64 + 0.5, z: sz, volume: 0.5f32, pitch, except: None });
+            }
         }
         if viewers == 0 && progress > 0.0f32 || viewers > 0 && progress < 1.0f32 {
             let before = progress;
@@ -156,7 +208,10 @@ impl World {
             let now = c.progress;
             if now < 0.5f32 && before >= 0.5f32 && north.is_none() && west.is_none() {
                 let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
-                self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: y as f64 + 0.5, z: sz, volume: 0.5f32, pitch, except: None });
+                // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
+                if !self.is_multiplayer {
+                    self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: y as f64 + 0.5, z: sz, volume: 0.5f32, pitch, except: None });
+                }
             }
             let c = self.chest_entity(x, y, z).unwrap();
             if c.progress < 0.0f32 {
@@ -307,7 +362,11 @@ impl World {
         let event = c.ticks % 20 * 4 == 0;
         let viewers = c.viewers;
         if event {
-            self.add_block_event(x, y, z, 130, 1, viewers);
+            if self.is_multiplayer {
+                // (`World.addBlockEvent` on a client runs `doEvent` at once: the chest sets its viewer count to the one it has)
+            } else {
+                self.add_block_event(x, y, z, 130, 1, viewers);
+            }
         }
         let c = self.ender_entity(x, y, z).unwrap();
         c.last_progress = c.progress;
@@ -315,7 +374,10 @@ impl World {
         let (sx, sy, sz) = (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
         if viewers > 0 && progress == 0.0f32 {
             let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
-            self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+            // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
+            if !self.is_multiplayer {
+                self.entity_notify(EntityEvent::Sound { name: "random.chestopen", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+            }
         }
         if viewers == 0 && progress > 0.0f32 || viewers > 0 && progress < 1.0f32 {
             let before = progress;
@@ -331,13 +393,46 @@ impl World {
             let now = c.progress;
             if now < 0.5f32 && before >= 0.5f32 {
                 let pitch = self.random.next_float() * 0.1f32 + 0.9f32;
-                self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+                // (`World.playSound` of a client is silent: the pitch is drawn, the sound is the server's packet)
+                if !self.is_multiplayer {
+                    self.entity_notify(EntityEvent::Sound { name: "random.chestclosed", x: sx, y: sy, z: sz, volume: 0.5f32, pitch, except: None });
+                }
             }
             let c = self.ender_entity(x, y, z).unwrap();
             if c.progress < 0.0f32 {
                 c.progress = 0.0f32;
             }
         }
+    }
+
+    /// The block-entity phase of `World.tickEntities` on a client, for the block entities that show something: the ticking list in order, a
+    /// chest ticks (`updateShape`, its lid), an ender chest ticks (its lid), a beacon ticks (every 80 ticks it measures its pyramid; the
+    /// effects are the server's). The sounds a lid makes are the world's `playSound` (a client's listener of it is silent); the draws of
+    /// their pitches are made.
+    pub fn client_tick_list(&mut self) {
+        let list = self.be_list.clone();
+        for (x, y, z) in list {
+            if !self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                continue;
+            }
+            let key = crate::chunk::BlockPos { x: x & 15, y, z: z & 15 };
+            match self.chunk_at(x >> 4, z >> 4).block_entities.get(&key) {
+                Some(BlockEntity::Chest(_)) => self.chest_tick(x, y, z),
+                Some(BlockEntity::EnderChest(_)) => self.ender_chest_tick(x, y, z),
+                Some(BlockEntity::Beacon { .. }) => self.beacon_tick(x, y, z),
+                _ => {}
+            }
+        }
+    }
+
+    /// `BlockWithBlockEntity.doEvent` for the chests: `getBlockEntity(x, y, z).doEvent(type, data)`, whichever chest kind is there.
+    pub(super) fn block_entity_do_event(&mut self, x: i32, y: i32, z: i32, kind: i32, data: i32) -> bool {
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Chest(c)) if kind == 1 => c.viewers = data,
+            Some(BlockEntity::EnderChest(c)) if kind == 1 => c.viewers = data,
+            _ => return false,
+        }
+        true
     }
 
     /// `EnderChestBlockEntity.doEvent(type, data)`: type 1 sets the viewer count.
