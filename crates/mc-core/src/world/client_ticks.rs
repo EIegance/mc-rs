@@ -45,7 +45,7 @@ impl World {
         let mut out = Vec::new();
         // (the sounds these ticks make - the splash of entering water - are a client's own: they are collected, not sent as the
         // server's events)
-        let muted = matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Firework(_) | Entity::Bobber(_));
+        let muted = matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Firework(_) | Entity::Bobber(_) | Entity::Fireball(_) | Entity::EnderEye(_));
         let remote = self.remote_mob_move;
         self.remote_mob_move = remote || muted;
         match e {

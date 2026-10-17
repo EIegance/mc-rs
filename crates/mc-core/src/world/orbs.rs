@@ -47,10 +47,11 @@ impl World {
     }
 
     /// `ExperienceOrbEntity.tick` on a client for an orb the server told about (packet 26): the same method as the server runs - there
-    /// is no `isMultiplayer` branch in it - over the client's players, with the sounds it plays itself returned (`Entity.playSound` on a
-    /// `ClientWorld` plays them locally). No dimension change (that is the server's), no block reacts to it (`remote_mob_move`); the
-    /// pickup is `onPlayerCollision`'s `!isMultiplayer` branch, the server's. The server's position packets set the orb right.
-    pub fn client_orb_tick(&mut self, o: &mut XpOrbEntity, players: &[OrbPlayer]) -> Vec<super::client_mobs::ClientSound> {
+    /// is no `isMultiplayer` branch in it - over the client's players. Its sounds are silent: `Entity.playSound` is `World.playSound(entity,
+    /// ...)`, which only calls the client's (empty) listener, and what is heard is the server's packet. No dimension change (that is the
+    /// server's), no block reacts to it (`remote_mob_move`); the pickup is `onPlayerCollision`'s `!isMultiplayer` branch, the server's. The
+    /// server's position packets set the orb right.
+    pub fn client_orb_tick(&mut self, o: &mut XpOrbEntity, players: &[OrbPlayer]) {
         let remote = self.remote_mob_move;
         self.remote_mob_move = true;
         // (the portal step of `Entity.baseTick` is the server's)
@@ -58,7 +59,6 @@ impl World {
         self.orb_tick_in(o, Some(players));
         self.remote_mob_move = remote;
         self.pending_transfers.clear();
-        std::mem::take(&mut self.remote_sounds)
     }
 
     /// `ExperienceOrbEntity.tick` on the server.
@@ -151,13 +151,13 @@ impl World {
         }
     }
 
-    /// `Entity.playSound(name, volume, pitch)` of an orb: `World.playSound(entity, ...)`, heard by every player.
+    /// `Entity.playSound(name, volume, pitch)` of an orb: `World.playSound(entity, ...)`, heard by every player on the server. On a
+    /// client it is silent (the caller still made the draws for the pitch): the listener is empty, the server's packet is what is heard.
     fn orb_sound(&mut self, o: &XpOrbEntity, name: &'static str, volume: f32, pitch: f32) {
-        let (x, y, z) = (o.base.x, o.base.y - o.base.eye_height as f64, o.base.z);
         if self.remote_mob_move {
-            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
             return;
         }
+        let (x, y, z) = (o.base.x, o.base.y - o.base.eye_height as f64, o.base.z);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
     }
 
