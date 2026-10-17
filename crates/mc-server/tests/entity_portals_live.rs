@@ -57,7 +57,7 @@ fn entities_reach_the_nether_while_nobody_is_there() {
     let mut in_nether = std::collections::BTreeSet::new();
     for tick in 0..400 {
         if tick >= 5 && (tick - 5) % 20 == 0 && ((tick - 5) / 20) < script.len() {
-            let (kind, extra, flying) = script[((tick - 5) / 20) as usize];
+            let (kind, extra, flying) = script[(tick - 5) / 20];
             let (x, y, z) = (cx as f64 + 0.5, py as f64 + if flying == 1 { 1.5 } else { 0.1 }, if flying == 1 { cz as f64 - 0.4 } else { cz as f64 + 0.5 });
             let vz = if flying == 1 { if kind == 10 { 0.15 } else { 0.25 } } else { 0.0 };
             let t = server.net().ticks + 1;

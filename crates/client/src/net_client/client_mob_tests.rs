@@ -73,6 +73,7 @@ impl Replay {
 }
 
 /// The two `portal` particles of `EndermanEntity.mobTick` (six doubles each) on a replica, round the place `pos`.
+#[allow(clippy::type_complexity)]
 fn replay_portal_pair(rep: &JavaRandom, pos: (f64, f64, f64), width: f64, height: f64) -> Vec<((f64, f64, f64), (f64, f64, f64))> {
     (0..2)
         .map(|_| {
@@ -249,6 +250,7 @@ fn an_enderman_shows_the_block_and_metadata_of_its_synced_data() {
 #[test]
 fn a_snow_golem_lays_its_own_trail_on_the_client_world_in_a_cold_biome_only() {
     // (biome, the golem's x and z in 1/32 blocks, the cells that get a layer)
+    #[allow(clippy::type_complexity)]
     let cases: [(u8, i32, Vec<(i32, i32)>); 3] = [
         (12, 8 * 32, vec![(7, 7), (7, 8), (8, 7), (8, 8)]),
         (2, 8 * 32, vec![]),
