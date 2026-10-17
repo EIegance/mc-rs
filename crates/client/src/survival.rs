@@ -148,6 +148,8 @@ mod tests {
     fn portal_time_rises_in_a_portal_and_falls_out_of_it() {
         use crate::game::{portal_overlay_alpha, portal_overlay_shown, portal_wobble};
         let mut w = plateau();
+        // (a client of a server: the base tick has no portal step, the cooldown is the walk tick's)
+        w.is_multiplayer = true;
         let mut b = body(&mut w, 64.0);
         let mut walk = WalkClient::default();
         settle(&mut w, &mut b, &mut walk, 3);
@@ -205,6 +207,8 @@ mod tests {
     #[test]
     fn nausea_lifts_portal_time_while_it_lasts_more_than_sixty_ticks() {
         let mut w = plateau();
+        // (a client of a server: the base tick has no portal step, the cooldown is the walk tick's)
+        w.is_multiplayer = true;
         let mut b = body(&mut w, 64.0);
         let mut walk = WalkClient::default();
         settle(&mut w, &mut b, &mut walk, 3);
@@ -226,6 +230,7 @@ mod tests {
     #[test]
     fn standing_in_a_portal_block_counts_portal_time_up() {
         let mut w = plateau();
+        w.is_multiplayer = true;
         w.set_block_with_metadata(8, 64, 8, 90, 1, 0);
         w.set_block_with_metadata(8, 65, 8, 90, 1, 0);
         let mut b = body(&mut w, 64.0);
