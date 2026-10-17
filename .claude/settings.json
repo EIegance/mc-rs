@@ -2,7 +2,7 @@
   "permissions": {
     "deny": [
       "Read(./target/**)",
-      "Read(./target*/**)",
+      "Read(./target-*/**)",
       "Read(./oracle/golden/**)",
       "Read(./oracle/build/**)",
       "Read(./vendor-private/**)",
