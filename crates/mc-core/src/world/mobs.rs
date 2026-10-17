@@ -531,6 +531,10 @@ impl World {
             if a.player {
                 l.player_hit_timer = 100;
                 l.attacking_player = Some(a.id);
+            } else if a.living && matches!(w.entity_or_ghost(a.id), Some(Entity::PathMob(wolf)) if wolf.kind == MobKind::Wolf && wolf.tame.tamed) {
+                // `attacker instanceof WolfEntity && isTamed()`: the kill counts as a player's (loot, experience), without one
+                l.player_hit_timer = 100;
+                l.attacking_player = None;
             }
         }
         if fresh {

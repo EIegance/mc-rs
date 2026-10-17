@@ -32,6 +32,19 @@ impl World {
         self.acting_player_names.pop();
     }
 
+    /// `Entity.isOnFire()`: not fire-immune, and the timer or the synced flag. A blaze answers `isFireActive()` (its charging flag)
+    /// and a magma cube `false`.
+    fn entity_is_on_fire(t: &Entity) -> bool {
+        match t {
+            Entity::PathMob(m) if m.kind == MobKind::Blaze => m.blaze.fire_active,
+            Entity::PathMob(m) if m.kind == MobKind::MagmaCube => false,
+            _ => {
+                let b = t.base();
+                !b.immune_to_fire && (b.on_fire_timer > 0 || b.fire_flag)
+            }
+        }
+    }
+
     fn player_attack_inner(&mut self, p: &mut PlayerEntity, target: u64) {
         if matches!(self.entity_map.get(&target), Some(Entity::Minecart(_) | Entity::Boat(_))) {
             return self.player_attack_vehicle(p, target);
@@ -67,7 +80,7 @@ impl World {
         };
         let extra = super::monsters::ench_extra_damage(held.as_ref(), super::monsters::mob_type_of(target_kind));
         let mut knockback = super::monsters::ench_level(held.as_ref(), 19);
-        assert!(super::monsters::ench_level(held.as_ref(), 20) == 0, "fire aspect is not ported");
+        let fire_aspect = super::monsters::ench_level(held.as_ref(), 20);
         if p.base.sprinting {
             knockback += 1;
         }
@@ -78,6 +91,13 @@ impl World {
             }
             let total = dmg + extra;
             let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
+            // Fire Aspect: a target that is not burning (`isOnFire`: not fire-immune, and the timer or the synced flag) is set alight
+            // for a second first, so that a blow that does not land can put it out again
+            let mut fire_started = false;
+            if fire_aspect > 0 && !Self::entity_is_on_fire(&t) {
+                fire_started = true;
+                Self::entity_set_on_fire_for_ent(&mut t, 1);
+            }
             let hit = match &mut t {
                 Entity::PathMob(m) => {
                     if m.kind == MobKind::Enderman {
@@ -214,6 +234,12 @@ impl World {
             // the damage-dealt stat (tenths, Math.round), the fatigue
             let tenths = crate::math_helper::floor_f(total * 10.0f32 + 0.5f32);
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 2020, amount: tenths });
+            if fire_aspect > 0 && hit {
+                Self::entity_set_on_fire_for_ent(&mut t, fire_aspect * 4);
+            } else if fire_started {
+                // Entity.extinguish()
+                t.base_mut().on_fire_timer = 0;
+            }
             if !p.abilities.invulnerable {
                 p.exhaustion = (p.exhaustion + 0.3f32).min(40.0f32);
             }
@@ -544,7 +570,6 @@ impl World {
                 hit
             }
             Some(Entity::PathMob(m)) => {
-                assert!(kind != MobKind::CaveSpider, "a cave spider poisoning a mob is not ported");
                 let target_kind = m.kind;
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
                 assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");
@@ -575,6 +600,19 @@ impl World {
                         let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&target) else { unreachable!() };
                         self.thorns_wear_mob(&v.base, &mut v.living, worn, damage.is_some());
                         self.entity_map.insert(target, Entity::PathMob(v));
+                    }
+                    // CaveSpiderEntity.tryDamage: poison for 7 seconds on normal, 15 on hard
+                    if kind == MobKind::CaveSpider {
+                        let seconds = match self.difficulty {
+                            2 => 7,
+                            3 => 15,
+                            _ => 0,
+                        };
+                        if seconds > 0 {
+                            let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&target) else { unreachable!() };
+                            self.mob_add_effect(&mut v.living, crate::entity::EffectInstance::new(19, seconds * 20, 0));
+                            self.entity_map.insert(target, Entity::PathMob(v));
+                        }
                     }
                 }
                 hit
