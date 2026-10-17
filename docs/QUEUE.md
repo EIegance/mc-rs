@@ -9,9 +9,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R16-R22 | landed: P6b 5db79c35 (client `BlockItem.onPlace` precheck, ignore = null; refusal falls through to the in-air use), P26 fc1df2f8 (client orb tick), 1.2b 63fc2a1e (oracle worldintegratedqueue: kick mid-queue, onDisconnect twice, 2501 memory / 1001 TCP cap), M2 5d0d7778 (client useOn: eye / bed / fire charge / egg / disc), P24 ebc96524, P11 ee9cb582 (book screen). Open lists in each pending note. Screens skipped (PC busy): scenes to add listed in the notes | | | landed |
 | R23 | P13 landed 80feffcc: entity portals were already ported (D158/D163/D228); oracle worldportalents (14 kinds, 330 ticks) found a villager Nether draw and a bat panic, both fixed. Pig removal with spawn-animals=false is vanilla (maybe the playtest cause) | M | Sonnet | landed |
 | R24 | 8 landed 269eef1e: enderman teleport + carried meta, snow golem client trail, horse anim + rider lift, spider climb; cart blocks / sounds already vanilla. Client entity sounds made SILENT (vanilla `WorldRenderer.playSound` is empty: only 7-arg ClientWorld.playSound and the local player play) | M | Sonnet | landed |
-| R26 | P2 + P3 landed 67614547: `--uncapped-fps` / `MC_UNCAPPED_FPS=1`, launcher -Xmx pinned (no effect on the Rust client: no JVM). Open: DWM may still pace windowed swap interval 0 | S | Haiku | landed |
+| R26 | P2 + P3 landed 67614547 (user 2026-10-17: the 120 cap was the vanilla Performance option "Balanced"; "Max FPS" uncaps, as vanilla; no P2b needed): `--uncapped-fps` / `MC_UNCAPPED_FPS=1`, launcher -Xmx pinned (no effect on the Rust client: no JVM). Open: DWM may still pace windowed swap interval 0 | S | Haiku | landed |
 | R27 | P27 landed 8762e4bd: block-change packets now run setBlockWithMetadataAt (updateHeightMap + checkLight always) + ClientWorld.tickChunks light checks; client light == server light in tests. Recheck in play; scene overhang_floor to add | S-M | Sonnet | landed |
-| R28 | P5: save stutter | S | Sonnet | running |
+| R28 | P5 dropped (user 2026-10-17: the stutter was the old sandbox single-player, gone with the integrated server) | | | dropped |
 | R29 | P13b: portal panics (bobber, dying mob, piston), golem+pigman draw, bat end portal | S | Sonnet | running |
 | R30 | S2: audit of sounds the client plays itself (orb fizz, note, projectiles; item 6) | S | Haiku | running |
 | R31 | 1.7: delete the sandbox | M | Sonnet | running |
@@ -38,7 +38,6 @@ Build used is unknown: items marked (recheck) were fixed today before or during 
 | Q15 | Sounds: placing redstone dust silent; XP pickup still too high-pitched | S | Haiku | |
 | Q16 | Respawn button needs two clicks (first respawns, menu stays) | S | Haiku | |
 | Q17 | Names do not render on named entities (name tags) | S | Sonnet | |
-| Q18 | **PERF**: tester laptop i7-10750H + RTX 2070, 16 GB: 6-10 fps at any render distance above tiny (perf layer on or off), vanilla 144+. Lead: hybrid graphics, mc-client.exe runs on the Intel iGPU (javaw.exe is in NVIDIA's profiles): export `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`, log the GL renderer string at start | S | Haiku | then a real investigation if not it |
 | Q19 | PERF: Rust client generally slower than vanilla (later) | L | Opus | |
 | Q20 | Entity render distance larger than vanilla: match vanilla; launcher slider for the current longer distance (extension) | S | Sonnet | |
 | Q21 | Launcher option: ctrl to sprint (extension) | S | Haiku | |
@@ -50,7 +49,7 @@ Build used is unknown: items marked (recheck) were fixed today before or during 
 |---|---|---|---|---|
 | P2 | landed 67614547 (R26). Was: FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
 | P3 | landed 67614547 (R26). Was: Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
-| P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
+| P5 | dropped (user: sandbox-era). Was: Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | partly, landed 1d71b8da (an ender crystal blocks placement); the player-hitbox part is P6b (top) | S | | |
 | P7 | landed 771482e6: held / GUI animated block sprites (portal, fire, water, lava, end portal) now follow the atlas animation; scenes 0.000 %. | S | Sonnet | |
 | P8 | done (user confirms the trail renders now; 96f5ee70 adds a test): the client eye-of-ender trail is ported (1 portal particle per tick; 4 is the water-bubble branch), new test passes; cause of the user's observation unknown (maybe an old build) - recheck in play | S | Haiku | |
