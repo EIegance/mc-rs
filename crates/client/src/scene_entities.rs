@@ -566,10 +566,9 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                 m.squid.tentacle_rotation = s.f("tentacle", 0.0);
                 m.squid.body_pitch = s.f("bodypitch", 0.0);
                 m.squid.body_roll = s.f("bodyroll", 0.0);
-                crate::entity_render::set_last_squid(
-                    s.index as u64,
-                    [s.f("ltentacle", m.squid.tentacle_rotation), s.f("lbodypitch", m.squid.body_pitch), s.f("lbodyroll", m.squid.body_roll)],
-                );
+                m.squid.last_tentacle_rotation = s.f("ltentacle", m.squid.tentacle_rotation);
+                m.squid.last_body_pitch = s.f("lbodypitch", m.squid.body_pitch);
+                m.squid.last_body_roll = s.f("lbodyroll", m.squid.body_roll);
             }
             _ => {}
         }

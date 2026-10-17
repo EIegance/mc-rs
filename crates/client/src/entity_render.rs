@@ -342,6 +342,13 @@ fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// `SquidRenderer.getBob` / `applyRotation`: the tentacle rotation, the body pitch and the body roll between the previous tick's values
+/// (`lastTentacleRotation`, `lastBodyPitch`, `lastBodyRoll`, kept by the entity) and the current ones.
+pub(crate) fn squid_view(m: &mc_core::entity::PathMob, partial: f32) -> [f32; 3] {
+    let s = &m.squid;
+    [lerp_f(s.last_tentacle_rotation, s.tentacle_rotation, partial), lerp_f(s.last_body_pitch, s.body_pitch, partial), lerp_f(s.last_body_roll, s.body_roll, partial)]
+}
+
 fn lerp_d(a: f64, b: f64, t: f32) -> f64 {
     a + (b - a) * t as f64
 }
@@ -474,10 +481,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 MobKind::Spider => (Kind::Spider, false),
                 MobKind::Squid => {
                     // SquidRenderer.getBob / applyRotation: the previous tick's values interpolated
-                    let now = [m.squid.tentacle_rotation, m.squid.body_pitch, m.squid.body_roll];
-                    let last = squid_last(m.base.id, m.base.ticks, now);
-                    let lerp = |i: usize| last[i] + (now[i] - last[i]) * v.partial;
-                    (Kind::Squid { tentacle: lerp(0), pitch: lerp(1), roll: lerp(2) }, false)
+                    let [tentacle, pitch, roll] = squid_view(m, v.partial);
+                    (Kind::Squid { tentacle, pitch, roll }, false)
                 }
                 MobKind::Slime => (Kind::Slime { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
                 MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, meta: m.ender.carried_meta, angry: m.living.ender_angry }, false),
@@ -2299,33 +2304,6 @@ struct NameInfo {
 
 thread_local! {
     static NAME: RefCell<Option<NameInfo>> = const { RefCell::new(None) };
-}
-
-/// A squid's tracked values: (tick, previous, current).
-type SquidTrack = (i32, [f32; 3], [f32; 3]);
-
-thread_local! {
-    /// A squid's `lastTentacleRotation`, `lastBodyPitch`, `lastBodyRoll` per entity: [tick, last, current].
-    static SQUIDS: RefCell<std::collections::HashMap<u64, SquidTrack>> = RefCell::new(std::collections::HashMap::new());
-}
-
-/// A scene's last values for the squid with this world id.
-pub fn set_last_squid(id: u64, last: [f32; 3]) {
-    SQUIDS.with(|m| m.borrow_mut().insert(id, (i32::MIN, last, last)));
-}
-
-/// The previous tick's squid animation values (the port keeps only the current ones): remembered when the entity tick changes.
-fn squid_last(id: u64, ticks: i32, now: [f32; 3]) -> [f32; 3] {
-    SQUIDS.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let e = map.entry(id).or_insert((ticks, now, now));
-        if e.0 == i32::MIN {
-            *e = (ticks, e.1, now);
-        } else if e.0 != ticks {
-            *e = (ticks, e.2, now);
-        }
-        e.1
-    })
 }
 
 thread_local! {

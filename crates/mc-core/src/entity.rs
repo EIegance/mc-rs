@@ -1778,6 +1778,12 @@ pub struct SquidState {
     pub body_roll: f32,
     pub tentacle_movement: f32,
     pub tentacle_rotation: f32,
+    /// `lastBodyPitch`, `lastBodyRoll`, `lastTentacleMovement`, `lastTentacleRotation`: the values of the tick before (the renderer
+    /// interpolates from them; `SquidEntity.mobTick` copies the current ones in first).
+    pub last_body_pitch: f32,
+    pub last_body_roll: f32,
+    pub last_tentacle_movement: f32,
+    pub last_tentacle_rotation: f32,
     pub speed: f32,
     pub tentacle_speed: f32,
     pub rotation_speed: f32,
