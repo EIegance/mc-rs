@@ -429,7 +429,7 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
 /// items, orbs and primed TNT), `addEntity`. Kinds: 1 item (3 cobblestone), 2 orb (value `extra`), 7 egg, 10 arrow, 11 snowball,
 /// 14 ender pearl, 16 splash potion (damage `extra`), 17 experience bottle, 20 primed TNT, 21 falling block (`extra`), 22 firework
 /// rocket, 41 boat, 42 minecart, 43 - 46 chest / furnace / TNT / hopper minecart, any mob kind `make_mob` knows (not initialized,
-/// facing 90; no velocity set).
+/// facing 90; no velocity set; `extra` 1: `setHealth(0)`, a mob in its death throes).
 pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, v: (f64, f64, f64), extra: i32) {
     use mc_core::entity::{ArrowEntity, Entity, FallingBlockEntity, FireworkEntity, ItemEntity, PrimedTntEntity, ThrownEntity, ThrownKind, XpOrbEntity};
     let seed = w.entity_randoms;
@@ -466,7 +466,17 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
             c
         }
         // the mobs `Entities.create(kind, world)` makes (not initialized, facing 90), a bat included
-        50..=52 | 54..=62 | 65 | 66 | 90..=100 | 120 => make_mob(w, kind, x, y, z, 90.0),
+        50..=52 | 54..=62 | 65 | 66 | 90..=100 | 120 => {
+            let mut m = make_mob(w, kind, x, y, z, 90.0);
+            if extra == 1 {
+                match &mut m {
+                    Entity::PathMob(m) => m.living.health = 0.0,
+                    Entity::Bat(b) => b.living.health = 0.0,
+                    _ => unreachable!("a mob"),
+                }
+            }
+            m
+        }
         other => panic!("the probe made an entity of kind {other}"),
     };
     if !matches!(kind, 1 | 2 | 20 | 43..=46 | 50..=66 | 90..=100 | 120) {
@@ -474,4 +484,15 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
         (b.velocity_x, b.velocity_y, b.velocity_z) = v;
     }
     assert!(w.add_entity(e));
+}
+
+/// A fishing bobber of `p` (kind 190 of `oent`, `ScenarioPortalents2`): `new FishingBobberEntity(world, thrower)` (the thrower's
+/// position, `thrown(.., 1.5F, 1.0F)` from the bobber's own Random), then `setPosition(x, y, z)`, at rest, with `inPortal` set when
+/// `extra` is 1, `addEntity`.
+pub fn add_player_bobber(w: &mut mc_core::world::World, p: &mc_core::entity::PlayerEntity, x: f64, y: f64, z: f64, extra: i32) {
+    let mut b = w.new_bobber_by(p);
+    b.base.set_position(x, y, z);
+    (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (0.0, 0.0, 0.0);
+    b.base.in_portal = extra == 1;
+    assert!(w.add_entity(mc_core::entity::Entity::Bobber(b)));
 }

@@ -6,7 +6,12 @@
 //! Quirks kept: a bobber that hit a block never learns which one (`blockX / Y / Z` stay -1, `block` 0), so it sits in the
 //! air where it was, "in the ground" for 1200 ticks; a bite needs `fishTravelTimer > 0` when the line is reeled in.
 //!
-//! Not ported (panics): a bobber touching a nether portal or changing dimension.
+//! A bobber that touches a nether portal changes dimension like a throwable (`Entity.changeDimension`): it has no registry key, so
+//! no copy is made from NBT; the old object is added to the destination, ticks there once, and is removed.
+//!
+//! A thrower in another dimension is read from [`ForeignThrower`] (the server's snapshot).
+//!
+//! Not ported (panics): a bobber touching an end portal block.
 
 use super::*;
 use crate::entity::{Aabb, BobberEntity, Entity, ItemEntity, PlayerEntity, XpOrbEntity};
@@ -94,15 +99,36 @@ impl World {
     /// `FishingBobberEntity.remove()`: removed, and the thrower's `fishingBobber` cleared (unconditionally).
     fn bobber_remove(&mut self, t: &mut BobberEntity) {
         t.base.removed = true;
-        if let Some(Entity::Player(p)) = self.entity_map.get_mut(&t.thrower) {
+        self.bobber_clear_thrower(t.thrower);
+    }
+
+    /// `thrower.fishingBobber = null`: the thrower of this world, or one in another dimension (the server clears it).
+    fn bobber_clear_thrower(&mut self, thrower: u64) {
+        if let Some(Entity::Player(p)) = self.entity_map.get_mut(&thrower) {
             p.fish_hook = None;
+        } else if self.foreign_throwers.iter().any(|f| f.id == thrower) {
+            self.foreign_hook_clears.push(thrower);
         }
+    }
+
+    /// A player as a bobber of another dimension reads its thrower.
+    pub fn foreign_thrower_of(p: &PlayerEntity) -> ForeignThrower {
+        let held = p.inventory.items[p.selected_slot as usize].as_ref();
+        ForeignThrower { id: p.base.id, pos: (p.base.x, p.base.y, p.base.z), alive: !p.base.removed && p.living.health > 0.0, holds_rod: held.is_some_and(|s| s.id == FISHING_ROD) }
     }
 
     /// `FishingBobberEntity.tick()` on the server.
     pub(super) fn bobber_tick(&mut self, t: &mut BobberEntity) {
+        let (lx, lz) = (t.base.x, t.base.z);
         if self.bobber_base_tick(t) {
-            panic!("a fishing bobber changing dimension is not ported");
+            // Entity.changeDimension: `World.removeEntity(this)` calls `FishingBobberEntity.remove()` (the thrower forgets its bobber),
+            // then the bobber as it is now goes over (no registry key: no copy), this object is removed
+            if !t.base.removed {
+                self.bobber_clear_thrower(t.thrower);
+                self.queue_dimension_change(Entity::Bobber(t.clone()));
+            }
+            t.base.removed = true;
+            return;
         }
         self.portal_resume = false;
         // (lerpSteps is the client's interpolation: 0 here)
@@ -115,7 +141,14 @@ impl World {
                 let alive = !p.base.removed && p.living.health > 0.0;
                 !alive || held.is_none_or(|s| s.id != FISHING_ROD) || dx * dx + dy * dy + dz * dz > 1024.0
             }
-            _ => true,
+            // a thrower in another dimension (the server's snapshot of it); none at all: gone
+            _ => match self.foreign_throwers.iter().find(|f| f.id == t.thrower) {
+                Some(f) => {
+                    let (dx, dy, dz) = (t.base.x - f.pos.0, t.base.y - f.pos.1, t.base.z - f.pos.2);
+                    !f.alive || !f.holds_rod || dx * dx + dy * dy + dz * dz > 1024.0
+                }
+                None => true,
+            },
         };
         if gone {
             self.bobber_remove(t);
@@ -216,7 +249,7 @@ impl World {
             return;
         }
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
-        self.bobber_move(t, vx, vy, vz);
+        self.bobber_move(t, vx, vy, vz, lx, lz);
         self.bobber_after_move(t, None);
     }
 
@@ -400,13 +433,13 @@ impl World {
             return;
         }
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
-        self.bobber_move(t, vx, vy, vz);
+        self.bobber_move(t, vx, vy, vz, t.base.x, t.base.z);
         self.bobber_after_move(t, Some(out));
     }
 
     /// `Entity.move(dx, dy, dz)` of a bobber (`makesSteps()` is true: the step distance, the swim sound in water, the
     /// block's step sound), then block collisions and fire.
-    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64) {
+    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64, lx: f64, lz: f64) {
         if t.base.no_clip {
             Self::move_no_clip(&mut t.base, dx, dy, dz);
             return;
@@ -451,9 +484,11 @@ impl World {
         let (damage, fizz) = self.move_tail(&mut t.base, t.in_water, 0);
         for op in damage {
             match op {
-                // (a client only flags the portal; the server's dimension change is not ported)
-                crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal if self.remote_mob_move => {}
-                crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal => panic!("a fishing bobber touching a portal is not ported"),
+                // (a client only flags the portal; the server's dimension change is the server's)
+                crate::entity::HazardOp::EndPortal if self.remote_mob_move => {}
+                // PortalBlock.onEntityCollision: Entity.onPortalCollision (the dimension changes in the next base tick)
+                crate::entity::HazardOp::Portal => t.base.on_portal_block_collision(lx, lz),
+                crate::entity::HazardOp::EndPortal => panic!("a fishing bobber touching an end portal block is not ported"),
                 // takeDamage(CACTUS / FIRE, 1): Entity.takeDamage only marks it damaged
                 _ => t.base.damaged |= !t.base.invulnerable,
             }
@@ -568,5 +603,110 @@ impl World {
         b.base.removed = true;
         p.fish_hook = None;
         wear
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A world with a player who holds a fishing rod (adventure mode: no search for a spot) and a bobber of his beside him.
+    fn rig(rod: bool) -> (World, BobberEntity, u64) {
+        let mut w = World::new(false);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let mut p = w.new_server_player("a", (0, 64, 0), 0, 2);
+        let slot = p.selected_slot as usize;
+        p.inventory.items[slot] = rod.then(|| ItemStack::new(FISHING_ROD, 1, 0));
+        let mut b = w.new_bobber_by(&p);
+        b.base.set_position(p.base.x + 1.0, p.base.y, p.base.z);
+        let (id, pid) = (b.base.id, p.base.id);
+        p.fish_hook = Some(id);
+        w.entity_map.insert(pid, Entity::Player(Box::new(p)));
+        (w, b, pid)
+    }
+
+    /// `Entity.changeDimension` from the base tick: the bobber goes over (no copy is made from it), the thrower forgets it, this object
+    /// is removed. Without the portal flag nothing of the kind happens.
+    #[test]
+    fn a_bobber_in_a_portal_goes_over_and_the_thrower_forgets_it() {
+        let (mut w, mut b, pid) = rig(true);
+        b.base.in_portal = true;
+        w.bobber_tick(&mut b);
+        assert!(b.base.removed);
+        assert_eq!(w.pending_transfers.len(), 1);
+        let (e, to) = &w.pending_transfers[0];
+        assert!(matches!(e, Entity::Bobber(_)) && !e.base().removed);
+        assert_eq!((*to, e.base().dimension), (-1, -1));
+        let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the thrower") };
+        assert_eq!(p.fish_hook, None);
+        // no portal: it flies on
+        let (mut w, mut b, pid) = rig(true);
+        w.bobber_tick(&mut b);
+        assert!(!b.base.removed && w.pending_transfers.is_empty());
+        let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the thrower") };
+        assert!(p.fish_hook.is_some());
+    }
+
+    /// The tail of the tick of a bobber that has gone over runs where it arrived (`resume_after_portal`): it flies on there.
+    #[test]
+    fn the_tail_of_a_bobber_that_went_over_runs() {
+        let (mut w, b, _) = rig(true);
+        let mut e = Entity::Bobber(b);
+        w.resume_after_portal(&mut e);
+        let Entity::Bobber(b) = e else { panic!() };
+        assert_eq!(b.in_air_ticks, 1);
+        assert!(!b.base.removed);
+    }
+
+    /// A thrower in another dimension is read from the server's snapshot: gone when he is dead, holds no rod, is more than 32 blocks
+    /// away or is not known at all (then the bobber is removed; the player's hook is cleared by the server).
+    #[test]
+    fn a_thrower_in_another_dimension_is_read_from_the_snapshot() {
+        let cases = [
+            // (alive, holds_rod, distance, known, removed, hook cleared)
+            (true, true, 5.0, true, false, false),
+            (true, true, 33.0, true, true, true),
+            (true, true, 31.9, true, false, false),
+            (false, true, 5.0, true, true, true),
+            (true, false, 5.0, true, true, true),
+            (true, true, 5.0, false, true, false),
+        ];
+        for (alive, holds_rod, dist, known, removed, cleared) in cases {
+            let (mut w, mut b, pid) = rig(true);
+            // the thrower is somewhere else
+            w.entity_map.remove(&pid);
+            let (x, y, z) = (b.base.x - dist, b.base.y, b.base.z);
+            if known {
+                w.foreign_throwers.push(ForeignThrower { id: pid, pos: (x, y, z), alive, holds_rod });
+            }
+            w.bobber_tick(&mut b);
+            assert_eq!(b.base.removed, removed, "alive {alive}, rod {holds_rod}, distance {dist}, known {known}");
+            assert_eq!(w.foreign_hook_clears, if cleared { vec![pid] } else { vec![] }, "alive {alive}, rod {holds_rod}, distance {dist}, known {known}");
+        }
+    }
+
+    /// What the server hands a bobber of another dimension about a player: the position, `!removed && health > 0`, a rod in the hand.
+    #[test]
+    fn a_player_as_a_foreign_thrower() {
+        let (w, _, pid) = rig(true);
+        let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the thrower") };
+        let mut p = (**p).clone();
+        let f = World::foreign_thrower_of(&p);
+        assert_eq!((f.id, f.pos, f.alive, f.holds_rod), (pid, (p.base.x, p.base.y, p.base.z), true, true));
+        p.living.health = 0.0;
+        assert!(!World::foreign_thrower_of(&p).alive);
+        p.living.health = 20.0;
+        p.base.removed = true;
+        assert!(!World::foreign_thrower_of(&p).alive);
+        p.base.removed = false;
+        let slot = p.selected_slot as usize;
+        p.inventory.items[slot] = Some(ItemStack::new(FISHING_ROD + 1, 1, 0));
+        assert!(!World::foreign_thrower_of(&p).holds_rod);
+        p.inventory.items[slot] = None;
+        assert!(!World::foreign_thrower_of(&p).holds_rod);
     }
 }

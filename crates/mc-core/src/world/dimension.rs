@@ -180,7 +180,8 @@ impl World {
             Entity::Boat(b) => self.boat_tick(b),
             Entity::Minecart(m) => self.minecart_tick(m),
             Entity::Firework(f) => self.firework_tick(f),
-            _ => unreachable!("only mobs, bats, items, throwables, arrows, orbs, vehicles and rockets are carried over"),
+            Entity::Bobber(b) => self.bobber_tick(b),
+            _ => unreachable!("only mobs, bats, items, throwables, arrows, orbs, vehicles, rockets and bobbers are carried over"),
         }
         self.portal_resume = false;
     }

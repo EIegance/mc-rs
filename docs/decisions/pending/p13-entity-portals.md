@@ -30,3 +30,46 @@ in `Entities`, so no copy is made). (c) A dying mob in a portal (`dimension.rs` 
 piston (`move_entity`'s `portal_ok` assert).
 
 **Evidence.** `oracle_portalents` identical on GCP; nethertransfer 1-3, endtransfer unchanged.
+
+## P13b: the "not ported" panics around portals (a fishing bobber, a mob dying, a piston) and the bat's End portal
+
+**Oracles.** `portalents2` (`ScenarioPortalents2`, suite `worldportalents2`, test `oracle_portalents2`, 250 ticks) and `endtransfer2`
+(`ScenarioEndtransfer2`, `worldendtransfer2`, `oracle_endtransfer2`, 150 ticks): both captured deterministic on GCP and Oracle (same
+sha256), both identical. Records: `oent` kind 190 = a fishing bobber of the player's, `oent` extra 1 on a mob = `setHealth(0)`, `nent` =
+a bobber made in the Nether.
+
+1. **A mob in its death throes** (`health` 0, `deathTime` running): `Entity.changeDimension` works (`removed` is false), but
+   `PlayerManager.changeDimension` ticks, adds and places only `entity.isAlive()` ones, so the old object is neither added to the
+   destination nor placed by the `PortalForcer` (no "found"/"cached" entry); only the copy made from its NBT arrives, at the scaled position
+   (Nether) or at (100, 50, 0) (End, no platform for it). Done in `transfer_entity` / `transfer_to_end` (`entity_alive`: mobs and bats).
+2. **A fishing bobber** has no registry key (`Entities.getKey` is null): no copy; `World.removeEntity` runs `FishingBobberEntity.remove()`
+   (`thrower.fishingBobber = null`), the old object is added to the destination, placed by the forcer, ticks there once (its thrower is read
+   there) and is flagged removed. `bobber_tick` queues the transfer like a throwable's; `resume_after_portal` runs the tail. A nether portal
+   touched by `move` flags it (`on_portal_block_collision`). A bobber's thrower in another dimension is read from a `ForeignThrower`
+   snapshot the server refreshes whenever a world takes the slot (`refresh_foreign_throwers`): position, alive, holds a rod; the
+   `fishingBobber = null` of such a thrower is passed back (`foreign_hook_clears`, applied in `swap_to`). What the foreign
+   read decides (the bobber's tail in the destination goes on or ends) is flagged-removed state of the old object that nothing sees, so
+   this part has no differential check of its own: it is a port of the three fields vanilla reads.
+3. **Pushed by a piston**: a mob (`living_move_by`) already sets the portal flag; the pig in `portalents2` (a redstone block, a
+   piston whose head extends into the portal's neighbour cell) changes dimension like any other. The `portal_ok` assert of `move_entity`
+   is only for the kinds that fall to `other =>` in `moving_move_entities` (throwables, arrows, falling blocks, TNT, rockets): not
+   reproduced for mobs.
+4. **A bat through an end portal**: `oracle_endtransfer2` (a live bat, a bat with health 0): identical, no change needed.
+
+**Alternatives.** A thrower in another dimension as a panic (rejected: a player fishing at a portal would crash the server; the
+snapshot reads the same three fields vanilla reads). A bobber test with the thrower in the overworld and nobody in the Nether
+(rejected: the empty-Nether capture is non-deterministic, see above).
+
+**Evidence.** `oracle_portalents2` and `oracle_endtransfer2` identical on GCP; `tests/mutants/p13b_portal.py`.
+
+**Open.** (a) An iron golem and a zombie pigman: `crates/mc-core/src/world/targets.rs` is denied to this agent (Read, Grep, `sed` and `cp`
+all answer "Permission ... has been denied"), so the missing Random draw was not found; vanilla's `ActiveTargetGoal.canStart` calls
+`TrackTargetGoal.canTarget` (which does `--checkCanNavigateCooldown`, and `nextInt(5)` when it reaches 0) once per candidate the
+`Monster.FILTER` lets through, every time the goal is asked. (b) A bobber touching an END portal block still panics: the thrower must be
+within 32 blocks of the patch and the End player's platform is at (100, 50, 0), so no scenario can carry it without moving the player.
+(c) Entities of the `other =>` kinds pushed into a portal by a piston still panic (`move_entity`'s assert).
+
+**Mutants** (`tests/mutants/p13b_portal.py`, 19; the oracle tests plus 4 unit tests in `fishing.rs`): 17 killed, 2 survive: the End's second
+`place_at` (equivalent for a mob, whose yOffset is 0; `oracle_endtransfer` kills it with its item) and `refresh_foreign_throwers`'s
+`p.dim != world.dimension` (with the filter flipped the snapshot is empty and the bobber is "gone", which is also what the 32-block rule
+says for every thrower the scenarios can have: the world's spawn is far from the End platform and from the Nether's arrival).

@@ -127,6 +127,12 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
             let (kind, x, y, z, yaw, init, size) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0, r.v(7).i());
             run.server.world_edit_in_at(-1, t, |w| make_mob(w, kind, x, y, z, yaw, init, size));
         }
+        // a fishing bobber of the player's the probe made in the Nether (`nent i:tick d:x d:y d:z i:extra`)
+        for r in run.records.iter().filter(|r| r.op == "nent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (x, y, z, extra) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).i());
+            let p = player_of(&mut run);
+            run.server.world_edit_in_at(-1, t, |w| add_player_bobber(w, &p, x, y, z, extra));
+        }
         // an item and a mob the probe made in the overworld
         for r in run.records.iter().filter(|r| r.op == "oitem" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, id, count, dmg) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).i(), r.v(5).i(), r.v(6).i());
@@ -138,7 +144,13 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
         // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
         for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
-            run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
+            if kind == 190 {
+                // a fishing bobber of the player's (`new FishingBobberEntity(world, player)`)
+                let p = player_of(&mut run);
+                run.server.world_edit_at(t, |w| add_player_bobber(w, &p, x, y, z, extra));
+            } else {
+                run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
+            }
         }
         for r in run.records.iter().filter(|r| r.op == "omob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);

@@ -255,28 +255,31 @@ impl Net {
     fn transfer_to_end(&mut self, world: &mut World, mut old: Entity) {
         assert!(self.has_dimension(world, 1), "the End is not enabled: an end portal block was used");
         assert!(!old.base().removed, "a dead entity changing dimension is not ported: {}", format!("{old:?}").chars().take(60).collect::<String>());
-        if let Entity::PathMob(m) = &old {
-            assert!(m.living.health > 0.0, "a dead mob changing dimension is not ported");
-        }
+        // (a mob dying is not `isAlive()`: it is neither added to the End nor placed by its forcer, only copied)
+        let alive = Self::entity_alive(&old);
         let from = world.dimension;
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
         old.base_mut().y = 50.0;
         old.place_at(100.0, 50.0, 0.0, 90.0, 0.0);
         self.swap_to(world, 1);
         // toWorld.addEntity(entity): where its chunk is loaded; announced at (100, 50 + yOffset, 0)
-        let added = world.add_existing_entity(old.clone());
+        let added = if alive { world.add_existing_entity(old.clone()) } else { None };
         self.drain_entity_events(world);
         if let Some(id) = added {
             old = world.entity_map.remove(&id).expect("the entity just added");
         }
-        let (y, yaw, pitch) = (old.base().y, old.base().yaw, old.pitch());
-        old.place_at(100.0, y, 0.0, yaw, pitch);
+        if alive {
+            let (y, yaw, pitch) = (old.base().y, old.base().yaw, old.pitch());
+            old.place_at(100.0, y, 0.0, yaw, pitch);
+        }
         if let Some(id) = added {
             world.entity_map.insert(id, old);
             world.tick_entity_unforced(id);
             old = world.entity_map.remove(&id).expect("the entity");
         }
-        world.portal_on_dimension_changed(&mut old, ox, oy, oz, oyaw);
+        if alive {
+            world.portal_on_dimension_changed(&mut old, ox, oy, oz, oyaw);
+        }
         let nbt = mc_core::entity_nbt::write_entity(&old);
         let new = nbt.map(|nbt| {
             let mut new = world.read_entity(&nbt).expect("the entity reads back");
@@ -312,9 +315,9 @@ impl Net {
         let from = world.dimension;
         assert!(matches!((from, to), (0, -1) | (-1, 0)), "changing dimension from {from} to {to} is not ported");
         assert!(!old.base().removed, "a dead entity changing dimension is not ported");
-        if let Entity::PathMob(m) = &old {
-            assert!(m.living.health > 0.0, "a dead mob changing dimension is not ported");
-        }
+        // (`PlayerManager.changeDimension` ticks, adds and places only an entity that `isAlive()`: a mob dying, health 0 with
+        // `deathTime` running, is carried over by the NBT copy alone, at the scaled position)
+        let alive = Self::entity_alive(&old);
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
         // PlayerManager.changeDimension: x and z divided by 8 (into the Nether) or multiplied; the old world's tickEntity(entity,
         // false) only files the entity into a chunk list of the world it is leaving
@@ -324,22 +327,26 @@ impl Net {
         let cz = (nz as i32).clamp(-29999872, 29999872) as f64;
         self.swap_world(world);
         // toWorld.addEntity(entity): where its chunk is loaded; the trackers see it at the scaled position
-        let added = world.add_existing_entity(old.clone());
+        let added = if alive { world.add_existing_entity(old.clone()) } else { None };
         self.drain_entity_events(world);
         if let Some(id) = added {
             old = world.entity_map.remove(&id).expect("the entity just added");
         }
         let yaw = old.base().yaw;
-        Self::place_entity(&mut old, cx, oy, cz, yaw);
+        if alive {
+            Self::place_entity(&mut old, cx, oy, cz, yaw);
+        }
         if let Some(id) = added {
             world.entity_map.insert(id, old);
             world.tick_entity_unforced(id);
             old = world.entity_map.remove(&id).expect("the entity");
         }
-        match &mut old {
-            Entity::PathMob(m) => world.portal_on_dimension_changed(m, ox, oy, oz, oyaw),
-            Entity::Item(i) => world.portal_on_dimension_changed(i, ox, oy, oz, oyaw),
-            other => world.portal_on_dimension_changed(other, ox, oy, oz, oyaw),
+        if alive {
+            match &mut old {
+                Entity::PathMob(m) => world.portal_on_dimension_changed(m, ox, oy, oz, oyaw),
+                Entity::Item(i) => world.portal_on_dimension_changed(i, ox, oy, oz, oyaw),
+                other => world.portal_on_dimension_changed(other, ox, oy, oz, oyaw),
+            }
         }
         // Entities.createSilently + copyNbtFrom: a new entity from the old one's NBT, with its portal cooldown and facing (an
         // entity with no registry key, an egg, has none: nothing is made)
@@ -371,6 +378,16 @@ impl Net {
         }
         self.drain_entity_events(world);
         self.swap_world(world);
+    }
+
+    /// `Entity.isAlive()`: a living entity is alive while it is not removed and has health left (a mob in its death throes,
+    /// `deathTime` > 0, is not); anything else while it is not removed.
+    fn entity_alive(e: &Entity) -> bool {
+        match e {
+            Entity::PathMob(m) => m.living.is_alive(&m.base),
+            Entity::Bat(b) => b.living.is_alive(&b.base),
+            other => !other.base().removed,
+        }
     }
 
     /// `Entity.setPositionAndAngles(x, y, z, yaw, pitch)` of the entity (the pitch it has).

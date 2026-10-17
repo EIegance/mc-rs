@@ -389,6 +389,7 @@ impl Net {
     /// goes on in the new world, as vanilla's entity does after `changeDimension`.
     pub fn swap_to(&mut self, world: &mut World, dim: i32) {
         self.drain_entity_events(world);
+        self.apply_foreign_hook_clears(world);
         let k = self.others.iter().position(|o| o.world.dimension == dim).unwrap_or_else(|| panic!("dimension {dim} exists"));
         let mut o = self.others.remove(k);
         o.world.put_statics(world.take_statics());
@@ -403,6 +404,31 @@ impl Net {
             world.day_time = self.overworld_time.1;
         }
         self.others.insert(k, o);
+        self.refresh_foreign_throwers(world);
+    }
+
+    /// The players that are not in `world`, as the fishing bobbers of `world` read their throwers (`ForeignThrower`).
+    pub fn refresh_foreign_throwers(&self, world: &mut World) {
+        world.foreign_throwers = self
+            .players
+            .iter()
+            .filter(|p| p.dim != world.dimension)
+            .filter_map(|p| match self.others.iter().find(|o| o.world.dimension == p.dim)?.world.entity_map.get(&p.eid) {
+                Some(mc_core::entity::Entity::Player(pl)) => Some(World::foreign_thrower_of(pl)),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// `thrower.fishingBobber = null` for the players in other dimensions that a bobber of `world` let go of.
+    fn apply_foreign_hook_clears(&mut self, world: &mut World) {
+        for id in std::mem::take(&mut world.foreign_hook_clears) {
+            for o in self.others.iter_mut() {
+                if let Some(mc_core::entity::Entity::Player(p)) = o.world.entity_map.get_mut(&id) {
+                    p.fish_hook = None;
+                }
+            }
+        }
     }
 
     /// The Nether and the overworld exchange places (the two-dimension server).
@@ -1342,6 +1368,7 @@ impl Server {
             }
         });
         self.world.tick_server();
+        self.with_net(|net, world| net.refresh_foreign_throwers(world));
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
@@ -1360,6 +1387,7 @@ impl Server {
                 }
             });
             self.world.tick_server();
+            self.with_net(|net, world| net.refresh_foreign_throwers(world));
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
