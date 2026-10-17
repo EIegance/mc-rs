@@ -22,8 +22,10 @@ return in `handle_incoming` (not an arm: `HANDLED_IDS` and the socket layer are 
    rest of the handler tick runs on the departed player. `LocalConnection.send` drops what is sent once the connection is closed
    (the removal's chunk unloads, the handler's keep-alive): `ServerPlayer.closed_at` (outbox length at the close: before the
    removal for a 255, after the 255 for `Net::disconnect`'s kick) cuts the departed outbox at the flush. TCP ignores it.
-6. Owner logout (`onDisconnect` of the owner's connection: 255, or a disconnect while its packets were handled) -> `stop()`. A removal by
-   a command at the tick's end does not stop it (vanilla: that handler never ticks again). `stop()` only clears `running`: the inner
+6. Owner logout (`onDisconnect` of the owner's connection: 255, or a kick while its packets were handled) -> `stop()`. A removal
+   outside the owner's own handler tick (a command at the tick's end) does not stop it here; vanilla ticks that handler once more
+   (`ConnectionListener.tick` removes a `disconnected` handler only after its tick), whose `LocalConnection.tick` ends with
+   `onDisconnect`: not ported (slice 1.2b, open). `stop()` only clears `running`: the inner
    `while (acc > 50) tick()` goes on, `shutdown()` runs after the pass (`Host::tick_with` does not save on `stop`).
 7. Flush: once at the end of each tick (after the 900-tick save): the outbox -> one chunk of whole packets; the login's packets arrive
    at the end of the login tick. `shutdown()` = saveAll via the kicks ("Server closed" reaches the client), then the worlds.
@@ -36,7 +38,7 @@ return in `handle_incoming` (not an arm: `HANDLED_IDS` and the socket layer are 
 **Not done (left for slices 3-5).** `Net.dedicated / singleplayer / single_user` stay at the dedicated defaults (slice 4's rules);
 `IntegratedPlayerManager.save` (owner NBT in level.dat), `canLogin`, 204 difficulty; stage `menu.generatingTerrain` (Host::open has no
 progress hook: one stage `menu.loadingLevel` covers it); a second login of the owner panics ("not ported", vanilla kicks the first);
-packets handled after a disconnect inside one queue (vanilla keeps handling, the TCP rule stops: unchanged); LAN.
+LAN (done since: slice 5).
 
 **Evidence.** `tests/integrated_loopback.rs` (dig scenario, 2370 packets in 160 ticks): pipe == harness with the login inside the
 connection phase (logins at tick 1 and 3); pipe == classic harness (same world state at login) except the keep-alive one tick earlier
@@ -46,4 +48,26 @@ connection phase (logins at tick 1 and 3); pipe == classic harness (same world s
 start: with `lastWarnTime` 0 the first late pass is capped at once (decision 9's "needs 15 s" holds only for test clocks).
 (b) Decision 5: `closed_at` is taken when the 255 is handled (`LocalConnection.disconnect` sets `closed` then), so what the rest of
 the queue sends is dropped too; a kick after it keeps the first close. (c) `ConnectionListener.tick`: a memory connection's handler
-exception is a `CrashException` (`Net.memory_connections`), not the "Internal server error" kick.
+exception is a `CrashException` (`ServerPlayer.memory`, per player since 1.2b: a LAN socket player on the same server is still kicked), not the "Internal server error" kick.
+
+**Slice 1.2b: the memory connection's packet queue (oracle `worldintegratedqueue`, `oracle_integrated.rs`).**
+- Cap: `LocalConnection.tick` is `int n = 2500; while (n-- >= 0 && !readQueue.isEmpty())`: **2501** packets per tick (not 2500); the rest
+  stays first in the queue, read before what arrives later. `RemoteConnection.tick` is `int n = 1000; while (n-- >= 0) poll()`: 1001 polls
+  (`MEMORY_PACKETS_PER_TICK`, `SOCKET_PACKETS_PER_TICK`; the dedicated harness gets the socket cap). The overburden warning is logged
+  when 2500 or more were read (the golden's log shows it); the log line is the only effect.
+- A kick inside the queue (`ServerPlayNetworkHandler.disconnect`: player.onDisconnect, 255, `connection.close()`, "left" message,
+  `PlayerManager.remove`, `disconnected = true`): `LocalConnection.tick` has no `isDisconnected()` check, so every packet still queued
+  (up to the cap) is handled by the same handler on the removed entity (flagged removed, in the world until the next tick's sweep): a
+  chat is still broadcast, a step still moves the entity, a second would-be kick does nothing (`disconnect`'s `!disconnected` guard;
+  `ServerPlayer.disconnected`). Then `closed && readQueue.isEmpty()`: `onDisconnect`, which has **no guard**: "left" message again,
+  `PlayerManager.remove` again (the player is saved again, with what the packets after the kick did; the chunk map and the world's
+  player list have nothing left to remove; the player list entry goes out again), owner -> "Stopping singleplayer server".
+  The golden's log shows exactly that sequence (left, the late chats, "lost connection", left, Stopping). If packets are left over
+  after the cap, `closed && readQueue.isEmpty()` is false and the handler (disconnected) leaves `ConnectionListener`'s list after this
+  tick: they are never handled, `onDisconnect` never runs. Port: `handle_on_departed` (the departed player is put back on the list for one
+  packet: the handlers index `players`), `on_disconnect_departed`; a respawn of a removed player panics ("not ported").
+- A socket (`RemoteConnection.tick`) polls but does not handle once `listener.isDisconnected()`: the port stops there (unchanged), no
+  second `onDisconnect` (the handler is out of the list; its `disconnect("disconnect.closed")` comes 2 s later from a thread).
+- Open, not ported: a handler whose player was removed *outside* its own tick (a command at the tick's end, another player's `/kick`)
+  ticks once more in vanilla: queue handled, then `onDisconnect` again (the owner: stops the server). Packet ids 0 / 4 / 6 / 35 / 200 count
+  toward the cap here; in vanilla they are handled on the sender's thread and never queued.

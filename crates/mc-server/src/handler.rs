@@ -371,6 +371,10 @@ impl Net {
     /// `ServerPlayNetworkHandler.disconnect(reason)`: (player.onDisconnect: no rider, not sleeping) the client is told why,
     /// the connection closes, and the player leaves as with a lost connection.
     pub(crate) fn disconnect(&mut self, world: &mut World, idx: usize, reason: &str) {
+        // (`if (!this.disconnected)`: a handler that already disconnected its player, or lost its connection, does nothing)
+        if self.players[idx].disconnected {
+            return;
+        }
         let tick = self.ticks;
         self.send(idx, tick, &mc_net::packets_gen::Disconnect { reason: mc_net::JString::from(reason) });
         // (the connection closes right after the 255: what the removal sends after it is dropped by a memory connection)

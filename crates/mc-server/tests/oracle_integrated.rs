@@ -18,6 +18,10 @@
 //!   default game mode, its `allowCommands`, `isOp`). The sockets are not in the golden (a random port, the multicast): the probe's server
 //!   answers a fixed port, the port's `LanHost` is the stub; the metadata of the pinger's datagram and the detector's parsing are the
 //!   original's static helpers (`ping` records).
+//! - `worldintegratedqueue` (cheats off): the memory connection's packet queue. 2600 steps in one tick: `LocalConnection.tick` reads 2501
+//!   (the position after the tick), the other 99 the next tick; the eleventh chat message of a tick kicks the owner ("disconnect.spam"), the
+//!   packets behind the kick (a step, two chat messages, another step) are still handled on the removed player (it is saved again with
+//!   the last step: players/probe.dat and level.dat's `Player` after the shutdown), `onDisconnect` runs after them and stops the server.
 //! - `worldintegratedload`: Save and Quit, then the same world opened again by a second `IntegratedServer` (records with the prefix
 //!   `b`): the owner's `Player` tag is read back from level.dat (position, game mode, inventory), not the unsaved manager default.
 
@@ -254,6 +258,7 @@ enum Variant {
     Hard,
     Load,
     Lan,
+    Queue,
 }
 
 /// The first session: the dig world as `integrated_loopback` builds it (the probe's world: seed 3, warmed up, its entities dropped),
@@ -314,7 +319,7 @@ fn first_session(records: &[Record], tmp: &Temp, variant: Variant) -> (Integrate
         spawn,
         level_name: "world".into(),
         hardcore: hard,
-        allow_commands: variant != Variant::Locked,
+        allow_commands: variant != Variant::Locked && variant != Variant::Queue,
         last_played: 0,
         size_on_disk: 0,
     };
@@ -462,6 +467,10 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
                         pipe.close_client();
                         quitting = true;
                     }
+                    3 => {
+                        // the packets of the next tick end the connection by themselves (a kick, then `onDisconnect`): the client stays
+                        quitting = true;
+                    }
                     _ => {
                         // the owner died in a hardcore world and clicked "Respawn": the world is deleted
                         let at = records.iter().position(|r| r.op == "worlddeleted").expect("worlddeleted");
@@ -498,6 +507,9 @@ fn drive(s: &mut IntegratedServer, pipe: &MemoryPipe, records: &[Record], pre: &
             if s.host.server.net().players.iter().any(|p| p.eid == e) {
                 compare_pstate(records, &s.host.server.world, e, t, pre);
                 compare_pnbt_bytes(records, &mut s.host.server.world, e, t, pre);
+            } else if records.iter().any(|r| r.op == "queuekick" && r.v(0).i() == t) {
+                // (a player kicked in this tick's queue: the packets behind the kick moved the entity the handler kept)
+                compare_pstate(records, &s.host.server.world, e, t, pre);
             }
         }
         if let Some(rr) = records.iter().position(|r| r.op == op("rules") && r.v(0).i() == t) {
@@ -600,6 +612,11 @@ fn integrated_with_cheats_matches_oracle() {
 #[test]
 fn integrated_without_cheats_matches_oracle() {
     scenario("worldintegratedlocked.golden", Variant::Locked);
+}
+
+#[test]
+fn integrated_packet_queue_and_kick_match_oracle() {
+    scenario("worldintegratedqueue.golden", Variant::Queue);
 }
 
 #[test]
