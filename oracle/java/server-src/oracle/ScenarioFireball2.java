@@ -97,9 +97,10 @@ final class ScenarioFireball2 extends Scenario {
             ScenarioPvp.fill(c, px - r, py, pz + r, px + r, py + 12, pz + r, 20);
             ScenarioPvp.fill(c, px - r, py, pz - r, px - r, py + 12, pz + r, 20);
             ScenarioPvp.fill(c, px + r, py, pz - r, px + r, py + 12, pz + r, 20);
-            // row A (z -1..1): lava x 4..6, water x 8..10; row B (z 3..5): water x 4..6, lava x 8..10; the ghasts' pools: water z -13..-9, lava z -7..-3 (x 3..7)
+            // row A (z -1..1): lava x 4..6, water x 8..10 and 12..13; row B (z 3..5): water x 4..6, lava x 8..10; the ghasts' pools: water z -13..-9, lava z -7..-3 (x 3..7)
             ScenarioPvp.fill(c, px + 4, py - 3, pz - 1, px + 6, py, pz + 1, 11);
             ScenarioPvp.fill(c, px + 8, py - 3, pz - 1, px + 10, py, pz + 1, 9);
+            ScenarioPvp.fill(c, px + 12, py - 3, pz - 1, px + 13, py, pz + 1, 9);
             ScenarioPvp.fill(c, px + 4, py - 3, pz + 3, px + 6, py, pz + 5, 9);
             ScenarioPvp.fill(c, px + 8, py - 3, pz + 3, px + 10, py, pz + 5, 11);
             ScenarioPvp.fill(c, px + 3, py - 3, pz - 13, px + 7, py, pz - 9, 9);
@@ -131,14 +132,18 @@ final class ScenarioFireball2 extends Scenario {
         if (i == 168) proj(c, 1, px - 6.5, py + 0.8, pz - 8.5, -1.0, 0.0, 0.0, 0.0);
         if (i == 176) proj(c, 1, px - 8.5, py + 6.0, pz - 8.5, 0.0, -1.0, 0.0, 0.0);
         if (i == 184) proj(c, 1, px - 8.5, py + 1.0, pz - 8.5, 0.0, 1.0, 0.0, 0.0);
+        // a large one along row A skimming the lava's edge (its box overlaps the lava by 0.15 only), through the second water as well
+        if (i == 190) proj(c, 0, px + 2.0, yl, pz + 2.35, 1.0, 0.0, 0.0, 0.6);
 
         // the sprinting player punches a large fireball into two pigs, then a small one
         double y = py + 0.8;
+        if (i == 199) PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x, c.p.y, c.p.y + 1.62, c.p.z, 30.0F, c.p.pitch, true));
         if (i == 200) selectSlot(c, 0);
         if (i == 201) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.action(c.p.networkId, 4));
         if (i == 202) {
-            mob(c, 90, c.p.x, py, c.p.z + 6.0);
-            mob(c, 90, c.p.x, py, c.p.z + 10.0);
+            // (along his look vector at yaw 30: x - sin(30) * d, z + cos(30) * d)
+            mob(c, 90, c.p.x - 3.0, py, c.p.z + 5.2);
+            mob(c, 90, c.p.x - 5.0, py, c.p.z + 8.66);
         }
         if (i == 204) fb = proj(c, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0, 0.0);
         if (i == 205) interact(c, fb, 1);
@@ -153,11 +158,11 @@ final class ScenarioFireball2 extends Scenario {
         }
         if (i == 242) {
             mob(c, 90, c.p.x, py, c.p.z + 5.0);
-            falling(c, c.p.x, py + 0.8, c.p.z + 9.0, 12);
+            falling(c, c.p.x, py + 4.0, c.p.z + 9.0, 12);
         }
         if (i == 244) {
             proj(c, 2, c.p.x + 3.5, y, c.p.z + 5.0, -1.0, 0.0, 0.0, 0.0);
-            proj(c, 2, c.p.x + 3.5, y, c.p.z + 9.0, -1.0, 0.0, 0.0, 0.0);
+            proj(c, 2, c.p.x + 1.4, py + 4.2, c.p.z + 9.0, -1.0, 0.0, 0.0, 0.0);
         }
     }
 

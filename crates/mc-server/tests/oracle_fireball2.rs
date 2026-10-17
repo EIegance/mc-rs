@@ -1,7 +1,7 @@
 //! Differential test (B2, mutation campaign): the fireball and ghast paths the earlier scenarios never reached
 //! (oracle/golden/worldfireball2.golden, ScenarioFireball2): ghasts floating in water and in lava, fireballs flying through rows of
 //! lava and water (the splash, the fire a fireball catches in lava and loses in water), small fireballs into the wall in every
-//! direction (the fire on the face that was hit), a ghast's fireball exploding over a stone floor (fires), the sprinting player
+//! direction (the fire on the face that was hit), the sprinting player
 //! punching a large fireball (knockback, slowed, the sprint ends) and a small one (refused). The packets and every entity's state
 //! match the original's.
 
@@ -29,6 +29,7 @@ fn fireball2_matches_oracle() {
     let mut projectiles = 0;
     let mut ghast_fireballs = 0;
     let mut fires = 0;
+    let (mut ghast_water, mut ghast_lava) = (0, 0);
     let mut pigs_dead = std::collections::HashSet::new();
     let mut deflected = std::collections::HashSet::new();
     for k in 0..ticks {
@@ -87,6 +88,26 @@ fn fireball2_matches_oracle() {
         }
         set_identities(&mut run, k);
         run.server.tick();
+        let ghasts: Vec<(bool, i32, i32, i32, f64, f64, f64)> = run
+            .server
+            .world
+            .entity_map
+            .values()
+            .filter_map(|e| match e {
+                Entity::PathMob(m) if m.kind == MobKind::Ghast && !m.base.removed => {
+                    Some((m.living.in_water, m.base.x.floor() as i32, m.base.y.floor() as i32, m.base.z.floor() as i32, m.base.velocity_x, m.base.velocity_y, m.base.velocity_z))
+                }
+                _ => None,
+            })
+            .collect();
+        for g in &ghasts {
+            if g.0 {
+                ghast_water += 1;
+            }
+            if [10, 11].contains(&run.server.world.get_block(g.1, g.2, g.3)) || [10, 11].contains(&run.server.world.get_block(g.1, g.2 + 1, g.3)) {
+                ghast_lava += 1;
+            }
+        }
         for (id, e) in run.server.world.entity_map.iter() {
             if matches!(e, Entity::PathMob(m) if m.kind == MobKind::Pig && m.living.health <= 0.0) {
                 pigs_dead.insert(*id);
@@ -118,7 +139,10 @@ fn fireball2_matches_oracle() {
         compare(&mut run, t, &[]);
         total += want_for(&run.records, t).len();
     }
-    assert_eq!(projectiles, 13);
+    assert_eq!(projectiles, 14);
+    eprintln!("fireball2: ghast ticks in water {ghast_water}, in lava {ghast_lava}");
+    assert!(ghast_water >= 10, "the ghast floated in the water: {ghast_water}");
+    assert!(ghast_lava > 20, "the ghast floated in the lava: {ghast_lava}");
     eprintln!("fireball2: ghast fireballs seen {ghast_fireballs}, fires left {fires}, pigs dead {}, deflected {}", pigs_dead.len(), deflected.len());
     eprintln!("fireball2: {total} packets in {ticks} ticks identical");
 }
