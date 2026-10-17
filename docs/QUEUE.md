@@ -10,14 +10,15 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R23 | P13: non-player entities through portals (oracle probe) | M | Sonnet | running |
 | R24 | 8: client mob ticks (enderman, horse anim + rearing rider, spider climb, cart blocks + sounds) | M | Sonnet | running |
 | R25 | P5: save stutter (vanilla threaded region IO) | S | Sonnet | running |
-| R26 | P2 + P3: `--uncapped-fps` / launcher -Xmx (bcad8314) | S | Haiku | landing |
+| R26 | P2 + P3 landed 67614547: `--uncapped-fps` / `MC_UNCAPPED_FPS=1`, launcher -Xmx pinned (no effect on the Rust client: no JVM). Open: DWM may still pace windowed swap interval 0 | S | Haiku | landed |
+| R27 | P27 (playtest 2026-10-17): client does not relight after block-change packets (overhang floor too bright, other blocks too; a relog fixes it) | S-M | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
-| P2 | FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
-| P3 | Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
+| P2 | landed 67614547 (R26). Was: FPS capped at 60 in-world, 120 in the Esc menu; want an uncapped option for perf testing (not parity) | S | Sonnet | vsync / limiter, launcher or options toggle |
+| P3 | landed 67614547 (R26). Was: Launcher: RAM slider / limit (investigate whether it matters for the Rust client; at least a setting) | S | Sonnet | launcher crate |
 | P5 | Single-player: one short stutter on every world save | S | Sonnet | save on the main thread; vanilla's timing |
 | P6 | partly, landed 1d71b8da (an ender crystal blocks placement); the player-hitbox part is P6b (top) | S | | |
 | P7 | landed 771482e6: held / GUI animated block sprites (portal, fire, water, lava, end portal) now follow the atlas animation; scenes 0.000 %. | S | Sonnet | |
