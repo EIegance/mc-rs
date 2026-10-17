@@ -301,7 +301,7 @@ fn a_panic_of_the_server_tick_writes_a_crash_report_saves_everything_and_stops()
     const PANIC_TICK: i32 = 160;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mc_serve"))
         .args(["--world", world_dir.to_str().unwrap(), "--files", tmp.to_str().unwrap(), "--port", &port.to_string(), "--seed", "3", "--view", "3"])
-        .env("MC_SERVE_TEST_PANIC_TICK", PANIC_TICK.to_string())
+        .env("MC_SERVE_TEST_PANIC_TICK_WITH_PLAYER", PANIC_TICK.to_string())
         .current_dir(&tmp)
         .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -320,7 +320,7 @@ fn a_panic_of_the_server_tick_writes_a_crash_report_saves_everything_and_stops()
     let log = Log { lines };
     assert!(log.wait_for("Listening on", 300), "the server did not start:\n{}", log.text());
 
-    // a player joins (the server ticks on its own at 20 Hz: the login has to be quick, it is 8 seconds to tick 160)
+    // a player joins (the server ticks on its own at 20 Hz; the hook waits for the player, so a slow login on a loaded machine is no race)
     let mut client = Client::connect(port);
     log_in(&mut client, port, "keeper", &mut |c| {
         c.read_available();
@@ -356,7 +356,8 @@ fn a_panic_of_the_server_tick_writes_a_crash_report_saves_everything_and_stops()
     let report = std::fs::read_to_string(&reports[0]).unwrap();
     assert!(report.starts_with("---- Minecraft Crash Report ----"), "{report}");
     assert!(report.contains("Description: Exception in server tick loop"));
-    assert!(report.contains(&format!("crash-safety test: the tick {PANIC_TICK} panics")), "{report}");
+    assert!(report.contains("crash-safety test: the tick "), "{report}");
+    assert!(report.contains("with a player panics"), "{report}");
     assert!(report.contains("Stacktrace:"));
 
     // the player and the world were saved after the panic (the startup save wrote the world at time 0)

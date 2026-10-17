@@ -2620,6 +2620,10 @@ mod tests {
         assert!(matches!(&e.map[&2].entity, Entity::Player(p) if p.fish_hook.is_none()));
     }
 
+    /// The seed of the client's Random that seeds a bobber (`Entities::hover`; the game seeds it from the clock). A bite - 1 in 500 ticks in
+    /// water, vanilla - dips the bobber for 10 to 40 ticks, so the test's outcome would depend on the clock.
+    const BOBBER_SEED: i64 = 0;
+
     /// `FishingBobberEntity.tick` on a client: in a pond the bobber sinks, floats up and settles at the surface (the buoyancy of its five
     /// slices), the velocity packet is its velocity (`lerpVelocity`) and the position packet an ease over three ticks.
     #[test]
@@ -2635,9 +2639,10 @@ mod tests {
         }
         let mut e = Entities::new();
         e.own_id = Some(1);
+        // (the bobber's Random is seeded from the client's clock; a fixed seed makes the run the same every time)
+        e.hover = mc_jvm::JavaRandom::new(BOBBER_SEED);
         assert!(e.add_object(9, 90, (10 * 32, 8 * 32, 10 * 32), 0, 0, (0, 0, 0), 1));
         e.velocity(9, (0, -2000, 0));
-        // the float differs from run to run (failed 2 in 5 at tick 100 on GCP), so "settled" is checked over a window of ticks
         let mut calm = f64::MAX;
         for t in 0..150 {
             e.tick(&mut w);

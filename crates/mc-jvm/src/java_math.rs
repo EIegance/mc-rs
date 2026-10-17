@@ -28,26 +28,26 @@ mod x87 {
     /// `fsin` on the x87 stack at the process' precision control (Linux: extended, 64-bit mantissa), rounded to a
     /// double by `fstp qword`.
     pub fn fsin(x: f64) -> f64 {
-        let mut out = 0.0f64;
-        // SAFETY: the pointers are to live locals; the x87 stack is empty on entry and left empty.
+        let mut out = core::mem::MaybeUninit::<f64>::uninit();
+        // SAFETY: the pointers are to live locals; the x87 stack is empty on entry and left empty; `fstp qword` writes all 8 bytes.
         unsafe {
             asm!(
                 "fld qword ptr [{x}]",
                 "fsin",
                 "fstp qword ptr [{o}]",
                 x = in(reg) &x,
-                o = in(reg) &mut out,
+                o = in(reg) out.as_mut_ptr(),
                 out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
                 out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
                 options(nostack)
             );
+            out.assume_init()
         }
-        out
     }
 
     /// `fcos`, see [`fsin`].
     pub fn fcos(x: f64) -> f64 {
-        let mut out = 0.0f64;
+        let mut out = core::mem::MaybeUninit::<f64>::uninit();
         // SAFETY: as in `fsin`.
         unsafe {
             asm!(
@@ -55,13 +55,13 @@ mod x87 {
                 "fcos",
                 "fstp qword ptr [{o}]",
                 x = in(reg) &x,
-                o = in(reg) &mut out,
+                o = in(reg) out.as_mut_ptr(),
                 out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
                 out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
                 options(nostack)
             );
+            out.assume_init()
         }
-        out
     }
 }
 
@@ -119,7 +119,15 @@ pub fn frem(a: f32, b: f32) -> f32 {
         f32::from_bits(a.to_bits() | 0x0040_0000) // NaN operands come back quieted, payload kept
     } else if b.is_nan() {
         f32::from_bits(b.to_bits() | 0x0040_0000)
-    } else if LINUX_X87 {
+    } else {
+        invalid_nan32(a, LINUX_X87)
+    }
+}
+
+/// The NaN of an invalid `float %` (`a` is the dividend) on Linux (`x87`: always the x86 default NaN, sign set) or on Windows
+/// (positive, except for a -infinity dividend). A function of the platform flag so that both rules are tested on either.
+fn invalid_nan32(a: f32, x87: bool) -> f32 {
+    if x87 {
         f32::from_bits(0xffc0_0000)
     } else {
         // Windows (MSVC fmod): positive, except for a -infinity dividend
@@ -137,9 +145,60 @@ pub fn drem(a: f64, b: f64) -> f64 {
         f64::from_bits(a.to_bits() | 0x0008_0000_0000_0000)
     } else if b.is_nan() {
         f64::from_bits(b.to_bits() | 0x0008_0000_0000_0000)
-    } else if LINUX_X87 {
+    } else {
+        invalid_nan64(a, LINUX_X87)
+    }
+}
+
+/// [`invalid_nan32`] for `double %`.
+fn invalid_nan64(a: f64, x87: bool) -> f64 {
+    if x87 {
         f64::from_bits(0xfff8_0000_0000_0000)
     } else {
         f64::from_bits(if a == f64::NEG_INFINITY { 0xfff8_0000_0000_0000 } else { 0x7ff8_0000_0000_0000 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The invalid-`%` NaN rule of both platforms, whichever one this runs on (the mutation runs are on Linux, where the Windows rule
+    /// is otherwise never executed): Linux always has the sign set, Windows only for a -infinity dividend.
+    #[test]
+    fn the_invalid_remainder_nan_follows_the_platform_rule() {
+        for a in [f32::INFINITY, f32::NEG_INFINITY, 1.0, -1.0, 0.0, -0.0] {
+            assert_eq!(invalid_nan32(a, true).to_bits(), 0xffc0_0000);
+            let win = if a == f32::NEG_INFINITY { 0xffc0_0000 } else { 0x7fc0_0000 };
+            assert_eq!(invalid_nan32(a, false).to_bits(), win, "{a}");
+        }
+        for a in [f64::INFINITY, f64::NEG_INFINITY, 1.0, -1.0, 0.0, -0.0] {
+            assert_eq!(invalid_nan64(a, true).to_bits(), 0xfff8_0000_0000_0000);
+            let win = if a == f64::NEG_INFINITY { 0xfff8_0000_0000_0000 } else { 0x7ff8_0000_0000_0000 };
+            assert_eq!(invalid_nan64(a, false).to_bits(), win, "{a}");
+        }
+        // and the public functions use this platform's rule
+        assert_eq!(frem(f32::NEG_INFINITY, 360.0).to_bits(), invalid_nan32(f32::NEG_INFINITY, LINUX_X87).to_bits());
+        assert_eq!(frem(f32::INFINITY, 360.0).to_bits(), invalid_nan32(f32::INFINITY, LINUX_X87).to_bits());
+        assert_eq!(drem(1.0, 0.0).to_bits(), invalid_nan64(1.0, LINUX_X87).to_bits());
+        assert_eq!(drem(f64::NEG_INFINITY, 2.0).to_bits(), invalid_nan64(f64::NEG_INFINITY, LINUX_X87).to_bits());
+    }
+
+    /// The pi/4 boundary: HotSpot's `trigfunc` takes the x87 path for |x| < pi/4 only (the double pi/4). At pi/4 itself the x87 result and
+    /// fdlibm's are the same bits for sin and cos (measured on the Oracle VM: sin 3fe6a09e667f3bcc, cos 3fe6a09e667f3bcd), so `<` -> `<=`
+    /// in [`sin`] / [`cos`] is an equivalent mutant; the test pins the agreement, and that the next doubles below pi/4 take the x87 path.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_pi_over_4_boundary_is_strict() {
+        let x = std::f64::consts::FRAC_PI_4;
+        assert_eq!(x87::fsin(x).to_bits(), strict_trig::sin(x).to_bits());
+        assert_eq!(x87::fcos(x).to_bits(), strict_trig::cos(x).to_bits());
+        let below = f64::from_bits(x.to_bits() - 1);
+        assert_eq!(sin(below).to_bits(), x87::fsin(below).to_bits());
+        assert_eq!(cos(below).to_bits(), x87::fcos(below).to_bits());
+        assert_eq!(sin(x).to_bits(), strict_trig::sin(x).to_bits());
+        assert_eq!(cos(x).to_bits(), strict_trig::cos(x).to_bits());
+        assert_eq!(sin(-x).to_bits(), strict_trig::sin(-x).to_bits());
+        assert_eq!(cos(-x).to_bits(), strict_trig::cos(-x).to_bits());
     }
 }

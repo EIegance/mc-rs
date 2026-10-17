@@ -75,6 +75,10 @@ impl Host {
         let dat = std::fs::read(dir.join("level.dat")).ok();
         let old = std::fs::read(dir.join("level.dat_old")).ok();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
+        // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
+        // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
+        let t = std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(t);
+        eprintln!("(clock seed {t})");
         let mut player_data = None;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
@@ -168,6 +172,10 @@ impl Host {
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
             server.net().test_panic_tick = v.parse().ok();
+        }
+        // (and MC_SERVE_TEST_PANIC_TICK_WITH_PLAYER=N: tick N or the first later one with a player logged in)
+        if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK_WITH_PLAYER") {
+            server.net().test_panic_tick_with_player = v.parse().ok();
         }
         server.net().sp_player_data = player_data;
         server.net().generator_key = level.generator_name.clone();
