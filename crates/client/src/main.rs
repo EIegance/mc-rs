@@ -878,6 +878,7 @@ impl App {
                     g.set_scene_outline(s.outline);
                     g.set_scene_night_vision(s.extra.night_vision);
                     g.set_scene_blindness(s.extra.blindness);
+                    g.set_scene_portal(s.extra.portal);
                     g.set_scene_hotbar(s.extra.hotbar.as_deref(), s.extra.hotbar_selected);
                     if let Some(d) = s.extra.outline_dump.as_ref() {
                         g.check_outline_dump(d);
@@ -1234,6 +1235,7 @@ impl App {
         let entered = g.take_remote_entered();
         let ready = g.remote_ready();
         let close = g.take_remote_close();
+        let respawned = g.take_remote_respawned();
         let credits = g.take_remote_credits();
         let open_screen = g.take_screen_request();
         if ready {
@@ -1260,6 +1262,11 @@ impl App {
             self.handle(Action::Open(Box::new(credits::CreditsScreen::new())), event_loop);
         }
         if close && !self.stack.is_empty() && !entered {
+            self.handle(Action::ResumeGame, event_loop);
+        }
+        // `respawnPlayer`: `if (screen instanceof DeathScreen) openScreen(null)`. The click's own `openScreen(null)` re-opened it
+        // (the health is still 0 until this packet), so it closes here, when the new player is in.
+        if respawned && self.stack.last().is_some_and(|s| s.is_death()) {
             self.handle(Action::ResumeGame, event_loop);
         }
         if open_screen {
@@ -2001,6 +2008,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             blindness: keys.get("blindness").and_then(|v| v.parse().ok()),
             ride_me: keys.get("rideme").and_then(|v| v.trim().parse().ok()),
             horse_jump: keys.get("horsejump").and_then(|v| v.trim().parse().ok()),
+            portal: keys.get("portal").and_then(|v| v.parse().ok()),
             hotbar: keys.get("hotbar").map(|v| {
                 v.split(',')
                     .map(|s| {

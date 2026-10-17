@@ -40,6 +40,8 @@ pub(super) struct RemoteGame {
     pub told_windows: bool,
     /// `handleCloseInventoryMenu`: the screen closes (`openScreen(null)`).
     pub close_screen: bool,
+    /// A respawn packet made the player again (`respawnPlayer`): an open death screen closes after it (`openScreen(null)`).
+    pub respawned: bool,
     /// An item that is used for a while (food, a bow, a drink, a raised sword) was started: letting go of the button stops it.
     pub using: bool,
     /// `PlayerEntity.itemInUse` / `itemUseTimer` of the client's own player: the selected slot and the timer of the item it
@@ -78,6 +80,7 @@ impl RemoteGame {
                 left: None,
                 told_windows: false,
                 close_screen: false,
+                respawned: false,
                 using: false,
                 use_state: None,
                 script_walk: 0,
@@ -680,6 +683,11 @@ impl Game {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.close_screen))
     }
 
+    /// A respawn packet made the player again: the open death screen closes (`respawnPlayer`'s `openScreen(null)`).
+    pub fn take_remote_respawned(&mut self) -> bool {
+        self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.respawned))
+    }
+
     /// The server sent game event 4: `openScreen(new CreditsScreen())`.
     pub fn take_remote_credits(&mut self) -> bool {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.credits))
@@ -1081,8 +1089,13 @@ impl Game {
         if trace_body() {
             eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);
         }
-        self.last_portal_time = self.portal_time;
-        self.portal_time = (self.portal_time - 0.05).max(0.0);
+        // (`mobTick`'s portal step ran in `walk.tick`: the sound of the portal's first tick and the screen it closes)
+        if let Some(pitch) = self.walk.portal_trigger.take() {
+            crate::sound::with(|e| e.play_gui("portal.trigger", 1.0, pitch));
+        }
+        if std::mem::take(&mut self.walk.portal_close_screen) {
+            r.close_screen = true;
+        }
         // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the
         // movement packet: the server needs the flag (it applies gravity to a player that is not flying)
         for flying in std::mem::take(&mut self.walk.ability_syncs) {
@@ -1397,6 +1410,7 @@ impl Game {
                 if let Some(w) = self.world.as_mut() {
                     w.spawn_point = (8, 64, 8);
                 }
+                r.respawned = true;
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();

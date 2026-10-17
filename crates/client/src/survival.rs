@@ -141,6 +141,107 @@ mod tests {
         }
     }
 
+    /// `InputClientPlayerEntity.mobTick`'s portal step: `portalTime` rises by 0.0125 a tick inside a portal (the trigger sound once, at 0,
+    /// its pitch the player's next float; the open screen closed each tick), is capped at 1, and falls by 0.05 outside; `lastPortalTime` is
+    /// the value before the tick; the camera swirl and the overlay's alpha follow from it.
+    #[test]
+    fn portal_time_rises_in_a_portal_and_falls_out_of_it() {
+        use crate::game::{portal_overlay_alpha, portal_overlay_shown, portal_wobble};
+        let mut w = plateau();
+        // (a client of a server: the base tick has no portal step, the cooldown is the walk tick's)
+        w.is_multiplayer = true;
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        settle(&mut w, &mut b, &mut walk, 3);
+        assert_eq!((walk.portal_time, walk.last_portal_time, walk.portal_trigger, walk.portal_close_screen), (0.0, 0.0, None, false));
+        // the draw of the trigger sound's pitch comes from the player's own Random
+        let probe = b.living.random.clone();
+        let expected_pitch = probe.next_float() * 0.4f32 + 0.8f32;
+        let mut expected = 0.0f32;
+        for tick in 0..90 {
+            b.base.in_portal = true;
+            let before = walk.portal_time;
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+            assert_eq!(walk.last_portal_time, before, "tick {tick}");
+            expected += 0.0125f32;
+            if expected >= 1.0f32 {
+                expected = 1.0f32;
+            }
+            assert_eq!(walk.portal_time, expected, "tick {tick}");
+            assert!(walk.portal_close_screen, "tick {tick}: the open screen is closed");
+            walk.portal_close_screen = false;
+            if tick == 0 {
+                assert_eq!(walk.portal_trigger.take(), Some(expected_pitch));
+            } else {
+                assert_eq!(walk.portal_trigger, None, "tick {tick}: the sound is for the first tick only");
+            }
+            // (the flag is the move's; the step consumed it)
+            assert!(!b.base.in_portal, "tick {tick}");
+        }
+        assert_eq!(walk.portal_time, 1.0);
+        // out of the portal: 0.05 a tick, to 0
+        let mut f = 1.0f32;
+        for tick in 0..30 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+            f = (f - 0.05f32).max(0.0);
+            assert_eq!(walk.portal_time, f, "tick {tick}");
+            assert_eq!(walk.portal_trigger, None);
+            assert!(!walk.portal_close_screen);
+        }
+        assert_eq!(walk.portal_time, 0.0);
+        // the camera and the overlay for a few values
+        let (angle, scale) = portal_wobble(0.5, 100.0, 0.25, false);
+        assert_eq!(angle, 100.25f32 * 20.0f32);
+        let f1 = 5.0f32 / (0.5f32 * 0.5f32 + 5.0f32) - 0.5f32 * 0.04f32;
+        assert_eq!(scale, 1.0f32 / (f1 * f1));
+        assert_eq!(portal_wobble(0.5, 100.0, 0.25, true).0, 100.25f32 * 7.0f32);
+        assert_eq!(portal_overlay_alpha(0.5), 0.5f32 * 0.5f32 * 0.5f32 * 0.5f32 * 0.8f32 + 0.2f32);
+        assert_eq!(portal_overlay_alpha(1.0), 1.0);
+        assert_eq!(portal_overlay_alpha(0.0), 0.2f32);
+        assert!(portal_overlay_shown(0.01, false));
+        assert!(!portal_overlay_shown(0.0, false));
+        assert!(!portal_overlay_shown(0.5, true), "no purple overlay under nausea");
+    }
+
+    /// A nausea of more than 60 ticks lifts `portalTime` by 0.006666667 a tick (to 1), whatever the portal; at 60 it falls again.
+    #[test]
+    fn nausea_lifts_portal_time_while_it_lasts_more_than_sixty_ticks() {
+        let mut w = plateau();
+        // (a client of a server: the base tick has no portal step, the cooldown is the walk tick's)
+        w.is_multiplayer = true;
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        settle(&mut w, &mut b, &mut walk, 3);
+        b.living.effects.insert(9, mc_core::entity::EffectInstance { id: 9, duration: 62, amplifier: 0, ambient: false, permanent: false });
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert_eq!(walk.portal_time, 0.006666667f32);
+        assert_eq!(walk.portal_trigger, None);
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert_eq!(walk.portal_time, 0.006666667f32 + 0.006666667f32);
+        // (the body ticks the effect down: 62, 61 counted, 60 does not count)
+        // `portalCooldown--` of the same step
+        b.base.portal_cooldown = 5;
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert_eq!(walk.portal_time, (0.006666667f32 + 0.006666667f32 - 0.05f32).max(0.0));
+        assert_eq!(b.base.portal_cooldown, 4);
+    }
+
+    /// The real thing: a body walking into a nether portal block gets `inPortal` from `PortalBlock.onEntityCollision` in its own move.
+    #[test]
+    fn standing_in_a_portal_block_counts_portal_time_up() {
+        let mut w = plateau();
+        w.is_multiplayer = true;
+        w.set_block_with_metadata(8, 64, 8, 90, 1, 0);
+        w.set_block_with_metadata(8, 65, 8, 90, 1, 0);
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        for _ in 0..4 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        }
+        assert!(walk.portal_time > 0.0, "{}", walk.portal_time);
+        assert!(walk.portal_trigger.is_some(), "the trigger sound at the first tick");
+    }
+
     /// `InputClientPlayerEntity.getAdjustedMovementSpeed` (the FOV multiplier's target): 1 walking, 1.15 sprinting (the 0.3 modifier
     /// of the speed attribute), 1.1 flying and with Speed I (0.2), narrowed by a bow being drawn; `GameRenderer.tickFov` eases to it.
     #[test]

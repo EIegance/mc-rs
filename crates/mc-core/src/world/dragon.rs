@@ -623,8 +623,7 @@ impl World {
     /// living entity `var10`), the damage-dealt stat is not counted (the part is no `LivingEntity`); the fatigue.
     pub fn player_attack_dragon_part(&mut self, p: &mut PlayerEntity, id: u64, part: usize) {
         let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
-        let held = p.inventory.items[p.selected_slot as usize].clone();
-        assert!(super::monsters::ench_level(held.as_ref(), 20) == 0, "fire aspect is not ported");
+        // (Fire Aspect does nothing here: its three steps are all gated by `target instanceof LivingEntity`)
         // (the target is no LivingEntity: no enchantment damage, no knockback enchantment, no critical hit)
         let mut knockback = 0;
         if p.base.sprinting {

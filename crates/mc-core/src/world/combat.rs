@@ -511,7 +511,7 @@ impl World {
     /// enchantments: no extra damage, knockback or fire aspect, no draws) and a player target: `target.takeDamage(
     /// DamageSource.mob(this), ATTACK_DAMAGE)`, the thorns of the player's equipment (level 0: no draw), then a burning
     /// zombie that hit may set the player on fire.
-    pub(super) fn monster_try_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, kind: MobKind, target: u64) -> bool {
+    pub(super) fn monster_try_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, mp: &mut super::reinforce::MonsterParts, kind: MobKind, target: u64) -> bool {
         // SkeletonEntity.tryDamage adds the wither effect for a wither skeleton only (none exists)
         if kind == MobKind::Creeper {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
@@ -526,7 +526,7 @@ impl World {
                 // the target is living (a player: no mob type): the held item's damage enchantments and knockback
                 amount += super::monsters::ench_extra_damage(held, 0);
                 let knockback = super::monsters::ench_level(held, 19);
-                assert!(super::monsters::ench_level(held, 20) == 0, "fire aspect on a mob's weapon is not ported");
+                let fire_aspect = super::monsters::ench_level(held, 20);
                 // the player is in the map (the world's entity tick): damage a copy of it and put it back
                 let mut p = pl.clone();
                 let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
@@ -540,13 +540,20 @@ impl World {
                         e.velocity_x *= 0.6;
                         e.velocity_z *= 0.6;
                     }
+                    // the fire aspect of the weapon: `target.setOnFireFor(level * 4)` (a worn fire protection shortens it)
+                    if fire_aspect > 0 {
+                        let ticks = super::protection::modify_on_fire_timer(&p.inventory.armor, fire_aspect * 4 * 20);
+                        if p.base.on_fire_timer < ticks {
+                            p.base.on_fire_timer = ticks;
+                        }
+                    }
                     // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the player's armour
                     let (damage, worn) = self.thorns_roll(&p.inventory.armor, &l.random);
                     if let Some(d) = damage {
-                        // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
-                        assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
+                        // the monster takes the damage through its own takeDamage (the pigman's anger, the zombie's reinforcements,
+                        // the walk target); the thorns of the player's armour name the player as the attacker
                         let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
-                        Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
+                        self.monster_take_damage_parts(e, l, mp, kind, Some(atk), d as f32, false, None);
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }
                     self.thorns_wear(&mut p, worn, damage.is_some());
@@ -572,7 +579,8 @@ impl World {
             Some(Entity::PathMob(m)) => {
                 let target_kind = m.kind;
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
-                assert!(super::monsters::ench_level(held, 19) == 0 && super::monsters::ench_level(held, 20) == 0, "knockback and fire aspect on a mob's weapon hitting a mob are not ported");
+                let knockback = super::monsters::ench_level(held, 19);
+                let fire_aspect = super::monsters::ench_level(held, 20);
                 let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
                 // ZombieEntity.onKill draws from the zombie's own Random while the victim dies: lend it to the world
                 if kind == MobKind::Zombie {
@@ -583,6 +591,22 @@ impl World {
                     l.random = self.killer_random.take().expect("lent");
                 }
                 if hit {
+                    if knockback > 0 {
+                        // target.addVelocity(-sin(yaw) * level * 0.5F, 0.1, cos(yaw) * level * 0.5F); the attacker slows down
+                        let a = e.yaw * std::f32::consts::PI / 180.0f32;
+                        if let Some(v) = self.entity_map.get_mut(&target) {
+                            let b = v.base_mut();
+                            b.velocity_x += (-crate::math_helper::sin(a) * knockback as f32 * 0.5f32) as f64;
+                            b.velocity_y += 0.1;
+                            b.velocity_z += (crate::math_helper::cos(a) * knockback as f32 * 0.5f32) as f64;
+                            b.velocity_dirty = true;
+                        }
+                        e.velocity_x *= 0.6;
+                        e.velocity_z *= 0.6;
+                    }
+                    if fire_aspect > 0 {
+                        self.entity_set_on_fire_for(target, fire_aspect * 4);
+                    }
                     // ThornsEnchantment.applyDamageWildcard(this, target, this.random): the victim's armour (the victim stays in the map)
                     let (equipment, vpos) = match self.entity_map.get(&target) {
                         Some(Entity::PathMob(v)) => (v.living.equipment.clone(), (v.base.x, v.base.y, v.base.z)),
@@ -590,10 +614,9 @@ impl World {
                     };
                     let (damage, worn) = self.thorns_roll(&equipment, &l.random);
                     if let Some(d) = damage {
-                        // (a zombie hurt on hard difficulty calls reinforcements, a walk target is the attacker's: neither is modelled here)
-                        assert!(self.difficulty < 3 || !matches!(kind, MobKind::Zombie | MobKind::ZombiePigman), "thorns hurting a zombie on hard difficulty is not ported");
+                        // the monster takes the damage through its own takeDamage (the zombie's reinforcements, the walk target)
                         let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false, living: true };
-                        Self::living_take_damage_from(self, e, l, d as f32, false, false, None, Some(atk));
+                        self.monster_take_damage_parts(e, l, mp, kind, Some(atk), d as f32, false, None);
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }
                     if worn.is_some() {

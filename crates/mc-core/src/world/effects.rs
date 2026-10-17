@@ -17,6 +17,7 @@ pub const HASTE: i32 = 3;
 pub const MINING_FATIGUE: i32 = 4;
 pub const STRENGTH: i32 = 5;
 pub const JUMP_BOOST: i32 = 8;
+pub const NAUSEA: i32 = 9;
 pub const REGENERATION: i32 = 10;
 pub const RESISTANCE: i32 = 11;
 pub const FIRE_RESISTANCE: i32 = 12;

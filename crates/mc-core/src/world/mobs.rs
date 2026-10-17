@@ -2462,7 +2462,7 @@ impl World {
                 } else if kind == MobKind::Ghast {
                     w.ghast_ai_tick(e, l, ghast);
                 } else {
-                    w.old_ai_tick(e, l, mob, kind, ender, pigman, blaze, old_path, fast_movement_cooldown);
+                    w.old_ai_tick(e, l, mob, kind, ender, pigman, silverfish_delay, blaze, old_path, fast_movement_cooldown);
                     if kind == MobKind::Silverfish {
                         w.silverfish_ai_tick_post(e, l, mob, silverfish_delay, old_path);
                     }
@@ -3076,7 +3076,7 @@ impl World {
                         } else if ax.kind == MobKind::IronGolem {
                             self.iron_golem_try_damage(e, l, ax, t);
                         } else {
-                            self.monster_try_damage(e, l, ax.kind, t);
+                            self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), ax.kind, t);
                         }
                     }
                 }

@@ -144,6 +144,14 @@ pub struct WalkClient {
     /// `LocalClientPlayerEntity.syncAbilities` calls made by the last ticks (the flying flag toggled by a double jump, or dropped on
     /// landing), each as the flag it sent; a multiplayer client drains them into `PlayerAbilitiesPacket`s.
     pub ability_syncs: Vec<bool>,
+    /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera (0 to 1).
+    pub portal_time: f32,
+    pub last_portal_time: f32,
+    /// `soundEngine.play("portal.trigger", 1.0F, pitch)` made by the last tick (the pitch drawn from the player's Random): the game
+    /// plays it (a GUI sound, audible to the player).
+    pub portal_trigger: Option<f32>,
+    /// `minecraft.openScreen(null)` asked by the last tick (the player stands in a portal while a screen is open).
+    pub portal_close_screen: bool,
 }
 
 impl WalkClient {
@@ -165,6 +173,7 @@ impl WalkClient {
         if self.double_tap_sprint_time > 0 {
             self.double_tap_sprint_time -= 1;
         }
+        self.portal_tick(p);
         let was_jumping = self.jumping;
         let was_forward = self.forward >= 0.8f32;
         // KeyboardInput.tick
@@ -234,6 +243,39 @@ impl WalkClient {
         if p.base.on_ground && p.abilities.flying {
             p.abilities.flying = false;
             self.sync_abilities(p);
+        }
+    }
+
+    /// The portal part of `InputClientPlayerEntity.mobTick`: `inPortal` (set by `PortalBlock.onEntityCollision` in the last tick's move)
+    /// counts `portalTime` up by 0.0125 (the trigger sound and the screen closed at 0), nausea of more than 60 ticks by 0.006666667,
+    /// else it falls by 0.05; the portal cooldown counts down.
+    fn portal_tick(&mut self, p: &mut PlayerEntity) {
+        self.last_portal_time = self.portal_time;
+        if p.base.in_portal {
+            self.portal_close_screen = true;
+            if self.portal_time == 0.0f32 {
+                self.portal_trigger = Some(p.living.random.next_float() * 0.4f32 + 0.8f32);
+            }
+            self.portal_time += 0.0125f32;
+            if self.portal_time >= 1.0f32 {
+                self.portal_time = 1.0f32;
+            }
+            p.base.in_portal = false;
+        } else if p.living.effects.get(&super::effects::NAUSEA).is_some_and(|e| e.duration > 60) {
+            self.portal_time += 0.006666667f32;
+            if self.portal_time > 1.0f32 {
+                self.portal_time = 1.0f32;
+            }
+        } else {
+            if self.portal_time > 0.0f32 {
+                self.portal_time -= 0.05f32;
+            }
+            if self.portal_time < 0.0f32 {
+                self.portal_time = 0.0f32;
+            }
+        }
+        if p.base.portal_cooldown > 0 {
+            p.base.portal_cooldown -= 1;
         }
     }
 
