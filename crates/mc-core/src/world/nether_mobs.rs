@@ -231,6 +231,8 @@ impl World {
                     self.entity_notify(EntityEvent::WorldEvent { event: 1008, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
                     let mut f = self.new_fireball_by_mob(false, e, l.pitch, var11, var13, var15);
                     f.explosion_power = g.fireball_strength;
+                    // (`getLookVector(1.0F)`: a vector from the pool)
+                    self.vec3_pool.create_n(1);
                     let look = Self::look_vector(e.yaw, l.pitch);
                     let reach = 4.0f64;
                     f.base.x = e.x + look.0 * reach;
@@ -657,6 +659,7 @@ impl World {
                 let Some(Entity::Fireball(mut other)) = self.entity_map.remove(&hid) else { unreachable!() };
                 let hit = if shot {
                     let look = self.attacker_look_vector(attacker.id);
+                    self.vec3_pool.create_n(1);
                     Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id))
                 } else {
                     Self::fireball_take_damage_by_projectile(&mut other)

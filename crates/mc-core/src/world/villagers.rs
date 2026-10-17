@@ -840,6 +840,7 @@ impl World {
             let y = cy + self.random.next_int_bounded(6) - 3;
             let z = cz + self.random.next_int_bounded(16) - 8;
             if self.villages.arena[v].contains(x, y, z) && self.iron_golem_can_spawn(x, y, z, rx, ry, rz) {
+                self.vec3_pool.create_n(1);
                 return Some((x, y, z));
             }
         }

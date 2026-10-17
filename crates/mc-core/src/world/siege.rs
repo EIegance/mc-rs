@@ -121,8 +121,9 @@ impl World {
             let x = sx + self.random.next_int_bounded(16) - 8;
             let y = sy + self.random.next_int_bounded(6) - 3;
             let z = sz + self.random.next_int_bounded(16) - 8;
-            if self.villages.arena[village].contains(x, y, z) {
-                let _ = self.is_valid_monster_spawn_pos(x, y, z);
+            if self.villages.arena[village].contains(x, y, z) && self.is_valid_monster_spawn_pos(x, y, z) {
+                // (`getVec3dPool().create(x, y, z)`, thrown away)
+                self.vec3_pool.create_n(1);
             }
         }
         None
