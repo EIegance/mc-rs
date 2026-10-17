@@ -195,6 +195,10 @@ impl Listener {
         }
         while !c.rbuf.is_empty() && !c.close_after_flush && c.state != State::Closed {
             let id = c.rbuf[0];
+            // (the original's reader blocks for the rest of a ping that arrived in pieces; it answers after the read timeout)
+            if id == 254 && c.ticks <= 600 && !ping_complete(&c.rbuf[1..]) {
+                break;
+            }
             let Some(mut p) = mc_net::create(id) else {
                 Self::disconnect(c, "Bad packet id");
                 break;
@@ -349,10 +353,17 @@ impl Listener {
                     }
                 }
                 254 => {
-                    let _ph: PingHost = parse(raw);
+                    let ph: PingHost = parse(raw);
+                    if ph.address.is_none() {
+                        // an old-protocol ping with no host: `RemoteConnection.read` calls `getSize()` on it (`address.length()`), the
+                        // NullPointerException ends the connection with no answer
+                        eprintln!("{} lost connection: Internal exception: java.lang.NullPointerException", who(c));
+                        c.state = State::Closed;
+                        return;
+                    }
                     let net = server.net();
                     let (count, max) = (net.players.len(), net.max_players);
-                    let reply = format!("\u{a7}1\u{0}78\u{0}1.6.4\u{0}{}\u{0}{}\u{0}{}", self.motd, count, max);
+                    let reply = ping_reply(ph.protocol == 0, &self.motd, count, max);
                     Self::send(c, &Disconnect { reason: JString::from(reply.as_str()) });
                     c.close_after_flush = true;
                 }
@@ -365,9 +376,61 @@ impl Listener {
     }
 }
 
+/// `ServerLoginNetworkHandler.handlePingHost`'s answer: the legacy `motd` § `count` § `max` for a protocol-0 ping, else the 1.6
+/// form `§` + the fields (1, 78, game version, motd, count, max) joined by NUL, each with its NULs removed.
+pub fn ping_reply(legacy: bool, motd: &str, count: usize, max: i32) -> String {
+    if legacy {
+        return format!("{motd}\u{a7}{count}\u{a7}{max}");
+    }
+    let mut out = String::new();
+    for f in ["1".to_string(), "78".to_string(), "1.6.4".to_string(), motd.to_string(), count.to_string(), max.to_string()] {
+        out.push(if out.is_empty() { '\u{a7}' } else { '\u{0}' });
+        out.push_str(&f.replace('\u{0}', ""));
+    }
+    out
+}
+
+/// Whether `PingHost.read` has all the bytes it reads (`body`: after the id): a short buffer is the original blocking for more.
+fn ping_complete(body: &[u8]) -> bool {
+    let mut r = In::new(body);
+    let mut all = || -> Result<(), NetError> {
+        r.byte()?;
+        r.byte()?;
+        r.string(255)?;
+        r.short()?;
+        if r.byte()? >= 73 {
+            r.string(255)?;
+            r.int()?;
+        }
+        Ok(())
+    };
+    !matches!(all(), Err(NetError::Eof))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_queued;
+    use super::{is_queued, ping_complete, ping_reply};
+    use mc_net::packets::PingHost;
+    use mc_net::{JString, Out, Packet};
+
+    #[test]
+    fn the_ping_answer_is_the_originals_string() {
+        assert_eq!(ping_reply(false, "A Minecraft Server", 2, 20), "\u{a7}1\u{0}78\u{0}1.6.4\u{0}A Minecraft Server\u{0}2\u{0}20");
+        assert_eq!(ping_reply(true, "A Minecraft Server", 2, 20), "A Minecraft Server\u{a7}2\u{a7}20");
+        // a NUL in the motd is removed
+        assert_eq!(ping_reply(false, "a\u{0}b", 0, 1), "\u{a7}1\u{0}78\u{0}1.6.4\u{0}ab\u{0}0\u{0}1");
+    }
+
+    #[test]
+    fn a_ping_in_pieces_is_waited_for() {
+        let p = PingHost { protocol: 78, address: Some(JString::from("localhost")), port: 25565 };
+        let mut o = Out::new();
+        p.write(&mut o).unwrap();
+        for n in 0..o.buf.len() {
+            assert!(!ping_complete(&o.buf[..n]), "{n} bytes");
+        }
+        assert!(ping_complete(&o.buf));
+    }
 
     #[test]
     fn the_tab_completion_request_reaches_the_server_tick() {

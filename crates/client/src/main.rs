@@ -53,6 +53,7 @@ mod mesh_queue;
 mod mob_models;
 mod name_target;
 mod multiplayer;
+mod server_ping;
 mod options;
 mod options_screens;
 mod particles;
