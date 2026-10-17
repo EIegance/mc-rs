@@ -37,4 +37,8 @@ struct it calls back into); the tests drive the same `Remote` API with the same 
 without a window, so the two places in `Game` (the loop, the credits event) are covered by the compile and by the mutation run only
 through the `Remote` side.
 
-**Evidence.** See the report of the slice (test lines on GCP, mutants).
+**Evidence.** GCP: the 12 new tests pass (`player_dimension_live` x5, `net_client::tests` x2, `remote::tests::a_client_world_without_chunks_ticks_with_the_body_in_it`,
+`client_world_missing` x4 incl. the new one); regression `-p mc-server -p mc-core -p client`: 1031 passed, 0 failed; clippy OK.
+Mutants (`tests/mutants/q2_player_dimensions.py`, 18, `remote.py mutate -n 2 --vm gcp`): 17 killed, 1 survived - the `while` of
+`Game::remote_net_tick` (a `Game` needs a window; the tests run the same `Remote` API in the same loop shape). The live tests read three
+server ticks at once (`run_lagging`): with one tick per read the chunks never shared a read with the respawn packet and the mutant of 2 lived.
