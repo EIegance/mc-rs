@@ -4,7 +4,7 @@
 //! `SmallFireballEntity`: the tick with its entity search, the acceleration, the hit, the explosion, deflection by an
 //! attacker's look vector).
 //!
-//! Not ported (panics): a fireball without a shooter hitting something, a fireball touching a nether portal.
+//! Not ported (panics): a fireball touching a nether portal.
 #![allow(clippy::too_many_arguments)]
 
 use super::explosion::RayHit;
@@ -620,9 +620,9 @@ impl World {
         }
         match self.entity_map.get(&hid) {
             Some(Entity::Player(pl)) => {
-                assert!(shot, "a player hit by a fireball without a shooter (the damage source named onFire) is not ported");
                 let mut p = pl.clone();
-                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Fireball { shooter: attacker.id, x: attacker.x, z: attacker.z }, amount);
+                let own = if shot { 0 } else if f.small { 2 } else { 1 };
+                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Fireball { shooter: attacker.id, x: attacker.x, z: attacker.z, own }, amount);
                 self.entity_map.insert(hid, Entity::Player(p));
                 hit
             }
@@ -642,10 +642,19 @@ impl World {
                 hit
             }
             Some(Entity::Fireball(_)) => {
-                assert!(shot, "a fireball without a shooter hitting a fireball is not ported");
                 let Some(Entity::Fireball(mut other)) = self.entity_map.remove(&hid) else { unreachable!() };
-                let look = self.attacker_look_vector(attacker.id);
-                let hit = Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id));
+                let hit = if shot {
+                    let look = self.attacker_look_vector(attacker.id);
+                    Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id))
+                } else if other.small || other.wither || other.base.invulnerable {
+                    // (SmallFireballEntity / WitherSkullEntity.takeDamage: false; `isInvulnerable`)
+                    false
+                } else {
+                    // `ProjectileEntity.takeDamage` with the fireball itself as the attacker: marked damaged; `Entity.getLookVector()` is
+                    // null (the velocity stays) and the attacker is no `LivingEntity` (the shooter stays); true
+                    other.base.damaged = true;
+                    true
+                };
                 self.entity_map.insert(hid, Entity::Fireball(other));
                 hit
             }

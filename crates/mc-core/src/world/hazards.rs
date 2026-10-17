@@ -453,6 +453,10 @@ impl World {
             (PlayerDamage::Player { name, .. }, _) => (intern_name(&self.player_display_name(name)), true, true),
             // an arrow with no shooter is its own attacker: `Entity.getDisplayName()` of an arrow, not in combat with a mob
             (PlayerDamage::Arrow { living: false, .. }, _) => ("arrow", false, false),
+            // a fireball with no shooter is its own attacker: `Entity.getDisplayName()` of the fireball (`entity.Fireball.name` /
+            // `entity.SmallFireball.name`)
+            (PlayerDamage::Fireball { own: 1, .. }, _) => ("Fireball", false, false),
+            (PlayerDamage::Fireball { own: 2, .. }, _) => ("Small Fireball", false, false),
             (_, Some(Entity::Player(_))) => (self.attacker_name(id), true, true),
             _ => (self.attacker_name(id), true, false),
         });
