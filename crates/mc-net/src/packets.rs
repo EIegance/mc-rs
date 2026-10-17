@@ -274,6 +274,10 @@ impl SyncedData {
         self.entries.insert(id, SyncedEntry { type_, id, value: None, dirty: true });
         self.empty = false;
     }
+    /// Whether `id` is registered.
+    pub fn has(&self, id: i32) -> bool {
+        self.entries.contains_key(&id)
+    }
     pub fn is_empty(&self) -> bool {
         self.empty
     }

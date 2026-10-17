@@ -1048,9 +1048,13 @@ impl Net {
         }
         // a player arriving from another dimension is the same entity: its synced data and attribute changes are
         // whatever its last tracker pass left (a new TrackedEntity does not reset them)
-        if let Some((s, a)) = self.carried_tracking.take() {
-            synced = s;
-            tracked_attrs = a;
+        // (only the player takes it: an entity added in the destination before the player - one its chunk load queued - registers
+        // its own, and the carried data waits for the player)
+        if is_player {
+            if let Some((s, a)) = self.carried_tracking.take() {
+                synced = s;
+                tracked_attrs = a;
+            }
         }
         let t = Tracked {
             eid,
@@ -1775,4 +1779,48 @@ impl Net {
 /// `new EntityVelocityPacket(id, vx, vy, vz)`.
 fn velocity_packet(id: i32, x: f64, y: f64, z: f64) -> EntityVelocity {
     EntityVelocity { id, velocityX: dv(x), velocityY: dv(y), velocityZ: dv(z) }
+}
+
+#[cfg(test)]
+mod carried_tracking_tests {
+    use super::*;
+    use crate::Server;
+    use mc_core::biome_layer::WorldGeneratorType;
+    use mc_core::entity::MobKind;
+
+    /// A player changing dimension keeps its synced data (`carry_tracking`), but only the player takes it over: a mob whose
+    /// `onEntityAdded` runs in the destination before the player's (an entity the Nether's chunk load queued) registers its own.
+    /// The mob used to inherit the player's entries, and its first `update(11, ..)` panicked ("a registered entry").
+    #[test]
+    fn a_mob_added_before_the_travelling_player_does_not_take_the_players_synced_data() {
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let mut world = started.world;
+        world.spawn_animals = false;
+        world.do_mob_spawning = false;
+        let mut server = Server::new(world, 3, 20, 16);
+        server.enable_nether(3, 77, 0x5DEECE6, 300);
+        let idx = server.login("alice");
+        for _ in 0..3 {
+            server.tick();
+        }
+        let old = server.net().players[idx].eid;
+        server.with_net_in(0, |net, world| {
+            // the player leaves the overworld (what `change_dimension` does first)
+            net.arbitrary_attr_hashes = true;
+            net.carry_tracking = true;
+            net.on_entity_removed(world, old);
+            net.carry_tracking = false;
+            assert!(net.carried_tracking.is_some());
+            // a pigman is added before the player is (in the destination: here a world whose chunks are loaded)
+            let (sx, sy, sz) = world.spawn_point;
+            let m = world.new_animal(MobKind::ZombiePigman, sx as f64 + 0.5, sy as f64, sz as f64 + 0.5);
+            let eid = world.add_entity_id(Entity::PathMob(m)).expect("the pigman is added");
+            let nid = world.entity_map[&eid].base().network_id;
+            net.drain_entity_events(world);
+            let t = net.tracked_mut(nid);
+            assert!(t.synced.has(11) && t.synced.has(12), "the pigman registered its own entries, not the player's");
+            // the player's data waits for the player
+            assert!(net.carried_tracking.is_some(), "the carried data is still there for the player");
+        });
+    }
 }
