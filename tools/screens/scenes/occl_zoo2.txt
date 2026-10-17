@@ -1,5 +1,4 @@
 # C1: the same kinds in the reverse order, two thirds of them in the room the camera stands in (the differential test of the occlusion culling)
-# (the mask= boxes: where the port already differs from the original with the culling off, a dying zombie, an enderman, a sign; identical on and off)
 world=occl_caves
 seed=1
 x=24.5
@@ -10,8 +9,7 @@ pitch=10
 time=6000
 weather=clear
 wait=200
-mask=359,217,401,277
-mask=568,245,584,298
+endseed=77
 e1=xporb 5.0 6.30 5.6 yaw=71 xp=40
 e2=sheep 6.9 6.00 5.6 yaw=142 eat=20
 e3=zombie 8.8 6.00 5.6 yaw=213 villager=1 swing=2.0 amount=0.5

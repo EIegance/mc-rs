@@ -1,5 +1,4 @@
 # C1: every eligible kind in its states, spread over the sixteen rooms of the slab; the camera stands in the room at x 19, z 19 and sees only that room's entities
-# (the mask= boxes: where the port already differs from the original with the culling off, a dying zombie, an enderman, a sign; identical on and off)
 world=occl_caves
 seed=1
 x=24.5
@@ -10,15 +9,7 @@ pitch=10
 time=6000
 weather=clear
 wait=200
-mask=648,223,835,375
-mask=219,268,376,410
-mask=453,51,508,311
-mask=530,382,635,479
-mask=265,454,364,479
-mask=150,273,207,321
-mask=563,323,619,365
-mask=526,182,541,211
-mask=102,264,117,275
+endseed=77
 e1=zombie 5.0 6.00 5.6 yaw=53 held=267 helmet=310 chest=311 legs=312 boots=313
 e2=cavespider 6.9 6.00 5.6 yaw=106
 e3=sheep 8.8 6.00 5.6 yaw=159 age=-24000 color=5

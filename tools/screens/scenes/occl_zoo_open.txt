@@ -1,5 +1,4 @@
 # C1: every eligible kind in its states on open ground (nothing hides anything: the occlusion test only passes them)
-# (the mask= boxes: where the port already differs from the original with the culling off, a dying zombie, an enderman, a sign; identical on and off)
 world=ents
 seed=1
 x=16.0
@@ -10,11 +9,7 @@ pitch=32
 time=6000
 weather=clear
 wait=200
-mask=545,102,601,184
-mask=201,214,265,276
-mask=655,102,708,183
-mask=294,128,305,141
-mask=233,288,249,299
+endseed=77
 e1=zombie 5.0 4.00 6.0 yaw=53
 e2=zombie 7.2 4.00 6.0 yaw=106 held=267 helmet=310 chest=311 legs=312 boots=313
 e3=zombie 9.4 4.00 6.0 yaw=159 baby=1 held=2

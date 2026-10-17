@@ -1870,6 +1870,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         }
     }
     let num = |k: &str, d: f64| keys.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    // `endseed=<n>`: EndermanRenderer's own Random (unseeded in vanilla) pinned before the frame
+    if let Some(n) = keys.get("endseed").and_then(|v| v.parse::<i64>().ok()) {
+        entity_render::pin_enderman_random(n);
+    }
     let chunks_file = game_dir.join("chunks.txt");
     let chunks_text = std::fs::read_to_string(&chunks_file).unwrap_or_else(|e| fatal(&format!("{}: {e}", chunks_file.display())));
     let chunks = chunks_text
