@@ -167,6 +167,12 @@ def sync(vm, commits):
     if p.returncode != 0:
         # nothing new beyond `have` for the branch refs is fine; a real failure has no usable bundle
         if not bundle.exists():
+            # another checkout's sync can land the same commits between our check and `have` (an agent's snapshot
+            # carries main): then the bundle is empty and the VM already has everything
+            if "empty bundle" in p.stderr and all(
+                    ssh(vm, f"cd ~/{REPO} && git cat-file -e {c}^{{commit}}", check=False)[0] == 0 for c in need):
+                print(f"[remote] {vm} already has the commits (synced meanwhile)", flush=True)
+                return
             raise SystemExit(f"[remote] git bundle failed: {p.stderr[-1500:]}")
     size = bundle.stat().st_size / 1e6
     print(f"[remote] bundle {size:.1f} MB -> {vm}", flush=True)
