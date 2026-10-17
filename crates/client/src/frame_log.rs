@@ -144,6 +144,7 @@ pub fn count(name: &'static str, n: u64) {
 
 /// Closes the frame's row (its wall time is from the previous call).
 pub fn end_frame() {
+    crate::mesh_order_log::frame();
     LOG.with(|l| {
         if let Some(log) = l.borrow_mut().as_mut() {
             let row = std::mem::take(&mut log.frame);

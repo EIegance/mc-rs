@@ -322,6 +322,13 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
                     .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
+                ui.horizontal(|ui| {
+                    ui.label("Chunk fill order");
+                    ui.selectable_value(&mut self.settings.fast_chunk_fill, false, "Vanilla-like");
+                    ui.selectable_value(&mut self.settings.fast_chunk_fill, true, "Fastest");
+                })
+                .response
+                .on_hover_text("With the performance layer on, new chunks are meshed faster than they arrive. Vanilla-like keeps vanilla's order: the nearest first, what you look at first, so the world grows as a disc round you. Fastest meshes every section as its chunk arrives, which shows the server's square spiral as strips and finishes a fraction of a second sooner. The picture once filled is the same (MC_FILL_ORDER). Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");
             } else {
                 ui.weak("Java builds show the texture pack only; skins and capes need Mojang's skin server.");

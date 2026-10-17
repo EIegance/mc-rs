@@ -391,6 +391,8 @@ impl Game {
             p.selected = 0;
         }
         self.remote = Some(Box::new(RemoteGame::new(net, info)));
+        #[cfg(feature = "perf-layer")]
+        self.start_fill_gate();
         self.new_remote_body(mode);
     }
 

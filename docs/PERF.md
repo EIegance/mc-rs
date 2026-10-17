@@ -1161,3 +1161,119 @@ comes from the matrix the frame's frustum was made from (`Frustum::model`).
 3. A cheaper test for visible objects (cache the free column per eye cell), if a CPU-bound player machine shows the 1 us.
 4. Culling the shadows / name tags is not possible without changing pixels (a shadow falls on terrain outside the object's pyramid; a
    name tag is drawn without the depth test).
+
+## 15. Round 9 (2026-10-17): the chunk fill order of the performance layer (slice C2, client)
+
+The user's report: with the performance layer new chunks appear in **strips**, like scanlines; vanilla fills in nearest first, round you,
+looking-direction first. The note is `docs/decisions/pending/c2-mesh-order.md`; the code is `crates/client/src/fill_gate.rs` (the gate),
+`mesh_queue.rs` (`Gate`, `release_held`), `mesh_order_log.rs` (the measuring log) and the launcher's "Chunk fill order" setting.
+
+### 15.1 What vanilla does, and what the port already does
+
+- **Which chunks come first (server).** `ChunkMap.trackNewLoadedChunks` puts a player's pending chunks in a *square spiral* round the player
+  (legs of 1, 1, 2, 2, 3, 3 ... chunks); `ServerPlayerEntity.tick` sends the first 5 a tick (packet 56), dropping any that is not loaded
+  (`ChunkMap.java:107-148`, `ServerPlayerEntity.java:207-224`). `mc_serve` and the integrated server port both literally
+  (`mc-server/src/chunk_map.rs:325`, `lib.rs:841`). This is **not** where the strips come from, and the layer does not touch the order.
+- **Which section is compiled first (client).** `WorldRenderer.compileChunks(camera, force)`: of the dirty list every section within 16 blocks
+  (`squaredDistanceToCenter <= 256`) is compiled in the call, sorted by `DirtyChunkSorter`; of the farther ones a two-slot insertion keeps the
+  single best, and it is compiled too. `DirtyChunkSorter`: **visible before invisible** (the `visible` flag `cullChunks` set from the frustum),
+  then the nearer (3-D squared distance of the centres, `float`), then the lower `id`. The camera and the flags are read at every call, so a
+  move or a turn re-sorts at once. `GameRenderer.renderWorld` calls it once a frame at frame rate "max", else in a loop until
+  `1 / 120 s` (balanced; `1 / 35 s` power saver) after the last world render.
+- **The port** (`mesh_queue.rs`, D181 / PERF 13.3): `take_next` is that function with the column search of round 7; the layer never changed
+  what it picks (`the_column_search_is_the_scan`), only how many calls are merged and who makes the meshes. **The order the layer uses is
+  vanilla's** (the brief's "make `take_next` use vanilla's priority" was already true).
+
+### 15.2 Why strips (measured)
+
+`MC_MESH_ORDER_LOG=<file>` (new, off unless set) logs every pick with the section's culling flag, every column's arrival, the camera's
+column and every frame's wall time. Integrated world, `/tp` 6000 blocks away, view distance 8, layer on, ungated (`MC_FILL_ORDER=fast`): the
+sections first compiled in each 250 ms are 29 columns = **one leg of the server's spiral** (first measurement: at 1.5 s the row z = +9 from
+x = -8 to 8 and the tails of the columns x = +-8; at 1.75 s the row z = -7 and the column x = -9 ...). The cause is the *backlog*: with the
+layer off the port meshes about 360 sections a second (17 s for the 361 columns of view 8), so chunks arrive faster than they are meshed, the
+dirty list holds hundreds of columns and `DirtyChunkSorter` chooses among them: a disc, the visible half first. The layer meshes a 5-chunk
+batch within a few frames, so the list is nearly empty at every pick and **the picture follows the arrivals**, leg by leg. Two more effects
+of the empty list: (1) 94 % of the sections were first compiled while still flagged visible (new sections start `visible = true` and are
+re-tested at most 16 frames later), against 46-59 % in vanilla, so *looking-direction first is lost*; (2) every arriving chunk marks its
+3 x 3 columns, so a section was compiled 3.3 times while the ring grew round it (19 216 picks for 5 776 sections at the join of view 8).
+
+### 15.3 The fill gate
+
+A section that has **never been compiled** is *held* until no chunk column that `DirtyChunkSorter` would put before it is still to come. It
+is released when its distance (3-D, centre to centre, the sorter's) is within `SLACK = 1.15` times the horizontal distance of the nearest
+column not yet loaded that the frustum sees (a visible section), or, for an invisible one, when no visible column is missing and it is within
+the same factor of the nearest missing column (an invisible section waits for every missing visible column, as vanilla's list does). Which
+columns are "still to come": the square window of the radius the server was last seen to send, or one ring more than the farthest loaded
+column while that grows (the first fill). A held section is **released at once** when the arrivals stop (no new section marked for 250 ms),
+after 3 s, when it is within 16 blocks, and a section that was compiled before is never held (a block change). Released sections go into the
+dirty list with the `seq` they were marked with, so the pick among them is `take_next`'s, unchanged; `the_column_search_is_the_scan` and the
+other queue tests pass untouched.
+
+- **Parity**: it only delays the first compile of a section, never drops or reorders one, and every section is compiled from the world as it
+  is at its pick (as `compileChunks` does anyway). The picture once filled is the same: `screens.py all` with the layer, **221 / 221 at
+  0.000 %** (217 scenes + 4 outline dumps with 0 different blocks). The gate exists only with the layer (`perf-layer` feature, layer enabled
+  at run time) and in a remote / integrated game; the faithful client does not have it.
+- **Switches**: `MC_FILL_ORDER=fast` is the old behaviour (the launcher's "Chunk fill order: Fastest"; the default is "Vanilla-like");
+  `MC_CLIENT_MESH=vanilla` turns the client's half of the layer off for measuring (the server keeps its layer).
+- **Cost on the main thread**: the scan of the window (at most 73 x 73 columns: a few thousand hash lookups and a sort) runs only while
+  sections are held or were marked in the last second: about 0.1 ms.
+
+### 15.4 Measured
+
+PC, GPU free, 854 x 480, release build with `mc-server/perf-layer,client/perf-layer`, client render distance Far, server view distance 8 / 12 /
+16, an integrated world (a fresh copy per run): join, then `/tp` to two far places (terrain generation included) and back to the spawn (chunks
+from the region files); `MC_MESH_ORDER_LOG`. "t50 / t90 / t99": seconds from the teleport (the first chunk arrives 0.5-0.8 s later) until that
+share of the sections has been compiled once. Median of 2 rounds x 2 far teleports (the "layer off" rows: 1 round, `MC_PERF_LAYER=0`, whose
+server also generates slower; "client vanilla": `MC_CLIENT_MESH=vanilla`, only the client's half is off).
+
+| view | order | t50 | t90 | t99 | frame p50 / p99 ms in the fill | fps in the fill | rank corr. with the client-vanilla order | spread of 24 consecutive columns (chunks) |
+|---|---|---|---|---|---|---|---|---|
+| 8 | layer off | 3.4 | 16.4 | 16.4 | 10.5 / 12.6 | 95 | 0.98 | 2.1 |
+| 8 | client vanilla | 3.2 | 9.3 | 9.4 | 10.2 / 12.3 | 98 | - | 2.2 |
+| 8 | old layer order (`fast`) | 1.5 | 2.8 | 3.1 | 10.1 / 12.2 | 99 | 0.92 | 3.3 |
+| 8 | **new (default)** | 3.2 | 3.7 | 3.7 | 8.9 / 11.8 | 107 | 0.90 | 2.7 |
+| 12 | layer off | 8.0 | 25.8 | 26.2 | 10.9 / 13.1 | 92 | 0.76 | 2.1 |
+| 12 | client vanilla | 10.2 | 31.0 | 31.3 | 11.1 / 13.3 | 91 | - | 2.2 |
+| 12 | old (`fast`) | 3.3 | 5.9 | 6.8 | 10.8 / 13.2 | 93 | 0.79 | 3.9 |
+| 12 | **new** | 4.9 | 7.0 | 7.1 | 10.4 / 13.2 | 98 | 0.87 | 2.8 |
+| 16 | layer off | 11.9 | 31.8 | 33.1 | 11.1 / 13.4 | 91 | 0.74 | 2.3 |
+| 16 | client vanilla | 12.2 | 34.6 | 35.3 | 11.1 / 13.4 | 90 | - | 2.3 |
+| 16 | old (`fast`) | 5.0 | 9.0 | 10.3 | 11.2 / 13.7 | 90 | 0.73 | 4.5 |
+| 16 | **new** | 6.8 | 10.5 | 10.9 | 11.1 / 13.6 | 93 | 0.85 | 2.9 |
+
+- **Time to filled**: 31-35 s with vanilla's meshing (views 12 / 16), 6.8 / 10.3 s with the old order, **7.1 / 10.9 s with the new**: the gate
+  costs 0.3-0.6 s (+4 % to +20 %; at view 8 +0.6 s of 3.1). Join and revisit, where the chunks come only as fast as 5 a tick, take 2.9 / 6.2 /
+  9.5 s in all of the three vanilla-like orders (the port's own mesher keeps up there, so its order there is the arrival order); new
+  3.3 / 6.6 / 10.1 s (join) and 3.1 / 6.4 / 9.8 s (revisit).
+- **Frames**: the same or better (fewer recompiles while the ring grows: p50 8.9 against 10.1 ms at view 8); the frame time p99 is the same;
+  the steady frame rate is the same (120 fps at the teleport targets, 100 in the spawn area).
+- **View first** (the share of the sections first compiled while flagged visible / invisible, and when, median and p90): view 12: vanilla
+  46 % / 53 %, visible 4.0 s (p90 6.7), invisible 28 s (p90 33); old 94 % / 5 %, visible 3.2 s (5.7); **new 57 % / 42 %, visible 4.1 s
+  (6.6), invisible 6.4 s (7.2)**. View 16: vanilla visible 5.7 s (9.8), invisible 25 s; new visible 5.8 s (9.1), invisible 7.7 s. What you
+  look at is filled at vanilla's pace, the rest follows 1-3 s later instead of 25 s.
+- **Radial**: the rank correlation of the order the columns were first compiled in with the order of the client-vanilla run is 0.85-0.87 at
+  views 12 / 16 (old 0.73-0.79). The noise floor between two vanilla runs is 0.86-0.99 (view 8: 0.97-0.99, 12: 0.86-0.93, 16: 0.89), the
+  old order against itself 1.00. At view 8 vanilla's meshing nearly keeps up with the arrivals, so its order there is nearly the spiral too
+  (old 0.92, new 0.90).
+- **Unit proof of the mechanism** (`the_gate_turns_the_spiral_into_a_disc`): a 21 x 21 window arriving in the server's spiral, five a tick,
+  unlimited meshing: rank correlation of the first-compile order with the distance **0.937 without the gate, 0.985 with `SLACK`, 1.000 with
+  slack 1; vanilla's pace (4 a frame) 1.000**. Slack 1 holds the window's corners to the end and releases 1684 sections in one frame; 1.15
+  makes it 1067 (1.3: 837 and 0.953; 1.5: no gate left).
+
+### 15.5 Proof and gates
+
+`mesh_queue.rs`: `an_open_gate_is_no_gate` (200 random queues, 80 operations each: marks, culls, takes that compile what they take; with the
+gate open before each pick, the picks, the `done` flags and the dirty lists equal those of a queue without the gate),
+`a_closed_gate_holds_the_far_new_sections`, `the_gate_turns_the_spiral_into_a_disc`; `fill_gate.rs`: the scan (nearer columns to come, visible
+against invisible, the growing and the confirmed window); launcher: the setting's default, the variable and the round trip. Release tests:
+client + launcher 588 (with `client/perf-layer`), `mc-server` + `mc-core` 662; `screens.py all` with the layer 221 / 221 at 0.000 %; clippy
+(default and perf layer) clean.
+
+### 15.6 Not done, ranked
+
+1. The window the gate expects is learned (a fill without a hint expects one ring more than has come). The integrated server could tell the
+   client its view distance; a remote server cannot.
+2. `likely_next` (the guess of the meshes made ahead) does not know the held sections, so they are meshed inline at their release: a release
+   is a burst of up to 1000 sections. Giving the workers the held ones one frame early would turn the burst into a stream.
+3. A section is still compiled again for each neighbouring arrival (3.3 times at the join of view 8 with the old order, 1.4 with the gate; 3.6 and 1.5 at view 12); a
+   neighbour-aware release (wait for the 3 x 3 columns) could take it to 1.

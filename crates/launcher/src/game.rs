@@ -208,6 +208,8 @@ impl Layout {
             let sim = settings.simulation_distance.clamp(*SIMULATION_DISTANCE_RANGE.start(), *SIMULATION_DISTANCE_RANGE.end());
             let view = settings.server_view_distance.clamp(*SERVER_VIEW_DISTANCE_RANGE.start(), *SERVER_VIEW_DISTANCE_RANGE.end());
             cmd.env("MC_SIMULATION_DISTANCE", sim.to_string()).env("MC_INTEGRATED_VIEW", view.to_string());
+            // the chunk fill order of the performance layer (slice C2): always set, so the launcher's own environment never leaks in
+            cmd.env("MC_FILL_ORDER", if settings.fast_chunk_fill { "fast" } else { "vanilla" });
             apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
@@ -402,6 +404,10 @@ pub struct Settings {
     /// The single-player server's view distance in chunks (`MC_INTEGRATED_VIEW`): which chunks are sent to the player. 10 = vanilla
     /// (`IntegratedPlayerManager`; the client's render distance option is separate), 3..=15.
     pub server_view_distance: u32,
+    /// The performance layer's chunk fill order (`MC_FILL_ORDER`, slice C2): false = "vanilla-like" (the default): new chunks fill in nearest-first,
+    /// looking-direction-first like the original's (`DirtyChunkSorter`); true = "fastest": each section is meshed as its chunk arrives, which
+    /// shows the server's square spiral as strips. Only matters with the performance layer on. The picture once filled is the same.
+    pub fast_chunk_fill: bool,
 }
 
 /// The accepted simulation distances, and vanilla's.
@@ -440,6 +446,7 @@ impl Default for Settings {
             occlusion_culling: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            fast_chunk_fill: false,
         }
     }
 }
@@ -692,6 +699,27 @@ mod tests {
         let s = Settings { occlusion_culling: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.occlusion_culling);
+    }
+
+    #[test]
+    fn the_chunk_fill_order_is_vanilla_like_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads as vanilla-like
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(!old.fast_chunk_fill && !Settings::default().fast_chunk_fill);
+        let layout = scratch_layout("fillorder");
+        for (fast, var) in [(false, "vanilla"), (true, "fast")] {
+            let settings = Settings { fast_chunk_fill: fast, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(env_of(&cmd, "MC_FILL_ORDER"), vec![Some(std::ffi::OsString::from(var))]);
+        }
+        // the Java builds know nothing of it
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(env_of(&java, "MC_FILL_ORDER").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { fast_chunk_fill: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.fast_chunk_fill);
     }
 
     #[test]

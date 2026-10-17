@@ -31,6 +31,7 @@ mod entity_model;
 mod equipment_render;
 mod entity_render;
 mod font;
+mod fill_gate;
 mod frame_log;
 #[cfg(feature = "perf-probe")]
 mod profile;
@@ -50,6 +51,7 @@ mod lang;
 mod map_render;
 #[cfg(feature = "perf-layer")]
 mod mesh_ahead;
+mod mesh_order_log;
 mod mesh_queue;
 mod mob_models;
 mod name_target;
