@@ -158,7 +158,7 @@ final class ScenarioCombatpanics extends Scenario {
 
         // the cells
         if (i == 460) {
-            D197.mob(c, 54, px + 6.5, py, pz - 7.5, 0.0F, D197.piece(0, 267, 0).e(20, 2).e(19, 2));
+            D197.mob(c, 54, px + 6.5, py, pz - 7.5, 0.0F, D197.piece(0, 267, 0).e(20, 2).e(19, 1));
             D197.mob(c, 120, px + 9.5, py, pz - 7.5, 0.0F);
             D172.leaderZombie(c, px - 8.5, py, pz - 8.5, 0.0F);
             D197.mob(c, 120, px - 7.5, py, pz - 7.5, 0.0F, D197.piece(2, 307, 0).e(7, 3), D197.piece(4, 306, 0).e(7, 1));
