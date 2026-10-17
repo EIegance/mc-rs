@@ -218,6 +218,10 @@ pub struct SceneExtra {
     /// `mb<N>=x y z movedBlock movedMetadata facing extending source worldMetadata progress lastProgress` (D214): a block a piston is
     /// moving, put into the loaded chunks (the oracle makes it on its client world and pins the progress).
     pub moving: Vec<SceneMoving>,
+    /// `rideme=<N>` (Q9): the camera's player rides scene entity N (`startRiding`); `horsejump=<size>`: the charge of the jump bar of a
+    /// player on a horse (`InputClientPlayerEntity.horseJumpSize`).
+    pub ride_me: Option<u64>,
+    pub horse_jump: Option<f32>,
     /// `view=<N>` (D214): `options.perspective`, 1 behind the camera's player, 2 in front of it (the player is drawn).
     pub view: i32,
     /// `inventory=<mouseX>:<mouseY>` (D214): the survival inventory is open, the mouse pinned there (GUI units).

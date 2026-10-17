@@ -1,0 +1,16 @@
+# Q9 (play-test 3): the camera's own player sitting in a minecart, seen from behind (F5): arms up, legs forward and spread (the model's
+# isRiding), the head turned 30 degrees; the camera's eye is on the seat (cart centre 4.85 - 0.3 mounted + 1.12 ride height)
+world=ents
+seed=1
+x=16.5
+y=5.67
+z=8.5
+yaw=30
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0
+view=1
+rideme=1
+e1=minecart 16.5 4.5 8.5 yaw=0 nid=31

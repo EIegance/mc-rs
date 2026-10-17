@@ -1269,6 +1269,24 @@ mod tests {
         assert_eq!(b.quads[5].normal, [0.0, 0.0, 1.0]);
     }
 
+    /// Q9 (play-test 3: the local player sat with straight legs in F5): `HumanoidModel.setupAnimation` of a rider - the arms turned up
+    /// by PI / 5, the legs forward by 2 PI / 5 and spread by PI / 10 - the exact floats of the original's `(float)Math.PI` expressions.
+    #[test]
+    fn a_rider_sits_with_its_legs_forward_and_apart() {
+        let pi = std::f64::consts::PI;
+        let mut m = Humanoid::biped(0.0);
+        m.setup(&Anim { riding: true, ..Default::default() });
+        assert_eq!(m.right_arm.rotation_x, (-pi / 5.0) as f32);
+        assert_eq!(m.left_arm.rotation_x, (-pi / 5.0) as f32);
+        assert_eq!(m.right_leg.rotation_x, (-pi * 2.0 / 5.0) as f32);
+        assert_eq!(m.left_leg.rotation_x, (-pi * 2.0 / 5.0) as f32);
+        assert_eq!(m.right_leg.rotation_y, (pi / 10.0) as f32);
+        assert_eq!(m.left_leg.rotation_y, (-pi / 10.0) as f32);
+        // standing: straight legs
+        m.setup(&Anim::default());
+        assert_eq!((m.right_leg.rotation_x, m.right_leg.rotation_y), (0.0, 0.0));
+    }
+
     /// A flipped part (the humanoid's left arm and leg): x min and max swap and the vertex order reverses.
     #[test]
     fn flipped_box_mirrors() {

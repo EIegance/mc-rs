@@ -1,0 +1,16 @@
+# Q9: the camera's own player on a saddled horse, seen from the front (F5 twice): the rider's body follows the horse's (yaw 100, body 100),
+# the head 60 degrees to the side of it; sitting pose
+world=ents
+seed=1
+x=16.5
+y=6.32
+z=8.5
+yaw=160
+pitch=5
+time=6000
+weather=clear
+wait=200
+partial=0
+view=2
+rideme=1
+e1=horse 16.5 4.0 8.5 yaw=100 body=100 head=100 variant=259 flags=6

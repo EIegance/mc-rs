@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 pub mod audio;
 mod hand;
+pub mod horse_jump;
 mod play;
 mod play_d210;
 pub mod remote;
@@ -210,6 +211,9 @@ pub struct Game {
     scene_body: Option<Box<mc_core::entity::PlayerEntity>>,
     /// Where that player was before its last live tick (the camera is drawn between this and `scene_body`'s place).
     scene_prev: Option<(f64, f64, f64)>,
+    /// A `ride=` scene: the id of the entity the camera's player rides, and (`horsejump=`) the pinned charge of the jump bar.
+    scene_ride: Option<u64>,
+    scene_jump: f32,
     /// A scene's pinned FOV multiplier (the oracle scenes' camera flies: 1.1); None in play, where `Ctx::movement_fov` (the renderer's
     /// `lastFov` / `movementFovMultiplier`, ticked by `tick_fov`) is read.
     pub fov_pin: Option<f32>,
@@ -439,6 +443,8 @@ impl Game {
             scene_hand: None,
             scene_body: None,
             scene_prev: None,
+            scene_ride: None,
+            scene_jump: 0.0,
             drop_random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             pickups: Vec::new(),
             list_playing: false,
@@ -822,6 +828,16 @@ impl Game {
     pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
         if let Some(d) = duration {
             self.player.borrow_mut().effects = vec![(16, 0, d, false)];
+        }
+    }
+
+    /// `rideme=<N>`, `horsejump=<size>` of a viewed scene (Q9): the camera's player sits on scene entity N, and the jump bar has that charge.
+    pub fn set_scene_ride(&mut self, mount: Option<u64>, jump: Option<f32>) {
+        self.scene_ride = mount;
+        self.scene_jump = jump.unwrap_or(0.0);
+        // (`startRiding` sets `vehicle.rider`: a horse shows its reins to a rider)
+        if let Some(m) = mount.and_then(|id| self.scene_entities.iter_mut().find(|e| e.base().id == id)) {
+            m.base_mut().rider = Some(0);
         }
     }
 
@@ -2203,12 +2219,7 @@ impl Game {
         };
         let vehicle = |id: u64| -> Option<(f32, f32)> {
             use mc_core::entity::Entity;
-            let e = match (self.remote.as_ref(), self.world.as_ref()) {
-                (Some(r), _) => r.net.entities.map.get(&(id as i32)).map(|r| &r.entity),
-                (None, Some(w)) => w.entity_map.get(&id),
-                (None, None) => self.scene_entities.iter().find(|e| e.base().id == id),
-            };
-            match e? {
+            match self.entity_by_id(id)? {
                 Entity::PathMob(m) => Some((m.living.last_body_yaw, m.living.body_yaw)),
                 Entity::Bat(m) => Some((m.living.last_body_yaw, m.living.body_yaw)),
                 Entity::Player(p) => Some((p.living.last_body_yaw, p.living.body_yaw)),
@@ -2360,6 +2371,8 @@ impl Game {
                 };
                 // a scene bobber thrown by the camera's player (`thrower=me`): its `fishingBobber` (the model holds a stick)
                 if let Entity::Player(p) = &mut e {
+                    // (`rideme=<N>`: it sits on that entity)
+                    p.base.vehicle = self.scene_ride;
                     // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)
                     if let Some(h) = self.scene_hand {
                         (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);
@@ -2676,9 +2689,9 @@ impl Game {
             i -= 1;
         }
         // a living vehicle: its health in hearts instead of the food row (`mountHealth`); another vehicle shows neither
-        let vehicle = self.body.as_ref().and_then(|b| b.base.vehicle);
+        let vehicle = self.own_vehicle();
         if let Some(v) = vehicle {
-            if let Some((health, max_health)) = self.world.as_ref().and_then(|w| living_health(w.entity_map.get(&v)?)) {
+            if let Some((health, max_health)) = self.entity_by_id(v).and_then(living_health) {
                 let shown = health.ceil() as i32;
                 let mut left_rows = ((max_health + 0.5) as i32 / 2).min(30);
                 let mut y = base;
@@ -2733,11 +2746,25 @@ impl Game {
         }
     }
 
+    /// `Entity.vehicle` of the camera's player: the body's, or a scene's `ride=`.
+    fn own_vehicle(&self) -> Option<u64> {
+        self.body.as_ref().and_then(|b| b.base.vehicle).or(self.scene_ride)
+    }
+
+    /// An entity of the game by id: a server game's table, the client world's entities, or a scene's.
+    fn entity_by_id(&self, id: u64) -> Option<&Entity> {
+        match (self.remote.as_ref(), self.world.as_ref()) {
+            (Some(r), _) => r.net.entities.map.get(&(id as i32)).map(|r| &r.entity),
+            (None, Some(w)) => w.entity_map.get(&id),
+            (None, None) => self.scene_entities.iter().find(|e| e.base().id == id),
+        }
+    }
+
     /// `getRidingJumpProgress()` while `isRidingRideableMob()` (the vehicle is a horse): the charge of the jump bar.
     fn riding_jump_progress(&self) -> Option<f32> {
-        let v = self.body.as_ref()?.base.vehicle?;
-        let w = self.world.as_ref()?;
-        matches!(w.entity_map.get(&v), Some(Entity::PathMob(m)) if m.living.horse.is_some()).then_some(0.0)
+        let v = self.own_vehicle()?;
+        matches!(self.entity_by_id(v), Some(Entity::PathMob(m)) if m.living.horse.is_some())
+            .then(|| self.remote.as_ref().map_or(self.scene_jump, |r| r.horse_jump.size()))
     }
 
     /// `GameGui.render`'s overlay message: faded over its last 20 ticks (`(cooldown - tickDelta) * 255 / 20`), white or, when tinted,

@@ -1542,6 +1542,26 @@ fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &
     true
 }
 
+/// `LivingEntityRenderer.doRenderLiving`'s body angle of a rider on a living vehicle (`isRiding() && vehicle instanceof LivingEntity`): the
+/// vehicle's body angle between its last tick's and this one's, kept within 85 degrees of the rider's head (a little more is pulled back
+/// by a fifth of the excess).
+#[allow(clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
+pub(crate) fn rider_body_yaw(head_yaw: f32, vehicle_last: f32, vehicle_now: f32, t: f32) -> f32 {
+    let mut body_yaw = rotated_angle(vehicle_last, vehicle_now, t);
+    let mut var13 = mc_core::math_helper::wrap_degrees_f(head_yaw - body_yaw);
+    if var13 < -85.0 {
+        var13 = -85.0;
+    }
+    if var13 >= 85.0 {
+        var13 = 85.0;
+    }
+    body_yaw = head_yaw - var13;
+    if var13 * var13 > 2500.0 {
+        body_yaw += var13 * 0.2;
+    }
+    body_yaw
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     RENDERERS.with(|cell| {
@@ -1575,18 +1595,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     let head_yaw = rotated_angle(l.last_head_yaw, l.head_yaw, t);
     // a rider on a living vehicle: the body follows the vehicle's, within 85 degrees of the head
     if let Some((last, now)) = base.vehicle.and_then(|id| (v.vehicle)(id)) {
-        body_yaw = rotated_angle(last, now, t);
-        let mut var13 = mc_core::math_helper::wrap_degrees_f(head_yaw - body_yaw);
-        if var13 < -85.0 {
-            var13 = -85.0;
-        }
-        if var13 >= 85.0 {
-            var13 = 85.0;
-        }
-        body_yaw = head_yaw - var13;
-        if var13 * var13 > 2500.0 {
-            body_yaw += var13 * 0.2;
-        }
+        body_yaw = rider_body_yaw(head_yaw, last, now, t);
     }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)

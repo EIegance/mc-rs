@@ -531,6 +531,19 @@ public final class SceneShot extends Minecraft {
                 SceneEntities.pin(sp);
             }
         }
+        if (entitiesCreated && scene.getProperty("rideme") != null) {
+            // rideme=<N> (Q9): the camera's player rides scene entity N (`startRiding` on the client's own player, as `handleAttachEntity`
+            // does); the pinned place below stays the scene's x y z
+            Entity mount = specs.get(Integer.parseInt(scene.getProperty("rideme").trim()) - 1).entity;
+            if (this.player.vehicle != mount) {
+                this.player.startRiding(mount);
+            }
+        }
+        if (scene.getProperty("horsejump") != null) {
+            // horsejump=<size> (Q9): `InputClientPlayerEntity.horseJumpSize`, the charge of the jump bar (a player on a horse), pinned after
+            // each tick
+            Names.field(net.minecraft.client.entity.living.player.InputClientPlayerEntity.class, "horseJumpSize").setFloat(this.player, Float.parseFloat(scene.getProperty("horsejump").trim()));
+        }
         pinMovingBlocks();
         String inv = scene.getProperty("inventory");
         if (inv != null && ticksInWorld >= 100 && (!inventoryOpened || this.screen == null)) {
