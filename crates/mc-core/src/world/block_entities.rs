@@ -228,13 +228,62 @@ impl World {
         // World.removeBlockEntity: getBlockEntity first (which creates one if the new block has a block entity and
         // none is stored), then WorldChunk.removeBlockEntityAt (the chunk is loaded); a chest's markRemoved tells its
         // neighbours (updateShape)
-        let chest_neighbors = match self.get_block_entity(x, y, z) {
-            Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.neighbors),
+        self.remove_block_entity_marked(x, y, z, old);
+    }
+
+    /// `World.removeBlockEntity(x, y, z)` for a block that was `old` there: `getBlockEntity` first (which makes one if the block
+    /// now there has one and none is stored), then `WorldChunk.removeBlockEntityAt`, whose `markRemoved` makes a chest tell its
+    /// neighbours (`updateShape`).
+    pub(super) fn remove_block_entity_marked(&mut self, x: i32, y: i32, z: i32, old: i32) {
+        let chest_type = match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Chest(c)) if old == CHEST || old == 146 => Some(c.chest_type),
             _ => None,
         };
         self.remove_block_entity(x, y, z);
-        if let Some(n) = chest_neighbors {
-            self.chest_removed(x, y, z, n);
+        if let Some(t) = chest_type {
+            self.chest_mark_removed(x, y, z, t);
+        }
+    }
+
+    /// `ClientWorld.updateChunk(x, z, true)` over a chunk that is loaded: the new `WorldChunk` has no block entities (the old chunk's stay
+    /// in its object); the client makes them again when it draws the blocks.
+    pub fn client_forget_block_entities(&mut self, cx: i32, cz: i32) {
+        self.be_list.retain(|&(x, _, z)| !(x >> 4 == cx && z >> 4 == cz));
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.block_entities.clear();
+        }
+    }
+
+    /// `BlockEntityProvider`: a block with a block entity.
+    fn is_block_entity_provider(id: i32) -> bool {
+        id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity)
+    }
+
+    /// `WorldChunk.setBlockWithMetadataAt` on a client, the step after the new block id is stored (`isMultiplayer`: no `onRemoved`): the
+    /// block entity of an old block that has one and is not the new block is removed (`World.removeBlockEntity`).
+    pub fn client_block_entity_removed(&mut self, x: i32, y: i32, z: i32, old: i32, new: i32) {
+        if old != 0 && Self::is_block_entity_provider(old) && old != new {
+            self.remove_block_entity_marked(x, y, z, old);
+        }
+    }
+
+    /// `WorldChunk.setBlockWithMetadataAt`'s last step on a client: a new block that has a block entity gets one (`getBlockEntityAt`
+    /// makes it) and the entity forgets what it cached of its block (`clearBlockCache`: a chest looks at its neighbours again); for an
+    /// air block the old block's entity, if one is still there, forgets too.
+    pub fn client_block_entity_placed(&mut self, x: i32, y: i32, z: i32, old: i32, new: i32) {
+        if new != 0 {
+            if Self::is_block_entity_provider(new) {
+                self.client_clear_block_cache(x, y, z);
+            }
+        } else if old > 0 && Self::is_block_entity_provider(old) {
+            self.client_clear_block_cache(x, y, z);
+        }
+    }
+
+    /// `getBlockEntityAt(..).clearBlockCache()` when there is one.
+    fn client_clear_block_cache(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(BlockEntity::Chest(c)) = self.get_block_entity(x, y, z) {
+            c.shape_checked = false;
         }
     }
 

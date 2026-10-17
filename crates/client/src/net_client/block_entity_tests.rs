@@ -1,0 +1,413 @@
+//! Q3 / Q4: the block entities of a server game's client world - removal and replacement by block-change packets (53 / 52), the chests'
+//! pairing (`ChestBlockEntity.updateShape`), the lid (block event 54, `ChestBlockEntity.tick`), the packets 130 / 132.
+
+use super::block_entities::{apply_sign, apply_update};
+use super::chunks::{apply_block, apply_blocks, apply_chunk, set_block};
+use mc_core::block_entity::BlockEntity;
+use mc_core::chunk::{BlockPos, Chunk};
+use mc_core::world::World;
+use mc_net::packets::{BlockEntityUpdate, BlocksUpdate, SignUpdate};
+use mc_net::packets_gen::BlockUpdate;
+
+const CHEST: i32 = 54;
+const TRAPPED: i32 = 146;
+const ENDER: i32 = 130;
+const TABLE: i32 = 116;
+const PORTAL: i32 = 119;
+
+/// The client world of a login (`ClientWorld`): one empty chunk at 0, 0 (blocks y 64 and up are air).
+fn client() -> World {
+    let mut w = World::new(true);
+    w.empty_for_missing = true;
+    w.is_multiplayer = true;
+    w.track_dirty = true;
+    w.insert_chunk(Chunk::empty(0, 0));
+    w.insert_chunk(Chunk::empty(-1, 0));
+    w
+}
+
+fn entities_at(w: &World, x: i32, y: i32, z: i32) -> bool {
+    w.chunk(x >> 4, z >> 4).is_some_and(|c| c.block_entities.contains_key(&BlockPos { x: x & 15, y, z: z & 15 }))
+}
+
+fn entity_count(w: &World) -> usize {
+    w.chunk_map().values().map(|c| c.block_entities.len()).sum()
+}
+
+/// The block entities the renderer goes through.
+fn drawn(w: &World) -> Vec<(i32, i32, i32)> {
+    crate::block_entity_render::drawn_entities(w.chunk_map(), true)
+}
+
+fn chest_of(w: &World, x: i32, y: i32, z: i32) -> mc_core::block_entity::ChestBlockEntity {
+    match w.chunk(x >> 4, z >> 4).unwrap().block_entities.get(&BlockPos { x: x & 15, y, z: z & 15 }) {
+        Some(BlockEntity::Chest(c)) => c.clone(),
+        other => panic!("no chest at {x} {y} {z}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_broken_chest_leaves_no_block_entity_and_none_comes_back_with_the_next_block() {
+    for id in [CHEST, TRAPPED] {
+        let mut w = client();
+        set_block(&mut w, 5, 64, 5, id, 2);
+        // (placing it makes its block entity: `getBlockEntityAt` in `setBlockWithMetadataAt`)
+        assert!(entities_at(&w, 5, 64, 5), "block {id}");
+        assert_eq!(drawn(&w), vec![(5, 64, 5)]);
+        set_block(&mut w, 5, 64, 5, 0, 0);
+        assert!(!entities_at(&w, 5, 64, 5));
+        assert!(drawn(&w).is_empty());
+        assert!(w.be_list.is_empty());
+        // glass in the cell does not bring it back
+        set_block(&mut w, 5, 64, 5, 20, 0);
+        assert!(!entities_at(&w, 5, 64, 5));
+        assert!(drawn(&w).is_empty());
+        w.client_tick_block_entities();
+        assert_eq!(entity_count(&w), 0);
+    }
+}
+
+#[test]
+fn the_other_block_entities_go_with_their_blocks_too() {
+    for id in [ENDER, TABLE, PORTAL, 63, 144, 138, 52, 25] {
+        let mut w = client();
+        set_block(&mut w, 3, 70, 9, id, 0);
+        assert!(entities_at(&w, 3, 70, 9), "block {id} has a block entity");
+        set_block(&mut w, 3, 70, 9, 20, 0);
+        assert!(!entities_at(&w, 3, 70, 9), "block {id} removed by glass");
+        assert!(drawn(&w).is_empty());
+        set_block(&mut w, 3, 70, 9, 0, 0);
+        assert_eq!(entity_count(&w), 0);
+    }
+}
+
+#[test]
+fn a_block_change_packet_does_the_same_as_set_block() {
+    let mut w = client();
+    apply_block(&mut w, &BlockUpdate { x: 1, y: 64, z: 1, block: ENDER, metadata: 3 });
+    assert!(entities_at(&w, 1, 64, 1));
+    // the multi-block packet (52): position `x << 12 | z << 8 | y`, value `id << 4 | meta`
+    let pos: i16 = 1 << 12 | 1 << 8 | 64;
+    let p = BlocksUpdate { chunkX: 0, chunkZ: 0, updates: Some([pos.to_be_bytes(), 0i16.to_be_bytes()].concat()), blockChangeCount: 1 };
+    apply_blocks(&mut w, &p);
+    assert!(!entities_at(&w, 1, 64, 1));
+    assert_eq!(w.get_block(1, 64, 1), 0);
+}
+
+#[test]
+fn replacing_a_chest_by_another_kind_makes_a_new_block_entity() {
+    let mut w = client();
+    set_block(&mut w, 5, 64, 5, CHEST, 2);
+    w.client_tick_block_entities();
+    assert_eq!(chest_of(&w, 5, 64, 5).chest_type, 0);
+    set_block(&mut w, 5, 64, 5, TRAPPED, 2);
+    // (a new `ChestBlockEntity`: its kind is read from the block when it is first asked)
+    assert_eq!(chest_of(&w, 5, 64, 5).chest_type, -1);
+    w.client_tick_block_entities();
+    assert_eq!(chest_of(&w, 5, 64, 5).chest_type, 1);
+    // only the metadata changes: the entity stays, the cache is cleared
+    set_block(&mut w, 5, 64, 5, TRAPPED, 3);
+    assert!(!chest_of(&w, 5, 64, 5).shape_checked);
+    assert_eq!(chest_of(&w, 5, 64, 5).chest_type, 1);
+}
+
+/// What `updateShape` finds for the chest at (x, y, z) in the world as it is: west, east, north, south, if the block there is a chest of
+/// its kind.
+fn expected_neighbors(w: &mut World, x: i32, y: i32, z: i32) -> [Option<(i32, i32, i32)>; 4] {
+    let me = w.get_block(x, y, z);
+    let mut at = |dx: i32, dz: i32| (w.get_block(x + dx, y, z + dz) == me).then_some((x + dx, y, z + dz));
+    [at(-1, 0), at(1, 0), at(0, -1), at(0, 1)]
+}
+
+#[test]
+fn a_grid_of_chests_and_trapped_chests_pairs_by_kind_only() {
+    let mut w = client();
+    // a 6 x 6 grid across the border of two chunks: rows of normal and trapped chests, with gaps
+    for gx in 0..6 {
+        for gz in 0..6 {
+            let id = match (gx / 2 + gz) % 3 {
+                0 => CHEST,
+                1 => TRAPPED,
+                _ => continue,
+            };
+            set_block(&mut w, gx - 3, 64, gz + 1, id, 2 + (gx + gz) % 4);
+        }
+    }
+    // (updateShape runs when a chest ticks; a few ticks are enough for every pairing to settle)
+    for _ in 0..4 {
+        w.client_tick_block_entities();
+    }
+    let mut chests = 0;
+    for gx in 0..6 {
+        for gz in 0..6 {
+            let (x, z) = (gx - 3, gz + 1);
+            let id = w.get_block(x, 64, z);
+            if id != CHEST && id != TRAPPED {
+                continue;
+            }
+            chests += 1;
+            let c = chest_of(&w, x, 64, z);
+            assert!(c.shape_checked, "{x} {z}");
+            assert_eq!(c.neighbors, expected_neighbors(&mut w, x, 64, z), "pairing of the chest at {x} {z}");
+            for n in c.neighbors.into_iter().flatten() {
+                assert_eq!(w.get_block(n.0, n.1, n.2), id, "a trapped chest and a chest never pair");
+            }
+        }
+    }
+    assert!(chests >= 18);
+}
+
+#[test]
+fn breaking_one_of_a_pair_unpairs_the_other() {
+    for tick_before in [true, false] {
+        let mut w = client();
+        set_block(&mut w, 4, 64, 4, CHEST, 3);
+        set_block(&mut w, 5, 64, 4, CHEST, 3);
+        // (the first ticks pair them)
+        if tick_before {
+            w.client_tick_block_entities();
+            w.client_tick_block_entities();
+            assert_eq!(chest_of(&w, 5, 64, 4).neighbors[0], Some((4, 64, 4)));
+            assert_eq!(chest_of(&w, 4, 64, 4).neighbors[1], Some((5, 64, 4)));
+        } else {
+            // only the east one looked (a render of it): the west one has not, and breaks first
+            w.chest_update_shape(5, 64, 4);
+            assert_eq!(chest_of(&w, 5, 64, 4).neighbors[0], Some((4, 64, 4)));
+        }
+        set_block(&mut w, 4, 64, 4, 0, 0);
+        assert!(!entities_at(&w, 4, 64, 4));
+        // (`markRemoved` told it: it looks again on its next tick and finds nothing)
+        assert!(!chest_of(&w, 5, 64, 4).shape_checked, "tick_before {tick_before}");
+        w.client_tick_block_entities();
+        assert_eq!(chest_of(&w, 5, 64, 4).neighbors, [None; 4]);
+        // glass where it was: the single chest stays single
+        set_block(&mut w, 4, 64, 4, 20, 0);
+        w.client_tick_block_entities();
+        assert_eq!(chest_of(&w, 5, 64, 4).neighbors, [None; 4]);
+    }
+}
+
+#[test]
+fn placing_a_chest_next_to_a_looked_at_one_makes_the_old_one_look_again() {
+    let mut w = client();
+    set_block(&mut w, 4, 64, 4, CHEST, 3);
+    w.client_tick_block_entities();
+    assert_eq!(chest_of(&w, 4, 64, 4).neighbors, [None; 4]);
+    assert!(chest_of(&w, 4, 64, 4).shape_checked);
+    set_block(&mut w, 4, 64, 5, CHEST, 3);
+    // (the new chest ticks first or second: either way the old one is told it is not where it expects and looks again)
+    w.client_tick_block_entities();
+    w.client_tick_block_entities();
+    assert_eq!(chest_of(&w, 4, 64, 4).neighbors[3], Some((4, 64, 5)));
+    assert_eq!(chest_of(&w, 4, 64, 5).neighbors[2], Some((4, 64, 4)));
+}
+
+/// The lid of a chest after the server's block event 54 (type 1, the viewer count): the angle per tick.
+#[test]
+fn a_chest_lid_opens_with_event_54_and_closes_with_the_next() {
+    let mut w = client();
+    w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(7));
+    w.log_sounds = true;
+    set_block(&mut w, 5, 64, 5, CHEST, 3);
+    w.client_tick_block_entities();
+    assert_eq!((chest_of(&w, 5, 64, 5).progress, chest_of(&w, 5, 64, 5).last_progress), (0.0, 0.0));
+    // one player opens it
+    assert!(w.client_block_event(5, 64, 5, CHEST, 1, 1));
+    assert_eq!(chest_of(&w, 5, 64, 5).viewers, 1);
+    let mut expected = 0.0f32;
+    for tick in 1..=12 {
+        w.client_tick_block_entities();
+        let c = chest_of(&w, 5, 64, 5);
+        let before = expected;
+        if expected < 1.0 {
+            expected += 0.1f32;
+            if expected > 1.0 {
+                expected = 1.0;
+            }
+        }
+        assert_eq!((c.last_progress, c.progress), (before, expected), "opening tick {tick}");
+    }
+    assert_eq!(chest_of(&w, 5, 64, 5).progress, 1.0);
+    // and closes again
+    assert!(w.client_block_event(5, 64, 5, CHEST, 1, 0));
+    for tick in 1..=12 {
+        w.client_tick_block_entities();
+        let c = chest_of(&w, 5, 64, 5);
+        let before = expected;
+        if expected > 0.0 {
+            expected -= 0.1f32;
+            if expected < 0.0 {
+                expected = 0.0;
+            }
+        }
+        assert_eq!((c.last_progress, c.progress), (before, expected), "closing tick {tick}");
+    }
+    assert_eq!(chest_of(&w, 5, 64, 5).progress, 0.0);
+    // the sounds of `World.playSound(...)` are not made by a client, but their pitches are drawn: one for the opening, one for the closing
+    assert!(w.heard.is_empty());
+    let reference = mc_jvm::JavaRandom::new(7);
+    reference.next_float();
+    reference.next_float();
+    assert_eq!(w.random.next_float(), reference.next_float());
+}
+
+#[test]
+fn a_chest_does_not_recount_its_viewers_on_a_client() {
+    let mut w = client();
+    set_block(&mut w, 5, 64, 5, CHEST, 3);
+    assert!(w.client_block_event(5, 64, 5, CHEST, 1, 3));
+    for _ in 0..450 {
+        w.client_tick_block_entities();
+    }
+    // (the server's recount every 200 ticks does not run: `!world.isMultiplayer`)
+    assert_eq!(chest_of(&w, 5, 64, 5).viewers, 3);
+}
+
+#[test]
+fn an_ender_chest_lid_follows_its_event_too() {
+    let mut w = client();
+    set_block(&mut w, 6, 64, 6, ENDER, 3);
+    assert!(w.client_block_event(6, 64, 6, ENDER, 1, 2));
+    let ender = |w: &World| match w.chunk(0, 0).unwrap().block_entities.get(&BlockPos { x: 6, y: 64, z: 6 }) {
+        Some(BlockEntity::EnderChest(c)) => c.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ender(&w).viewers, 2);
+    for _ in 0..5 {
+        w.client_tick_block_entities();
+    }
+    assert_eq!(ender(&w).progress, 0.5);
+    assert!(w.client_block_event(6, 64, 6, ENDER, 1, 0));
+    for _ in 0..20 {
+        w.client_tick_block_entities();
+    }
+    assert_eq!((ender(&w).progress, ender(&w).last_progress), (0.0, 0.0));
+    // (no event queue grows on a client: the viewer count is set at once)
+    assert!(w.block_events.iter().all(|q| q.is_empty()));
+}
+
+#[test]
+fn a_block_event_goes_to_the_block_entity_at_the_place() {
+    let mut w = client();
+    set_block(&mut w, 6, 64, 6, ENDER, 3);
+    // (the event names a chest; the block entity there is an ender chest: `BlockWithBlockEntity.doEvent`)
+    assert!(w.client_block_event(6, 64, 6, CHEST, 1, 4));
+    match w.chunk(0, 0).unwrap().block_entities.get(&BlockPos { x: 6, y: 64, z: 6 }) {
+        Some(BlockEntity::EnderChest(c)) => assert_eq!(c.viewers, 4),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A server world with an empty chunk at 0, 0 (what the chunk packets below are made from).
+fn server() -> World {
+    let mut s = World::new(true);
+    s.insert_chunk(Chunk::empty(0, 0));
+    s
+}
+
+#[test]
+fn a_full_chunk_packet_over_a_loaded_chunk_leaves_no_block_entities() {
+    let mut w = client();
+    set_block(&mut w, 5, 64, 5, CHEST, 3);
+    set_block(&mut w, 7, 64, 5, TABLE, 0);
+    assert_eq!(entity_count(&w), 2);
+    apply_chunk(&mut w, &mc_server::data::chunk_packet(&server(), 0, 0, true, 65535)).unwrap();
+    assert_eq!(entity_count(&w), 0);
+    assert!(w.be_list.is_empty());
+}
+
+#[test]
+fn a_partial_chunk_packet_makes_the_chests_look_again() {
+    let mut w = client();
+    set_block(&mut w, 4, 64, 4, CHEST, 3);
+    set_block(&mut w, 5, 64, 4, CHEST, 3);
+    w.client_tick_block_entities();
+    w.client_tick_block_entities();
+    assert!(chest_of(&w, 4, 64, 4).shape_checked);
+    // (`WorldChunk.update` ends with `clearBlockCache()` on every block entity of the chunk; the entities stay)
+    apply_chunk(&mut w, &mc_server::data::chunk_packet(&server(), 0, 0, false, 0)).unwrap();
+    assert_eq!(entity_count(&w), 2);
+    assert!(!chest_of(&w, 4, 64, 4).shape_checked);
+    assert!(!chest_of(&w, 5, 64, 4).shape_checked);
+}
+
+#[test]
+fn stale_block_entities_are_not_drawn() {
+    let mut w = client();
+    set_block(&mut w, 5, 64, 5, CHEST, 3);
+    // (a chunk update replaces the blocks without the block change: the entity stays in the chunk, the block is glass)
+    w.chunk_mut(0, 0).unwrap().sections[4].as_mut().unwrap().set_block(5, 0, 5, 20);
+    assert!(entities_at(&w, 5, 64, 5));
+    assert!(drawn(&w).is_empty());
+}
+
+#[test]
+fn a_sign_packet_sets_the_text_and_a_missing_sign_is_told() {
+    let mut w = client();
+    set_block(&mut w, 2, 70, 2, 63, 4);
+    let lines = ["a", "bb", "", "dddd"].iter().map(|s| mc_jvm::JString::from(*s)).collect();
+    assert_eq!(apply_sign(&mut w, &SignUpdate { x: 2, y: 70, z: 2, lines: Some(lines) }), None);
+    match w.get_block_entity(2, 70, 2) {
+        Some(BlockEntity::Sign { lines, .. }) => assert_eq!(lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(), ["a", "bb", "", "dddd"]),
+        other => panic!("{other:?}"),
+    }
+    let none = SignUpdate { x: 9, y: 70, z: 9, lines: Some(vec![mc_jvm::JString::new(); 4]) };
+    assert_eq!(apply_sign(&mut w, &none).as_deref(), Some("Unable to locate sign at 9, 70, 9"));
+    // (a chunk that is not loaded)
+    let far = SignUpdate { x: 900, y: 70, z: 9, lines: None };
+    assert_eq!(apply_sign(&mut w, &far).as_deref(), Some("Unable to locate sign at 900, 70, 9"));
+}
+
+#[test]
+fn a_skull_beacon_and_spawner_packet_reads_into_the_block_entity() {
+    let mut w = client();
+    set_block(&mut w, 2, 70, 2, 144, 1);
+    let mut nbt = mc_core::nbt::NbtCompound::new();
+    nbt.put("SkullType", mc_core::nbt::Nbt::Byte(3));
+    nbt.put("Rot", mc_core::nbt::Nbt::Byte(5));
+    nbt.put("ExtraType", mc_core::nbt::Nbt::String(mc_jvm::JString::from("Notch")));
+    let packet = |x: i32, y: i32, z: i32, type_: i32, nbt: mc_core::nbt::NbtCompound| BlockEntityUpdate { x, y, z, type_, nbt: Some(mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: nbt }) };
+    apply_update(&mut w, &packet(2, 70, 2, 4, nbt.clone()));
+    match w.get_block_entity(2, 70, 2) {
+        Some(BlockEntity::Skull { skull_type, rotation, extra_type }) => assert_eq!((*skull_type, *rotation, extra_type.to_string()), (3, 5, "Notch".to_string())),
+        other => panic!("{other:?}"),
+    }
+    // the wrong type for the block entity there is ignored
+    apply_update(&mut w, &packet(2, 70, 2, 3, nbt));
+    set_block(&mut w, 4, 70, 4, 138, 0);
+    let mut b = mc_core::nbt::NbtCompound::new();
+    b.put("Levels", mc_core::nbt::Nbt::Int(3));
+    b.put("Primary", mc_core::nbt::Nbt::Int(1));
+    b.put("Secondary", mc_core::nbt::Nbt::Int(8));
+    apply_update(&mut w, &packet(4, 70, 4, 3, b));
+    match w.get_block_entity(4, 70, 4) {
+        Some(BlockEntity::Beacon { levels, primary, secondary, .. }) => assert_eq!((*levels, *primary, *secondary), (3, 1, 8)),
+        other => panic!("{other:?}"),
+    }
+    set_block(&mut w, 6, 70, 6, 52, 0);
+    let mut s = mc_core::nbt::NbtCompound::new();
+    s.put("EntityId", mc_core::nbt::Nbt::String(mc_jvm::JString::from("Zombie")));
+    s.put("Delay", mc_core::nbt::Nbt::Short(33));
+    apply_update(&mut w, &packet(6, 70, 6, 1, s));
+    match w.get_block_entity(6, 70, 6) {
+        Some(BlockEntity::MobSpawner(m)) => assert_eq!((m.entity_type.as_str(), m.delay), ("Zombie", 33)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_client_beacon_measures_its_pyramid_every_80_ticks_without_giving_effects() {
+    let mut w = client();
+    for x in 3..=5 {
+        for z in 3..=5 {
+            set_block(&mut w, x, 63, z, 41, 0);
+        }
+    }
+    set_block(&mut w, 4, 64, 4, 138, 0);
+    w.time = 79;
+    w.client_tick_block_entities();
+    assert!(matches!(w.get_block_entity(4, 64, 4), Some(BlockEntity::Beacon { active: false, .. })));
+    w.time = 80;
+    w.client_tick_block_entities();
+    assert!(matches!(w.get_block_entity(4, 64, 4), Some(BlockEntity::Beacon { active: true, levels: 1, .. })));
+}

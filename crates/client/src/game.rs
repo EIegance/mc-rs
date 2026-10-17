@@ -915,6 +915,13 @@ impl Game {
         v
     }
 
+    /// A scene's `chestlid=<ticks>:<viewers>`: the lid of every chest and ender chest as that many `tick()`s after rest with that many viewers.
+    pub fn pin_chest_lids(&mut self, lid: Option<(i32, i32)>) {
+        let Some((ticks, viewers)) = lid else { return };
+        // (a scene's viewed world has no `World`)
+        crate::block_entity_render::pin_chest_lids(&mut self.view_chunks, ticks, viewers);
+    }
+
     /// A scene's `table=<ticks>:<seed>`: the books as that many ticks after rest with that `Random`, the camera's player near.
     pub fn pin_tables(&mut self, table: Option<(i32, i64)>, camera: (f64, f64, f64)) {
         // (a scene without the key keeps its tables at rest, as the capture does)
@@ -1689,6 +1696,9 @@ impl Game {
         crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
+            if let Some(w) = self.world.as_mut() {
+                crate::block_entity_render::update_chest_shapes(w, cam);
+            }
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
             let chunks = match self.world.as_ref() {
                 Some(w) => w.chunk_map(),

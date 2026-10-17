@@ -1,0 +1,12 @@
+# Q3: a grid of chests and trapped chests (+ two ender chests): the pairing of ChestBlockEntity.updateShape, drawn by ChestRenderer
+world=chestgrid
+seed=1
+x=13.0
+y=11.0
+z=6.0
+yaw=0
+pitch=50
+time=6000
+weather=clear
+wait=200
+chestdump=1

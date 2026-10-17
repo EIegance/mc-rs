@@ -167,6 +167,8 @@ pub struct SceneSpec {
     pub anim: i32,
     /// `table=<ticks>:<seed>` (D202): the enchanting tables' book state after that many ticks, the shared `Random` seeded.
     pub table: Option<(i32, i64)>,
+    /// `chestlid=<ticks>:<viewers>` (Q3): every chest and ender chest has that many viewers and its lid after that many ticks from rest.
+    pub chest_lid: Option<(i32, i32)>,
     /// The pinned partial tick of the frame (`Timer.partialTick`; 0 unless the scene says).
     pub partial: f32,
     /// `nametags=1`: the GUI counts as displayed for the entities' name tags (the HUD stays off).

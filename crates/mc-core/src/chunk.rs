@@ -655,6 +655,68 @@ pub(crate) fn get_boolean(c: &NbtCompound, k: &str) -> Result<bool, ChunkError> 
     Ok(get_byte(c, k)? != 0)
 }
 
+/// `MobSpawner.readNbt(nbt)` (the spawner logic of a `MobSpawnerBlockEntity`): what the tag holds replaces the fields.
+fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound) -> Result<(), ChunkError> {
+    s.entity_type = get_string(t, "EntityId")?.to_string();
+    s.delay = get_short(t, "Delay")? as i32;
+    if t.contains("SpawnPotentials") {
+        let list = get_list_ref(t, "SpawnPotentials")?;
+        let mut v = Vec::new();
+        for e in list {
+            let Nbt::Compound(c) = e else { return Err(ChunkError::EntitiesNotPorted) };
+            v.push(crate::block_entity::SpawnEntry::from_potential(c));
+        }
+        s.potentials = Some(v);
+    }
+    if t.contains("SpawnData") {
+        let c = get_compound(t, "SpawnData")?;
+        s.next_entry = Some(crate::block_entity::SpawnEntry::from_data(&c, &s.entity_type));
+    }
+    if t.contains("MinSpawnDelay") {
+        s.min_spawn_delay = get_short(t, "MinSpawnDelay")? as i32;
+        s.max_spawn_delay = get_short(t, "MaxSpawnDelay")? as i32;
+        s.spawn_count = get_short(t, "SpawnCount")? as i32;
+    }
+    if t.contains("MaxNearbyEntities") {
+        s.max_nearby_entities = get_short(t, "MaxNearbyEntities")? as i32;
+        s.required_player_range = get_short(t, "RequiredPlayerRange")? as i32;
+    }
+    if t.contains("SpawnRange") {
+        s.spawn_range = get_short(t, "SpawnRange")? as i32;
+    }
+    Ok(())
+}
+
+/// `BlockEntity.readNbt(nbt)` on a block entity that exists, for the kinds a `BlockEntityUpdatePacket` carries (`handleBlockEntityUpdate`):
+/// a spawner, a command block, a beacon, a skull. What the tag holds replaces those fields; the rest of the entity stays.
+/// False for any other kind.
+pub fn block_entity_read_nbt(be: &mut BlockEntity, t: &NbtCompound) -> Result<bool, ChunkError> {
+    match be {
+        BlockEntity::MobSpawner(s) => read_spawner_nbt(s, t)?,
+        BlockEntity::Command { command, success_count, name } => {
+            *command = get_string(t, "Command")?;
+            *success_count = get_int(t, "SuccessCount")?;
+            if t.contains("CustomName") {
+                *name = get_string(t, "CustomName")?;
+            }
+        }
+        BlockEntity::Beacon { primary, secondary, levels, .. } => {
+            *primary = get_int(t, "Primary")?;
+            *secondary = get_int(t, "Secondary")?;
+            *levels = get_int(t, "Levels")?;
+        }
+        BlockEntity::Skull { skull_type, rotation, extra_type } => {
+            *skull_type = get_byte(t, "SkullType")? as i32;
+            *rotation = get_byte(t, "Rot")? as i32;
+            if t.contains("ExtraType") {
+                *extra_type = get_string(t, "ExtraType")?;
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// `ItemStack.fromNbt`: None for an unregistered item id.
 pub fn read_item_stack_pub(t: &NbtCompound) -> Result<Option<crate::item::ItemStack>, ChunkError> {
     read_item_stack(t)
@@ -725,32 +787,8 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             }
         }
         "MobSpawner" => {
-            let mut s = MobSpawner { entity_type: get_string(t, "EntityId")?.to_string(), delay: get_short(t, "Delay")? as i32, ..MobSpawner::default() };
-            if t.contains("SpawnPotentials") {
-                let list = get_list_ref(t, "SpawnPotentials")?;
-                let mut v = Vec::new();
-                for e in list {
-                    let Nbt::Compound(c) = e else { return Err(ChunkError::EntitiesNotPorted) };
-                    v.push(crate::block_entity::SpawnEntry::from_potential(c));
-                }
-                s.potentials = Some(v);
-            }
-            if t.contains("SpawnData") {
-                let c = get_compound(t, "SpawnData")?;
-                s.next_entry = Some(crate::block_entity::SpawnEntry::from_data(&c, &s.entity_type));
-            }
-            if t.contains("MinSpawnDelay") {
-                s.min_spawn_delay = get_short(t, "MinSpawnDelay")? as i32;
-                s.max_spawn_delay = get_short(t, "MaxSpawnDelay")? as i32;
-                s.spawn_count = get_short(t, "SpawnCount")? as i32;
-            }
-            if t.contains("MaxNearbyEntities") {
-                s.max_nearby_entities = get_short(t, "MaxNearbyEntities")? as i32;
-                s.required_player_range = get_short(t, "RequiredPlayerRange")? as i32;
-            }
-            if t.contains("SpawnRange") {
-                s.spawn_range = get_short(t, "SpawnRange")? as i32;
-            }
+            let mut s = MobSpawner::default();
+            read_spawner_nbt(&mut s, t)?;
             BlockEntity::MobSpawner(s)
         }
         "Piston" => {

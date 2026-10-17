@@ -2,6 +2,7 @@
 //! exchange - answered locally, the session server is never asked - then the login packet), then applies what the server sends
 //! to a client-side `World` (chunks, blocks) and to its own table of entities, and turns the rest into [`Event`]s for the game.
 
+pub mod block_entities;
 pub mod chunks;
 pub mod conn;
 pub mod entities;
@@ -658,6 +659,14 @@ impl Remote {
                 let p: BlockUpdate = raw.parse();
                 chunks::apply_block(world, &p);
             }
+            130 => {
+                let p: mc_net::packets::SignUpdate = raw.parse();
+                ev.extend(block_entities::apply_sign(world, &p).map(Event::Chat));
+            }
+            132 => {
+                let p: mc_net::packets::BlockEntityUpdate = raw.parse();
+                block_entities::apply_update(world, &p);
+            }
             54 => {
                 let p: mc_net::packets_gen::BlockEvent = raw.parse();
                 ev.push(Event::BlockAction { x: p.x, y: p.y, z: p.z, block: p.block, kind: p.r#type, data: p.data });
@@ -969,6 +978,8 @@ fn named_sound_pitch(byte: i32) -> f32 {
 }
 
 #[cfg(test)]
+mod block_entity_tests;
+#[cfg(test)]
 mod client_mob_tests;
 
 #[cfg(test)]
@@ -1269,6 +1280,11 @@ mod tests {
         guest.send_chat("hello from the lan");
         owner.send_chat("hello from the owner");
         let (mut world_o, mut world_g) = (World::new(true), World::new(true));
+        // (the client worlds of a login: a block read from a chunk that has not arrived is air - `EmptyChunk`)
+        for w in [&mut world_o, &mut world_g] {
+            w.empty_for_missing = true;
+            w.is_multiplayer = true;
+        }
         let (mut owner_heard, mut guest_heard) = (false, false);
         while !(owner_heard && guest_heard) {
             assert!(Instant::now() < give_up, "owner heard {owner_heard} guest heard {guest_heard}");

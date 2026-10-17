@@ -78,8 +78,9 @@ impl World {
                 self.piston_do_event(block, x, y, z, kind, data);
                 true
             }
-            54 | 146 => {
-                self.chest_do_event(x, y, z, kind, data);
+            // BlockWithBlockEntity.doEvent: the block entity that is at the place gets it, whatever block the packet names
+            54 | 146 | 130 => {
+                self.block_entity_do_event(x, y, z, kind, data);
                 true
             }
             _ => false,
@@ -90,11 +91,11 @@ impl World {
 
     /// The block-entity phase of `World.tickEntities` on a client: the moving blocks of the pistons advance and finish.
     pub fn client_tick_block_entities(&mut self) {
-        if self.moving_list.is_empty() && self.moving_pending.is_empty() {
-            return;
-        }
         let quiet = std::mem::replace(&mut self.quiet_neighbors, true);
-        self.tick_block_entities();
+        self.client_tick_list();
+        if !(self.moving_list.is_empty() && self.moving_pending.is_empty()) {
+            self.tick_block_entities();
+        }
         self.quiet_neighbors = quiet;
     }
 

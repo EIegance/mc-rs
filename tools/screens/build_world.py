@@ -652,6 +652,28 @@ def world_chest0():
     return w
 
 
+def world_chestgrid():
+    """Q3: a 6 x 6 grid of chests and trapped chests (the kind changes along the rows, with gaps), all facing south or east, and two ender
+    chests: each chest's `updateShape` pairs it with the neighbours of its own kind (a trapped chest and a chest never pair)."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    for gx in range(6):
+        for gz in range(6):
+            k = (gx // 2 + gz) % 3
+            if k == 2:
+                continue
+            chest(w, 8 + gx, 4, 8 + gz, 54 if k == 0 else 146, 3 if gz % 2 == 0 else 2)
+    # pairs along z (facing 4 / 5), one of each kind
+    for x, m, bid in [(20, 4, 54), (22, 5, 146)]:
+        chest(w, x, 4, 8, bid, m)
+        chest(w, x, 4, 9, bid, m)
+    w.set(16, 4, 9, 130, 3)
+    w.tile(16, 4, 9, "EnderChest")
+    w.set(16, 4, 12, 130, 3)
+    w.tile(16, 4, 12, "EnderChest")
+    return w
+
+
 def world_ents_torch():
     """D170 entities under torch light: torches (placed standing on grass) in a row beside the line-up, a stone wall behind."""
     w = World()
@@ -1006,7 +1028,7 @@ def world_outline():
     return w
 
 
-WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "chestgrid": (world_chestgrid, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 def main():
