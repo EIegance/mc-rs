@@ -77,6 +77,20 @@ pub struct MeshQueue {
     /// The performance layer's hint (`mesh_ahead`): every section marked since the last `take_touched`, dirty already
     /// or not; None: not kept.
     touched: Option<Vec<Key>>,
+    /// The fill gate (`fill_gate.rs`): None = off (vanilla's queue as it is).
+    gate: Option<Gate>,
+    /// Tests: the clock `add` stamps held sections with.
+    #[cfg(test)]
+    fake_now: Option<std::time::Instant>,
+}
+
+/// The sections the fill gate holds back, and when the last never-compiled section was marked.
+struct Gate {
+    /// Held section -> (`seq` it was marked with, when).
+    held: HashMap<Key, (u64, std::time::Instant)>,
+    last_new: Option<std::time::Instant>,
+    /// The radius (chunks) the server was last seen to send.
+    confirmed: i32,
 }
 
 /// The bounds `RenderChunk.setOrigin` computes: the section grown by 6 blocks (`float` 6.0).
@@ -98,7 +112,84 @@ impl MeshQueue {
             state: HashMap::default(),
             cull_step: 0,
             touched: None,
+            gate: None,
+            #[cfg(test)]
+            fake_now: None,
         }
+    }
+
+    /// Turns the fill gate on (the performance layer's vanilla-like fill order; `fill_gate.rs`) or off.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn set_gate(&mut self, on: bool) {
+        if on {
+            self.gate.get_or_insert_with(|| Gate { held: HashMap::default(), last_new: None, confirmed: 0 });
+        } else if let Some(g) = self.gate.take() {
+            // (what was held is dirty like any other)
+            let mut held: Vec<(Key, u64)> = g.held.into_iter().map(|(k, v)| (k, v.0)).collect();
+            held.sort_by_key(|h| h.1);
+            for (k, seq) in held {
+                self.insert_dirty(k, seq);
+            }
+        }
+    }
+
+    /// The sections the gate holds.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn held_len(&self) -> usize {
+        self.gate.as_ref().map_or(0, |g| g.held.len())
+    }
+
+    /// Whether the gate is on and has seen new sections lately or holds some (a scan of the window is worth it).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn gate_busy(&self, now: std::time::Instant) -> bool {
+        self.gate.as_ref().is_some_and(|g| !g.held.is_empty() || g.last_new.is_some_and(|t| now.duration_since(t) < crate::fill_gate::FLOW_GAP * 4))
+    }
+
+    /// Whether never-compiled sections were marked within `FLOW_GAP`.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn gate_flow(&self, now: std::time::Instant) -> bool {
+        self.gate.as_ref().is_some_and(|g| g.last_new.is_some_and(|t| now.duration_since(t) < crate::fill_gate::FLOW_GAP))
+    }
+
+    /// The radius the server was last seen to send (0 = not yet).
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn gate_confirmed(&self) -> i32 {
+        self.gate.as_ref().map_or(0, |g| g.confirmed)
+    }
+
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn gate_confirm(&mut self, radius: i32) {
+        if let Some(g) = self.gate.as_mut() {
+            g.confirmed = radius;
+        }
+    }
+
+    /// Moves the held sections `limits` lets go (or held for `max_hold`) into the dirty list, with the `seq` they were marked with.
+    /// A section within 16 blocks is never held (`compileChunks` takes those at once). Returns how many were released.
+    #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
+    pub fn release_held(&mut self, now: std::time::Instant, cam: (f64, f64, f64), limits: &crate::fill_gate::Limits, max_hold: std::time::Duration) -> usize {
+        let Some(g) = self.gate.as_ref() else { return 0 };
+        if g.held.is_empty() {
+            return 0;
+        }
+        let mut go: Vec<(u64, Key)> = Vec::new();
+        for (&key, &(seq, since)) in &g.held {
+            let d2 = Self::squared_distance(key, cam);
+            if d2 <= 256.0 || now.duration_since(since) >= max_hold || limits.releases((d2 as f64).sqrt(), self.is_visible(key)) {
+                go.push((seq, key));
+            }
+        }
+        // (the list's order is the order of the marks)
+        go.sort_unstable_by_key(|t| t.0);
+        if let Some(g) = self.gate.as_mut() {
+            for &(_, k) in &go {
+                g.held.remove(&k);
+            }
+        }
+        for &(seq, k) in &go {
+            self.insert_dirty(k, seq);
+        }
+        go.len()
     }
 
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.
@@ -108,6 +199,9 @@ impl MeshQueue {
         self.col_index.clear();
         self.dirty_count = 0;
         self.state.clear();
+        if let Some(g) = self.gate.as_mut() {
+            g.held.clear();
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -149,29 +243,64 @@ impl MeshQueue {
 
     /// Marks one render chunk dirty unless it is.
     fn add(&mut self, key: Key) {
-        use std::collections::hash_map::Entry;
         if let Some(t) = self.touched.as_mut() {
             t.push(key);
         }
         assert!((0..16).contains(&key.1), "a render chunk's y index is 0..16");
+        let sy = key.1 as usize;
+        if self.gate.is_some() {
+            // the fill gate: a section that was never compiled waits (`fill_gate.rs`); anything else is marked as vanilla does
+            let dirty = self.col_index.get(&(key.0, key.2)).is_some_and(|&i| self.cols[i as usize].mask >> sy & 1 != 0);
+            if dirty {
+                return;
+            }
+            if self.gate.as_ref().is_some_and(|g| g.held.contains_key(&key)) {
+                return;
+            }
+            if !self.state.get(&(key.0, key.2)).is_some_and(|c| c[sy].compiled) {
+                #[cfg(test)]
+                let now = self.fake_now.unwrap_or_else(std::time::Instant::now);
+                #[cfg(not(test))]
+                let now = std::time::Instant::now();
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                if let Some(g) = self.gate.as_mut() {
+                    g.held.insert(key, (seq, now));
+                    g.last_new = Some(now);
+                }
+                crate::mesh_order_log::held(key);
+                return;
+            }
+        }
+        let seq = self.next_seq;
+        if self.insert_dirty(key, seq) {
+            self.next_seq += 1;
+        }
+    }
+
+    /// Puts a section into the dirty list with the given `seq` unless it is in it; whether it was put.
+    fn insert_dirty(&mut self, key: Key, seq: u64) -> bool {
+        use std::collections::hash_map::Entry;
         let sy = key.1 as usize;
         match self.col_index.entry((key.0, key.2)) {
             Entry::Occupied(o) => {
                 let c = &mut self.cols[*o.get() as usize];
                 if c.mask >> sy & 1 == 0 {
                     c.mask |= 1 << sy;
-                    c.seq[sy] = self.next_seq;
-                    self.next_seq += 1;
+                    c.seq[sy] = seq;
                     self.dirty_count += 1;
+                    return true;
                 }
+                false
             }
             Entry::Vacant(v) => {
+                crate::mesh_order_log::arrived(key.0, key.2);
                 v.insert(self.cols.len() as u32);
-                let mut seq = [0; 16];
-                seq[sy] = self.next_seq;
-                self.next_seq += 1;
-                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq });
+                let mut seqs = [0; 16];
+                seqs[sy] = seq;
+                self.cols.push(Column { x: key.0, z: key.2, mask: 1 << sy, seq: seqs });
                 self.dirty_count += 1;
+                true
             }
         }
     }
@@ -205,6 +334,9 @@ impl MeshQueue {
             self.remove(k);
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
+        if let Some(g) = self.gate.as_mut() {
+            g.held.retain(|k, _| !gone(k.0, k.2));
+        }
     }
 
     /// Slice M1 (`MC_MEMSTAT`): the dirty columns, their index, the per-column flags and the perf layer's hint list.
@@ -1039,5 +1171,243 @@ mod tests {
         let (lo, hi) = bounds((1, 2, -1));
         assert_eq!(lo, [10.0, 26.0, -22.0]);
         assert_eq!(hi, [38.0, 54.0, 6.0]);
+    }
+
+    // ---- the fill gate (`fill_gate.rs`)
+
+    fn open() -> crate::fill_gate::Limits {
+        crate::fill_gate::Limits { flow: false, g_vis: f64::INFINITY, g_all: f64::INFINITY, slack: 1.0 }
+    }
+
+    fn now() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    /// With the gate fully open before each pick, the picks, the `done` flags and the dirty lists are those of a queue without
+    /// the gate: a held section keeps the `seq` it was marked with, so it re-enters at its place in `dirtyChunks`. Random
+    /// marks, culls (over the whole span, as the game does), takes that compile what they took, and re-marks.
+    #[test]
+    fn an_open_gate_is_no_gate() {
+        let rng = mc_jvm::JavaRandom::new(7);
+        let mut picks = 0;
+        for round in 0..200 {
+            let count = 1 + rng.next_int_bounded(40);
+            let (mut a, mut b) = (MeshQueue::new(count), MeshQueue::new(count));
+            a.set_gate(true);
+            let span = 1 + rng.next_int_bounded(12);
+            let universe: Vec<Key> = (-span..span).flat_map(|x| (0..16).flat_map(move |y| (-span..span).map(move |z| (x, y, z)))).collect();
+            let key = |rng: &mc_jvm::JavaRandom| (rng.next_int_bounded(2 * span) - span, rng.next_int_bounded(16), rng.next_int_bounded(2 * span) - span);
+            for step in 0..80 {
+                match rng.next_int_bounded(7) {
+                    0..=2 => {
+                        for _ in 0..1 + rng.next_int_bounded(30) {
+                            let k = key(&rng);
+                            a.mark_section(k);
+                            b.mark_section(k);
+                        }
+                    }
+                    3 => {
+                        let (x, z) = (rng.next_int_bounded(span), rng.next_int_bounded(span));
+                        a.notify_chunk(x, z);
+                        b.notify_chunk(x, z);
+                    }
+                    4 => {
+                        let salt = rng.next_int_bounded(5);
+                        a.cull(universe.clone().into_iter(), |k| (k.0 * 7 + k.1 * 3 + k.2 * 5 + salt) % 4 != 0);
+                        b.cull(universe.clone().into_iter(), |k| (k.0 * 7 + k.1 * 3 + k.2 * 5 + salt) % 4 != 0);
+                    }
+                    _ => {
+                        let cam = (rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64, rng.next_double() * 300.0, rng.next_double() * 16.0 * span as f64 - 8.0 * span as f64);
+                        a.release_held(now(), cam, &open(), crate::fill_gate::MAX_HOLD);
+                        assert_eq!(a.held_len(), 0);
+                        assert_eq!(a.keys(), b.keys(), "round {round} step {step}: dirty lists");
+                        let (ra, rb) = (a.take_next(cam, false), b.take_next(cam, false));
+                        assert_eq!(ra, rb, "round {round} step {step} cam {cam:?}");
+                        for &k in &ra.0 {
+                            let empty = (k.0 + k.1) % 3 == 0;
+                            a.compiled(k, empty);
+                            b.compiled(k, empty);
+                        }
+                        picks += 1;
+                    }
+                }
+            }
+        }
+        assert!(picks > 2000);
+    }
+
+    /// A closed gate holds a never-compiled section farther than 16 blocks and nothing else: the near ones, the ones compiled
+    /// before and the ones held for `MAX_HOLD` go on; `set_gate(false)` hands the rest back in the order of the marks.
+    #[test]
+    fn a_closed_gate_holds_the_far_new_sections() {
+        let cam = (8.0, 72.0, 8.0);
+        let closed = crate::fill_gate::Limits { flow: true, g_vis: 20.0, g_all: 20.0, slack: 1.0 };
+        let mut m = q();
+        m.set_gate(true);
+        let (near, mid, far) = ((0, 4, 0), (1, 4, 0), (3, 4, 0));
+        for k in [far, near, mid] {
+            m.mark_section(k);
+        }
+        assert_eq!((m.len(), m.held_len()), (0, 3), "everything is new: held until released");
+        assert!(m.gate_flow(now()) && m.gate_busy(now()));
+        // the two within 16 blocks go whatever the limits say; 'far' (48 blocks away, the limit is 20) is held
+        assert_eq!(m.release_held(now(), cam, &closed, crate::fill_gate::MAX_HOLD), 2);
+        assert_eq!((m.len(), m.held_len()), (2, 1));
+        assert_eq!(m.keys(), vec![near, mid], "the order of the marks");
+        // held long enough: released
+        let later = now() + crate::fill_gate::MAX_HOLD;
+        assert_eq!(m.release_held(later, cam, &closed, crate::fill_gate::MAX_HOLD), 1);
+        assert_eq!(m.held_len(), 0);
+        // a section that was compiled is marked at once, gate or not
+        let (out, _) = m.take_next(cam, false);
+        for &k in &out {
+            m.compiled(k, false);
+        }
+        m.mark_section(far);
+        assert_eq!((m.len(), m.held_len()), (1, 0));
+        // switching the gate off hands the held back, in the order of the marks
+        let mut m = q();
+        m.set_gate(true);
+        for k in [(5, 1, 5), (-4, 2, 3), (9, 0, 0)] {
+            m.mark_section(k);
+        }
+        m.set_gate(false);
+        assert_eq!((m.len(), m.held_len()), (3, 0));
+        assert_eq!(m.keys(), vec![(5, 1, 5), (-4, 2, 3), (9, 0, 0)]);
+    }
+
+    /// The server's order of sending a window of radius `v` round chunk (0, 0): `ChunkMap.trackNewLoadedChunks`' square spiral.
+    fn spiral(v: i32) -> Vec<(i32, i32)> {
+        let adjacent = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        let (mut k, mut dx, mut dz) = (0usize, 0, 0);
+        let mut out: Vec<(i32, i32)> = vec![(0, 0)];
+        for ring in 1..=v * 2 {
+            for _ in 0..2 {
+                let d = adjacent[k % 4];
+                k += 1;
+                for _ in 0..ring {
+                    dx += d[0];
+                    dz += d[1];
+                    out.push((dx, dz));
+                }
+            }
+        }
+        let d = adjacent[k % 4];
+        for _ in 0..v * 2 {
+            dx += d[0];
+            dz += d[1];
+            out.push((dx, dz));
+        }
+        out.retain(|&(x, z)| x.abs() <= v && z.abs() <= v);
+        out
+    }
+
+    /// Spearman's rank correlation of two series.
+    fn spearman(a: &[f64], b: &[f64]) -> f64 {
+        let rank = |v: &[f64]| {
+            let mut idx: Vec<usize> = (0..v.len()).collect();
+            idx.sort_by(|&i, &j| v[i].total_cmp(&v[j]));
+            let mut r = vec![0.0; v.len()];
+            for (k, &i) in idx.iter().enumerate() {
+                r[i] = k as f64;
+            }
+            r
+        };
+        let (ra, rb) = (rank(a), rank(b));
+        let n = a.len() as f64;
+        let (ma, mb) = (ra.iter().sum::<f64>() / n, rb.iter().sum::<f64>() / n);
+        let num: f64 = ra.iter().zip(&rb).map(|(x, y)| (x - ma) * (y - mb)).sum();
+        let (da, db) = (ra.iter().map(|x| (x - ma).powi(2)).sum::<f64>().sqrt(), rb.iter().map(|y| (y - mb).powi(2)).sum::<f64>().sqrt());
+        num / (da * db)
+    }
+
+    /// A fill as the layer sees it: the chunks of a window of radius 10 arrive in the server's spiral, five a tick (50 ms), five
+    /// frames a tick; each frame the gate releases what it may and every dirty section is compiled at once (the layer meshes
+    /// faster than chunks arrive). Returns, per column, the index of the pick that first compiled one of its sections, and
+    /// the squared distance of the column from the camera's.
+    fn simulate_fill(gate: bool, known_window: bool, slack: f64, per_frame: usize) -> (Vec<f64>, Vec<f64>) {
+        use crate::fill_gate;
+        let v = 10;
+        let cam = (8.0, 80.0, 8.0);
+        let order = spiral(v);
+        let mut m = MeshQueue::new(2 * v + 3);
+        m.set_gate(gate);
+        if known_window {
+            // (a teleport after the first fill: the radius the server sends is known)
+            m.gate_confirm(v);
+        }
+        let t0 = now();
+        m.fake_now = Some(t0);
+        let mut loaded: HashSet<(i32, i32)> = HashSet::default();
+        let mut first: HashMap<(i32, i32), usize> = HashMap::default();
+        let mut picked = 0usize;
+        let mut next = 0;
+        let (mut frames_used, mut most) = (0, 0);
+        for frame in 0..2000 {
+            frames_used = frame + 1;
+            let t = t0 + std::time::Duration::from_millis(10 * frame as u64);
+            m.fake_now = Some(t);
+            if frame % 5 == 0 {
+                for _ in 0..5 {
+                    if next < order.len() {
+                        let (x, z) = order[next];
+                        next += 1;
+                        loaded.insert((x, z));
+                        m.notify_chunk(x, z);
+                    }
+                }
+            }
+            if gate && m.gate_busy(t) {
+                let flow = m.gate_flow(t);
+                let s = fill_gate::scan(cam, v + 3, m.gate_confirmed(), flow, |x, z| loaded.contains(&(x, z)), |_, _| true);
+                if !flow && s.extent > 0 {
+                    m.gate_confirm(s.extent);
+                }
+                let limits = fill_gate::Limits { slack, ..s.limits };
+                m.release_held(t, cam, &limits, fill_gate::MAX_HOLD);
+            }
+            let mut left = per_frame;
+            let picked_before = picked;
+            while !m.is_empty() && left > 0 {
+                let (out, _) = m.take_next(cam, false);
+                left = left.saturating_sub(out.len().max(1));
+                for k in out {
+                    // (a section of a column that is not there compiles to nothing, as vanilla's does)
+                    if loaded.contains(&(k.0, k.2)) {
+                        first.entry((k.0, k.2)).or_insert(picked);
+                        picked += 1;
+                    }
+                    m.compiled(k, false);
+                }
+            }
+            most = most.max(picked - picked_before);
+            if next >= order.len() && m.is_empty() && m.held_len() == 0 {
+                break;
+            }
+        }
+        eprintln!("gate {gate}, {per_frame} a frame: {} frames, at most {} sections picked in a frame", frames_used, most);
+        let cols: Vec<(i32, i32)> = order.clone();
+        let t: Vec<f64> = cols.iter().map(|c| first[c] as f64).collect();
+        let d: Vec<f64> = cols.iter().map(|&(x, z)| (x * x + z * z) as f64).collect();
+        (t, d)
+    }
+
+    /// The point of the gate: with it, a fast mesher fills in nearest first (a disc) as vanilla's backlog does; without it the
+    /// picture follows the square spiral of the arrivals. Measured as the rank correlation of the order the columns were
+    /// first compiled in with their distance from the camera, with a mesher that keeps up with the arrivals (unlimited) and
+    /// with vanilla's pace (a few sections a frame, a backlog).
+    #[test]
+    fn the_gate_turns_the_spiral_into_a_disc() {
+        let (t0, d0) = simulate_fill(false, true, 1.0, usize::MAX);
+        let (t1, d1) = simulate_fill(true, true, 1.0, usize::MAX);
+        let (tv, dv) = simulate_fill(false, true, 1.0, 4);
+        let (ts, ds) = simulate_fill(true, true, crate::fill_gate::SLACK, usize::MAX);
+        let (off, on, vanilla) = (spearman(&t0, &d0), spearman(&t1, &d1), spearman(&tv, &dv));
+        let slack = spearman(&ts, &ds);
+        eprintln!("rank correlation of first compile with distance: no gate {off:.3}, gate {on:.3}, gate with the slack {slack:.3}, vanilla pace {vanilla:.3}");
+        assert!(off < 0.95, "the ungated fill follows the spiral ({off})");
+        assert!(on > 0.99, "the gate makes it radial ({on} against {off})");
+        assert!(slack > 0.97 && slack > off + 0.03, "the slack keeps most of it ({slack})");
+        assert!(vanilla > 0.99, "vanilla's backlog is radial ({vanilla})");
     }
 }

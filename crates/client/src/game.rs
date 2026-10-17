@@ -55,6 +55,14 @@ const MESH_GROUP_MS: f64 = 4.0;
 /// How often (ticks) `prune_render_window` runs.
 const PRUNE_TICKS: i32 = 20;
 
+/// Whether the client's half of the performance layer (meshes made ahead, groups of `compileChunks` calls, the fill gate) is on:
+/// the layer is, and `MC_CLIENT_MESH=vanilla` (a measuring aid: the server keeps its layer) is not set.
+#[cfg(feature = "perf-layer")]
+fn client_layer_on() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    mc_core::perf::config().enabled && !*OFF.get_or_init(|| std::env::var("MC_CLIENT_MESH").is_ok_and(|v| v == "vanilla"))
+}
+
 /// The performance layer's meshing scheduler (PERF.md, round 3): how many `compileChunks` calls `compile_dirty` merges
 /// into one parallel group. It tracks the measured wall time per call (an exponential average over groups, kept across
 /// frames) and picks the group so that its predicted wall time fits what is left of the frame's budget. Idle cores make
@@ -1089,7 +1097,14 @@ impl Game {
     /// `while (!compileChunks(camera, false) && renderTimeLimit != 0) { if the time left is < 0 or > 1 s: break }`.
     /// `renderTimeLimit` is 0 with the frame rate at "max" (`fpsLimit` 0: one call a frame), otherwise the end of the
     /// previous frame's world render plus `1e9 / getTargetFrameRate(fpsLimit)` ns.
-    fn update_chunks(&mut self, fps_limit: i32) {
+    fn update_chunks(&mut self, fps_limit: i32, cam: (f64, f64, f64), frustum: &Frustum) {
+        crate::mesh_order_log::camera(self.pos);
+        // the performance layer's fill gate (`fill_gate.rs`): the never-compiled sections that may be compiled now join the queue
+        #[cfg(feature = "perf-layer")]
+        self.release_held(cam, frustum);
+        #[cfg(not(feature = "perf-layer"))]
+        let _ = (cam, frustum);
+        crate::mesh_order_log::queue(self.mesh.len(), self.mesh.held_len());
         // (`GameRenderer.getTargetFrameRate`: 200, 120 for 1 (balanced), 35 for 2 (power saver))
         let target = match fps_limit {
             1 => 120,
@@ -1197,7 +1212,7 @@ impl Game {
         let ahead = false;
         // (with meshes made ahead every `compileChunks` call is its own, as vanilla's: the time limit is checked after each)
         #[cfg(feature = "perf-layer")]
-        let max_group = if mc_core::perf::config().enabled && !ahead { mc_core::perf::config().workers.max(2) } else { 1 };
+        let max_group = if client_layer_on() && !ahead { mc_core::perf::config().workers.max(2) } else { 1 };
         #[cfg(not(feature = "perf-layer"))]
         let max_group = 1;
         let _ = ahead;
@@ -1222,6 +1237,8 @@ impl Game {
                 calls += 1;
             }
             if !take.is_empty() {
+                crate::mesh_order_log::camera(self.pos);
+                crate::mesh_order_log::picked(&take, |k| self.mesh.is_visible(k));
                 let started = std::time::Instant::now();
                 let meshed = self.compile_picked(&take);
                 crate::frame_log::count("#sections", take.len() as u64);
@@ -1269,13 +1286,47 @@ impl Game {
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
     }
 
+    /// The performance layer's fill gate (`fill_gate.rs`): releases the held sections no column still to come sorts before.
+    #[cfg(feature = "perf-layer")]
+    fn release_held(&mut self, cam: (f64, f64, f64), frustum: &Frustum) {
+        let now = std::time::Instant::now();
+        if !self.mesh.gate_busy(now) {
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        let chunks = w.chunk_map();
+        let confirmed = self.mesh.gate_confirmed();
+        // (the window of the render distance, or the radius the server was seen to send, and a ring more)
+        let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(36);
+        let flow = self.mesh.gate_flow(now);
+        let seen = |x: i32, z: i32| {
+            let (x, z) = (x as f64 * 16.0, z as f64 * 16.0);
+            frustum.is_visible(cam, [x - 6.0, -6.0, z - 6.0], [x + 22.0, 262.0, z + 22.0])
+        };
+        let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, |x, z| chunks.contains_key(&(x, z)), seen);
+        if !flow && scan.extent > 0 {
+            self.mesh.gate_confirm(scan.extent);
+        }
+        let limits = crate::fill_gate::Limits { slack: crate::fill_gate::SLACK, ..scan.limits };
+        self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD);
+    }
+
+    /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast`.
+    #[cfg(feature = "perf-layer")]
+    pub(crate) fn start_fill_gate(&mut self) {
+        static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if client_layer_on() && !*FAST.get_or_init(|| std::env::var("MC_FILL_ORDER").is_ok_and(|v| v == "fast")) {
+            self.mesh.set_gate(true);
+        }
+    }
+
     /// The performance layer: makes the workers of `mesh_ahead` on first use (unless `MC_MESH_AHEAD=0` or the layer is
     /// off) and drops what they made for sections marked since. Whether they are on.
     #[cfg(feature = "perf-layer")]
     fn start_mesh_ahead(&mut self) -> bool {
         if self.mesh_ahead.is_none() {
             let cfg = mc_core::perf::config();
-            if !cfg.enabled || std::env::var("MC_MESH_AHEAD").is_ok_and(|v| v == "0") {
+            if !client_layer_on() || std::env::var("MC_MESH_AHEAD").is_ok_and(|v| v == "0") {
                 return false;
             }
             self.mesh_ahead = Some(crate::mesh_ahead::MeshAhead::new(cfg.workers, cfg.jitter));
@@ -1695,7 +1746,7 @@ impl Game {
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
         let frustum = crate::frame_log::span("cull", || self.cull_chunks(cam));
         self.count_render(cam, &frustum);
-        self.update_chunks(ctx.options.fps_limit);
+        self.update_chunks(ctx.options.fps_limit, cam, &frustum);
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
