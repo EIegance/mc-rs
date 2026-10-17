@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bg_fps;
+mod entity_cull;
 mod uncapped;
 mod debug_info;
 mod block_render_table;
@@ -2395,6 +2396,12 @@ fn main() {
         _ => oracle || arg("--do").is_some() || std::env::var("MC_REMOTE_PLAY").is_ok(),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
+    // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it
+    let entity_distance = entity_cull::parse(arg("--entity-distance").as_deref(), std::env::var("MC_ENTITY_DISTANCE").ok().as_deref());
+    entity_cull::set_factor(entity_distance);
+    if entity_distance > 1.0 {
+        eprintln!("[client] entity render distance x{entity_distance} (not vanilla; --entity-distance / MC_ENTITY_DISTANCE)");
+    }
     let uncapped = uncapped::parse(args.iter().any(|a| a == "--uncapped-fps"), std::env::var("MC_UNCAPPED_FPS").ok().as_deref());
     if uncapped {
         eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");

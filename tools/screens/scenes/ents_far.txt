@@ -1,0 +1,26 @@
+# Q20: entity render distance (Entity.shouldRender, the per-kind limits): a dropped item is drawn to 16 blocks, a chicken to 28,
+# a pig to 58, a cow to 66, a zombie to 64, a minecart to 57, an arrow to 320, a ghast to 256. Rows at 10 / 20 / 50 / 70 / 100 blocks.
+world=ents_far
+seed=1
+x=8.5
+y=5.62
+z=8.5
+yaw=0
+pitch=0
+time=6000
+weather=clear
+wait=200
+e1=item 9.5 4.1 18.5 id=1 count=1 age=10 hover=0.5
+e2=item 12.5 4.1 28.5 id=1 count=1 age=20 hover=1.5
+e3=pig 2.5 4.0 58.5 yaw=20
+e4=cow 8.5 4.0 58.5 yaw=-20
+e5=chicken 14.5 4.0 58.5 yaw=30
+e6=arrow 20.5 5.0 58.5
+e7=minecart 26.5 4.0 58.5
+e8=pig 2.5 4.0 78.5 yaw=20
+e9=cow 8.5 4.0 78.5 yaw=-20
+e10=arrow 14.5 5.0 78.5
+e11=zombie 20.5 4.0 78.5
+e12=arrow 8.5 5.0 108.5
+e13=pig 2.5 4.0 108.5 yaw=20
+e14=ghast 20.5 6.0 108.5
