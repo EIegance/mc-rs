@@ -966,6 +966,8 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
             atlas: None,
             atlas_id: 0,
             display_gui: false,
+            camera: v.cam,
+            target: None,
             vehicle: &vehicle,
             map: &map,
             falling: &falling,

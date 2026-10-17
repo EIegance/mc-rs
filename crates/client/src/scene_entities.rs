@@ -458,6 +458,8 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
         }
         if let Some(n) = s.kv.get("cname") {
             l.custom_name = mc_jvm::JString::from(n.as_str());
+        }
+        if s.has("cnamevisible") {
             l.custom_name_visible = s.b("cnamevisible");
         }
     }

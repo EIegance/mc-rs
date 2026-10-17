@@ -176,12 +176,15 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(a) = byte(d, 9) {
         put("stuck", a.to_string());
     }
+    // MobEntity: the custom name (10) and `getCustomNameVisibility` (11, true only for 1)
     if let Some(SyncedValue::Str(n)) = d.get(&10) {
         let n = n.to_string();
         if !n.is_empty() {
             put("cname", n);
-            put("cnamevisible", byte(d, 11).unwrap_or(0).to_string());
         }
+    }
+    if let Some(v) = byte(d, 11) {
+        put("cnamevisible", (v == 1).to_string());
     }
     let age = int(d, 12).unwrap_or(0);
     match kind {
@@ -684,6 +687,13 @@ impl Entities {
                     m.living.health = h;
                 }
                 m.base.on_fire_timer = if byte(&r.data, 0).unwrap_or(0) & 1 != 0 { 1 } else { 0 };
+                // MobEntity: the custom name (10) and its visibility (11)
+                if let Some(SyncedValue::Str(n)) = r.data.get(&10) {
+                    m.living.custom_name = n.clone();
+                }
+                if let Some(v) = byte(&r.data, 11) {
+                    m.living.custom_name_visible = v == 1;
+                }
                 if let Some(w) = m.living.wither.as_mut() {
                     // WitherEntity: the heads' targets (network ids) and the summoning timer
                     w.tracked = [int(&r.data, 17).unwrap_or(0), int(&r.data, 18).unwrap_or(0), int(&r.data, 19).unwrap_or(0)];

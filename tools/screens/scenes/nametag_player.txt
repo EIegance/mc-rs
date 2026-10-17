@@ -1,0 +1,16 @@
+# Q17: players: the one looked at, a sneaking one, one far away, and a player the crosshair is not on
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=player 16.5 4 4.5 yaw=180 name=Notch
+e2=player 19.5 4 4.5 yaw=180 name=Sneaky sneak=1
+e3=player 14.0 4 30.0 yaw=180 name=Far_Away_Player
+e4=player 13.5 4 5.5 yaw=180 name=Beside

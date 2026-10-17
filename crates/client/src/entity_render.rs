@@ -45,6 +45,11 @@ pub struct View<'a> {
     pub atlas_id: u32,
     /// `Minecraft.isDisplayGui()` (not `options.hideGui`): name tags are drawn only then.
     pub display_gui: bool,
+    /// `EntityRenderDispatcher.camera`'s own `x / y / z` (not interpolated): the name tag's distance is measured from it.
+    pub camera: (f64, f64, f64),
+    /// `EntityRenderDispatcher.targetEntity` (`Minecraft.targetEntity`): the id of the living entity the view ray meets; a mob with
+    /// a custom name shows it only then (unless its name is set to be always visible).
+    pub target: Option<u64>,
     /// `(lastBodyYaw, bodyYaw)` of the living entity with this world id (what a rider's body follows).
     pub vehicle: &'a dyn Fn(u64) -> Option<(f32, f32)>,
     /// The block (id, metadata) at a cell: the rails a minecart snaps to.
@@ -543,8 +548,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
                 render_gl::set_lightmap_coords(240.0, 240.0);
             }
-            let custom = m.living.custom_name.to_string_lossy();
-            NAME.with(|n| *n.borrow_mut() = (!custom.is_empty()).then(|| NameInfo { name: custom, show: m.living.custom_name_visible, ..Default::default() }));
+            let name = mob_name_info(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
+            NAME.with(|n| *n.borrow_mut() = Some(name));
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
             // MobRenderer.render: renderRiders draws the lead after the model
             if let Some(h) = m.living.leashed.then_some(m.living.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
@@ -552,7 +557,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             }
         }
         Entity::Bat(b) => {
-            NAME.with(|n| *n.borrow_mut() = None);
+            let name = mob_name_info(&b.living, &b.base, "Bat", v.target);
+            NAME.with(|n| *n.borrow_mut() = Some(name));
             render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default())
         }
         Entity::Player(pl) => {
@@ -2009,7 +2015,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     // LivingEntityRenderer.render ends with renderNameTag(entity, dx, dy, dz) (the adjusted dy)
     if let Some(info) = NAME.with(|n| n.borrow().clone()) {
         if info.show && v.display_gui && !base.invisible && base.rider.is_none() {
-            render_name_tag(ctx, base, &info.name, (d.0, dy, d.2), v);
+            render_name_tag(ctx, base, l.sleeping, &info.name, (d.0, dy, d.2), v);
         }
     }
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -2088,18 +2094,15 @@ fn strip_formatting(s: &str) -> String {
 
 /// `LivingEntityRenderer.renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is a dim one (32 blocks, drawn without
 /// depth), anything else's is the white one seen through walls (64 blocks) over the dim one.
-fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, name: &str, d: (f64, f64, f64), v: &View) {
-    let scale = 0.016666668f32 * 1.6f32;
-    let (dx, dy, dz) = (e.x - v.cam.0, e.y - v.cam.1, e.z - v.cam.2);
-    let dist = dx * dx + dy * dy + dz * dz;
-    let range = if e.sneaking { 32.0f32 } else { 64.0f32 };
-    if dist >= (range * range) as f64 {
-        return;
-    }
+fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d: (f64, f64, f64), v: &View) {
+    // `entity.squaredDistanceTo(dispatcher.camera)`: the entity's and the camera entity's own places
+    let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
+    let Some(plan) = name_tag_plan(e.sneaking, sleeping, e.height, d, dx * dx + dy * dy + dz * dz) else { return };
+    let scale = plan.scale;
     let w = ctx.font.width(name);
     unsafe {
         gl::PushMatrix();
-        gl::Translatef(d.0 as f32 + 0.0, d.1 as f32 + e.height + 0.5, d.2 as f32);
+        gl::Translatef(plan.translate.0, plan.translate.1, plan.translate.2);
         gl::Normal3f(0.0, 1.0, 0.0);
         gl::Rotatef(-v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(v.pitch, 1.0, 0.0, 0.0);
@@ -2144,6 +2147,37 @@ fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, name: &str, d: (f64, f64, f64)
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
         gl::PopMatrix();
     }
+}
+
+/// Where a name tag hangs and how big it is: `renderNameTag`'s distance test and `glTranslatef(dx + 0, dy + height + 0.5, dz)` /
+/// `glScalef(-s, -s, s)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NameTagPlan {
+    translate: (f32, f32, f32),
+    scale: f32,
+    /// The sneaking tag: only the dim text (no white text through walls).
+    dim: bool,
+}
+
+/// `renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is drawn within 32 blocks, any other's within 64 (squared distance
+/// to the camera entity `squared`; a sleeper's not-sneaking tag is 1.5 lower). None: out of range.
+fn name_tag_plan(sneaking: bool, sleeping: bool, height: f32, d: (f64, f64, f64), squared: f64) -> Option<NameTagPlan> {
+    let scale = 0.016666668f32 * 1.6f32;
+    let range = if sneaking { 32.0f32 } else { 64.0f32 };
+    if squared >= (range * range) as f64 {
+        return None;
+    }
+    let dy = if sleeping && !sneaking { d.1 - 1.5 } else { d.1 };
+    Some(NameTagPlan { translate: (d.0 as f32 + 0.0, dy as f32 + height + 0.5, d.2 as f32), scale, dim: sneaking })
+}
+
+/// `MobRenderer.shouldRenderNameTag`'s mob half and `MobEntity.getName()`: the tag is shown when the custom name is set to be
+/// always visible (`shouldShowNameTag`, even without a name: the kind's own name is shown), or the mob has a custom name and is
+/// the entity under the crosshair (`entity == dispatcher.targetEntity`).
+fn mob_name_info(l: &LivingBase, b: &EntityBase, kind_name: &str, target: Option<u64>) -> NameInfo {
+    let has_custom = !l.custom_name.is_empty();
+    let name = if has_custom { l.custom_name.to_string_lossy() } else { kind_name.to_string() };
+    NameInfo { name, show: l.custom_name_visible || (has_custom && target == Some(b.id)), ..Default::default() }
 }
 
 /// The dark plate behind a name tag: `(-w - 1, -1 + shift)` to `(w + 1, 8 + shift)`, black at a quarter alpha.
@@ -3060,6 +3094,66 @@ fn fireball_scale(small: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mob_with(name: &str, visible: bool) -> (mc_core::entity::Entity, u64) {
+        let mut e = crate::scene_entities::build(&["pig 0 4 0".to_string()]).remove(0);
+        let id = 7;
+        e.base_mut().id = id;
+        if let mc_core::entity::Entity::PathMob(m) = &mut e {
+            m.living.custom_name = mc_jvm::JString::from(name);
+            m.living.custom_name_visible = visible;
+        }
+        (e, id)
+    }
+
+    fn info(e: &mc_core::entity::Entity, target: Option<u64>) -> NameInfo {
+        let mc_core::entity::Entity::PathMob(m) = e else { panic!("a mob") };
+        mob_name_info(&m.living, &m.base, "Pig", target)
+    }
+
+    #[test]
+    fn a_named_mob_shows_its_name_only_when_looked_at() {
+        let (e, id) = mob_with("Bessie", false);
+        assert!(!info(&e, None).show, "nobody looks at it");
+        assert!(!info(&e, Some(id + 1)).show, "another entity is looked at");
+        let i = info(&e, Some(id));
+        assert!(i.show && i.name == "Bessie", "the crosshair is on it");
+    }
+
+    #[test]
+    fn a_mob_with_the_visible_flag_always_shows_its_name() {
+        let (e, id) = mob_with("Bessie", true);
+        assert!(info(&e, None).show);
+        assert!(info(&e, Some(id)).show);
+    }
+
+    #[test]
+    fn an_unnamed_mob_shows_its_kind_only_with_the_visible_flag() {
+        let (e, id) = mob_with("", false);
+        assert!(!info(&e, Some(id)).show, "no custom name: looking at it shows nothing");
+        let (e, _) = mob_with("", true);
+        let i = info(&e, None);
+        assert!(i.show && i.name == "Pig", "`getName()` of a mob without a custom name is its kind's");
+    }
+
+    #[test]
+    fn a_name_tag_hangs_half_a_block_over_the_head_and_scales_by_1_6_over_60() {
+        let p = name_tag_plan(false, false, 1.8, (1.0, 2.0, 3.0), 100.0).expect("in range");
+        assert_eq!(p.translate, (1.0, 2.0f32 + 1.8 + 0.5, 3.0));
+        assert_eq!(p.scale, 0.016666668f32 * 1.6f32);
+        assert!(!p.dim);
+        // a sleeper's tag is 1.5 lower, a sneaker's is not
+        assert_eq!(name_tag_plan(false, true, 1.8, (1.0, 2.0, 3.0), 100.0).expect("in range").translate.1, 2.0f32 - 1.5 + 1.8 + 0.5);
+        assert_eq!(name_tag_plan(true, true, 1.8, (1.0, 2.0, 3.0), 100.0).expect("in range").translate.1, 2.0f32 + 1.8 + 0.5);
+    }
+
+    #[test]
+    fn the_name_tag_range_is_64_blocks_and_32_when_sneaking() {
+        assert!(name_tag_plan(false, false, 1.0, (0.0, 0.0, 0.0), 63.9 * 63.9).is_some());
+        assert!(name_tag_plan(false, false, 1.0, (0.0, 0.0, 0.0), 64.0 * 64.0).is_none());
+        assert!(name_tag_plan(true, false, 1.0, (0.0, 0.0, 0.0), 31.9 * 31.9).is_some_and(|p| p.dim));
+        assert!(name_tag_plan(true, false, 1.0, (0.0, 0.0, 0.0), 32.0 * 32.0).is_none());
+    }
 
     #[test]
     fn fireball_scales() {
