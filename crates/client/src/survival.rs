@@ -146,7 +146,7 @@ mod tests {
     /// the value before the tick; the camera swirl and the overlay's alpha follow from it.
     #[test]
     fn portal_time_rises_in_a_portal_and_falls_out_of_it() {
-        use crate::game::{portal_overlay_alpha, portal_wobble};
+        use crate::game::{portal_overlay_alpha, portal_overlay_shown, portal_wobble};
         let mut w = plateau();
         let mut b = body(&mut w, 64.0);
         let mut walk = WalkClient::default();
@@ -196,6 +196,9 @@ mod tests {
         assert_eq!(portal_overlay_alpha(0.5), 0.5f32 * 0.5f32 * 0.5f32 * 0.5f32 * 0.8f32 + 0.2f32);
         assert_eq!(portal_overlay_alpha(1.0), 1.0);
         assert_eq!(portal_overlay_alpha(0.0), 0.2f32);
+        assert!(portal_overlay_shown(0.01, false));
+        assert!(!portal_overlay_shown(0.0, false));
+        assert!(!portal_overlay_shown(0.5, true), "no purple overlay under nausea");
     }
 
     /// A nausea of more than 60 ticks lifts `portalTime` by 0.006666667 a tick (to 1), whatever the portal; at 60 it falls again.
@@ -212,8 +215,11 @@ mod tests {
         tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
         assert_eq!(walk.portal_time, 0.006666667f32 + 0.006666667f32);
         // (the body ticks the effect down: 62, 61 counted, 60 does not count)
+        // `portalCooldown--` of the same step
+        b.base.portal_cooldown = 5;
         tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
         assert_eq!(walk.portal_time, (0.006666667f32 + 0.006666667f32 - 0.05f32).max(0.0));
+        assert_eq!(b.base.portal_cooldown, 4);
     }
 
     /// The real thing: a body walking into a nether portal block gets `inPortal` from `PortalBlock.onEntityCollision` in its own move.

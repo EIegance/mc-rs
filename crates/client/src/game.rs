@@ -2804,7 +2804,7 @@ impl Game {
         // (`GameGui.render`: not while the nausea of a potion is on - its own swirl is the picture then)
         let portal = self.walk.last_portal_time + (self.walk.portal_time - self.walk.last_portal_time) * partial;
         let nauseous = self.body.as_ref().is_some_and(|b| b.living.has_effect(mc_core::world::effects::NAUSEA));
-        if !nauseous && portal > 0.0 {
+        if portal_overlay_shown(portal, nauseous) {
             self.render_portal_overlay(ctx, portal, width, height);
         }
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -3248,6 +3248,11 @@ pub fn portal_wobble(portal: f32, ticks: f32, partial: f32, nausea: bool) -> (f3
     let mut var6 = 5.0f32 / (portal * portal + 5.0f32) - portal * 0.04f32;
     var6 *= var6;
     ((ticks + partial) * speed, 1.0f32 / var6)
+}
+
+/// `GameGui.render`: the overlay is drawn when `!hasStatusEffect(NAUSEA)` and the interpolated `portalTime` is above 0.
+pub fn portal_overlay_shown(portal: f32, nausea: bool) -> bool {
+    !nausea && portal > 0.0f32
 }
 
 /// `GameGui.renderPortalOverlay`'s alpha: `f^4 * 0.8 + 0.2` below 1, else `f`.
