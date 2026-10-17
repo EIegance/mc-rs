@@ -1,0 +1,21 @@
+# C1: mobs round the corner of wall A: half hidden, half in view
+world=occl
+seed=1
+x=40.0
+y=5.62
+z=4.0
+yaw=-33
+pitch=3
+time=6000
+weather=clear
+wait=200
+e1=pig 46.0 4 18 yaw=180
+e2=cow 47.5 4 18 yaw=180
+e3=zombie 48.5 4 18 yaw=180
+e4=spider 49.5 4 18 yaw=180
+e5=creeper 50.5 4 18 yaw=180
+e6=skeleton 51.5 4 18 yaw=180
+e7=pig 52.5 4 18 yaw=180
+e8=item 47.0 4.1 15 id=264 count=1 age=10 hover=0.3
+e9=xporb 48.0 4.3 15 xp=3
+e10=sheep 45.0 4 16.5 yaw=180

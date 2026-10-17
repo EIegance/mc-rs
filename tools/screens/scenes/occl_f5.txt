@@ -1,0 +1,18 @@
+# C1: third person (F5) with the camera against wall A, mobs on both sides of it
+world=occl
+seed=1
+x=20.5
+y=5.62
+z=15.5
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=200
+view=1
+e1=zombie 20.5 4 6 yaw=0
+e2=pig 17.0 4 7 yaw=0
+e3=creeper 24.0 4 5 yaw=0
+e4=villager 21.5 4 18 yaw=180
+e5=cow 18.0 4 19 yaw=180
+e6=item 20.0 4.1 8 id=264 count=1 age=10 hover=0.3

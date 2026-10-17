@@ -1,0 +1,16 @@
+# C1: named mobs behind wall A: their tags show through the wall
+world=occl
+seed=1
+x=20.5
+y=5.62
+z=3.0
+yaw=0
+pitch=0
+time=6000
+weather=clear
+wait=200
+nametags=1
+e1=pig 14.5 4 17 yaw=180 cname=Wilbur cnamevisible=1
+e2=zombie 24.0 4 18 yaw=180 cname=Grumm cnamevisible=1
+e3=cow 28.0 4 17 yaw=180 cname=Templeton
+e4=creeper 18.0 4 19 yaw=180

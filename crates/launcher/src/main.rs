@@ -294,6 +294,8 @@ impl eframe::App for App {
                     ui.add(egui::Slider::new(&mut self.settings.entity_distance_percent, game::ENTITY_DISTANCE_RANGE).suffix(" %"))
                         .on_hover_text("100 % is vanilla: the original draws a dropped item within 16 blocks, a pig within 58 and a chest within 64. Higher stretches every such limit (not vanilla; --entity-distance). Takes effect at the next start.");
                 });
+                ui.checkbox(&mut self.settings.occlusion_culling, "Occlusion culling (invisible-only)")
+                    .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
                     .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");

@@ -1,0 +1,25 @@
+# C1: mobs behind glass, leaves, fences, a slab, stairs, iron bars and a pane (all must be drawn)
+world=occl
+seed=1
+x=19.5
+y=5.62
+z=24.0
+yaw=0
+pitch=6
+time=6000
+weather=clear
+wait=200
+e1=zombie 10.5 4 34.5 yaw=180
+e2=pig 13.5 4 34.5 yaw=180
+e3=creeper 16.5 4 34.5 yaw=180
+e4=cow 19.5 4 34.5 yaw=180
+e5=skeleton 22.5 4 34.5 yaw=180
+e6=sheep 25.5 4 34.5 yaw=180
+e7=villager 28.5 4 34.5 yaw=180
+e8=item 10.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e9=item 13.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e10=item 16.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e11=item 19.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e12=item 22.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e13=item 25.5 4.1 36 id=264 count=1 age=10 hover=0.3
+e14=item 28.5 4.1 36 id=264 count=1 age=10 hover=0.3

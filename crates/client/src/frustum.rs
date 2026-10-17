@@ -7,6 +7,8 @@ use render_gl::gl;
 #[derive(Clone, Copy, Debug)]
 pub struct Frustum {
     planes: [[f32; 4]; 6],
+    /// The model-view matrix the planes were made with (the camera's; `occlusion` takes the eye from it).
+    model: [f32; 16],
 }
 
 impl Frustum {
@@ -35,7 +37,12 @@ impl Frustum {
             }
             planes[i] = v;
         }
-        Self { planes }
+        Self { planes, model: *model }
+    }
+
+    /// The model-view matrix the planes were made with.
+    pub fn model(&self) -> &[f32; 16] {
+        &self.model
     }
 
     /// `FrustumData.contains`: false when all eight corners are behind one plane. Boxes are relative to the camera.
