@@ -193,6 +193,16 @@ const X_OFFSET: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const Y_OFFSET: [i32; 6] = [-1, 1, 0, 0, 0, 0];
 const Z_OFFSET: [i32; 6] = [0, 0, -1, 1, 0, 0];
 
+/// `((PistonBaseBlock)movedBlock).getTopSprite()` / `PistonBaseBlock.pistonTopSprite`: the sticky base (29) has the sticky top, the
+/// plain base (33) the normal one. (The moving base's own sprite name, used as the head's forced sprite and its top face.)
+pub(crate) fn piston_top_sprite_name(base: i32) -> &'static str {
+    if base == 29 {
+        "piston_top_sticky"
+    } else {
+        "piston_top_normal"
+    }
+}
+
 /// `MovingBlockRenderer.render` (the piston's moving block): the block it moves through the block renderer, with every face, shifted
 /// by the progress of the move; a retracting base is its head (short for the first half) and the extended base.
 fn render_moving_block(v: &View, m: &mc_core::block_entity::MovingRef, d: (f64, f64, f64)) {
@@ -230,7 +240,7 @@ fn render_moving_block(v: &View, m: &mc_core::block_entity::MovingRef, d: (f64, 
         r.render_piston_head(id, x, y, z, false);
     } else if m.source && !m.extending {
         // (the base's top sprite is on the head's front face)
-        let top = t.atlas.sprite(if id == 33 { "piston_top_sticky" } else { "piston_top_normal" });
+        let top = t.atlas.sprite(piston_top_sprite_name(id));
         r.set_piston_head_forced_sprite(Some(top));
         r.render_piston_head(34, x, y, z, progress < 0.5);
         r.set_piston_head_forced_sprite(None);

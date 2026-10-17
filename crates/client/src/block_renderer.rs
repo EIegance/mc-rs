@@ -477,8 +477,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         if (id == 29 || id == 33) && self.moving_piston_base {
             // PistonBaseBlock.getSprite: the open face shows the inner sprite when the metadata says extended or the block's bounds are
             // not the whole cube (a base drawn extended while it moves)
-            let (facing, sticky) = (meta & 7, id == 33);
-            let top = if sticky { "piston_top_sticky" } else { "piston_top_normal" };
+            let facing = meta & 7;
+            let top = crate::block_entity_render::piston_top_sprite_name(id);
             if facing > 5 {
                 return self.atlas.sprite(top);
             }
@@ -3005,5 +3005,27 @@ pub fn height_loss(mut state: i32) -> f32 {
         state = 0;
     }
     (state + 1) as f32 / 9.0
+}
+
+#[cfg(test)]
+mod piston_sprite_tests {
+    use super::*;
+
+    /// `PistonHeadBlock.getSprite` with no forced sprite: the front face shows the sticky top when metadata bit 8 is set, the normal
+    /// top otherwise (the moving head of a retracting piston is drawn this way when it is the short head, `progress < 0.5`).
+    #[test]
+    fn a_plain_piston_head_has_the_normal_top_and_a_sticky_one_the_sticky_top() {
+        let front = 1; // facing up: the front face is 1
+        assert_eq!(info(34).and_then(|b| b.sprite(front, 1)), Some("piston_top_normal"));
+        assert_eq!(info(34).and_then(|b| b.sprite(front, 1 | 8)), Some("piston_top_sticky"));
+    }
+
+    /// The moving base's top (`PistonBaseBlock.getTopSprite`, the head's forced sprite): the sticky base 29 has the sticky top, the
+    /// plain base 33 the normal one. The retracting regular piston's head must not carry the sticky texture.
+    #[test]
+    fn the_moving_base_top_follows_the_base_stickiness() {
+        assert_eq!(crate::block_entity_render::piston_top_sprite_name(29), "piston_top_sticky");
+        assert_eq!(crate::block_entity_render::piston_top_sprite_name(33), "piston_top_normal");
+    }
 }
 
