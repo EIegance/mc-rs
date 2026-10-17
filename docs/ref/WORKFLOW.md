@@ -65,6 +65,13 @@ When the coordinator's context passes ~250k tokens and no agent or background co
 prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." Tell the user in one line.
 
 ## Lessons (2026-10-15/16 overnight run)
+- 2026-10-17: agents must never run `remote.py verify` (one shared ~/mcwt/verify dir: a concurrent run corrupted the
+  coordinator's land verify); they lint with `remote.py clippy --vm gcp`. verify.py prints only the tail of clippy's
+  output: when it shows only "could not compile", run clippy on the VM with `--message-format short`.
+- 2026-10-17: a land that fails at verify skips the VM cleanup: delete those agents' `~/mcwt/target-s-agent-*` by hand;
+  mutation targets (`target1..4`) piled up on the Oracle VM too. Check both VMs' disk at every heartbeat.
+- 2026-10-17: the vanilla CLIENT plays no sound through `World.playSound(entity, ...)` / the 6-arg `playSound`
+  (`WorldRenderer.playSound` is empty): only the 7-arg ClientWorld.playSound and the local player's override make noise.
 - Logs of the coordinator's background commands go to `U:/mcwt/reports/coord-<name>.txt`, never `%TEMP%`
   (Windows cleaned Temp mid-run and the land logs vanished; `land.py`'s own log is in `U:/mcwt/reports/land-*.log`).
 - The coordinator never `cd`s into an agent worktree (it moves the session's working directory): use `git -C <path>`

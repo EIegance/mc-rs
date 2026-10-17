@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-10-17 00:00-08:10 UTC coordinator (unattended from 05:20)
+Landed: P6b (client placement precheck; vanilla server accepts own cells), P26 client orb tick, 1.2b packet queue, M2, P24,
+P11 book screen, P2+P3, P13 + P13b entity portals, item 8 client mob ticks, P27 client relight, 1.7 sandbox deleted,
+S2 client-only sounds silenced, Q7 potion names, Q3+Q4 block-entity ghosts + chest lids, Q1 wolf / cave spider crashes,
+Q2 dimension-change client fixes. New: remote.py clippy; deny rule fix (targets.rs was hidden). Playtest 3 -> Q1-Q23.
+
 > **Handing over? Start with `docs/HANDOFF.md`**: current state, how the oracle works (original jars only),
 > conventions, and the detailed next steps.
 
