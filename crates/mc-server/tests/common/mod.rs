@@ -457,7 +457,7 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
         41 => w.new_boat(x, y, z),
         42 => w.new_minecart(0, x, y, z),
         // 43 chest cart (`extra` 1: stacks of 5 cobblestone in slot 0 and 2 diamonds in slot 13), 44 furnace, 45 TNT, 46 hopper
-        43 | 44 | 45 | 46 => {
+        43..=46 => {
             let mut c = w.new_minecart(match kind { 43 => 1, 44 => 2, 45 => 3, _ => 5 }, x, y, z);
             if let (43, 1, Entity::Minecart(m)) = (kind, extra, &mut c) {
                 m.items[0] = Some(mc_core::item::ItemStack::new(4, 5, 0));
