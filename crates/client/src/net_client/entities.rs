@@ -231,8 +231,11 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
         "slime" | "magmacube" => put("size", byte(d, 16).unwrap_or(1).to_string()),
         "enderman" => {
             put("block", byte(d, 16).unwrap_or(0).to_string());
+            put("blockmeta", byte(d, 17).unwrap_or(0).to_string());
             put("angry", ((byte(d, 18).unwrap_or(0) != 0) as i32).to_string());
         }
+        // SpiderEntity.isClimbingWall: data 16, bit 0 (`isClimbing()` of the client's physics)
+        "spider" | "cavespider" => put("climbing", (byte(d, 16).unwrap_or(0) & 1).to_string()),
         "ghast" => put("charging", byte(d, 16).unwrap_or(0).to_string()),
         "blaze" => put("fire", (byte(d, 16).unwrap_or(0) & 1).to_string()),
         "villager" => {
@@ -573,6 +576,13 @@ impl Entities {
                 (t.wet, t.shaking, t.shake_progress, t.last_shake_progress, t.head_roll, t.last_head_roll) =
                     (o.wet, o.shaking, o.shake_progress, o.last_shake_progress, o.head_roll, o.last_head_roll);
                 new.eat_grass_timer = old.eat_grass_timer;
+                // (the ambient sound's timer, and a horse's rearing counter and animation progresses: only its own tick knows them)
+                new.mob.ambient_sound_delay = old.mob.ambient_sound_delay;
+                if let (Some(n), Some(o)) = (new.living.horse.as_mut(), old.living.horse.as_ref()) {
+                    (n.rear_counter, n.cooldown, n.angry_anim, n.last_angry_anim) = (o.rear_counter, o.cooldown, o.angry_anim, o.last_angry_anim);
+                    (n.grass_anim, n.last_grass_anim, n.eating_anim, n.last_eating_anim, n.anim_driven) =
+                        (o.grass_anim, o.last_grass_anim, o.eating_anim, o.last_eating_anim, o.anim_driven);
+                }
                 (new.vil.golem_attack_ticks, new.vil.golem_looking_ticks) = (old.vil.golem_attack_ticks, old.vil.golem_looking_ticks);
             }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
@@ -1131,7 +1141,6 @@ impl Entities {
         match event {
             // LivingEntity.doEvent(2 | 3): the hurt flash and the sound (the server plays its own as well), the death sound
             2 | 3 => {
-                let b = r.entity.base().clone();
                 if let Some(l) = living_of(&mut r.entity) {
                     if event == 2 {
                         l.walk_animation_speed = 1.5;
@@ -1142,7 +1151,7 @@ impl Entities {
                     } else {
                         l.health = 0.0;
                     }
-                    self.sounds.extend(World::client_status_sound(&b, l, event == 3));
+                    World::client_status_sound(l, event == 3);
                 }
             }
             // WolfEntity.doEvent(8): the shaking starts
@@ -1166,12 +1175,11 @@ impl Entities {
             }
             // IronGolemEntity.doEvent(4 | 11): the swing of the arms (with the throw sound), the rose offered to a villager
             4 | 11 => {
-                let b = r.entity.base().clone();
                 if let Entity::PathMob(m) = &mut r.entity {
                     if m.kind == mc_core::entity::MobKind::IronGolem {
                         if event == 4 {
                             m.vil.golem_attack_ticks = 10;
-                            self.sounds.push(mc_core::world::client_mobs::ClientSound { name: "mob.irongolem.throw", pos: (b.x, b.y - b.eye_height as f64, b.z), volume: 1.0, pitch: 1.0 });
+                            // (`playSound("mob.irongolem.throw")` is silent on a client)
                         } else {
                             m.vil.golem_looking_ticks = 400;
                         }
@@ -1444,6 +1452,10 @@ impl Entities {
                 particles.extend(out.particles);
                 *steps = lerp.steps;
                 mob_ticked = true;
+                // an enderman's `setAngry` on this side is the client's own `DataWatcher` entry (a rebuild from the data keeps it)
+                if m.kind == mc_core::entity::MobKind::Enderman {
+                    r.data.insert(18, SyncedValue::Byte(m.living.ender_angry as i8));
+                }
             }
             // a bat: the physics of any mob, then its roost
             if let Entity::Bat(b) = &mut *e {
@@ -1522,11 +1534,7 @@ impl Entities {
             if let (Entity::PathMob(m), "creeper") = (&mut *e, r.kind.as_str()) {
                 // CreeperEntity.onUpdate: the fuse runs with the state, 30 ticks at most
                 let state = r.creeper_state;
-                if state > 0 && m.living.creeper_fuse.is_none() && m.living.is_alive(&m.base) {
-                    // the hiss when the fuse starts (`playSound("random.fuse", 1.0F, 0.5F)`)
-                    let b = &m.base;
-                    sounds.push(mc_core::world::client_mobs::ClientSound { name: "random.fuse", pos: (b.x, b.y - b.eye_height as f64, b.z), volume: 1.0, pitch: 0.5 });
-                }
+                // (the hiss when the fuse starts, `playSound("random.fuse", 1.0F, 0.5F)`, is silent on a client; the server's is heard)
                 let mut fuse = m.living.creeper_fuse.unwrap_or(0) + state;
                 fuse = fuse.clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
@@ -2225,7 +2233,7 @@ mod tests {
             e.tick(&mut w);
         }
         let names = sound_names(&mut e);
-        assert!(names.contains(&"damage.fallsmall"), "the landing: {names:?}");
+        assert!(names.is_empty(), "`Entity.playSound` is silent on a client (the server's packet is heard): {names:?}");
         let hp = match &e.map[&5].entity {
             Entity::PathMob(m) => m.living.health,
             _ => unreachable!(),
@@ -2239,7 +2247,8 @@ mod tests {
             e.tick(&mut w);
         }
         let names = sound_names(&mut e);
-        assert!(names.contains(&"mob.zombie.step"), "walking steps: {names:?}");
+        assert!(names.is_empty(), "the step sounds are silent too: {names:?}");
+        assert!(e.map[&5].entity.base().x > 8.5, "(it walked)");
     }
 
     /// `Entity.checkWaterCollisions` on a client: entering water splashes - the sound and the bubbles and the spray.
@@ -2261,7 +2270,7 @@ mod tests {
             particles.extend(e.tick(&mut w));
         }
         let names = sound_names(&mut e);
-        assert!(names.contains(&"liquid.splash"), "the splash: {names:?}");
+        assert!(names.is_empty(), "the splash sound is `playSound(entity ...)`: silent: {names:?}");
         assert!(particles.iter().any(|p| p.name == "bubble"), "bubbles");
         assert!(particles.iter().any(|p| p.name == "splash"), "spray");
     }
@@ -2309,7 +2318,7 @@ mod tests {
         for _ in 0..400 {
             e.tick(&mut w);
         }
-        assert!(sound_names(&mut e).contains(&"fire.fire"), "the crackle");
+        assert!(sound_names(&mut e).is_empty(), "the crackle is the 6-argument `World.playSound`: silent on a client");
     }
 
     /// `WolfEntity.doEvent(8)` and `tick`: the shake starts at the status, plays its sound, sprays after 0.4, ends at 2.0; a begging wolf
@@ -2327,7 +2336,7 @@ mod tests {
             let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
             max_progress = max_progress.max(m.tame.shake_progress);
         }
-        assert!(sound_names(&mut e).contains(&"mob.wolf.shake"));
+        assert!(sound_names(&mut e).is_empty(), "`playSound(entity ...)`: silent");
         assert!(spray > 0, "the spray");
         assert!(max_progress > 1.0, "{max_progress}");
         // begging: synced data 19
@@ -2349,12 +2358,12 @@ mod tests {
         let mut e = Entities::new();
         assert!(e.add_mob(5, 54, (8 * 32, 8 * 32, 8 * 32), 0, 0, 0, &None));
         e.event(5, 2);
-        assert_eq!(sound_names(&mut e), vec!["mob.zombie.hurt"]);
+        assert!(sound_names(&mut e).is_empty(), "silent on a client: the server's packet is heard");
         e.event(5, 3);
-        assert_eq!(sound_names(&mut e), vec!["mob.zombie.death"]);
+        assert!(sound_names(&mut e).is_empty());
         assert!(e.add_mob(6, 99, (8 * 32, 8 * 32, 8 * 32), 0, 0, 0, &None));
         e.event(6, 4);
-        assert_eq!(sound_names(&mut e), vec!["mob.irongolem.throw"]);
+        assert!(sound_names(&mut e).is_empty());
         let Entity::PathMob(m) = &e.map[&6].entity else { unreachable!() };
         assert_eq!(m.vil.golem_attack_ticks, 10);
         e.event(6, 11);

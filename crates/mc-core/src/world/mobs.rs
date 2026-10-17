@@ -1335,12 +1335,12 @@ impl World {
     /// `Entity.playSound(name, volume, pitch)` of a mob: `World.playSound(entity, ...)`, heard by every player.
     /// A player's own sounds (`PlayerEntity.playSound`: `World.playSound(PlayerEntity, ...)`) go to the others only.
     pub(super) fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
-        let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
         if self.remote_mob_move {
-            // a client plays the sounds of the mobs it ticks itself
-            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
+            // a client's `World.playSound(entity, ...)` only calls the event listeners, and `WorldRenderer.playSound(String, ...)` is empty:
+            // what is heard is the server's packet 62 (only `ClientWorld.playSound(..., ignoreDistance)` makes noise)
             return;
         }
+        let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
         let except = self.player_ids.contains(&e.id).then_some(e.network_id);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });
     }
@@ -1677,6 +1677,8 @@ impl World {
         if !c.living.has_ambient_sound {
             return;
         }
+        // (a client's horse: `setEating` and `updateAnger` are `!isMultiplayer`, the draws are not)
+        let horse_before = if self.remote_mob_move { c.living.horse.clone() } else { None };
         let (name, volume) = match c.kind {
             MobKind::Pig => ("mob.pig.say", 1.0f32),
             MobKind::Cow | MobKind::MushroomCow => ("mob.cow.say", 0.4f32),
@@ -1703,6 +1705,13 @@ impl World {
         };
         let pitch = (c.living.random.next_float() - c.living.random.next_float()) * 0.2f32 + if c.living.baby { 1.5f32 } else { 1.0f32 };
         let (x, y, z) = (c.base.x, c.base.y - c.base.eye_height as f64, c.base.z);
+        if horse_before.is_some() {
+            c.living.horse = horse_before;
+        }
+        if self.remote_mob_move {
+            // silent on a client (`playLivingSound` -> `World.playSound(entity, ...)`: its listener is empty); the draws above are made
+            return;
+        }
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
     }
 
@@ -2601,7 +2610,7 @@ impl World {
             self.wolf_tick_tail(&mut c.base, &mut c.living, &mut c.tame);
         }
         if c.kind == MobKind::Horse {
-            Self::horse_tick_tail(&mut c.living);
+            Self::horse_tick_tail(&mut c.living, false);
         }
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(1) from the end portal block it touched in its move: the mob as it is now goes over

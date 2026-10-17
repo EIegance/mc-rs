@@ -120,8 +120,9 @@ impl World {
         assert!(!(bred && age < 0), "a bred foal looking for its parent is not ported");
     }
 
-    /// `HorseBaseEntity.tick` after `super.tick()`.
-    pub(super) fn horse_tick_tail(l: &mut LivingBase) {
+    /// `HorseBaseEntity.tick` after `super.tick()`. `multiplayer`: a client's copy (`world.isMultiplayer`): the rearing timer
+    /// (`angryTicks`) is the server's and does not count there.
+    pub(super) fn horse_tick_tail(l: &mut LivingBase, multiplayer: bool) {
         let h = l.horse.as_mut().expect("a horse");
         if h.eating_ticks > 0 {
             h.eating_ticks += 1;
@@ -130,7 +131,7 @@ impl World {
                 h.set_flag(128, false);
             }
         }
-        if h.angry_ticks > 0 {
+        if !multiplayer && h.angry_ticks > 0 {
             h.angry_ticks += 1;
             if h.angry_ticks > 20 {
                 h.angry_ticks = 0;
@@ -149,20 +150,7 @@ impl World {
                 h.cooldown = 0;
             }
         }
-        // the angry animation (the rider is moved by it); not angry: the jump flag falls
-        h.last_angry_anim = h.angry_anim;
-        if h.flag(64) {
-            h.angry_anim += (1.0f32 - h.angry_anim) * 0.4f32 + 0.05f32;
-            if h.angry_anim > 1.0f32 {
-                h.angry_anim = 1.0f32;
-            }
-        } else {
-            h.jumping = false;
-            h.angry_anim += (0.8f32 * h.angry_anim * h.angry_anim * h.angry_anim - h.angry_anim) * 0.6f32 - 0.05f32;
-            if h.angry_anim < 0.0f32 {
-                h.angry_anim = 0.0f32;
-            }
-        }
+        h.step_animations();
     }
 
     /// `HorseBaseEntity.takeFallDamage(distance)`.

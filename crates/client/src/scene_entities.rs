@@ -540,8 +540,11 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             }
             MobKind::Enderman => {
                 m.ender.carried_block = s.i("block", 0);
+                m.ender.carried_meta = s.i("blockmeta", 0);
                 m.living.ender_angry = s.b("angry");
             }
+            // SpiderEntity.isClimbingWall (synced data 16, bit 0)
+            MobKind::Spider | MobKind::CaveSpider => m.living.climbing_wall = s.b("climbing"),
             MobKind::Ghast => m.ghast.charging = s.b("charging") as i8,
             MobKind::Blaze => m.blaze.fire_active = s.b("fire"),
             MobKind::Villager => m.vil.profession = s.i("profession", 0),

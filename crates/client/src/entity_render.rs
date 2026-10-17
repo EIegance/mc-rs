@@ -480,7 +480,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     (Kind::Squid { tentacle: lerp(0), pitch: lerp(1), roll: lerp(2) }, false)
                 }
                 MobKind::Slime => (Kind::Slime { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
-                MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, angry: m.living.ender_angry }, false),
+                MobKind::Enderman => (Kind::Enderman { block: m.ender.carried_block, meta: m.ender.carried_meta, angry: m.living.ender_angry }, false),
                 MobKind::MushroomCow => (Kind::Mooshroom, m.age < 0),
                 MobKind::Wolf => {
                     let t = &m.tame;
@@ -509,7 +509,13 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 }
                 MobKind::Horse => {
                     let hs = m.living.horse.clone().unwrap_or_default();
-                    let (grass0, grass, angry, eating) = horse_progress(m.base.id, m.base.ticks, &hs, v.partial);
+                    // (a mob of a server game: its own tick stepped the progresses; any other horse derives them from the tick counter)
+                    let (grass0, grass, angry, eating) = if hs.anim_driven {
+                        let mix = |last: f32, now: f32| last + (now - last) * v.partial;
+                        (hs.last_grass_anim, mix(hs.last_grass_anim, hs.grass_anim), mix(hs.last_angry_anim, hs.angry_anim), mix(hs.last_eating_anim, hs.eating_anim))
+                    } else {
+                        horse_progress(m.base.id, m.base.ticks, &hs, v.partial)
+                    };
                     let size = if m.age >= 0 { 1.0f32 } else { 0.5f32 + ((-24000 - m.age) as f32) / -24000.0f32 * 0.5f32 };
                     let anim = HorseAnim {
                         htype: hs.htype,
@@ -854,7 +860,7 @@ enum Kind {
     Squid { tentacle: f32, pitch: f32, roll: f32 },
     /// `lastStretch + (stretch - lastStretch) * tickDelta`.
     Slime { size: i32, stretch: f32 },
-    Enderman { block: i32, angry: bool },
+    Enderman { block: i32, meta: i32, angry: bool },
     Bat { roosting: bool },
     Player,
     Mooshroom,
@@ -1781,7 +1787,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         a.sprinting = base.sprinting;
         a.sitting = sitting;
     }
-    if let Kind::Enderman { block, angry } = k {
+    if let Kind::Enderman { block, angry, .. } = k {
         a.carrying = block > 0;
         a.angry = angry;
     }
@@ -1910,7 +1916,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         crate::equipment_render::item_in_hand(ctx, &mc_core::item::ItemStack::new(86, 1, 0), 0, None);
         unsafe { gl::PopMatrix() };
     }
-    if let Kind::Enderman { block, .. } = k {
+    if let Kind::Enderman { block, meta, .. } = k {
         if block > 0 {
             unsafe {
                 gl::Enable(RESCALE_NORMAL);
@@ -1925,7 +1931,8 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             let level = (v.light)(base);
             render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
             unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
-            item_render::render_block_as_item(ctx, block, 0, 1.0);
+            // (EndermanRenderer.renderMore: `renderBlockAsItem(Block.BY_ID[carried], carriedBlockMetadata, 1.0F)`)
+            item_render::render_block_as_item(ctx, block, meta, 1.0);
             unsafe {
                 gl::PopMatrix();
                 gl::Disable(RESCALE_NORMAL);

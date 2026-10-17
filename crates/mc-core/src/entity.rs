@@ -1618,6 +1618,15 @@ pub struct HorseState {
     pub in_air: bool,
     pub angry_anim: f32,
     pub last_angry_anim: f32,
+    /// `eatingGrassAnimationProgress` / `lastEatingGrassAnimationProgress` and `eatingAnimationProgress` / `lastEatingAnimationProgress`
+    /// (the head to the grass, the mouth): stepped by `HorseBaseEntity.tick`.
+    pub grass_anim: f32,
+    pub last_grass_anim: f32,
+    pub eating_anim: f32,
+    pub last_eating_anim: f32,
+    /// The progresses are stepped by a client's tick (a mob of a server game): the renderer reads them instead of deriving them from
+    /// the tick counter.
+    pub anim_driven: bool,
     pub inventory: Vec<Option<crate::item::ItemStack>>,
     /// The base of the maximum health attribute, a double (a foal's is a third of a sum): none while it is the float
     /// `max_health` widened.
@@ -1648,6 +1657,11 @@ impl Default for HorseState {
             in_air: false,
             angry_anim: 0.0,
             last_angry_anim: 0.0,
+            grass_anim: 0.0,
+            last_grass_anim: 0.0,
+            eating_anim: 0.0,
+            last_eating_anim: 0.0,
+            anim_driven: false,
             inventory: vec![None, None],
             max_health_base: None,
         }
@@ -1664,6 +1678,50 @@ impl HorseState {
             self.flags |= f;
         } else {
             self.flags &= !f;
+        }
+    }
+
+    /// The end of `HorseBaseEntity.tick`: the three animation progresses follow the flags - the head to the grass (flag 32), the
+    /// rearing (flag 64; the rider is moved by it, and not rearing the jump flag falls) and the mouth (flag 128).
+    pub fn step_animations(&mut self) {
+        self.last_grass_anim = self.grass_anim;
+        if self.flag(32) {
+            self.grass_anim += (1.0f32 - self.grass_anim) * 0.4f32 + 0.05f32;
+            if self.grass_anim > 1.0f32 {
+                self.grass_anim = 1.0f32;
+            }
+        } else {
+            self.grass_anim += (0.0f32 - self.grass_anim) * 0.4f32 - 0.05f32;
+            if self.grass_anim < 0.0f32 {
+                self.grass_anim = 0.0f32;
+            }
+        }
+        self.last_angry_anim = self.angry_anim;
+        if self.flag(64) {
+            self.last_grass_anim = 0.0f32;
+            self.grass_anim = 0.0f32;
+            self.angry_anim += (1.0f32 - self.angry_anim) * 0.4f32 + 0.05f32;
+            if self.angry_anim > 1.0f32 {
+                self.angry_anim = 1.0f32;
+            }
+        } else {
+            self.jumping = false;
+            self.angry_anim += (0.8f32 * self.angry_anim * self.angry_anim * self.angry_anim - self.angry_anim) * 0.6f32 - 0.05f32;
+            if self.angry_anim < 0.0f32 {
+                self.angry_anim = 0.0f32;
+            }
+        }
+        self.last_eating_anim = self.eating_anim;
+        if self.flag(128) {
+            self.eating_anim += (1.0f32 - self.eating_anim) * 0.7f32 + 0.05f32;
+            if self.eating_anim > 1.0f32 {
+                self.eating_anim = 1.0f32;
+            }
+        } else {
+            self.eating_anim += (0.0f32 - self.eating_anim) * 0.7f32 - 0.05f32;
+            if self.eating_anim < 0.0f32 {
+                self.eating_anim = 0.0f32;
+            }
         }
     }
 

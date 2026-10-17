@@ -165,7 +165,12 @@ impl World {
         if e.velocity_z.abs() < 0.005 {
             e.velocity_z = 0.0;
         }
-        if l.health <= 0.0 {
+        // (`isDead()`: a horse's is "ridden and saddled, eating or rearing")
+        let dead = match l.horse.as_ref() {
+            Some(h) => h.movement_blocked(),
+            None => l.health <= 0.0,
+        };
+        if dead {
             l.jumping = false;
             l.sideways_speed = 0.0;
             l.forward_speed = 0.0;
@@ -253,6 +258,15 @@ impl World {
         self.living_check_water_pub(&mut c.base, &mut c.living);
         // (the end of `Entity.baseTick`)
         c.base.first_tick = false;
+        // MobEntity.baseTick: the client plays the ambient sound of its copy as well (`isMultiplayer` does not guard it), and draws for it
+        if c.living.is_alive(&c.base) {
+            let delay = c.mob.ambient_sound_delay;
+            c.mob.ambient_sound_delay += 1;
+            if c.living.random.next_int_bounded(1000) < delay {
+                c.mob.ambient_sound_delay = -c.living.ambient_interval;
+                self.mob_play_ambient_sound(c);
+            }
+        }
         // the class' own mobTick, before `super.mobTick()`
         match kind {
             MobKind::Wither => {
@@ -265,6 +279,11 @@ impl World {
             }
             MobKind::Blaze => self.blaze_client_pre(c),
             MobKind::Enderman => self.enderman_client_pre(c),
+            // HorseBaseEntity.mobTick: `type = 1` now and then (the rearing counter the model reads), then `super.mobTick()`
+            MobKind::Horse => {
+                c.living.horse.as_mut().expect("a horse").ridden = c.base.rider.is_some();
+                Self::horse_mob_tick_pre(&mut c.living);
+            }
             // SheepEntity.mobTick: `isMultiplayer` -> the grazing counts down
             MobKind::Sheep => c.eat_grass_timer = (c.eat_grass_timer - 1).max(0),
             _ => {}
@@ -294,11 +313,17 @@ impl World {
                 c.base.set_position(x, y, z);
             }
             MobKind::IronGolem => self.iron_golem_client_tick(c),
+            MobKind::SnowGolem => self.snow_golem_client_tick(c),
             _ => {}
         }
         // the class' own tick, after `LivingEntity.tick`
         if kind == MobKind::Wolf {
             self.wolf_tick_tail(&mut c.base, &mut c.living, &mut c.tame);
+        }
+        if kind == MobKind::Horse {
+            // HorseBaseEntity.tick: the rearing counter, the three animation progresses (the renderer and the rider's lift read them)
+            Self::horse_tick_tail(&mut c.living, true);
+            c.living.horse.as_mut().expect("a horse").anim_driven = true;
         }
     }
 
@@ -319,9 +344,9 @@ impl World {
     fn blaze_client_pre(&mut self, c: &mut PathMob) {
         let r = &c.living.random;
         if r.next_int_bounded(24) == 0 {
-            let volume = 1.0f32 + r.next_float();
-            let pitch = r.next_float() * 0.7f32 + 0.3f32;
-            self.remote_sounds.push(ClientSound { name: "fire.fire", pos: (c.base.x + 0.5, c.base.y + 0.5, c.base.z + 0.5), volume, pitch });
+            // (`world.playSound(x, y, z, "fire.fire", ...)`, the 6-argument one: silent on a client; the draws are made)
+            let _volume = 1.0f32 + r.next_float();
+            let _pitch = r.next_float() * 0.7f32 + 0.3f32;
         }
         if !c.base.on_ground && c.base.velocity_y < 0.0 {
             c.base.velocity_y *= 0.6;
@@ -334,9 +359,15 @@ impl World {
         }
     }
 
-    /// `EndermanEntity.mobTick` before `super.mobTick()` on a client: the portal particles round the body (the rain and the sun that
-    /// teleport it are acted on by the server's copy; the client's own `teleport` is not ported).
+    /// `EndermanEntity.mobTick` before `super.mobTick()` on a client. What `isMultiplayer` skips: the carrying of blocks, the sun, and
+    /// the work of the target (a client has no `walkTarget`). What it does not: the water and the rain "hurt" it (`takeDamage` angers it
+    /// and then answers false), the portal particles, and `teleport()` when it is wet or burning - the 64 spots, the 128 particles of a
+    /// success, the two sounds - and the angry flag (synced data 18) that a client calms by itself, 1 in 100 a tick.
     fn enderman_client_pre(&mut self, c: &mut PathMob) {
+        if self.entity_in_water_or_rain(&c.base, &c.living) {
+            self.enderman_take_drowning(&mut c.base, &mut c.living, &mut c.mob);
+        }
+        // (`lastTarget != walkTarget`: both are null on a client)
         let r = &c.living.random;
         for _ in 0..2 {
             let x = c.base.x + (r.next_double() - 0.5) * c.base.width as f64;
@@ -346,6 +377,30 @@ impl World {
             let vy = -r.next_double();
             let vz = (r.next_double() - 0.5) * 2.0;
             self.remote_particles.push(ClientParticle { name: "portal".into(), pos: (x, y, z), vel: (vx, vy, vz) });
+        }
+        if self.entity_in_water_or_rain(&c.base, &c.living) || c.base.on_fire_timer > 0 {
+            c.mob.walk_target = None;
+            c.living.set_ender_angry(false);
+            c.ender.attacked_by_player = false;
+            self.enderman_teleport(&mut c.base, &mut c.living);
+        }
+        if c.living.ender_angry && !c.ender.attacked_by_player && c.living.random.next_int_bounded(100) == 0 {
+            c.living.set_ender_angry(false);
+        }
+        c.living.jumping = false;
+    }
+
+    /// `SnowGolemEntity.mobTick` after `super.mobTick()` on a client: the rain and the heat do it no harm (`takeDamage` is false), but
+    /// the snow trail is an unguarded `world.setBlock` - the client lays its own layers on its own world, on the four cells round its
+    /// feet where the biome is cold, wherever its eased position puts them.
+    fn snow_golem_client_tick(&mut self, c: &mut PathMob) {
+        for i in 0..4 {
+            let x = floor_d(c.base.x + ((i % 2 * 2 - 1) as f32 * 0.25f32) as f64);
+            let y = floor_d(c.base.y);
+            let z = floor_d(c.base.z + ((i / 2 % 2 * 2 - 1) as f32 * 0.25f32) as f64);
+            if self.get_block(x, y, z) == 0 && self.get_biome(x, z).temperature < 0.8f32 && crate::block_logic::can_be_placed(self, 78, x, y, z) {
+                self.set_block_with_metadata(x, y, z, 78, 0, 3);
+            }
         }
     }
 
@@ -374,13 +429,18 @@ impl World {
         }
     }
 
-    /// `LivingEntity.doEvent(2 | 3)`: the hurt or death sound a client plays on the status (`getHurtSound`, `getSoundVolume`, a pitch
-    /// round 1; `takeDamage` and `die` do nothing there).
-    pub fn client_status_sound(e: &EntityBase, l: &mut LivingBase, death: bool) -> Option<ClientSound> {
+    /// `LivingEntity.doEvent(2 | 3)`: the hurt or death sound on the status (`getHurtSound`, `getSoundVolume`, a pitch round 1) is
+    /// `playSound(entity ...)`: silent on a client (the server's packet is heard), but its draws are made; `takeDamage` and `die` do
+    /// nothing there.
+    pub fn client_status_sound(l: &mut LivingBase, death: bool) {
+        // (a horse's `getHurtSound` / `getDeathSound` call `setEating` and `updateAnger`, which are `!isMultiplayer`: the draw stays, the
+        // flags are the server's)
+        let before = l.horse.clone();
         let horse = if l.horse.is_some() { Some(if death { Self::horse_death_sound(l) } else { Self::horse_hurt_sound(l) }) } else { None };
-        let name = horse.or(if death { l.death_sound } else { l.hurt_sound });
-        let pitch = (l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32;
-        name.map(|name| ClientSound { name, pos: (e.x, e.y - e.eye_height as f64, e.z), volume: l.sound_volume, pitch })
+        l.horse = before;
+        let _name = horse.or(if death { l.death_sound } else { l.hurt_sound });
+        // (the pitch is an argument: drawn whether or not there is a sound)
+        let _pitch = (l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32;
     }
 
     /// `ChickenEntity.mobTick` after `super.mobTick()` (the egg is the server's).

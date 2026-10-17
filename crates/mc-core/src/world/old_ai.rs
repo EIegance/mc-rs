@@ -519,11 +519,14 @@ impl World {
         Self::pigman_get_angry(c, attacker);
     }
 
+    /// `Entity.isInWaterOrRain()`.
+    pub(super) fn entity_in_water_or_rain(&mut self, e: &EntityBase, l: &LivingBase) -> bool {
+        l.in_water || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z))
+    }
+
     /// `EndermanEntity.mobTick()` up to its `super.mobTick()` call.
     pub(super) fn enderman_mob_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, s: &mut EnderState) {
-        let in_water_or_rain = |w: &mut World, e: &EntityBase, l: &LivingBase| {
-            l.in_water || w.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) || w.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z))
-        };
+        let in_water_or_rain = |w: &mut World, e: &EntityBase, l: &LivingBase| w.entity_in_water_or_rain(e, l);
         if in_water_or_rain(self, e, l) {
             self.enderman_take_drowning(e, l, m);
         }
@@ -622,7 +625,7 @@ impl World {
 
     /// `takeDamage(DamageSource.DROWN, 1.0F)` of an enderman: `setAngry(true)`, then `MonsterEntity.takeDamage` (a hit
     /// clears the walk target: the source has no attacker).
-    fn enderman_take_drowning(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase) {
+    pub(super) fn enderman_take_drowning(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase) {
         l.set_ender_angry(true);
         if Self::living_take_damage(self, e, l, 1.0, true, true, None) {
             m.walk_target = None;
@@ -687,16 +690,24 @@ impl World {
             e.set_position(ox, oy, oz);
             return false;
         }
+        // the trail of 128 portal particles from the old spot to the new one: a client shows them, a server only draws their numbers
         for i in 0..128 {
-            let _ = i;
-            for _ in 0..3 {
-                let _ = l.random.next_float();
-            }
-            for _ in 0..3 {
-                let _ = l.random.next_double();
+            let t = i as f64 / (128 - 1) as f64;
+            let r = &l.random;
+            let vx = (r.next_float() - 0.5f32) * 0.2f32;
+            let vy = (r.next_float() - 0.5f32) * 0.2f32;
+            let vz = (r.next_float() - 0.5f32) * 0.2f32;
+            let px = ox + (e.x - ox) * t + (r.next_double() - 0.5) * e.width as f64 * 2.0;
+            let py = oy + (e.y - oy) * t + r.next_double() * e.height as f64;
+            let pz = oz + (e.z - oz) * t + (r.next_double() - 0.5) * e.width as f64 * 2.0;
+            if self.remote_mob_move {
+                self.remote_particles.push(super::client_ticks::ClientParticle { name: "portal".into(), pos: (px, py, pz), vel: (vx as f64, vy as f64, vz as f64) });
             }
         }
-        self.entity_notify(EntityEvent::Sound { name: "mob.endermen.portal", x: ox, y: oy, z: oz, volume: 1.0, pitch: 1.0, except: None });
+        // (`world.playSound(oldX, oldY, oldZ, ...)` and the entity's own at the new place: both silent on a client, whose listener is empty)
+        if !self.remote_mob_move {
+            self.entity_notify(EntityEvent::Sound { name: "mob.endermen.portal", x: ox, y: oy, z: oz, volume: 1.0, pitch: 1.0, except: None });
+        }
         self.living_sound(e, "mob.endermen.portal", 1.0, 1.0);
         true
     }
