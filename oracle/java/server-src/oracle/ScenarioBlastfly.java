@@ -162,7 +162,7 @@ final class ScenarioBlastfly extends ScenarioTntcarts {
             mob(c, 91, px + 0.5 - 5.0, py, pz + 0.5 - 3.0, 0.0F);
         }
         // a blast every 60 ticks, from the side the player was not hit from last
-        int[][] sides = {{3, 0}, {0, 3}, {-4, 1}, {1, -5}, {5, 2}, {-2, -2}};
+        int[][] sides = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-1, -1}};
         if (i >= 70 && (i - 70) % 60 == 0 && i < 300) {
             int[] s = sides[((i - 70) / 60) % sides.length];
             tnt(c, c.p.x + s[0], py, c.p.z + s[1], 2, false);
