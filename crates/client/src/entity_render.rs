@@ -2355,26 +2355,6 @@ pub(crate) fn creeper_view(m: &mc_core::entity::PathMob, partial: f32) -> f32 {
     (last + (now - last) * partial) / (m.creeper_fuse_time - 2) as f32
 }
 
-thread_local! {
-    /// Hover offsets a scene sets (the oracle scene gives the original's `bobOffset` per item).
-    static HOVER: RefCell<std::collections::HashMap<u64, f32>> = RefCell::new(std::collections::HashMap::new());
-}
-
-/// Sets the hover offset of the dropped item with this world id (a scene's `bobOffset`).
-pub fn set_hover_start(id: u64, hover: f32) {
-    HOVER.with(|m| m.borrow_mut().insert(id, hover));
-}
-
-/// The hover offset of a dropped item (`bobOffset`, drawn from `Math.random` when it is created; the port keeps no
-/// such field, so it comes from the entity's id).
-fn hover_start(id: u64) -> f32 {
-    if let Some(h) = HOVER.with(|m| m.borrow().get(&id).copied()) {
-        return h;
-    }
-    let h = (id as u32).wrapping_mul(2654435761);
-    (h >> 8) as f32 / (1u32 << 24) as f32 * (std::f64::consts::PI * 2.0) as f32
-}
-
 fn tint_of(c: i32, b: f32) -> [f32; 3] {
     [(c >> 16 & 0xFF) as f32 / 255.0 * b, (c >> 8 & 0xFF) as f32 / 255.0 * b, (c & 0xFF) as f32 / 255.0 * b]
 }
@@ -2389,7 +2369,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
     let stack = &it.stack;
     // (`ItemFrameRenderer.renderDisplayItem` renders its item through `EntityRenderDispatcher.render(item, 0, 0, 0, 0, 0)`: tickDelta 0)
     let t = if force { 0.0 } else { v.partial };
-    let hover = if force { 0.0 } else { hover_start(it.base.id) };
+    let hover = if force { 0.0 } else { it.hover_start };
     let var11 = sin((it.age as f32 + t) / 10.0 + hover) * 0.1 + 0.1;
     let var12 = ((it.age as f32 + t) / 20.0 + hover) * DEG;
     let n = stack.size;

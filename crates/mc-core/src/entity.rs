@@ -500,6 +500,10 @@ pub struct ItemEntity {
     pub synced_version: u32,
     /// The creator set the x / z velocity after the constructor's `Math.random` ones (a player's drop).
     pub velocity_set: bool,
+    /// `EntityItem.hoverStart` (`bobOffset`): `Math.random() * 2PI` in the original's constructor. Only the client draws it: the
+    /// client sets it when it makes the item (the spawn packet 23, or a scene line) and keeps it across rebuilds; the server never
+    /// reads it, so the constructor does not draw it.
+    pub hover_start: f32,
 }
 
 impl ItemEntity {
@@ -511,7 +515,7 @@ impl ItemEntity {
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
         base.velocity_y = 0.2f32 as f64;
-        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0), synced_version: 1, velocity_set: false }
+        Self { base, stack, age: 0, pickup_delay: 0, health: 5, random: mc_jvm::JavaRandom::new(0), synced_version: 1, velocity_set: false, hover_start: 0.0 }
     }
 }
 

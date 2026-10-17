@@ -513,7 +513,6 @@ impl Entities {
         if r.kind == "player" {
             extra.push(("name", r.name.clone()));
         }
-        extra.push(("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string()));
         let kind = r.kind.clone();
         let s = spec(id, &kind, pos, &kv, &extra);
         let eq = r.equipment.clone();
@@ -593,6 +592,8 @@ impl Entities {
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
                 new.age = old.age;
                 new.pickup_delay = old.pickup_delay;
+                // (the bob offset is drawn once, when the item is made: the rebuild keeps it)
+                new.hover_start = old.hover_start;
             }
             // (an orb's value is in its spawn packet, not in its data: the rebuild keeps it)
             // (and everything its own tick runs on: velocity, Random, the player it is drawn to)
@@ -1694,6 +1695,25 @@ mod tests {
         e.data(9, &flag(0));
         e.tick(&mut w);
         assert_eq!(timer(&e), 0, "the flag ending ends the use");
+    }
+
+    /// S2b: an item's bob offset (`EntityItem.hoverStart`) is drawn once when the client makes the item, and a data packet that rebuilds
+    /// it keeps that value (the rebuild used to draw a new one, so a dropped item bobbed from a different height after each packet).
+    #[test]
+    fn a_dropped_items_hover_offset_survives_a_data_rebuild() {
+        use mc_net::packets::{SyncedEntry, SyncedValue};
+        let mut e = Entities::new();
+        assert!(e.add_object(12, 2, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        let hover = |e: &Entities| match &e.map[&12].entity {
+            Entity::Item(it) => it.hover_start,
+            _ => unreachable!(),
+        };
+        let at_spawn = hover(&e);
+        assert!(at_spawn > 0.0 && at_spawn < std::f32::consts::TAU, "drawn from (0, 2PI): {at_spawn}");
+        for _ in 0..3 {
+            e.data(12, &Some(vec![Some(SyncedEntry { type_: 2, id: 3, value: Some(SyncedValue::Int(5)), dirty: true })]));
+            assert_eq!(hover(&e).to_bits(), at_spawn.to_bits(), "a rebuild keeps the offset");
+        }
     }
 
     /// `handleAttachEntity` sets a boat empty or not: the rider of the camera makes it ridden (it then runs its own physics).

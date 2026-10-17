@@ -194,7 +194,7 @@ impl World {
             self.set_block_metadata(x, y, z, data | 8, 2);
             // playSound(x + 0.5, y + 0.5, z + 0.5, "tile.piston.out", 0.5F, random.nextFloat() * 0.25F + 0.6F)
             let pitch = self.random.next_float() * 0.25f32 + 0.6f32;
-            self.entity_notify(EntityEvent::Sound { name: "tile.piston.out", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.5f32, pitch, except: None });
+            self.piston_sound("tile.piston.out", x, y, z, pitch);
         } else if kind == 1 {
             let (fx, fy, fz) = (x + DX[d], y + DY[d], z + DZ[d]);
             if let Found::Moving(m) = self.lookup_block_entity(fx, fy, fz) {
@@ -244,9 +244,19 @@ impl World {
             }
             // playSound(x + 0.5, y + 0.5, z + 0.5, "tile.piston.in", 0.5F, random.nextFloat() * 0.15F + 0.6F)
             let pitch = self.random.next_float() * 0.15f32 + 0.6f32;
-            self.entity_notify(EntityEvent::Sound { name: "tile.piston.in", x: sx as f64 + 0.5, y: sy as f64 + 0.5, z: sz as f64 + 0.5, volume: 0.5f32, pitch, except: None });
+            self.piston_sound("tile.piston.in", sx, sy, sz, pitch);
         }
         true
+    }
+
+    /// `World.playSound(x + 0.5, y + 0.5, z + 0.5, name, 0.5F, pitch)` of a piston. On a server it is heard (packet 62 to the
+    /// players around). On a client the 6-argument call only reaches the client's empty listener (`WorldRenderer.playSound`), so
+    /// the client's copy of the event (`quiet_neighbors`) is silent; the caller has already drawn the pitch either way.
+    fn piston_sound(&mut self, name: &'static str, x: i32, y: i32, z: i32, pitch: f32) {
+        if self.quiet_neighbors {
+            return;
+        }
+        self.entity_notify(EntityEvent::Sound { name, x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 0.5f32, pitch, except: None });
     }
 
     /// `PistonBaseBlock.push`: finds the end of the line of up to 12 movable blocks (breaking a breakable one at the
