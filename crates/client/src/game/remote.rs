@@ -104,6 +104,57 @@ pub(super) fn click_block(
     true
 }
 
+/// The client's `useOn` of a held item that is not a `BlockItem`, in a multiplayer world (`world.isMultiplayer`), at the clicked
+/// block `(x, y, z)`: true when it takes the click (`useBlock` returns true, so `useItem` does not follow). Ported:
+/// `EnderEyeItem.useOn` (an eye into an empty end portal frame; `canUseItemOn` always holds for an eye, `canUseOnBlockInAdventureMode`
+/// is the item's default true; any other block or a frame with an eye returns false), `BedItem`, `FireChargeItem` and `SpawnEggItem`
+/// (`isMultiplayer` returns true before anything else), `MusicDiscItem` (an empty jukebox, metadata 0). Every other item is false here
+/// (the list of the open ones is in `docs/decisions/pending/m2-client-use-on.md`).
+pub(super) fn client_item_use_on(held: &ItemStack, world: &World, x: i32, y: i32, z: i32) -> bool {
+    match held.id {
+        381 => world.chunk(x >> 4, z >> 4).is_some_and(|c| {
+            let (lx, lz) = (x & 15, z & 15);
+            c.get_block(lx, y, lz) == 120 && c.get_metadata(lx, y, lz) & 4 == 0
+        }),
+        355 | 383 | 385 => true,
+        2256..=2267 => world.chunk(x >> 4, z >> 4).is_some_and(|c| c.get_block(x & 15, y, z & 15) == 84 && c.get_metadata(x & 15, y, z & 15) == 0),
+        _ => false,
+    }
+}
+
+/// What one right click on a block sent: `took` - `useBlock` returned true (the swing; no in-air use); `sent` - the block click went
+/// out; `air` - `useItem` sent the in-air use (packet 15 with -1) here.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct RightClick {
+    pub took: bool,
+    pub sent: bool,
+    pub air: bool,
+}
+
+/// `Minecraft.handleMouseClick(1)` on a block (not air): `useBlock` (`click_block`: the click, unless `onPlace` refuses it), which
+/// returns true when the block's `use` took the click or the click went out and the held item's client `useOn` took it (a `BlockItem`
+/// the port cannot ask is taken as used, as before); when it did not and something is held, `useItem` follows with the in-air use.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn right_click_block(
+    inter: &mut Interaction,
+    net: &mut Remote,
+    world: &mut World,
+    own: Option<&mc_core::entity::PlayerEntity>,
+    slot: i32,
+    held: &Option<ItemStack>,
+    block_uses: bool,
+    at: (i32, i32, i32, usize),
+    cursor: (f32, f32, f32),
+) -> RightClick {
+    let sent = click_block(inter, net, world, own, slot, held, block_uses, at, cursor);
+    let took = block_uses || held.as_ref().is_some_and(|s| sent && (s.id < 256 || client_item_use_on(s, &*world, at.0, at.1, at.2)));
+    let air = !took && held.is_some();
+    if air {
+        inter.use_item(net, slot, held);
+    }
+    RightClick { took, sent, air }
+}
+
 /// What the keys make of a rider's input fields: `KeyboardInput.tick` (the sneaking key scales both by 0.3), then `LivingEntity.mobTick`'s
 /// `sidewaysSpeed *= 0.98F; forwardSpeed *= 0.98F`. `LocalClientPlayerEntity.tick` sends the fields after the tick's `mobTick`
 /// (`PlayerInputPacket(sidewaysSpeed, forwardSpeed, ...)`), so a vehicle (the server's horse, the client's boat) reads these
@@ -1485,6 +1536,8 @@ impl Game {
         }
         let mut in_air = true;
         let mut bump = true;
+        // (the in-air use went out inside `right_click_block`, after the block click)
+        let mut air_sent = false;
         if let Some(h) = self.target {
             let id = self.world.as_ref().and_then(|w| w.chunk(h.x >> 4, h.z >> 4)).map_or(0, |c| c.get_block(h.x & 15, h.y, h.z & 15));
             if id != 0 {
@@ -1493,12 +1546,13 @@ impl Game {
                 // use is taken as used here)
                 let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id);
                 // `useBlock`: no `use` happened and the held item is a `BlockItem`: `onPlace` refuses a cell with an entity in it (the
-                // client's own player too) and then no click is sent; the click falls through to `useItem`
-                let sent = match (self.remote.as_mut(), self.world.as_deref_mut()) {
-                    (Some(r), Some(w)) => click_block(&mut r.inter, &mut r.net, w, self.body.as_deref(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
-                    _ => false,
+                // client's own player too) and then no click is sent; the click falls through to `useItem`. The held item's client
+                // `useOn` (an eye of ender, a bed ...) decides whether `useItem` follows; `right_click_block` sends its in-air use then.
+                let click = match (self.remote.as_mut(), self.world.as_deref_mut()) {
+                    (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
+                    _ => RightClick::default(),
                 };
-                let placed = sent && held.as_ref().is_some_and(|s| s.id < 256);
+                air_sent = click.air;
                 // the client's own `Block.use` of a wooden door, a trap door or a fence gate plays its world event 1003 for the
                 // player (the server sends it to the others only)
                 if block_uses && matches!(id, 64 | 96 | 107) {
@@ -1507,11 +1561,11 @@ impl Game {
                     let rng = &self.drop_random;
                     crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
                 }
-                if block_uses || placed {
+                if click.took {
                     in_air = false;
                     self.swing_arm();
                     self.hand.on_item_used();
-                } else if !sent {
+                } else if !click.sent {
                     // (`useItem` of the refused block: the stack does not change, so the hand does not bump)
                     bump = false;
                 }
@@ -1526,7 +1580,9 @@ impl Game {
             });
             let start = held.as_ref().and_then(|s| self.start_using_timer(s));
             if let Some(r) = self.remote.as_mut() {
-                r.inter.use_item(&mut r.net, slot, &held);
+                if !air_sent {
+                    r.inter.use_item(&mut r.net, slot, &held);
+                }
                 r.using = timed;
                 // `Item.startUsing` on the client: `setItemInUse(stack, duration)` unless it is the stack in use already
                 if r.use_state.is_none() {
@@ -2213,6 +2269,90 @@ mod tests {
             // solid ground above the clicked block: nothing to place into
             let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 62, 8, 1));
             assert!(!sent, "stone into a stone cell");
+        }
+
+        /// What `right_click_block` sent for one click with `held` on `at` (the handshake dropped) and what it returned.
+        fn right(net: &mut Remote, peer: &mut TcpStream, w: &mut World, own: Option<&PlayerEntity>, held: i32, at: (i32, i32, i32, usize)) -> (RightClick, Vec<String>) {
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(held, 1, 0));
+            let rc = right_click_block(&mut inter, net, w, own, 0, &held, false, at, (0.5, 1.0, 0.5));
+            let got = received(net, peer);
+            (rc, got.into_iter().filter(|g| !g.starts_with("2:")).collect())
+        }
+
+        const EYE: i32 = 381;
+        // (the in-air packet's y is a byte: -1 reads back as 255)
+        const IN_AIR: &str = "15: x=-1;y=255;z=-1;face=255;itemInHand=item(";
+
+        #[test]
+        fn an_eye_into_an_empty_end_portal_frame_is_taken_by_the_client_so_no_in_air_use_follows() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 120, 0);
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), EYE, (12, 63, 12, 1));
+            assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{got:?}");
+            assert!(got.len() == 1 && got[0].starts_with("15: x=12;y=63;z=12;face=1;"), "{got:?}");
+        }
+
+        #[test]
+        fn an_eye_into_a_filled_frame_or_onto_stone_or_an_unloaded_chunk_is_thrown_after_the_click() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 120, 4);
+            for at in [(12, 63, 12, 1), (8, 63, 8, 1), (100, 63, 100, 1)] {
+                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), EYE, at);
+                assert_eq!(rc, RightClick { took: false, sent: true, air: true }, "{at:?}");
+                assert!(got.len() == 2 && got[1].starts_with(IN_AIR), "{at:?} {got:?}");
+                assert!(got[0].starts_with(&format!("15: x={};y=63;z={};face=1;", at.0, at.2)), "{at:?} {got:?}");
+            }
+        }
+
+        #[test]
+        fn a_bed_a_fire_charge_a_spawn_egg_and_a_disc_on_a_jukebox_are_taken_by_the_client() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            for id in [355, 385, 383] {
+                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), id, (8, 63, 8, 1));
+                assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{id}");
+                assert!(got.len() == 1, "{id} {got:?}");
+            }
+            // (`MusicDiscItem.useOn`: the jukebox must be empty; a disc on the wrong block or a playing jukebox is not taken)
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 84, 0);
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (12, 63, 12, 1));
+            assert!(rc.took && !rc.air, "{rc:?}");
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 84, 1);
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (12, 63, 12, 1));
+            assert_eq!(rc, RightClick { took: false, sent: true, air: true });
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (8, 63, 8, 1));
+            assert_eq!(rc, RightClick { took: false, sent: true, air: true });
+        }
+
+        #[test]
+        fn a_block_item_is_taken_by_its_click_and_a_sword_is_not() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (12, 63, 12, 1));
+            assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{got:?}");
+            assert!(got.len() == 1, "{got:?}");
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), 267, (8, 63, 8, 1));
+            assert_eq!(rc, RightClick { took: false, sent: true, air: true }, "{got:?}");
+            assert!(got.len() == 2 && got[1].starts_with(IN_AIR), "{got:?}");
+            // a block whose `use` took the click: the sword's click is taken without the item's `useOn` and no in-air use follows
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(267, 1, 0));
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_ref(), 0, &held, true, (8, 63, 8, 1), (0.5, 1.0, 0.5));
+            assert_eq!(rc, RightClick { took: true, sent: true, air: false });
+            assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+
+        #[test]
+        fn with_nothing_held_the_click_is_sent_and_no_in_air_use_follows() {
+            let (mut net, mut peer) = remote();
+            let (mut w, _) = setup(false);
+            let mut inter = Interaction::default();
+            let rc = right_click_block(&mut inter, &mut net, &mut w, None, 0, &None, false, (12, 63, 12, 1), (0.5, 1.0, 0.5));
+            assert_eq!(rc, RightClick { took: false, sent: true, air: false });
+            assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
         }
     }
 }
