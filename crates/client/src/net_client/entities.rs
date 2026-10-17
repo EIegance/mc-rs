@@ -2275,6 +2275,39 @@ mod tests {
         assert!(particles.iter().any(|p| p.name == "splash"), "spray");
     }
 
+    /// `FishingBobberEntity.tick` on a client: its `Entity.baseTick` (`checkWaterCollisions`) makes the entry burst when the bobber
+    /// first touches the water - `addParticle` bubbles, then the splash - and the client's world shows them (only a server draws
+    /// nothing). The bites (1 in 500 a tick) are too rare to make these over 60 ticks.
+    #[test]
+    fn a_client_bobber_entering_water_shows_its_bubbles_and_spray() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 5..12 {
+            for z in 5..12 {
+                for y in 4..8 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        e.add_player(7, "owner", (8 * 32, 12 * 32, 8 * 32), 0, 0, 0, &None);
+        assert!(e.add_object(90, 90, (8 * 32, 12 * 32, 8 * 32), 0, 0, (0, 0, 0), 7), "the bobber is made on the client");
+        let mut particles = Vec::new();
+        for _ in 0..60 {
+            particles.extend(e.tick(&mut w));
+        }
+        let bubbles: Vec<_> = particles.iter().filter(|p| p.name == "bubble").collect();
+        let spray: Vec<_> = particles.iter().filter(|p| p.name == "splash").collect();
+        assert!(!bubbles.is_empty(), "the entry bubbles of a bobber in water");
+        assert!(!spray.is_empty(), "the entry spray of a bobber in water");
+        // `addParticle("bubble", x + var4, floor(minY) + 1.0F, z + var5, vx, vy - nextFloat * 0.2F, vz)`: the bobber's box
+        // (grown by -0.4 in y) first touches the water block at y 7 (its top at 8) with its feet below 7.6, so floor(minY) is 7
+        // and the row is 8.0; each bubble a little below the bobber's velocity
+        let surface: Vec<f64> = bubbles.iter().map(|p| p.pos.1).collect();
+        assert!(surface.iter().all(|y| *y == 8.0), "the bubbles of the entry sit one block above the floor of minY: {surface:?}");
+        assert!(bubbles.iter().any(|b| b.vel.1 < spray[0].vel.1), "the bubbles' velocity is the bobber's less a jitter");
+    }
+
     /// `EnderEyeEntity.tick` on a client (the server's velocity carries it): one portal particle a tick (the not-in-water branch
     /// of the original: one `addParticle("portal")`, not four), behind it - at its place less a quarter of its velocity and 0.5
     /// down, with the Random's 0.6 jitter in x and z - and with its velocity.

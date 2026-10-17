@@ -1447,6 +1447,12 @@ impl Game {
                     }
                 }
             }
+            Event::SelfInvisible(v) => {
+                // `setInvisible` from the synced data: the client's own body (`isInvisible` of the local player)
+                if let Some(b) = self.body.as_mut() {
+                    b.base.invisible = v;
+                }
+            }
             Event::SelfStatus(status) => {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
