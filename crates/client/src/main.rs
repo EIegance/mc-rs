@@ -61,6 +61,7 @@ mod net_client;
 mod scene_entities;
 mod screen;
 mod skins;
+mod book_screen;
 mod sleep_screen;
 mod sound;
 mod sound_mixer;
@@ -1013,7 +1014,16 @@ impl App {
 
     /// The screen of the container menu a click opened (`openContainer`).
     fn open_container_screen(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(g) = self.game.as_ref() else { return };
+        let Some(g) = self.game.as_mut() else { return };
+        // a use of a book opens the book's screen (`openEditBookScreen`), not a container's
+        if g.take_book_request() {
+            let reader = self.ctx.as_ref().map(|c| c.local.name.clone()).unwrap_or_default();
+            if let Some(screen) = book_screen::BookScreen::open(g.player.clone(), &reader) {
+                self.set_grab(false);
+                self.handle(Action::Open(Box::new(screen)), event_loop);
+            }
+            return;
+        }
         let screen = Box::new(container_screens::ContainerScreen::new(g.player.clone()));
         self.set_grab(false);
         self.handle(Action::Open(screen), event_loop);
