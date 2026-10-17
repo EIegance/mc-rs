@@ -1875,6 +1875,17 @@ mod tests {
         server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
         run_lagging(&mut server, &mut c, 60);
         assert_eq!(c.dimension, 1);
+        // (the respawn is at the world spawn, where this second portal stands: clear it, or a lagging run carries the
+        // respawned player straight back into the End)
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    w.set_block_with_metadata(px + dx, py, pz + dz, 0, 0, 2);
+                }
+            }
+        });
+        server.step();
         let t = server.host.server.net().ticks + 1;
         assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
         run_lagging(&mut server, &mut c, 10);
