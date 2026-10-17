@@ -231,8 +231,11 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
         "slime" | "magmacube" => put("size", byte(d, 16).unwrap_or(1).to_string()),
         "enderman" => {
             put("block", byte(d, 16).unwrap_or(0).to_string());
+            put("blockmeta", byte(d, 17).unwrap_or(0).to_string());
             put("angry", ((byte(d, 18).unwrap_or(0) != 0) as i32).to_string());
         }
+        // SpiderEntity.isClimbingWall: data 16, bit 0 (`isClimbing()` of the client's physics)
+        "spider" | "cavespider" => put("climbing", (byte(d, 16).unwrap_or(0) & 1).to_string()),
         "ghast" => put("charging", byte(d, 16).unwrap_or(0).to_string()),
         "blaze" => put("fire", (byte(d, 16).unwrap_or(0) & 1).to_string()),
         "villager" => {
@@ -573,6 +576,13 @@ impl Entities {
                 (t.wet, t.shaking, t.shake_progress, t.last_shake_progress, t.head_roll, t.last_head_roll) =
                     (o.wet, o.shaking, o.shake_progress, o.last_shake_progress, o.head_roll, o.last_head_roll);
                 new.eat_grass_timer = old.eat_grass_timer;
+                // (the ambient sound's timer, and a horse's rearing counter and animation progresses: only its own tick knows them)
+                new.mob.ambient_sound_delay = old.mob.ambient_sound_delay;
+                if let (Some(n), Some(o)) = (new.living.horse.as_mut(), old.living.horse.as_ref()) {
+                    (n.rear_counter, n.cooldown, n.angry_anim, n.last_angry_anim) = (o.rear_counter, o.cooldown, o.angry_anim, o.last_angry_anim);
+                    (n.grass_anim, n.last_grass_anim, n.eating_anim, n.last_eating_anim, n.anim_driven) =
+                        (o.grass_anim, o.last_grass_anim, o.eating_anim, o.last_eating_anim, o.anim_driven);
+                }
                 (new.vil.golem_attack_ticks, new.vil.golem_looking_ticks) = (old.vil.golem_attack_ticks, old.vil.golem_looking_ticks);
             }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
@@ -1444,6 +1454,10 @@ impl Entities {
                 particles.extend(out.particles);
                 *steps = lerp.steps;
                 mob_ticked = true;
+                // an enderman's `setAngry` on this side is the client's own `DataWatcher` entry (a rebuild from the data keeps it)
+                if m.kind == mc_core::entity::MobKind::Enderman {
+                    r.data.insert(18, SyncedValue::Byte(m.living.ender_angry as i8));
+                }
             }
             // a bat: the physics of any mob, then its roost
             if let Entity::Bat(b) = &mut *e {

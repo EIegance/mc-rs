@@ -969,6 +969,9 @@ fn named_sound_pitch(byte: i32) -> f32 {
 }
 
 #[cfg(test)]
+mod client_mob_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
