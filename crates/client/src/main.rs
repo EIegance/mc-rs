@@ -23,6 +23,7 @@ mod connect;
 mod container;
 mod container_screens;
 mod creative;
+mod credits;
 mod death;
 mod entity_model;
 mod equipment_render;
@@ -1265,6 +1266,7 @@ impl App {
         let entered = g.take_remote_entered();
         let ready = g.remote_ready();
         let close = g.take_remote_close();
+        let credits = g.take_remote_credits();
         let open_screen = g.take_screen_request();
         if ready {
             if let Some(n) = self.walk.take() {
@@ -1283,6 +1285,11 @@ impl App {
         }
         if entered {
             self.resume();
+        }
+        // handleGameEvent 4: `openScreen(new CreditsScreen())`
+        if credits {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(credits::CreditsScreen::new())), event_loop);
         }
         if close && !self.stack.is_empty() && !entered {
             self.handle(Action::ResumeGame, event_loop);

@@ -203,6 +203,11 @@ impl TextRenderer {
         (end - start) / 2.0 + 1.0
     }
 
+    /// `textRenderer.random.setSeed(seed)` (the credits seed the obfuscated characters of each line).
+    pub fn set_random_seed(&self, seed: i64) {
+        self.random.set_seed(seed);
+    }
+
     /// `drawWithShadow(text, x, y, color)`.
     pub fn draw_with_shadow(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, color: i32) -> i32 {
         self.draw(res, tess, text, x, y, color, true)

@@ -32,6 +32,23 @@ fn nothing_blocks_in_a_chunk_that_has_not_arrived() {
     assert!(!w.has_sky_access(272, 64, 192));
 }
 
+/// Q2 (play-test 3: "dying in the End crashes the client: chunk 2,2 not loaded"): everything else that asks a client world for a chunk
+/// that has not arrived gets `ClientChunkCache`'s `EmptyChunk`, whose writes are ignored: nothing panics, whichever dimension.
+#[test]
+fn any_read_or_write_of_a_chunk_that_has_not_arrived_meets_the_empty_chunk() {
+    for dimension in [0, -1, 1] {
+        let mut w = client_world(dimension);
+        // the spawn chunk of the report
+        assert_eq!(w.get_surface_height(40, 40), -1);
+        w.update_height_map(2, 2, 8, 70, 8);
+        w.check_light(40, 70, 40);
+        w.update_light(mc_core::world::LightType::Block, 40, 70, 40);
+        assert_eq!(w.get_height(40, 40), 0);
+        w.client_tick_chunks(&[(40.5, 70.0, 40.5)]);
+        assert_eq!(w.loaded_chunk_count(), 0, "nothing was written into a chunk of the world");
+    }
+}
+
 #[test]
 fn the_nether_and_the_end_have_fixed_biomes() {
     assert_eq!(client_world(-1).get_biome(272, 192).id, 8);
