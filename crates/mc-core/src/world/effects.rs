@@ -398,6 +398,10 @@ impl World {
         if l.wither.is_some() {
             return;
         }
+        // SpiderEntity.canHaveStatusEffect: poison is refused (a cave spider is a spider)
+        if matches!(l.loot, crate::entity::Loot::Spider) && inst.id == POISON {
+            return;
+        }
         let undead = l.is_undead();
         l.add_effect(undead, inst, false, None);
     }

@@ -2,8 +2,7 @@
 //! owner lookup, the sit / pounce / follow-owner / beg goals, a wolf's bite, and what a wolf may attack
 //! (`WolfEntity.shouldAttack`).
 //!
-//! Not ported (panics): a wolf biting something but a player or a passive animal, two players fighting (the owner
-//! attacking another player), the leash.
+//! Not ported (panics): two players fighting (the owner attacking another player), the leash.
 
 use super::mobs::{AnimalCtx, Attacker};
 use super::*;
@@ -122,9 +121,10 @@ impl World {
     /// `WolfEntity.shouldAttack(target, attacker)` for the owner as the attacker.
     pub(super) fn wolf_should_attack(&mut self, target: u64, owner: u64) -> bool {
         match self.entity_map.get(&target) {
-            Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => false,
+            Some(Entity::PathMob(m)) if matches!(m.kind, MobKind::Creeper | MobKind::Ghast) => false,
             Some(Entity::PathMob(m)) if m.kind == MobKind::Wolf => !(m.tame.tamed && self.tame_owner(&m.tame) == Some(owner)),
-            Some(Entity::PathMob(m)) if m.kind == MobKind::Horse => panic!("a wolf attacking a horse ({:?}) is not ported", m.base.id),
+            // `!(attackedEntity instanceof HorseBaseEntity) || !isTame()` (getHorseFlag(2))
+            Some(Entity::PathMob(m)) if m.kind == MobKind::Horse => m.living.horse.as_ref().is_some_and(|h| h.flags & 2 == 0),
             Some(Entity::Player(t)) => {
                 // the owner is a player: `attacker.canAttack(target)` (the pvp setting; the owner's team and friendly fire), and the
                 // target is no tame horse
@@ -151,22 +151,12 @@ impl World {
                 self.entity_map.insert(target, Entity::Player(p));
                 hit
             }
-            Some(Entity::PathMob(m)) => {
-                assert!(
-                    matches!(m.kind, MobKind::Sheep | MobKind::Pig | MobKind::Cow | MobKind::MushroomCow | MobKind::Chicken | MobKind::Wolf),
-                    "a wolf biting a {:?} is not ported",
-                    m.kind
-                );
-                let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&target) else { unreachable!() };
-                // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
-                m.fast_movement_cooldown = 60;
-                m.in_love = 0;
+            // anything else a wolf may bite (a mob, a bat, a minecart ...): `target.takeDamage(DamageSource.mob(this), amount)`
+            Some(_) => {
                 let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
-                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, false, false, None, Some(attacker));
-                self.entity_map.insert(target, Entity::PathMob(m));
-                hit
+                self.mob_deal_damage(attacker, target, amount)
             }
-            other => panic!("a wolf biting {other:?} is not ported"),
+            None => false,
         }
     }
 

@@ -27,6 +27,17 @@ fn new_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) -> 
         52 => w.new_animal(MobKind::Spider, x, y, z),
         54 => w.new_animal(MobKind::Zombie, x, y, z),
         93 => w.new_animal(MobKind::Chicken, x, y, z),
+        55 => w.new_animal(MobKind::Slime, x, y, z),
+        57 => w.new_animal(MobKind::ZombiePigman, x, y, z),
+        58 => w.new_animal(MobKind::Enderman, x, y, z),
+        61 => w.new_animal(MobKind::Blaze, x, y, z),
+        62 => w.new_animal(MobKind::MagmaCube, x, y, z),
+        92 => w.new_animal(MobKind::Cow, x, y, z),
+        96 => w.new_animal(MobKind::MushroomCow, x, y, z),
+        90 => w.new_animal(MobKind::Pig, x, y, z),
+        91 => w.new_animal(MobKind::Sheep, x, y, z),
+        95 => w.new_animal(MobKind::Wolf, x, y, z),
+        120 => w.new_villager(0, x, y, z),
         59 => w.new_animal(MobKind::CaveSpider, x, y, z),
         60 => w.new_animal(MobKind::Silverfish, x, y, z),
         66 => w.new_animal(MobKind::Witch, x, y, z),
@@ -110,7 +121,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -238,6 +249,34 @@ pub fn run(file: &str, opts: Opts) {
                     let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
                     if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
                         m.mob.attack_target = None;
+                    }
+                }
+                "mkill" => {
+                    // Entity.remove() between ticks: flagged dead; the world's pass drops it
+                    let nid = r.v(1).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).expect("the mob to remove").0;
+                    run.server.world.entity_map.get_mut(&id).expect("the mob").base_mut().removed = true;
+                }
+                "wtame" => {
+                    // WolfEntity: setTamed(true) (20 maximum health), owner "probe", 20 health
+                    let nid = r.v(1).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the wolf");
+                    run.server.world_edit_at(t, |w| {
+                        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                            m.tame.set_tamed(true);
+                            m.tame.owner = "probe".into();
+                            m.living.max_health = 20.0;
+                            m.living.max_health_dirty = true;
+                            m.living.health = 20.0;
+                        }
+                    });
+                }
+                "wtarget" => {
+                    // PathFinderMobEntity.walkTarget = other mob (the old AI)
+                    let find = |run: &Run, nid: i32| *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
+                    let (a, b) = (find(&run, r.v(1).i()), find(&run, r.v(2).i()));
+                    if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&a) {
+                        m.mob.walk_target = Some(b);
                     }
                 }
                 "wtime" => run.server.world.day_time = r.v(1).l(),
