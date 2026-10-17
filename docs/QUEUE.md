@@ -17,6 +17,34 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R31 | 1.7: delete the sandbox | M | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## Playtest 3 (2026-10-17; user + a tester; `.gib/Playtest 3 notes/`: "mc-rs Playtest 5 server ....md", "10-16-26.md")
+Build used is unknown: items marked (recheck) were fixed today before or during the playtest.
+| # | Item | Size | Model | Notes |
+|---|---|---|---|---|
+| Q1 | **CRASH server**: `pets.rs:155` "a wolf biting a Zombie / CaveSpider is not ported"; `combat.rs:547` "a cave spider poisoning a mob is not ported" | S-M | Sonnet | port every wolf target kind + poison on mobs; oracle |
+| Q2 | **CRASH dimensions**: vanilla client changing dimension on the Rust server crashes the server; Rust client after a dimension change floats stuck in unloaded chunks (/kill fixes); End exit portal -> ghost state (others see you frozen) until relog (vanilla clients go back fine); dying in the End crashes the client (`world.rs:1221` chunk 2,2 not loaded) | M | Sonnet | integrated + mc_serve, both clients |
+| Q3 | Block-entity ghosts on the client: broken chest / trapped chest re-renders when a block is placed in its cell (until relog); ender chest never derenders; grids of chests + trapped chests -> ghost chests; enchanting table book stays; broken end portal blocks stay | M | Sonnet | block-entity render cache not cleared ("perf optimizations"?) |
+| Q4 | No chest lid animation on a server (block event 54) | S | Haiku | |
+| Q5 | Retracting regular piston head drawn with the sticky texture | S | Haiku | |
+| Q6 | Signs: no editing screen, no text rendering | M | Sonnet | |
+| Q7 | Brewing: result keeps "Water Bottle" name / texture on the client (awkward potion etc.) | S | Sonnet | slot / metadata update |
+| Q8 | Nether portal: no sounds (ambient, travel), no nausea wobble / overlay in survival | S | Sonnet | |
+| Q9 | Own player in a vehicle in F5 stands (others sit fine); own body does not turn with the horse; no horse jump meter | S-M | Sonnet | |
+| Q10 | Invisibility: own hand / body still drawn (others fine) | S | Haiku | |
+| Q11 | (recheck: P6b 5db79c35) blocks placeable inside yourself | | | |
+| Q12 | Particles: fishing bobber in water has no bubble trail; (recheck P24 ebc96524) sprint particles, death smoke timing; splash spread + snowball/egg puffs judged vanilla by P24 -> needs a side-by-side recording | S | Sonnet | |
+| Q13 | Squids jitter on land / spin wildly touching blocks | S | Sonnet | client squid tick |
+| Q14 | Chat: vanilla shows a longer history when opened | S | Haiku | GuiNewChat line counts |
+| Q15 | Sounds: placing redstone dust silent; XP pickup still too high-pitched | S | Haiku | |
+| Q16 | Respawn button needs two clicks (first respawns, menu stays) | S | Haiku | |
+| Q17 | Names do not render on named entities (name tags) | S | Sonnet | |
+| Q18 | **PERF**: tester laptop i7-10750H + RTX 2070, 16 GB: 6-10 fps at any render distance above tiny (perf layer on or off), vanilla 144+. Lead: hybrid graphics, mc-client.exe runs on the Intel iGPU (javaw.exe is in NVIDIA's profiles): export `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`, log the GL renderer string at start | S | Haiku | then a real investigation if not it |
+| Q19 | PERF: Rust client generally slower than vanilla (later) | L | Opus | |
+| Q20 | Entity render distance larger than vanilla: match vanilla; launcher slider for the current longer distance (extension) | S | Sonnet | |
+| Q21 | Launcher option: ctrl to sprint (extension) | S | Haiku | |
+| Q22 | Server list ping (multiplayer screen MOTD / players: packet 254 / 255) | S-M | Sonnet | |
+| Q23 | Phase out the red debug messages the Rust client prints on screen (dimension change etc.) | S | Haiku | |
+
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
