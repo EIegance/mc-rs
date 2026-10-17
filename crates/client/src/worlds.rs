@@ -212,6 +212,8 @@ pub struct SceneExtra {
     pub night_vision: Option<i32>,
     /// `blindness=<ticks left>` (E1): the player has Blindness with that duration (the fog closes in to 5 blocks, black).
     pub blindness: Option<i32>,
+    /// `portal=<f>` (Q8): the player's `portalTime` and `lastPortalTime` (the swirl of the camera and the purple overlay).
+    pub portal: Option<f32>,
     pub outline_dump: Option<String>,
     /// `crack=x:y:z:stage`: `WorldRenderer.updateBlockMiningProgress` for that block (the crack overlay of a block being broken).
     pub crack: Option<((i32, i32, i32), i32)>,

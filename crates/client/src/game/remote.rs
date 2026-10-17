@@ -1054,8 +1054,13 @@ impl Game {
         if trace_body() {
             eprintln!("[trace] body started={} chunk={} pos={:.6},{:.6},{:.6} ground={} vy={:.6}", r.started, w.is_chunk_loaded_at((b.base.x.floor() as i32) >> 4, (b.base.z.floor() as i32) >> 4), b.base.x, b.base.shape.min_y, b.base.z, b.base.on_ground, b.base.velocity_y);
         }
-        self.last_portal_time = self.portal_time;
-        self.portal_time = (self.portal_time - 0.05).max(0.0);
+        // (`mobTick`'s portal step ran in `walk.tick`: the sound of the portal's first tick and the screen it closes)
+        if let Some(pitch) = self.walk.portal_trigger.take() {
+            crate::sound::with(|e| e.play_gui("portal.trigger", 1.0, pitch));
+        }
+        if std::mem::take(&mut self.walk.portal_close_screen) {
+            r.close_screen = true;
+        }
         // `syncAbilities` (the flight toggled by a double jump, dropped on landing) went out from inside `mobTick`, before the
         // movement packet: the server needs the flag (it applies gravity to a player that is not flying)
         for flying in std::mem::take(&mut self.walk.ability_syncs) {

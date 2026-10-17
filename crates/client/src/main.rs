@@ -878,6 +878,7 @@ impl App {
                     g.set_scene_outline(s.outline);
                     g.set_scene_night_vision(s.extra.night_vision);
                     g.set_scene_blindness(s.extra.blindness);
+                    g.set_scene_portal(s.extra.portal);
                     g.set_scene_hotbar(s.extra.hotbar.as_deref(), s.extra.hotbar_selected);
                     if let Some(d) = s.extra.outline_dump.as_ref() {
                         g.check_outline_dump(d);
@@ -1998,6 +1999,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             .collect(),
             night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
             blindness: keys.get("blindness").and_then(|v| v.parse().ok()),
+            portal: keys.get("portal").and_then(|v| v.parse().ok()),
             hotbar: keys.get("hotbar").map(|v| {
                 v.split(',')
                     .map(|s| {

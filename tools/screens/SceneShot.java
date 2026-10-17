@@ -428,6 +428,12 @@ public final class SceneShot extends Minecraft {
             }
             Names.field(net.minecraft.entity.living.effect.StatusEffectInstance.class, "duration").setInt(binst, Integer.parseInt(scene.getProperty("blindness")));
         }
+        if (scene.getProperty("portal") != null) {
+            // portal=<f> (Q8): portalTime and lastPortalTime of the local player (the camera's swirl and the purple overlay), pinned each tick
+            float pf = Float.parseFloat(scene.getProperty("portal"));
+            Names.field(net.minecraft.client.entity.living.player.InputClientPlayerEntity.class, "portalTime").setFloat(this.player, pf);
+            Names.field(net.minecraft.client.entity.living.player.InputClientPlayerEntity.class, "lastPortalTime").setFloat(this.player, pf);
+        }
         if (scene.getProperty("inveffects") != null) {
             // inveffects=<id>:<amplifier>,... (E1): permanent status effects of the player (what a server's packet 41 with the duration
             // 32767 makes): the inventory's effect list shows `**:**`, whatever the ticks that passed
