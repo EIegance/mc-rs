@@ -153,7 +153,7 @@ impl World {
         const LEVELS_PER_STACK: u32 = 2;
         const STACK_BYTES: usize = 64 << 20;
         self.explosion_depth += 1;
-        if self.explosion_depth % LEVELS_PER_STACK == 0 {
+        if self.explosion_depth.is_multiple_of(LEVELS_PER_STACK) {
             // (the world is not `Send`: it holds `Rc`s and hooks. The thread works alone, the caller waits for it in `join`: nothing
             // else touches the world meanwhile)
             struct WorldPtr(*mut World);
@@ -531,7 +531,7 @@ impl World {
                             continue;
                         }
                         // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
-                        if self.entity_map.get(&id).is_none() && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                        if !self.entity_map.contains_key(&id) && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
                             out.push(id);
                         }
                         if let Some(e) = self.entity_map.get(&id) {

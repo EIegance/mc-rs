@@ -335,6 +335,9 @@ pub struct ForeignThrower {
     pub holds_rod: bool,
 }
 
+/// A cart taking a blast's damage: its entity id, its body and the pushes the blasts inside gave it.
+pub type CartInFlight = (u64, crate::entity::EntityBase, Vec<(f64, f64, f64)>);
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -587,7 +590,7 @@ pub struct World {
     pub explosion_depth: u32,
     /// TNT minecarts a blast is taking damage (and so the next blasts inside it): the cart is out of `entity_map` meanwhile, its body
     /// is kept here, with the knockbacks the nested blasts gave it (see [`World::explosion_damage_entities`]).
-    pub carts_in_flight: Vec<(u64, crate::entity::EntityBase, Vec<(f64, f64, f64)>)>,
+    pub carts_in_flight: Vec<CartInFlight>,
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
