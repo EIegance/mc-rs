@@ -3150,7 +3150,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tag_hangs_half_a_block_over_the_head_and_scales_by_1_6_over_60() {
+    fn a_name_tag_hangs_half_a_block_over_the_head_and_scales_by_1_6_over_60() {
         let p = name_tag_plan(false, false, 1.8, (1.0, 2.0, 3.0), 100.0).expect("in range");
         assert_eq!(p.translate, (1.0, 2.0f32 + 1.8 + 0.5, 3.0));
         assert_eq!(p.scale, 0.016666668f32 * 1.6f32);
@@ -3161,7 +3161,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tag_range_is_64_blocks_and_32_when_sneaking() {
+    fn the_name_tag_range_is_64_blocks_and_32_when_sneaking() {
         assert!(name_tag_plan(false, false, 1.0, (0.0, 0.0, 0.0), 63.9 * 63.9).is_some());
         assert!(name_tag_plan(false, false, 1.0, (0.0, 0.0, 0.0), 64.0 * 64.0).is_none());
         assert!(name_tag_plan(true, false, 1.0, (0.0, 0.0, 0.0), 31.9 * 31.9).is_some_and(|p| p.dim));
