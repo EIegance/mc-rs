@@ -38,3 +38,33 @@ player is taken out of the entity map during packet handling and the sandbox bod
 **Open.** No client unit test (no client placement prediction exists in a server game). Mobs whose `blocksBuilding` vanilla sets through `LivingEntity` are all `PathMob`/`Bat`/`Player` in the port
 (checked against the vanilla `blocksBuilding` assignments: LivingEntity, EnderCrystal, FallingBlock, PrimedTnt,
 Boat, Minecart). Not exercised: a dragon, a squid, a villager inside a placement.
+
+## P6b: the refusal the player sees is the client's (ignore = null), the server accepts
+
+**Correction of "The playtest claim".** The server accepts a block into the placing player's own cells (golden
+`worldplaceinside` stays right; server and probe untouched). What the user saw is `ClientPlayerInteractionManager.useBlock`
+(lines 228-262): when no block `use` happened and the held item is a `BlockItem`, it asks `BlockItem.onPlace` ->
+`world.canPlace(block, x, y, z, false, dir, null, item)` with ignore = NULL, so the own `LocalClientPlayerEntity`, other
+players, mobs, crystals, carts, boats, falling blocks and primed TNT (every `blocksBuilding`, not removed) refuse, and on false
+`useBlock` returns without the block `PlayerUsePacket`. `handleMouseClick` then still runs `useItem` (the stack is unchanged):
+one use packet `(-1, -1, -1, 255)` goes out after the slot packet, and no swing / hand bump (`useBlock` returned false).
+
+**Port.** `World::client_block_item_on_place` (`mc-core` `world/mining.rs`): snow layer -> face 1 and the cell kept; vine,
+tall grass, dead bush keep the cell; else offset by the face; `SlabItem.onPlace` accepts a mergeable slab first; then the
+shared `can_place` body (`can_place_among`: the block's collision shape, replaceable / liquid / fire, `canBePlaced`) with extra
+boxes for the entities a client world keeps elsewhere. `Entity::blocks_building` is the one kind list (the server's
+`is_unobstructed` uses it now). `remote.rs` `click_block` / `blocking_boxes`: the table's entities plus the own body, asked only
+when the block did not use the click (`block_has_use`, not sneaking with an item) and the item is a placeable block id < 256.
+
+**Not ported.** Block ids < 256 outside `is_placeable_item` are not asked (their click is sent as before). Dragon parts are not
+counted as separate blockers. `block_has_use` stays the existing heuristic for "the block's `use` returned true".
+
+**Evidence.** `game::remote::tests::place_precheck` (11 tests, GCP): own feet and head cell, another player, a pig, a boat: no
+block click; item, arrow, removed pig, empty air: sent; snow layer / tall grass / vine / dead bush keep the cell; the slot packet
+is still sent on a refusal. `oracle_placeinside` still passes.
+
+**P6b mutants** (`tests/mutants/p6b_client_place.py`, 18 curated production-line mutants, `remote.py mutate -n 4 --vm gcp --
+--testpar "-p client -k place_precheck"`): 17 KILLED, 1 SURVIVED: `(1..256).contains(&s.id)` widened to `1..300` is equivalent
+(`is_placeable_item` already limits the ids). Not unit-testable: the `placed` / `bump` bookkeeping in `remote_use_item` (swing and
+hand bump after a refusal) needs a `Game`; it follows `Minecraft.handleMouseClick` (`useBlock` false -> no swing, `useItem` false
+-> no bump).

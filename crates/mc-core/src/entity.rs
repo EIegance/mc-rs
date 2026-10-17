@@ -3048,6 +3048,12 @@ impl BobberEntity {
 }
 
 impl Entity {
+    /// `Entity.blocksBuilding` of the kinds that set it: living entities (`LivingEntity`), falling blocks, primed TNT, minecarts,
+    /// boats and ender crystals. The port has no field for it (items, orbs, arrows, bobbers, fireballs and thrown items leave it false).
+    pub fn blocks_building(&self) -> bool {
+        matches!(self, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_))
+    }
+
     pub fn base(&self) -> &EntityBase {
         match self {
             Entity::FallingBlock(f) => &f.base,

@@ -1,0 +1,21 @@
+"""Curated mutants of the P6b client placement precheck (mutgen picked test code; these are the production lines)."""
+MUTS = [
+    ('crates/client/src/game/remote.rs', '!e.entity.base().removed && e.entity.blocks_building()', 'e.entity.blocks_building()'),
+    ('crates/client/src/game/remote.rs', '            out.push(b.base.shape);', '            let _ = b;'),
+    ('crates/client/src/game/remote.rs', '    if !block_uses {\n        if let Some(s)', '    if block_uses {\n        if let Some(s)'),
+    ('crates/client/src/game/remote.rs', '    inter.update_slot(net, slot);\n    if !block_uses', '    if !block_uses'),
+    ('crates/client/src/game/remote.rs', 'if !world.client_block_item_on_place(', 'if world.client_block_item_on_place('),
+    ('crates/client/src/game/remote.rs', '(1..256).contains(&s.id)', '(1..300).contains(&s.id)'),
+    ('crates/mc-core/src/world/mining.rs', 'others.iter().any(|o| o.intersects(&b))', 'others.iter().all(|o| o.intersects(&b))'),
+    ('crates/mc-core/src/world/mining.rs', '        if at == 78 {\n            face = 1;', '        if at == 79 {\n            face = 1;'),
+    ('crates/mc-core/src/world/mining.rs', 'at != 106 && at != 31 && at != 32 {\n            (px', 'at != 106 && at != 31 {\n            (px'),
+    ('crates/mc-core/src/world/mining.rs', '            0 => (x, y - 1, z),\n            1 => (x, y + 1, z),\n            2 => (x, y, z - 1),', '            0 => (x, y + 1, z),\n            1 => (x, y + 1, z),\n            2 => (x, y, z - 1),'),
+    ('crates/mc-core/src/world/mining.rs', '            2 => (x, y, z - 1),\n            3 => (x, y, z + 1),\n            4 => (x - 1, y, z),\n            5 => (x + 1, y, z),\n            _ => (x, y, z),', '            2 => (x, y, z + 1),\n            3 => (x, y, z + 1),\n            4 => (x - 1, y, z),\n            5 => (x + 1, y, z),\n            _ => (x, y, z),'),
+    ('crates/mc-core/src/world/mining.rs', '            4 => (x - 1, y, z),\n            5 => (x + 1, y, z),\n            _ => (x, y, z),', '            4 => (x + 1, y, z),\n            5 => (x + 1, y, z),\n            _ => (x, y, z),'),
+    ('crates/mc-core/src/world/mining.rs', 'if ((dir == 1 && !top) || (dir == 0 && top)) && clicked == block', 'if ((dir == 1 && !top) || (dir == 0 && top)) && clicked != block'),
+    ('crates/mc-core/src/world/mining.rs', 'if self.get_block(nx, ny, nz) == block && (self.get_block_metadata(nx, ny, nz) & 7) == item.metadata {', 'if self.get_block(nx, ny, nz) == block {'),
+    ('crates/mc-core/src/world/mining.rs', 'if !self.is_unobstructed(&b, ignore) || others', 'if !self.is_unobstructed(&b, ignore) && others'),
+    ('crates/mc-core/src/entity.rs', 'Entity::Bat(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_))\n    }\n\n    pub fn base', 'Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_))\n    }\n\n    pub fn base'),
+    ('crates/mc-core/src/entity.rs', 'Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_))\n    }\n\n    pub fn base', 'Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_))\n    }\n\n    pub fn base'),
+    ('crates/mc-core/src/entity.rs', 'matches!(self, Entity::Player(_) | Entity::PathMob(_)', 'matches!(self, Entity::PathMob(_)'),
+]
