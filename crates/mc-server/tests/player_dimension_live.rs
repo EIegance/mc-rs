@@ -403,7 +403,7 @@ fn a_player_plays_in_the_nether_after_the_portal() {
         w.do_mob_spawning = true;
     });
     for k in 0..12i32 {
-        let angle = k as f64 * 0.5236;
+        let angle = k as f64 * std::f64::consts::FRAC_PI_6;
         let (x, z) = ((300.0 * angle.cos()) as i32, (300.0 * angle.sin()) as i32);
         let t = server.net().ticks + 1;
         server.world_edit_in_at(-1, t, |w| {
