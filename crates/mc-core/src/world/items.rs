@@ -186,6 +186,8 @@ impl World {
         if !self.is_area_loaded_box(x0, y0, z0, x1, y1, z1) {
             return false;
         }
+        // (`Vec3d var11 = getVec3dPool().create(0, 0, 0)`)
+        self.vec3_pool.create_n(1);
         let mut found = false;
         let mut v = (0.0f64, 0.0f64, 0.0f64);
         for x in x0..x1 {
@@ -205,6 +207,7 @@ impl World {
         }
         if length(v) > 0.0 {
             let n = normalize(v);
+            self.vec3_pool.create_n(1);
             let s = 0.014;
             e.velocity_x += n.0 * s;
             e.velocity_y += n.1 * s;
@@ -216,6 +219,8 @@ impl World {
     /// `LiquidBlock.getFlow`: towards lower neighbours (or through a gap above a lower one), and for a falling
     /// liquid (metadata >= 8) next to a solid side, downwards by 6; normalized.
     fn liquid_flow(&mut self, m: Material, x: i32, y: i32, z: i32) -> (f64, f64, f64) {
+        // (`getVec3dPool().create(0, 0, 0)`, one more for each `add` and `normalize`)
+        self.vec3_pool.create_n(1);
         let mut v = (0.0f64, 0.0f64, 0.0f64);
         let depth = self.liquid_depth(m, x, y, z);
         for k in 0..4 {
@@ -238,11 +243,13 @@ impl World {
                     d = self.liquid_depth(m, nx, ny - 1, nz);
                     if d >= 0 {
                         let w = d - (depth - 8);
+                        self.vec3_pool.create_n(1);
                         v = (v.0 + ((nx - x) * w) as f64, v.1 + ((ny - y) * w) as f64, v.2 + ((nz - z) * w) as f64);
                     }
                 }
             } else {
                 let w = d - depth;
+                self.vec3_pool.create_n(1);
                 v = (v.0 + ((nx - x) * w) as f64, v.1 + ((ny - y) * w) as f64, v.2 + ((nz - z) * w) as f64);
             }
         }
@@ -257,9 +264,11 @@ impl World {
                 || self.liquid_face_solid(m, x + 1, y + 1, z, 5);
             if solid {
                 let n = normalize(v);
+                self.vec3_pool.create_n(2);
                 v = (n.0, n.1 - 6.0, n.2);
             }
         }
+        self.vec3_pool.create_n(1);
         normalize(v)
     }
 

@@ -440,7 +440,9 @@ impl World {
         }
         let from = (f.base.x, f.base.y, f.base.z);
         let mut to = (f.base.x + f.base.velocity_x, f.base.y + f.base.velocity_y, f.base.z + f.base.velocity_z);
+        self.vec3_pool.create_n(2);
         let block_hit = self.ray_trace(from, to);
+        self.vec3_pool.create_n(2 + usize::from(block_hit.is_some()));
         if let Some(h) = &block_hit {
             to = h.point;
         }
@@ -470,13 +472,18 @@ impl World {
                 }
             };
             let g = 0.3f32 as f64;
-            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+            let (clipped, made) = shape.grown(g, g, g).clip_counted(from, to);
+            self.vec3_pool.create_n(made);
+            if let Some(p) = clipped {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
                     best = d;
                 }
             }
+        }
+        if hit_entity.is_some() {
+            self.vec3_pool.create_n(1);
         }
         if hit_entity.is_some() || block_hit.is_some() {
             self.fireball_on_hit(f, hit_entity, block_hit);

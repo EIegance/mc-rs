@@ -8,17 +8,22 @@
 mod common;
 #[path = "common/cells.rs"]
 mod cells;
+#[path = "common/vpool.rs"]
+mod vpool;
 mod stage;
 
 fn carts(name: &str, ticks: usize, warm_from: Option<i32>, min_changes: usize) {
     let mut cells: Option<cells::Cells> = None;
+    let mut pool = vpool::Pool::default();
     stage::run_stage(&format!("world{name}.golden"), ticks, name, |run, t| {
         let c = cells.get_or_insert_with(|| cells::Cells::new(run));
         c.check(run, t, ticks as i32);
+        pool.check(run, t);
         if warm_from.is_some_and(|w| t == w) {
             run.server.world.vec3_pool_warm = true;
         }
     });
+    pool.report(name, false);
     let c = cells.expect("cells");
     eprintln!("{name}: {} cell changes in {} ticks", c.changes, c.changed_ticks);
     assert!(c.changes > min_changes, "the blasts did something");

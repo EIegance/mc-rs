@@ -60,6 +60,12 @@ impl Aabb {
     /// `clip(from, to)` (`calculateIntercept`): the nearest point where the segment meets a face of the box (faces in
     /// the order min x, max x, min y, max y, min z, max z; ties keep the earlier), or none.
     pub fn clip(&self, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+        self.clip_counted(from, to).0
+    }
+
+    /// [`Aabb::clip`] and the number of vectors the original takes from its `Vec3dPool` for it: one for each plane
+    /// intersection that exists (`intermediateWith*`, before the bounds test) and the `HitResult`'s copy on a hit.
+    pub fn clip_counted(&self, from: (f64, f64, f64), to: (f64, f64, f64)) -> (Option<(f64, f64, f64)>, usize) {
         let lim = 1.0E-7f32 as f64;
         let (d0, d1, d2) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
         let at = |d: f64, s: f64, v: f64| -> Option<(f64, f64, f64)> {
@@ -72,14 +78,9 @@ impl Aabb {
         let in_x = |p: &(f64, f64, f64)| p.1 >= self.min_y && p.1 <= self.max_y && p.2 >= self.min_z && p.2 <= self.max_z;
         let in_y = |p: &(f64, f64, f64)| p.0 >= self.min_x && p.0 <= self.max_x && p.2 >= self.min_z && p.2 <= self.max_z;
         let in_z = |p: &(f64, f64, f64)| p.0 >= self.min_x && p.0 <= self.max_x && p.1 >= self.min_y && p.1 <= self.max_y;
-        let cands = [
-            at(d0, from.0, self.min_x).filter(in_x),
-            at(d0, from.0, self.max_x).filter(in_x),
-            at(d1, from.1, self.min_y).filter(in_y),
-            at(d1, from.1, self.max_y).filter(in_y),
-            at(d2, from.2, self.min_z).filter(in_z),
-            at(d2, from.2, self.max_z).filter(in_z),
-        ];
+        let raw = [at(d0, from.0, self.min_x), at(d0, from.0, self.max_x), at(d1, from.1, self.min_y), at(d1, from.1, self.max_y), at(d2, from.2, self.min_z), at(d2, from.2, self.max_z)];
+        let made = raw.iter().flatten().count();
+        let cands = [raw[0].filter(in_x), raw[1].filter(in_x), raw[2].filter(in_y), raw[3].filter(in_y), raw[4].filter(in_z), raw[5].filter(in_z)];
         let dist = |p: &(f64, f64, f64)| (p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2);
         let mut best: Option<(f64, f64, f64)> = None;
         for c in cands.into_iter().flatten() {
@@ -87,7 +88,7 @@ impl Aabb {
                 best = Some(c);
             }
         }
-        best
+        (best, made + usize::from(best.is_some()))
     }
 
     /// `contract(dx, dy, dz)`: shrunk on every side.

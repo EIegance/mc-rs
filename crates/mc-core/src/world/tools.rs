@@ -39,6 +39,8 @@ impl World {
         let (v18, v19, v20) = (v15 * v16, v17, v14 * v16);
         let reach = 5.0f64;
         let to = (x + v18 as f64 * reach, y + v19 as f64 * reach, z + v20 as f64 * reach);
+        // (`create(x, y, z)` and its `add`)
+        self.vec3_pool.create_n(2);
         self.ray_trace_full((x, y, z), to, allow_liquids, !allow_liquids)
     }
 

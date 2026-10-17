@@ -1254,12 +1254,10 @@ final class PlayerProbe {
             for (Object o : queued) { long v = (Long) o; uq.append(" i:").append((int) v).append(" i:").append((int) (v >> 32)); }
             lines.add(uq.toString());
             if (scn != null && scn.poolStats()) {
+                // (no reflection: the first lookup of a class in the reflection caches takes an identity hash code from the main thread's
+                // stream, which shifts the hash of every object made after it - the HashSet orders of the whole run)
                 net.minecraft.util.math.Vec3dPool vp = world.getVec3dPool();
-                java.lang.reflect.Field fa = Names.field(net.minecraft.util.math.Vec3dPool.class, "activeSize");
-                java.lang.reflect.Field ft = Names.field(net.minecraft.util.math.Vec3dPool.class, "ticks");
-                fa.setAccessible(true);
-                ft.setAccessible(true);
-                lines.add("vpool i:" + i + " i:" + vp.getSize() + " i:" + vp.getSizeThisTick() + " i:" + fa.getInt(vp) + " i:" + ft.getInt(vp));
+                lines.add("vpool i:" + i + " i:" + vp.getSize() + " i:" + vp.getSizeThisTick());
             }
             net.minecraft.world.WorldData d = world.getData();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(wr.get(world))).get()

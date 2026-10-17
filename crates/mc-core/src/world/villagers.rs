@@ -123,7 +123,7 @@ impl World {
                     // the entity filter: alive and seen (the visibility cache only holds this tick's answers)
                     let mut seen = Vec::new();
                     for id in list {
-                        if self.entity_alive(id) && self.mob_can_see(e, l, id) {
+                        if self.entity_alive(id) && self.mob_can_see_cached(e, l, id) {
                             seen.push(id);
                         }
                     }

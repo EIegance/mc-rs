@@ -76,11 +76,12 @@ class ScenarioTntcarts extends EdgeBase {
         c.lines.add("cbox i:" + bx0 + " i:" + by0 + " i:" + bz0 + " i:" + bx1 + " i:" + by1 + " i:" + bz1);
     }
 
-    void mob(Ctx c, int kind, double x, double y, double z, float yaw) {
+    net.minecraft.entity.Entity mob(Ctx c, int kind, double x, double y, double z, float yaw) {
         net.minecraft.entity.living.mob.MobEntity m = (net.minecraft.entity.living.mob.MobEntity) net.minecraft.entity.Entities.create(kind, c.world);
         m.setPositionAndAngles(x, y, z, yaw, 0.0F);
         c.world.addEntity(m);
         c.lines.add("bmob i:" + c.i + " i:" + kind + " d:" + D172.d(x) + " d:" + D172.d(y) + " d:" + D172.d(z) + " f:" + D172.f(yaw));
+        return m;
     }
 
     void tnt(Ctx c, double x, double y, double z, int fuse, boolean lit) {

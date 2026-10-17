@@ -456,6 +456,8 @@ impl World {
             var41 += 0.5;
         }
         let _ = y;
+        // (`getVec3dPool().create(x, var41, z)`)
+        self.vec3_pool.create_n(1);
         Some((x, var41, z))
     }
 
@@ -1118,10 +1120,17 @@ impl World {
     /// `MinecartEntity.push(entity)` where `entity` is another cart: the pusher is `m` (being ticked), `this` is the cart
     /// `other` in the world.
     fn minecart_push_cart(&mut self, other: u64, m: &mut MinecartEntity) {
-        let Some(Entity::Minecart(o)) = self.entity_map.get_mut(&other) else { return };
+        let made = self.minecart_push_cart_counted(other, m);
+        self.vec3_pool.create_n(made);
+    }
+
+    /// [`World::minecart_push_cart`], returning the vectors the original takes from its pool: two `create` and two `normalize` once the
+    /// carts are apart by 0.01 or more (before the angle test).
+    fn minecart_push_cart_counted(&mut self, other: u64, m: &mut MinecartEntity) -> usize {
+        let Some(Entity::Minecart(o)) = self.entity_map.get_mut(&other) else { return 0 };
         // this = o, entity = m
         if Some(m.base.id) == o.base.rider {
-            return;
+            return 0;
         }
         let dx = m.base.x - o.base.x;
         let dz = m.base.z - o.base.z;
@@ -1154,9 +1163,8 @@ impl World {
             let l2 = crate::math_helper::sqrt_d(cx * cx + cz * cz) as f64;
             let (n2x, n2z) = if l2 < 1.0E-4 { (0.0, 0.0) } else { (cx / l2, cz / l2) };
             let var16 = (n1x * n2x + n1z * n2z).abs();
-            if o.base.network_id == 3235 || m.base.network_id == 3235 { eprintln!("PUSH this={} entity={} var16={} yaw={} vel this=({},{}) entity=({},{})", o.base.network_id, m.base.network_id, var16, o.base.yaw, o.base.velocity_x, o.base.velocity_z, m.base.velocity_x, m.base.velocity_z); } // EXPLORE-ONLY
             if var16 < 0.8f32 as f64 {
-                return;
+                return 4;
             }
             let mut var18 = m.base.velocity_x + o.base.velocity_x;
             let mut var20 = m.base.velocity_z + o.base.velocity_z;
@@ -1183,7 +1191,9 @@ impl World {
                 m.base.velocity_z *= 0.2f32 as f64;
                 m.add_velocity(var18 + var26, 0.0, var20 + var31);
             }
+            return 4;
         }
+        0
     }
 
     /// `getMinecartType()`.

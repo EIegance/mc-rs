@@ -93,6 +93,8 @@ impl World {
 
     /// `ServerWorld.tick()` with no players online.
     pub fn tick_server(&mut self) {
+        // MinecraftServer.tickWorlds: "pools" first
+        self.vec3_pool.tick();
         for &id in &self.player_ids {
             if let Some(Entity::Player(p)) = self.entity_map.get(&id) {
                 if self.player_names.get(&id) != Some(&p.name) {

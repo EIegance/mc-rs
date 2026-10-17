@@ -18,10 +18,24 @@ fn set_health(run: &mut Run, eid: u64, hp: f32) {
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32, second: Option<u64>) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "bmob" | "bctnt" | "bitem" | "bhealth" | "bp2health" | "beffect") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "bmob" | "bkill" | "bctnt" | "bitem" | "bhealth" | "bp2health" | "beffect") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
+            // an entity removed between ticks (`bkill i:tick i:networkId`: `Entity.remove()`)
+            "bkill" => {
+                let nid = r.v(1).i();
+                let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity to remove");
+                run.server.world.entity_map.get_mut(&id).expect("the entity").base_mut().removed = true;
+            }
             "bmob" => {
+                let r1 = r.v(1).i();
+                if r1 == 99 || r1 == 120 {
+                    let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+                    let mut m = if r1 == 99 { run.server.world.new_iron_golem(x, y, z) } else { run.server.world.new_villager(0, x, y, z) };
+                    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    continue;
+                }
                 let kind = match r.v(1).i() {
                     90 => MobKind::Pig,
                     91 => MobKind::Sheep,

@@ -75,8 +75,8 @@ abstract class Scenario {
     }
 
     /**
-     * Whether the overworld's {@code Vec3dPool} is recorded after each tick ({@code vpool i:tick i:size i:sizeThisTick i:activeSize
-     * i:ticks}): the number of vectors the pool holds (its high-water mark) and the number the tick took from it. An explosion's player
+     * Whether the overworld's {@code Vec3dPool} is recorded after each tick ({@code vpool i:tick i:size i:sizeThisTick}): the number
+     * of vectors the pool holds (its high-water mark) and the number the tick took from it. An explosion's player
      * velocity is a pooled vector: a new one turns a -0.0 into 0.0, a reused one keeps it (B3).
      */
     boolean poolStats() {

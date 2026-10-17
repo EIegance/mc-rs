@@ -49,6 +49,7 @@ mod prefetch;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod vec3_pool;
 mod ray_shapes;
 mod leash;
 mod mob_items;
@@ -68,6 +69,7 @@ mod brewing;
 mod mobs;
 pub mod ai;
 pub use explosion::{stairs_ray_shape, RayHit};
+pub use vec3_pool::Vec3Pool;
 mod items;
 mod orbs;
 mod spawner;
@@ -502,6 +504,10 @@ pub struct World {
     /// case: right for an explosion early in a run). A test that knows the original's pool was warm sets this: the player velocities
     /// of an explosion packet keep their -0.0.
     pub vec3_pool_warm: bool,
+    /// `World.getVec3dPool()`, as a counter (see [`Vec3Pool`]).
+    pub vec3_pool: Vec3Pool,
+    /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
+    pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -829,6 +835,8 @@ impl World {
             mob_griefing: true,
             explosion_charged_skull: false,
             vec3_pool_warm: false,
+            vec3_pool: Vec3Pool::default(),
+            mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
