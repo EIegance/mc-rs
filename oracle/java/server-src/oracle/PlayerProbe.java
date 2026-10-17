@@ -55,7 +55,8 @@ final class PlayerProbe {
                 long h = 0xcbf29ce484222325L;
                 for (byte x : b) h = (h ^ (x & 255)) * 0x100000001b3L;
                 lines.add(tag + " i:" + tick[0] + " i:" + p.getId() + " i:" + b.length + " l:" + h);
-                if (b.length <= 300) lines.add(tag + "x i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
+                // (a blast, packet 60, is kept whole whatever its size: the client tests replay what it pushes the player with)
+                if (b.length <= 300 || p.getId() == 60) lines.add(tag + "x i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
             } catch (java.io.IOException e) {
                 throw new RuntimeException(e);
             }

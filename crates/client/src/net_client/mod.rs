@@ -570,7 +570,7 @@ impl Remote {
                 let p: EntityVelocity = raw.parse();
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
                     // (`getEntity` finds `minecraft.player`)
-                    ev.push(Event::OwnVelocity(p.velocityX as f64 / 8000.0, p.velocityY as f64 / 8000.0, p.velocityZ as f64 / 8000.0));
+                    ev.push(own_velocity_event(&p));
                 } else {
                     self.entities.velocity(p.id, (p.velocityX, p.velocityY, p.velocityZ));
                 }
@@ -1010,10 +1010,15 @@ fn other_instrument_note(p: &mc_net::packets_gen::BlockEvent) -> Option<Event> {
     (p.block == 25 && p.r#type != 0).then(|| Event::Particle { name: "note".into(), x: p.x as f64 + 0.5, y: p.y as f64 + 1.2, z: p.z as f64 + 0.5, vx: p.data as f64 / 24.0, vy: 0.0, vz: 0.0 })
 }
 
+/// `handleEntityVelocity` of the local player's entity: `lerpVelocity(velocityX / 8000.0, ...)`.
+pub(crate) fn own_velocity_event(p: &EntityVelocity) -> Event {
+    Event::OwnVelocity(p.velocityX as f64 / 8000.0, p.velocityY as f64 / 8000.0, p.velocityZ as f64 / 8000.0)
+}
+
 /// `handleExplosion`: `Explosion.damageBlocks(true)` over the packet's list (no ray is cast here: the cells are the server's), then
 /// the player's own velocity change (left to the game). The packet's `read` already added the blast's cell to each offset: the list
 /// is absolute (a second addition carved a copy of the crater, displaced by the blast's cell, wherever the client had blocks).
-fn explosion_event(p: &mc_net::packets::Explosion, world: &mut World) -> Event {
+pub(crate) fn explosion_event(p: &mc_net::packets::Explosion, world: &mut World) -> Event {
     let mut blocks = Vec::new();
     for b in p.damagedBlocks.iter().flatten() {
         let at = (b.x, b.y, b.z);
