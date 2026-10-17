@@ -65,6 +65,11 @@ When the coordinator's context passes ~250k tokens and no agent or background co
 prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." Tell the user in one line.
 
 ## Lessons (2026-10-15/16 overnight run)
+- 2026-10-17: goldens an agent captured only on the Oracle VM fail the GCP land verify ("cannot read golden"): briefs say
+  "capture on GCP too"; fix with `remote.py capture <suites> --vm gcp` from main, then `land.py` (no branch).
+- 2026-10-17: stopped agents can leave live tests running for hours on a VM (16 h, 42 GB held): check
+  `ps -eo etimes,args` for old `deps/` binaries at each heartbeat; never `pkill -f` a pattern that matches your own ssh
+  command line (use `[s]-agent...`).
 - 2026-10-17: agents must never run `remote.py verify` (one shared ~/mcwt/verify dir: a concurrent run corrupted the
   coordinator's land verify); they lint with `remote.py clippy --vm gcp`. verify.py prints only the tail of clippy's
   output: when it shows only "could not compile", run clippy on the VM with `--message-format short`.
