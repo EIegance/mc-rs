@@ -84,8 +84,12 @@ impl Mp {
                 "mpkill" => {
                     let idx = find(run, self.conn_of(r.v(1).i()));
                     // (the probe only hurts a living player: took 0 when it was dead already)
-                    let eid = run.server.net().players[idx].eid;
-                    let alive = matches!(run.server.world.entity_map.get(&eid), Some(Entity::Player(p)) if p.living.health > 0.0);
+                    let (eid, dim) = (run.server.net().players[idx].eid, run.server.net().players[idx].dim);
+                    let alive = if dim == 0 {
+                        matches!(run.server.world.entity_map.get(&eid), Some(Entity::Player(p)) if p.living.health > 0.0)
+                    } else {
+                        run.server.with_nether(|w| matches!(w.entity_map.get(&eid), Some(Entity::Player(p)) if p.living.health > 0.0))
+                    };
                     let took = alive && run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
                     assert_eq!(took as i32, r.v(2).i(), "tick {t}: the damage to session {}", r.v(1).i());
                 }

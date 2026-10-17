@@ -29,6 +29,7 @@ final class ScenarioMpsoak extends ScenarioPortal2p {
     final MpPlayers mp = new MpPlayers();
     final Random rnd = new Random(7007);
     int boat = -1;
+    int arrival7 = -1;
 
     static String d(double v) {
         return Long.toHexString(Double.doubleToRawLongBits(v));
@@ -122,6 +123,26 @@ final class ScenarioMpsoak extends ScenarioPortal2p {
                 int[] it = {4, 280, 5, 12, 263, 296};
                 item(c, (a.x + b.x) / 2 + rnd.nextInt(5) - 2, a.y + 1.0, (a.z + b.z) / 2 + rnd.nextInt(5) - 2, it[rnd.nextInt(it.length)], 1 + rnd.nextInt(8));
             }
+        }
+        // probe7 walks into p1's portal at 112 (three blocks ahead of the spot p1 started on), travels after 80 ticks (while p1 is in the
+        // Nether too), stands there and is killed 40 ticks after the arrival: it respawns in the overworld
+        if (i == 108) mp.login(c, 7, 7);
+        if (i == 110) {
+            ServerPlayerEntity p7 = mp.of(c, 7);
+            p7.setPositionAndAngles(px + 0.5, py, pz + 0.5, 0.0F, 0.0F);
+            c.lines.add("mpat i:" + i + " i:7 d:" + d(p7.x) + " d:" + d(p7.y) + " d:" + d(p7.z) + " f:" + f(p7.yaw) + " f:" + f(p7.pitch));
+        }
+        if (i >= 112 && i < 124 && mp.active[7]) {
+            ServerPlayerEntity p7 = mp.of(c, 7);
+            mp.send(c, 7, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p7.x, p7.y, p7.y + 1.62, p7.z + 0.25, p7.yaw, p7.pitch, true));
+        }
+        ServerPlayerEntity p7 = mp.active[7] ? mp.of(c, 7) : null;
+        if (p7 != null && p7.dimension == -1 && arrival7 < 0) {
+            arrival7 = i;
+        }
+        if (arrival7 >= 0 && i == arrival7 + 40 && p7 != null && p7.getHealth() > 0.0F) {
+            boolean took = p7.takeDamage(net.minecraft.entity.damage.DamageSource.OUT_OF_WORLD, 100.0F);
+            c.lines.add("mpkill i:" + i + " i:7 i:" + (took ? 1 : 0));
         }
         if (i == 150) {
             ServerPlayerEntity p4 = MpPlayers.player(c, 4);

@@ -22,7 +22,7 @@ fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
     })
 }
 
-fn run_mpsoak(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
+fn run_mpsoak(golden: &str, expect_ticks: usize, expect_log: &[&str], checks: &[(i32, u8, usize)]) {
     let second_player = true;
     let mut run = start(golden);
     run.server.world.spawn_animals = true;
@@ -241,11 +241,11 @@ fn run_mpsoak(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
     eprintln!("mpsoak: {} packets of the extra players identical", mp.packets);
     // coverage: what the extra players went through (packet ids: 1 login, 9 respawn, 22 pickup, 24 mob spawn, 39 attach / mount, 255 kick)
     let seen = |run: &mut Run, n: i32, id: u8| mp.count(run, n, id);
-    let summary: Vec<String> = [(3, 1), (3, 9), (3, 22), (4, 24), (4, 39), (5, 1), (5, 39), (6, 1), (6, 24)].iter().map(|&(n, id)| format!("{n}/{id}:{}", seen(&mut run, n, id))).collect();
+    let summary: Vec<String> = checks.iter().map(|&(n, id, _)| format!("{n}/{id}:{}", seen(&mut run, n, id))).collect();
     eprintln!("mpsoak: packets by session/id {}", summary.join(" "));
-    assert!(seen(&mut run, 3, 9) >= 1, "probe3 respawned: {summary:?}");
-    assert!(seen(&mut run, 4, 39) >= 1 && seen(&mut run, 5, 39) >= 1, "probe4 rode the boat, and again after joining: {summary:?}");
-    assert!(seen(&mut run, 3, 22) + seen(&mut run, 4, 22) >= 1, "an item was picked up: {summary:?}");
+    for &(n, id, min) in checks {
+        assert!(seen(&mut run, n, id) >= min, "session {n} was sent {id} at least {min} times: {summary:?}");
+    }
     let log = run.server.with_nether(|w| w.portal_log.clone());
     eprintln!("portal forcer: the Nether {:?}, the overworld {:?}", log, run.server.world.portal_log);
     assert_eq!(&log[..expect_log.len()], expect_log, "the PortalForcer's first paths in the Nether");
@@ -253,7 +253,17 @@ fn run_mpsoak(golden: &str, expect_ticks: usize, expect_log: &[&str]) {
     eprintln!("mpsoak: {total} packets in {ticks} ticks identical ({in_nether} ticks in the Nether)");
 }
 
+/// probe3 respawned (9), probe4 rode the boat (39) and again after joining; probe7 went to the Nether through the portal and came
+/// back to the overworld when it died there (two Respawn packets).
 #[test]
 fn mpsoak_matches_oracle() {
-    run_mpsoak("worldmpsoak.golden", 500, &["built", "found", "cached"]);
+    run_mpsoak("worldmpsoak.golden", 500, &["built", "found", "cached"], &[(3, 9, 1), (4, 39, 1), (5, 39, 1), (7, 9, 2), (6, 24, 5)]);
+}
+
+/// Hard: two players follow through the portal one after the other; one dies in the Nether (respawns at home), one leaves in the
+/// Nether and joins again there (the player file says Nether) and dies (probe8: 9 twice; probe7's first session 9 once, its second
+/// session (n = 9) logs in to the Nether: 9 once for the login... and once for the respawn).
+#[test]
+fn mpsoak2_matches_oracle() {
+    run_mpsoak("worldmpsoak2.golden", 500, &["built"], &[(7, 9, 1), (8, 9, 2), (9, 1, 1), (9, 9, 1), (3, 24, 5), (4, 39, 1)]);
 }

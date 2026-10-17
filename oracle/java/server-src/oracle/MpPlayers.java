@@ -33,7 +33,8 @@ final class MpPlayers {
     }
 
     static ServerPlayerEntity player(Scenario.Ctx c, int k) {
-        for (Object o : c.world.players) {
+        // (every dimension: a player in the Nether is not in the overworld's list)
+        for (Object o : c.server.getPlayerManager().players) {
             ServerPlayerEntity p = (ServerPlayerEntity) o;
             if (p.getCommandSourceName().equals("probe" + k)) return p;
         }
