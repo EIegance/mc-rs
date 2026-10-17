@@ -1761,8 +1761,23 @@ mod tests {
             _ => panic!("the player is in the End"),
         });
         portal(&mut server, 1, ex, ey, ez);
-        run_lagging(&mut server, &mut c, 100);
+        for _ in 0..100 {
+            if c.credits {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
         assert!(c.credits, "game event 4 opened the credits");
+        // (the respawn is at the world spawn, where the first portal stands: it goes before the player is back)
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    w.set_block_with_metadata(px + dx, py, pz + dz, 0, 0, 2);
+                }
+            }
+        });
+        run_lagging(&mut server, &mut c, 60);
         assert_eq!(c.dimension, 0, "the answer to the credits brought the player home ({:?})", c.respawns);
         run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed in the new overworld");

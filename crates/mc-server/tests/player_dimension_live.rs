@@ -260,7 +260,23 @@ fn a_player_enters_the_end_leaves_by_the_exit_portal_and_comes_back_with_a_vanil
         _ => panic!("the player is in the End"),
     });
     end_portal_at(&mut server, 1, ex, ey, ez);
-    for _ in 0..200 {
+    for _ in 0..100 {
+        if c.credits {
+            break;
+        }
+        c.tick(&mut server);
+        server.tick();
+    }
+    // (the respawn is at the world spawn, where the first portal stands: it goes before the player is back)
+    let t = server.net().ticks + 1;
+    server.world_edit_at(t, |w| {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                w.set_block_with_metadata(px + dx, py, pz + dz, 0, 0, 2);
+            }
+        }
+    });
+    for _ in 0..100 {
         c.tick(&mut server);
         server.tick();
     }
