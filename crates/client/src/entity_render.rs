@@ -478,9 +478,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 MobKind::CaveSpider => (Kind::CaveSpider, false),
                 MobKind::Skeleton => (Kind::Skeleton { wither: m.skeleton_type == 1 }, false),
                 MobKind::Creeper => {
-                    // CreeperEntity.getFuse(tickDelta)
-                    let (last, now) = creeper_fuses(m.base.id, m.base.ticks, m.living.creeper_fuse.unwrap_or(0));
-                    let fuse = (last as f32 + (now - last) as f32 * v.partial) / (m.creeper_fuse_time - 2) as f32;
+                    let fuse = creeper_view(m, v.partial);
                     (Kind::Creeper { fuse, powered: m.creeper_powered }, false)
                 }
                 MobKind::Spider => (Kind::Spider, false),
@@ -2349,30 +2347,12 @@ thread_local! {
     static NAME: RefCell<Option<NameInfo>> = const { RefCell::new(None) };
 }
 
-thread_local! {
-    /// The creeper fuse of the previous tick per entity (`lastFuse`): [tick, last, current].
-    static FUSES: RefCell<std::collections::HashMap<u64, (i32, i32, i32)>> = RefCell::new(std::collections::HashMap::new());
-}
-
-/// A scene's `lastFuse` for the creeper with this world id.
-pub fn set_last_fuse(id: u64, last: i32) {
-    FUSES.with(|m| m.borrow_mut().insert(id, (i32::MIN, last, last)));
-}
-
-/// `lastFuse` and `fuse` of a creeper at entity tick `ticks`: the port keeps only the current fuse, so the previous tick's is
-/// remembered when the tick changes.
-fn creeper_fuses(id: u64, ticks: i32, fuse: i32) -> (i32, i32) {
-    FUSES.with(|cell| {
-        let mut map = cell.borrow_mut();
-        let e = map.entry(id).or_insert((ticks, fuse, fuse));
-        if e.0 == i32::MIN {
-            // a scene's preset: the last value is its, the current one is what the entity holds
-            *e = (ticks, e.1, fuse);
-        } else if e.0 != ticks {
-            *e = (ticks, e.2, fuse);
-        }
-        (e.1, e.2)
-    })
+/// `CreeperRenderer.render` / `CreeperEntity.getFuse(tickDelta)`: the fuse between the previous tick's (`lastFuse`, kept by the
+/// entity) and the current one, over `fuseTime - 2`.
+pub(crate) fn creeper_view(m: &mc_core::entity::PathMob, partial: f32) -> f32 {
+    let last = m.living.creeper_last_fuse as f32;
+    let now = m.living.creeper_fuse.unwrap_or(0) as f32;
+    (last + (now - last) * partial) / (m.creeper_fuse_time - 2) as f32
 }
 
 thread_local! {

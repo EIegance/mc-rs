@@ -1023,7 +1023,7 @@ impl Game {
             }
             Err(e) => {
                 let t = panic_text(e);
-                self.say(format!("Not ported: {t}"));
+                self.report(&format!("Not ported: {t}"));
                 None
             }
         }
@@ -1079,7 +1079,7 @@ impl Game {
         b.exhaustion = 0.0;
         if let Err(e) = result {
             let t = panic_text(e);
-            self.say(format!("Not ported: {t}"));
+            self.report(&format!("Not ported: {t}"));
             return;
         }
         self.pos = (b.base.x, b.base.y, b.base.z);
@@ -1321,7 +1321,7 @@ impl Game {
                         r.net.send(&CloseInventoryMenu { id });
                         if !r.told_windows {
                             r.told_windows = true;
-                            self.say(format!("Not ported: the container screen {kind} ({title}) of a server"));
+                            self.report(&format!("Not ported: the container screen {kind} ({title}) of a server"));
                         }
                     }
                 }
@@ -2069,6 +2069,47 @@ mod tests {
             walk.tick(&mut w, &mut b, &keys);
         }
         assert!(!b.base.sprinting, "blind");
+    }
+
+    /// Q21 (not vanilla, `--ctrl-sprint`): the Ctrl sprint is the body's `setSprinting(true)`, under the conditions of the double tap
+    /// (on the ground, moving forward, food over 6 or creative, not blind) and also not sneaking and not pushed into a wall. Each
+    /// condition breaks the start alone; the start goes out as packet 19 action 4 with the movement.
+    #[test]
+    fn ctrl_sprint_starts_the_sprint_under_the_double_taps_conditions_and_sends_action_4() {
+        use place_precheck::{received, remote};
+        let fwd = WalkKeys { forward: true, sprint: true, ..WalkKeys::default() };
+        let starts = |keys: WalkKeys, setup: &dyn Fn(&mut PlayerEntity)| -> bool {
+            let (mut w, mut b) = flat_client_world();
+            setup(&mut b);
+            let mut walk = mc_core::world::WalkClient::default();
+            walk.tick(&mut w, &mut b, &keys);
+            b.base.sprinting
+        };
+        let plain = |_: &mut PlayerEntity| {};
+        assert!(starts(fwd, &plain), "Ctrl and forward start the sprint");
+        assert!(!starts(WalkKeys { forward: true, ..WalkKeys::default() }, &plain), "no Ctrl: no sprint");
+        assert!(!starts(WalkKeys { sprint: true, ..WalkKeys::default() }, &plain), "not moving forward");
+        assert!(!starts(WalkKeys { sneak: true, forward: true, sprint: true, ..WalkKeys::default() }, &plain), "sneaking");
+        assert!(!starts(fwd, &|b| b.food_level = 6), "food 6 is not over 6");
+        assert!(starts(fwd, &|b| {
+            b.food_level = 6;
+            b.abilities.allow_flying = true;
+        }), "creative sprints at food 6");
+        assert!(!starts(fwd, &|b| b.base.colliding_horizontally = true), "pushed into a wall");
+        assert!(!starts(fwd, &|b| {
+            b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(15, 100, 0));
+        }), "blind");
+
+        // the start goes out with the movement, as packet 19 action 4 (`sendMovement`'s sprint action)
+        let (mut net, mut peer) = remote();
+        let (mut w, mut b) = flat_client_world();
+        let mut walk = mc_core::world::WalkClient::default();
+        walk.tick(&mut w, &mut b, &fwd);
+        assert!(b.base.sprinting);
+        net.send_movement(b.base.x, b.base.shape.min_y, b.base.y, b.base.z, b.base.yaw, b.living.pitch, b.base.on_ground, fwd.sneak, b.base.sprinting);
+        let sent: Vec<String> = received(&mut net, &mut peer).into_iter().filter(|p| p.starts_with("19: ")).collect();
+        assert_eq!(sent.len(), 1, "one sprint action: {sent:?}");
+        assert!(sent[0].contains("action=4;") && sent[0].contains("data=0;"), "{}", sent[0]);
     }
 
     /// A jump with Jump Boost II: `velocityY = 0.42F` plus `(amplifier + 1) * 0.1F`.

@@ -570,6 +570,8 @@ impl Entities {
                 (new.flap_progress, new.last_flap_progress, new.flap_speed, new.last_flap_speed, new.flapping) =
                     (old.flap_progress, old.last_flap_progress, old.flap_speed, old.last_flap_speed, old.flapping);
                 new.squid = old.squid.clone();
+                // (a creeper's fuse and its last value: the data packet does not make the fuse again, it is the entity's own state)
+                (new.living.creeper_fuse, new.living.creeper_last_fuse) = (old.living.creeper_fuse, old.living.creeper_last_fuse);
                 (new.slime.stretch, new.slime.last_stretch, new.slime.target_stretch) = (old.slime.stretch, old.slime.last_stretch, old.slime.target_stretch);
                 (new.living.leashed, new.living.leash_holder, new.living.leash_holder_nid) = (old.living.leashed, old.living.leash_holder, old.living.leash_holder_nid);
                 new.living.random = old.living.random.clone();
@@ -1542,11 +1544,12 @@ impl Entities {
             // which most of the mobs of 1.6.4 have, the body turned by the velocity for the rest) and the ranges of the angles
             world.client_living_rest(e);
             if let (Entity::PathMob(m), "creeper") = (&mut *e, r.kind.as_str()) {
-                // CreeperEntity.onUpdate: the fuse runs with the state, 30 ticks at most
+                // CreeperEntity.onUpdate: the fuse runs with the state, 30 ticks at most; `lastFuse = fuse` first
                 let state = r.creeper_state;
+                let mut fuse = m.living.creeper_fuse.unwrap_or(0);
+                m.living.creeper_last_fuse = fuse;
                 // (the hiss when the fuse starts, `playSound("random.fuse", 1.0F, 0.5F)`, is silent on a client; the server's is heard)
-                let mut fuse = m.living.creeper_fuse.unwrap_or(0) + state;
-                fuse = fuse.clamp(0, 30);
+                fuse = (fuse + state).clamp(0, 30);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
             if let Entity::Player(p) = &mut *e {
@@ -2181,6 +2184,42 @@ mod tests {
             }
             assert!(checked > 40, "the pose moved on {checked} ticks");
         }
+    }
+
+    /// Q13b: the creeper's fuse is the entity's own state, as the squid's pose is (`CreeperEntity.lastFuse` and `fuse`). A data packet
+    /// (its state, data 16) rebuilds the creeper from a scene line, which forgot the fuse and its last value: the flash and the swell
+    /// interpolated from 0 for the frames of that tick. A data packet must change nothing drawn; the fuse keeps climbing.
+    #[test]
+    fn a_data_packet_leaves_a_creepers_fuse_alone() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 50, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+        let drawn = |e: &Entities| -> [f32; 3] {
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            [0.0f32, 0.5, 1.0].map(|p| crate::entity_render::creeper_view(m, p))
+        };
+        let fuses = |e: &Entities| -> (i32, i32) {
+            let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+            (m.living.creeper_last_fuse, m.living.creeper_fuse.unwrap_or(0))
+        };
+        let mut climbed = 0;
+        for t in 0..60 {
+            if t % 3 == 0 {
+                let before = drawn(&e);
+                e.data(5, &entry(16, SyncedValue::Byte(1)));
+                assert_eq!(drawn(&e), before, "tick {t}: a data packet changed the drawn fuse");
+            }
+            e.tick(&mut w);
+            let (last, now) = fuses(&e);
+            if now > last {
+                climbed += 1;
+            }
+            let [p0, _, p1] = drawn(&e);
+            assert_eq!(p0, last as f32 / 28.0, "tick {t}: the fuse drawn at 0 is the previous tick's");
+            assert_eq!(p1, now as f32 / 28.0, "tick {t}: the fuse drawn at 1 is the current one");
+        }
+        assert_eq!(fuses(&e), (30, 30), "the fuse is at its 30 ticks");
+        assert!(climbed >= 29, "the fuse climbed on {climbed} ticks");
     }
 
     fn entry(id: i32, value: SyncedValue) -> Option<Vec<Option<SyncedEntry>>> {

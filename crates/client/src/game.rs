@@ -30,6 +30,7 @@ use std::sync::Arc;
 pub mod audio;
 mod hand;
 pub mod horse_jump;
+pub mod message_line;
 mod play;
 mod play_d210;
 pub mod remote;
@@ -225,8 +226,8 @@ pub struct Game {
     /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
     list_playing: bool,
     target: Option<Hit>,
-    /// A line shown above the hotbar (what could not be done, or what the port refused) and its remaining ticks.
-    message: Option<(String, i32)>,
+    /// The line shown above the hotbar: vanilla's own messages only (`say`); the port's diagnostics go to stderr (`report`).
+    message: message_line::MessageLine,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
@@ -446,7 +447,7 @@ impl Game {
             pickups: Vec::new(),
             list_playing: false,
             target: None,
-            message: None,
+            message: message_line::MessageLine::default(),
             mesh,
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
@@ -572,10 +573,16 @@ impl Game {
         self.world.is_some()
     }
 
+    /// A vanilla message for the line above the hotbar (also to stderr, as the client's other lines).
     pub fn say(&mut self, text: impl Into<String>) {
         let t = text.into();
         eprintln!("[client] {t}");
-        self.message = Some((t, 160));
+        self.message.show(t);
+    }
+
+    /// A port diagnostic ("Not ported: ..."): stderr only, not the line above the hotbar nor the chat (Q23).
+    fn report(&self, text: &str) {
+        message_line::diagnostic(text);
     }
 
     /// Mouse look (`GameRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.updateLocalPlayerCamera` of the camera's player,
@@ -615,7 +622,7 @@ impl Game {
         self.player.borrow_mut().drops.clear();
         let errors: Vec<_> = std::mem::take(&mut self.player.borrow_mut().errors);
         for e in errors {
-            self.say(format!("Not ported: {e}"));
+            self.report(&format!("Not ported: {e}"));
         }
     }
 
@@ -1000,12 +1007,7 @@ impl Game {
             // the speed of the tick before - a sprint that starts in tick N shows in the FOV from tick N + 1)
             self.tick_fov(ctx);
             self.tick_hand();
-            if let Some((_, t)) = self.message.as_mut() {
-                *t -= 1;
-            }
-            if self.message.as_ref().is_some_and(|m| m.1 <= 0) {
-                self.message = None;
-            }
+            self.message.tick();
             self.player.borrow_mut().gui_tick();
         }
         // PlayerEntity.mobTick -> PlayerInventory.tick -> ItemStack.tick: the pop animation of the hotbar's stacks counts down (a server
@@ -1016,8 +1018,9 @@ impl Game {
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             let key = |i: usize| ctx.keys_down.contains(&ctx.options.keys[i].code);
-            // (the sandbox's Ctrl sprint key is not vanilla: a server game sprints by the double tap of forward only)
-            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint: false };
+            // (the Ctrl sprint is not vanilla and off unless `--ctrl-sprint` says so: a server game sprints by the double tap of forward only)
+            let sprint = crate::ctrl_sprint::sprint_key(crate::ctrl_sprint::enabled(), ctx.keys_down.contains(&crate::ctrl_sprint::LCONTROL));
+            let keys = WalkKeys { forward: key(2), back: key(4), left: key(3), right: key(5), jump: key(6), sneak: key(7), sprint };
             // D210: the scripted checks of a server game (`MC_REMOTE_PLAY=d210:remote|place|throw`; the single-player game is a server
             // game as well, see play_d210.rs)
             if let Some(mode) = std::env::var("MC_REMOTE_PLAY").ok().filter(|m| m.starts_with("d210:")) {
@@ -1447,7 +1450,7 @@ impl Game {
             }
             Err(e) => {
                 let t = panic_text(e);
-                self.say(format!("Not ported: {t}"));
+                self.report(&format!("Not ported: {t}"));
                 None
             }
         }
@@ -2983,7 +2986,7 @@ impl Game {
             }
         }
         self.render_overlay_message(ctx, width, height, partial);
-        if let Some((m, _)) = &self.message {
+        if let Some(m) = self.message.text() {
             gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
         }
         self.render_chat(ctx, height);

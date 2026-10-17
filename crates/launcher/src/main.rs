@@ -285,6 +285,8 @@ impl eframe::App for App {
                         ui.add(egui::DragValue::new(&mut self.settings.background_fps).range(1..=60).suffix(" fps"));
                     }
                 });
+                ui.checkbox(&mut self.settings.ctrl_sprint, "Ctrl to sprint (not vanilla)")
+                    .on_hover_text("Not vanilla: holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward (--ctrl-sprint, MC_CTRL_SPRINT=1). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.uncapped_fps, "Uncapped frame rate (perf testing)")
                     .on_hover_text("Not vanilla: no vsync and no frame limit for the Rust client (MC_UNCAPPED_FPS=1). The game's own settings are unchanged. Takes effect at the next start.");
                 ui.horizontal(|ui| {

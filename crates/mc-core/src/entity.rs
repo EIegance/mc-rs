@@ -2248,6 +2248,8 @@ pub struct LivingBase {
     pub armor: i32,
     /// A creeper's `fuse` (its fall damage adds to it).
     pub creeper_fuse: Option<i32>,
+    /// `CreeperEntity.lastFuse`: the fuse of the tick before (copied in at the top of `tick`, the renderer interpolates from it).
+    pub creeper_last_fuse: i32,
     /// A creeper's synced data 16: the fuse direction (-1 burns down, 1 burns up).
     pub creeper_dir: i32,
     /// `aiEnabled()`: the goal-selector AI (true) or the old `aiTick` AI (spiders).
@@ -2573,6 +2575,7 @@ impl LivingBase {
             fall_damage: true,
             armor: 0,
             creeper_fuse: None,
+            creeper_last_fuse: 0,
             creeper_dir: -1,
             ai_enabled: true,
             follow_base: 16.0,

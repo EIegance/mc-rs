@@ -58,7 +58,7 @@ impl Game {
                     Ok(None) => return,
                     Err(e) => {
                         let t = panic_text(e);
-                        self.say(format!("Not ported: {t}"));
+                        self.report(&format!("Not ported: {t}"));
                         return;
                     }
                 }

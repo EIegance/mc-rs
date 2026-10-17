@@ -538,7 +538,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                 m.creeper_powered = s.b("powered");
                 let fuse = s.i("fuse", 0);
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
-                crate::entity_render::set_last_fuse(s.index as u64, s.i("lfuse", fuse));
+                m.living.creeper_last_fuse = s.i("lfuse", fuse);
             }
             MobKind::Enderman => {
                 m.ender.carried_block = s.i("block", 0);
