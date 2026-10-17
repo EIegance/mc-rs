@@ -67,6 +67,9 @@ impl Interaction {
     pub fn interact_entity(&mut self, net: &mut Remote, slot: i32, target: i32) {
         self.update_slot(net, slot);
         net.send_interact_entity(target, 0);
+        // `player.interact(target)` here as well: the hotbar slot of the player's window is what is in hand
+        let held = net.window0.get(36 + slot as usize).cloned().flatten();
+        net.entities.client_interact(target, held.as_ref());
     }
 
     /// `isMiningBlock(x, y, z)`: the same block with the same tool in hand.
@@ -471,5 +474,33 @@ mod tests {
         inter.stop_using(&mut net, 0);
         let got = received(&mut net, &mut peer);
         assert!(got.iter().any(|g| g == "14: x=0;y=0;z=0;face=255;action=5;"), "{got:?}");
+    }
+
+    /// The click on a mooshroom with shears in hand (`interactEntity`): the slot and the interact packet go out, and the client runs the
+    /// interaction itself, the item being the player's hotbar slot (36 + slot of window 0).
+    #[test]
+    fn interacting_with_a_mooshroom_sends_the_packet_and_shears_it_on_this_side() {
+        let (mut net, mut peer) = remote();
+        let mut inter = Interaction::default();
+        assert!(net.entities.add_mob(7, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        net.window0[36 + 3] = Some(ItemStack::new(359, 1, 0));
+        net.window0[36 + 4] = Some(ItemStack::new(281, 1, 0));
+        net.window0[4] = Some(ItemStack::new(359, 1, 0));
+        inter.interact_entity(&mut net, 4, 7);
+        inter.interact_entity(&mut net, 2, 7);
+        assert!(net.entities.map.contains_key(&7), "a bowl, an empty hand (and shears in a slot of the window that is not the hotbar's)");
+        inter.interact_entity(&mut net, 3, 7);
+        assert!(!net.entities.map.contains_key(&7), "shears in hand");
+        let got = received(&mut net, &mut peer);
+        assert_eq!(got.iter().filter(|g| g.starts_with("7: ")).count(), 3, "{got:?}");
+        assert!(got.iter().any(|g| g == "16: slot=3;"), "{got:?}");
+        let mut w = World::new(true);
+        for cx in 0..4 {
+            for cz in 0..4 {
+                w.insert_chunk(Chunk::empty(cx, cz));
+            }
+        }
+        let ps = net.entities.tick(&mut w);
+        assert_eq!(ps.iter().filter(|p| p.name == "largeexplode").count(), 1);
     }
 }

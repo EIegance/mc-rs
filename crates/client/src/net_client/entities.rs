@@ -436,6 +436,8 @@ pub struct Entities {
     /// The local player's `fishingBobber` (the bobber's entity id) and its box (what a bobber can run into).
     pub own_hook: Option<u64>,
     pub own_box: Option<mc_core::entity::Aabb>,
+    /// What the local player's own click made (`world.addParticle` in `interact`): shown by the next tick.
+    pending_particles: Vec<ClientParticle>,
 }
 
 impl Default for Entities {
@@ -452,7 +454,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new() }
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -736,6 +738,26 @@ impl Entities {
             m.living.leash_holder = known.then_some(holder as u64);
             m.living.leash_holder_nid = if known { holder } else { -1 };
         }
+    }
+
+    /// `PlayerEntity.interact(target)` on the client of the player who clicks (`ClientPlayerInteractionManager.interactEntity` sends the
+    /// packet and then runs it here too): of what `MobEntity.interact` / `interactMob` do, the one thing a client shows is the shears
+    /// on a mooshroom that is not a calf (`MooshroomEntity.interactMob`): the body is removed and a `largeexplode` goes up from its
+    /// middle. The cow and the mushrooms are the server's (`!isMultiplayer`), and the server's `addParticle` shows nothing, so nobody
+    /// else sees the puff. A mob led by this player lets go of the lead instead (`MobEntity.interact`; the server's packet does the same).
+    pub fn client_interact(&mut self, target: i32, held: Option<&ItemStack>) {
+        const SHEARS: i32 = 359;
+        let Some(r) = self.map.get(&target) else { return };
+        let Entity::PathMob(m) = &r.entity else { return };
+        if m.living.leashed && Some(m.living.leash_holder_nid) == self.own_id {
+            return;
+        }
+        if r.kind != "mooshroom" || !held.is_some_and(|s| s.id == SHEARS) || int(&r.data, 12).unwrap_or(0) < 0 {
+            return;
+        }
+        let b = m.base.clone();
+        self.pending_particles.push(ClientParticle { name: "largeexplode".into(), pos: (b.x, b.y + (b.height / 2.0f32) as f64, b.z), vel: (0.0, 0.0, 0.0) });
+        self.remove(target);
     }
 
     /// `handleAddMob`.
@@ -1171,7 +1193,7 @@ impl Entities {
             .map(|r| (r.entity.base().id, r.entity.base().shape))
             .chain(self.own_id.zip(self.own_box).map(|(id, b)| (id as u64, b)))
             .collect();
-        let mut particles = Vec::new();
+        let mut particles = std::mem::take(&mut self.pending_particles);
         let ids: Vec<i32> = self.map.keys().copied().collect();
         for id in ids {
             // (a rider is ticked by its vehicle; a ride that is over - the vehicle gone or not carrying it - is cleared)
@@ -1192,8 +1214,16 @@ impl Entities {
             }
             self.tick_entity(world, id, &boxes, &mut particles);
             // a bobber that removed itself (1200 ticks in the ground, the void) is gone from the world
-            // (an orb that is 6000 ticks old removes itself too)
-            if self.map.get(&id).is_some_and(|r| matches!(&r.entity, Entity::Bobber(b) if b.base.removed) || matches!(&r.entity, Entity::XpOrb(o) if o.base.removed)) {
+            // (an orb that is 6000 ticks old removes itself too, and a body that has lain dead for 20 ticks: `tickPostDeath`)
+            let gone = |e: &Entity| match e {
+                Entity::Bobber(b) => b.base.removed,
+                Entity::XpOrb(o) => o.base.removed,
+                Entity::PathMob(m) => m.base.removed,
+                Entity::Bat(b) => b.base.removed,
+                Entity::Player(p) => p.base.removed,
+                _ => false,
+            };
+            if self.map.get(&id).is_some_and(|r| gone(&r.entity)) {
                 self.remove(id);
             }
         }
@@ -1371,6 +1401,12 @@ impl Entities {
                 l.last_head_yaw = l.head_yaw;
                 l.last_attack_animation_progress = l.attack_animation_progress;
             }
+            // Entity.baseTick of another player: the sprint particle and the water (a mob's are in the core's client tick)
+            if let Entity::Player(p) = &mut *e {
+                let out = world.client_player_base_tick(p);
+                sounds.extend(out.sounds);
+                particles.extend(out.particles);
+            }
             // a mob: the core's client tick - the interpolation towards the packet (a dragon runs it inside), the damping, the travel with
             // the collisions, and the class' own animations (a chicken's wings, a squid, a slime's stretch, the dragon's flight history)
             let mut mob_ticked = false;
@@ -1433,16 +1469,23 @@ impl Entities {
                 }
                 *steps -= 1;
             }
-            let (x, z) = {
+            let (x, y, z, width, height) = {
                 let b = e.base();
-                (b.x, b.z)
+                (b.x, b.y, b.z, b.width, b.height)
             };
+            let mut gone = false;
             if let Some(l) = living_of(e) {
                 if l.damaged_timer > 0 {
                     l.damaged_timer -= 1;
                 }
                 if l.health <= 0.0 && l.death_ticks < 20 {
                     l.death_ticks += 1;
+                    // LivingEntity.tickPostDeath (a dragon's is its own): on the 20th tick the body is removed and 20 `explode` puffs go up
+                    // (a client's `isMultiplayer` skips the experience)
+                    if l.death_ticks == 20 && l.dragon.is_none() {
+                        gone = true;
+                        particles.extend(mc_core::world::client_ticks::death_puffs((x, y, z), width, height, &l.random));
+                    }
                 }
                 // LivingEntity.updateArmSwingProgress
                 let duration = l.arm_swing_duration();
@@ -1469,6 +1512,9 @@ impl Entities {
                     l.walk_animation_speed += (s - l.walk_animation_speed) * 0.4f32;
                     l.walk_animation_progress += l.walk_animation_speed;
                 }
+            }
+            if gone {
+                e.base_mut().removed = true;
             }
             // LivingEntity.tick after mobTick: the walk, `bodyMovement` (the body control of a mob with the new AI - `MobEntity.bodyMovement` -
             // which most of the mobs of 1.6.4 have, the body turned by the velocity for the rest) and the ranges of the angles
@@ -2755,5 +2801,237 @@ mod tests {
         assert!(e.map.contains_key(&7), "age 5999: still there");
         e.tick(&mut w);
         assert!(!e.map.contains_key(&7), "age 6000: gone");
+    }
+
+    // ---- P24: the particles a server game's client makes of its own
+
+    fn poofs(e: &mut Entities, w: &mut World, name: &str) -> Vec<ClientParticle> {
+        e.tick(w).into_iter().filter(|p| p.name == name).collect()
+    }
+
+    /// `SnowballEntity.onCollision` / `EggEntity.onCollision` run on the client too (only the removal and the hatching are
+    /// `!isMultiplayer`): 8 `snowballpoof` at the place the entity had when its path met the ground, none before.
+    #[test]
+    fn a_thrown_snowball_and_egg_burst_into_eight_puffs_where_they_hit_the_ground() {
+        for type_id in [61, 62] {
+            let mut w = world();
+            floor(&mut w);
+            let mut e = Entities::new();
+            assert!(e.add_object(2, type_id, (8 * 32, 7 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+            e.velocity(2, (0, -4000, 0));
+            let mut first = None;
+            for k in 0..30 {
+                let before = {
+                    let b = e.map[&2].entity.base();
+                    (b.x, b.y, b.z)
+                };
+                let ps = poofs(&mut e, &mut w, "snowballpoof");
+                if !ps.is_empty() {
+                    first = Some((k, before, ps));
+                    break;
+                }
+            }
+            let (k, before, ps) = first.expect("hit the ground");
+            assert!(k > 3, "type {type_id}: not at once ({k})");
+            assert_eq!(ps.len(), 8, "type {type_id}");
+            for p in &ps {
+                assert_eq!(p.pos, before, "at the place before the move");
+                assert_eq!(p.vel, (0.0, 0.0, 0.0));
+            }
+            assert!(before.1 > 3.9 && before.1 < 4.8, "just over the floor (y 4): {}", before.1);
+            assert!(e.map.contains_key(&2), "the removal is the server's packet");
+        }
+    }
+
+    /// `Entity.baseTick`'s sprint particle of another player and of a mob: the flag of the synced byte (flag 3, 8) with no water under it, a block in
+    /// `floor(y - 0.2 - eyeHeight)`: `tilecrack_<id>_<meta>` at x and z within the width (the entity's two floats), y 0.1 over the box.
+    #[test]
+    fn a_sprinting_remote_player_and_mob_kick_up_the_block_under_them() {
+        let flags = |v: i8| Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(v)), dirty: true })]);
+        for (name, sprint, water, want) in [("player", true, false, true), ("player", false, false, false), ("player", true, true, false), ("pig", true, false, true), ("pig", false, false, false), ("pig", true, true, false)] {
+            let mut w = world();
+            let mut e = Entities::new();
+            if name == "player" {
+                e.add_player(9, "Runner", (8 * 32, 30 * 32, 8 * 32), 0, 0, 0, &flags(if sprint { 8 } else { 0 }));
+            } else {
+                assert!(e.add_mob(9, 90, (8 * 32, 30 * 32, 8 * 32), 0, 0, 0, &flags(if sprint { 8 } else { 0 })));
+            }
+            {
+                let b = e.map.get_mut(&9).unwrap().entity.base_mut();
+                (b.velocity_x, b.velocity_z) = (0.25, -0.125);
+            }
+            let (b, random) = {
+                let r = &e.map[&9];
+                let rnd = match &r.entity {
+                    Entity::Player(p) => p.living.random.clone(),
+                    Entity::PathMob(m) => m.living.random.clone(),
+                    _ => unreachable!(),
+                };
+                (r.entity.base().clone(), rnd)
+            };
+            if water {
+                match &mut e.map.get_mut(&9).unwrap().entity {
+                    Entity::Player(p) => p.living.in_water = true,
+                    Entity::PathMob(m) => m.living.in_water = true,
+                    _ => unreachable!(),
+                }
+            }
+            let cell = (mc_core::math_helper::floor_d(b.x), mc_core::math_helper::floor_d(b.y - 0.2f32 as f64 - b.eye_height as f64), mc_core::math_helper::floor_d(b.z));
+            w.set_block_with_metadata(cell.0, cell.1, cell.2, 5, 2, 0);
+            let ps: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name.starts_with("tilecrack_")).collect();
+            if !want {
+                assert!(ps.is_empty(), "{name} sprint {sprint} water {water}");
+                continue;
+            }
+            assert_eq!(ps.len(), 1, "{name}: one a tick");
+            let p = &ps[0];
+            assert_eq!(p.name, "tilecrack_5_2");
+            let x = b.x + (random.next_float() as f64 - 0.5) * b.width as f64;
+            let z = b.z + (random.next_float() as f64 - 0.5) * b.width as f64;
+            assert_eq!(p.pos, (x, b.shape.min_y + 0.1, z), "{name}");
+            assert_eq!(p.vel, (-0.25 * 4.0, 1.5, 0.125 * 4.0), "{name}");
+        }
+        // over air (no block in the cell) it draws nothing and shows nothing
+        let mut w = world();
+        let mut e = Entities::new();
+        e.add_player(9, "Runner", (8 * 32, 30 * 32, 8 * 32), 0, 0, 0, &flags(8));
+        assert!(e.tick(&mut w).iter().all(|p| !p.name.starts_with("tilecrack_")));
+    }
+
+    /// `LivingEntity.tickPostDeath` on a client: the 20th tick after the death status removes the body and sends 20 `explode` puffs up from
+    /// its box (not at the status: that only plays the death sound); the dead mob stays until then.
+    #[test]
+    fn a_dead_mob_goes_in_a_cloud_of_twenty_puffs_on_its_twentieth_tick() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(5, 3);
+        let (bx, by, bz, bw, bh) = {
+            let b = e.map[&5].entity.base();
+            (b.x, b.y, b.z, b.width, b.height)
+        };
+        for k in 1..20 {
+            let ps = poofs(&mut e, &mut w, "explode");
+            assert!(ps.is_empty(), "tick {k}");
+            assert!(e.map.contains_key(&5), "tick {k}: still lying there");
+        }
+        let ps = poofs(&mut e, &mut w, "explode");
+        assert_eq!(ps.len(), 20);
+        assert!(!e.map.contains_key(&5), "removed with the 20th tick");
+        for p in &ps {
+            assert!((bx - bw as f64..=bx + bw as f64).contains(&p.pos.0), "x {}", p.pos.0);
+            assert!((bz - bw as f64..=bz + bw as f64).contains(&p.pos.2), "z {}", p.pos.2);
+            assert!((by..=by + bh as f64).contains(&p.pos.1), "y {}", p.pos.1);
+            assert!(p.vel.0.abs() < 0.2 && p.vel.1.abs() < 0.2 && p.vel.2.abs() < 0.2);
+        }
+        assert!(ps.iter().any(|p| p.pos.1 > by + bw as f64), "up the whole height (1.8), not the width (0.6)");
+        assert!(poofs(&mut e, &mut w, "explode").is_empty(), "once");
+        // a mob that is not dead does not go
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        for _ in 0..40 {
+            assert!(poofs(&mut e, &mut w, "explode").is_empty());
+        }
+        assert!(e.map.contains_key(&5));
+        // another player's body goes the same way
+        let mut e = Entities::new();
+        e.add_player(9, "Dead", (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &Some(vec![Some(SyncedEntry { type_: 2, id: 6, value: Some(SyncedValue::Float(0.0)), dirty: true })]));
+        let mut n = 0;
+        for _ in 0..20 {
+            n += poofs(&mut e, &mut w, "explode").len();
+        }
+        assert_eq!((n, e.map.contains_key(&9)), (20, false));
+    }
+
+    /// A dragon's `tickPostDeath` is its own (the long death with the beams): the generic 20th tick neither removes it nor puffs.
+    #[test]
+    fn a_dragon_is_not_removed_on_the_twentieth_tick_of_its_death() {
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_mob(6, 63, (8 * 32, 30 * 32, 8 * 32), 0, 0, 0, &None));
+        e.event(6, 3);
+        for _ in 0..30 {
+            assert!(poofs(&mut e, &mut w, "explode").is_empty());
+        }
+        assert!(e.map.contains_key(&6));
+    }
+
+    /// A sprinting player in the water kicks up nothing once the water check has found it: the first tick still reads the `inWater` of the
+    /// tick before (false), the later ones the one `checkWaterCollisions` set.
+    #[test]
+    fn a_sprinting_remote_player_in_the_water_stops_kicking_up_the_bottom() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 0..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        let flags = Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(8)), dirty: true })]);
+        e.add_player(9, "Swimmer", (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &flags);
+        let ticks: Vec<usize> = (0..4).map(|_| e.tick(&mut w).iter().filter(|p| p.name.starts_with("tilecrack_")).count()).collect();
+        assert_eq!(ticks, vec![1, 0, 0, 0]);
+        let Entity::Player(p) = &e.map[&9].entity else { unreachable!() };
+        assert!(p.living.in_water);
+    }
+
+    /// The 20 puffs of `tickPostDeath`, in the original's order: three gaussians (velocity, 0.02 each), then the x, y, z floats of the place
+    /// in the box (`x + nextFloat() * width * 2.0F - width`: the float product is added to the double, then the width taken off).
+    #[test]
+    fn the_death_puffs_draw_in_the_originals_order() {
+        let a = mc_jvm::JavaRandom::new(77);
+        let b = mc_jvm::JavaRandom::new(77);
+        let ps = mc_core::world::client_ticks::death_puffs((10.5, 64.0, -3.5), 0.6f32, 1.8f32, &a);
+        assert_eq!(ps.len(), 20);
+        for p in &ps {
+            let v = (b.next_gaussian() * 0.02, b.next_gaussian() * 0.02, b.next_gaussian() * 0.02);
+            let x = (10.5 + (b.next_float() * 0.6f32 * 2.0f32) as f64) - 0.6f32 as f64;
+            let y = 64.0 + (b.next_float() * 1.8f32) as f64;
+            let z = (-3.5 + (b.next_float() * 0.6f32 * 2.0f32) as f64) - 0.6f32 as f64;
+            assert_eq!((p.name.as_ref(), p.pos, p.vel), ("explode", (x, y, z), v));
+        }
+        assert_eq!(a.next_long(), b.next_long(), "nothing more drawn");
+    }
+
+    /// `MooshroomEntity.interactMob` on the client of the player who shears (`interactEntity` runs `player.interact(target)` after sending the
+    /// packet): a `largeexplode` at half the height and the body gone; the cow is the server's. Not with other items, on a calf, or on a
+    /// mob this player has on a lead.
+    #[test]
+    fn shearing_a_mooshroom_removes_it_with_a_puff_for_the_shearer_alone() {
+        let shears = ItemStack::new(359, 1, 0);
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        assert!(e.add_mob(7, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.client_interact(7, None);
+        e.client_interact(7, Some(&ItemStack::new(281, 1, 0)));
+        e.client_interact(8, Some(&shears));
+        assert!(e.map.contains_key(&7), "no shears, a bowl, no such entity");
+        // a cow with shears, a calf, and a mooshroom on this player's lead
+        assert!(e.add_mob(8, 92, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        assert!(e.add_mob(9, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &entry(12, SyncedValue::Int(-24000))));
+        assert!(e.add_mob(10, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.leash(10, 1);
+        for id in [8, 9, 10] {
+            e.client_interact(id, Some(&shears));
+            assert!(e.map.contains_key(&id), "{id} stays");
+        }
+        assert!(e.tick(&mut w).iter().all(|p| p.name != "largeexplode"));
+        // the grown mooshroom
+        let (x, y, z, h) = {
+            let b = e.map[&7].entity.base();
+            (b.x, b.y, b.z, b.height)
+        };
+        e.client_interact(7, Some(&shears));
+        assert!(!e.map.contains_key(&7), "removed at once");
+        let ps = poofs(&mut e, &mut w, "largeexplode");
+        assert_eq!(ps.len(), 1);
+        assert_eq!((ps[0].pos, ps[0].vel), ((x, y + (h / 2.0f32) as f64, z), (0.0, 0.0, 0.0)));
+        assert!(poofs(&mut e, &mut w, "largeexplode").is_empty(), "once");
     }
 }

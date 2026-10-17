@@ -661,6 +661,9 @@ impl Remote {
             54 => {
                 let p: mc_net::packets_gen::BlockEvent = raw.parse();
                 ev.push(Event::BlockAction { x: p.x, y: p.y, z: p.z, block: p.block, kind: p.r#type, data: p.data });
+                // NoteBlock.doEvent adds the note whatever the instrument (`type` 0 to 4); the game's handler of the action makes the
+                // harp's (type 0) alone, so the others (bass drum, snare, clicks, bass guitar) are made here
+                ev.extend(other_instrument_note(&p));
             }
             56 => {
                 let p: WorldChunks = raw.parse();
@@ -940,6 +943,13 @@ impl Drop for Remote {
     }
 }
 
+/// `NoteBlock.doEvent(type, pitch)` adds its note whatever the instrument (`type` 0 harp, 1 bass drum, 2 snare, 3 clicks, 4 bass guitar):
+/// at the block's top, the pitch / 24 as the x velocity. The game's handler of the block action makes the harp's alone (and reports the
+/// blocks it knows nothing of), so this is the particle of the other four.
+fn other_instrument_note(p: &mc_net::packets_gen::BlockEvent) -> Option<Event> {
+    (p.block == 25 && p.r#type != 0).then(|| Event::Particle { name: "note".into(), x: p.x as f64 + 0.5, y: p.y as f64 + 1.2, z: p.z as f64 + 0.5, vx: p.data as f64 / 24.0, vy: 0.0, vz: 0.0 })
+}
+
 /// `handleExplosion`: `Explosion.damageBlocks(true)` over the packet's list (no ray is cast here: the cells are the server's), then
 /// the player's own velocity change (left to the game). The packet's `read` already added the blast's cell to each offset: the list
 /// is absolute (a second addition carved a copy of the crater, displaced by the blast's cell, wherever the client had blocks).
@@ -961,6 +971,55 @@ fn named_sound_pitch(byte: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
+    /// (the game's own handler of the action makes that one) and not for another block.
+    #[test]
+    fn a_note_block_packet_of_the_bass_drum_makes_the_action_and_the_note() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        for (block, r#type) in [(25, 1), (25, 0), (54, 1)] {
+            let mut out = mc_net::Out::new();
+            mc_net::packets_gen::BlockEvent { x: 4, y: 70, z: -9, r#type, data: 12, block }.write(&mut out).unwrap();
+            peer.write_all(&[54]).unwrap();
+            peer.write_all(&out.buf).unwrap();
+        }
+        let mut world = World::new(true);
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            events.extend(remote.tick(&mut world));
+            if events.len() >= 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let actions = events.iter().filter(|e| matches!(e, Event::BlockAction { .. })).count();
+        let notes: Vec<_> = events.iter().filter(|e| matches!(e, Event::Particle { .. })).collect();
+        assert_eq!(actions, 3, "{events:?}");
+        assert_eq!(notes.len(), 1, "one note: the bass drum's, {events:?}");
+        assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
+    }
+
+    #[test]
+    fn the_notes_of_the_other_four_instruments_are_particles_of_the_packet() {
+        let packet = |block: i32, r#type: i32| mc_net::packets_gen::BlockEvent { x: 4, y: 70, z: -9, r#type, data: 12, block };
+        assert!(other_instrument_note(&packet(25, 0)).is_none(), "the harp's is the game's");
+        assert!(other_instrument_note(&packet(54, 2)).is_none(), "a chest");
+        for t in 1..=4 {
+            match other_instrument_note(&packet(25, t)) {
+                Some(Event::Particle { name, x, y, z, vx, vy, vz }) => {
+                    assert_eq!((name.as_str(), x, y, z, vx, vy, vz), ("note", 4.5, 70.0 + 1.2, -8.5, 0.5, 0.0, 0.0), "instrument {t}");
+                }
+                other => panic!("instrument {t}: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn a_named_sound_pitch_is_read_as_a_63rd() {

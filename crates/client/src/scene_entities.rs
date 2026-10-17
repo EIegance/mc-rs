@@ -483,8 +483,11 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             p.inventory.armor[i] = stack(key);
         }
         p.base.sneaking = s.b("sneak");
+        // (`Entity.isSprinting`: flag 3 of the synced byte, any entity's)
+        p.base.sprinting = s.b("sprint");
     }
     if let Entity::PathMob(m) = e {
+        m.base.sprinting = s.b("sprint");
         // MobEntity.setEquipment: the held item, boots, leggings, chestplate, helmet
         for (slot, key) in ["held", "boots", "legs", "chest", "helmet"].into_iter().enumerate() {
             let id = s.i(key, 0);

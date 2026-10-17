@@ -434,4 +434,78 @@ mod tests {
         }
         assert!(b.living.health < 20.0, "stone at the eyes (66.62) is a wall");
     }
+
+    /// `LivingEntity.tickPostDeath` of the client's own body: 20 ticks after the death the 20 `explode` puffs go up, in a world a game shows
+    /// (a server's client, or the sandbox's own); a server's world draws them and shows nothing.
+    #[test]
+    fn a_dead_client_body_goes_in_twenty_puffs() {
+        for (multiplayer, shown, want) in [(true, false, 20), (false, true, 20), (false, false, 0)] {
+            let mut w = plateau();
+            w.is_multiplayer = multiplayer;
+            w.log_client_particles = shown;
+            let mut b = body(&mut w, 64.0);
+            b.living.health = 0.0;
+            let mut walk = WalkClient::default();
+            for k in 0..25 {
+                tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+                let n = w.client_particles.iter().filter(|p| p.name == "explode").count();
+                assert_eq!(n, if k >= 19 { want } else { 0 }, "multiplayer {multiplayer}, shown {shown}, tick {k}");
+            }
+            assert!(b.base.removed);
+        }
+    }
+
+    /// `Entity.baseTick` of the client's own body: a sprinting player out of the water kicks up `tilecrack_<id>_<meta>` of the block under its
+    /// feet every tick (x and z within the width, y 0.1 over the box's floor, thrown up at 1.5 and back against its velocity). A server's
+    /// world draws the same floats and shows nothing.
+    #[test]
+    fn a_sprinting_client_body_kicks_up_the_block_under_its_feet() {
+        let mut w = plateau();
+        w.set_block_with_metadata(8, 63, 12, 5, 2, 0);
+        w.is_multiplayer = true;
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        settle(&mut w, &mut b, &mut walk, 5);
+        assert!(w.client_particles.is_empty(), "standing still");
+        for _ in 0..40 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys { forward: true, sprint: true, ..Default::default() });
+        }
+        assert!(b.base.sprinting);
+        let chips: Vec<_> = w.client_particles.iter().filter(|p| p.name.starts_with("tilecrack_")).collect();
+        assert!(chips.len() >= 20, "{} chips in 40 ticks", chips.len());
+        for p in &chips {
+            assert!(p.name == "tilecrack_1_0" || p.name == "tilecrack_5_2", "{}", p.name);
+            assert_eq!(p.vel.1, 1.5);
+            assert!((p.pos.0 - 8.5).abs() <= 0.3 + 1e-9, "x {}", p.pos.0);
+            assert_eq!(p.pos.1, 64.0 + 0.1);
+        }
+        // (it runs south: the velocity is z, the chips fly back)
+        assert!(chips.iter().any(|p| p.vel.2 < -0.4), "thrown back against the run");
+        assert!(chips.iter().all(|p| p.vel.0.abs() < 1e-9), "no sideways run");
+        assert!(chips.iter().any(|p| p.name == "tilecrack_5_2"), "the planks it ran over, metadata 2");
+        // a world that is not shown draws and shows nothing
+        let mut w = plateau();
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        for _ in 0..40 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys { forward: true, sprint: true, ..Default::default() });
+        }
+        assert!(b.base.sprinting && w.client_particles.is_empty());
+        // in the water it kicks up nothing (`!isInWater()`)
+        let mut w = plateau();
+        w.is_multiplayer = true;
+        for x in 0..16 {
+            for z in 0..16 {
+                w.set_block_with_metadata(x, 64, z, 9, 0, 0);
+            }
+        }
+        let mut b = body(&mut w, 64.0);
+        let mut walk = WalkClient::default();
+        for _ in 0..40 {
+            tick_body(&mut w, &mut b, &mut walk, &WalkKeys { forward: true, sprint: true, ..Default::default() });
+        }
+        assert!(b.living.in_water);
+        let n = w.client_particles.iter().filter(|p| p.name.starts_with("tilecrack_")).count();
+        assert!(n < 10, "{n} chips, only before it reached the water");
+    }
 }

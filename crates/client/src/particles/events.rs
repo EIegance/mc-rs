@@ -145,9 +145,9 @@ impl ParticleManager {
     }
 
     /// `Entity.doEvent(status)` of the mapped statuses, for an entity whose box is at (x, y, z) with width `w` and height
-    /// `h`: the death puff (3, 20 `explode`), the hearts (7 at the body, tamed or breeding), the smoke (6, a failed
-    /// tame), the villager faces (12 hearts, 13 angry, 14 happy: five of them, from a foot up). Returns false for the
-    /// statuses it does not make particles for.
+    /// `h`: the hearts (7 at the body, tamed or breeding), the smoke (6, a failed tame), the villager faces (12 hearts, 13 angry,
+    /// 14 happy: five of them, from a foot up). Returns false for the statuses it does not make particles for (the death, 3, is
+    /// one: `LivingEntity.doEvent(3)` plays the sound; the 20 `explode` puffs are `tickPostDeath`'s, 20 ticks later).
     #[allow(clippy::too_many_arguments)]
     pub fn entity_status(&mut self, world: &mut World, status: i8, x: f64, y: f64, z: f64, w: f32, h: f32) -> bool {
         if status == 15 {
@@ -164,7 +164,6 @@ impl ParticleManager {
             return true;
         }
         let (name, count, y_off) = match status {
-            3 => ("explode", 20, 0.0),
             6 => ("smoke", 7, 0.5),
             7 | 18 => ("heart", 7, 0.5),
             12 => ("heart", 5, 1.0),
