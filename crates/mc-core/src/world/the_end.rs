@@ -180,7 +180,10 @@ impl World {
                     volume = 1.0f32;
                 }
                 let pitch = 1.0f32 + (e.random.next_float() - e.random.next_float()) * 0.4f32;
-                self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: e.base.x, y: e.base.y - e.base.eye_height as f64, z: e.base.z, volume, pitch, except: None });
+                // (a client's projectile: `Entity.playSound` is silent there, S2; the draws above are made)
+                if !self.remote_mob_move {
+                    self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: e.base.x, y: e.base.y - e.base.eye_height as f64, z: e.base.z, volume, pitch, except: None });
+                }
                 let n = 1.0f32 + e.base.width * 20.0f32;
                 let mut k = 0;
                 while (k as f32) < n {

@@ -1337,8 +1337,8 @@ impl Entities {
         if let Entity::XpOrb(o) = &mut r.entity {
             // ExperienceOrbEntity.tick: gravity, the pull to the nearest player within 8, the move and the friction (the pickup is the server's)
             let players = self.orb_players();
-            let out = world.client_orb_tick(o, &players);
-            self.sounds.extend(out);
+            // (its lava fizz is silent on a client: `Entity.playSound` only calls the empty listener)
+            world.client_orb_tick(o, &players);
             return;
         }
         if let Entity::Boat(b) = &mut r.entity {
@@ -2766,7 +2766,7 @@ mod tests {
     /// In lava (`getMaterial == LAVA`): up with 0.2, the sideways velocity from two draws of the orb's own Random each, then the pitch of
     /// the fizz (`2.0 + nextFloat() * 0.4`), which the client plays itself; the draws come in the original's order.
     #[test]
-    fn a_remote_orb_in_lava_bounces_and_fizzes_with_its_own_random() {
+    fn a_remote_orb_in_lava_bounces_silently_with_its_own_random() {
         let mut w = world();
         floor(&mut w);
         for x in 5..12 {
@@ -2786,14 +2786,15 @@ mod tests {
         let r = mc_jvm::JavaRandom::new(1234);
         let vx = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
         let vz = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
-        let pitch = 2.0f32 + r.next_float() * 0.4f32;
+        let _pitch = 2.0f32 + r.next_float() * 0.4f32;
         let o = orb_of(&e, 7);
         let f = 0.98f32 as f64;
         assert_eq!((o.base.velocity_x, o.base.velocity_z), (vx * f, vz * f));
         assert_eq!(o.base.velocity_y, 0.2f32 as f64 * f);
-        let fizz: Vec<_> = e.sounds.iter().filter(|s| s.name == "random.fizz").collect();
-        assert_eq!(fizz.len(), 1, "{:?}", e.sounds);
-        assert_eq!((fizz[0].volume, fizz[0].pitch), (0.4f32, pitch));
+        // S2: the fizz is silent on a client (`Entity.playSound` -> the empty listener); its draws (the velocities above, then the pitch)
+        // are still made, in the same order
+        assert!(e.sounds.is_empty(), "the orb's fizz is silent on a client: {:?}", e.sounds);
+        assert_eq!(o.random.next_float(), r.next_float(), "the five draws (two velocities, the pitch) are the whole of the tick's");
     }
 
     /// `age >= 6000` removes the orb on the client too (`ExperienceOrbEntity.tick` has no `isMultiplayer` branch); the table drops it.

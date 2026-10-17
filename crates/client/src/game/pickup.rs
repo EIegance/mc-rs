@@ -86,10 +86,6 @@ impl Game {
     /// `handleEntityPickup`: the sound (`random.orb` for an experience orb, else `random.pop`, volume 0.2, pitch from two draws of the
     /// handler's Random) at the entity, and the particle that flies it to `collector` (a network id; None: the local player).
     pub(super) fn pickup_effect(&mut self, entity: Entity, hidden: bool, collector: Option<i32>) {
-        let (name, b) = match &entity {
-            Entity::XpOrb(o) => ("random.orb", &o.base),
-            other => ("random.pop", other.base()),
-        };
         let what = match &entity {
             Entity::Item(it) => format!("item {}x{}", it.stack.id, it.stack.size),
             Entity::XpOrb(o) => format!("xp_orb {}", o.xp),
@@ -97,11 +93,11 @@ impl Game {
             _ => "entity".to_string(),
         };
         eprintln!("[client] pickup {what} collector={}", collector.map_or("local".to_string(), |c| c.to_string()));
-        let pitch = ((self.drop_random.next_float() - self.drop_random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
-        // `World.playSound(entity, ...)`: at the entity, `y - yOffset`
-        let (x, y, z) = (b.x, b.y - b.eye_height as f64, b.z);
-        let camera = self.pos;
-        crate::sound::with(|e| e.client_play(camera, x, y, z, name, 0.2f32, pitch, false));
+        // S2: `ClientNetworkHandler.handleEntityPickup` plays `world.playSound((Entity)entity, "random.orb" | "random.pop", 0.2F, pitch)`.
+        // That is `World.playSound(entity, ...)`, which only calls the client's listener, and `WorldRenderer.playSound` is empty: silent.
+        // The server's own pop (its `playSound` in the pickup, packet 62, or the sandbox's `item_on_player_collision`) is what is heard.
+        // The two pitch draws are still made.
+        let _pitch = ((self.drop_random.next_float() - self.drop_random.next_float()) * 0.7f32 + 1.0f32) * 2.0f32;
         if !hidden {
             self.pickups.push(PickupFx::new(entity, collector));
         }

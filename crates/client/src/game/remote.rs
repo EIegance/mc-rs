@@ -1634,11 +1634,9 @@ impl Game {
     /// (the server's remove packet takes the bobber away); the arm swings either way.
     fn client_use_rod(&mut self) {
         if self.body.as_ref().is_some_and(|b| b.fish_hook.is_none()) {
-            let pitch = 0.4f32 / (self.drop_random.next_float() * 0.4f32 + 0.8f32);
-            let at = (self.pos.0, self.pos.1 - 1.62, self.pos.2);
-            let ev = EntityEvent::Sound { name: "random.bow", x: at.0, y: at.1, z: at.2, volume: 0.5, pitch, except: None };
-            let (camera, rng) = (self.pos, &self.drop_random);
-            crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
+            // S2: `world.playSound((Entity)player, "random.bow", 0.5F, pitch)` is `World.playSound(entity, ...)`, which only calls the
+            // client's empty listener: silent here (the server's packet 62 is what is heard). The pitch draw is still made.
+            let _pitch = 0.4f32 / (self.drop_random.next_float() * 0.4f32 + 0.8f32);
         }
         self.swing_arm();
     }
