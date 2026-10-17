@@ -35,6 +35,7 @@ pub mod remote;
 mod pickup;
 mod scene_sim;
 mod stairs_aim;
+pub mod sign;
 mod sleep;
 pub mod third_person;
 
@@ -235,6 +236,9 @@ pub struct Game {
     screen_request: bool,
     /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
     book_request: bool,
+    /// `handleOpenSignEditor` (133): the editor the screens should open, and the sign sessions being edited (see `game/sign.rs`).
+    sign_request: Option<sign::SignOpen>,
+    sign_sessions: Vec<crate::sign_screen::Shared>,
     /// The F3 counts of the last frame (`WorldRenderer` / `renderEntities`, `debug_info`).
     render_counts: crate::debug_info::RenderCounts,
     /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
@@ -447,6 +451,8 @@ impl Game {
             sneaking: false,
             screen_request: false,
             book_request: false,
+            sign_request: None,
+            sign_sessions: Vec::new(),
             render_counts: Default::default(),
             use_key_cooldown: 0,
             was_sleeping: false,

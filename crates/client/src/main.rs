@@ -64,6 +64,7 @@ mod scene_entities;
 mod screen;
 mod skins;
 mod book_screen;
+mod sign_screen;
 mod sleep_screen;
 mod sound;
 mod sound_mixer;
@@ -930,6 +931,24 @@ impl App {
                     self.pinned_mouse = Some(e.mouse);
                     self.open_container_screen(event_loop);
                 }
+                // a scene's `signgui=`: the sign editor over the world on the sign block entity of the viewed chunks
+                if let (Some(sg), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.sign.clone()), self.game.as_mut()) {
+                    g.open_sign_editor(0, sg.pos.0, sg.pos.1, sg.pos.2);
+                    if let Some(game::sign::SignOpen::Sign(s)) = g.take_sign_request() {
+                        {
+                            let mut s = s.borrow_mut();
+                            s.row = sg.row;
+                            s.ticks = sg.ticks;
+                            s.pinned = true;
+                        }
+                        let screen = Box::new(sign_screen::SignEditScreen::new(s, g.player.clone()));
+                        self.pinned_mouse = Some(sg.mouse);
+                        self.set_grab(false);
+                        self.handle(Action::Open(screen), event_loop);
+                    } else {
+                        fatal("signgui: no sign there");
+                    }
+                }
                 // --gui chat[:TEXT]: the chat screen, with TEXT typed in
                 let chat = self.gui.as_deref().and_then(|g| g.strip_prefix("chat")).map(|t| t.trim_start_matches(':').to_string());
                 if let Some(initial) = chat {
@@ -982,6 +1001,20 @@ impl App {
             return;
         }
         let screen = Box::new(container_screens::ContainerScreen::new(g.player.clone()));
+        self.set_grab(false);
+        self.handle(Action::Open(screen), event_loop);
+    }
+
+    /// `InputClientPlayerEntity.openSignEditor(blockEntity)`: the sign editor (the command block's editor is not ported).
+    fn open_sign_editor_screen(&mut self, open: game::sign::SignOpen, event_loop: &ActiveEventLoop) {
+        let (Some(g), Some(ctx)) = (self.game.as_ref(), self.ctx.as_ref()) else { return };
+        let screen: Box<dyn Screen> = match open {
+            game::sign::SignOpen::Sign(s) => {
+                eprintln!("[client] sign editor at {},{},{}", s.borrow().x, s.borrow().y, s.borrow().z);
+                Box::new(sign_screen::SignEditScreen::new(s, g.player.clone()))
+            }
+            game::sign::SignOpen::Unported(what) => Box::new(screen::MessageScreen::not_ported(ctx, "tile.commandBlock.name", what)),
+        };
         self.set_grab(false);
         self.handle(Action::Open(screen), event_loop);
     }
@@ -1159,6 +1192,7 @@ impl App {
             }
             g.downloading_screen = self.stack.last().is_some_and(|s| s.is_downloading_terrain());
             g.tick(ctx, playing, paused);
+            g.refresh_sign_sessions();
             // `minecraft.player` of the inventory screens' model: the live body after this tick
             if let Some(s) = self.stack.last_mut().filter(|s| s.wants_preview()) {
                 s.set_preview(g.preview_player());
@@ -1229,6 +1263,10 @@ impl App {
         }
         if open_screen {
             self.open_container_screen(event_loop);
+        }
+        // `handleOpenSignEditor`: `player.openSignEditor(sign)`
+        if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {
+            self.open_sign_editor_screen(open, event_loop);
         }
         if ready {
             self.run_script(event_loop);
@@ -1630,6 +1668,10 @@ impl App {
             return;
         }
         self.bg.drew();
+        // the sign editor draws the block entity it edits as the world has it now
+        if let Some(g) = self.game.as_mut() {
+            g.refresh_sign_sessions();
+        }
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
@@ -1985,6 +2027,13 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             crack: keys.get("crack").and_then(|v| {
                 let n: Vec<i32> = v.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect();
                 (n.len() == 4).then(|| ((n[0], n[1], n[2]), n[3]))
+            }),
+            sign: keys.get("signgui").map(|v| {
+                let n: Vec<i32> = v.split(':').map(|n| n.trim().parse().unwrap_or_else(|_| fatal(&format!("signgui: bad number {n}")))).collect();
+                if n.len() != 7 {
+                    fatal("signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>");
+                }
+                worlds::SceneSign { pos: (n[0], n[1], n[2]), row: n[3], ticks: n[4], mouse: (n[5], n[6]) }
             }),
         }),
         entities: scene_entities::lines(&text),

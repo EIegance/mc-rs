@@ -50,6 +50,8 @@ pub enum NetOut {
     Button { window: i32, button: i32 },
     /// `CustomPayloadPacket(channel, data)`.
     Payload { channel: &'static str, data: Vec<u8> },
+    /// `SignUpdatePacket(x, y, z, lines)`: `SignEditScreen.removed`.
+    SignUpdate { x: i32, y: i32, z: i32, lines: [mc_jvm::JString; 4] },
     /// `CreativeMenuSlotPacket(slot, item)` (`addItemToCreativeMenu`; slot -1 throws the stack).
     Creative { slot: i32, item: Option<ItemStack> },
 }

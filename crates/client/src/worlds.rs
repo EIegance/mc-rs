@@ -234,6 +234,18 @@ pub struct SceneExtra {
     /// (EN): the enchanting table's screen open with these costs, seed and item in its slot, the player's level and the book's animation
     /// fields (the oracle pins them on its screen after every tick: the screen's own `Random` is unseeded).
     pub ench: Option<SceneEnch>,
+    /// `signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>` (Q6): the sign editor open on the sign block entity at that place, with its
+    /// `row` and `ticks` and the mouse pinned (the oracle pins the screen's fields after every tick).
+    pub sign: Option<SceneSign>,
+}
+
+/// A scene's open sign editor (see [`SceneExtra::sign`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneSign {
+    pub pos: (i32, i32, i32),
+    pub row: i32,
+    pub ticks: i32,
+    pub mouse: (i32, i32),
 }
 
 /// A scene's open enchanting screen (see [`SceneExtra::ench`]).

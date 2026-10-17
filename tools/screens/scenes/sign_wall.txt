@@ -1,0 +1,11 @@
+# Q6: the wall signs of the blocks1 world (row z=227, metadata 2 to 5: facing north, south, west, east) with their text
+world=blocks1
+seed=1
+x=11.0
+y=5.6
+z=224.8
+yaw=0
+pitch=20
+time=6000
+weather=clear
+wait=200

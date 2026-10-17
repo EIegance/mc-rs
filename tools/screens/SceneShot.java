@@ -306,7 +306,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -588,6 +588,27 @@ public final class SceneShot extends Minecraft {
                 Names.field(sc, "itemToEnchant").set(this.screen, em.getSlot(0).getItem());
             }
         }
+        String sgui = scene.getProperty("signgui");
+        if (sgui != null && ticksInWorld >= 100) {
+            // signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY> (Q6): the sign editor on the client world's sign block entity there, its row and
+            // ticks pinned after every tick, the mouse where the scene says
+            String[] m = sgui.split(":");
+            if (!(this.screen instanceof PinnedSign)) {
+                System.out.println("SceneShot: opening the sign editor at tick " + ticksInWorld);
+                Object be = this.world.getBlockEntity(Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim()), Integer.parseInt(m[2].trim()));
+                if (!(be instanceof net.minecraft.block.entity.SignBlockEntity)) {
+                    throw new IllegalStateException("signgui: no sign at " + sgui);
+                }
+                allowScreen = true;
+                this.openScreen(new PinnedSign((net.minecraft.block.entity.SignBlockEntity) be, Integer.parseInt(m[5].trim()), Integer.parseInt(m[6].trim())));
+                allowScreen = false;
+            }
+            if (this.screen instanceof PinnedSign) {
+                Class<?> sc = net.minecraft.client.gui.screen.game.SignEditScreen.class;
+                Names.field(sc, "row").setInt(this.screen, Integer.parseInt(m[3].trim()));
+                Names.field(sc, "ticks").setInt(this.screen, Integer.parseInt(m[4].trim()));
+            }
+        }
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -801,6 +822,22 @@ public final class SceneShot extends Minecraft {
 
         PinnedEnchant(net.minecraft.entity.living.player.PlayerEntity p, net.minecraft.world.World w, int x, int y) {
             super(p.inventory, w, 0, 0, 0, null);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The sign editor with the mouse where the scene says. */
+    private static final class PinnedSign extends net.minecraft.client.gui.screen.game.SignEditScreen {
+        private final int pinX, pinY;
+
+        PinnedSign(net.minecraft.block.entity.SignBlockEntity sign, int x, int y) {
+            super(sign);
             this.pinX = x;
             this.pinY = y;
         }

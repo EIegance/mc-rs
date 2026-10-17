@@ -586,7 +586,7 @@ impl Game {
         });
         let moving = self.world.as_ref().map_or(0, |w| w.moving_list.len());
         format!(
-            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}} fx=[{}] spd={:.4} ench={:?}",
+            "w0={{{}}} cursor={} sel={}{} health={} pos={:.2},{:.2},{:.2} ride={} entities=[{}] list=[{}] offers=[{}] xp={}/{} using={}/{} particles={} crits={} arrows=[{}] moving={} anim={{{}}} fx=[{}] spd={:.4} ench={:?} signs=[{}]",
             w0.join(" "),
             fmt(p.inv.cursor.as_ref()),
             p.selected,
@@ -621,7 +621,8 @@ impl Game {
             anim,
             self.body.as_ref().map_or(String::new(), |b| b.living.effects.values().map(|e| format!("{}:{}:{}", e.id, e.amplifier, e.duration)).collect::<Vec<_>>().join(";")),
             self.body.as_ref().map_or(0.0, |b| World::walk_attribute(b)),
-            p.open.as_ref().map_or([0; 3], |o| o.menu.enchant.costs)
+            p.open.as_ref().map_or([0; 3], |o| o.menu.enchant.costs),
+            self.sign_dump()
         )
     }
 
@@ -1385,6 +1386,7 @@ impl Game {
                 }
             }
             Event::Credits => r.credits = true,
+            Event::OpenSignEditor { action, x, y, z } => self.open_sign_editor(action, x, y, z),
             Event::ChunkLoaded(x, z) => {
                 // the chunk packet's notifyRegionChanged over the whole column
                 self.mesh.notify_chunk(x, z);
