@@ -756,8 +756,7 @@ impl World {
     fn is_unobstructed(&self, b: &crate::entity::Aabb, ignore: u64) -> bool {
         for id in self.entities_in_box(None, b) {
             let Some(e) = self.entity_map.get(&id) else { continue };
-            let blocks = matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::Crystal(_));
-            if !e.base().removed && blocks && id != ignore {
+            if !e.base().removed && e.blocks_building() && id != ignore {
                 return false;
             }
         }
@@ -921,9 +920,16 @@ impl World {
 
     /// `World.canPlace(block, x, y, z, false, face, entity, item)`.
     fn can_place(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32, ignore: u64) -> bool {
+        self.can_place_among(block, x, y, z, face, ignore, &[])
+    }
+
+    /// `canPlace` with entities that are not in this world's table: `others` are the boxes of entities that block building (a client
+    /// world keeps the server's entities and its own player elsewhere), each counted as `isUnobstructed` counts one in the world.
+    #[allow(clippy::too_many_arguments)]
+    fn can_place_among(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32, ignore: u64, others: &[crate::entity::Aabb]) -> bool {
         let existing = self.get_block(x, y, z);
         if let Some(b) = self.collision_shape(block, x, y, z) {
-            if !self.is_unobstructed(&b, ignore) {
+            if !self.is_unobstructed(&b, ignore) || others.iter().any(|o| o.intersects(&b)) {
                 return false;
             }
         }
@@ -1523,6 +1529,45 @@ impl World {
             self.place_sound(b, x, y, z);
             stack.size -= 1;
         }
+    }
+
+    /// The client's `BlockItem.onPlace(world, x, y, z, dir, player, item)` (`ClientPlayerInteractionManager.useBlock` asks it before it
+    /// sends the click; false sends nothing): the snow layer, vine, tall grass and dead bush keep the clicked cell, every other
+    /// block goes one cell out along the face, then `canPlace(block, x, y, z, false, dir, null, item)` - no entity is ignored.
+    /// `SlabItem.onPlace` accepts a slab that would merge first. `others`: see `can_place_among`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn client_block_item_on_place(&mut self, item: &crate::item::ItemStack, x: i32, y: i32, z: i32, dir: i32, others: &[crate::entity::Aabb]) -> bool {
+        let block = item.id;
+        let step = |x: i32, y: i32, z: i32, dir: i32| match dir {
+            0 => (x, y - 1, z),
+            1 => (x, y + 1, z),
+            2 => (x, y, z - 1),
+            3 => (x, y, z + 1),
+            4 => (x - 1, y, z),
+            5 => (x + 1, y, z),
+            _ => (x, y, z),
+        };
+        if matches!(block, 44 | 126) {
+            // SlabItem.onPlace: the clicked slab of the same kind on its open side, or the one in the neighbour cell
+            let clicked = self.get_block(x, y, z);
+            let meta = self.get_block_metadata(x, y, z);
+            let top = meta & 8 != 0;
+            if ((dir == 1 && !top) || (dir == 0 && top)) && clicked == block && (meta & 7) == item.metadata {
+                return true;
+            }
+            let (nx, ny, nz) = step(x, y, z, dir);
+            if self.get_block(nx, ny, nz) == block && (self.get_block_metadata(nx, ny, nz) & 7) == item.metadata {
+                return true;
+            }
+        }
+        let at = self.get_block(x, y, z);
+        let (mut px, mut py, mut pz, mut face) = (x, y, z, dir);
+        if at == 78 {
+            face = 1;
+        } else if at != 106 && at != 31 && at != 32 {
+            (px, py, pz) = step(x, y, z, dir);
+        }
+        self.can_place_among(block, px, py, pz, face, u64::MAX, others)
     }
 
     /// `BlockItem.useOn(stack, player, world, x, y, z, face, faceX, faceY, faceZ)` for the block items listed in

@@ -63,6 +63,47 @@ fn trace_body() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
 }
 
+/// The boxes of the entities that block building (`Entity.blocksBuilding`, not removed) on this client: the server's entities in the
+/// table and the player's own body (`LocalClientPlayerEntity` is in the client world's list in vanilla, and a `LivingEntity`).
+pub(super) fn blocking_boxes(net: &Remote, own: Option<&mc_core::entity::PlayerEntity>) -> Vec<mc_core::entity::Aabb> {
+    let mut out: Vec<mc_core::entity::Aabb> = net.entities.map.values().filter(|e| !e.entity.base().removed && e.entity.blocks_building()).map(|e| e.entity.base().shape).collect();
+    if let Some(b) = own {
+        if !b.base.removed {
+            out.push(b.base.shape);
+        }
+    }
+    out
+}
+
+/// `ClientPlayerInteractionManager.useBlock` after the block's own `use` (`block_uses`): a held `BlockItem` asks `onPlace` and, if the
+/// cell refuses it, nothing is sent (false: the caller goes on to `useItem`); otherwise the click is sent (true). `at` is the clicked
+/// block and face. An item below 256 that the port cannot place (`is_placeable_item`) is not asked: its click is sent, as before.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn click_block(
+    inter: &mut Interaction,
+    net: &mut Remote,
+    world: &mut World,
+    own: Option<&mc_core::entity::PlayerEntity>,
+    slot: i32,
+    held: &Option<ItemStack>,
+    block_uses: bool,
+    at: (i32, i32, i32, usize),
+    cursor: (f32, f32, f32),
+) -> bool {
+    // (`updateSelectedHotbarSlot` comes first: the slot is told even when the click is refused)
+    inter.update_slot(net, slot);
+    if !block_uses {
+        if let Some(s) = held.as_ref().filter(|s| (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)) {
+            let others = blocking_boxes(net, own);
+            if !world.client_block_item_on_place(s, at.0, at.1, at.2, at.3 as i32, &others) {
+                return false;
+            }
+        }
+    }
+    inter.use_block(net, slot, held, at.0, at.1, at.2, at.3, cursor);
+    true
+}
+
 /// What the keys make of a rider's input fields: `KeyboardInput.tick` (the sneaking key scales both by 0.3), then `LivingEntity.mobTick`'s
 /// `sidewaysSpeed *= 0.98F; forwardSpeed *= 0.98F`. `LocalClientPlayerEntity.tick` sends the fields after the tick's `mobTick`
 /// (`PlayerInputPacket(sidewaysSpeed, forwardSpeed, ...)`), so a vehicle (the server's horse, the client's boat) reads these
@@ -1443,6 +1484,7 @@ impl Game {
             }
         }
         let mut in_air = true;
+        let mut bump = true;
         if let Some(h) = self.target {
             let id = self.world.as_ref().and_then(|w| w.chunk(h.x >> 4, h.z >> 4)).map_or(0, |c| c.get_block(h.x & 15, h.y, h.z & 15));
             if id != 0 {
@@ -1450,10 +1492,13 @@ impl Game {
                 // (the client's own `Block.use` and `BlockItem.onPlace` predict the result: a placeable block or a block with a
                 // use is taken as used here)
                 let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id);
-                let placed = held.as_ref().is_some_and(|s| s.id < 256);
-                if let Some(r) = self.remote.as_mut() {
-                    r.inter.use_block(&mut r.net, slot, &held, h.x, h.y, h.z, h.face, (h.fx, h.fy, h.fz));
-                }
+                // `useBlock`: no `use` happened and the held item is a `BlockItem`: `onPlace` refuses a cell with an entity in it (the
+                // client's own player too) and then no click is sent; the click falls through to `useItem`
+                let sent = match (self.remote.as_mut(), self.world.as_deref_mut()) {
+                    (Some(r), Some(w)) => click_block(&mut r.inter, &mut r.net, w, self.body.as_deref(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
+                    _ => false,
+                };
+                let placed = sent && held.as_ref().is_some_and(|s| s.id < 256);
                 // the client's own `Block.use` of a wooden door, a trap door or a fence gate plays its world event 1003 for the
                 // player (the server sends it to the others only)
                 if block_uses && matches!(id, 64 | 96 | 107) {
@@ -1466,6 +1511,9 @@ impl Game {
                     in_air = false;
                     self.swing_arm();
                     self.hand.on_item_used();
+                } else if !sent {
+                    // (`useItem` of the refused block: the stack does not change, so the hand does not bump)
+                    bump = false;
                 }
             }
         }
@@ -1486,7 +1534,9 @@ impl Game {
                 }
             }
             self.sync_use_to_body();
-            self.hand.on_item_used();
+            if bump {
+                self.hand.on_item_used();
+            }
             if held.as_ref().is_some_and(|s| s.id == 346) {
                 self.client_use_rod();
             }
@@ -1894,5 +1944,275 @@ mod tests {
         assert_eq!(w.get_block_metadata(263, 4, 246), 0);
         assert!(!w.has_sky_access(263, 4, 246));
         assert_eq!(w.get_height(263, 246), 0);
+    }
+
+    /// P6b: `ClientPlayerInteractionManager.useBlock` asks `BlockItem.onPlace` (`canPlace` with no entity ignored) before it sends the click, so
+    /// the client refuses a block into the cell of any entity that blocks building - its own player too, which the server would accept
+    /// (`isUnobstructed(box, ignore = player)`).
+    mod place_precheck {
+        use super::*;
+        use crate::net_client::{conn::Connection, Settings};
+        use mc_core::entity::PlayerEntity;
+        use mc_net::In;
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        fn remote() -> (Remote, TcpStream) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let conn = Connection::open("127.0.0.1", port).unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let settings = Settings { language: "en_US".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, difficulty: 1, show_cape: true };
+            (Remote::new(conn, "127.0.0.1", port as i32, "tester", settings), peer)
+        }
+
+        /// The packets the server's end received (`id: fields`), the handshake first.
+        fn received(net: &mut Remote, peer: &mut TcpStream) -> Vec<String> {
+            net.flush();
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = peer.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            let mut out = Vec::new();
+            let mut at = 0;
+            while at < bytes.len() {
+                let id = bytes[at];
+                let mut p = mc_net::create(id).expect("a known packet");
+                let mut r = In::new(&bytes[at + 1..]);
+                p.read(&mut r).expect("a whole packet");
+                let used = bytes.len() - at - 1 - r.remaining();
+                out.push(format!("{id}: {}", p.dump()));
+                at += 1 + used;
+            }
+            out
+        }
+
+        /// Stone up to y 63 in the chunks round the origin; the player (mind: its eyes) stands at (8.5, 64, 8.5) when it is given.
+        fn setup(with_body: bool) -> (World, Option<PlayerEntity>) {
+            let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+            let mut w = client_world(&info);
+            let mut blocks = vec![0u8; 16 * 16 * 128];
+            for bx in 0..16 {
+                for bz in 0..16 {
+                    for y in 0..64 {
+                        blocks[bx << 11 | bz << 7 | y] = 1;
+                    }
+                }
+            }
+            for cx in -1..=1 {
+                for cz in -1..=1 {
+                    w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+                }
+            }
+            let body = with_body.then(|| {
+                let mut b = w.new_server_player("t", (8, 64, 8), 0, 0);
+                b.base.eye_height = 1.62;
+                b.base.set_position(8.5, 64.0 + 1.62, 8.5);
+                b
+            });
+            (w, body)
+        }
+
+        /// What the server's end saw after one click on `at` with `held` (the handshake dropped).
+        fn click(net: &mut Remote, peer: &mut TcpStream, w: &mut World, own: Option<&PlayerEntity>, held: i32, at: (i32, i32, i32, usize)) -> (bool, Vec<String>) {
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(held, 1, 0));
+            let sent = click_block(&mut inter, net, w, own, 0, &held, false, at, (0.5, 1.0, 0.5));
+            let got = received(net, peer);
+            (sent, got.into_iter().filter(|g| !g.starts_with("2:")).collect())
+        }
+
+        const STONE: i32 = 1;
+
+        #[test]
+        fn a_block_into_the_own_players_feet_or_head_cell_sends_nothing() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            // feet: the stone under the player, face up
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (8, 63, 8, 1));
+            assert!(!sent && got.is_empty(), "{got:?}");
+            // head: a wall block beside the head, its west face -> the head's cell (8, 65, 8)
+            crate::net_client::chunks::set_block(&mut w, 9, 65, 8, 1, 0);
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (9, 65, 8, 4));
+            assert!(!sent && got.is_empty(), "{got:?}");
+            // the same click with the player out of the cell is sent, with the slot first
+            let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (9, 65, 8, 4));
+            assert!(sent, "{got:?}");
+            assert_eq!(got, ["15: x=9;y=65;z=8;face=4;itemInHand=item(1,1,0,-);faceX=f3f000000;faceY=f3f800000;faceZ=f3f000000;"]);
+        }
+
+        #[test]
+        fn a_refused_click_still_tells_the_server_the_slot() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(STONE, 1, 0));
+            assert!(!click_block(&mut inter, &mut net, &mut w, body.as_ref(), 3, &held, false, (8, 63, 8, 1), (0.5, 1.0, 0.5)));
+            let got = received(&mut net, &mut peer);
+            assert_eq!(got.iter().filter(|g| !g.starts_with("2:")).collect::<Vec<_>>(), ["16: slot=3;"]);
+        }
+
+        #[test]
+        fn a_block_into_another_players_or_a_pigs_cell_sends_nothing() {
+            for (name, what) in [("player", 0), ("pig", 1)] {
+                let (mut net, mut peer) = remote();
+                let (mut w, _) = setup(false);
+                let pos = (272, 2048, 272);
+                if what == 0 {
+                    net.entities.add_player(7, "bob", pos, 0, 0, 0, &None);
+                } else {
+                    assert!(net.entities.add_mob(7, 90, pos, 0, 0, 0, &None));
+                }
+                let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 8, 1));
+                assert!(!sent && got.is_empty(), "{name}: {got:?}");
+                // the cell next to it is free
+                let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (10, 63, 8, 1));
+                assert!(sent && got.len() == 1 && got[0].starts_with("15: x=10;y=63;"), "{name}: {got:?}");
+            }
+        }
+
+        #[test]
+        fn an_item_an_arrow_and_empty_air_do_not_refuse() {
+            let (mut net, mut peer) = remote();
+            let (mut w, _) = setup(false);
+            assert!(net.entities.add_object(8, 2, (272, 2048, 272), 0, 0, (0, 0, 0), 0));
+            assert!(net.entities.add_object(9, 60, (272, 2048, 272), 0, 0, (0, 0, 0), 0));
+            assert_eq!(net.entities.map.len(), 2);
+            let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 8, 1));
+            assert!(sent && got.len() == 1 && got[0].starts_with("15: x=8;y=63;z=8;face=1;"), "{got:?}");
+            let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (12, 63, 12, 1));
+            assert!(sent && got.len() == 1, "{got:?}");
+        }
+
+        #[test]
+        fn a_removed_entity_does_not_refuse_and_a_cart_and_a_boat_do() {
+            let (mut net, mut peer) = remote();
+            let (mut w, _) = setup(false);
+            net.entities.add_mob(7, 90, (272, 2048, 272), 0, 0, 0, &None);
+            net.entities.map.get_mut(&7).unwrap().entity.base_mut().removed = true;
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 8, 1));
+            assert!(sent);
+            net.entities.map.clear();
+            assert!(net.entities.add_object(8, 1, (272, 2048, 272), 0, 0, (0, 0, 0), 0));
+            let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 8, 1));
+            assert!(!sent && got.is_empty(), "boat: {got:?}");
+        }
+
+        #[test]
+        fn every_kind_that_blocks_building_refuses() {
+            let pos = (272, 2048, 272);
+            // (a crystal, a minecart, a falling sand block, primed TNT, a bat)
+            for (name, what) in [("crystal", 51), ("minecart", 10), ("falling block", 70), ("tnt", 50), ("bat", -65)] {
+                let (mut net, mut peer) = remote();
+                let (mut w, _) = setup(false);
+                if what < 0 {
+                    assert!(net.entities.add_mob(7, -what, pos, 0, 0, 0, &None), "{name}");
+                } else {
+                    assert!(net.entities.add_object(7, what, pos, 0, 0, (0, 0, 0), if what == 70 { 12 } else { 0 }), "{name}");
+                }
+                let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 8, 1));
+                assert!(!sent && got.is_empty(), "{name}: {got:?}");
+            }
+        }
+
+        #[test]
+        fn the_cell_asked_is_the_one_the_face_points_to() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            // stone round the player's feet cell (8, 64, 8) except the one under it, which is in the floor: each face points into the cell
+            for (face, (dx, dy, dz)) in [(0usize, (0, 1, 0)), (1, (0, -1, 0)), (2, (0, 0, 1)), (3, (0, 0, -1)), (4, (1, 0, 0)), (5, (-1, 0, 0))] {
+                let (cx, cy, cz) = (8 + dx, 64 + dy, 8 + dz);
+                crate::net_client::chunks::set_block(&mut w, cx, cy, cz, 1, 0);
+                let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (cx, cy, cz, face));
+                assert!(!sent && got.is_empty(), "face {face}: {got:?}");
+                let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (cx, cy, cz, face));
+                assert!(sent, "face {face} without the player");
+            }
+        }
+
+        #[test]
+        fn a_slab_that_would_merge_is_asked_before_the_cell_is() {
+            let (mut net, mut peer) = remote();
+            let (mut w, _) = setup(false);
+            // a bottom stone slab (damage 0) at (12, 64, 12) and a pig in the cell above it
+            crate::net_client::chunks::set_block(&mut w, 12, 64, 12, 44, 0);
+            assert!(net.entities.add_mob(7, 90, (12 * 32 + 16, 65 * 32, 12 * 32 + 16), 0, 0, 0, &None));
+            let (sent, got) = click(&mut net, &mut peer, &mut w, None, 44, (12, 64, 12, 1));
+            assert!(sent && got.len() == 1, "the merge: {got:?}");
+            // a slab of another damage cannot merge: the cell above is asked, and the pig is in it
+            let mut inter = Interaction::default();
+            let other = Some(ItemStack::new(44, 1, 3));
+            assert!(!click_block(&mut inter, &mut net, &mut w, None, 0, &other, false, (12, 64, 12, 1), (0.5, 1.0, 0.5)));
+            // the slab item on the stone under the slab: its neighbour cell (the slab) is a merge as well (`SlabItem.onPlace`'s second test)
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, 44, (12, 63, 12, 1));
+            assert!(sent);
+            // ... but a slab of another damage there is a plain block in an occupied cell
+            assert!(!click_block(&mut inter, &mut net, &mut w, None, 0, &other, false, (12, 63, 12, 1), (0.5, 1.0, 0.5)));
+        }
+
+        #[test]
+        fn only_a_block_item_that_the_block_did_not_use_is_asked() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            // an iron sword is not a BlockItem: the click is sent
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), 267, (8, 63, 8, 1));
+            assert!(sent && got.len() == 1, "{got:?}");
+            // a block whose `use` took the click (`block_uses`) is sent without the question
+            let mut inter = Interaction::default();
+            let sent = click_block(&mut inter, &mut net, &mut w, body.as_ref(), 0, &Some(ItemStack::new(STONE, 1, 0)), true, (8, 63, 8, 1), (0.5, 1.0, 0.5));
+            assert!(sent);
+            assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1, "the use");
+        }
+
+        #[test]
+        fn a_snow_layer_tall_grass_and_the_neighbour_cell_decide_which_cell_is_asked() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            // a snow layer at the player's feet: the stone replaces the layer itself (face 1 whatever the side clicked) -> the player is in it
+            crate::net_client::chunks::set_block(&mut w, 8, 64, 8, 78, 0);
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (8, 64, 8, 4));
+            assert!(!sent && got.is_empty(), "snow layer: {got:?}");
+            // a plain block there would send the stone to the west neighbour (7, 64, 8), where nobody stands
+            crate::net_client::chunks::set_block(&mut w, 8, 64, 8, 4, 0);
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (8, 64, 8, 4));
+            assert!(sent, "cobblestone: {got:?}");
+            // tall grass keeps its own cell: the player standing in it refuses, a pig in the west cell does not
+            crate::net_client::chunks::set_block(&mut w, 8, 64, 8, 31, 1);
+            let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (8, 64, 8, 4));
+            assert!(!sent && got.is_empty(), "tall grass: {got:?}");
+            // ... and without the player in it the stone goes in
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 64, 8, 4));
+            assert!(sent);
+            // vine (106) and dead bush (32) keep the cell too
+            for id in [106, 32] {
+                crate::net_client::chunks::set_block(&mut w, 8, 64, 8, id, 0);
+                let (sent, got) = click(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (8, 64, 8, 4));
+                assert!(!sent && got.is_empty(), "block {id}: {got:?}");
+            }
+        }
+
+        #[test]
+        fn a_block_that_cannot_stand_there_is_refused_whatever_the_entities() {
+            // the rest of `canPlace`: a flower needs grass or dirt under it, a torch a support, and water is replaced
+            let (mut net, mut peer) = remote();
+            let (mut w, _) = setup(false);
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, 37, (8, 63, 8, 1));
+            assert!(!sent, "a dandelion on stone");
+            crate::net_client::chunks::set_block(&mut w, 8, 63, 8, 2, 0);
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, 37, (8, 63, 8, 1));
+            assert!(sent, "a dandelion on grass");
+            crate::net_client::chunks::set_block(&mut w, 8, 64, 10, 9, 0);
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 63, 10, 1));
+            assert!(sent, "stone into water");
+            // solid ground above the clicked block: nothing to place into
+            let (sent, _) = click(&mut net, &mut peer, &mut w, None, STONE, (8, 62, 8, 1));
+            assert!(!sent, "stone into a stone cell");
+        }
     }
 }
