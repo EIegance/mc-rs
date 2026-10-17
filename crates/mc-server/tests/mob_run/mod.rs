@@ -17,6 +17,14 @@ pub struct Opts {
     pub time_of_day: Option<i64>,
     /// Run fewer ticks than the golden has (a scenario whose last tick the probe disturbs).
     pub limit: Option<usize>,
+    /// Keep the bytes of packets up to this size for the first difference's printout (a debugging aid; default 300).
+    pub keep_bytes: Option<usize>,
+    /// From this tick on the original's `Vec3dPool` is taken as warm (an explosion's player velocity keeps a -0.0: an open divergence).
+    pub pool_warm_from: Option<i32>,
+    /// Debug printout of one mob: (network id, first tick, last tick).
+    pub debug_mob: Option<(i32, i32, i32)>,
+    /// Coverage: the first player is sent at least this many packets of each id over the run.
+    pub min_packets: &'static [(u8, usize)],
 }
 
 /// `Entities.create(kind, world)` of the kinds the D172 scenarios use.
@@ -45,6 +53,17 @@ fn new_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) -> 
         99 => w.new_iron_golem(x, y, z),
         97 => w.new_snow_golem(x, y, z),
         k => panic!("placed entity {k} is not known"),
+    }
+}
+
+/// `LivingEntity.setHealth` of a probe between ticks: the watcher entry 6 is dirty when the value changed (`DataWatcher.updateObject`).
+fn set_player_health(run: &mut Run, eid: u64, hp: f32) {
+    let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) else { panic!("the player") };
+    let changed = p.living.health != hp;
+    let nid = p.base.network_id;
+    p.living.health = hp;
+    if changed {
+        run.server.net().probe_mark_synced_dirty(nid, 6);
     }
 }
 
@@ -105,6 +124,9 @@ fn make_mob(run: &mut Run, t: i32, r: &mc_golden::Record) -> Option<u64> {
 /// Runs a golden of the village family and compares everything.
 pub fn run(file: &str, opts: Opts) {
     let mut run = start(file);
+    if let Some(n) = opts.keep_bytes {
+        run.server.net().keep_bytes_up_to = n;
+    }
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
@@ -140,7 +162,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2", "ctnt", "citem", "putlate"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -148,6 +170,9 @@ pub fn run(file: &str, opts: Opts) {
             if let Some(d) = opts.time_of_day {
                 run.server.world.day_time = d;
             }
+        }
+        if opts.pool_warm_from.is_some_and(|w| t >= w) {
+            run.server.world.vec3_pool_warm = true;
         }
         if t == 40 {
             let i = run.server.login_at("probe2", t);
@@ -342,11 +367,7 @@ pub fn run(file: &str, opts: Opts) {
                         p.inventory.armor[r.v(1).i() as usize] = Some(st);
                     }
                 }
-                "health" => {
-                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
-                        p.living.health = r.v(1).f();
-                    }
-                }
+                "health" => set_player_health(&mut run, eid, r.v(1).f()),
                 // the second player put somewhere / its health (as the stage runner does)
                 "p2at" => {
                     let eid2 = second.expect("the second player").1;
@@ -355,12 +376,7 @@ pub fn run(file: &str, opts: Opts) {
                     }
                     run.server.world.sync_player_pos_from_map(eid2);
                 }
-                "p2health" => {
-                    let eid2 = second.expect("the second player").1;
-                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
-                        p.living.health = r.v(1).f();
-                    }
-                }
+                "p2health" => set_player_health(&mut run, second.expect("the second player").1, r.v(1).f()),
                 // D197.mob: a mob with worn pieces, not initialized (`m197 i:tick i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage
                 // i:ne (i:ench i:level){ne} i:named [u:name]){n}`)
                 "m197" => {
@@ -396,15 +412,33 @@ pub fn run(file: &str, opts: Opts) {
                         }
                     });
                 }
+                // B2 (crowdsoak): a primed TNT (`ctnt i:tick d:x d:y d:z i:fuse i:lit`: lit by the player or by nobody), an item entity
+                // (`citem i:tick d:x d:y d:z i:id i:count i:damage`) and a block set between ticks (`putlate i:tick i:x i:y i:z i:id i:meta`)
+                "ctnt" => {
+                    let mut tnt = mc_core::entity::PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
+                    tnt.fuse = r.v(4).i();
+                    if r.tokens.len() > 5 && r.v(5).i() == 1 {
+                        tnt.igniter = Some(eid);
+                    }
+                    assert!(run.server.add_entity_at(Entity::PrimedTnt(tnt), t));
+                }
+                "citem" => {
+                    let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), mc_core::item::ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
+                    assert!(run.server.add_entity_at(Entity::Item(it), t));
+                }
+                "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), 2),
                 other => unreachable!("{other}"),
             }
         }
         set_identities(&mut run, k);
         run.server.tick();
         check_world(&mut run, k);
-        if opts.debug || std::env::var("GOLEM_DEBUG").is_ok() {
+        if opts.debug || std::env::var("GOLEM_DEBUG").is_ok() || opts.debug_mob.is_some_and(|d| t >= d.1 && t <= d.2) {
             for e in run.server.world.entities() {
                 if let Entity::PathMob(m) = e {
+                    if opts.debug_mob.is_some_and(|d| d.0 != m.base.network_id) && !opts.debug {
+                        continue;
+                    }
                     {
                         eprintln!(
                             "dbg {t} {} {:?} seed {} hp {} target {:?} active {:?} tgt {:?} nav {:?} pos {:.3} {:.3} {:.3}",
@@ -434,6 +468,23 @@ pub fn run(file: &str, opts: Opts) {
                 }
             }
         }
+        // B2: the second player's state after the tick (`p2dbg i:tick+1 d:x d:y d:z d:vx d:vy d:vz f:health f:fall z:ground`, taken by
+        // the probe before the next tick), compared field by field when the golden has it
+        if let (Some((_, eid)), Some(r)) = (second, run.records.iter().find(|r| r.op == "p2dbg" && r.v(0).i() == t + 1).cloned()) {
+            {
+                let Some(Entity::Player(p)) = run.server.world.entity_map.get(&eid) else { panic!("tick {t}: the second player is not in the map") };
+                if std::env::var("P2DBG").is_ok() || t == 311 {
+                    eprintln!("p2 {t}: have {} {} {} v {} {} {}  want {} {} {} v {} {} {}", p.base.x, p.base.y, p.base.z, p.base.velocity_x, p.base.velocity_y, p.base.velocity_z, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).d(), r.v(6).d());
+                }
+                let have = [p.base.x.to_bits(), p.base.y.to_bits(), p.base.z.to_bits(), p.base.velocity_x.to_bits(), p.base.velocity_y.to_bits(), p.base.velocity_z.to_bits()];
+                let names = ["x", "y", "z", "vx", "vy", "vz"];
+                for k in 0..6 {
+                    assert_eq!(have[k], r.v(1 + k).d_bits(), "tick {t}: the second player's {} ({} vs {})", names[k], f64::from_bits(have[k]), r.v(1 + k).d());
+                }
+                assert_eq!(p.living.health.to_bits(), r.v(7).f_bits(), "tick {t}: the second player's health");
+                assert_eq!(p.base.fall_distance.to_bits(), r.v(8).f_bits(), "tick {t}: the second player's fall distance");
+            }
+        }
         compare_estates(&run.records, &mut run.server.world, t);
         compare(&mut run, t, &[]);
         if let Some((_, eid)) = second {
@@ -444,4 +495,15 @@ pub fn run(file: &str, opts: Opts) {
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
     eprintln!("{file}: {total} packets in {limit} ticks identical");
+    if !opts.min_packets.is_empty() {
+        let conn = run.conn;
+        let net = run.server.net();
+        let sent = net.players.iter().chain(net.departed.iter()).find(|p| p.conn == conn).expect("the first player").sent.clone();
+        let counts: Vec<(u8, usize, usize)> = opts.min_packets.iter().map(|&(id, min)| (id, sent.iter().filter(|s| s.id == id).count(), min)).collect();
+        let line: String = counts.iter().map(|(id, n, _)| format!(" {id}:{n}")).collect();
+        eprintln!("{file}: packets of the first player by id:{line}");
+        for (id, n, min) in counts {
+            assert!(n >= min, "{file}: packet {id} was sent {n} times (at least {min} wanted); by id:{line}");
+        }
+    }
 }
