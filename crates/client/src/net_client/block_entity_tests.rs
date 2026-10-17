@@ -420,3 +420,21 @@ fn a_client_beacon_measures_its_pyramid_every_80_ticks_without_giving_effects() 
     w.client_tick_block_entities();
     assert!(matches!(w.get_block_entity(4, 64, 4), Some(BlockEntity::Beacon { active: true, levels: 1, .. })));
 }
+
+/// S2b: a piston's block event on a client (packet 54 of a piston) makes no sound - the 6-argument `World.playSound` only reaches the
+/// client's empty listener - and draws its pitch once, as the original's `random.nextFloat() * 0.25F + 0.6F` does.
+#[test]
+fn a_client_piston_block_event_is_silent_and_draws_its_pitch_once() {
+    let mut w = client();
+    w.log_sounds = true;
+    w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(7));
+    set_block(&mut w, 5, 64, 5, 33, 1);
+    set_block(&mut w, 5, 65, 5, 1, 0);
+    // a piston (33) facing up (1) and extending (type 0): the stone above it is pushed up, one block
+    assert!(w.client_block_event(5, 64, 5, 33, 0, 1));
+    assert!(w.heard.is_empty(), "a client piston sound is the server packet 62, not its own");
+    // the pitch is the one draw of the event: the next float is the second of the seed's
+    let reference = mc_jvm::JavaRandom::new(7);
+    reference.next_float();
+    assert_eq!(w.random.next_float().to_bits(), reference.next_float().to_bits(), "one pitch draw");
+}

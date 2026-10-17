@@ -316,7 +316,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
     match e {
         Entity::Item(it) => {
             it.age = s.i("age", 0);
-            crate::entity_render::set_hover_start(s.index as u64, s.f("hover", 0.0));
+            it.hover_start = s.f("hover", 0.0);
         }
         Entity::XpOrb(o) => o.render_ticks = s.i("rt", 0),
         Entity::Arrow(a) => {
