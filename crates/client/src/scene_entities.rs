@@ -157,6 +157,10 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
         }
         "fireball" | "smallfireball" => {
             let mut f = mc_core::entity::FireballEntity::new(s.kind == "smallfireball", 0);
+            // (`new SmallFireballEntity(world, x, y, z, dx, dy, dz)` sets the size 0.3125 after the 1 x 1 of `ProjectileEntity`)
+            if f.small {
+                f.base.set_size(0.3125f32, 0.3125f32);
+            }
             f.base.set_position(x, y, z);
             Entity::Fireball(f)
         }

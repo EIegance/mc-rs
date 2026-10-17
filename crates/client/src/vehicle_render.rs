@@ -567,19 +567,19 @@ pub fn render_item_sprite(ctx: &mut Ctx, sprite: &'static str, d: (f64, f64, f64
         gl::Enable(RESCALE_NORMAL);
         gl::Scalef(0.5, 0.5, 0.5);
     }
-    ctx.bind_sprite(1, Some(sprite));
+    let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(1, Some(sprite));
     unsafe {
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
         gl::Begin(gl::QUADS);
         gl::Normal3f(0.0, 1.0, 0.0);
-        gl::TexCoord2f(0.0, 1.0);
+        gl::TexCoord2f(u_min, v_max);
         gl::Vertex3f(0.0 - 0.5, 0.0 - 0.25, 0.0);
-        gl::TexCoord2f(1.0, 1.0);
+        gl::TexCoord2f(u_max, v_max);
         gl::Vertex3f(1.0 - 0.5, 0.0 - 0.25, 0.0);
-        gl::TexCoord2f(1.0, 0.0);
+        gl::TexCoord2f(u_max, v_min);
         gl::Vertex3f(1.0 - 0.5, 1.0 - 0.25, 0.0);
-        gl::TexCoord2f(0.0, 0.0);
+        gl::TexCoord2f(u_min, v_min);
         gl::Vertex3f(0.0 - 0.5, 1.0 - 0.25, 0.0);
         gl::End();
         gl::Disable(RESCALE_NORMAL);

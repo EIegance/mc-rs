@@ -1,0 +1,14 @@
+# S5: a ghast's fireball (scale 2) and a blaze's small ones (scale 0.5) close to the camera: the fire charge sprite of the items atlas
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+e1=fireball 16.5 5.2 6.0
+e2=smallfireball 15.2 5.2 4.0
+e3=smallfireball 17.8 5.4 4.2

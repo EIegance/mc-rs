@@ -1,11 +1,9 @@
 //! The items atlas's two sprites that move by themselves (D202): `CompassSprite` (points at the world's spawn point) and
 //! `ClockSprite` (shows the time of day). `TextureAtlas.bindAndTick` ticks them once per `Minecraft.tick` with the rest of
-//! the atlas; a tick that picks another frame uploads it (`TextureUtil.upload`, `glTexSubImage2D`). The client draws item sprites
-//! as textures of their own (`Ctx::bind_sprite`), so the upload goes into that texture.
+//! the atlas; a tick that picks another frame uploads it (`TextureUtil.upload`, `glTexSubImage2D`) into the stitched items atlas
+//! (`Ctx::tick_special_sprites`).
 
 #![allow(clippy::manual_clamp, clippy::identity_op)] // (the vanilla `if` chains, kept as written)
-
-use render_gl::gl;
 
 /// What the sprites read of the game (`Minecraft.world` / `Minecraft.player`): none while no world is open.
 #[derive(Clone, Copy, Debug)]
@@ -160,13 +158,6 @@ impl SpecialSprites {
             return true;
         }
         false
-    }
-}
-
-/// `TextureUtil.upload` of the sprite's current frame into the bound texture (the sprite is a texture of its own, at 0, 0).
-pub fn upload(size: i32, rgba: &[u8]) {
-    unsafe {
-        gl::TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _);
     }
 }
 

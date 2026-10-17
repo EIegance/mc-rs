@@ -1,0 +1,18 @@
+# S5: thrown things close to the camera (a billboard of the items atlas covers many pixels, so a texel boundary the stitched atlas rounds differently from a texture of its own shows)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+e1=snowball 15.3 5.3 4.0
+e2=egg 16.1 5.3 4.0
+e3=pearl 16.9 5.3 4.0
+e4=xpbottle 17.7 5.3 4.0
+e5=potion 15.5 4.4 3.8 potion=16385
+e6=potion 16.5 4.4 3.8 potion=16418
+e7=eye 17.5 4.4 3.8 yaw=40 pitch=15

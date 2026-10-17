@@ -378,8 +378,8 @@ pub trait Container {
         if stack.is_none() {
             if let Some(tex) = self.slot_texture(i) {
                 unsafe { gl::Disable(gl::LIGHTING) };
-                ctx.bind_sprite(1, Some(tex));
-                draw_sprite(sx, sy, 16, 16, self.st_ref().draw_offset);
+                let uv = ctx.bind_atlas_sprite(1, Some(tex));
+                draw_sprite(sx, sy, 16, 16, self.st_ref().draw_offset, uv);
                 unsafe { gl::Enable(gl::LIGHTING) };
                 skip = true;
             }
@@ -602,18 +602,19 @@ pub trait Container {
     }
 }
 
-/// `GuiElement.drawSprite(x, y, sprite, width, height)` over the whole bound sprite.
-pub fn draw_sprite(x: i32, y: i32, w: i32, h: i32, z: f32) {
+/// `GuiElement.drawSprite(x, y, sprite, width, height)`: the sprite's rectangle of the bound atlas, `uv` = `[uMin, uMax, vMin, vMax]`.
+pub fn draw_sprite(x: i32, y: i32, w: i32, h: i32, z: f32, uv: [f32; 4]) {
     let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+    let [u0, u1, v0, v1] = uv;
     unsafe {
         gl::Begin(gl::QUADS);
-        gl::TexCoord2f(0.0, 1.0);
+        gl::TexCoord2f(u0, v1);
         gl::Vertex3f(x0, y1, z);
-        gl::TexCoord2f(1.0, 1.0);
+        gl::TexCoord2f(u1, v1);
         gl::Vertex3f(x1, y1, z);
-        gl::TexCoord2f(1.0, 0.0);
+        gl::TexCoord2f(u1, v0);
         gl::Vertex3f(x1, y0, z);
-        gl::TexCoord2f(0.0, 0.0);
+        gl::TexCoord2f(u0, v0);
         gl::Vertex3f(x0, y0, z);
         gl::End();
     }

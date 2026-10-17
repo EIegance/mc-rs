@@ -1,0 +1,23 @@
+# S5: item crack particles close to the camera (their quad is a quarter of the sprite's 16 texels, taken out of the stitched items atlas)
+world=particles
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=100
+p1=iconcrack_373_16385 15.4 5.4 3.3 0 0 0 age=1
+p2=iconcrack_373_8193 15.8 5.4 3.3 0 0 0 age=1
+p3=iconcrack_332 16.2 5.4 3.3 0 0 0 age=2
+p4=iconcrack_344 16.6 5.4 3.3 0 0 0 age=1
+p5=iconcrack_368 17.0 5.4 3.3 0 0 0 age=1
+p6=iconcrack_381 17.4 5.4 3.3 0 0 0 age=2
+p7=iconcrack_341 15.6 5.1 3.3 0 0 0 age=1
+p8=iconcrack_332 16.0 5.1 3.3 0 0 0 age=3
+p9=iconcrack_344 16.4 5.1 3.3 0 0 0 age=2
+p10=iconcrack_368 16.8 5.1 3.3 0 0 0 age=1
+p11=iconcrack_381 17.2 5.1 3.3 0 0 0 age=3
+p12=iconcrack_373_16385 17.6 5.1 3.3 0 0 0 age=2
