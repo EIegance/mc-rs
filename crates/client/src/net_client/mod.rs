@@ -170,6 +170,9 @@ pub enum Event {
     SelfAttributes(Vec<WireAttribute>),
     /// `handleEntityData` (40) of the player's own entity: the synced potion colour (7) and ambient flag (8) it carries.
     SelfPotionData { color: Option<i32>, ambient: Option<bool> },
+    /// `handleEntityData` (40) of the player's own entity: its synced flags (0) carry the invisibility bit (5,
+    /// `Entity.setInvisible`), which `Entity.isInvisible` reads on the client's own body (the first person hand, the F5 model).
+    SelfInvisible(bool),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handleEntityAnimation` (18) 6 / 7: a critical hit's sparks (`EmitterParticle`, "magicCrit" for 7) on the entity.
@@ -636,16 +639,21 @@ impl Remote {
                 let p: EntityData = raw.parse();
                 self.entities.data(p.id, &p.dataEntries);
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
-                    let (mut color, mut ambient) = (None, None);
+                    let (mut color, mut ambient, mut invisible) = (None, None, None);
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
                             (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
                             (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
+                            // `Entity.isInvisible`: bit 5 of synced data 0
+                            (0, Some(mc_net::packets::SyncedValue::Byte(b))) => invisible = Some(*b & 0x20 != 0),
                             _ => {}
                         }
                     }
                     if color.is_some() || ambient.is_some() {
                         ev.push(Event::SelfPotionData { color, ambient });
+                    }
+                    if let Some(v) = invisible {
+                        ev.push(Event::SelfInvisible(v));
                     }
                 }
             }
@@ -1480,6 +1488,16 @@ mod tests {
             _ => None,
         });
         assert!(speed.expect("the attribute again").2.is_empty(), "the modifier is gone");
+        // the invisibility effect: `setInvisible` is bit 5 of the own entity's synced data 0 (packet 40), the flag the client's
+        // own body reads (the first person arm, the F5 model); it comes on with the effect and goes off with its removal
+        events.clear();
+        remote.send_chat("/effect McLocal 14 100 1");
+        run(&mut remote, &mut server, &mut events);
+        assert!(events.iter().any(|e| matches!(e, Event::SelfInvisible(true))), "the invisibility of the own player: {:?}", events.iter().filter(|e| matches!(e, Event::SelfInvisible(_))).count());
+        events.clear();
+        remote.send_chat("/effect McLocal 14 0");
+        run(&mut remote, &mut server, &mut events);
+        assert!(events.iter().any(|e| matches!(e, Event::SelfInvisible(false))), "the invisibility goes with its removal");
     }
 
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the

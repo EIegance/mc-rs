@@ -22,8 +22,9 @@ const FISHING_ROD: i32 = 346;
 const RAW_FISH: i32 = 349;
 
 impl World {
-    /// `Entity.baseTick` of a bobber (as the throwable's, with the water splash's sound).
-    fn bobber_base_tick(&mut self, t: &mut BobberEntity) -> bool {
+    /// `Entity.baseTick` of a bobber (as the throwable's, with the water splash's sound). `particles`: a client's `addParticle`
+    /// calls of the entry burst (`checkWaterCollisions`: the bubbles, then the splash) are collected there.
+    fn bobber_base_tick(&mut self, t: &mut BobberEntity, mut particles: Option<&mut Vec<super::client_ticks::ClientParticle>>) -> bool {
         if !self.portal_resume {
             t.last_pitch = t.pitch;
             t.last_yaw = t.base.yaw;
@@ -43,17 +44,36 @@ impl World {
                 let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
                 self.living_sound(&t.base, "liquid.splash", vol, pitch);
                 let n = 1.0f32 + t.base.width * 20.0f32;
+                let surface = floor_d(t.base.shape.min_y) as f32 + 1.0f32; // var2 + 1.0F
+                let width = t.base.width;
                 let mut k = 0;
                 while (k as f32) < n {
-                    t.random.next_float();
-                    t.random.next_float();
-                    t.random.next_float();
+                    // (the two offsets, then the velocity's draw inside the `addParticle` call)
+                    let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                    let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                    let dvy = t.random.next_float() * 0.2f32;
+                    if let Some(out) = particles.as_deref_mut() {
+                        let v = &t.base;
+                        out.push(super::client_ticks::ClientParticle {
+                            name: "bubble".into(),
+                            pos: (v.x + dx as f64, surface as f64, v.z + dz as f64),
+                            vel: (v.velocity_x, v.velocity_y - dvy as f64, v.velocity_z),
+                        });
+                    }
                     k += 1;
                 }
                 let mut k = 0;
                 while (k as f32) < n {
-                    t.random.next_float();
-                    t.random.next_float();
+                    let dx = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                    let dz = (t.random.next_float() * 2.0f32 - 1.0f32) * width;
+                    if let Some(out) = particles.as_deref_mut() {
+                        let v = &t.base;
+                        out.push(super::client_ticks::ClientParticle {
+                            name: "splash".into(),
+                            pos: (v.x + dx as f64, surface as f64, v.z + dz as f64),
+                            vel: (v.velocity_x, v.velocity_y, v.velocity_z),
+                        });
+                    }
                     k += 1;
                 }
             }
@@ -120,7 +140,7 @@ impl World {
     /// `FishingBobberEntity.tick()` on the server.
     pub(super) fn bobber_tick(&mut self, t: &mut BobberEntity) {
         let (lx, lz) = (t.base.x, t.base.z);
-        if self.bobber_base_tick(t) {
+        if self.bobber_base_tick(t, None) {
             // Entity.changeDimension: `World.removeEntity(this)` calls `FishingBobberEntity.remove()` (the thrower forgets its bobber),
             // then the bobber as it is now goes over (no registry key: no copy), this object is removed
             if !t.base.removed {
@@ -363,7 +383,7 @@ impl World {
     /// the client knows (`others`: ids and boxes of those that `hasCollision()`; `takeDamage` of a client entity hooks nothing the
     /// client reads). The bubbles and the splash of a bite are returned; the sounds are a client's own and are not made.
     pub(super) fn bobber_client_tick(&mut self, t: &mut BobberEntity, others: &[(u64, Aabb)], out: &mut Vec<super::client_ticks::ClientParticle>) {
-        let _ = self.bobber_base_tick(t);
+        let _ = self.bobber_base_tick(t, Some(&mut *out));
         if t.lerp_steps > 0 {
             let n = t.lerp_steps as f64;
             let (lx, ly, lz, lyaw, lpitch) = t.lerp;
