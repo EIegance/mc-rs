@@ -377,6 +377,14 @@ pub(crate) fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     }
 }
 
+/// The cell `Entity.getLightLevel` / `Entity.getBrightness` read: `floor(x)`, `floor(y - yOffset + (maxY - minY) * 0.66)`,
+/// `floor(z)` of the entity's CURRENT position. The tick delta is not a parameter of the sample in 1.6.4: the light of an entity does
+/// not change between two ticks, however it is interpolated for the draw (`position`).
+pub(crate) fn light_cell(b: &EntityBase) -> (i32, i32, i32) {
+    let y = (b.y - b.eye_height as f64 + (b.shape.max_y - b.shape.min_y) * 0.66).floor() as i32;
+    (b.x.floor() as i32, y, b.z.floor() as i32)
+}
+
 /// The lightmap coordinate `render_entity_with` sets for an entity before it draws it.
 fn set_entity_light(e: &Entity, v: &View) {
     let mut level = (v.light)(e.base());
@@ -3161,6 +3169,47 @@ mod tests {
         assert_eq!(orb_size(148), 5);
         assert_eq!(orb_size(149), 6);
         assert_eq!(orb_size(2477), 10);
+    }
+
+    fn remote_player_at(x: f64, y: f64, z: f64) -> mc_core::entity::Entity {
+        let mut e = crate::scene_entities::build(&["player 8 4 8".to_string()]).remove(0);
+        let b = e.base_mut();
+        // RemoteClientPlayerEntity: yOffset 0, y is the feet
+        b.eye_height = 0.0;
+        b.set_position(x, y, z);
+        e
+    }
+
+    #[test]
+    fn the_light_of_an_entity_is_read_at_its_current_cell_not_the_interpolated_one() {
+        let mut e = remote_player_at(11.0, 4.0, 10.1);
+        if let mc_core::entity::Entity::Player(p) = &mut e {
+            (p.living.last_x, p.living.last_y, p.living.last_z) = (11.0, 4.0, 9.9);
+        }
+        e.base_mut().ticks = 5;
+        // drawn a quarter of the way from the last tick's z (cell 9) to the current one (cell 10): still in cell 9 ...
+        let drawn = position(&e, 0.25);
+        assert_eq!(floor_d(drawn.2), 9, "the drawn place is z {}", drawn.2);
+        // ... and lit as the cell of the current position, whatever the partial tick
+        assert_eq!(light_cell(e.base()), (11, 5, 10));
+    }
+
+    #[test]
+    fn the_light_cell_is_two_thirds_up_the_box_above_the_feet_of_a_remote_player() {
+        // 1.8 * 0.66 = 1.188: feet at 4.0 sample y 5; feet at 3.9 sample y 5 (5.088); feet at 3.8 sample y 4 (4.988)
+        assert_eq!(light_cell(remote_player_at(1.5, 4.0, 2.5).base()), (1, 5, 2));
+        assert_eq!(light_cell(remote_player_at(1.5, 3.9, 2.5).base()), (1, 5, 2));
+        assert_eq!(light_cell(remote_player_at(1.5, 3.8, 2.5).base()), (1, 4, 2));
+        // negative coordinates floor, they do not truncate
+        assert_eq!(light_cell(remote_player_at(-0.5, 4.0, -1.5).base()), (-1, 5, -2));
+    }
+
+    #[test]
+    fn the_light_cell_subtracts_the_y_offset_of_the_entity() {
+        // a player entity with the local player's yOffset 1.62 and its y at the eyes: the same cell as the feet's
+        let mut e = remote_player_at(1.5, 5.62, 2.5);
+        e.base_mut().eye_height = 1.62;
+        assert_eq!(light_cell(e.base()), (1, 5, 2));
     }
 
     #[test]

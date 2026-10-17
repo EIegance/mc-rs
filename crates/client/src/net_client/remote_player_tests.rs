@@ -1,0 +1,118 @@
+//! Q25: another player's body as the client animates it between the server's packets. `RemoteClientPlayerEntity.mobTick` eases the
+//! position over 3 steps towards the last packet; `LivingEntity.tick` then turns the body (`bodyMovement`) towards the direction the
+//! last tick moved in, within 75 degrees of the head. The expected numbers come from a model of exactly those formulas with Java's `float`
+//! rounding after every operation (the packets of a walking player: +6/32 block in x at server ticks 0, 2 and 4).
+
+use super::entities::Entities;
+use mc_core::entity::Entity;
+use mc_core::world::World;
+use mc_net::packets::{SyncedEntry, SyncedValue};
+
+fn world() -> World {
+    let mut w = World::new(true);
+    for cx in 0..4 {
+        for cz in 0..4 {
+            w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+        }
+    }
+    w
+}
+
+fn player(e: &Entities, id: i32) -> &mc_core::entity::PlayerEntity {
+    match &e.map[&id].entity {
+        Entity::Player(p) => p,
+        _ => panic!("a player"),
+    }
+}
+
+/// (x, body yaw) after each of the 14 ticks of the model.
+const WALK: [(f64, f32); 14] = [
+    (8.0625, -27.000002),
+    (8.125, -45.9),
+    (8.208333333333334, -47.304),
+    (8.291666666666668, -48.09024),
+    (8.381944444444445, -48.530537),
+    (8.472222222222221, -48.7771),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+    (8.5625, -48.915176),
+];
+
+fn walk(e: &mut Entities, w: &mut World, tick: usize) {
+    if matches!(tick, 0 | 2 | 4) {
+        e.moved(w, 9, (6, 0, 0), None);
+    }
+    e.tick(w);
+}
+
+#[test]
+fn a_walking_player_eases_over_three_steps_and_its_body_turns_towards_the_way_it_moves() {
+    let mut w = world();
+    let mut e = Entities::new();
+    e.add_player(9, "Walker", (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None);
+    for (tick, (x, body)) in WALK.iter().enumerate() {
+        walk(&mut e, &mut w, tick);
+        let p = player(&e, 9);
+        assert!((p.base.x - x).abs() < 1e-9, "tick {tick}: x {} not {x}", p.base.x);
+        assert!((p.living.body_yaw - body).abs() < 1e-3, "tick {tick}: body {} not {body}", p.living.body_yaw);
+        // the head (yaw 0) is never more than 75 degrees from the body
+        assert!(p.living.body_yaw.abs() <= 75.0 + 1e-3);
+    }
+}
+
+#[test]
+fn the_body_of_a_player_that_stands_still_keeps_its_yaw_and_the_last_value_is_the_one_before() {
+    let mut w = world();
+    let mut e = Entities::new();
+    e.add_player(9, "Walker", (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None);
+    for tick in 0..14 {
+        let before = player(&e, 9).living.body_yaw;
+        walk(&mut e, &mut w, tick);
+        let l = &player(&e, 9).living;
+        assert_eq!(l.last_body_yaw, before, "tick {tick}: last_body_yaw is the body of the tick before");
+    }
+}
+
+#[test]
+fn a_data_packet_in_mid_walk_does_not_disturb_the_body_or_the_limbs() {
+    // (the sneak flag, `Entity.setSneaking`: the client rebuilds the player from its data; what only the client's tick knows stays)
+    let flags = Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(2)), dirty: true })]);
+    let run = |with_packet: bool| {
+        let mut w = world();
+        let mut e = Entities::new();
+        e.add_player(9, "Walker", (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None);
+        let mut seen = Vec::new();
+        for tick in 0..14 {
+            if with_packet && tick == 3 {
+                e.data(9, &flags);
+            }
+            walk(&mut e, &mut w, tick);
+            let p = player(&e, 9);
+            let l = &p.living;
+            seen.push([
+                p.base.x,
+                p.base.y,
+                p.base.z,
+                l.body_yaw as f64,
+                l.last_body_yaw as f64,
+                l.head_yaw as f64,
+                l.last_head_yaw as f64,
+                l.last_x,
+                l.last_z,
+                l.walk_animation_speed as f64,
+                l.last_walk_animation_speed as f64,
+                l.walk_animation_progress as f64,
+            ]);
+        }
+        (seen, player(&e, 9).base.sneaking)
+    };
+    let (plain, _) = run(false);
+    let (with_data, sneaking) = run(true);
+    assert!(sneaking, "the flag reached the player");
+    assert_eq!(plain, with_data, "the rebuild changed what the renderer interpolates");
+}

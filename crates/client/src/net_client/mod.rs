@@ -1039,6 +1039,8 @@ mod block_entity_tests;
 mod client_mob_tests;
 #[cfg(test)]
 mod name_tag_tests;
+#[cfg(test)]
+mod remote_player_tests;
 
 #[cfg(test)]
 mod client_sound_tests;
