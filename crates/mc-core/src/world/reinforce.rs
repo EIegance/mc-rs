@@ -118,12 +118,17 @@ impl World {
 
     /// [`World::zombie_reinforcements`] on the parts of the zombie (a zombie that is being ticked hurts itself on a thorns blow).
     pub(super) fn zombie_reinforcements_parts(&mut self, e: &crate::entity::EntityBase, l: &mut LivingBase, mob: &crate::entity::MobBase, attacker: Option<Attacker>, held_out: Option<crate::entity::Aabb>) {
-        let mut target = mob.attack_target;
+        self.zombie_reinforcements_targets(e, l, (mob.attack_target, mob.walk_target), attacker, held_out)
+    }
+
+    /// [`World::zombie_reinforcements`] with the zombie's `(attackTarget, walkTarget)` instead of its mob fields.
+    pub(super) fn zombie_reinforcements_targets(&mut self, e: &crate::entity::EntityBase, l: &mut LivingBase, targets: (Option<u64>, Option<u64>), attacker: Option<Attacker>, held_out: Option<crate::entity::Aabb>) {
+        let mut target = targets.0;
         // (`getWalkTarget() instanceof LivingEntity`, `source.getAttacker() instanceof LivingEntity`: the arrow of a dispenser, which
         // is its own attacker and so the walk target of a monster it hit, is neither)
         let nonliving = |w: &World, id: u64| attacker.is_some_and(|a| a.id == id && !a.living) || matches!(w.entity_map.get(&id), Some(e) if !matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)));
         if target.is_none() {
-            target = mob.walk_target.filter(|&t| !nonliving(self, t));
+            target = targets.1.filter(|&t| !nonliving(self, t));
         }
         if target.is_none() {
             target = attacker.filter(|a| a.living).map(|a| a.id);

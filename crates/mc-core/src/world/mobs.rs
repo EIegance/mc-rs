@@ -444,7 +444,13 @@ impl World {
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
     pub(super) fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
-        Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None)
+        let hit = Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None);
+        // ZombieEntity.takeDamage (B2): the end of it runs for every damage, a fall or a fire included - a hurt zombie with a target
+        // draws its reinforcement roll (hard difficulty)
+        if hit && matches!(l.loot, crate::entity::Loot::Zombie | crate::entity::Loot::Pigman) {
+            w.zombie_reinforcements_targets(e, l, (l.view_attack_target, l.view_walk_target), None, None);
+        }
+        hit
     }
 
     /// [`World::living_take_damage`] with an attacker (`source.getAttacker()`: a player here): `setAttacker`, the
@@ -2367,6 +2373,8 @@ impl World {
             }
         }
         let breath_before = c.living.breath;
+        c.living.view_attack_target = c.mob.attack_target;
+        c.living.view_walk_target = c.mob.walk_target;
         self.living_base_tick(&mut c.base, &mut c.living, None);
         self.portal_resume = false;
         if let Some(to) = c.base.pending_dimension.take() {
@@ -2450,6 +2458,7 @@ impl World {
         let PathMob { base, living, mob, nav, mv, look, goals, targets, age, in_love, eat_grass_timer, old_path, fast_movement_cooldown, squid, slime, ender, pigman, ghast, blaze, tame, vil, silverfish_delay, witch, .. } = c;
         let witch_aggressive = &witch.aggressive;
         self.living_mob_tick(base, living, |w, e, l| {
+          (|| {
             if l.water_mob {
                 // SquidEntity.aiTick (ending with checkDespawn), then headYaw = yaw
                 Self::squid_ai_tick(l, squid);
@@ -2489,6 +2498,10 @@ impl World {
             *in_love = ax.in_love;
             *tame = ax.tame;
             *vil = ax.vil;
+          })();
+            // the targets a zombie's `takeDamage` reads (a fall in the move that follows), as the AI left them
+            l.view_attack_target = mob.attack_target;
+            l.view_walk_target = mob.walk_target;
         });
         if kind == MobKind::Wither {
             // WitherEntity.mobTick after super.mobTick

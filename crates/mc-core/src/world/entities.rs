@@ -199,6 +199,21 @@ impl World {
         }
     }
 
+    /// Whether no entity has left the map (see [`World::ghosts`]).
+    pub fn ghosts_is_empty(&self) -> bool {
+        self.ghosts.is_empty()
+    }
+
+    /// The ghosts of the player with network id `nid` become `e`: the object a goal holds is a player that went on in another world
+    /// (its entity id there is not the one it has here).
+    pub fn refresh_ghost_player(&mut self, nid: i32, e: &Entity) {
+        for g in self.ghosts.values_mut() {
+            if matches!(g, Entity::Player(p) if p.base.network_id == nid) {
+                *g = e.clone();
+            }
+        }
+    }
+
     /// Remember the last state of a player or mob that is leaving the map.
     pub(super) fn bury(&mut self, id: u64, e: &Entity) {
         if !matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)) {

@@ -17,6 +17,10 @@ pub struct Cells {
     pub changed_ticks: usize,
     /// Cells changed in total.
     pub changes: usize,
+    /// The first tick whose changes are compared (2; a box taken at a later iteration `i`: `i`, B2 savesoak).
+    first: i32,
+    /// Only the cells of loaded chunks are read, the others keep their last value (B2 savesoak: reading an unloaded chunk loads it).
+    loaded_only: bool,
 }
 
 impl Cells {
@@ -24,7 +28,10 @@ impl Cells {
         let r = run.records.iter().find(|r| r.op == "cbox").expect("the cbox record");
         let (x0, y0, z0, x1, y1, z1) = (r.v(0).i(), r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i());
         let (w, h, d) = (x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1);
-        Cells { x0, y0, z0, w, h, d, prev: Vec::new(), changed_ticks: 0, changes: 0 }
+        // (a 7th token: the iteration the box was taken at - its snapshot is the state after the tick before; the cells of unloaded chunks
+        // are then skipped)
+        let (first, loaded_only) = if r.tokens.len() > 6 { (r.v(6).i(), true) } else { (2, false) };
+        Cells { x0, y0, z0, w, h, d, prev: Vec::new(), changed_ticks: 0, changes: 0, first, loaded_only }
     }
 
     fn read(&self, run: &mut Run) -> Vec<i32> {
@@ -33,9 +40,14 @@ impl Cells {
             for y in 0..self.h {
                 for z in 0..self.d {
                     let (bx, by, bz) = (self.x0 + x, self.y0 + y, self.z0 + z);
+                    let idx = ((x * self.h + y) * self.d + z) as usize;
+                    if self.loaded_only && !run.server.world.has_chunk(bx >> 4, bz >> 4) {
+                        v[idx] = self.prev.get(idx).copied().unwrap_or(0);
+                        continue;
+                    }
                     let id = run.server.world.get_block(bx, by, bz);
                     let meta = run.server.world.get_block_metadata(bx, by, bz);
-                    v[((x * self.h + y) * self.d + z) as usize] = id | (meta << 12);
+                    v[idx] = id | (meta << 12);
                 }
             }
         }
@@ -45,7 +57,7 @@ impl Cells {
     /// After tick `t` of `ticks`: the cells that changed since after tick `t - 1` against the probe's `cdelta i:t+1`.
     pub fn check(&mut self, run: &mut Run, t: i32, ticks: i32) {
         let now = self.read(run);
-        if t >= 2 && t < ticks {
+        if t >= self.first && t < ticks {
             let mut have: Vec<(i32, i32)> = Vec::new();
             for (idx, (a, b)) in self.prev.iter().zip(&now).enumerate() {
                 if a != b {

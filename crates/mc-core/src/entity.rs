@@ -2291,6 +2291,10 @@ pub struct LivingBase {
     pub health_mods: Vec<AttrMod>,
     /// The base of the `zombie.spawnReinforcements` attribute and its modifiers (the leader bonus, the reinforcement charges).
     pub reinforcements: f64,
+    /// The zombie's `(attackTarget, walkTarget)` as its AI left them this tick (the mob fields live outside this struct while the
+    /// move runs): what `ZombieEntity.takeDamage` reads when a fall, a fire or the like hurts it.
+    pub view_attack_target: Option<u64>,
+    pub view_walk_target: Option<u64>,
     pub reinforce_mods: Vec<AttrMod>,
     pub attack_damage: Option<f64>,
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
@@ -2601,6 +2605,8 @@ impl LivingBase {
             kb_resist: 0.0,
             kb_mods: Vec::new(),
             reinforcements: 0.0,
+            view_attack_target: None,
+            view_walk_target: None,
             reinforce_mods: Vec::new(),
             attack_damage: None,
             attack_mods: Vec::new(),

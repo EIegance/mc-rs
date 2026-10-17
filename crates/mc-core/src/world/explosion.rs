@@ -324,7 +324,8 @@ impl World {
                     self.player_take_damage(&mut p, dmg, damage as f32);
                     self.entity_map.insert(id, Entity::Player(p));
                     // (Vec3d's constructor turns a -0.0 component into 0.0)
-                    let z = |v: f64| if v == 0.0 { 0.0 } else { v };
+                    let warm = self.vec3_pool_warm;
+                    let z = |v: f64| if v == 0.0 && !warm { 0.0 } else { v };
                     hurt_players.push((id, (z(nx * impact), z(ny * impact), z(nz * impact))));
                 }
                 // EnderCrystalEntity.takeDamage: it explodes in its turn (inside this explosion's damageEntities)
