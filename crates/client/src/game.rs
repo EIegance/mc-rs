@@ -1111,46 +1111,41 @@ impl Game {
         let camera = 1; // the camera's own player is in the entity list (`LocalClientPlayerEntity`), not drawn
         let (total, rendered) = if let Some(r) = self.remote.as_ref() {
             let list: Vec<&Entity> = r.net.entities.iter().collect();
-            let rendered = list.iter().filter(|e| Self::entity_drawn(e, cam, frustum, &|x, z| self.chunk_at(x >> 4, z >> 4).is_some(), true)).count();
+            let rendered = self.with_culler(cam, frustum, true, |cull| list.iter().filter(|e| cull.is_drawn(e)).count());
             (list.len() as i32 + camera, rendered as i32)
         } else {
             // a viewed scene: its frozen entities (the camera's own player is in the scene, not drawn)
-            let loaded = |x: i32, z: i32| self.chunk_at(x >> 4, z >> 4).is_some();
-            let list: Vec<&mc_core::entity::EntityBase> = self.scene_entities.iter().map(|e| e.base()).collect();
-            let rendered = list.iter().filter(|b| Self::base_drawn(b, cam, frustum, &loaded)).count();
-            (list.len() as i32 + camera, rendered as i32)
+            let rendered = self.with_culler(cam, frustum, false, |cull| self.scene_entities.iter().filter(|e| cull.is_drawn(e)).count());
+            (self.scene_entities.len() as i32 + camera, rendered as i32)
         };
         c.entities = total;
         c.rendered_entities = rendered;
         self.render_counts = c;
     }
 
-    /// `shouldRender(cameraPos)` and `culler.isVisible(shape)` (or `ignoreCameraFrustum`, or ridden by the camera), in a
-    /// loaded chunk; a leashed mob also counts when its holder is in the frustum. `remote`: other players are
+    /// `WorldRenderer.renderEntities`' test for one entity of a list (`entity_cull`): `shouldRender(cameraPos)` and
+    /// `culler.isVisible(shape)` (or `ignoreCameraFrustum`, or ridden by the camera), in a loaded chunk; a leashed mob
+    /// also counts when its holder is in the frustum. `remote`: the list is a server's, whose other players are
     /// `RemoteClientPlayerEntity`s with `viewDistanceScaling` 10.
-    fn entity_drawn(e: &Entity, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, remote: bool) -> bool {
-        let b = e.base();
-        // (`FishingBobberEntity.shouldRender`: four times the distance; it ignores the camera frustum, as the dragon does)
-        let scale = if remote && matches!(e, Entity::Player(_)) { 10.0 } else if matches!(e, Entity::Bobber(_)) { 4.0 } else { 1.0 };
-        let ignore = matches!(e, Entity::PathMob(m) if m.kind == mc_core::entity::MobKind::EnderDragon) || matches!(e, Entity::Bobber(_));
-        Self::base_drawn_scaled(b, cam, frustum, loaded, scale, ignore)
-    }
-
-    fn base_drawn(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool) -> bool {
-        Self::base_drawn_scaled(b, cam, frustum, loaded, 1.0, false)
-    }
-
-    /// `Entity.shouldRender(Vec3d)`: the squared distance is below (average side x 64 x scale)^2.
-    fn base_drawn_scaled(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64), frustum: &Frustum, loaded: &dyn Fn(i32, i32) -> bool, scale: f64, ignore: bool) -> bool {
-        let (dx, dy, dz) = (b.x - cam.0, b.y - cam.1, b.z - cam.2);
-        let s = &b.shape;
-        let avg = ((s.max_x - s.min_x) + (s.max_y - s.min_y) + (s.max_z - s.min_z)) / 3.0;
-        let r = avg * 64.0 * scale;
-        if dx * dx + dy * dy + dz * dz >= r * r {
-            return false;
-        }
-        let inside = ignore || frustum.is_visible(cam, [s.min_x, s.min_y, s.min_z], [s.max_x, s.max_y, s.max_z]);
-        inside && loaded(b.x.floor() as i32, b.z.floor() as i32)
+    fn with_culler<R>(&self, cam: (f64, f64, f64), frustum: &Frustum, remote: bool, f: impl FnOnce(&crate::entity_cull::Culler) -> R) -> R {
+        let loaded = |x: i32, z: i32| self.chunk_at(x, z).is_some();
+        let own_id = match self.remote.as_ref() {
+            Some(r) => r.net.entities.own_id.map(|id| id as u64),
+            None => self.body.as_ref().map(|b| b.base.id),
+        };
+        let shape_of = |id: u64| -> Option<mc_core::entity::Aabb> {
+            if let Some(r) = self.remote.as_ref() {
+                if Some(id as i32) == r.net.entities.own_id {
+                    return self.body.as_ref().map(|b| b.base.shape);
+                }
+                return r.net.entities.map.get(&(id as i32)).map(|r| r.entity.base().shape);
+            }
+            match self.world.as_ref() {
+                Some(w) => w.entity_map.get(&id).map(|e| e.base().shape),
+                None => self.scene_entities.iter().find(|e| e.base().id == id).map(|e| e.base().shape),
+            }
+        };
+        f(&crate::entity_cull::Culler { cam, frustum, factor: crate::entity_cull::factor(), remote, own_id, loaded: &loaded, shape_of: &shape_of })
     }
 
     /// The world's change logs into the render chunk queue.
@@ -2350,6 +2345,8 @@ impl Game {
             perspective: self.perspective,
             thrower: &thrower,
         };
+        // `culler`: the planes of the camera's matrices as they stand
+        let frustum = Frustum::from_gl();
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
@@ -2378,13 +2375,17 @@ impl Game {
             }
             static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let dump = std::env::var_os("MC_SCENE_DUMP").is_some() && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed);
-            for e in &self.scene_entities {
-                if dump {
-                    let b = e.base();
-                    eprintln!("e{} light {} pos {} {} {} ticks {}", b.id, light(b), b.x, b.y, b.z, b.ticks);
+            self.with_culler(cam, &frustum, false, |cull| {
+                for e in &self.scene_entities {
+                    if dump {
+                        let b = e.base();
+                        eprintln!("e{} light {} pos {} {} {} ticks {}", b.id, light(b), b.x, b.y, b.z, b.ticks);
+                    }
+                    if cull.is_drawn(e) {
+                        crate::entity_render::render_entity(ctx, e, &view);
+                    }
                 }
-                crate::entity_render::render_entity(ctx, e, &view);
-            }
+            });
             // a `sleep=` scene: the camera's own player in its bed (drawn when the camera sleeps)
             if let Some(bed) = self.scene_hand.and_then(|h| h.sleep) {
                 let e = crate::scene_entities::sleeping_player((self.pos.0, self.pos.1, self.pos.2, self.yaw, self.pitch), bed);
@@ -2407,17 +2408,25 @@ impl Game {
         crate::entity_render::begin();
         // a server game: the entities the server told about (interpolated between its packets)
         if let Some(r) = self.remote.as_ref() {
-            for e in r.net.entities.iter() {
-                crate::entity_render::render_entity(ctx, e, &view);
-            }
+            self.with_culler(cam, &frustum, true, |cull| {
+                for e in r.net.entities.iter() {
+                    if cull.is_drawn(e) {
+                        crate::entity_render::render_entity(ctx, e, &view);
+                    }
+                }
+            });
         }
-        for e in w.entities() {
-            let b = e.base();
-            if b.removed {
-                continue;
+        self.with_culler(cam, &frustum, false, |cull| {
+            for e in w.entities() {
+                let b = e.base();
+                if b.removed {
+                    continue;
+                }
+                if cull.is_drawn(e) {
+                    crate::entity_render::render_entity(ctx, e, &view);
+                }
             }
-            crate::entity_render::render_entity(ctx, e, &view);
-        }
+        });
         // the particles of picked-up entities (`EntityPickupParticle`)
         self.render_pickups(ctx, &view, cam, partial);
         // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)

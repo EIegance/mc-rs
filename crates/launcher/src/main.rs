@@ -287,6 +287,11 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.uncapped_fps, "Uncapped frame rate (perf testing)")
                     .on_hover_text("Not vanilla: no vsync and no frame limit for the Rust client (MC_UNCAPPED_FPS=1). The game's own settings are unchanged. Takes effect at the next start.");
+                ui.horizontal(|ui| {
+                    ui.label("Entity render distance");
+                    ui.add(egui::Slider::new(&mut self.settings.entity_distance_percent, game::ENTITY_DISTANCE_RANGE).suffix(" %"))
+                        .on_hover_text("100 % is vanilla: the original draws a dropped item within 16 blocks, a pig within 58 and a chest within 64. Higher stretches every such limit (not vanilla; --entity-distance). Takes effect at the next start.");
+                });
                 ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
                     .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");

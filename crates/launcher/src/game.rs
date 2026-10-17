@@ -191,6 +191,9 @@ impl Layout {
             cmd.env("MC_BG_FPS", settings.background_fps.min(60).to_string());
             // likewise always set: the uncapped switch (not vanilla) is off unless the instance's checkbox says so
             cmd.env("MC_UNCAPPED_FPS", if settings.uncapped_fps { "1" } else { "0" });
+            // the entity render distance (not vanilla above 100 %): the flag and the variable, always set (100 % = vanilla)
+            let factor = entity_distance_factor(settings.entity_distance_percent);
+            cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);
             apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
@@ -368,6 +371,21 @@ pub struct Settings {
     /// The Rust client's uncapped frame rate (`MC_UNCAPPED_FPS=1`): no vsync and no frame sync. Not vanilla; for perf
     /// testing. Off by default.
     pub uncapped_fps: bool,
+    /// The Rust client's entity render distance as a percentage of vanilla's (`--entity-distance`, `MC_ENTITY_DISTANCE`):
+    /// 100 = vanilla (the default), up to 400. Not vanilla above 100. The original draws a dropped item only within 16
+    /// blocks and a pig within 58; this stretches every such limit (and the block entities').
+    pub entity_distance_percent: u32,
+}
+
+/// The range of the entity render distance slider, in percent.
+pub const ENTITY_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 100..=400;
+
+/// The `--entity-distance` value for a percentage (clamped to the slider's range): `100` -> `1`, `250` -> `2.5`.
+pub fn entity_distance_factor(percent: u32) -> String {
+    let p = percent.clamp(*ENTITY_DISTANCE_RANGE.start(), *ENTITY_DISTANCE_RANGE.end());
+    // (hundredths exactly: a percentage is an integer, so the text is the factor to two places, trailing zeros dropped)
+    let text = format!("{}.{:02}", p / 100, p % 100);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 impl Default for Settings {
@@ -383,6 +401,7 @@ impl Default for Settings {
             background_fps: 0,
             perf_layer: true,
             uncapped_fps: false,
+            entity_distance_percent: 100,
         }
     }
 }
@@ -553,6 +572,49 @@ mod tests {
             assert_eq!(env_of(&cmd, "MC_UNCAPPED_FPS"), vec![Some(std::ffi::OsString::from(want))]);
         }
         let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_factor_text_is_the_percentage_over_100() {
+        assert_eq!(entity_distance_factor(100), "1");
+        assert_eq!(entity_distance_factor(250), "2.5");
+        assert_eq!(entity_distance_factor(125), "1.25");
+        assert_eq!(entity_distance_factor(400), "4");
+        // out of the slider's range: clamped (below 100 is vanilla)
+        assert_eq!(entity_distance_factor(0), "1");
+        assert_eq!(entity_distance_factor(1000), "4");
+    }
+
+    #[test]
+    fn the_rust_client_gets_the_entity_distance_as_flag_and_variable() {
+        let layout = scratch_layout("entity-distance");
+        // the default is vanilla, and is passed explicitly (the launcher's own environment never leaks into an instance)
+        let cmd = layout.client_command(Build::Rust, &Settings::default(), None, None).expect("command");
+        let args = args_of(&cmd);
+        let at = args.iter().position(|a| a == "--entity-distance").expect("flag");
+        assert_eq!(args[at + 1], "1");
+        assert_eq!(env_of(&cmd, "MC_ENTITY_DISTANCE"), vec![Some(std::ffi::OsString::from("1"))]);
+        let settings = Settings { entity_distance_percent: 300, ..Settings::default() };
+        let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+        let args = args_of(&cmd);
+        let at = args.iter().position(|a| a == "--entity-distance").expect("flag");
+        assert_eq!(args[at + 1], "3");
+        assert_eq!(env_of(&cmd, "MC_ENTITY_DISTANCE"), vec![Some(std::ffi::OsString::from("3"))]);
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &settings, None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--entity-distance"));
+        assert!(env_of(&java, "MC_ENTITY_DISTANCE").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_entity_distance_setting_round_trips() {
+        let s = Settings { entity_distance_percent: 275, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.entity_distance_percent, 275);
+        // a launcher.json from before the setting loads as vanilla
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!(old.entity_distance_percent, 100);
     }
 
     #[test]

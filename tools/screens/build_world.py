@@ -591,6 +591,14 @@ def world_ents():
     return w
 
 
+def world_ents_far():
+    """Q20: the entity line-up of `ents_far`, 100+ blocks deep: a stone block every 32 blocks along z (so the chunks exist)."""
+    w = World()
+    for z in (28, 60, 92, 124):
+        w.set(28, 4, z, 1)
+    return w
+
+
 def world_crack():
     """P25: blocks whose bounds are not the full cube, to be cracked: cakes (whole and bitten), a bottom slab, a top slab, a fence."""
     w = world_ents()
@@ -1029,6 +1037,9 @@ def world_outline():
 
 
 WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "chestgrid": (world_chestgrid, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+
+
+WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 
 
 def main():

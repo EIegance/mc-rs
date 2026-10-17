@@ -82,7 +82,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
     for (x, y, z) in drawn_entities(v.chunks, v.has_sky) {
         let Some(e) = v.entity(x, y, z) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
-        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 {
+        if !crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, crate::entity_cull::factor()) {
             continue;
         }
         if !has_renderer(e) {
@@ -149,7 +149,9 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
         .collect();
     for (x, y, z) in chests {
         let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
-        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 {
+        // (every one of them is a chest: the default 4096)
+        let factor = crate::entity_cull::factor();
+        if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 >= 4096.0 * factor * factor {
             continue;
         }
         w.chest_update_shape(x, y, z);
