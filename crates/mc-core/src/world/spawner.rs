@@ -100,6 +100,13 @@ impl World {
         self.spawn_animals = spawn_animals;
     }
 
+    /// The chunks of `NaturalSpawner.mobSpawningChunks` as last built: (those that can get a spawn spot, those only marked as the
+    /// edge ring). For the tests of `simulation_distance`.
+    pub fn spawner_chunk_counts(&self) -> (usize, usize) {
+        let edge = self.spawn_chunks.iter().filter(|(_, e)| **e).count();
+        (self.spawn_chunks.len() - edge, edge)
+    }
+
     /// `NaturalSpawner.tick(world, spawnMonsters, spawnAnimals, spawnRareMobs)` (the return value is unused).
     pub(super) fn natural_spawner_tick(&mut self, spawn_monsters: bool, spawn_animals: bool, rare: bool) {
         if !spawn_monsters && !spawn_animals {
@@ -109,9 +116,11 @@ impl World {
         for i in 0..self.players.len() {
             let (px, _, pz) = self.players[i];
             let (cx, cz) = (floor_d(px / 16.0), floor_d(pz / 16.0));
-            for dx in -8..=8 {
-                for dz in -8..=8 {
-                    let edge = dx == -8 || dx == 8 || dz == -8 || dz == 8;
+            // (the literal 8 of `NaturalSpawner.tick`: the ticking radius 7 plus the edge ring; see `World::simulation_distance`)
+            let r = self.simulation_distance + 1;
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    let edge = dx == -r || dx == r || dz == -r || dz == r;
                     let (x, z) = (dx + cx, dz + cz);
                     let identity = match &self.spawn_identity_override {
                         Some(m) => m.get(&(x, z)).copied().unwrap_or(0),

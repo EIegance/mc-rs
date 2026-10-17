@@ -132,6 +132,12 @@ impl LightType {
     }
 }
 
+/// Vanilla's chunk radius around a player that gets random ticks (`World.purgeTickingChunks`: `int var5 = 7`; the mob spawner's
+/// `NaturalSpawner.tick` uses one more, `var9 = 8`). The default of [`World::simulation_distance`].
+pub const VANILLA_SIMULATION_DISTANCE: i32 = 7;
+/// The extension setting's accepted values (a bigger one generates chunks far outside the view distance).
+pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<i32> = 1..=15;
+
 /// `Directions.X_OFFSET` / `Y_OFFSET` / `Z_OFFSET` (down, up, north, south, west, east).
 const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
 const DY: [i32; 6] = [-1, 1, 0, 0, 0, 0];
@@ -493,6 +499,11 @@ pub struct World {
     pub horse_group: Option<(i32, i32)>,
     /// `server.properties` `spawn-animals`: when false, `ServerWorld.tickEntity` removes animals and water mobs.
     pub spawn_animals: bool,
+    /// The extension `simulation-distance` (D1; vanilla has no such setting): the chunk radius around each player whose chunks get
+    /// random ticks (`World.purgeTickingChunks`: the literal 7), and one less than the radius of `NaturalSpawner.tick` (the literal 8:
+    /// the same square plus its edge ring). [`VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; the multiplayer client's own ticking set
+    /// (`ClientWorld.tickChunks`) keeps 7.
+    pub simulation_distance: i32,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
@@ -829,6 +840,7 @@ impl World {
             populate_entities: false,
             horse_group: None,
             spawn_animals: true,
+            simulation_distance: VANILLA_SIMULATION_DISTANCE,
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,

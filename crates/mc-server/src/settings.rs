@@ -72,6 +72,9 @@ pub struct DedicatedSettings {
     /// None when the command line gave the port (`getServerPort() >= 0`: the property is not read).
     pub server_port: Option<i32>,
     pub view_distance: i32,
+    /// The extension `simulation-distance` (D1; not a vanilla property): None when absent, which is vanilla (7) and leaves the
+    /// file as vanilla writes it; read (and written back) only when the file has it.
+    pub simulation_distance: Option<i32>,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -135,6 +138,7 @@ impl DedicatedSettings {
         let gamemode = p.get_int("gamemode", 0);
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
         let view_distance = p.get_int("view-distance", 10);
+        let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -172,6 +176,7 @@ impl DedicatedSettings {
             gamemode,
             server_port,
             view_distance,
+            simulation_distance,
             max_players,
             white_list,
             level_name,
@@ -305,6 +310,24 @@ mod tests {
         for k in ["online-mode=false", "server-port=25565", "level-name=world", "difficulty=3", "max-players=20", "view-distance=10", "white-list=false", "max-build-height=256", "spawn-protection=16", "op-permission-level=4"] {
             assert!(text.contains(k), "{k} in\n{text}");
         }
+    }
+
+    #[test]
+    fn the_simulation_distance_extension_is_absent_by_default_and_never_added_to_the_file() {
+        // absent = vanilla: not read as a value, and not written (the file is what vanilla writes)
+        let mut p = ServerProperties::from_text(b"view-distance=8\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert_eq!(s.simulation_distance, None);
+        assert_eq!(s.view_distance, 8);
+        assert!(!p.contains("simulation-distance") && !p.store_text(0).contains("simulation"));
+        // present: its value
+        let mut p = ServerProperties::from_text(b"simulation-distance=4\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert_eq!(s.simulation_distance, Some(4));
+        // a bad number is vanilla's 7
+        let mut p = ServerProperties::from_text(b"simulation-distance=many\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert_eq!(s.simulation_distance, Some(7));
     }
 
     #[test]

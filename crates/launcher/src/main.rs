@@ -296,6 +296,30 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.occlusion_culling, "Occlusion culling (invisible-only)")
                     .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
+                ui.horizontal(|ui| {
+                    ui.label("Simulation distance");
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.simulation_distance, game::SIMULATION_DISTANCE_RANGE).custom_formatter(|v, _| {
+                            if v as u32 == game::VANILLA_SIMULATION_DISTANCE {
+                                format!("Vanilla ({})", game::VANILLA_SIMULATION_DISTANCE)
+                            } else {
+                                format!("{} chunks", v as u32)
+                            }
+                        }),
+                    )
+                    .on_hover_text("Single-player only. Vanilla 1.6.4 has no such setting: crops, fire, ice and leaves tick within 7 chunks of the player and mobs spawn within 8 (the view distance only decides which chunks are sent). This sets the first radius; the spawn radius is one more. Not vanilla unless 7. Takes effect at the next world load (MC_SIMULATION_DISTANCE).");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Server view distance");
+                    ui.add(egui::Slider::new(&mut self.settings.server_view_distance, game::SERVER_VIEW_DISTANCE_RANGE).custom_formatter(|v, _| {
+                        if v as u32 == game::VANILLA_SERVER_VIEW_DISTANCE {
+                            format!("Vanilla ({})", game::VANILLA_SERVER_VIEW_DISTANCE)
+                        } else {
+                            format!("{} chunks", v as u32)
+                        }
+                    }))
+                    .on_hover_text("Single-player only: how many chunks around the player the integrated server sends (vanilla 10, whatever the render distance in the game's options). Takes effect at the next world load (MC_INTEGRATED_VIEW).");
+                });
                 ui.checkbox(&mut self.settings.perf_layer, "Performance layer (multithreaded; same game behaviour)")
                     .on_hover_text("Off sets MC_PERF_LAYER=0 for the Rust client: chunk generation, saving and meshing then run on one thread, as in the faithful core. Takes effect at the next start.");
                 ui.weak("The Rust port shows the profile's skin and cape, and the selected texture pack.");

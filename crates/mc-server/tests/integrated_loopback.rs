@@ -233,6 +233,7 @@ fn host_config(dir: &Path) -> HostConfig {
         spawn_animals: false,
         pvp: true,
         view_distance: 3,
+        simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,
