@@ -185,13 +185,11 @@ pub fn client_world(info: &LoginInfo) -> World {
 }
 
 /// The world handed to `Game::new` for a login: empty (the chunks come as packets), seen from above the spawn point.
-pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc<Colormaps>, ao: i32, fancy: bool) -> LoadedWorld {
+pub fn loaded_world(info: &LoginInfo, atlas: Arc<Atlas>, colors: Arc<Colormaps>, ao: i32, fancy: bool) -> LoadedWorld {
     LoadedWorld {
-        name: name.to_string(),
         chunks: Default::default(),
         camera: (8.0, 65.62, 8.0, 0.0, 0.0),
         hardcore: info.hardcore,
-        allow_commands: false,
         notes: Vec::new(),
         meshes: Vec::new(),
         atlas: Some(atlas),
@@ -200,9 +198,6 @@ pub fn loaded_world(info: &LoginInfo, name: &str, atlas: Arc<Atlas>, colors: Arc
         colors: Some(colors),
         fancy,
         sky: crate::sky::SkyEnv::default(),
-        dir: None,
-        saved_player: None,
-        saved_dimension: 0,
     }
 }
 
@@ -319,7 +314,6 @@ impl Game {
             p.creative = info.game_mode == 1;
             p.selected = 0;
         }
-        self.show_tips = false;
         self.remote = Some(Box::new(RemoteGame {
             net,
             inter: Interaction::default(),
@@ -401,6 +395,27 @@ impl Game {
     /// Scripted runs (`untilxp`): the experience total the body has.
     pub fn script_xp(&self) -> i32 {
         self.body.as_ref().map_or(0, |b| b.xp)
+    }
+
+    /// `--do state`: where the body is, its dimension, health, experience and the hotbar.
+    pub fn script_state(&self) -> String {
+        let hot: Vec<String> = {
+            let p = self.player.borrow();
+            (0..9).map(|i| p.inv.items[i].as_ref().map_or("-".to_string(), |s| format!("{}x{}", s.id, s.size))).collect()
+        };
+        let dim = self.world.as_ref().map_or(0, |w| w.dimension);
+        let (health, xp) = self.body.as_ref().map_or((0.0, 0), |b| (b.living.health, b.xp_level));
+        format!(
+            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {}",
+            self.pos.0,
+            self.pos.1 - 1.62,
+            self.pos.2,
+            self.yaw,
+            self.pitch,
+            self.player.borrow().creative,
+            hot.join(" "),
+            self.player.borrow().selected
+        )
     }
 
     /// Scripted runs: walk to the point (x, z).

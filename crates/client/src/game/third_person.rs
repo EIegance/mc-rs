@@ -139,7 +139,7 @@ pub fn pose_before(b: &mut PlayerEntity) {
 /// turn with the player still where the vehicle left it last tick - then `vehicle.updateRiderPositon()`, a plain `setPosition`
 /// that keeps those previous values; then `LivingEntity.rideTick` and `PlayerEntity.rideTick`). What a frame interpolates between
 /// (the model in the third person views, the fishing line, the camera) is so the seat of the last tick and of this one. `counted`:
-/// `World.tickEntity`'s tick counter is this function's (a server game's body) and not the world's (the sandbox mirror's).
+/// `World.tickEntity`'s tick counter is this function's (a server game's body) and not the world's.
 pub fn ride_tick(b: &mut PlayerEntity, counted: bool) {
     let ticks = b.base.ticks;
     {
@@ -358,5 +358,92 @@ mod tests {
         assert_eq!(pitch, -90.0);
         update_local_player_camera(&mut yaw, &mut pitch, &mut last_yaw, &mut last_pitch, 0.0, -1200.2);
         assert_eq!(pitch, 90.0);
+    }
+
+    /// A stone plateau (y 0..=63) over 9 x 9 chunks around the origin: the surface is y 64.
+    fn plateau() -> World {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        for cx in -4..=4 {
+            for cz in -4..=4 {
+                w.insert_chunk(mc_core::chunk::Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        w.spawn_point = (8, 63, 8);
+        w
+    }
+
+    /// The drawn position of a rider and of its cart at a partial tick, each between its own previous and current place
+    /// (`lastX + (x - lastX) * tickDelta`, as `render_entity` takes them).
+    fn drawn(last: (f64, f64, f64), now: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
+        (last.0 + (now.0 - last.0) * t, last.1 + (now.1 - last.1) * t, last.2 + (now.2 - last.2) * t)
+    }
+
+    /// A server game's rider (`seat_rider`) behind a vehicle that moves 0.4 a tick: the model is on its seat at every partial tick (the
+    /// seat of the last tick and of this one, not the one place it was put at).
+    #[test]
+    fn a_rider_of_a_server_game_stays_on_its_seat_between_ticks() {
+        let mut w = plateau();
+        let mut body = crate::survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        crate::survival::place(&mut body, 5.0, 64.0, 8.5, 270.0, 0.0);
+        let mut seat_offset: Option<f64> = None;
+        for tick in 0..20 {
+            let at = |k: i32| (2.0 + 0.4 * k as f64, 64.5 + 0.1 * k as f64, 8.5 + 0.3 * k as f64);
+            let (last_cart, cart) = (at(tick), at(tick + 1));
+            let ticks = body.base.ticks;
+            // (the eyes ride 1.1 above the cart's middle)
+            super::seat_rider(&mut body, (cart.0, cart.1 + 1.1, cart.2), 270.0, 0.0);
+            assert_eq!(body.base.ticks, ticks + 1, "the server game's rider counts its own ticks");
+            assert_eq!((body.living.last_x, body.base.x), (if tick == 0 { 5.0 } else { last_cart.0 }, cart.0), "tick {tick}");
+            if tick == 0 {
+                continue;
+            }
+            for t in [0.0, 0.3, 0.6, 1.0] {
+                let r = drawn((body.living.last_x, body.living.last_y, body.living.last_z), (body.base.x, body.base.y, body.base.z), t);
+                let c = drawn(last_cart, cart, t);
+                let s = *seat_offset.get_or_insert(r.1 - c.1);
+                assert!((r.0 - c.0).abs() < 1.0e-9 && (r.1 - c.1 - s).abs() < 1.0e-9 && (r.2 - c.2).abs() < 1.0e-9, "tick {tick} partial {t}: rider {r:?} cart {c:?}");
+            }
+        }
+    }
+
+    /// A sneaking click on a tame adult horse reports `OpenHorseMenu` as an entity event, which the world keeps (no server hooks)
+    /// while it logs changes; a wild horse or a plain click opens nothing. Both the menu's kind and the living-mount health row
+    /// read the same entity.
+    #[test]
+    fn a_sneaking_click_on_a_tame_horse_opens_its_menu() {
+        use mc_core::entity::HorseState;
+        let mut w = plateau();
+        let mut body = crate::survival::make_body(&mut w, "Player", (8, 63, 8), false);
+        crate::survival::place(&mut body, 5.0, 64.0, 8.5, 270.0, 0.0);
+        body.spawn_protection_ticks = 0;
+        let pid = w.add_player_entity(Entity::Player(Box::new((*body).clone())));
+        body.base.id = pid;
+        w.entity_map.remove(&pid);
+        let mut ids = Vec::new();
+        for (flags, z) in [(2, 8.5), (0, 11.5)] {
+            let mut m = w.new_animal(MobKind::Horse, 7.0, 64.0, z);
+            m.living.horse = Some(HorseState { flags, ..HorseState::default() });
+            ids.push(w.add_entity_id(Entity::PathMob(m)).expect("the horse is added"));
+        }
+        World::player_set_sneaking(&mut body, true);
+        for (i, &h) in ids.iter().enumerate() {
+            w.log_changes = true;
+            w.player_interact_entity(&mut body, h);
+            w.log_changes = false;
+            let opened: Vec<u64> = std::mem::take(&mut w.entity_events)
+                .into_iter()
+                .filter_map(|e| if let mc_core::world::EntityEvent::OpenHorseMenu { horse, .. } = e { Some(horse) } else { None })
+                .collect();
+            assert_eq!(opened, if i == 0 { vec![h] } else { Vec::new() }, "horse {i}");
+        }
+        assert!(crate::game::living_health(w.entity_map.get(&ids[0]).unwrap()).is_some_and(|(h, m)| h > 0.0 && m >= h));
     }
 }

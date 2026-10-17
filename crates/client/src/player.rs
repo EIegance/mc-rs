@@ -1,63 +1,15 @@
-//! The sandbox's player-side state for the GUI: the `PlayerInventory` and the player's own `PlayerMenu` (from mc-core:
-//! the menu clicks are the port verified against the original server), the selected hotbar slot, the game mode, and
-//! `GameGui`'s tick state (`ticks`, the held item's name timer). There is no player entity: what vanilla drops with
-//! `player.dropItem` is queued here and thrown from the camera by the game.
+//! The player-side state for the GUI (named `SandboxPlayer` since the days of the sandbox): the `PlayerInventory` and the player's own
+//! `PlayerMenu` (from mc-core: the menu clicks are the port verified against the original server), the selected hotbar slot, the game
+//! mode, and `GameGui`'s tick state (`ticks`, the held item's name timer). There is no player entity here: what vanilla drops with
+//! `player.dropItem` is queued here (a server game drops nothing of its own).
 
 use crate::item_render;
 use mc_core::inventory::PlayerInventory;
 use mc_core::item::ItemStack;
 use mc_core::menu::{Menu, MenuEvent, MenuKind, PlayerMenu};
-use mc_core::world::World;
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
-
-/// What using the held item does in the sandbox (the sandbox's placing and tool rules, see `Game::use_item`).
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Stack {
-    Block { id: i32, meta: i32 },
-    /// An item mc-core's `block_item_use_on` handles (the server's placement, D135 / D138). `block` / `meta` are the
-    /// sandbox's own rule (`Block`), used only while there is no walking body to place with (`block` -1: none).
-    Placed { block: i32, meta: i32 },
-    FlintAndSteel,
-    WaterBucket,
-    LavaBucket,
-}
-
-/// Items that place a block (`ReedItem`, `RedstoneItem`, the repeater and comparator items, ...).
-fn placed_block(item: i32) -> Option<i32> {
-    Some(match item {
-        331 => 55,
-        410 => 154,
-        356 => 93,
-        404 => 149,
-        338 => 83,
-        _ => return None,
-    })
-}
-
-impl Stack {
-    /// The sandbox action of a stack, None when the sandbox cannot use it.
-    pub fn of(s: &ItemStack) -> Option<Stack> {
-        match s.id {
-            259 => Some(Stack::FlintAndSteel),
-            326 => Some(Stack::WaterBucket),
-            327 => Some(Stack::LavaBucket),
-            // (paintings, item frames, an eye of ender on a frame, spawn eggs, fire charges, fireworks: `block_item_use_on` has them)
-            id if mc_core::world::mining::is_item_use_on_ported(id) || matches!(id, 321 | 381 | 383 | 385 | 389 | 401) => {
-                let fallback = if id < 256 && World::can_place_id(id) {
-                    Some((id, s.metadata))
-                } else {
-                    placed_block(id).filter(|&b| World::can_place_id(b)).map(|b| (b, 0))
-                };
-                let (block, meta) = fallback.unwrap_or((-1, 0));
-                Some(Stack::Placed { block, meta })
-            }
-            id if id < 256 && World::can_place_id(id) => Some(Stack::Block { id, meta: s.metadata }),
-            id => placed_block(id).filter(|&b| World::can_place_id(b)).map(|b| Stack::Block { id: b, meta: 0 }),
-        }
-    }
-}
 
 /// The container menu a block opened (`player.openMenu`): vanilla's server-side `Menu` over the block's inventory. The
 /// sandbox keeps the menu's copy of the container's slots in `menu.grid`; `Game` writes them back to the world after a
@@ -140,8 +92,6 @@ pub struct SandboxPlayer {
     pub pending_levels: i32,
     /// What an open trade menu asked of its villager (`TradeUpdate`, `Trade`, `TradeClosed`), for the game to apply.
     pub trade_events: Vec<MenuEvent>,
-    /// `getEnderChestInventory()`'s 27 slots.
-    pub ender_items: Vec<Option<ItemStack>>,
     /// The anvils whose result slot was taken from (`AnvilUsed`): the game wears them (`World.anvil_used`).
     pub anvil_used: Vec<(i32, i32, i32)>,
     /// What the beacon screen's Done button sent (`MC|Beacon`, after the payment was taken): the beacon's block and its
@@ -183,7 +133,6 @@ impl SandboxPlayer {
             xp_level: 0,
             pending_levels: 0,
             trade_events: Vec::new(),
-            ender_items: vec![None; 27],
             anvil_used: Vec::new(),
             beacon_choices: Vec::new(),
             effects: Vec::new(),
@@ -193,11 +142,6 @@ impl SandboxPlayer {
     /// `inventory.getSelectedItem()`.
     pub fn selected_stack(&self) -> Option<&ItemStack> {
         self.inv.items[self.selected].as_ref()
-    }
-
-    /// What the held item does in the sandbox.
-    pub fn current(&self) -> Option<Stack> {
-        self.selected_stack().and_then(Stack::of)
     }
 
     pub fn select(&mut self, i: usize) {

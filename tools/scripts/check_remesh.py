@@ -1,12 +1,11 @@
 """Scripted check of the live chunk re-meshing (DECISIONS D181): a run places a torch 5 blocks inside a chunk and the sections across the
 chunk edges (beside it and diagonal to it, not face-adjacent to the torch's section) must get new meshes with the new light within 15 ticks.
 
-    python -I tools/scripts/check_remesh.py [--sandbox]          needs the release client: cargo build --release -p client -p mc-server
+    python -I tools/scripts/check_remesh.py          needs the release client: cargo build --release -p client -p mc-server
 
 Single player is the integrated server (slice 1.6): the client opens a copy of `tools/screens/build_world.py d210` (`--integrated`), the
 torch is given on the client's console (stdin) and `MC_REMOTE_PLAY=d210:torch` (crates/client/src/game/play_d210.rs, `d210_torch`) places it
 with the right click: the block change and the light come by the packets, the client's world re-meshes. Looks for `[torch] result PASS`.
-`--sandbox`: the legacy sandbox variant (`MC_SANDBOX_PLAY=torch`, crates/client/src/game/play.rs, `play_torch`).
 """
 import argparse
 import os
@@ -22,23 +21,6 @@ import setup_reference as s  # noqa: E402
 
 m.WORLD_OF["remesh"] = "d210"
 NAME = "McRemesh"
-
-
-def sandbox():
-    exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
-    if not exe.exists():
-        print(f"missing {exe}: cargo build --release -p client")
-        return 2
-    game = s.ROOT / "run" / "remesh-check"
-    shutil.rmtree(game, ignore_errors=True)
-    game.mkdir(parents=True)
-    shot = game / "torch.png"
-    env = dict(os.environ, MC_SANDBOX_PLAY="torch", MC_NO_FOCUS="1")
-    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--sandbox", "--open", "new:42", "--screenshot", str(shot), "--frames", "300", "--no-tips"]
-    out = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
-    lines = [l for l in (out.stdout + out.stderr).splitlines() if l.startswith("[torch]")]
-    print("\n".join(lines))
-    return 0 if any("result PASS" in l for l in lines) else 1
 
 
 def integrated():
@@ -76,10 +58,7 @@ def integrated():
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sandbox", action="store_true")
-    a = ap.parse_args()
-    code = sandbox() if a.sandbox else integrated()
+    code = integrated()
     print("REMESH OK" if code == 0 else "REMESH FAILED")
     return code
 

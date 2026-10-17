@@ -1,12 +1,11 @@
 """Scripted checks of D210 (the play-test fixes): the real right click and the player's body, on the integrated server.
 
-    python -I tools/scripts/check_d210.py [place] [throw] [watch] [remote] [--sandbox]      all four by default; needs the release client
+    python -I tools/scripts/check_d210.py [place] [throw] [watch] [remote]      all four by default; needs the release client
                                                                             and server: cargo build --release -p client -p mc-server
 
 Single-player runs on the integrated server (`mc-client --integrated <world>`: the client is the server; its console is the client's stdin,
 the world is a copy of `tools/screens/build_world.py d210` (a stone floor) or `d210portal` (with an obsidian frame), commands allowed). Since slice 1.6 these are the
-default; the sandbox variants (`--sandbox`: `MC_SANDBOX_PLAY=d210:...` in the legacy sandbox, `--open new:42`) are kept for the release that
-keeps `--sandbox`.
+default (the legacy sandbox variants went with the sandbox, slice 1.7).
 
 - place:  twelve end portal frames built with the right click (the facing follows the yaw the position packets carry), the eyes of ender
           put in (nine portal blocks), tripwire hooks on the faces of stone pillars and a pane of glass (`MC_REMOTE_PLAY=d210:place`; the
@@ -34,58 +33,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_multiplayer_net as m  # noqa: E402
 import setup_reference as s  # noqa: E402
 
-# the legacy sandbox runs
-RUNS = {
-    "place": ({"MC_SANDBOX_PLAY": "d210:place"}, 300),
-    "throw": ({"MC_SANDBOX_PLAY": "d210:throw"}, 300),
-    "watch": ({"MC_SANDBOX_VEHICLES": "portal", "MC_SANDBOX_PORTAL_SURVIVAL": "1", "MC_SANDBOX_PLAY": "d210:watch", "MC_D210_EXIT": "1100"}, 600),
-}
 NAME = "McD210"
 m.WORLD_OF.update({"d210-place": "d210", "d210-throw": "d210", "d210-watch": "d210portal"})
 
 
 def _txt(b):
     return b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
-
-
-def run_sandbox(name):
-    env_extra, timeout = RUNS[name]
-    exe = s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")
-    if not exe.exists():
-        print(f"missing {exe}: cargo build --release -p client")
-        return False
-    game = s.ROOT / "run" / "d210-check" / ("sandbox-" + name)
-    shutil.rmtree(game, ignore_errors=True)
-    game.mkdir(parents=True)
-    # (a window that is not focused would pause the game)
-    (game / "options.txt").write_text("pauseOnLostFocus:false\n")
-    env = dict(os.environ, MC_BG_FPS="30", MC_NO_FOCUS="1", **env_extra)
-    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--sandbox", "--open", "new:42", "--no-tips"]
-    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    try:
-        # (the script ends the run itself with `process::exit`; the limit is for a stuck client)
-        out, _ = p.communicate(timeout=timeout)
-        text = _txt(out)
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        p.kill()
-        out, _ = p.communicate()
-        text = _txt(out)
-        code = None
-    finally:
-        if p.poll() is None:
-            p.kill()
-    lines = [l for l in text.splitlines() if l.startswith("[d210]") or l.startswith("[travel]") or "Not ported" in l or "panicked" in l]
-    (game / "check.log").write_text("\n".join(lines), encoding="utf-8")
-    # (the watch run prints a line per 20 ticks: show the first of each change and the verdict)
-    shown = [l for l in lines if not (l.startswith("[d210] age") and name == "watch")] if name != "watch" else [l for l in lines if l.startswith("[d210]") and not l.startswith("[d210] age")]
-    print("\n".join(shown))
-    if name == "watch":
-        ages = [l for l in lines if l.startswith("[d210] age")]
-        print("\n".join(ages[:: max(1, len(ages) // 14)]))
-    ok = any("result PASS" in l for l in lines) and not any("FAIL" in l for l in lines)
-    print(f"-- sandbox {name}: {'ok' if ok else 'FAILED'} (exit {code})")
-    return ok
 
 
 def integrated_run(name):
@@ -206,15 +159,12 @@ def run_remote():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*", help="place throw watch remote (default: all)")
-    ap.add_argument("--sandbox", action="store_true", help="the legacy sandbox variants of place / throw / watch")
     a = ap.parse_args()
     names = a.names or ["place", "throw", "watch", "remote"]
     results = []
     for n in names:
         if n == "remote":
             results.append(run_remote())
-        elif a.sandbox:
-            results.append(run_sandbox(n))
         else:
             results.append(integrated_run(n))
     print("D210 OK" if all(results) else "D210 FAILED")

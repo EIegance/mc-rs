@@ -1,17 +1,13 @@
-//! Items in and out of the hands (D207): the drop key, the middle click, picking things up, and the pickup animation.
+//! Items in and out of the hands (D207): the drop key, the middle click and the pickup animation.
 //!
 //! - `Minecraft.runTick`: `dropKey` -> `player.dropItem(Screen.isControlDown())`. A server game sends `PlayerHandActionPacket(4)`
-//!   (`3` with Control: the whole stack) and waits for the server's slot packets; the sandbox is its own server, `PlayerEntity.dropItem`.
+//!   (`3` with Control: the whole stack) and waits for the server's slot packets.
 //! - `Minecraft.doPick` (`pickItemKey`, the middle button): [`crate::pick_block`].
-//! - `PlayerEntity.onLivingUpdate`'s collision loop for the sandbox body (`ItemEntity` / `ExperienceOrbEntity` /
-//!   `ArrowEntity.onPlayerCollision`, whatever the game mode: a creative player picks things up too).
-//! - `ClientNetworkHandler.handleEntityPickup` (packet 22, which the integrated server sends to the sandbox's player as well): the
-//!   sound and the [`PickupFx`] that flies the entity to the collector.
+//! - `ClientNetworkHandler.handleEntityPickup` (packet 22): the sound and the [`PickupFx`] that flies the entity to the collector.
 
 use super::*;
 use crate::pick_block;
 use crate::pickup_fx::PickupFx;
-use mc_core::world::EntityEvent;
 
 impl Game {
     /// The drop key (`Q`; `whole` with Control): one item of the held stack, or all of it, is thrown.
@@ -25,7 +21,7 @@ impl Game {
         if self.body.is_none() || self.is_dead() {
             return;
         }
-        self.with_body(|w, b, _m| w.player_drop_selected_item(b, whole));
+        self.with_body(|w, b| w.player_drop_selected_item(b, whole));
     }
 
     /// The middle click: `Minecraft.doPick()`. The held-item gate is the caller's (`hasItemInUse` swallows the click).
@@ -82,53 +78,9 @@ impl Game {
     /// The entity under the crosshair (`crosshairTarget.type == ENTITY`): None when it is the block or nothing; Some(None) for an
     /// ender dragon's part (an entity whose `Entities.getId` is 0: nothing is picked from it).
     fn crosshair_entity(&self) -> Option<Option<Entity>> {
-        if let Some(r) = self.remote.as_ref() {
-            let id = self.pick_remote_entity()?;
-            return Some(r.net.entities.map.get(&id).map(|e| e.entity.clone()));
-        }
-        match self.pick_entity()? {
-            vehicles::Picked::Entity(id) => Some(self.world.as_ref()?.entity_map.get(&id).cloned()),
-            vehicles::Picked::DragonPart(..) => Some(None),
-        }
-    }
-
-    /// The sandbox body's collision loop: everything in reach is collected (the world's changes and sounds follow), and each
-    /// pickup the server would announce with packet 22 is handled as the client does ([`Game::pickup_effect`]).
-    pub(super) fn sandbox_pickups(&mut self) {
-        if self.is_dead() || self.world.is_none() || self.body.is_none() {
-            return;
-        }
-        // (the events are kept for this call: the world logs them while `log_changes` is on)
-        if let Some(w) = self.world.as_mut() {
-            w.log_changes = true;
-        }
-        self.with_body(|w, b, _m| {
-            w.player_collide_entities(b);
-            w.pickup_snapshots.clear();
-        });
-        let Some(w) = self.world.as_mut() else { return };
-        let mut picked: Vec<(i32, i32)> = Vec::new();
-        w.entity_events.retain(|e| match e {
-            EntityEvent::Pickup { item, count, .. } => {
-                picked.push((*item, *count));
-                false
-            }
-            _ => true,
-        });
-        let found: Vec<Entity> = picked
-            .into_iter()
-            .filter_map(|(nid, count)| {
-                let mut e = w.entity_map.values().find(|e| e.base().network_id == nid).cloned()?;
-                // the client's copy has the stack it was told about: what was there before the pickup took any
-                if let Entity::Item(it) = &mut e {
-                    it.stack.size = count;
-                }
-                Some(e)
-            })
-            .collect();
-        for e in found {
-            self.pickup_effect(e, false, None);
-        }
+        let r = self.remote.as_ref()?;
+        let id = self.pick_remote_entity()?;
+        Some(r.net.entities.map.get(&id).map(|e| e.entity.clone()))
     }
 
     /// `handleEntityPickup`: the sound (`random.orb` for an experience orb, else `random.pop`, volume 0.2, pitch from two draws of the
