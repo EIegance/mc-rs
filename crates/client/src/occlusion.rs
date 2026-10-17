@@ -1,0 +1,899 @@
+//! Occlusion culling that changes no pixel (slice C1): an entity or block entity whose model parts are certainly behind terrain that
+//! this frame draws is drawn *dry* (`entity_model::with_dry`): its renderer runs as always, only the model parts' lists are not called.
+//!
+//! **Not vanilla, invisible by construction.** The terrain is drawn first and fills the depth buffer; model parts that lie wholly behind
+//! drawn, opaque, front-facing terrain quads fail the depth test in every fragment, so leaving their draw calls out changes no pixel. The
+//! test is *sufficient only*: whenever it cannot prove the bounds hidden the object is drawn whole. Why "dry" and not "skipped": the
+//! renderers keep state between draws (poses in shared model structs, GL state), which a skipped draw would not update.
+//!
+//! # Where the idea comes from (read for ideas; the algorithm below is written from scratch for this port, no code taken)
+//! - `tr7zw/EntityCulling` (mod; "tr7zw Protective License": its jars may not be redistributed) and its library
+//!   `LogisticsCraft/OcclusionCulling` (MIT; master b3b6fdd73e05b179b8579b0a6205463c26f4285c; `OcclusionCullingInstance.java`):
+//!   rays from the camera through a voxel grid of opaque blocks to sample points of the target's box, a per-cell cache, a thread. That
+//!   test is *approximate* (sample points at 5 % / 95 % of the boundary voxels, a ray may start inside walls, `float` casts), so it can
+//!   hide a visible sliver. Here it is replaced by a proof over the whole view pyramid (below).
+//! - `FxMorin/MoreCulling` (GPL-3.0; its features only, no code): block-face culls that change what is drawn are rejected, see
+//!   `docs/decisions/pending/c1-occlusion-culling.md`.
+//!
+//! # The proof
+//! For a box `B` (the model parts' bounds) and the eye `E` (the origin of the inverse model-view matrix of the pass: the real camera,
+//! third person, bobbing and the portal wobble included) the parts are seen along the segments `E -> q`, `q` in `B`. Take an integer
+//! plane `a = p` (one of the three axes) with `E` on one side and all of `B` on the other, at least 0.5 from the eye (the near plane)
+//! and a depth-buffer margin from `B`. Every segment crosses the plane inside the *footprint*: the hull of the images of the eight
+//! corners of `B` from `E` onto the plane. If each unit cell of the footprint (taken generously) has a quad drawn on that plane, facing
+//! the eye, covering the whole cell, with an opaque texture, then every fragment of `B` lies behind a drawn fragment and is hidden.
+//! The quads come from the meshes themselves: `FaceMasks::scan` reads the finished layer-0 vertex buffer of a section (the geometry in
+//! the display list), so a stale section, a section that is not drawn, a cut-out texture or a partial block can never count. Faces
+//! on both sides of a 1024-block render-region seam (where the translate differs) are not trusted. A box that no plane covers is cut
+//! where the best plane's coverage ends (a few levels) so that terrain at different depths can still cover its parts.
+
+use crate::atlas::Atlas;
+use render_gl::TessBuffer;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+/// The differential test draws a frame with the culling held back and one without (the faces stay collected).
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Objects tested and culled since the start (the differential test and the benchmark read them).
+pub static TESTED: AtomicU64 = AtomicU64::new(0);
+pub static CULLED: AtomicU64 = AtomicU64::new(0);
+
+
+/// Whether the culling is on for this run.
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Sets the switch for the whole run (the command line / environment, once at start; the differential test toggles it).
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Whether the culling is on and not held back: what the frame asks.
+pub fn active() -> bool {
+    enabled() && !SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// Holds the culling back (true) or lets it work again; for the differential test only.
+pub fn set_suspended(on: bool) {
+    SUSPENDED.store(on, Ordering::Relaxed);
+}
+
+/// `--occlusion-culling on|off` (wins) or `MC_OCCLUSION_CULLING`: `on`/`1`/`true`/`yes`, `off`/`0`/`false`/`no`. Anything else
+/// (missing, garbage) is the default: on in a performance-layer build (the player's), off in the faithful build.
+pub fn parse(arg: Option<&str>, env: Option<&str>) -> bool {
+    let default = cfg!(feature = "perf-layer");
+    let Some(text) = arg.or(env) else { return default };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" | "yes" => true,
+        "off" | "0" | "false" | "no" => false,
+        _ => default,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// which texels are opaque
+
+/// A summed-area table over the block atlas of the pixels whose sprite is opaque in every frame.
+pub struct OpaqueMap {
+    w: i32,
+    h: i32,
+    /// `(w + 1) * (h + 1)`: the number of NOT opaque pixels above and left of each corner.
+    holes: Vec<u32>,
+}
+
+impl OpaqueMap {
+    pub fn from_atlas(atlas: &Atlas) -> Self {
+        let (w, h) = (atlas.width.max(1), atlas.height.max(1));
+        // pixels start as not opaque; a sprite whose every frame is fully opaque makes its rectangle opaque
+        let mut opaque = vec![false; (w * h) as usize];
+        for s in &atlas.sprites {
+            if s.frames.is_empty() || s.width <= 0 || s.height <= 0 {
+                continue;
+            }
+            if !s.frames.iter().all(|f| f.iter().all(|&p| p >> 24 == 0xFF)) {
+                continue;
+            }
+            for y in s.y.max(0)..(s.y + s.height).min(h) {
+                for x in s.x.max(0)..(s.x + s.width).min(w) {
+                    opaque[(y * w + x) as usize] = true;
+                }
+            }
+        }
+        let stride = (w + 1) as usize;
+        let mut holes = vec![0u32; stride * (h + 1) as usize];
+        for y in 0..h as usize {
+            let mut row = 0u32;
+            for x in 0..w as usize {
+                row += u32::from(!opaque[y * w as usize + x]);
+                holes[(y + 1) * stride + x + 1] = holes[y * stride + x + 1] + row;
+            }
+        }
+        Self { w, h, holes }
+    }
+
+    /// Whether every texel the texture rectangle `[umin, umax] x [vmin, vmax]` can sample is opaque (the rectangle is widened to
+    /// whole texels).
+    pub fn rect_opaque(&self, umin: f32, umax: f32, vmin: f32, vmax: f32) -> bool {
+        if !(umin.is_finite() && umax.is_finite() && vmin.is_finite() && vmax.is_finite()) {
+            return false;
+        }
+        let x0 = (umin as f64 * self.w as f64).floor() as i64;
+        let x1 = (umax as f64 * self.w as f64).ceil() as i64;
+        let y0 = (vmin as f64 * self.h as f64).floor() as i64;
+        let y1 = (vmax as f64 * self.h as f64).ceil() as i64;
+        if x0 < 0 || y0 < 0 || x1 > self.w as i64 || y1 > self.h as i64 || x1 <= x0 || y1 <= y0 {
+            return false;
+        }
+        let at = |x: i64, y: i64| self.holes[y as usize * (self.w + 1) as usize + x as usize];
+        at(x1, y1) + at(x0, y0) == at(x0, y1) + at(x1, y0)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the drawn faces of a section
+
+/// One bit per cell and face direction: a quad covering the whole face of the cell (a unit square on a cell boundary plane,
+/// opaque texture), drawn in the opaque terrain pass, whose front side looks away from the cell. Directions are
+/// `axis * 2 + positive` (x: 0 / 1 for the -x / +x face, y: 2 / 3, z: 4 / 5). Cell index `(y * 16 + z) * 16 + x`.
+pub struct FaceMasks {
+    /// A direction without a drawn face has no table (most sections have faces in two or three directions: 1.5 KB instead of 3 KB).
+    bits: [Option<Box<[u64; 64]>>; 6],
+}
+
+/// `GL_QUADS`.
+const GL_QUADS: u32 = 7;
+
+impl FaceMasks {
+    fn new() -> Box<Self> {
+        Box::new(Self { bits: Default::default() })
+    }
+
+    #[inline]
+    pub fn get(&self, dir: usize, x: i32, y: i32, z: i32) -> bool {
+        let i = ((y << 4 | z) << 4 | x) as usize;
+        self.bits[dir].as_ref().is_some_and(|t| t[i >> 6] >> (i & 63) & 1 != 0)
+    }
+
+    fn set(&mut self, dir: usize, x: i32, y: i32, z: i32) {
+        let i = ((y << 4 | z) << 4 | x) as usize;
+        self.bits[dir].get_or_insert_with(|| Box::new([0; 64]))[i >> 6] |= 1 << (i & 63);
+    }
+
+    /// Reads the quads of a section's layer-0 buffer (`RenderChunk.compile`'s tesselator output, section-local coordinates).
+    /// None when nothing qualifies.
+    pub fn scan(buf: &TessBuffer, opaque: &OpaqueMap) -> Option<Box<Self>> {
+        if buf.mode != GL_QUADS || !buf.textured || buf.vertex_count < 4 || buf.vertex_count % 4 != 0 || buf.data.len() != buf.vertex_count as usize * 8 {
+            return None;
+        }
+        let mut out = Self::new();
+        let mut any = false;
+        let f = |w: u32| f32::from_bits(w);
+        for q in buf.data.as_chunks::<32>().0 {
+            let v: [[f32; 3]; 4] = [0, 1, 2, 3].map(|i| [f(q[i * 8]), f(q[i * 8 + 1]), f(q[i * 8 + 2])]);
+            // the axis the four vertices share, at an integer plane in 0 ..= 16
+            let Some(a) = (0..3).find(|&a| v[1][a] == v[0][a] && v[2][a] == v[0][a] && v[3][a] == v[0][a]) else { continue };
+            let plane = v[0][a];
+            if plane.fract() != 0.0 || !(0.0..=16.0).contains(&plane) {
+                continue;
+            }
+            // a unit square: the other two coordinates take both of two consecutive integers, each corner once
+            let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+            let (b0, c0) = (v.iter().map(|p| p[b]).fold(f32::INFINITY, f32::min), v.iter().map(|p| p[c]).fold(f32::INFINITY, f32::min));
+            if b0.fract() != 0.0 || c0.fract() != 0.0 || b0 < 0.0 || c0 < 0.0 || b0 > 15.0 || c0 > 15.0 {
+                continue;
+            }
+            let mut corners = 0u8;
+            let mut ok = true;
+            for p in &v {
+                let (db, dc) = (p[b] - b0, p[c] - c0);
+                if !(db == 0.0 || db == 1.0) || !(dc == 0.0 || dc == 1.0) {
+                    ok = false;
+                    break;
+                }
+                corners |= 1 << (db as u8 * 2 + dc as u8);
+            }
+            if !ok || corners != 0b1111 {
+                continue;
+            }
+            // which way the front side looks: (p1 - p0) x (p2 - p0), counter-clockwise seen from its tip
+            let (e1, e2) = ([v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]]);
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]][a];
+            if n == 0.0 {
+                continue;
+            }
+            let positive = n > 0.0;
+            // the texture rectangle must be opaque
+            let (u, tv): (Vec<f32>, Vec<f32>) = (0..4).map(|i| (f(q[i * 8 + 3]), f(q[i * 8 + 4]))).unzip();
+            let min = |s: &[f32]| s.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = |s: &[f32]| s.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            if !opaque.rect_opaque(min(&u), max(&u), min(&tv), max(&tv)) {
+                continue;
+            }
+            // the cell the face belongs to: the one behind the face
+            let mut cell = [0i32; 3];
+            cell[a] = plane as i32 - i32::from(positive);
+            cell[b] = b0 as i32;
+            cell[c] = c0 as i32;
+            if !(0..16).contains(&cell[a]) {
+                continue;
+            }
+            out.set(a * 2 + usize::from(positive), cell[0], cell[1], cell[2]);
+            any = true;
+        }
+        any.then_some(out)
+    }
+}
+
+/// Where the drawn faces of a section are found: None for a section that is not drawn (not compiled, nothing opaque, outside the
+/// render window).
+pub trait Source {
+    fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the query
+
+/// The closest a plane may be to the eye along its axis (the near plane is 0.05; any view ray's depth at the plane is at least a
+/// third of that distance).
+const NEAR_GAP: f64 = 0.5;
+/// Planes tried per axis, nearest to the eye first.
+const MAX_PLANES: i64 = 192;
+/// Plane probes and footprint cells one object may cost before it is simply drawn.
+const BUDGET: i32 = 3000;
+/// How often a box is split in two when no single plane covers it.
+const MAX_SPLITS: u32 = 6;
+/// The footprint is widened by this much (blocks) on every side.
+const FOOT_MARGIN: f64 = 0.02;
+/// Footprints larger than this (cells) are not tried: splitting makes them smaller.
+const MAX_FOOT_CELLS: i64 = 100;
+
+/// The section looked at last and its drawn faces.
+type Cache<'a> = ((i32, i32, i32), Option<&'a FaceMasks>);
+
+/// A cut of a box along an axis, at a coordinate, after which one part (the low one if `covered_low`) is covered by a plane that
+/// covers `score` cells of the whole footprint.
+struct Cut {
+    axis: usize,
+    at: f64,
+    covered_low: bool,
+    score: usize,
+}
+
+enum Cover {
+    Yes,
+    No(Option<Cut>),
+}
+
+/// One eye position, one frame: `is_hidden` answers whether a box cannot be seen.
+pub struct Query<'a> {
+    src: &'a dyn Source,
+    eye: [f64; 3],
+    /// Objects tested and culled this frame (for the frame log).
+    pub tested: Cell<u32>,
+    pub culled: Cell<u32>,
+}
+
+impl<'a> Query<'a> {
+    pub fn new(src: &'a dyn Source, eye: [f64; 3]) -> Self {
+        Self { src, eye, tested: Cell::new(0), culled: Cell::new(0) }
+    }
+
+    /// The face `dir` of cell `(x, y, z)` is a drawn, opaque, whole-cell quad.
+    fn face(&self, cache: &mut Cache<'a>, dir: usize, x: i32, y: i32, z: i32) -> bool {
+        if !(0..256).contains(&y) {
+            return false;
+        }
+        let key = (x >> 4, y >> 4, z >> 4);
+        if cache.0 != key {
+            *cache = (key, self.src.masks(key.0, key.1, key.2));
+        }
+        cache.1.is_some_and(|m| m.get(dir, x & 15, y & 15, z & 15))
+    }
+
+    /// Whether the box `b` (min x y z, max x y z) is certainly not visible from the eye.
+    pub fn is_hidden(&self, b: [f64; 6]) -> bool {
+        self.tested.set(self.tested.get() + 1);
+        let mut budget = BUDGET;
+        // (the section looked at last: the cells of one line of sight mostly share one)
+        let mut cache: Cache<'a> = ((i32::MIN, 0, 0), None);
+        let hidden = self.hidden_box(&mut cache, b, 0, &mut budget);
+        if hidden {
+            self.culled.set(self.culled.get() + 1);
+        }
+        hidden
+    }
+
+    fn hidden_box(&self, cache: &mut Cache<'a>, b: [f64; 6], depth: u32, budget: &mut i32) -> bool {
+        let e = self.eye;
+        if b.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let c = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5];
+        let d2 = (0..3).map(|i| (c[i] - e[i]) * (c[i] - e[i])).sum::<f64>();
+        // (the depth buffer's resolution falls with the square of the distance)
+        let gap = 0.02 + d2 * 2e-6;
+        let mut candidate = false;
+        let mut best: Option<Cut> = None;
+        for a in 0..3 {
+            let (lo, hi) = (b[a], b[a + 3]);
+            // the planes between the eye and the box, nearest to the eye first, and the face that looks at the eye
+            let (from, to, step, positive, cell_off): (i64, i64, i64, bool, i64);
+            if e[a] - hi >= gap + NEAR_GAP {
+                let top = (e[a] - NEAR_GAP).floor() as i64;
+                let bottom = (hi + gap).ceil() as i64;
+                if top < bottom {
+                    continue;
+                }
+                (from, to, step, positive, cell_off) = (top, top.saturating_sub(MAX_PLANES - 1).max(bottom), -1, true, -1);
+            } else if lo - e[a] >= gap + NEAR_GAP {
+                let bottom = (e[a] + NEAR_GAP).ceil() as i64;
+                let top = (lo - gap).floor() as i64;
+                if top < bottom {
+                    continue;
+                }
+                (from, to, step, positive, cell_off) = (bottom, (bottom + MAX_PLANES - 1).min(top), 1, false, 0);
+            } else {
+                continue;
+            }
+            let (o1, o2) = ((a + 1) % 3, (a + 2) % 3);
+            let dir = a * 2 + usize::from(positive);
+            let denom = c[a] - e[a];
+            let mut p = from;
+            loop {
+                *budget -= 1;
+                if *budget <= 0 {
+                    return false;
+                }
+                // where the line of sight to the centre crosses the plane
+                let t = (p as f64 - e[a]) / denom;
+                let (u, v) = (e[o1] + t * (c[o1] - e[o1]), e[o2] + t * (c[o2] - e[o2]));
+                let mut cell = [0i32; 3];
+                cell[a] = (p + cell_off) as i32;
+                cell[o1] = u.floor() as i32;
+                cell[o2] = v.floor() as i32;
+                if self.face(cache, dir, cell[0], cell[1], cell[2]) {
+                    candidate = true;
+                    match self.covered(cache, a, p, dir, cell_off, &b, budget) {
+                        Cover::Yes => return true,
+                        Cover::No(cut) => {
+                            if let Some(cut) = cut {
+                                if best.as_ref().is_none_or(|x| cut.score > x.score) {
+                                    best = Some(cut);
+                                }
+                            }
+                        }
+                    }
+                    if *budget <= 0 {
+                        return false;
+                    }
+                }
+                if p == to {
+                    break;
+                }
+                p += step;
+            }
+        }
+        // no plane holds the line of sight to the centre: the centre is in view (or no proof exists); otherwise cut the box where
+        // the best plane's coverage ends (what lies beyond that cut is left to the other planes), or in the middle
+        if !candidate || depth >= MAX_SPLITS {
+            return false;
+        }
+        let (mut b1, mut b2) = (b, b);
+        let cut = best.filter(|k| k.at.is_finite() && k.at > b[k.axis] + 0.05 && k.at < b[k.axis + 3] - 0.05);
+        let pieces = match cut {
+            Some(k) => {
+                b1[k.axis + 3] = k.at;
+                b2[k.axis] = k.at;
+                // (the covered part first: it is the one that succeeds)
+                if k.covered_low {
+                    [b1, b2]
+                } else {
+                    [b2, b1]
+                }
+            }
+            None => {
+                let axis = (0..3).max_by(|&i, &j| (b[i + 3] - b[i]).total_cmp(&(b[j + 3] - b[j]))).unwrap();
+                if b[axis + 3] - b[axis] < 0.25 {
+                    return false;
+                }
+                b1[axis + 3] = c[axis];
+                b2[axis] = c[axis];
+                [b1, b2]
+            }
+        };
+        self.hidden_box(cache, pieces[0], depth + 1, budget) && self.hidden_box(cache, pieces[1], depth + 1, budget)
+    }
+
+    /// Whether every cell of the footprint of `b` on the plane `a = p` has its face `dir` drawn; if not, where the box could be cut so
+    /// that this plane covers one part.
+    #[allow(clippy::too_many_arguments)]
+    fn covered(&self, cache: &mut Cache<'a>, a: usize, p: i64, dir: usize, cell_off: i64, b: &[f64; 6], budget: &mut i32) -> Cover {
+        let e = self.eye;
+        let (o1, o2) = ((a + 1) % 3, (a + 2) % 3);
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for corner in 0..8 {
+            let q = [b[(corner & 1) * 3], b[1 + ((corner >> 1) & 1) * 3], b[2 + ((corner >> 2) & 1) * 3]];
+            let t = (p as f64 - e[a]) / (q[a] - e[a]);
+            for (k, o) in [o1, o2].into_iter().enumerate() {
+                let w = e[o] + t * (q[o] - e[o]);
+                lo[k] = lo[k].min(w);
+                hi[k] = hi[k].max(w);
+            }
+        }
+        let (i0, i1) = ((lo[0] - FOOT_MARGIN).floor() as i64, (hi[0] + FOOT_MARGIN).floor() as i64);
+        let (j0, j1) = ((lo[1] - FOOT_MARGIN).floor() as i64, (hi[1] + FOOT_MARGIN).floor() as i64);
+        let cells = (i1 - i0 + 1) * (j1 - j0 + 1);
+        if cells > MAX_FOOT_CELLS || i0 < -30_000_000 || i1 > 30_000_000 || j0 < -30_000_000 || j1 > 30_000_000 {
+            return Cover::No(None);
+        }
+        // (the terrain lists of the 1024-block render regions are translated separately: the seam between two may leave a crack)
+        for (k, o) in [o1, o2].into_iter().enumerate() {
+            let (s0, s1) = if k == 0 { (i0, i1) } else { (j0, j1) };
+            if o != 1 && (s0 >> 10) != (s1 >> 10) {
+                return Cover::No(None);
+            }
+        }
+        *budget -= cells as i32;
+        if *budget <= 0 {
+            return Cover::No(None);
+        }
+        let (ni, nj) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+        let mut ok = vec![false; ni * nj];
+        let mut good = 0usize;
+        for i in 0..ni {
+            for j in 0..nj {
+                let mut cell = [0i32; 3];
+                cell[a] = (p + cell_off) as i32;
+                cell[o1] = (i0 + i as i64) as i32;
+                cell[o2] = (j0 + j as i64) as i32;
+                if self.face(cache, dir, cell[0], cell[1], cell[2]) {
+                    ok[i * nj + j] = true;
+                    good += 1;
+                }
+            }
+        }
+        if good == ok.len() {
+            return Cover::Yes;
+        }
+        // an edge between a drawn and an undrawn cell, nearest to the middle of the footprint, as a cut of the box: the box
+        // points whose line of sight crosses the plane at that edge (a hair on the drawn side), taking the depth of the box that
+        // keeps the drawn part drawn. When the blur the box's depth gives the footprint is wider than the box's own width across,
+        // the box is cut in depth instead (in the middle).
+        let t_of = |qa: f64| (p as f64 - e[a]) / (qa - e[a]);
+        let (t_lo, t_hi) = (t_of(b[a]).min(t_of(b[a + 3])), t_of(b[a]).max(t_of(b[a + 3])));
+        let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let mut best: Option<(f64, usize, f64, bool)> = None; // (distance to the middle, box axis, edge, drawn side is the low one)
+        for i in 0..ni {
+            for j in 0..nj {
+                if i + 1 < ni && ok[i * nj + j] != ok[(i + 1) * nj + j] {
+                    let w = (i0 + i as i64 + 1) as f64;
+                    let d = (w - mid[0]).abs();
+                    if best.is_none_or(|x| d < x.0) {
+                        best = Some((d, o1, w, ok[i * nj + j]));
+                    }
+                }
+                if j + 1 < nj && ok[i * nj + j] != ok[i * nj + j + 1] {
+                    let w = (j0 + j as i64 + 1) as f64;
+                    let d = (w - mid[1]).abs();
+                    if best.is_none_or(|x| d < x.0) {
+                        best = Some((d, o2, w, ok[i * nj + j]));
+                    }
+                }
+            }
+        }
+        let cut = best.map(|(_, axis, w, covered_low)| {
+            let m = FOOT_MARGIN + 0.01;
+            let w = if covered_low { w - m } else { w + m };
+            let k = usize::from(axis == o2);
+            // the image of a box point is `e + t (q - e)`: with the depth t between t_lo and t_hi it moves by `|q - e| (t_hi - t_lo)`
+            let across = (hi[k] - lo[k]).max(0.0);
+            let blur = (w - e[axis]).abs() / t_hi.max(1e-9) * (t_hi - t_lo);
+            if blur > across {
+                return Cut { axis: a, at: (b[a] + b[a + 3]) * 0.5, covered_low: false, score: good };
+            }
+            // the worst case for the drawn part: the largest image of the low part (the largest t if the point is right of the eye), the
+            // smallest of the high part
+            let right = w > e[axis];
+            let t = if covered_low == right { t_hi } else { t_lo };
+            Cut { axis, at: e[axis] + (w - e[axis]) / t.max(1e-9), covered_low, score: good }
+        });
+        Cover::No(cut)
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // what is tested
+
+    /// Whether the model parts of the entity, as `render_entity` would draw them, are certainly hidden (`entity_bounds` for the kinds).
+    pub fn hides_entity(&self, e: &mc_core::entity::Entity, partial: f32) -> bool {
+        // (bisecting a difference: `MC_OCC_ONLY_IDS=3,7` dries only those entities)
+        if let Some(ids) = only_ids() {
+            if !ids.contains(&e.base().id) {
+                return false;
+            }
+        }
+        match entity_bounds(e, partial) {
+            Some(b) => self.is_hidden(b),
+            None => false,
+        }
+    }
+
+    /// Whether the block entity at `pos` is certainly hidden (chests, ender chests, signs, skulls).
+    pub fn hides_block_entity(&self, e: &mc_core::block_entity::BlockEntity, pos: (i32, i32, i32)) -> bool {
+        if !block_entity_eligible(e) {
+            return false;
+        }
+        // (a double chest is one model over two blocks; the inflation covers the neighbour)
+        let m = 1.25;
+        let (x, y, z) = (pos.0 as f64, pos.1 as f64, pos.2 as f64);
+        self.is_hidden([x - m, y - m, z - m, x + 1.0 + m, y + 1.0 + m, z + 1.0 + m])
+    }
+}
+
+/// `MC_OCC_ONLY_IDS` (a debugging aid): the entity ids that may be dried; None when it is not set.
+fn only_ids() -> Option<&'static Vec<u64>> {
+    static IDS: std::sync::OnceLock<Option<Vec<u64>>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| std::env::var("MC_OCC_ONLY_IDS").ok().map(|v| v.split(',').filter_map(|i| i.trim().parse().ok()).collect())).as_ref()
+}
+
+impl Drop for Query<'_> {
+    fn drop(&mut self) {
+        TESTED.fetch_add(self.tested.get() as u64, Ordering::Relaxed);
+        CULLED.fetch_add(self.culled.get() as u64, Ordering::Relaxed);
+    }
+}
+
+/// The block entities whose model parts are tested: chests, ender chests, signs and skulls.
+pub fn block_entity_eligible(e: &mc_core::block_entity::BlockEntity) -> bool {
+    use mc_core::block_entity::BlockEntity as B;
+    matches!(e, B::Chest(_) | B::EnderChest(_) | B::Sign { .. } | B::Skull { .. })
+}
+
+pub fn describe_block_entity(e: &mc_core::block_entity::BlockEntity) -> String {
+    use mc_core::block_entity::BlockEntity as B;
+    match e {
+        B::Chest(_) => "chest".into(),
+        B::EnderChest(_) => "ender chest".into(),
+        B::Sign { .. } => "sign".into(),
+        B::Skull { skull_type, .. } => format!("skull {skull_type}"),
+        _ => "other".into(),
+    }
+}
+
+/// A short name of an entity for the audit.
+pub fn describe(e: &mc_core::entity::Entity) -> String {
+    use mc_core::entity::Entity;
+    match e {
+        Entity::PathMob(m) => format!("{:?}", m.kind),
+        Entity::Item(_) => "Item".into(),
+        Entity::XpOrb(_) => "XpOrb".into(),
+        Entity::Bat(_) => "Bat".into(),
+        _ => "other".into(),
+    }
+}
+
+/// The bounds of the model parts of an entity that may be dried, or None (the kinds that are not drawn from model parts, or whose parts
+/// the bounds below do not hold: items and orbs, players, vehicles, projectiles, frames and paintings, the ender dragon). The hull of the
+/// entity's box and its box at the interpolated position, inflated by 0.75 + 0.75 of its longest side sideways (limbs, the fall of a
+/// dead mob, a slime's squash) and by less up and down (a squid's tentacles and a ghast's hang below the box). The shadow, the fire, the
+/// name tag, the lead and the held items are not model parts: a dried entity still draws them.
+pub fn entity_bounds(e: &mc_core::entity::Entity, partial: f32) -> Option<[f64; 6]> {
+    use mc_core::entity::{Entity, MobKind};
+    let b = e.base();
+    if b.removed {
+        return None;
+    }
+    match e {
+        Entity::PathMob(m) if m.kind != MobKind::EnderDragon => {}
+        Entity::Bat(_) => {}
+        _ => return None,
+    }
+    let p = crate::entity_render::position(e, partial);
+    let (w, h) = (b.width as f64, b.height as f64);
+    let s = &b.shape;
+    let mut r = [
+        s.min_x.min(p.0 - w / 2.0),
+        s.min_y.min(p.1),
+        s.min_z.min(p.2 - w / 2.0),
+        s.max_x.max(p.0 + w / 2.0),
+        s.max_y.max(p.1 + h),
+        s.max_z.max(p.2 + w / 2.0),
+    ];
+    let side = (r[3] - r[0]).max(r[4] - r[1]).max(r[5] - r[2]);
+    let below = match e {
+        Entity::PathMob(m) if m.kind == MobKind::Squid => 1.2,
+        Entity::PathMob(m) if m.kind == MobKind::Ghast => 2.5,
+        _ => 0.0,
+    };
+    let (m, up, down) = (0.75 + 0.75 * side, 0.5 + 0.35 * side, 0.3 + 0.2 * side + below);
+    r[0] -= m;
+    r[2] -= m;
+    r[3] += m;
+    r[5] += m;
+    r[1] -= down;
+    r[4] += up;
+    Some(r)
+}
+
+/// The eye of the current model-view matrix, in world coordinates: `cam + M^-1 * 0`. None when the matrix cannot be inverted.
+pub fn eye_from_matrix(model: &[f32; 16], cam: (f64, f64, f64)) -> Option<[f64; 3]> {
+    let m = |i: usize| model[i] as f64;
+    // column-major: element (row r, column c) is model[c * 4 + r]
+    let a = [[m(0), m(4), m(8)], [m(1), m(5), m(9)], [m(2), m(6), m(10)]];
+    let t = [m(12), m(13), m(14)];
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if !det.is_finite() || det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = [
+        [a[1][1] * a[2][2] - a[1][2] * a[2][1], a[0][2] * a[2][1] - a[0][1] * a[2][2], a[0][1] * a[1][2] - a[0][2] * a[1][1]],
+        [a[1][2] * a[2][0] - a[1][0] * a[2][2], a[0][0] * a[2][2] - a[0][2] * a[2][0], a[0][2] * a[1][0] - a[0][0] * a[1][2]],
+        [a[1][0] * a[2][1] - a[1][1] * a[2][0], a[0][1] * a[2][0] - a[0][0] * a[2][1], a[0][0] * a[1][1] - a[0][1] * a[1][0]],
+    ];
+    let rel = |r: usize| -(inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2]) / det;
+    Some([cam.0 + rel(0), cam.1 + rel(1), cam.2 + rel(2)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Grid(HashMap<(i32, i32, i32), Box<FaceMasks>>);
+
+    impl Source for Grid {
+        fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&FaceMasks> {
+            self.0.get(&(sx, sy, sz)).map(|b| &**b)
+        }
+    }
+
+    impl Grid {
+        fn new() -> Self {
+            Grid(HashMap::new())
+        }
+
+        /// A drawn face `dir` of the cell at the world position.
+        fn face(&mut self, dir: usize, x: i32, y: i32, z: i32) {
+            self.0.entry((x >> 4, y >> 4, z >> 4)).or_insert_with(FaceMasks::new).set(dir, x & 15, y & 15, z & 15);
+        }
+
+        /// A floor of top faces (+y) at the top of cells with y = `y`, x and z in the ranges.
+        fn floor(&mut self, y: i32, xs: std::ops::Range<i32>, zs: std::ops::Range<i32>) {
+            for x in xs {
+                for z in zs.clone() {
+                    self.face(3, x, y, z);
+                }
+            }
+        }
+    }
+
+    const EYE: [f64; 3] = [8.5, 20.5, 8.5];
+
+    fn bx(x: f64, y: f64, z: f64, r: f64) -> [f64; 6] {
+        [x - r, y - r, z - r, x + r, y + r, z + r]
+    }
+
+    #[test]
+    fn a_box_under_a_whole_floor_is_hidden_and_one_in_the_open_is_not() {
+        let mut g = Grid::new();
+        g.floor(10, -40..60, -40..60);
+        let q = Query::new(&g, EYE);
+        assert!(q.is_hidden(bx(12.0, 5.0, 14.0, 1.5)));
+        assert!(!q.is_hidden(bx(12.0, 15.0, 14.0, 1.5)), "above the floor: in view");
+        // beside the floor
+        assert!(!q.is_hidden(bx(100.0, 5.0, 14.0, 1.5)));
+    }
+
+    #[test]
+    fn a_hole_in_the_floor_shows_what_is_under_it() {
+        let mut g = Grid::new();
+        g.floor(10, -40..60, -40..60);
+        // knock out the cell under the box's line of sight
+        for key in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (1, 0, 1)] {
+            g.0.get_mut(&key).unwrap().bits[3] = None;
+        }
+        let q = Query::new(&g, EYE);
+        assert!(!q.is_hidden(bx(12.0, 5.0, 14.0, 1.5)));
+    }
+
+    #[test]
+    fn a_box_that_touches_the_plane_or_sits_in_front_of_it_is_not_hidden() {
+        let mut g = Grid::new();
+        g.floor(10, -40..60, -40..60);
+        let q = Query::new(&g, EYE);
+        // the plane y = 11 is the top of the cells at y = 10; a box reaching 11.0 is not wholly behind it
+        assert!(!q.is_hidden([10.0, 8.0, 10.0, 14.0, 11.0, 14.0]));
+        assert!(q.is_hidden([10.0, 8.0, 10.0, 14.0, 10.5, 14.0]));
+    }
+
+    #[test]
+    fn terrain_at_two_depths_covers_a_box_after_a_split() {
+        let mut g = Grid::new();
+        // the near half of the footprint is covered at y 10, the far half at y 9 (a step)
+        for x in -40..60 {
+            for z in -40..60 {
+                if x < 12 {
+                    g.face(3, x, 10, z);
+                } else {
+                    g.face(3, x, 9, z);
+                }
+            }
+        }
+        let q = Query::new(&g, EYE);
+        // (a thin box: its depth blurs the footprint little, the cut at the edge of the high part leaves two parts one plane covers each)
+        assert!(q.is_hidden([9.0, 4.8, 8.0, 15.0, 5.2, 12.0]));
+    }
+
+    #[test]
+    fn a_wall_hides_sideways_and_the_eye_side_matters() {
+        let mut g = Grid::new();
+        // a wall at x = 20 .. 21 (the -x faces of the cells at x = 20 face the eye at x < 20)
+        for y in -10..40 {
+            for z in -20..40 {
+                g.face(0, 20, y, z);
+            }
+        }
+        let q = Query::new(&g, EYE);
+        assert!(q.is_hidden(bx(26.0, 20.5, 10.0, 1.5)));
+        // the eye on the other side sees the back of the wall: not an occluder
+        let q2 = Query::new(&g, [30.5, 20.5, 8.5]);
+        assert!(!q2.is_hidden(bx(12.0, 20.5, 10.0, 1.5)), "a +x face is needed from this side");
+    }
+
+    #[test]
+    fn a_render_region_seam_is_not_trusted() {
+        let mut g = Grid::new();
+        g.floor(10, 1010..1040, -40..60);
+        let q = Query::new(&g, [1024.5, 20.5, 8.5]);
+        assert!(!q.is_hidden(bx(1024.0, 5.0, 14.0, 1.5)), "the footprint spans x 1023 | 1024");
+        let q = Query::new(&g, [1030.5, 20.5, 8.5]);
+        assert!(q.is_hidden(bx(1030.0, 5.0, 14.0, 1.5)));
+    }
+
+    #[test]
+    fn the_eye_inside_the_box_and_very_near_planes_are_never_hidden() {
+        let mut g = Grid::new();
+        g.floor(10, -40..60, -40..60);
+        // the eye 0.3 above the floor plane: too close to trust
+        let q = Query::new(&g, [8.5, 11.3, 8.5]);
+        assert!(!q.is_hidden(bx(12.0, 5.0, 14.0, 1.5)));
+        let q = Query::new(&g, EYE);
+        assert!(!q.is_hidden(bx(8.5, 20.5, 8.5, 1.0)));
+    }
+
+    #[test]
+    fn the_eye_comes_from_the_matrix() {
+        // M = translate(0, 0, -5) * rotate: the eye is 5 behind the camera along the view's z
+        let mut m = [0f32; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        m[15] = 1.0;
+        m[14] = -5.0;
+        let e = eye_from_matrix(&m, (10.0, 20.0, 30.0)).unwrap();
+        assert_eq!(e, [10.0, 20.0, 35.0]);
+        // a 90 degree turn about y: rotated(0,0,-5) = (-5,0,0)?  M = [0 0 -1; 0 1 0; 1 0 0] (column-major), t = (0,0,-5): eye = -M^-1 t
+        let mut r = [0f32; 16];
+        r[2] = 1.0; // row 2, column 0
+        r[5] = 1.0;
+        r[8] = -1.0; // row 0, column 2
+        r[15] = 1.0;
+        r[14] = -5.0;
+        let e = eye_from_matrix(&r, (0.0, 0.0, 0.0)).unwrap();
+        assert!((e[0] - 5.0).abs() < 1e-9 && e[1].abs() < 1e-9 && e[2].abs() < 1e-9, "{e:?}");
+    }
+
+    #[test]
+    fn switch_values_parse() {
+        let d = cfg!(feature = "perf-layer");
+        assert_eq!(parse(None, None), d);
+        assert!(parse(Some("on"), None));
+        assert!(!parse(Some("off"), Some("on")));
+        assert!(parse(None, Some("1")));
+        assert_eq!(parse(Some("maybe"), None), d);
+    }
+
+    fn entity(line: &str) -> mc_core::entity::Entity {
+        use crate::scene_entities::{make, pin, Spec};
+        let mut w = mc_core::world::World::new(true);
+        for cx in 0..4 {
+            for cz in 0..4 {
+                w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let s = Spec::parse(1, line);
+        let mut e = make(&mut w, &s);
+        pin(&mut e, &s);
+        e
+    }
+
+    #[test]
+    fn only_the_mobs_drawn_from_model_parts_are_dried() {
+        for line in [
+            "pig 10 64 10",
+            "zombie 10 64 10",
+            "spider 10 64 10",
+            "slime 10 64 10 size=2",
+            "enderman 10 64 10 block=2",
+            "bat 10 64 10",
+            "horse 10 64 10",
+            "wither 10 64 10",
+            // (the name tag, the lead, the fire and the shadow are drawn by a dried mob as by any other)
+            "pig 10 64 10 cname=Wilbur cnamevisible=1",
+            "zombie 10 64 10 invisible=1",
+        ] {
+            assert!(entity_bounds(&entity(line), 0.5).is_some(), "{line} is dried when hidden");
+        }
+        for line in [
+            "item 10 64 10 id=1 count=1", // not model parts
+            "xporb 10 64 10 xp=3",
+            "player 10 64 10", // skins, capes, the name tag
+            "arrow 10 64 10",
+            "painting 10 64 10",
+            "tnt 10 64 10",
+        ] {
+            assert!(entity_bounds(&entity(line), 0.5).is_none(), "{line} is always drawn whole");
+        }
+    }
+
+    #[test]
+    fn the_bounds_hold_the_box_and_the_interpolated_box() {
+        let pig = entity("pig 10 64 10");
+        let b = entity_bounds(&pig, 0.5).unwrap();
+        let s = pig.base().shape;
+        assert!(b[0] < s.min_x && b[1] < s.min_y && b[2] < s.min_z && b[3] > s.max_x && b[4] > s.max_y && b[5] > s.max_z);
+        // sideways more than up
+        assert!(s.min_x - b[0] > b[4] - s.max_y);
+        // a squid's tentacles hang below the box
+        let squid = entity("squid 10 64 10");
+        let sb = entity_bounds(&squid, 0.5).unwrap();
+        assert!(squid.base().shape.min_y - sb[1] > 1.2);
+    }
+
+    /// A quad list for the scan: a vertex is `x y z u v` and 3 more words.
+    fn quad_buffer(quads: &[[[f32; 5]; 4]]) -> TessBuffer {
+        let mut data = Vec::new();
+        for q in quads {
+            for v in q {
+                data.extend_from_slice(&[v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), v[3].to_bits(), v[4].to_bits(), 0, 0, 0]);
+            }
+        }
+        TessBuffer { data, vertex_count: quads.len() as i32 * 4, mode: GL_QUADS, textured: true, colored: false, has_brightness: false, has_normals: false }
+    }
+
+    fn opaque_everywhere() -> OpaqueMap {
+        OpaqueMap { w: 4, h: 4, holes: vec![0; 25] }
+    }
+
+    #[test]
+    fn the_scan_finds_whole_cell_faces_by_winding() {
+        // the top face of the cell (3, 4, 5) as `face_quad(1, ...)` writes it, counter-clockwise seen from above
+        let top = [[4.0, 5.0, 6.0, 0.1, 0.1], [4.0, 5.0, 5.0, 0.1, 0.2], [3.0, 5.0, 5.0, 0.2, 0.2], [3.0, 5.0, 6.0, 0.2, 0.1]];
+        // the bottom face of the cell (7, 2, 1): the other winding
+        let bottom = [[7.0, 2.0, 2.0, 0.1, 0.1], [7.0, 2.0, 1.0, 0.1, 0.2], [8.0, 2.0, 1.0, 0.2, 0.2], [8.0, 2.0, 2.0, 0.2, 0.1]];
+        // a half-size quad does not count
+        let half = [[1.0, 5.0, 1.0, 0.1, 0.1], [1.5, 5.0, 1.0, 0.1, 0.2], [1.5, 5.0, 2.0, 0.2, 0.2], [1.0, 5.0, 2.0, 0.2, 0.1]];
+        let m = FaceMasks::scan(&quad_buffer(&[top, bottom, half]), &opaque_everywhere()).unwrap();
+        assert!(m.get(3, 3, 4, 5), "+y face of the cell below the plane y = 5");
+        assert!(!m.get(2, 3, 4, 5));
+        assert!(m.get(2, 7, 2, 1), "-y face of the cell above the plane y = 2");
+        assert!(!m.get(3, 7, 2, 1));
+        assert!(!m.get(3, 1, 4, 1) && !m.get(2, 1, 5, 1) && !m.get(3, 1, 5, 1));
+    }
+
+    #[test]
+    fn a_cut_out_texture_is_not_an_occluder() {
+        let top = [[4.0, 5.0, 6.0, 0.1, 0.1], [4.0, 5.0, 5.0, 0.1, 0.2], [3.0, 5.0, 5.0, 0.2, 0.2], [3.0, 5.0, 6.0, 0.2, 0.1]];
+        // a 4 x 4 atlas whose pixel (0, 0) is transparent: the rectangle (0.1 .. 0.2) x (0.1 .. 0.2) samples pixel (0, 0)
+        let mut holes = vec![0u32; 25];
+        for y in 1..5 {
+            for x in 1..5 {
+                holes[y * 5 + x] = 1;
+            }
+        }
+        let map = OpaqueMap { w: 4, h: 4, holes };
+        assert!(FaceMasks::scan(&quad_buffer(&[top]), &map).is_none());
+    }
+}

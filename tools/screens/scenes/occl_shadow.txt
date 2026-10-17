@@ -1,0 +1,19 @@
+# C1: a 2 high wall seen from above, mobs, items and orbs just behind it
+world=occl
+seed=1
+x=20.5
+y=8.5
+z=33.0
+yaw=0
+pitch=38
+time=6000
+weather=clear
+wait=200
+e1=zombie 14.5 4 41.3 yaw=180
+e2=pig 17.5 4 41.2 yaw=180
+e3=creeper 20.5 4 41.2 yaw=180
+e4=cow 23.5 4 41.6 yaw=180
+e5=item 26.0 4.1 41.2 id=264 count=1 age=10 hover=0.3
+e6=xporb 11.0 4.3 41.2 xp=3
+e7=chicken 29.5 4 41.2 yaw=180
+e8=squid 32.0 4 41.5 yaw=180

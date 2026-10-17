@@ -1,0 +1,112 @@
+# C1: every eligible kind in its states on open ground (nothing hides anything: the occlusion test only passes them)
+# (the mask= boxes: where the port already differs from the original with the culling off, a dying zombie, an enderman, a sign; identical on and off)
+world=ents
+seed=1
+x=16.0
+y=9.0
+z=0.5
+yaw=0
+pitch=32
+time=6000
+weather=clear
+wait=200
+mask=545,102,601,184
+mask=201,214,265,276
+mask=655,102,708,183
+mask=294,128,305,141
+mask=233,288,249,299
+e1=zombie 5.0 4.00 6.0 yaw=53
+e2=zombie 7.2 4.00 6.0 yaw=106 held=267 helmet=310 chest=311 legs=312 boots=313
+e3=zombie 9.4 4.00 6.0 yaw=159 baby=1 held=2
+e4=zombie 11.6 4.00 6.0 yaw=212 villager=1 swing=2.0 amount=0.5
+e5=zombie 13.8 4.00 6.0 yaw=265 onfire=100
+e6=zombie 16.0 4.00 6.0 yaw=318 hurt=10
+e7=zombie 18.2 4.00 6.0 yaw=11 death=8
+e8=zombie 20.4 4.00 6.0 yaw=64 converting=1
+e9=skeleton 22.6 4.00 6.0 yaw=117
+e10=skeleton 24.8 4.00 6.0 yaw=170 held=261 helmet=298
+e11=skeleton 27.0 4.00 6.0 yaw=223 wither=1 held=272
+e12=skeleton 29.2 4.00 6.0 yaw=276 onfire=100 held=261
+e13=skeleton 5.0 4.00 8.6 yaw=329 hurt=10
+e14=skeleton 7.2 4.00 8.6 yaw=22 death=12
+e15=creeper 9.4 4.00 8.6 yaw=75
+e16=creeper 11.6 4.00 8.6 yaw=128 powered=1 fuse=14
+e17=creeper 13.8 4.00 8.6 yaw=181 fuse=27
+e18=creeper 16.0 4.00 8.6 yaw=234 hurt=10
+e19=creeper 18.2 4.00 8.6 yaw=287 death=6
+e20=spider 20.4 4.00 8.6 yaw=340
+e21=spider 22.6 4.00 8.6 yaw=33 hurt=10
+e22=spider 24.8 4.00 8.6 yaw=86 death=12
+e23=spider 27.0 4.00 8.6 yaw=139 onfire=100
+e24=cavespider 29.2 4.00 8.6 yaw=192
+e25=cavespider 5.0 4.00 11.2 yaw=245 hurt=10
+e26=cavespider 7.2 4.00 11.2 yaw=298 death=12
+e27=cavespider 9.4 4.00 11.2 yaw=351 onfire=100
+e28=slime 11.6 4.00 11.2 yaw=44 size=1
+e29=slime 13.8 4.00 11.2 yaw=97 size=2
+e30=slime 16.0 4.00 11.2 yaw=150 size=3
+e31=slime 18.2 4.00 11.2 yaw=203 size=2 hurt=10
+e32=magmacube 20.4 4.00 11.2 yaw=256 size=1
+e33=magmacube 22.6 4.00 11.2 yaw=309 size=2
+e34=magmacube 24.8 4.00 11.2 yaw=2 size=3
+e35=enderman 27.0 4.00 11.2 yaw=55
+e36=enderman 29.2 4.00 11.2 yaw=108 block=2
+e37=enderman 5.0 4.00 13.8 yaw=161 angry=1
+e38=enderman 7.2 4.00 13.8 yaw=214 hurt=10 death=3
+e39=enderman 9.4 4.00 13.8 yaw=267 block=12 angry=1
+e40=pig 11.6 4.00 13.8 yaw=320
+e41=pig 13.8 4.00 13.8 yaw=13 saddled=1
+e42=pig 16.0 4.00 13.8 yaw=66 age=-24000
+e43=pig 18.2 4.00 13.8 yaw=119 hurt=10
+e44=pig 20.4 4.00 13.8 yaw=172 onfire=100
+e45=sheep 22.6 4.00 13.8 yaw=225 color=3
+e46=sheep 24.8 4.00 13.8 yaw=278 color=14 sheared=1
+e47=sheep 27.0 4.00 13.8 yaw=331 age=-24000 color=5
+e48=sheep 29.2 4.00 13.8 yaw=24 hurt=10 color=0
+e49=sheep 5.0 4.00 16.4 yaw=77 eat=20
+e50=cow 7.2 4.00 16.4 yaw=130
+e51=mooshroom 9.4 4.00 16.4 yaw=183
+e52=chicken 11.6 4.00 16.4 yaw=236
+e53=squid 13.8 4.00 16.4 yaw=289
+e54=silverfish 16.0 4.00 16.4 yaw=342
+e55=snowgolem 18.2 4.00 16.4 yaw=35
+e56=irongolem 20.4 4.00 16.4 yaw=88
+e57=witch 22.6 4.00 16.4 yaw=141
+e58=blaze 24.8 4.00 16.4 yaw=194
+e59=ghast 27.0 4.00 16.4 yaw=247
+e60=ocelot 29.2 4.00 16.4 yaw=300
+e61=wolf 5.0 4.00 19.0 yaw=353
+e62=villager 7.2 4.00 19.0 yaw=46
+e63=pigman 9.4 4.00 19.0 yaw=99
+e64=bat 11.6 4.00 19.0 yaw=152
+e65=chicken 13.8 4.00 19.0 yaw=205 flap=7 flapspeed=1.0
+e66=wolf 16.0 4.00 19.0 yaw=258 angry=1 collar=1
+e67=wolf 18.2 4.00 19.0 yaw=311 tamed=1 collar=3 sitting=1
+e68=wolf 20.4 4.00 19.0 yaw=4 wet=1 shaking=1
+e69=ocelot 22.6 4.00 19.0 yaw=57 tamed=1 cat=1 sitting=1
+e70=ocelot 24.8 4.00 19.0 yaw=110 age=-24000
+e71=villager 27.0 4.00 19.0 yaw=163 profession=0
+e72=villager 29.2 4.00 19.0 yaw=216 profession=1
+e73=villager 5.0 4.00 21.6 yaw=269 profession=2
+e74=villager 7.2 4.00 21.6 yaw=322 profession=3
+e75=villager 9.4 4.00 21.6 yaw=15 profession=4
+e76=villager 11.6 4.00 21.6 yaw=68 age=-24000
+e77=irongolem 13.8 4.00 21.6 yaw=121 attackticks=10
+e78=snowgolem 16.0 4.00 21.6 yaw=174 hurt=10
+e79=witch 18.2 4.00 21.6 yaw=227 held=373
+e80=ghast 20.4 4.00 21.6 yaw=280 charging=1
+e81=blaze 22.6 4.00 21.6 yaw=333 onfire=100
+e82=pigman 24.8 4.00 21.6 yaw=26 held=283 angry=1
+e83=pigman 27.0 4.00 21.6 yaw=79 baby=1
+e84=bat 29.2 4.50 21.6 yaw=132 roosting=1
+e85=bat 5.0 5.00 24.2 yaw=185
+e86=squid 7.2 4.50 24.2 yaw=238 tentacle=1.0
+e87=item 9.4 4.10 24.2 yaw=291 id=1 count=1 age=10 hover=0.5
+e88=item 11.6 4.10 24.2 yaw=344 id=276 count=1 age=20 hover=1.5
+e89=item 13.8 4.10 24.2 yaw=37 id=17 count=45 age=30 hover=2.5
+e90=item 16.0 4.10 24.2 yaw=90 id=260 count=10 age=40 hover=3.5
+e91=item 18.2 4.10 24.2 yaw=143 id=50 count=1 age=50 hover=4.5
+e92=item 20.4 4.10 24.2 yaw=196 id=35 dmg=14 count=7 age=60 hover=5.5
+e93=xporb 22.6 4.30 24.2 yaw=249 xp=3
+e94=xporb 24.8 4.30 24.2 yaw=302 xp=40
+e95=xporb 27.0 4.30 24.2 yaw=355 xp=700

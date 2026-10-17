@@ -283,6 +283,10 @@ pub struct WorldRenderer {
     /// The slots have been sorted round the camera since the window was (re)made: their origins say which sections the window
     /// holds (`in_window`). False until the first `render_pass`.
     window_sorted: bool,
+    /// Occlusion culling (`occlusion`): the faces each section's layer-0 list draws, made when the list is (re)made, and the
+    /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
+    occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
+    opaque: Option<crate::occlusion::OpaqueMap>,
 }
 
 /// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
@@ -308,6 +312,8 @@ impl WorldRenderer {
             sorted: Vec::new(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
+            occ: HashMap::default(),
+            opaque: crate::occlusion::enabled().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
         };
         r.reload(view_distance);
         for m in meshes {
@@ -342,6 +348,7 @@ impl WorldRenderer {
     /// `Minecraft.setWorld`'s `renderGlobal.setWorldAndLoadRenderers` for another world (a dimension change): every compiled section of
     /// the old world is dropped (its display lists freed), the window and the sort start over.
     pub fn clear_world(&mut self) {
+        self.occ.clear();
         for (_, lists) in self.sections.drain() {
             for l in lists.0 {
                 if l != 0 {
@@ -393,6 +400,11 @@ impl WorldRenderer {
         o.0 == cx.wrapping_mul(16) && o.2 == cz.wrapping_mul(16)
     }
 
+    /// The drawn faces of the sections `render_pass` draws (see `occlusion`).
+    pub fn occlusion_source(&self) -> &dyn crate::occlusion::Source {
+        self
+    }
+
     /// Frees the display lists of the sections of the columns outside the window that `loaded` says are not loaded (vanilla has no
     /// render chunk for a position outside the window: `sortChunks` gives its `WorldRenderer` another one). Returns how many
     /// sections were dropped. Only for a known window (`window_known`).
@@ -411,6 +423,13 @@ impl WorldRenderer {
 
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
+        // (the faces the new list draws replace those of the old one in the same step)
+        self.occ.remove(&key);
+        if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
+            if let Some(masks) = crate::occlusion::FaceMasks::scan(buf, opaque) {
+                self.occ.insert(key, masks);
+            }
+        }
         if let Some(old) = self.sections.remove(&key) {
             for l in old.0 {
                 if l != 0 {
@@ -579,6 +598,21 @@ impl WorldRenderer {
     }
 }
 
+impl crate::occlusion::Source for WorldRenderer {
+    /// A section's faces count only while its layer-0 list exists (`replace` keeps them in step) and its column is in the window
+    /// `render_pass` walks.
+    fn masks(&self, sx: i32, sy: i32, sz: i32) -> Option<&crate::occlusion::FaceMasks> {
+        if !self.window_sorted {
+            return None;
+        }
+        let m = self.occ.get(&(sx, sy, sz))?;
+        if !self.in_window(sx, sz) || !self.sections.get(&(sx, sy, sz)).is_some_and(|l| l.0[0] != 0) {
+            return None;
+        }
+        Some(m)
+    }
+}
+
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -693,6 +727,8 @@ mod tests {
             sorted: Vec::new(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
+            occ: HashMap::default(),
+            opaque: None,
         };
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)

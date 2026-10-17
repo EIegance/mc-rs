@@ -1726,6 +1726,7 @@ impl Game {
                 None => &self.view_chunks,
             };
             crate::entity_render::begin();
+            let occlusion = self.occlusion_query(ctx, cam, &frustum);
             // `Camera.setup`: `gluUnProject` of the middle of the near plane (0.05 in front of the eye, which sits 0.1 in front of the origin)
             let (rp, ry) = (self.pitch * std::f32::consts::PI / 180.0, (self.yaw + 180.0) * std::f32::consts::PI / 180.0);
             let unproject = (-0.05 * rp.cos() * ry.sin(), 0.05 * rp.sin(), 0.05 * rp.cos() * ry.cos());
@@ -1742,6 +1743,7 @@ impl Game {
                     fancy: ctx.options.fancy_graphics,
                     time,
                     unproject,
+                    occlusion: occlusion.as_ref(),
                     blocks: Some(crate::block_entity_render::BlockTextures {
                         atlas: &self.atlas,
                         colors: &self.colors,
@@ -2385,6 +2387,24 @@ impl Game {
         };
         // `culler`: the planes of the camera's matrices as they stand
         let frustum = Frustum::from_gl();
+        // the occlusion culling (not vanilla, invisible: `occlusion`): what the terrain pass drew in front of an entity hides it
+        let occlusion = self.occlusion_query(ctx, cam, &frustum);
+        let draw = |ctx: &mut Ctx, e: &Entity| {
+            if occlusion.as_ref().is_some_and(|q| q.hides_entity(e, partial)) {
+                // (hidden: drawn without its model parts; everything else the renderer does it still does)
+                crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
+            } else if crate::occlusion_audit::enabled() && crate::occlusion::entity_bounds(e, partial).is_some() {
+                // (the audit: does the dry draw of this entity leave the GL state as the real one?)
+                crate::entity_render::audit_reset();
+                crate::entity_model::with_dry(|| crate::entity_render::render_entity(ctx, e, &view));
+                let dry = crate::occlusion_audit::snapshot();
+                crate::entity_render::audit_reset();
+                crate::entity_render::render_entity(ctx, e, &view);
+                crate::occlusion_audit::report(&crate::occlusion::describe(e), &dry, &crate::occlusion_audit::snapshot());
+            } else {
+                crate::entity_render::render_entity(ctx, e, &view);
+            }
+        };
         let Some(w) = self.world.as_ref() else {
             // a viewed scene: its frozen entities
             crate::entity_render::begin();
@@ -2422,7 +2442,7 @@ impl Game {
                         eprintln!("e{} light {} pos {} {} {} ticks {}", b.id, light(b), b.x, b.y, b.z, b.ticks);
                     }
                     if cull.is_drawn(e) {
-                        crate::entity_render::render_entity(ctx, e, &view);
+                        draw(ctx, e);
                     }
                 }
             });
@@ -2436,6 +2456,10 @@ impl Game {
                 }
             }
             crate::entity_render::end();
+            if let Some(q) = occlusion.as_ref() {
+                crate::frame_log::count("#occ_tested", q.tested.get() as u64);
+                crate::frame_log::count("#occ_culled", q.culled.get() as u64);
+            }
             return;
         };
         // Face culling is on here: `render_world` enables it before the sky, and the only code between that and this
@@ -2451,7 +2475,7 @@ impl Game {
             self.with_culler(cam, &frustum, true, |cull| {
                 for e in r.net.entities.iter() {
                     if cull.is_drawn(e) {
-                        crate::entity_render::render_entity(ctx, e, &view);
+                        draw(ctx, e);
                     }
                 }
             });
@@ -2463,7 +2487,7 @@ impl Game {
                     continue;
                 }
                 if cull.is_drawn(e) {
-                    crate::entity_render::render_entity(ctx, e, &view);
+                    draw(ctx, e);
                 }
             }
         });
@@ -2481,12 +2505,27 @@ impl Game {
             crate::entity_render::set_camera_entity(false);
         }
         crate::entity_render::end();
+        if let Some(q) = occlusion.as_ref() {
+            crate::frame_log::count("#occ_tested", q.tested.get() as u64);
+            crate::frame_log::count("#occ_culled", q.culled.get() as u64);
+        }
         unsafe {
             if culling {
                 gl::Enable(gl::CULL_FACE);
             }
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+    }
+
+    /// The occlusion query for the camera matrices as they stand (`occlusion`): None when the culling is off, the render window is not
+    /// known yet (nothing is proven drawn) or the matrix has no inverse.
+    fn occlusion_query(&self, ctx: &Ctx, cam: (f64, f64, f64), frustum: &Frustum) -> Option<crate::occlusion::Query<'_>> {
+        if !crate::occlusion::active() || ctx.options.anaglyph || !self.renderer.window_known() {
+            return None;
+        }
+        // (the matrix the frame's frustum was made from: no second read of the GL state, which can wait for the driver)
+        let eye = crate::occlusion::eye_from_matrix(frustum.model(), cam)?;
+        Some(crate::occlusion::Query::new(self.renderer.occlusion_source(), eye))
     }
 
     /// A chunk of the live world, or of the viewed one.

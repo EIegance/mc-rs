@@ -4,7 +4,7 @@ Status: round 1 study 2026-10-13; round 2 (core changes, the performance layer, 
 round 3, section 9; round 4 (what Lithium, C2ME, FerriteCore, ImmediatelyFast, Krypton, Dynamic FPS and Better Block
 Entities do, the parity-safe adoptions, the background frame cap) 2026-10-14, section 10; round 5 (frame pacing), section 11;
 round 6 (chunk-load storms, several exploring players: meshes made ahead, packet 51 off the tick thread) 2026-10-15, section 12;
-round 7 (pending ticks in time buckets, the client's far pick from columns, ore veins) 2026-10-15, section 13. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
+round 7 (pending ticks in time buckets, the client's far pick from columns, ore veins) 2026-10-15, section 13. Round 8 (occlusion culling that changes no pixel, client) 2026-10-17, section 14. Parity is the first rule (CLAUDE.md). Each optimisation below is judged by one question:
 can it change the world, a `Random` draw, the tick order, a packet, a saved file or a pixel? The large speed-ups
 belong to a separate, later **performance layer**. They are not built into the faithful core now. Two mechanical,
 order-preserving fixes were found that make a large difference, and they are in the core already (section 5).
@@ -1086,3 +1086,78 @@ limit: 3-4 picks + one guess = 0.4-0.7 ms of a 11.6 ms frame; now below 0.02 ms.
    `set_block_in_chunk` + light; liquids (`flowing_liquid_tick` from the liquid-fall features, 9 %) and
    `update_light` (9 %) are next. Both are order-sensitive (vanilla's neighbour-update and light-queue order).
 4. Per-connection CFB8 and socket writes on threads (12.3 #6).
+
+
+## 14. Round 8 (2026-10-17): occlusion culling that changes no pixel (slice C1, client)
+
+The user's request: take the culling of two popular mods (EntityCulling, MoreCulling), make it the fastest possible, as a launcher
+option that is on by default, with one hard constraint: **no pixel may change**. The note with the research, the licences and the
+rejected features is `docs/decisions/pending/c1-occlusion-culling.md`; the code is `crates/client/src/occlusion.rs`.
+
+### 14.1 What was adopted and what was rejected
+
+- **EntityCulling / OcclusionCulling (MIT)**: the idea of testing an object against the opaque blocks between the eye and it. Its test is
+  approximate (sample points, rays that may start inside walls, `float` casts), so here it is a *proof*: see 14.2. Its thread and its
+  per-cell result cache were not needed: the test is about 1 us per object, computed every frame (nothing stale to prove safe).
+- **MoreCulling (GPL-3.0)**: every feature there removes faces or objects the original draws (leaves between leaves, the backs of item
+  frames and paintings, sign text, clouds, rain, beam, powder snow). None is provably pixel-identical: all rejected.
+
+### 14.2 The test and why it is exact
+
+The terrain is drawn first. Model parts that lie wholly behind drawn, opaque, eye-facing terrain quads fail the depth test in every
+fragment. The test (`Query::is_hidden`): the eye is the inverse of the frame's model-view matrix (third person, bobbing, the nausea
+wobble included); an integer plane between the eye (>= 0.5, the near plane) and the parts' bounds (a depth-buffer margin) whose
+footprint (hull of the bounds' corner images, 0.02 wider) is covered cell by cell by **whole-cell opaque quads facing the eye**
+proves the bounds hidden. The quads are read from the sections' own layer-0 vertex buffers when their display lists are made
+(`FaceMasks::scan`: winding, whole unit square, the texture rectangle opaque in every frame of its sprite), so nothing stale, not yet
+meshed, outside the render window, translucent, cut out or partial ever counts. A footprint across a 1024-block render-region seam is
+not trusted. A box no plane covers is cut where the best plane's coverage ends, up to 6 levels, within 3000 probes; whatever is not
+proven is drawn.
+
+**Dry, not skipped.** A first version left hidden objects out altogether and replicated the GL state a draw leaves. The randomized
+differential test (14.3) found pixels that differed: the renderers keep **model poses in shared structs** (a roosting bat's pose is
+stale input of the next flying bat, an attacking zombie's arm offsets reach the next zombie): vanilla's own behaviour, bug for bug. So a
+hidden object's renderer now runs completely and only `Part::render` / `render_force_transform` (all model geometry goes through
+`Part::call_list`) draw nothing, but still set the current normal and texture coordinate the list would leave. The shadow, the fire,
+the name tag (visible through walls), the lead and the held items are drawn as before, which is why they need no bounds. Objects
+dried: mobs (not the ender dragon) and bats, chests, ender chests, signs and skulls. Not dried: items and orbs, players, vehicles,
+projectiles, frames and paintings, enchanting tables, spawners, beacons, portals, pistons.
+
+### 14.3 Proof
+
+- `screens.py all` with `MC_OCCLUSION_CULLING=on`: **214 scenes at 0.000 %** (212 old + the 12 new ones; the zoo scenes mask four
+  boxes where the port already differs from the original with the culling off: a dying zombie, an enderman, a sign) and the 4
+  outline dumps with 0 different blocks. With `MCR_CLIENT_FEATURES=perf-layer` (culling on by default there): 17 scenes (all new,
+  plus `ents_states`, `ents_hostile`, `blocks1h`, `explore`, `forest`) at 0.000 %.
+- **Differential test** (`MC_OCC_DIFF=N:seed:radius:vradius` with any `--scene`): N random cameras round the scene's, each drawn with
+  the culling held back and working, the framebuffers compared byte for byte. **1810 cameras, 1810 identical, 37 990 of 105 286 objects
+  dried** (the 12 scenes: window, corner, glass / leaves / fence / slab / stairs / bars / pane, chests and signs, F5, shadows, names,
+  the 480-mob caves, open ground, two zoos of every eligible kind and state in 16 rooms).
+- **State audit** (`MC_OCC_AUDIT=all`): after a dry and after a real draw of every eligible entity and block entity, from a reset
+  baseline, the whole fixed-function state (capabilities, blend / depth / alpha / cull, current colour / normal / texture coordinates of
+  both units, textures, matrices, lights, material, texture environment, client arrays) is identical; 98 scenes, thousands of draws.
+- Unit tests (`occlusion.rs`: plane, step, wall, seam, near gap, face scan and winding, cut-out texture, matrix inverse, bounds;
+  launcher: the option's default, flag and environment). Client + launcher 569 passed, `mc-server` + `mc-core` 620 passed,
+  client with `perf-layer` 538 passed; clippy (default and perf layer) clean.
+
+### 14.4 Measured (the PC's GPU, scene window 854 x 480, release, `MC_OCC_BENCH=200:7`: 7 alternating rounds of 200 frames, medians; the
+world render only, `glFinish` after each frame; the GPU is the bottleneck here)
+
+| scene | culling off | culling on |
+|---|---|---|
+| `occl_caves`: 480 mobs in rooms of a stone slab, camera above (411 in range, all hidden) | 3.91 ms (256 fps) | **1.45 ms (689 fps), 2.7x** |
+| `occl_zoo`: camera in a room, 15 more rooms of mobs behind walls (149 tested, 56 dried) | 1.49 ms | 1.34 ms (-10 %) |
+| `occl_open`: 462 mobs in the open (none hidden: the cost of the test alone) | 5.97 ms | 6.19 ms (+3.7 %) |
+
+CPU side (the time the calls take, before `glFinish`): caves 1.09 -> 1.19 ms, open 1.84 -> 2.23 ms (462 tests at about 1 us, a
+dry object still runs its renderer). Gains are on the GPU: a hidden mob's vertices are not submitted. One finding on the way: a second
+`glGetFloat` of the matrix after the entities made the driver finish the queued draws (+3.4 ms of waiting in the open scene); the eye now
+comes from the matrix the frame's frustum was made from (`Frustum::model`).
+
+### 14.5 Not done, ranked
+
+1. Players (skins, capes: model parts, so dry is exact; their name tags stay), enchanting tables, spawners, projectiles.
+2. Items and orbs: not model parts, so they need the same switch in the tessellator draw (`Tesselator::end`).
+3. A cheaper test for visible objects (cache the free column per eye cell), if a CPU-bound player machine shows the 1 us.
+4. Culling the shadows / name tags is not possible without changing pixels (a shadow falls on terrain outside the object's pyramid; a
+   name tag is drawn without the depth test).

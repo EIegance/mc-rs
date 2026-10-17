@@ -360,7 +360,7 @@ fn lerp_d(a: f64, b: f64, t: f32) -> f64 {
 
 /// The interpolated position (`prevX + (x - prevX) * tickDelta`, set to the position at the entity's first frame): the living
 /// entities and vehicles keep it in their own fields, every other entity in its base.
-fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
+pub(crate) fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     let b = e.base();
     let last = match e {
         Entity::PathMob(m) => Some((m.living.last_x, m.living.last_y, m.living.last_z)),
@@ -377,6 +377,43 @@ fn position(e: &Entity, partial: f32) -> (f64, f64, f64) {
     }
 }
 
+/// The lightmap coordinate `render_entity_with` sets for an entity before it draws it.
+fn set_entity_light(e: &Entity, v: &View) {
+    let mut level = (v.light)(e.base());
+    if let Entity::XpOrb(_) = e {
+        // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
+        let block = ((level & 0xFF) + 120).min(240);
+        level = block | (level >> 16 & 0xFF) << 16;
+    }
+    if is_on_fire(e) {
+        level = 15728880;
+    }
+    // ProjectileEntity.getLightLevel (a wither skull burns not, and is as bright) and WitherEntity.getLightLevel
+    if matches!(e, Entity::Fireball(_) | Entity::EnderEye(_)) || matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither) {
+        level = 15728880;
+    }
+    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+}
+
+/// `MC_OCC_AUDIT`: the state an entity batch starts from, as the frame's code before it leaves it (`begin`, the blend function of the
+/// terrain and the sky, no normal normalising, the lightmap coordinate of full sky and no block light): each audited draw starts from
+/// it, so that what an earlier entity leaked cannot hide what this one leaves.
+pub fn audit_reset() {
+    begin();
+    unsafe {
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Disable(GL_NORMALIZE);
+        gl::Disable(RESCALE_NORMAL);
+        gl::DepthMask(gl::TRUE);
+        gl::Enable(gl::CULL_FACE);
+        // (the values the audit would otherwise list for every draw: the current normal, texture coordinate and texture)
+        gl::Normal3f(0.0, -1.0, 0.0);
+        gl::TexCoord2f(0.0, 0.0);
+        gl::BindTexture(gl::TEXTURE_2D, 0);
+    }
+    render_gl::set_lightmap_coords(0.0, 240.0);
+}
+
 /// `EntityRenderDispatcher.render(entity, tickDelta)` for everything but falling blocks.
 pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
     render_entity_with(ctx, e, v, None);
@@ -391,20 +428,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
     // (OpenGlHelper.setLightmapTextureCoords); the vertex colour stays white
     // (a spawner's mob keeps whatever light the block set)
     if at.is_none() {
-        let mut level = (v.light)(e.base());
-        if let Entity::XpOrb(_) = e {
-            // ExperienceOrbEntity.getLightLevel: the block light raised by 0.5 * 15 * 16, capped at 240
-            let block = ((level & 0xFF) + 120).min(240);
-            level = block | (level >> 16 & 0xFF) << 16;
-        }
-        if is_on_fire(e) {
-            level = 15728880;
-        }
-        // ProjectileEntity.getLightLevel (a wither skull burns not, and is as bright) and WitherEntity.getLightLevel
-        if matches!(e, Entity::Fireball(_) | Entity::EnderEye(_)) || matches!(e, Entity::PathMob(m) if m.kind == MobKind::Wither) {
-            level = 15728880;
-        }
-        render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+        set_entity_light(e, v);
     }
     let bright = 1.0f32;
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -616,7 +640,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
 
 /// `EntityRenderer.shadowSize` and `shadowDarkness` of the entity's renderer (the renderer's constructor, `VillagerRenderer.applyScale`),
 /// scaled by `MobEntity.getShadowScale()` (1) and halved for a baby.
-fn shadow_of(e: &Entity) -> (f32, f32) {
+pub(crate) fn shadow_of(e: &Entity) -> (f32, f32) {
     match e {
         Entity::PathMob(m) => {
             let (size, baby) = match m.kind {
@@ -662,8 +686,8 @@ fn shadow_height_offset(e: &Entity) -> f32 {
     }
 }
 
-/// `EntityRenderer.postRender`: the shadow (fancy graphics) and the fire.
-fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
+/// The shadow `post_render` draws for the entity: its size and strength (fancy graphics, a shadow size, not invisible, within 16 blocks).
+fn shadow_to_draw(e: &Entity, v: &View) -> Option<(f32, f32)> {
     let (size, darkness) = shadow_of(e);
     let b = e.base();
     if v.fancy && size > 0.0 && !b.invisible {
@@ -671,8 +695,16 @@ fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
         let dist = dx * dx + dy * dy + dz * dz;
         let strength = ((1.0 - dist / 256.0) * darkness as f64) as f32;
         if strength > 0.0 {
-            render_shadow(ctx, e, d, strength, size, v);
+            return Some((size, strength));
         }
+    }
+    None
+}
+
+/// `EntityRenderer.postRender`: the shadow (fancy graphics) and the fire.
+fn post_render(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
+    if let Some((size, strength)) = shadow_to_draw(e, v) {
+        render_shadow(ctx, e, d, strength, size, v);
     }
     if is_on_fire(e) {
         render_on_fire(ctx, e, d, v);

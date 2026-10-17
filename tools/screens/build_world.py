@@ -958,6 +958,57 @@ def world_d210_portal():
     return world_d210(portal=True)
 
 
+def world_occl():
+    """C1 (occlusion culling that changes no pixel): walls with windows and things behind them. Wall A (stone, x 4..43, z 10..13, 5 high) has a
+    1 x 2 window at x 20 and a 1 x 1 window at x 30; behind it (z 15) chests, a standing sign and skulls; a barrier row at z 32 of
+    glass / leaves / fences / a slab / stairs / iron bars / a pane (three cells each, x 9..29, two high); a low wall at z 40."""
+    w = World()
+    w.fill(4, 4, 10, 43, 8, 13, 1)
+    w.fill(20, 4, 10, 20, 5, 13, 0)
+    w.fill(30, 5, 10, 30, 5, 13, 0)
+    chest(w, 22, 4, 15, 54, 3)
+    chest(w, 14, 4, 15, 54, 3)
+    chest(w, 20, 4, 15, 54, 3)
+    sign(w, 18, 4, 15, 63, 0, ["Behind", "the wall", "", "1.6.4"])
+    skull(w, 26, 4, 15, 1, 0, 4)
+    skull(w, 28, 4, 15, 1, 2, 8)
+    # the barrier row (z 32): the block id and metadata of each three-cell segment, two high (the slab one high)
+    for n, (bid, meta) in enumerate([(20, 0), (18, 0), (85, 0), (44, 0), (67, 2), (101, 0), (102, 0)]):
+        for x in range(9 + n * 3, 12 + n * 3):
+            for y in (4, 5):
+                if bid == 44 and y == 5:
+                    continue
+                w.set(x, y, 32, bid, meta)
+    # a free-standing wall to hide behind and a low one for the shadows
+    w.fill(4, 4, 40, 40, 5, 40, 1)
+    w.set(28, 4, 28, 1)
+    return w
+
+
+CAVE_KINDS = ["pig", "cow", "zombie", "skeleton", "creeper", "spider", "sheep", "villager", "chicken", "wolf"]
+
+
+def cave_rooms():
+    """The rooms of `occl_caves`: a 4 x 4 grid, each 10 x 4 x 10 (y 6 .. 9) inside a stone slab (y 4 .. 30)."""
+    return [(4 + i * 15, 4 + j * 15) for i in range(4) for j in range(4)]
+
+
+def world_occl_caves():
+    """C1 benchmark: a stone slab 64 x 64 and 27 deep (y 4 .. 30) with sixteen rooms in it (y 6 .. 9), six chests along the north wall of
+    each; the scene `occl_caves` puts about 500 mobs in the rooms and the camera above the slab. Creative."""
+    w = World()
+    w.ring = 1
+    w.fill(0, 4, 0, 63, 30, 63, 1)
+    for x0, z0 in cave_rooms():
+        w.fill(x0, 6, z0, x0 + 9, 9, z0 + 9, 0)
+        for k in range(6):
+            chest(w, x0 + 1 + k, 6, z0, 54, 3)
+        # light: glowstone in the room (as blocks, so the light is baked into the saved chunks)
+        for dx, dz in ((2, 3), (7, 3), (2, 7), (7, 7)):
+            w.set(x0 + dx, 9, z0 + dz, 89)
+    return w
+
+
 def world_tnt():
     """D204: four stations on a stone floor (y 3) under open air, each a TNT block in front of a wall five thick and seven high:
     layers (stone, dirt, sand, gravel, cobblestone, planks, glass from the floor up) with an obsidian shield in its middle and
@@ -1040,6 +1091,8 @@ WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal,
 
 
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
+WORLDS["occl"] = (world_occl, (20, 4, 3))
+WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 
 
 def main():

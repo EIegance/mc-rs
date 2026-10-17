@@ -53,6 +53,8 @@ mod mesh_ahead;
 mod mesh_queue;
 mod mob_models;
 mod name_target;
+mod occlusion;
+mod occlusion_audit;
 mod multiplayer;
 mod server_ping;
 mod options;
@@ -1703,6 +1705,23 @@ impl App {
                 if let Some(summary) = self.game.as_ref().and_then(|g| g.remote_summary()) {
                     eprintln!("[client] summary: {summary}");
                 }
+                // `MC_OCC_DIFF=N[:seed[:radius]]`: N random cameras round the scene's, each drawn without and with the occlusion culling
+                if let (Some(spec), Some(s)) = (std::env::var("MC_OCC_DIFF").ok(), self.scene.clone()) {
+                    let ok = match self.game.as_mut() {
+                        Some(g) => occlusion_diff(self.ctx.as_mut().unwrap(), g, &s, &spec),
+                        None => false,
+                    };
+                    event_loop.exit();
+                    std::process::exit(if ok { 0 } else { 1 });
+                }
+                // `MC_OCC_BENCH=N`: the frame time of the scene's own view with and without the occlusion culling
+                if let (Some(spec), Some(s)) = (std::env::var("MC_OCC_BENCH").ok(), self.scene.clone()) {
+                    if let Some(g) = self.game.as_mut() {
+                        occlusion_bench(self.ctx.as_mut().unwrap(), g, &s, &spec);
+                    }
+                    event_loop.exit();
+                    std::process::exit(0);
+                }
                 if let Err(e) = save_screenshot(&path, dw, dh) {
                     fatal(&e);
                 }
@@ -2041,6 +2060,156 @@ fn bind_offscreen_framebuffer(w: i32, h: i32) {
     }
 }
 
+/// `MC_OCC_DIFF`: the proof that the occlusion culling changes no pixel. `spec` is `N[:seed[:radius[:vertical radius]]]`. Draws the world from N random
+/// cameras (the scene's position moved by up to `radius` blocks, 12 by default, any yaw and pitch) twice, with the culling held back and with it
+/// working, and compares the two frames byte for byte. Prints the result and returns whether all were identical (and the culling
+/// really hid something).
+fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec: &str) -> bool {
+    use std::sync::atomic::Ordering;
+    let mut it = spec.split(':');
+    let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(100);
+    let seed: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let radius: f64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(12.0);
+    let vradius: f64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(radius * 0.5);
+    // splitmix64
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+    let mut next = move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (dw, dh) = (ctx.display_width, ctx.display_height);
+    let read = || {
+        let mut px = vec![0u8; (dw * dh * 3) as usize];
+        unsafe {
+            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+            gl::ReadPixels(0, 0, dw, dh, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
+        }
+        px
+    };
+    let frame = |g: &mut game::Game, ctx: &mut Ctx, suspended: bool| {
+        occlusion::set_suspended(suspended);
+        unsafe {
+            gl::Viewport(0, 0, dw, dh);
+            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        }
+        g.render_world(ctx, s.partial);
+        read()
+    };
+    let (mut same, mut differ) = (0u32, 0u32);
+    let t0 = (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed));
+    for i in 0..n {
+        let mut cam = (
+            s.camera.0 + (next() * 2.0 - 1.0) * radius,
+            s.camera.1 + (next() * 2.0 - 1.0) * vradius,
+            s.camera.2 + (next() * 2.0 - 1.0) * radius,
+            (next() * 360.0) as f32,
+            (next() * 180.0 - 90.0) as f32,
+        );
+        if i == 0 {
+            // (the first one is the scene's own camera)
+            cam = s.camera;
+        }
+        g.pin_camera(cam, cam);
+        let plain = frame(g, ctx, true);
+        let culled = frame(g, ctx, false);
+        if plain == culled {
+            same += 1;
+        } else {
+            differ += 1;
+            let at = plain.iter().zip(&culled).position(|(a, b)| a != b).unwrap_or(0) / 3;
+            let bad = plain.chunks(3).zip(culled.chunks(3)).filter(|(a, b)| a != b).count();
+            eprintln!("[occ-diff] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
+            if differ <= 3 {
+                // the frames and where they differ (red on the plain one), next to the game dir
+                let mut marked = plain.clone();
+                for (k, (a, b)) in plain.chunks(3).zip(culled.chunks(3)).enumerate() {
+                    if a != b {
+                        marked[k * 3..k * 3 + 3].copy_from_slice(&[255, 0, 255]);
+                    }
+                }
+                for (name, px) in [("plain", &plain), ("culled", &culled), ("marked", &marked)] {
+                    let path = format!("occ-diff-{i}-{name}.png");
+                    let mut flipped = Vec::with_capacity(px.len());
+                    for row in (0..dh).rev() {
+                        flipped.extend_from_slice(&px[(row * dw * 3) as usize..((row + 1) * dw * 3) as usize]);
+                    }
+                    if let Ok(file) = std::fs::File::create(&path) {
+                        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), dw as u32, dh as u32);
+                        enc.set_color(png::ColorType::Rgb);
+                        enc.set_depth(png::BitDepth::Eight);
+                        if let Ok(mut w) = enc.write_header() {
+                            let _ = w.write_image_data(&flipped);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    occlusion::set_suspended(false);
+    let (tested, culled) = (occlusion::TESTED.load(Ordering::Relaxed) - t0.0, occlusion::CULLED.load(Ordering::Relaxed) - t0.1);
+    eprintln!("[occ-diff] {n} cameras: {same} identical, {differ} differ; {culled} of {tested} objects culled");
+    differ == 0 && culled > 0
+}
+
+/// `MC_OCC_BENCH=N[:rounds]`: draws the scene's frame N times (after a warm-up) with the culling held back and N times with it working,
+/// `rounds` times alternating (5 by default), and prints the median milliseconds per frame of each: the time the calls take (the CPU's
+/// side: draw calls and the test) and the time until the GPU has finished them (`glFinish`).
+fn occlusion_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec: &str) {
+    use std::sync::atomic::Ordering;
+    let mut it = spec.split(':');
+    let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let rounds: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let (dw, dh) = (ctx.display_width, ctx.display_height);
+    g.pin_camera(s.camera, s.last_camera);
+    let run = |g: &mut game::Game, ctx: &mut Ctx, suspended: bool, frames: u32| -> (f64, f64) {
+        occlusion::set_suspended(suspended);
+        let (mut calls, mut total) = (0.0f64, 0.0f64);
+        for _ in 0..frames {
+            let t = std::time::Instant::now();
+            unsafe {
+                gl::Viewport(0, 0, dw, dh);
+                gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            }
+            g.render_world(ctx, s.partial);
+            let issued = t.elapsed();
+            unsafe { gl::Finish() };
+            calls += issued.as_secs_f64();
+            total += t.elapsed().as_secs_f64();
+        }
+        (calls * 1000.0 / frames as f64, total * 1000.0 / frames as f64)
+    };
+    // warm-up (display lists, textures, the compile queue)
+    run(g, ctx, true, 30);
+    run(g, ctx, false, 30);
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    let t0 = (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed));
+    for _ in 0..rounds {
+        off.push(run(g, ctx, true, n));
+        on.push(run(g, ctx, false, n));
+    }
+    let tested = occlusion::TESTED.load(Ordering::Relaxed) - t0.0;
+    let culled = occlusion::CULLED.load(Ordering::Relaxed) - t0.1;
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    let (mut a, mut b): (Vec<f64>, Vec<f64>) = off.iter().copied().unzip();
+    let (mut c, mut d): (Vec<f64>, Vec<f64>) = on.iter().copied().unzip();
+    let per_frame = (n * rounds) as f64;
+    eprintln!(
+        "[occ-bench] {n} frames x {rounds} rounds: culling off {:.3} ms calls / {:.3} ms to GPU idle; on {:.3} ms calls / {:.3} ms to GPU idle; {:.1} objects tested and {:.1} culled per frame",
+        median(&mut a),
+        median(&mut b),
+        median(&mut c),
+        median(&mut d),
+        tested as f64 / per_frame,
+        culled as f64 / per_frame
+    );
+}
+
 /// Reads the back buffer (bottom-up rows) and writes it as an RGB PNG. Errors are returned (F2 reports them on the
 /// message line; `--screenshot` exits).
 fn save_screenshot(path: &std::path::Path, w: i32, h: i32) -> Result<(), String> {
@@ -2348,6 +2517,13 @@ fn main() {
     entity_cull::set_factor(entity_distance);
     if entity_distance > 1.0 {
         eprintln!("[client] entity render distance x{entity_distance} (not vanilla; --entity-distance / MC_ENTITY_DISTANCE)");
+    }
+    // `--occlusion-culling on|off` / `MC_OCCLUSION_CULLING` (not vanilla, no visible effect; on in a performance-layer build): entities and block
+    // entities wholly behind drawn terrain are not drawn
+    let occlusion = occlusion::parse(arg("--occlusion-culling").as_deref(), std::env::var("MC_OCCLUSION_CULLING").ok().as_deref());
+    occlusion::set_enabled(occlusion);
+    if occlusion {
+        eprintln!("[client] occlusion culling on (invisible; --occlusion-culling off / MC_OCCLUSION_CULLING=0 turns it off)");
     }
     // `--ctrl-sprint` / `MC_CTRL_SPRINT=1` (not vanilla; off by default): holding Left Ctrl while moving forward sprints
     let ctrl_sprint = ctrl_sprint::parse(args.iter().any(|a| a == "--ctrl-sprint"), std::env::var("MC_CTRL_SPRINT").ok().as_deref());

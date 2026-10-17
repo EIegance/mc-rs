@@ -1,0 +1,116 @@
+# C1: every eligible kind in its states, spread over the sixteen rooms of the slab; the camera stands in the room at x 19, z 19 and sees only that room's entities
+# (the mask= boxes: where the port already differs from the original with the culling off, a dying zombie, an enderman, a sign; identical on and off)
+world=occl_caves
+seed=1
+x=24.5
+y=7.62
+z=19.4
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+mask=648,223,835,375
+mask=219,268,376,410
+mask=453,51,508,311
+mask=530,382,635,479
+mask=265,454,364,479
+mask=150,273,207,321
+mask=563,323,619,365
+mask=526,182,541,211
+mask=102,264,117,275
+e1=zombie 5.0 6.00 5.6 yaw=53 held=267 helmet=310 chest=311 legs=312 boots=313
+e2=cavespider 6.9 6.00 5.6 yaw=106
+e3=sheep 8.8 6.00 5.6 yaw=159 age=-24000 color=5
+e4=ocelot 10.7 6.00 5.6 yaw=212 tamed=1 cat=1 sitting=1
+e5=item 12.6 6.10 5.6 yaw=265 id=35 dmg=14 count=7 age=60 hover=5.5
+e6=zombie 5.0 6.00 20.6 yaw=318 baby=1 held=2
+e7=cavespider 6.9 6.00 20.6 yaw=11 death=12
+e8=sheep 8.8 6.00 20.6 yaw=64 hurt=10 color=0
+e9=villager 10.7 6.00 20.6 yaw=117 profession=0
+e10=xporb 12.6 6.30 20.6 yaw=170 xp=3
+e11=zombie 5.0 6.00 35.6 yaw=223 onfire=100
+e12=cavespider 6.9 6.00 35.6 yaw=276 onfire=100
+e13=cow 8.8 6.00 35.6 yaw=329
+e14=villager 10.7 6.00 35.6 yaw=22 profession=1
+e15=xporb 12.6 6.30 35.6 yaw=75 xp=700
+e16=zombie 5.0 6.00 50.6 yaw=128 hurt=10
+e17=slime 6.9 6.00 50.6 yaw=181 size=2
+e18=mooshroom 8.8 6.00 50.6 yaw=234
+e19=villager 10.7 6.00 50.6 yaw=287 profession=3
+e20=zombie 20.0 6.00 5.6 yaw=340 converting=1
+e21=slime 21.9 6.00 5.6 yaw=33 size=3
+e22=squid 23.8 6.00 5.6 yaw=86
+e23=villager 25.7 6.00 5.6 yaw=139 profession=4
+e24=zombie 20.0 6.00 20.6 yaw=192
+e25=zombie 21.9 6.00 20.6 yaw=245 villager=1 swing=2.0 amount=0.5
+e26=zombie 23.8 6.00 20.6 yaw=298 death=8
+e27=skeleton 25.7 6.00 20.6 yaw=351 held=261 helmet=298
+e28=skeleton 27.6 6.00 20.6 yaw=44 hurt=10
+e29=creeper 20.0 6.00 22.0 yaw=97 powered=1 fuse=14
+e30=creeper 21.9 6.00 22.0 yaw=150 death=6
+e31=spider 23.8 6.00 22.0 yaw=203 death=12
+e32=cavespider 25.7 6.00 22.0 yaw=256 hurt=10
+e33=slime 27.6 6.00 22.0 yaw=309 size=1
+e34=slime 20.0 6.00 23.4 yaw=2 size=2 hurt=10
+e35=magmacube 21.9 6.00 23.4 yaw=55 size=3
+e36=enderman 23.8 6.00 23.4 yaw=108 angry=1
+e37=pig 25.7 6.00 23.4 yaw=161
+e38=pig 27.6 6.00 23.4 yaw=214 hurt=10
+e39=sheep 20.0 6.00 24.8 yaw=267 color=14 sheared=1
+e40=sheep 21.9 6.00 24.8 yaw=320 eat=20
+e41=chicken 23.8 6.00 24.8 yaw=13
+e42=snowgolem 25.7 6.00 24.8 yaw=66
+e43=blaze 27.6 6.00 24.8 yaw=119
+e44=wolf 20.0 6.00 26.2 yaw=172
+e45=bat 21.9 6.00 26.2 yaw=225
+e46=wolf 23.8 6.00 26.2 yaw=278 tamed=1 collar=3 sitting=1
+e47=ocelot 25.7 6.00 26.2 yaw=331 age=-24000
+e48=villager 27.6 6.00 26.2 yaw=24 profession=2
+e49=villager 20.0 6.00 27.6 yaw=77 age=-24000
+e50=witch 21.9 6.00 27.6 yaw=130 held=373
+e51=pigman 23.8 6.00 27.6 yaw=183 held=283 angry=1
+e52=bat 25.7 7.00 27.6 yaw=236
+e53=item 27.6 6.10 27.6 yaw=289 id=276 count=1 age=20 hover=1.5
+e54=item 20.0 6.10 29.0 yaw=342 id=50 count=1 age=50 hover=4.5
+e55=xporb 21.9 6.30 29.0 yaw=35 xp=40
+e56=skeleton 20.0 6.00 35.6 yaw=88
+e57=magmacube 21.9 6.00 35.6 yaw=141 size=1
+e58=silverfish 23.8 6.00 35.6 yaw=194
+e59=irongolem 25.7 6.00 35.6 yaw=247 attackticks=10
+e60=skeleton 20.0 6.00 50.6 yaw=300 wither=1 held=272
+e61=magmacube 21.9 6.00 50.6 yaw=353 size=2
+e62=irongolem 23.8 6.00 50.6 yaw=46
+e63=snowgolem 25.7 6.00 50.6 yaw=99 hurt=10
+e64=skeleton 35.0 6.00 5.6 yaw=152 onfire=100 held=261
+e65=enderman 36.9 6.00 5.6 yaw=205
+e66=witch 38.8 6.00 5.6 yaw=258
+e67=ghast 40.7 6.00 5.6 yaw=311 charging=1
+e68=skeleton 35.0 6.00 20.6 yaw=4 death=12
+e69=enderman 36.9 6.00 20.6 yaw=57 block=2
+e70=ghast 38.8 6.00 20.6 yaw=110
+e71=blaze 40.7 6.00 20.6 yaw=163 onfire=100
+e72=creeper 35.0 6.00 35.6 yaw=216
+e73=enderman 36.9 6.00 35.6 yaw=269 hurt=10 death=3
+e74=ocelot 38.8 6.00 35.6 yaw=322
+e75=pigman 40.7 6.00 35.6 yaw=15 baby=1
+e76=creeper 35.0 6.00 50.6 yaw=68 fuse=27
+e77=enderman 36.9 6.00 50.6 yaw=121 block=12 angry=1
+e78=villager 38.8 6.00 50.6 yaw=174
+e79=bat 40.7 6.50 50.6 yaw=227 roosting=1
+e80=creeper 50.0 6.00 5.6 yaw=280 hurt=10
+e81=pig 51.9 6.00 5.6 yaw=333 saddled=1
+e82=pigman 53.8 6.00 5.6 yaw=26
+e83=squid 55.7 6.50 5.6 yaw=79 tentacle=1.0
+e84=spider 50.0 6.00 20.6 yaw=132
+e85=pig 51.9 6.00 20.6 yaw=185 age=-24000
+e86=chicken 53.8 6.00 20.6 yaw=238 flap=7 flapspeed=1.0
+e87=item 55.7 6.10 20.6 yaw=291 id=1 count=1 age=10 hover=0.5
+e88=spider 50.0 6.00 35.6 yaw=344 hurt=10
+e89=pig 51.9 6.00 35.6 yaw=37 onfire=100
+e90=wolf 53.8 6.00 35.6 yaw=90 angry=1 collar=1
+e91=item 55.7 6.10 35.6 yaw=143 id=17 count=45 age=30 hover=2.5
+e92=spider 50.0 6.00 50.6 yaw=196 onfire=100
+e93=sheep 51.9 6.00 50.6 yaw=249 color=3
+e94=wolf 53.8 6.00 50.6 yaw=302 wet=1 shaking=1
+e95=item 55.7 6.10 50.6 yaw=355 id=260 count=10 age=40 hover=3.5

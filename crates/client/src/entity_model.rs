@@ -90,6 +90,26 @@ thread_local! {
     static SHARED_LISTS: std::cell::RefCell<std::collections::HashMap<Vec<u32>, u32>> = Default::default();
 }
 
+thread_local! {
+    /// The occlusion culling's dry mode (`occlusion`): while it is on, a part draws nothing and only leaves the GL state its lists would leave.
+    static DRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the parts' geometry switched off: an entity or block entity that is hidden behind terrain still goes through every line of
+/// its renderer (the model poses it keeps, the textures it loads, the GL state it sets, the shadow, the name tag, the lead), only the
+/// model parts' draw calls are left out. What the part lists do to the GL state (the current normal and texture coordinate) is
+/// done instead, so nothing that follows can tell.
+pub fn with_dry<R>(f: impl FnOnce() -> R) -> R {
+    let before = DRY.replace(true);
+    let r = f();
+    DRY.set(before);
+    r
+}
+
+fn is_dry() -> bool {
+    DRY.get()
+}
+
 /// `ModelPart`.
 #[derive(Clone, Debug)]
 pub struct Part {
@@ -233,9 +253,28 @@ impl Part {
         }
     }
 
+    /// What `call_list` leaves in the GL state besides the pixels: the normal (as the list's last quad sets it, in bytes) and the texture
+    /// coordinate of the last vertex.
+    fn leave_current_state(&self) {
+        if let Some(q) = self.boxes.last().and_then(|b| b.quads.last()) {
+            unsafe {
+                gl::Normal3b((q.normal[0] * 127.0f32) as i8, (q.normal[1] * 127.0f32) as i8, (q.normal[2] * 127.0f32) as i8);
+                gl::TexCoord2f(q.uv[3][0], q.uv[3][1]);
+            }
+        }
+    }
+
     /// `ModelPart.render(scale)`.
     pub fn render(&self, scale: f32) {
         if !self.visible {
+            return;
+        }
+        if is_dry() {
+            // (the matrices come back as they were, the lists are not called: the part and then its children in the order they would draw)
+            self.leave_current_state();
+            for c in &self.children {
+                c.render(scale);
+            }
             return;
         }
         let [tx, ty, tz] = self.translate;
@@ -285,6 +324,10 @@ impl Part {
     /// `render`), no children.
     pub fn render_force_transform(&self, scale: f32) {
         if !self.visible {
+            return;
+        }
+        if is_dry() {
+            self.leave_current_state();
             return;
         }
         unsafe {

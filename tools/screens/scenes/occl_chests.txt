@@ -1,0 +1,11 @@
+# C1: chests, a sign and skulls behind wall A; the chest at x 20 shows through the window
+world=occl
+seed=1
+x=20.5
+y=5.0
+z=4.0
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200

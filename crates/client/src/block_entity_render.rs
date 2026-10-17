@@ -31,6 +31,8 @@ pub struct View<'a> {
     pub time: i64,
     /// `Camera.x / y / z`: the unprojected centre of the near plane (the end portal's projection).
     pub unproject: (f32, f32, f32),
+    /// The occlusion culling's query for this frame (`occlusion`); None: every block entity is drawn.
+    pub occlusion: Option<&'a crate::occlusion::Query<'a>>,
     /// The block atlas, the colour maps, its GL texture and `options.ambientOcclusion` (the moving piston's blocks go through the
     /// block renderer).
     pub blocks: Option<BlockTextures<'a>>,
@@ -92,6 +94,25 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         let (dx, dy, dz) = (x as f64 - v.cam.0, y as f64 - v.cam.1, z as f64 - v.cam.2);
+        // behind drawn terrain: drawn without its model parts (`entity_model::with_dry`)
+        if v.occlusion.is_some_and(|q| q.hides_block_entity(e, (x, y, z))) {
+            crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
+            continue;
+        }
+        if crate::occlusion_audit::enabled() && crate::occlusion::block_entity_eligible(e) {
+            let reset = || {
+                crate::entity_render::audit_reset();
+                render_gl::set_lightmap_coords((light % 65536) as f32, (light / 65536) as f32);
+                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+            };
+            reset();
+            crate::entity_model::with_dry(|| render(ctx, v, e, (x, y, z), (dx, dy, dz)));
+            let dry = crate::occlusion_audit::snapshot();
+            reset();
+            render(ctx, v, e, (x, y, z), (dx, dy, dz));
+            crate::occlusion_audit::report(&format!("block entity {}", crate::occlusion::describe_block_entity(e)), &dry, &crate::occlusion_audit::snapshot());
+            continue;
+        }
         render(ctx, v, e, (x, y, z), (dx, dy, dz));
     }
 }

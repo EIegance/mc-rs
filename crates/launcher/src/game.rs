@@ -199,6 +199,10 @@ impl Layout {
             // the entity render distance (not vanilla above 100 %): the flag and the variable, always set (100 % = vanilla)
             let factor = entity_distance_factor(settings.entity_distance_percent);
             cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);
+            // the occlusion culling (not vanilla, no visible effect): the flag and the variable, always set, so the launcher's own environment
+            // never leaks into an instance
+            let occlusion = if settings.occlusion_culling { "on" } else { "off" };
+            cmd.args(["--occlusion-culling", occlusion]).env("MC_OCCLUSION_CULLING", if settings.occlusion_culling { "1" } else { "0" });
             apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
@@ -383,6 +387,9 @@ pub struct Settings {
     /// 100 = vanilla (the default), up to 400. Not vanilla above 100. The original draws a dropped item only within 16
     /// blocks and a pig within 58; this stretches every such limit (and the block entities').
     pub entity_distance_percent: u32,
+    /// The Rust client's occlusion culling (`--occlusion-culling on|off`, `MC_OCCLUSION_CULLING`): entities and block entities that lie wholly
+    /// behind terrain the frame draws are not drawn. Changes no pixel; on by default.
+    pub occlusion_culling: bool,
 }
 
 /// The range of the entity render distance slider, in percent.
@@ -411,6 +418,7 @@ impl Default for Settings {
             uncapped_fps: false,
             ctrl_sprint: false,
             entity_distance_percent: 100,
+            occlusion_culling: true,
         }
     }
 }
@@ -638,6 +646,31 @@ mod tests {
         assert!(!args_of(&java).iter().any(|a| a == "--entity-distance"));
         assert!(env_of(&java, "MC_ENTITY_DISTANCE").is_empty());
         let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_occlusion_culling_is_on_by_default_and_reaches_the_rust_client() {
+        // a launcher.json from before the setting loads with it on
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.occlusion_culling && Settings::default().occlusion_culling);
+        let layout = scratch_layout("occlusion");
+        for (on, flag, var) in [(true, "on", "1"), (false, "off", "0")] {
+            let settings = Settings { occlusion_culling: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--occlusion-culling").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_OCCLUSION_CULLING"), vec![Some(std::ffi::OsString::from(var))]);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--occlusion-culling"));
+        assert!(env_of(&java, "MC_OCCLUSION_CULLING").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and it survives a save and a load
+        let s = Settings { occlusion_culling: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.occlusion_culling);
     }
 
     #[test]
