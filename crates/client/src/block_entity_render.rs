@@ -705,6 +705,8 @@ fn render_enchanting_table(ctx: &mut Ctx, v: &View, pos: Pos, d: (f64, f64, f64)
 // The mob spawner's spinning mob, the beacon's beam, the end portal's layers
 
 /// The client's state of one mob spawner (`MobSpawner.rotation` / `lastRotation`, `displayEntity`).
+// Kept for the server game, which does not tick the spawners' display mobs yet: only the removed sandbox called this (slice 1.7).
+#[allow(dead_code)]
 struct SpawnerClient {
     rotation: f64,
     last_rotation: f64,
@@ -722,10 +724,12 @@ thread_local! {
 }
 
 /// What `tick_spawners` reads of a spawner: its position, type, delay and player range.
+#[allow(dead_code)]
 type SpawnerInfo = (Pos, String, i32, i32);
 
 /// `Entities.createSilently(type, null)` for the display entity: the mob a spawner of that type shows (its constructor's id and
 /// Random draws are given back: the client's copy is not the world's).
+#[allow(dead_code)]
 fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_core::entity::Entity> {
     use mc_core::entity::{Entity, MobKind};
     let saved = (w.entity_randoms, w.next_network_id, w.next_entity_id);
@@ -773,6 +777,7 @@ fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_c
 /// `MobSpawner.tick` on the client, once per game tick for the spawners of the loaded chunks: a spawner with a player in range
 /// (`requiredPlayerRange`) spins faster the shorter its delay (`rotation += 1000.0F / (delay + 200.0F)`); its display entity is
 /// made on first use and again when its type changes.
+#[allow(dead_code)]
 pub fn tick_spawners(w: &mut mc_core::world::World, camera: (f64, f64, f64)) {
     let mut found: Vec<SpawnerInfo> = Vec::new();
     for (&(cx, cz), c) in w.chunk_map().iter() {

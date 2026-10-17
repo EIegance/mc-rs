@@ -11,6 +11,8 @@
 
 pub mod display;
 pub mod events;
+// (kept for the server game: `FireworksEntity.doEvent(17)` is not wired to it yet, only the removed sandbox's rockets were; slice 1.7)
+#[allow(dead_code)]
 pub mod fireworks;
 pub mod fx;
 pub mod kinds;

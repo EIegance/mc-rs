@@ -11,11 +11,9 @@ for every station the client's box must equal the server's (id and data, every c
 
 Single player is the default (`--server integrated`, slice 1.6): the same script on the client's own integrated server (`mc-client --integrated`,
 a copy of the world, the flint and steel through the client's console); the client's boxes are compared with the world the server saved
-when the script's `quit` ended the game. The legacy sandbox (`--sandbox`: single player without a server) opens the same world with
-`MC_SANDBOX_PLAY=tnt` (crates/client/src/game/play.rs): the client lights each station's TNT through the real use path, and the run checks
-that every station has a crater and that the witness boxes are untouched; kept for the release that keeps `--sandbox`.
+when the script's `quit` ended the game. (The legacy sandbox variant went with the sandbox, slice 1.7.)
 
-    python -I tools/scripts/check_tnt_crater.py [--server integrated|rust|original] [--sandbox] [--no-build] [--stations N]
+    python -I tools/scripts/check_tnt_crater.py [--server integrated|rust|original] [--no-build] [--stations N]
 Output: run/tnt-crater[-integrated|-original]/{server.log, client.log}; prints `TNT CRATER OK` or `TNT CRATER FAILED: why`.
 """
 import argparse
@@ -88,58 +86,6 @@ def script_for(stations):
             steps += ["blocks:" + ",".join(str(v) for v in b)]
     steps += ["quit"]
     return steps
-
-
-def run_sandbox(a) -> int:
-    exe = ".exe" if os.name == "nt" else ""
-    client = ROOT / "target" / "release" / f"mc-client{exe}"
-    jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-    work = ROOT / "run" / "tnt-crater-sandbox"
-    shutil.rmtree(work, ignore_errors=True)
-    (work / "game" / "saves").mkdir(parents=True)
-    (work / "game" / "options.txt").write_text("pauseOnLostFocus:false\n")
-    world = work / "game" / "saves" / "tnt"
-    subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "screens" / "build_world.py"), "tnt", str(world)], check=True)
-    initial = Region(world)
-    cmd = [str(client), "--jar", str(jar), "--gameDir", str(work / "game"), "--sandbox", "--open", "play:tnt", "--no-tips"]
-    cl = Proc(cmd, work / "client.log", env={**os.environ, "MC_SANDBOX_PLAY": "tnt", "MC_BG_FPS": "30", "MC_NO_FOCUS": "1"})
-    try:
-        end = time.time() + 600
-        while cl.p.poll() is None and time.time() < end:
-            time.sleep(0.5)
-        if cl.p.poll() is None:
-            print("TNT CRATER FAILED: the sandbox did not finish in time (harness failure): " + cl.text()[-800:])
-            return 1
-        text = cl.text()
-    finally:
-        cl.stop()
-    if "[tnt] done" not in text:
-        print("TNT CRATER FAILED: the sandbox run did not finish (harness failure): " + text[-800:])
-        return 1
-    got = {}
-    for m in re.finditer(r"\[tnt\] blocks (\S+): ([0-9a-f]*)", text):
-        got[tuple(int(v) for v in m.group(1).split(","))] = m.group(2)
-    for line in re.findall(r"\[tnt\] station [^\n]*", text):
-        print(line)
-    failed = 0
-    for x, z, kind in build_world.TNT_STATIONS[: a.stations]:
-        for what, b in (("station", box_of(x, z)), ("witness", witness_of(x, z))):
-            hexs = got.get(b)
-            if hexs is None:
-                print(f"{what} {x},{z} ({kind}): the sandbox printed no blocks")
-                failed += 1
-                continue
-            blocks = [(int(hexs[i:i + 2], 16), int(hexs[i + 2:i + 4], 16)) for i in range(0, len(hexs), 4)]
-            changed = sum(1 for pos, c in zip(cells(b), blocks) if c != initial.block(*pos))
-            print(f"{what} {x},{z} ({kind}): {len(blocks)} cells, {changed} changed from the built world")
-            if (what == "station") == (changed == 0):
-                print("    " + ("no crater" if what == "station" else "the witness box was changed"))
-                failed += 1
-    if failed:
-        print(f"TNT CRATER FAILED (sandbox): {failed} check(s) failed (see {work})")
-        return 1
-    print("TNT CRATER OK (sandbox): a crater at every station, the witnesses untouched")
-    return 0
 
 
 def compare(text, saved, initial, stations, work, label) -> int:
@@ -233,7 +179,6 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", choices=("rust", "original", "integrated"), default="integrated")
     ap.add_argument("--no-build", action="store_true")
-    ap.add_argument("--sandbox", action="store_true", help="the legacy sandbox (`--sandbox`: single player without a server, scripted)")
     ap.add_argument("--stations", type=int, default=len(build_world.TNT_STATIONS))
     a = ap.parse_args()
     exe = ".exe" if os.name == "nt" else ""
@@ -241,8 +186,6 @@ def main() -> int:
         env = testpar.cargo_env()
         pk = ["-p", "client"] + (["-p", "mc-server"] if a.server == "rust" else [])
         subprocess.run([testpar.cargo_exe(env), "build", "--release", *pk], cwd=ROOT, env=env, check=True)
-    if a.sandbox:
-        return run_sandbox(a)
     if a.server == "integrated":
         return run_integrated(a)
     client = ROOT / "target" / "release" / f"mc-client{exe}"

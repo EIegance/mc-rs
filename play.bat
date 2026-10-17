@@ -1,5 +1,6 @@
 @echo off
-rem Starts the sandbox build of the Rust client (see docs\SANDBOX.md).
+rem Starts the Rust client (single player runs on the integrated server; docs\SANDBOX.md says what replaced the old sandbox).
+rem The game folder stays run\sandbox so that the worlds saved there are still found.
 rem Needs: target\release\mc-client.exe (cargo build --release -p client --features perf-layer) and your own 1.6.4 client.jar.
 cd /d "%~dp0"
 if not exist "target\release\mc-client.exe" (

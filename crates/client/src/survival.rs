@@ -1,13 +1,11 @@
-//! Survival in the sandbox (D131): the walking body is the integrated server's player, so the server-side rules act on it -
-//! the fall damage `ServerPlayerEntity.handleFall` applies after each movement, hunger and exhaustion, the hazards of
-//! `baseTick`, death (the drops, the death message, the experience) and the respawn of `PlayerManager.respawn`. All of it
-//! is `mc_core` code that `oracle_walk`, `oracle_survival` and the hunger / eating oracles check; this module only wires a
-//! body to it the way the client runs one, and reads the numbers `GameGui.renderStatusBars` shows.
+//! The client's body (D131): its construction (`make_body`, `set_mode`, `place`) and the numbers `GameGui.renderStatusBars` shows
+//! (`Bars`). The rules that act on the body are `mc_core` code that `oracle_walk`, `oracle_survival` and the hunger / eating oracles
+//! check.
 
 use mc_core::entity::PlayerEntity;
-use mc_core::world::{WalkClient, WalkKeys, World};
+use mc_core::world::World;
 
-/// `GameMode.setAbilities` (the sandbox has the two modes the F4 key switches between).
+/// `GameMode.setAbilities`.
 pub fn set_mode(b: &mut PlayerEntity, creative: bool) {
     b.abilities.invulnerable = creative;
     b.abilities.allow_flying = creative;
@@ -39,59 +37,6 @@ pub fn place(b: &mut PlayerEntity, x: f64, feet: f64, z: f64, yaw: f32, pitch: f
     b.base.velocity_y = 0.0;
     b.base.velocity_z = 0.0;
     b.base.fall_distance = 0.0;
-}
-
-/// One tick of the body: the client's input and `PlayerEntity.tick` (`WalkClient::tick`: hunger, hazards, the item in use and
-/// the death ticks run in it), then what the server does with the movement the client sent: `handleFall(dy, onGround)`.
-/// A dead player has no input (`isMovementBlocked`).
-pub fn tick_body(w: &mut World, b: &mut PlayerEntity, walk: &mut WalkClient, keys: &WalkKeys) {
-    let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
-    // the server's tick of the player counts the spawn protection down
-    b.spawn_protection_ticks -= 1;
-    let y0 = b.base.y;
-    walk.tick(w, b, &keys);
-    let (dy, on_ground) = (b.base.y - y0, b.base.on_ground);
-    if b.living.health > 0.0 {
-        w.player_handle_fall(b, dy, on_ground);
-    }
-}
-
-/// `PlayerManager.respawn(player, 0, false)` for the dead `old`: a new player at the world's spawn point (its constructor's
-/// search), or at the bed it set (`bed_spawn_point`) when the bed is still there. The inventory was dropped on death and
-/// the experience is not carried over (`copyFrom(player, false)`). Returns the body, standing on the feet position found.
-pub fn respawn(w: &mut World, old: &PlayerEntity, creative: bool) -> Box<PlayerEntity> {
-    let spawn = w.spawn_point;
-    let mut b = make_body(w, &old.name, spawn, creative);
-    if let Some(pos) = old.spawn_point {
-        // PlayerEntity.loadSpawnPoint: the chunks around the bed are loaded
-        for (ax, az) in [(-3, -3), (3, -3), (-3, 3), (3, 3)] {
-            w.load_chunk((pos.0 + ax) >> 4, (pos.2 + az) >> 4);
-        }
-        let found = if w.get_block(pos.0, pos.1, pos.2) == 26 {
-            w.bed_spawn_point(pos.0, pos.1, pos.2, 0)
-        } else {
-            let m0 = w.get_material(pos.0, pos.1, pos.2).props();
-            let m1 = w.get_material(pos.0, pos.1 + 1, pos.2).props();
-            let free = |m: &mc_core::block::MaterialProps| !m.solid && !m.liquid;
-            if old.respawn_forced && free(m0) && free(m1) {
-                Some(pos)
-            } else {
-                None
-            }
-        };
-        if let Some(v) = found {
-            place(&mut b, (v.0 as f32 + 0.5f32) as f64, (v.1 as f32 + 0.1f32) as f64, (v.2 as f32 + 0.5f32) as f64, 0.0, 0.0);
-            b.spawn_point = Some(pos);
-            b.respawn_forced = old.respawn_forced;
-        }
-    }
-    // the spawn chunk is loaded; out of any block
-    w.load_chunk((b.base.x as i32) >> 4, (b.base.z as i32) >> 4);
-    while !w.collisions_empty(&b.base.shape.clone()) {
-        let (x, y, z) = (b.base.x, b.base.y + 1.0, b.base.z);
-        b.base.set_position(x, y, z);
-    }
-    b
 }
 
 /// What `GameGui.renderStatusBars` reads from the player.
@@ -153,8 +98,8 @@ pub fn blinks(invulnerable_timer: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_core::world::{WalkClient, WalkKeys};
     use mc_core::chunk::Chunk;
-    use mc_core::entity::Entity;
     use mc_core::item::ItemStack;
 
     /// A stone plateau (y 0..=63) over 3x3 chunks around the origin.
@@ -185,70 +130,15 @@ mod tests {
         b
     }
 
+    /// One tick of the body: the client's input and `PlayerEntity.tick` (what a server game's `tick_remote_body` runs in the middle).
+    fn tick_body(w: &mut World, b: &mut PlayerEntity, walk: &mut WalkClient, keys: &WalkKeys) {
+        walk.tick(w, b, keys);
+    }
+
     fn settle(w: &mut World, b: &mut PlayerEntity, walk: &mut WalkClient, n: usize) {
         for _ in 0..n {
             tick_body(w, b, walk, &WalkKeys::default());
         }
-    }
-
-    #[test]
-    fn falling_hurts_by_the_vanilla_damage() {
-        for (height, damage) in [(3.0, 0.0), (4.0, 1.0), (10.0, 7.0), (23.0, 19.0), (30.0, 20.0)] {
-            let mut w = plateau();
-            let mut b = body(&mut w, 64.0 + height);
-            let mut walk = WalkClient::default();
-            // (the health comes back by hunger regeneration 80 ticks after a hit: look at the landing)
-            let mut ticks = 0;
-            while !b.base.on_ground && b.living.health > 0.0 {
-                tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-                ticks += 1;
-                assert!(ticks < 120, "never landed");
-            }
-            assert_eq!(b.base.shape.min_y, 64.0);
-            assert_eq!(20.0 - b.living.health, damage, "a fall of {height} blocks");
-            if damage >= 20.0 {
-                assert!(b.living.health <= 0.0);
-            }
-        }
-    }
-
-    #[test]
-    fn a_creative_body_takes_no_fall_damage() {
-        let mut w = plateau();
-        let mut b = body(&mut w, 90.0);
-        set_mode(&mut b, true);
-        let mut walk = WalkClient::default();
-        settle(&mut w, &mut b, &mut walk, 200);
-        assert_eq!(b.living.health, 20.0);
-        assert_eq!(b.food_level, 20);
-    }
-
-    #[test]
-    fn sprinting_drains_the_food() {
-        let mut w = plateau();
-        let mut b = body(&mut w, 64.0);
-        b.saturation = 0.0;
-        let mut walk = WalkClient::default();
-        settle(&mut w, &mut b, &mut walk, 5);
-        let mut sprinted = 0.0f64;
-        for _ in 0..200 {
-            let (x, z) = (b.base.x, b.base.z);
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys { forward: true, sprint: true, ..Default::default() });
-            sprinted += ((b.base.x - x).powi(2) + (b.base.z - z).powi(2)).sqrt();
-        }
-        assert!(sprinted > 30.0, "ran {sprinted}");
-        assert!(b.food_level < 20, "food {} after {sprinted} blocks", b.food_level);
-        // 0.099999994 exhaustion per metre: 4 per food point (the movement statistics round to centimetres per tick)
-        let lost = (20 - b.food_level) as f64 * 4.0 + b.exhaustion as f64;
-        assert!((lost - sprinted * 0.1).abs() < sprinted * 0.02 + 0.5, "exhaustion {lost} for {sprinted} blocks");
-        // hunger is kept in creative
-        let mut c = body(&mut w, 64.0);
-        set_mode(&mut c, true);
-        let mut walk = WalkClient::default();
-        for _ in 0..100 {
-            tick_body(&mut w, &mut c, &mut walk, &WalkKeys { forward: true, sprint: true, ..Default::default() });
-        }
-        assert_eq!((c.food_level, c.exhaustion), (20, 0.0));
     }
 
     /// `InputClientPlayerEntity.getAdjustedMovementSpeed` (the FOV multiplier's target): 1 walking, 1.15 sprinting (the 0.3 modifier
@@ -284,85 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn drowning_hurts_after_the_breath_runs_out() {
-        let mut w = plateau();
-        for y in 64..=68 {
-            for x in 6..=10 {
-                for z in 6..=10 {
-                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
-                }
-            }
-        }
-        let mut b = body(&mut w, 64.0);
-        let mut walk = WalkClient::default();
-        // the breath is 300 on entering the water; at -20 (320 ticks later) DROWN 2 hurts and the breath is 0
-        let mut hurt_at = None;
-        for tick in 1..=400 {
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-            if hurt_at.is_none() && b.living.health < 20.0 {
-                hurt_at = Some(tick);
-            }
-        }
-        assert!(matches!(hurt_at, Some(t) if (319..=325).contains(&t)), "first drowning at {hurt_at:?}");
-        assert!(b.living.health <= 18.0);
-        assert!(b.living.breath <= 0 && b.living.breath > -20);
-    }
-
-    #[test]
-    fn eating_restores_food_and_uses_the_item_up() {
-        let mut w = plateau();
-        let mut b = body(&mut w, 64.0);
-        b.food_level = 10;
-        b.saturation = 0.0;
-        b.inventory.items[0] = Some(ItemStack::new(297, 2, 0));
-        b.selected_slot = 0;
-        assert!(w.player_start_eating(&mut b));
-        let mut walk = WalkClient::default();
-        for _ in 0..31 {
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-        }
-        assert_eq!(b.food_level, 10, "not yet");
-        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-        assert_eq!(b.food_level, 15, "bread restores 5");
-        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(1));
-        assert!(b.item_in_use.is_none());
-        // a full stomach does not eat
-        b.food_level = 20;
-        assert!(!w.player_start_eating(&mut b));
-    }
-
-    #[test]
-    fn death_drops_the_inventory_and_the_respawn_starts_over() {
-        let mut w = plateau();
-        let mut b = body(&mut w, 64.0);
-        b.inventory.items[0] = Some(ItemStack::new(4, 12, 0));
-        b.inventory.items[17] = Some(ItemStack::new(264, 3, 0));
-        b.inventory.armor[0] = Some(ItemStack::new(298, 1, 0));
-        b.xp_level = 5;
-        b.food_level = 7;
-        b.spawn_protection_ticks = 0;
-        let items = |w: &World| w.entities().filter(|e| matches!(e, Entity::Item(_))).count();
-        assert_eq!(items(&w), 0);
-        assert!(w.player_take_damage(&mut b, mc_core::world::mining::PlayerDamage::Fall, 30.0));
-        assert!(b.living.health <= 0.0);
-        assert_eq!(w.last_player_death, Some(("death.attack.fall", None)));
-        assert_eq!(items(&w), 3, "three stacks dropped");
-        assert!(b.inventory.items.iter().all(|s| s.is_none()) && b.inventory.armor.iter().all(|s| s.is_none()));
-        // 20 ticks later the experience drops: 35 points
-        let mut walk = WalkClient::default();
-        settle(&mut w, &mut b, &mut walk, 25);
-        let orbs: i32 = w.entities().filter_map(|e| if let Entity::XpOrb(o) = e { Some(o.xp) } else { None }).sum();
-        assert_eq!(orbs, 35);
-        // the respawn: a new player at the spawn point with nothing of the old one
-        let n = respawn(&mut w, &b, false);
-        assert_eq!((n.living.health, n.food_level, n.xp_level), (20.0, 20, 0));
-        assert!(n.inventory.items.iter().all(|s| s.is_none()));
-        assert!((n.base.x - 8.5).abs() <= 6.0 && (n.base.z - 8.5).abs() <= 6.0, "near the spawn point, at {} {}", n.base.x, n.base.z);
-        assert_eq!(n.spawn_protection_ticks, 60);
-        assert!(!n.abilities.invulnerable);
-    }
-
-    #[test]
     fn the_hearts_blink_for_the_first_ticks_after_a_hit() {
         // invulnerableTimer counts 20 down to 0: odd thirds (15..=17, 9..=11) from 10 up
         let blinking: Vec<i32> = (0..=20).filter(|&t| blinks(t)).collect();
@@ -379,60 +190,6 @@ mod tests {
         }
         assert_eq!(b.living.invulnerable_timer, 17);
         assert!(Bars::of(&b).blink);
-    }
-
-    /// D210: a standing body with its eyes (1.62 over the feet) in a water block two deep holds its breath: `isSubmergedIn(WATER)`
-    /// reads the eyes, not 1.62 over them.
-    #[test]
-    fn a_standing_body_in_two_blocks_of_water_loses_its_breath() {
-        let mut w = plateau();
-        for y in 64..=65 {
-            for x in 6..=10 {
-                for z in 6..=10 {
-                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
-                }
-            }
-        }
-        let mut b = body(&mut w, 64.0);
-        let mut walk = WalkClient::default();
-        for _ in 0..5 {
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-        }
-        assert!(b.living.breath < 300, "the breath is {}", b.living.breath);
-    }
-
-    /// D210: the sandbox body (`y` at the eyes, 1.62 above the feet) standing in a nether portal - 3 blocks of portal between
-    /// obsidian - is not in a wall: `Entity.isInWall` looks at the eyes, not 1.62 above them, so the obsidian lintel (3 blocks
-    /// over the feet) is out of reach of the eight points.
-    #[test]
-    fn standing_in_a_nether_portal_does_not_suffocate() {
-        let mut w = plateau();
-        // the frame in the xy plane at z 8: obsidian x 9..=12, y 64..=68 round the portal x 10..=11, y 65..=67
-        for x in 9..=12 {
-            for y in 64..=68 {
-                let inside = (10..=11).contains(&x) && (65..=67).contains(&y);
-                w.set_block_with_metadata(x, y, 8, if inside { 90 } else { 49 }, 0, 0);
-            }
-        }
-        // the body in the portal, its feet on the bottom row of obsidian
-        let mut b = body(&mut w, 65.0);
-        place(&mut b, 11.0, 65.0, 8.5, 0.0, 0.0);
-        let mut walk = WalkClient::default();
-        let eyes = b.base.y;
-        assert!((eyes - 66.62).abs() < 1e-5, "the eyes are at {eyes}");
-        for t in 0..70 {
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-            assert_eq!(b.living.health, 20.0, "tick {t}: suffocating in the portal");
-        }
-        // a stone block in the eyes' cell does suffocate
-        let mut w = plateau();
-        w.set_block_with_metadata(10, 66, 8, 1, 0, 0);
-        let mut b = body(&mut w, 65.0);
-        place(&mut b, 10.5, 65.0, 8.5, 0.0, 0.0);
-        for _ in 0..5 {
-            tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
-        }
-        assert!(b.living.health < 20.0, "stone at the eyes (66.62) is a wall");
     }
 
     /// `LivingEntity.tickPostDeath` of the client's own body: 20 ticks after the death the 20 `explode` puffs go up, in a world a game shows
