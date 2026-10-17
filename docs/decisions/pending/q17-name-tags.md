@@ -29,3 +29,5 @@ the render path has its own partial-tick ray. Not done: see below.
 - `isInvisibleTo(player)` for a player invisible but on the viewer's team (`showFriendlyInvisibles`): teams are not on the client.
 - The ender dragon's renderer returns before the tag (a named dragon shows none); the horse GUI model does not know
   `Minecraft.targetEntity` (a horse looked at when its screen opens would show its name behind the screen in vanilla).
+
+**Evidence.** `testpar -p client -p mc-core -p mc-server`: 1068 passed (GCP); client tests `name_target` (9), `entity_render` name tests (5), `net_client::name_tag_tests` (4); `SCREENS OK 5/5` (4 new scenes + ents_names, 0.000 %); clippy OK. Mutants (`tests/mutants/q17_name_tags.py`, 16, GCP `-n 1`, `-k name`): 16 KILLED. `Game::name_target` / the `show` gate in `render_living` are covered by the GPU scenes only.
