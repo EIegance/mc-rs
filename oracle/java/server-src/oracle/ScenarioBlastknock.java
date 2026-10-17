@@ -47,7 +47,11 @@ final class ScenarioBlastknock extends ScenarioTntcarts {
     void before(Ctx c) throws Exception {
         begin(c);
         int i = c.i;
-        if (i == 1) rnd = new Random(seed());
+        if (i == 1) {
+            rnd = new Random(seed());
+            PotionUtil.pinItemRandom(c, 2017L);
+            D197.pinEnchantRandom(c, 20171L);
+        }
         if (i == 2) {
             stage(c);
             fill(c, px - 12, py, pz - 12, px + 14, py + 10, pz + 12, 0);

@@ -211,6 +211,8 @@ class ScenarioTntcarts extends EdgeBase {
         int i = c.i;
         if (i == 1) {
             rnd = new Random(seed());
+            PotionUtil.pinItemRandom(c, 2017L + seed());
+            D197.pinEnchantRandom(c, 20171L + seed());
             if (night()) {
                 c.world.getData().setTimeOfDay(15000L);
                 c.lines.add("wtime i:1 l:15000");
