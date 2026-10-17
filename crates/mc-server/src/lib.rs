@@ -1151,6 +1151,18 @@ impl Server {
         })
     }
 
+    /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
+    /// to [`mc_core::world::SIMULATION_DISTANCE_RANGE`]; returns the value used. Call after the dimensions exist. 7 is vanilla.
+    pub fn set_simulation_distance(&mut self, n: i32) -> i32 {
+        let range = mc_core::world::SIMULATION_DISTANCE_RANGE;
+        let n = n.clamp(*range.start(), *range.end());
+        self.world.simulation_distance = n;
+        for o in self.net().others.iter_mut() {
+            o.world.simulation_distance = n;
+        }
+        n
+    }
+
     /// Makes the Nether (`new ServerWorld(.., -1)`): its chunk source from the world seed, and the Randoms vanilla leaves
     /// unseeded (`World.random`, `randomTickLCG`, `ambientSoundCooldown`; the oracle pins them, a live server picks them).
     /// The overworld must be in the slot.

@@ -109,9 +109,11 @@ impl World {
         for i in 0..self.players.len() {
             let (px, _, pz) = self.players[i];
             let (cx, cz) = (floor_d(px / 16.0), floor_d(pz / 16.0));
-            for dx in -8..=8 {
-                for dz in -8..=8 {
-                    let edge = dx == -8 || dx == 8 || dz == -8 || dz == 8;
+            // (the literal 8 of `NaturalSpawner.tick`: the ticking radius 7 plus the edge ring; see `World::simulation_distance`)
+            let r = self.simulation_distance + 1;
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    let edge = dx == -r || dx == r || dz == -r || dz == r;
                     let (x, z) = (dx + cx, dz + cz);
                     let identity = match &self.spawn_identity_override {
                         Some(m) => m.get(&(x, z)).copied().unwrap_or(0),

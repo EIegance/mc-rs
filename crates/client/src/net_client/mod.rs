@@ -1249,6 +1249,7 @@ mod tests {
             spawn_animals: false,
             pvp: true,
             view_distance: 3,
+            simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,

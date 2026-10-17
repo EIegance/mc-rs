@@ -1,5 +1,5 @@
 //! A server the original 1.6.4 client can join:
-//! `mc_serve [--world DIR] [--host H] [--port P] [--seed N] [--view D] [--max N] [--motd TEXT] [--op NAME]... [--files DIR] [--jar FILE]`.
+//! `mc_serve [--world DIR] [--host H] [--port P] [--seed N] [--view D] [--simulation-distance N] [--max N] [--motd TEXT] [--op NAME]... [--files DIR] [--jar FILE]`.
 //! Offline accounts only (online-mode=false). The world lives in DIR (default `world-rs`): Anvil region files and
 //! level.dat, loaded when present, saved every 900 ticks and on `save-all` / `stop` (typed on the console, which takes every
 //! vanilla command: `op NAME`, `give`, `gamemode`, `time set day`, ...; operators also type them in chat, with a slash).
@@ -32,6 +32,7 @@ fn main() {
     let mut seed_arg: Option<i64> = None;
     let mut port_arg: Option<u16> = None;
     let mut view_arg: Option<i32> = None;
+    let mut simulation_arg: Option<i32> = None;
     let mut max_arg: Option<i32> = None;
     let mut spawn_protection_arg: Option<i32> = None;
     let mut motd_arg: Option<String> = None;
@@ -49,6 +50,7 @@ fn main() {
             "--seed" => seed_arg = Some(v().parse().expect("a number")),
             "--port" => port_arg = Some(v().parse().expect("a port")),
             "--view" => view_arg = Some(v().parse().expect("a number")),
+            "--simulation-distance" => simulation_arg = Some(v().parse().expect("a number")),
             "--max" => max_arg = Some(v().parse().expect("a number")),
             "--spawn-protection" => spawn_protection_arg = Some(v().parse().expect("a number")),
             "--motd" => motd_arg = Some(v()),
@@ -96,6 +98,14 @@ fn main() {
         })
     });
     let view = view_arg.unwrap_or(s.view_distance);
+    // the extension (D1): the flag, else `simulation-distance` of server.properties, else vanilla's 7
+    let simulation = simulation_arg.or(s.simulation_distance).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
+    if !mc_core::world::SIMULATION_DISTANCE_RANGE.contains(&simulation) {
+        eprintln!("simulation-distance={simulation} is outside {:?}: using the nearest value", mc_core::world::SIMULATION_DISTANCE_RANGE);
+    }
+    if simulation != mc_core::world::VANILLA_SIMULATION_DISTANCE {
+        eprintln!("**** simulation-distance={simulation} is an extension (vanilla 1.6.4 ticks and spawns within 7 / 8 chunks of a player).");
+    }
     let max = max_arg.unwrap_or(s.max_players);
     let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
     let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
@@ -129,6 +139,7 @@ fn main() {
         spawn_animals: s.spawn_animals,
         pvp: s.pvp,
         view_distance: view,
+        simulation_distance: simulation,
         max_players: max,
         spawn_protection,
         allow_flight,

@@ -203,6 +203,11 @@ impl Layout {
             // never leaks into an instance
             let occlusion = if settings.occlusion_culling { "on" } else { "off" };
             cmd.args(["--occlusion-culling", occlusion]).env("MC_OCCLUSION_CULLING", if settings.occlusion_culling { "1" } else { "0" });
+            // the integrated server's simulation and view distance (D1): always set (7 and 10 are vanilla), so the launcher's own
+            // environment never leaks into an instance
+            let sim = settings.simulation_distance.clamp(*SIMULATION_DISTANCE_RANGE.start(), *SIMULATION_DISTANCE_RANGE.end());
+            let view = settings.server_view_distance.clamp(*SERVER_VIEW_DISTANCE_RANGE.start(), *SERVER_VIEW_DISTANCE_RANGE.end());
+            cmd.env("MC_SIMULATION_DISTANCE", sim.to_string()).env("MC_INTEGRATED_VIEW", view.to_string());
             apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
@@ -390,7 +395,21 @@ pub struct Settings {
     /// The Rust client's occlusion culling (`--occlusion-culling on|off`, `MC_OCCLUSION_CULLING`): entities and block entities that lie wholly
     /// behind terrain the frame draws are not drawn. Changes no pixel; on by default.
     pub occlusion_culling: bool,
+    /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
+    /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
+    /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
+    pub simulation_distance: u32,
+    /// The single-player server's view distance in chunks (`MC_INTEGRATED_VIEW`): which chunks are sent to the player. 10 = vanilla
+    /// (`IntegratedPlayerManager`; the client's render distance option is separate), 3..=15.
+    pub server_view_distance: u32,
 }
+
+/// The accepted simulation distances, and vanilla's.
+pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 1..=15;
+pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
+/// The accepted single-player view distances, and vanilla's.
+pub const SERVER_VIEW_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 3..=15;
+pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 
 /// The range of the entity render distance slider, in percent.
 pub const ENTITY_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 100..=400;
@@ -419,6 +438,8 @@ impl Default for Settings {
             ctrl_sprint: false,
             entity_distance_percent: 100,
             occlusion_culling: true,
+            simulation_distance: VANILLA_SIMULATION_DISTANCE,
+            server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
         }
     }
 }
@@ -671,6 +692,34 @@ mod tests {
         let s = Settings { occlusion_culling: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.occlusion_culling);
+    }
+
+    #[test]
+    fn the_integrated_servers_distances_default_to_vanilla_and_reach_the_rust_client() {
+        // a launcher.json from before the settings loads as vanilla
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!((old.simulation_distance, old.server_view_distance), (7, 10));
+        let layout = scratch_layout("sim-distance");
+        let cmd = layout.client_command(Build::Rust, &Settings::default(), None, None).expect("command");
+        assert_eq!(env_of(&cmd, "MC_SIMULATION_DISTANCE"), vec![Some(std::ffi::OsString::from("7"))]);
+        assert_eq!(env_of(&cmd, "MC_INTEGRATED_VIEW"), vec![Some(std::ffi::OsString::from("10"))]);
+        let settings = Settings { simulation_distance: 3, server_view_distance: 14, ..Settings::default() };
+        let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+        assert_eq!(env_of(&cmd, "MC_SIMULATION_DISTANCE"), vec![Some(std::ffi::OsString::from("3"))]);
+        assert_eq!(env_of(&cmd, "MC_INTEGRATED_VIEW"), vec![Some(std::ffi::OsString::from("14"))]);
+        // out of range values are clamped (a hand-edited launcher.json)
+        let settings = Settings { simulation_distance: 0, server_view_distance: 99, ..Settings::default() };
+        let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+        assert_eq!(env_of(&cmd, "MC_SIMULATION_DISTANCE"), vec![Some(std::ffi::OsString::from("1"))]);
+        assert_eq!(env_of(&cmd, "MC_INTEGRATED_VIEW"), vec![Some(std::ffi::OsString::from("15"))]);
+        // the Java builds know neither
+        let java = layout.client_command(Build::Original, &settings, None, None).expect("java command");
+        assert!(env_of(&java, "MC_SIMULATION_DISTANCE").is_empty() && env_of(&java, "MC_INTEGRATED_VIEW").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+        // and they survive a save and a load
+        let s = Settings { simulation_distance: 12, server_view_distance: 5, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!((back.simulation_distance, back.server_view_distance), (12, 5));
     }
 
     #[test]

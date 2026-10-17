@@ -157,11 +157,13 @@ impl World {
     /// `World.purgeTickingChunks` + `ServerWorld.tickChunks`.
     fn tick_chunks(&mut self) {
         self.ticking_chunks.clear();
+        // (the literal 7 of `purgeTickingChunks`; the extension `simulation-distance` replaces it, vanilla is 7)
+        let radius = self.simulation_distance;
         for i in 0..self.players.len() {
             let (px, _, pz) = self.players[i];
             let (cx, cz) = ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32);
-            for dx in -7..=7 {
-                for dz in -7..=7 {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
                     let (x, z) = (dx + cx, dz + cz);
                     let identity = match &self.identity_override {
                         Some(m) => *m.get(&(x, z)).expect("identity hash of a ticking chunk"),

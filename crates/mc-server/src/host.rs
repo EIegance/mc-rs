@@ -39,6 +39,9 @@ pub struct HostConfig {
     pub spawn_animals: bool,
     pub pvp: bool,
     pub view_distance: i32,
+    /// The extension `simulation-distance` (D1): the chunk radius of random ticks around a player, the spawner's one less than its
+    /// radius. [`mc_core::world::VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; applied to the three dimensions.
+    pub simulation_distance: i32,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -164,6 +167,7 @@ impl Host {
         // the End: likewise (its chunks under DIM1)
         server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
         server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
+        server.set_simulation_distance(cfg.simulation_distance);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -535,6 +539,7 @@ mod tests {
             spawn_animals: true,
             pvp: false,
             view_distance: 4,
+            simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,
@@ -572,6 +577,27 @@ mod tests {
         assert_eq!(host.server.net().default_game_mode, 1);
         assert!(host.server.with_nether(|w| w.storage.is_some()));
         assert!(host.server.with_end(|w| w.storage.is_some()));
+    }
+
+    fn distances(host: &mut Host) -> (i32, i32, i32) {
+        let o = host.server.world.simulation_distance;
+        (o, host.server.with_nether(|w| w.simulation_distance), host.server.with_end(|w| w.simulation_distance))
+    }
+
+    #[test]
+    fn the_simulation_distance_is_vanilla_by_default_and_reaches_all_three_dimensions() {
+        let tmp = Temp::new("simdist-default");
+        let mut host = open(&tmp.0);
+        assert_eq!(distances(&mut host), (7, 7, 7), "vanilla: random ticks within 7 chunks, spawns within 8");
+        let tmp = Temp::new("simdist-set");
+        let mut cfg = config(&tmp.0);
+        cfg.simulation_distance = 3;
+        let mut host = Host::open(cfg, |_, _| {}).expect("the world opens");
+        assert_eq!(distances(&mut host), (3, 3, 3));
+        // out of range: the nearest accepted value
+        assert_eq!(host.server.set_simulation_distance(0), 1);
+        assert_eq!(host.server.set_simulation_distance(99), 15);
+        assert_eq!(distances(&mut host), (15, 15, 15));
     }
 
     #[test]

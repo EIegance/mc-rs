@@ -1,0 +1,80 @@
+//! The extension `simulation-distance` (D1): the chunk radius around a player whose chunks get random ticks
+//! (`World.purgeTickingChunks`, vanilla's literal 7) and, one more, the natural spawner's square (`NaturalSpawner.tick`, the
+//! literal 8: the same square plus its edge ring). The default is vanilla (7 / 8).
+
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::world::{ChunkSource, World, SIMULATION_DISTANCE_RANGE, VANILLA_SIMULATION_DISTANCE};
+
+fn world(simulation_distance: Option<i32>) -> World {
+    let mut w = World::new(true);
+    w.source = Some(Box::new(ChunkSource::new(3, WorldGeneratorType::Default, false)));
+    if let Some(n) = simulation_distance {
+        w.simulation_distance = n;
+    }
+    w
+}
+
+fn square(cx: i32, cz: i32, r: i32) -> std::collections::BTreeSet<(i32, i32)> {
+    (cx - r..=cx + r).flat_map(|x| (cz - r..=cz + r).map(move |z| (x, z))).collect()
+}
+
+fn ticking(w: &World) -> std::collections::BTreeSet<(i32, i32)> {
+    let v = w.ticking_chunk_order();
+    let set: std::collections::BTreeSet<_> = v.iter().copied().collect();
+    assert_eq!(v.len(), set.len(), "every ticking chunk once");
+    set
+}
+
+fn spawn_chunks(w: &World) -> usize {
+    w.mem_counts().iter().find(|(k, _)| *k == "spawn_chunks").expect("counted").1
+}
+
+#[test]
+fn the_default_is_vanilla_7() {
+    assert_eq!(VANILLA_SIMULATION_DISTANCE, 7);
+    assert_eq!(World::new(true).simulation_distance, 7);
+    assert_eq!(*SIMULATION_DISTANCE_RANGE.start(), 1);
+}
+
+#[test]
+fn a_changed_value_changes_the_ticking_and_spawning_squares() {
+    // the player stands in chunk (0, 0) (block 8, 8); one tick of the sandbox builds both sets
+    for n in [1, 2, 4] {
+        let mut w = world(Some(n));
+        w.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        assert_eq!(ticking(&w), square(0, 0, n), "simulation-distance {n}: random ticks in {} x {} chunks", 2 * n + 1, 2 * n + 1);
+        // the spawner: the ticking square plus its edge ring
+        let side = 2 * (n + 1) + 1;
+        assert_eq!(spawn_chunks(&w), (side * side) as usize, "simulation-distance {n}: spawner chunks");
+    }
+}
+
+#[test]
+fn the_squares_follow_the_player_and_union_over_players() {
+    let mut w = world(Some(2));
+    // (-20, 40) is chunk (-2, 2); (200, 5) is chunk (12, 0)
+    w.tick_sandbox(vec![(-20.0, 64.0, 40.0), (200.0, 64.0, 5.0)]);
+    let want: std::collections::BTreeSet<_> = square(-2, 2, 2).union(&square(12, 0, 2)).copied().collect();
+    assert_eq!(ticking(&w), want);
+    assert_eq!(spawn_chunks(&w), 2 * 49, "two disjoint 7 x 7 spawner squares");
+}
+
+#[test]
+fn the_vanilla_value_ticks_the_15_x_15_square() {
+    let mut w = world(None);
+    w.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+    assert_eq!(ticking(&w), square(0, 0, 7));
+    assert_eq!(ticking(&w).len(), 225, "vanilla: 15 x 15 chunks");
+    assert_eq!(spawn_chunks(&w), 17 * 17, "vanilla: 17 x 17 chunks, the outer ring only marked");
+}
+
+#[test]
+fn an_explicit_7_is_the_default() {
+    let (mut a, mut b) = (world(None), world(Some(7)));
+    for _ in 0..2 {
+        a.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        b.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+        assert_eq!(a.ticking_chunk_order(), b.ticking_chunk_order());
+    }
+    assert_eq!(a.entity_order.len(), b.entity_order.len());
+}

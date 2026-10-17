@@ -68,13 +68,18 @@ impl Integrated {
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
 /// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, the base spawn
 /// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
-/// the spawn; see [`HostConfig::integrated`]). `MC_INTEGRATED_VIEW` (test runs, not vanilla) lowers the view distance.
+/// the spawn; see [`HostConfig::integrated`]). `MC_INTEGRATED_VIEW` (test runs and the launcher's "Server view distance"; not vanilla
+/// below or above 10) sets the view distance (3..=15); `MC_SIMULATION_DISTANCE` (the launcher's "Simulation distance"; D1, an
+/// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more).
 fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostConfig {
-    let view = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let view: i32 = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let simulation: i32 = std::env::var("MC_SIMULATION_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
     HostConfig {
         seed: level.seed,
         generate_structures: level.map_features,
-        view_distance: view,
+        // (`ChunkMap::new` asserts 3..=15; the host clamps the simulation distance itself)
+        view_distance: view.clamp(3, 15),
+        simulation_distance: simulation,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }
 }
