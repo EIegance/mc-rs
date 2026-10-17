@@ -97,6 +97,37 @@ impl World {
         ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
     }
 
+    /// `Entity.baseTick`'s sprint particle: an entity that is sprinting and was not in the water at the end of the last tick adds a
+    /// fragment of the block under its feet (`tilecrack_<id>_<metadata>`), two `nextFloat` of its own Random for x and z, thrown up
+    /// and back against the velocity. Nothing over air. (A server world draws the same two floats and shows nothing.)
+    pub fn sprint_particle(&mut self, e: &EntityBase, in_water: bool, random: &mc_jvm::JavaRandom) -> Option<ClientParticle> {
+        if !e.sprinting || in_water {
+            return None;
+        }
+        let (bx, by, bz) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+        let id = self.get_block(bx, by, bz);
+        if id <= 0 {
+            return None;
+        }
+        let meta = self.get_block_metadata(bx, by, bz);
+        let x = e.x + (random.next_float() as f64 - 0.5) * e.width as f64;
+        let z = e.z + (random.next_float() as f64 - 0.5) * e.width as f64;
+        Some(ClientParticle { name: format!("tilecrack_{id}_{meta}").into(), pos: (x, e.shape.min_y + 0.1, z), vel: (-e.velocity_x * 4.0, 1.5, -e.velocity_z * 4.0) })
+    }
+
+    /// `Entity.baseTick` of another player on a client (`RemoteClientPlayerEntity`): the sprint particle, then the water (`inWater`, the
+    /// splash on entering it). The rest of its tick is the caller's.
+    pub fn client_player_base_tick(&mut self, p: &mut crate::entity::PlayerEntity) -> ClientOut {
+        self.remote_mob_move = true;
+        if let Some(cp) = self.sprint_particle(&p.base, p.living.in_water, &p.living.random) {
+            self.remote_particles.push(cp);
+        }
+        self.living_check_water_pub(&mut p.base, &mut p.living);
+        p.base.first_tick = false;
+        self.remote_mob_move = false;
+        ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
+    }
+
     /// `BatEntity.tick` on a client: the physics of any mob (the bat steers by the server's velocity packets), then a roosting bat is
     /// held under its ceiling and a flying one slows its fall.
     pub fn client_bat_tick(&mut self, b: &mut BatEntity, lerped: bool) -> ClientOut {
@@ -215,7 +246,10 @@ impl World {
             c.living.body_yaw = c.base.yaw;
         }
         let was_on_ground = c.base.on_ground;
-        // Entity.baseTick: the water (and the flow's push) decides how the mob moves
+        // Entity.baseTick: the sprint particle, then the water (and the flow's push) decides how the mob moves
+        if let Some(cp) = self.sprint_particle(&c.base, c.living.in_water, &c.living.random) {
+            self.remote_particles.push(cp);
+        }
         self.living_check_water_pub(&mut c.base, &mut c.living);
         // (the end of `Entity.baseTick`)
         c.base.first_tick = false;

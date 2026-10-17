@@ -808,13 +808,10 @@ impl World {
                 }
             }
             e.removed = true;
-            for _ in 0..20 {
-                l.random.next_gaussian();
-                l.random.next_gaussian();
-                l.random.next_gaussian();
-                l.random.next_float();
-                l.random.next_float();
-                l.random.next_float();
+            // the 20 `explode` puffs of the body going (a client shows them: the sandbox's own world, a server's client)
+            let puffs = super::client_ticks::death_puffs((e.x, e.y, e.z), e.width, e.height, &l.random);
+            if self.log_client_particles || self.is_multiplayer {
+                self.client_particles.extend(puffs);
             }
         }
     }

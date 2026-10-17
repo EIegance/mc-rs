@@ -21,6 +21,23 @@ fn part(name: &'static str, pos: (f64, f64, f64), vel: (f64, f64, f64)) -> Clien
     ClientParticle { name: name.into(), pos, vel }
 }
 
+/// `LivingEntity.tickPostDeath`'s 20 `explode` puffs of the body going (the 20th tick of its death): three gaussians for the velocity
+/// (0.02 each), then three floats for the place in the box, per puff, drawn from the entity's own Random.
+pub fn death_puffs(pos: (f64, f64, f64), width: f32, height: f32, random: &mc_jvm::JavaRandom) -> Vec<ClientParticle> {
+    let mut out = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let vx = random.next_gaussian() * 0.02;
+        let vy = random.next_gaussian() * 0.02;
+        let vz = random.next_gaussian() * 0.02;
+        // (`this.x + nextFloat() * width * 2.0F - width`: the float product is added to the double, then the width is taken off)
+        let px = (pos.0 + (random.next_float() * width * 2.0f32) as f64) - width as f64;
+        let py = pos.1 + (random.next_float() * height) as f64;
+        let pz = (pos.2 + (random.next_float() * width * 2.0f32) as f64) - width as f64;
+        out.push(part("explode", (px, py, pz), (vx, vy, vz)));
+    }
+    out
+}
+
 impl World {
     /// `entity.tick()` on a client for the projectile kinds (nothing for the rest). `others` are the other entities of the
     /// client: their ids and boxes, those that `hasCollision()` (what an arrow can hit).

@@ -19,6 +19,8 @@ pub mod scene;
 #[cfg(test)]
 mod emitter_tests;
 #[cfg(test)]
+mod event_tests;
+#[cfg(test)]
 mod sound_tests;
 
 use crate::atlas::Atlas;
@@ -507,13 +509,13 @@ impl ParticleManager {
                         (b.x, b.y, b.z, b.width, b.height)
                     });
                     if let Some((x, y, z, width, height)) = target {
-                        if !self.entity_status(w, status, x, y, z, width, height) && status != 2 {
+                        if !self.entity_status(w, status, x, y, z, width, height) && status != 2 && status != 3 {
                             report_once(&mut self.reported, &format!("entity status {status}"));
                         }
                     }
                 }
-                // NoteBlock.onBlockEvent: the note's pitch as the particle's x velocity
-                EntityEvent::BlockEvent { x, y, z, block: 25, kind: 0, data } => {
+                // NoteBlock.doEvent: the note's pitch as the particle's x velocity, whatever the instrument (`type`)
+                EntityEvent::BlockEvent { x, y, z, block: 25, data, .. } => {
                     self.try_add(w, "note", x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, data as f64 / 24.0, 0.0, 0.0);
                 }
                 _ => {}
