@@ -19,6 +19,9 @@ Usage:
   --no-doc        skip the doc tests
   --list          print the jobs and exit
   --fail-fast     start no new test after the first failure (mutation testing)
+  --repeat N      run every selected test N times (flaky-test hunts: with -k and a high -j it makes the load; each run
+                  is its own process and log, named `<test>#<i>`; the timings file is left alone)
+  --env K=V       an environment variable for the test processes (repeatable; e.g. MC_HOST_CLOCK_SEED=<n> replays a run)
   --nice          below-normal CPU priority (background runs: verify.py and mutate.py always use it)
   --report FILE   write the JSON report there (default: <target-dir>/testpar/report.json)
   --show-builds   print cargo's "Compiling <crate>" lines (mutate.py uses it to check that a mutant was rebuilt)
@@ -226,6 +229,8 @@ def main(argv):
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--nice", action="store_true")
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--report")
     ap.add_argument("--features", action="append", default=[])
     ap.add_argument("--show-builds", action="store_true", help="print cargo's Compiling lines (mutate.py)")
@@ -240,6 +245,9 @@ def main(argv):
         a.target_dir = str(root / "target" / ("features-" + "-".join(f.replace("/", "_") for f in sorted(a.features))))
     target = Path(a.target_dir) if a.target_dir else root / "target"
     env = cargo_env()
+    for kv in a.env:
+        k, _, v = kv.partition("=")
+        env[k] = v
     out_root = target / "testpar"
     out_root.mkdir(parents=True, exist_ok=True)
     timing_file = out_root / "timings.json"
@@ -261,6 +269,8 @@ def main(argv):
                 jobs.append({"profile": prof, "name": full, "exe": exe, "test": name})
         if not a.no_doc and not a.k:
             jobs.append({"profile": prof, "name": f"doctests ({prof})", "doc": True})
+    if a.repeat > 1:
+        jobs = [dict(j, name=f"{j['name']}#{i}") for i in range(a.repeat) for j in jobs]
     t_built = time.time()
     key = lambda j: f"{j['profile']}:{j['name']}"  # noqa: E731
     # longest first (unknown ones count as long: they may be new oracle tests)
@@ -314,9 +324,10 @@ def main(argv):
         list(ex.map(run, jobs))
     t_end = time.time()
 
-    for r in results:
-        timings[f"{r['profile']}:{r['name']}"] = {"secs": r["secs"], "peak_mb": r["peak_mb"]}
-    timing_file.write_text(json.dumps(timings, indent=1, sort_keys=True))
+    if a.repeat == 1:
+        for r in results:
+            timings[f"{r['profile']}:{r['name']}"] = {"secs": r["secs"], "peak_mb": r["peak_mb"]}
+        timing_file.write_text(json.dumps(timings, indent=1, sort_keys=True))
     failed = [r for r in results if not r["ok"]]
     for r in failed:
         tail = Path(r["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]

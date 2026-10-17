@@ -477,6 +477,22 @@ def main(argv):
                     drop_matching_rerun(w, futs[(w, 0)].result(), futs[(w, 1)].result())
         for (w, which), f in futs.items():
             (first if which == 0 else second)[golden_name(w)] = f.result()
+        # A few suites differ between two runs now and then (S15: worldnight, 3 of 24 runs under 12 JVMs on 20 cores; the divergence starts
+        # at tick ~5505 with the identity hashes of the ticking chunks going to other positions - a thread of the original racing the
+        # probe for System.identityHashCode). The machine-independent outcome is the common one (the GCP and Oracle VMs agree on it), so
+        # a suite whose two runs differ is captured again, up to 3 times, before the capture is called non-deterministic.
+        for attempt in range(1, 4):
+            again = [w for w in todo if first[golden_name(w)] != second.get(golden_name(w))]
+            if not again:
+                break
+            log(f"{again}: the two runs differ; capturing them again ({attempt}/3)")
+            with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+                futs = {(w, which): ex.submit(capture_world, ccp if WORLDS[w].get("client") else scp, GOLDEN if which == 0 else BUILD / "rerun", w)
+                        for w in again for which in (0, 1)}
+                for (w, which), f in futs.items():
+                    (first if which == 0 else second)[golden_name(w)] = f.result()
+            for w in again:
+                drop_matching_rerun(w, first[golden_name(w)], second[golden_name(w)])
     bad = [n for n in first if first[n] != second.get(n)]
     if bad:
         raise SystemExit(f"NON-DETERMINISTIC golden output: {bad}")

@@ -1062,11 +1062,10 @@ mod tests {
         }
         let mut world = World::new(true);
         let mut events = Vec::new();
-        for _ in 0..200 {
+        // (a deadline, not a count of 10 ms rounds: a loaded machine can starve this thread for seconds)
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while events.len() < 4 && std::time::Instant::now() < give_up {
             events.extend(remote.tick(&mut world));
-            if events.len() >= 4 {
-                break;
-            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let actions = events.iter().filter(|e| matches!(e, Event::BlockAction { .. })).count();
@@ -1094,11 +1093,9 @@ mod tests {
         peer.write_all(&out.buf).unwrap();
         let mut world = World::new(true);
         let mut events = Vec::new();
-        for _ in 0..200 {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while events.is_empty() && std::time::Instant::now() < give_up {
             events.extend(remote.tick(&mut world));
-            if !events.is_empty() {
-                break;
-            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(matches!(events.as_slice(), [Event::OpenSignEditor { action: 0, x: -12, y: 64, z: 7 }]), "{events:?}");
@@ -1116,15 +1113,18 @@ mod tests {
             want.extend_from_slice(&(u.len() as i16).to_be_bytes());
             u.iter().for_each(|c| want.extend_from_slice(&c.to_be_bytes()));
         }
-        // (what the peer gets after the handshake the connection sent first)
-        peer.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+        // (what the peer gets after the handshake the connection sent first; read until the packet is in, not for a quiet 300 ms)
+        peer.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
         let mut got = Vec::new();
         let mut buf = [0u8; 256];
-        while let Ok(n) = peer.read(&mut buf) {
-            if n == 0 {
-                break;
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !got.ends_with(&want) && std::time::Instant::now() < give_up {
+            remote.flush();
+            match peer.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(_) => {}
             }
-            got.extend_from_slice(&buf[..n]);
         }
         assert!(got.ends_with(&want), "{got:?}");
     }
@@ -1281,7 +1281,7 @@ mod tests {
         assert_eq!((info.dimension, info.game_mode, info.difficulty, info.max_players), (0, 0, 2, 8));
         assert!(remote.log.iter().any(|l| l.starts_with("logged in:")), "the login was noted: {:?}", remote.log);
         // the position packet and the chunks, then a chat line that comes back as the server's `chat.type.text`
-        let mut world = World::new(true);
+        let mut world = live_client_world();
         let (mut chat, mut position) = (false, false);
         remote.send_chat("hello through the pipe");
         while !(position && chat) {
@@ -1449,7 +1449,7 @@ mod tests {
             }
         }
         server.host.server.net().cheats = true;
-        let mut world = World::new(true);
+        let mut world = live_client_world();
         let mut events = Vec::new();
         // (the server's player ticks with the client's movement packets: the client stands where the server put it)
         let mut at = None;
@@ -1524,7 +1524,7 @@ mod tests {
         }
         // `MinecraftServer.stop()` from outside (not the owner leaving): `shutdown()` kicks everyone
         pipe.request_stop();
-        let mut world = World::new(true);
+        let mut world = live_client_world();
         let failure = loop {
             assert!(Instant::now() < give_up, "no failure: {:?}", remote.log);
             let found = remote.tick(&mut world).into_iter().find_map(|e| if let Event::Disconnected(f) = e { Some(f) } else { None });
@@ -1572,7 +1572,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
-        let mut world = World::new(true);
+        let mut world = live_client_world();
         let mut logged_in = false;
         let failure = loop {
             assert!(Instant::now() < give_up, "no failure: {:?}", remote.log);
@@ -1700,6 +1700,15 @@ mod tests {
         fn chunk_under_the_body(&self) -> bool {
             self.world.chunk((self.eye.0.floor() as i32) >> 4, (self.eye.2.floor() as i32) >> 4).is_some()
         }
+    }
+
+    /// The client's world against a live server: a block read from a chunk that has not arrived (a mob the server tracks beyond the chunks
+    /// sent walks there) is air - `EmptyChunk`, as in `client_world` - instead of the panic of a world with no chunk source (the effect
+    /// test failed that way on 1 clock seed in about 1200).
+    fn live_client_world() -> World {
+        let mut w = World::new(true);
+        w.empty_for_missing = true;
+        w
     }
 
     /// The integrated server with the player logged in and its chunks around it, and the client of the above.

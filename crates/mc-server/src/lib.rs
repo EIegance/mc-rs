@@ -201,6 +201,9 @@ pub struct Net {
     pub test_panic_packet: Option<u8>,
     /// Test hook (crash safety): the server tick with this number panics.
     pub test_panic_tick: Option<i32>,
+    /// Test hook (crash safety): the first server tick with this number or a later one at which a player is logged in panics (a test
+    /// that logs a player in over a real socket cannot know how many ticks a loaded machine needs for it).
+    pub test_panic_tick_with_player: Option<i32>,
     /// The next connection number.
     pub next_conn: u32,
     /// The integrated server's `ServerPlayNetworkHandler.onDisconnect` calls (a memory connection that ended): the names, kept
@@ -328,6 +331,7 @@ impl Net {
             pending_console: Vec::new(),
             test_panic_packet: None,
             test_panic_tick: None,
+            test_panic_tick_with_player: None,
             next_conn: 1,
             connection_losses: Vec::new(),
             track_connection_losses: false,
@@ -1374,6 +1378,9 @@ impl Server {
             net.ticks += 1;
             if net.test_panic_tick == Some(net.ticks) {
                 panic!("crash-safety test: the tick {} panics", net.ticks);
+            }
+            if net.test_panic_tick_with_player.is_some_and(|n| net.ticks >= n) && !net.players.is_empty() {
+                panic!("crash-safety test: the tick {} with a player panics", net.ticks);
             }
             if net.ticks % 20 == 0 {
                 // the time sync goes to the world's own players (`sendPacket(pkt, dimension)`)
