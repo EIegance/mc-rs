@@ -1,0 +1,26 @@
+C = 'crates/client/src/entity_cull.rs'
+L = 'crates/launcher/src/game.rs'
+MUTS = [
+    (C, '        Entity::Arrow(_) => by_size(avg, 10.0),', '        Entity::Arrow(_) => by_size(avg, 1.0),'),
+    (C, '        Entity::Player(_) if remote => by_size(avg, 10.0),', '        Entity::Player(_) if remote => by_size(avg, 1.0),'),
+    (C, 'by_size(avg * 4.0, 1.0),', 'by_size(avg * 2.0, 1.0),'),
+    (C, '        Entity::Firework(_) => fixed(4096.0),', '        Entity::Firework(_) => fixed(1024.0),'),
+    (C, '            HangingKind::LeashKnot => fixed(1024.0),', '            HangingKind::LeashKnot => fixed(4096.0),'),
+    (C, '            HangingKind::ItemFrame { .. } => by_size(16.0, 1.0),', '            HangingKind::ItemFrame { .. } => by_size(avg, 1.0),'),
+    (C, '        let d = size * (64.0 * scaling) * factor;', '        let d = size * (64.0 * scaling);'),
+    (C, '        dist_sq < d * d\n', '        dist_sq <= d * d\n'),
+    (C, '    let fixed = |limit: f64| dist_sq < limit * factor * factor;', '    let fixed = |limit: f64| dist_sq < limit * factor;'),
+    (C, 'matches!(e, Entity::Bobber(_)) || matches!(e, Entity::PathMob(m) if m.kind == MobKind::EnderDragon)', 'matches!(e, Entity::Bobber(_)) && matches!(e, Entity::PathMob(m) if m.kind == MobKind::EnderDragon)'),
+    (C, '(self.own_id.is_some() && b.rider == self.own_id)', '(b.rider == self.own_id)'),
+    (C, '                drawn = self.visible(&shape);', '                drawn = true;'),
+    (C, '        mc_core::block_entity::BlockEntity::Beacon { .. } => 65536.0,', '        mc_core::block_entity::BlockEntity::Beacon { .. } => 4096.0,'),
+    (C, '    dist_sq < block_entity_limit(e) * factor * factor', '    dist_sq < block_entity_limit(e) * factor'),
+    (C, 'Ok(f) if f.is_finite() && f >= 1.0 => f.min(MAX_FACTOR),', 'Ok(f) if f.is_finite() && f >= 1.0 => f,'),
+    (C, 'Ok(f) if f.is_finite() && f >= 1.0 =>', 'Ok(f) if f.is_finite() && f >= 0.0 =>'),
+    (C, '    let Some(text) = arg.or(env) else { return 1.0 };', '    let Some(text) = env.or(arg) else { return 1.0 };'),
+    (L, '            cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);', '            cmd.env("MC_ENTITY_DISTANCE", &factor);'),
+    (L, '            cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);', '            cmd.args(["--entity-distance", &factor]);'),
+    (L, '    let text = format!("{}.{:02}", p / 100, p % 100);', '    let text = format!("{}.{:02}", p / 100, p % 10);'),
+    (L, '    let p = percent.clamp(*ENTITY_DISTANCE_RANGE.start(), *ENTITY_DISTANCE_RANGE.end());', '    let p = percent;'),
+    (L, '            entity_distance_percent: 100,', '            entity_distance_percent: 0,'),
+]
