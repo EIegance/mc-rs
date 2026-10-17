@@ -27,7 +27,7 @@ MUTS = [
     # a changed block removes the old block's entity only when the block is another one
     (B, '        if old != 0 && Self::is_block_entity_provider(old) && old != new {', '        if old != 0 && Self::is_block_entity_provider(old) {'),
     (B, '            if Self::is_block_entity_provider(new) {\n                self.client_clear_block_cache(x, y, z);', '            if Self::is_block_entity_provider(new) {\n                let _ = self.get_block_entity(x, y, z);'),
-    (B, '                c.shape_checked = false;\n            }\n        }\n    }', '                c.shape_checked = true;\n            }\n        }\n    }'),
+    (B, '        if let Some(BlockEntity::Chest(c)) = self.get_block_entity(x, y, z) {\n            c.shape_checked = false;', '        if let Some(BlockEntity::Chest(c)) = self.get_block_entity(x, y, z) {\n            c.shape_checked = true;'),
     # packet 132 reads the skull's rotation
     (K, '            *rotation = get_byte(t, "Rot")? as i32;', '            *rotation = get_byte(t, "SkullType")? as i32;'),
     # a full chunk packet over a loaded chunk is a new chunk without block entities

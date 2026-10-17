@@ -35,3 +35,12 @@ draws, no sound, no recount; ender chest; beacon; sign / skull / beacon / spawne
 original; `SceneShot.java` gained `chestlid` and `chestdump` (writes `chests.txt`: the original's neighbours / cached metadata per chest).
 Note for scenes: overlapping rotated doubles (facing 5 paired along x) z-fight in an order the original takes from a `HashSet` of entity
 identity hashes, so the scene keeps pairs along their facing.
+Regression (GCP, `-p client -p mc-server -p mc-core --no-doc`): 1001 passed, 1 failed - `a_published_game_takes_a_second_player_over_the_network`
+read a block next to a chunk that had not arrived in a test client world without `empty_for_missing` (the login's worlds have it): the test
+now builds its worlds like `client_world`; `-k net_client` then 120 passed, 0 failed. Clippy CLIPPY OK (default + perf layer). Mutants
+`tests/mutants/q3_block_entities.py`: 18 of 18 killed (`remote.py mutate -n 1 --vm gcp -- --testpar "-p client -k block_entity_tests"`; both VMs
+were short of disk for -n 2).
+Not ported (rows for NOT_PORTED.md): the old `WorldChunk`'s entities that keep ticking after a full chunk packet replaced it; `setBlockEntityAt`
+marking a replaced chest removed; the spawner's `displayEntity = null` on packet 132; the client ticks of furnaces / brewing stands / hoppers
+/ note blocks (nothing is drawn from them); the render list's delay until the section is recompiled.
+

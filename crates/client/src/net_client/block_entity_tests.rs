@@ -298,10 +298,17 @@ fn a_block_event_goes_to_the_block_entity_at_the_place() {
     }
 }
 
-/// A server world with an empty chunk at 0, 0 (what the chunk packets below are made from).
+/// A server world with a chunk at 0, 0 (what the chunk packets below are made from).
 fn server() -> World {
     let mut s = World::new(true);
-    s.insert_chunk(Chunk::empty(0, 0));
+    // (stone below y 60: a full packet of an empty chunk is the order to unload it)
+    let mut blocks = vec![0u8; 16 * 16 * 128];
+    for column in 0..256 {
+        for y in 0..60 {
+            blocks[column << 7 | y] = 1;
+        }
+    }
+    s.insert_chunk(Chunk::from_blocks(&blocks, 0, 0, true));
     s
 }
 
@@ -311,7 +318,9 @@ fn a_full_chunk_packet_over_a_loaded_chunk_leaves_no_block_entities() {
     set_block(&mut w, 5, 64, 5, CHEST, 3);
     set_block(&mut w, 7, 64, 5, TABLE, 0);
     assert_eq!(entity_count(&w), 2);
-    apply_chunk(&mut w, &mc_server::data::chunk_packet(&server(), 0, 0, true, 65535)).unwrap();
+    let p = mc_server::data::chunk_packet(&server(), 0, 0, true, 65535);
+    assert!(p.sectionsWithData != 0);
+    assert_eq!(apply_chunk(&mut w, &p), Ok(super::chunks::ChunkEvent::Loaded(0, 0)));
     assert_eq!(entity_count(&w), 0);
     assert!(w.be_list.is_empty());
 }
