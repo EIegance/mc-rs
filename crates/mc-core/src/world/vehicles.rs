@@ -1145,14 +1145,16 @@ impl World {
             // entity instanceof MinecartEntity
             let ox = m.base.x - o.base.x;
             let oz = m.base.z - o.base.z;
-            let len = (ox * ox + oz * oz).sqrt();
+            // (Vec3d.normalize takes `MathHelper.sqrt(double)`: a float)
+            let len = crate::math_helper::sqrt_d(ox * ox + oz * oz) as f64;
             // Vec3d.normalize: a zero vector stays zero
             let (n1x, n1z) = if len < 1.0E-4 { (0.0, 0.0) } else { (ox / len, oz / len) };
             let yawr = o.base.yaw * std::f32::consts::PI / 180.0f32;
             let (cx, cz) = (crate::math_helper::cos(yawr) as f64, crate::math_helper::sin(yawr) as f64);
-            let l2 = (cx * cx + cz * cz).sqrt();
+            let l2 = crate::math_helper::sqrt_d(cx * cx + cz * cz) as f64;
             let (n2x, n2z) = if l2 < 1.0E-4 { (0.0, 0.0) } else { (cx / l2, cz / l2) };
             let var16 = (n1x * n2x + n1z * n2z).abs();
+            if o.base.network_id == 3235 || m.base.network_id == 3235 { eprintln!("PUSH this={} entity={} var16={} yaw={} vel this=({},{}) entity=({},{})", o.base.network_id, m.base.network_id, var16, o.base.yaw, o.base.velocity_x, o.base.velocity_z, m.base.velocity_x, m.base.velocity_z); } // EXPLORE-ONLY
             if var16 < 0.8f32 as f64 {
                 return;
             }

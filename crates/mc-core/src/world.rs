@@ -580,6 +580,12 @@ pub struct World {
     pub explosion_random: JavaRandom,
     /// The source of the explosion being made is a TNT minecart: whether it is primed (`isPrimed()`).
     pub cart_blast: Option<bool>,
+    /// How many explosions are being made inside one another (a TNT minecart or an end crystal hit by a blast goes off from inside
+    /// `damageEntities`): every few levels the blast continues on a fresh thread stack (see [`World::explode_full`]).
+    pub explosion_depth: u32,
+    /// TNT minecarts a blast is taking damage (and so the next blasts inside it): the cart is out of `entity_map` meanwhile, its body
+    /// is kept here, with the knockbacks the nested blasts gave it (see [`World::explosion_damage_entities`]).
+    pub carts_in_flight: Vec<(u64, crate::entity::EntityBase, Vec<(f64, f64, f64)>)>,
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
@@ -862,6 +868,8 @@ impl World {
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
             cart_blast: None,
+            explosion_depth: 0,
+            carts_in_flight: Vec::new(),
             pending_transfers: Vec::new(),
             portal_resume: false,
             end_portal_snapshot: None,

@@ -254,6 +254,11 @@ class ScenarioTntcarts extends EdgeBase {
     boolean pnbt() {
         return true;
     }
+
+    @Override
+    boolean poolStats() {
+        return true;
+    }
 }
 
 final class ScenarioTntcarts20 extends ScenarioTntcarts {

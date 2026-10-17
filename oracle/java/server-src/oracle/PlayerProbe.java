@@ -1253,6 +1253,14 @@ final class PlayerProbe {
             StringBuilder uq = new StringBuilder("unloadq i:" + i);
             for (Object o : queued) { long v = (Long) o; uq.append(" i:").append((int) v).append(" i:").append((int) (v >> 32)); }
             lines.add(uq.toString());
+            if (scn != null && scn.poolStats()) {
+                net.minecraft.util.math.Vec3dPool vp = world.getVec3dPool();
+                java.lang.reflect.Field fa = Names.field(net.minecraft.util.math.Vec3dPool.class, "activeSize");
+                java.lang.reflect.Field ft = Names.field(net.minecraft.util.math.Vec3dPool.class, "ticks");
+                fa.setAccessible(true);
+                ft.setAccessible(true);
+                lines.add("vpool i:" + i + " i:" + vp.getSize() + " i:" + vp.getSizeThisTick() + " i:" + fa.getInt(vp) + " i:" + ft.getInt(vp));
+            }
             net.minecraft.world.WorldData d = world.getData();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(wr.get(world))).get()
                     + " i:" + ((java.util.Set<?>) pending.get(world)).size() + " i:" + lcg.getInt(world));

@@ -189,6 +189,11 @@ class ScenarioCrowdsoak extends StageMode {
     boolean pnbt() {
         return true;
     }
+
+    @Override
+    boolean poolStats() {
+        return true;
+    }
 }
 
 /**

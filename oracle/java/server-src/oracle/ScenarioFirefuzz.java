@@ -57,6 +57,11 @@ class ScenarioFirefuzz extends EdgeBase {
         return new int[]{3, 0};
     }
 
+    @Override
+    boolean poolStats() {
+        return true;
+    }
+
     void before(Ctx c) throws Exception {
         begin(c);
         int i = c.i;

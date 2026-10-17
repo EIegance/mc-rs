@@ -146,6 +146,45 @@ impl World {
     /// `Explosion`'s own unseeded Random (a fireball's explosion).
     #[allow(clippy::too_many_arguments)]
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
+        // A blast sets off the TNT minecarts and end crystals it reaches from inside its entity loop, each in turn inside the last: a
+        // hundred carts in one pit nest a hundred explosions. The frames of the port are big (entities are moved about by value), a
+        // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels the blast goes on on a fresh stack.
+        // (The JVM needs about a kilobyte a level; a thousand nested explosions overflow its stack too.)
+        const LEVELS_PER_STACK: u32 = 2;
+        const STACK_BYTES: usize = 64 << 20;
+        self.explosion_depth += 1;
+        if self.explosion_depth % LEVELS_PER_STACK == 0 {
+            // (the world is not `Send`: it holds `Rc`s and hooks. The thread works alone, the caller waits for it in `join`: nothing
+            // else touches the world meanwhile)
+            struct WorldPtr(*mut World);
+            // SAFETY: see above - the pointer is used by one thread at a time, and the scope ends before `self` is used again
+            unsafe impl Send for WorldPtr {}
+            impl WorldPtr {
+                fn get(&self) -> *mut World {
+                    self.0
+                }
+            }
+            let ptr = WorldPtr(self as *mut World);
+            std::thread::scope(|s| {
+                let joined = std::thread::Builder::new()
+                    .name("explosion".into())
+                    .stack_size(STACK_BYTES)
+                    // SAFETY: as above
+                    .spawn_scoped(s, move || unsafe { (*ptr.get()).explode_full_body(source, x, y, z, power, destructive, create_fire) })
+                    .expect("a thread for the nested explosion")
+                    .join();
+                if let Err(panic) = joined {
+                    std::panic::resume_unwind(panic);
+                }
+            });
+        } else {
+            self.explode_full_body(source, x, y, z, power, destructive, create_fire);
+        }
+        self.explosion_depth -= 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explode_full_body(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
         self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));
         if create_fire {
@@ -264,7 +303,28 @@ impl World {
                 self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Explosion, damage as f32);
                 continue;
             }
-            let Some(e) = self.entity_map.get(&id) else { continue };
+            let Some(e) = self.entity_map.get(&id) else {
+                // A cart this blast set off from inside an earlier blast's damage loop is out of the map while it takes that damage: it
+                // is dead (`takeDamage` does nothing) but is pushed all the same by every blast inside its own
+                if let Some(k) = self.carts_in_flight.iter().rposition(|c| c.0 == id) {
+                    let eb = self.carts_in_flight[k].1.clone();
+                    let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
+                    if dist > 1.0 {
+                        continue;
+                    }
+                    // (getEyeHeight() of a minecart is 0)
+                    let (ex, ey, ez) = (eb.x - x, eb.y + 0.0 - y, eb.z - z);
+                    let l = sqrt_d(ex * ex + ey * ey + ez * ez) as f64;
+                    if l == 0.0 {
+                        continue;
+                    }
+                    let (nx, ny, nz) = (ex / l, ey / l, ez / l);
+                    let density = self.block_density(x, y, z, &eb.shape) as f64;
+                    let impact = (1.0 - dist) * density;
+                    self.carts_in_flight[k].2.push((nx * impact, ny * impact, nz * impact));
+                }
+                continue;
+            };
             let eb = e.base().clone();
             // getEyeHeight(): a server player's 1.62, a living entity's 0.85 of its height, else 0
             let eye = match e {
@@ -369,7 +429,15 @@ impl World {
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {
+                            self.carts_in_flight.push((id, m.base.clone(), Vec::new()));
                             self.minecart_take_damage_src(&mut m, damage as f32, igniter.as_mut().map(|i| &mut *i.1), super::vehicles::CartHit { fire: false, explosive: true });
+                            // the pushes the blasts inside this one gave the cart, before this blast's own
+                            let (_, _, pushes) = self.carts_in_flight.pop().expect("the cart in flight");
+                            for (dx, dy, dz) in pushes {
+                                m.base.velocity_x += dx;
+                                m.base.velocity_y += dy;
+                                m.base.velocity_z += dz;
+                            }
                             self.entity_map.insert(id, Entity::Minecart(m));
                         }
                         Entity::Boat(mut b) => {
@@ -458,6 +526,10 @@ impl World {
                     for &id in list {
                         if Some(id) == except {
                             continue;
+                        }
+                        // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
+                        if self.entity_map.get(&id).is_none() && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                            out.push(id);
                         }
                         if let Some(e) = self.entity_map.get(&id) {
                             if e.base().shape.intersects(b) {
