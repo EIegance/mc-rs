@@ -420,6 +420,21 @@ impl Net {
             .collect();
     }
 
+    /// B2: a player who is in another dimension is the very object the mobs of `world` still hold a reference to (an angry pigman's
+    /// target that went home through the portal keeps moving there: the pigman looks at where it is now), so the ghost of such a
+    /// player in `world` is the player as it is now.
+    pub fn refresh_ghost_players(&self, world: &mut World) {
+        if world.ghosts_is_empty() {
+            return;
+        }
+        let dim = world.dimension;
+        for p in self.players.iter().filter(|p| p.dim != dim) {
+            if let Some(e) = self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid)) {
+                world.refresh_ghost_player(p.network_id, e);
+            }
+        }
+    }
+
     /// `thrower.fishingBobber = null` for the players in other dimensions that a bobber of `world` let go of.
     fn apply_foreign_hook_clears(&mut self, world: &mut World) {
         for id in std::mem::take(&mut world.foreign_hook_clears) {
@@ -1369,6 +1384,7 @@ impl Server {
         });
         self.world.tick_server();
         self.with_net(|net, world| net.refresh_foreign_throwers(world));
+        self.with_net(|net, world| net.refresh_ghost_players(world));
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
@@ -1388,6 +1404,7 @@ impl Server {
             });
             self.world.tick_server();
             self.with_net(|net, world| net.refresh_foreign_throwers(world));
+            self.with_net(|net, world| net.refresh_ghost_players(world));
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));

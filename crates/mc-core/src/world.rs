@@ -496,6 +496,12 @@ pub struct World {
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
     pub explosion_charged_skull: bool,
+    /// B2 (open divergence, `docs/decisions/pending/b2-soaks-part1.md`): the original's `Vec3dPool.create` hands out a cached vector
+    /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and only a
+    /// new one (the constructor turns -0.0 into 0.0) beyond that; the port does not count the pool and always normalizes (the cold
+    /// case: right for an explosion early in a run). A test that knows the original's pool was warm sets this: the player velocities
+    /// of an explosion packet keep their -0.0.
+    pub vec3_pool_warm: bool,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -816,6 +822,7 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosion_charged_skull: false,
+            vec3_pool_warm: false,
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),

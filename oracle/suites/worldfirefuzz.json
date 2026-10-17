@@ -1,0 +1,4 @@
+{"worldfirefuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 600 firefuzz", "boot": true,
+                   "spawn-animals": "true", "spawn-monsters": "false"},
+ "worldfirefuzz2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 600 firefuzz2", "boot": true,
+                    "spawn-animals": "true", "spawn-monsters": "false"}}

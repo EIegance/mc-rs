@@ -221,7 +221,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "wweather" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -262,7 +262,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                         }
                     });
                 }
-                "chestset" => run.server.world.chest_set_item(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                // (a chest whose stacks change tells the comparators beside it, which may break and drop: the packets are tick t's)
+                "chestset" => {
+                    let (x, y, z, slot, st) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i()));
+                    run.server.world_edit_at(t, |w| w.chest_set_item(x, y, z, slot, st));
+                }
                 "chestname" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
                     Some(mc_core::block_entity::BlockEntity::Chest(c)) => c.custom_name = Some(mc_jvm::JString::from(String::from_utf16(r.units(4)).expect("a name").as_str())),
                     other => panic!("not a chest: {other:?}"),
@@ -297,6 +301,11 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
                 // (an optional last token: the flags, 2 by default)
                 "putlate" => set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), if r.tokens.len() > 6 { r.v(6).i() } else { 2 }),
                 "rule" => run.server.world.mob_griefing = r.v(1).i() != 0,
+                // B2 (firefuzz): rain from now on (`wweather i:tick i:raining i:rainTime`)
+                "wweather" => {
+                    run.server.world.weather.raining = r.v(1).i() != 0;
+                    run.server.world.weather.rain_time = r.v(2).i();
+                }
                 _ => {
                     let kind = match r.v(1).i() {
                         90 => MobKind::Pig,

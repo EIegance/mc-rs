@@ -605,11 +605,30 @@ impl Net {
         let tick = self.ticks;
         let players: Vec<i32> = self.tracked_mut(nid).players.key_list();
         for p in players {
-            // (a viewer that left is still in the set until its body is removed: the packet goes nowhere)
+            // (a viewer that left is still in the set until its body is removed: the packet goes to its closed handler, which
+            // still logs it - the departed connection's list)
             if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
                 self.send(idx, tick, packet);
+            } else {
+                self.send_departed(p, tick, packet);
             }
         }
+    }
+
+    /// A packet to the handler of a player that left (it is still a viewer of the trackers it was in until its body is swept): logged
+    /// in the departed connection's list as the original's closed handler does.
+    fn send_departed(&mut self, nid: i32, tick: i32, packet: &dyn Packet) {
+        let tick = self.log_tick.unwrap_or(tick);
+        let net_mode = self.net_mode;
+        let keep_up_to = self.keep_bytes_up_to;
+        let Some(p) = self.departed.iter_mut().rev().find(|d| d.network_id == nid) else { return };
+        if net_mode {
+            return;
+        }
+        let mut o = mc_net::Out::new();
+        packet.write(&mut o).expect("a server packet encodes");
+        let keep = o.buf.len() <= keep_up_to;
+        p.sent.push(crate::Sent { tick, id: packet.id(), len: o.buf.len(), hash: crate::fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
     }
 
     /// `ServerWorldEventListener.playSound`: `PlayerManager.sendPacket(x, y, z, range, ...)` to every player within the
