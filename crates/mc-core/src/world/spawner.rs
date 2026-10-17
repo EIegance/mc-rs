@@ -100,6 +100,13 @@ impl World {
         self.spawn_animals = spawn_animals;
     }
 
+    /// The chunks of `NaturalSpawner.mobSpawningChunks` as last built: (those that can get a spawn spot, those only marked as the
+    /// edge ring). For the tests of `simulation_distance`.
+    pub fn spawner_chunk_counts(&self) -> (usize, usize) {
+        let edge = self.spawn_chunks.iter().filter(|(_, e)| **e).count();
+        (self.spawn_chunks.len() - edge, edge)
+    }
+
     /// `NaturalSpawner.tick(world, spawnMonsters, spawnAnimals, spawnRareMobs)` (the return value is unused).
     pub(super) fn natural_spawner_tick(&mut self, spawn_monsters: bool, spawn_animals: bool, rare: bool) {
         if !spawn_monsters && !spawn_animals {

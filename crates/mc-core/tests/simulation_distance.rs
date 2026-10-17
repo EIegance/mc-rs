@@ -46,6 +46,8 @@ fn a_changed_value_changes_the_ticking_and_spawning_squares() {
         // the spawner: the ticking square plus its edge ring
         let side = 2 * (n + 1) + 1;
         assert_eq!(spawn_chunks(&w), (side * side) as usize, "simulation-distance {n}: spawner chunks");
+        let inner = 2 * n + 1;
+        assert_eq!(w.spawner_chunk_counts(), ((inner * inner) as usize, (side * side - inner * inner) as usize), "simulation-distance {n}: spawn spots in the ticking square, only the ring marked");
     }
 }
 
@@ -66,6 +68,7 @@ fn the_vanilla_value_ticks_the_15_x_15_square() {
     assert_eq!(ticking(&w), square(0, 0, 7));
     assert_eq!(ticking(&w).len(), 225, "vanilla: 15 x 15 chunks");
     assert_eq!(spawn_chunks(&w), 17 * 17, "vanilla: 17 x 17 chunks, the outer ring only marked");
+    assert_eq!(w.spawner_chunk_counts(), (225, 64), "vanilla: 15 x 15 chunks get spawn spots, the 64-chunk ring is only marked");
 }
 
 #[test]
