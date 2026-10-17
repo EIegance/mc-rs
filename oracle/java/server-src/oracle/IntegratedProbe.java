@@ -34,7 +34,7 @@ import net.minecraft.world.storage.AnvilWorldStorageSource;
 import net.minecraft.world.storage.WorldStorage;
 
 /**
- * Suites worldintegrated* (variant words "cheats", "locked", "hard", "load", "lan"): the ORIGINAL {@code IntegratedServer} (client jar: it is not in
+ * Suites worldintegrated* (variant words "cheats", "locked", "hard", "load", "lan", "queue"): the ORIGINAL {@code IntegratedServer} (client jar: it is not in
  * the server jar) on a {@code Minecraft} instance made without a constructor ({@code Unsafe.allocateInstance}: gameDir, session and
  * options set by reflection), started the way {@code Minecraft.startGame} does (level.dat from the settings, then
  * {@code new IntegratedServer}, {@code init()}), ticked directly (no run loop thread: one {@code IntegratedServer.tick()} per step)
@@ -333,7 +333,7 @@ final class IntegratedProbe {
         File work;
         List<String> lines = new ArrayList<String>();
         Minecraft mc;
-        boolean locked, hard, load, lan;
+        boolean locked, hard, load, lan, queue;
     }
 
     /** A line list whose lines get a prefix (the second session's records: bsent, btickstate ...). */
@@ -359,6 +359,7 @@ final class IntegratedProbe {
         e.hard = variant.equals("hard");
         e.load = variant.equals("load");
         e.lan = variant.equals("lan");
+        e.queue = variant.equals("queue");
         net.minecraft.stat.Stats.init(); // first statement of MinecraftServer.main (static-init order)
         e.work = new File("").getAbsoluteFile();
         File work = e.work;
@@ -399,7 +400,7 @@ final class IntegratedProbe {
      * session of a "load" run opens what the first one saved: its records carry the prefix b.
      */
     static void session(Env env, String pre, boolean second) throws Exception {
-        boolean locked = env.locked, hard = env.hard, load = env.load, lan = env.lan;
+        boolean locked = env.locked, hard = env.hard, load = env.load, lan = env.lan, queue = env.queue;
         File work = env.work;
         Minecraft mc = env.mc;
         List<String> allLines = env.lines;
@@ -413,7 +414,7 @@ final class IntegratedProbe {
         WorldSettings settings;
         if (data == null) {
             settings = new WorldSettings(3L, WorldSettings.GameMode.SURVIVAL, true, hard, WorldGeneratorType.DEFAULT);
-            if (!locked) settings.enableCommands();
+            if (!locked && !queue) settings.enableCommands();
             data = new WorldData(settings, "world");
             // natural spawning stays out of the scenario (what the other suites' server.properties and standStill do)
             data.getGameRules().set("doMobSpawning", "false");
@@ -520,7 +521,7 @@ final class IntegratedProbe {
         int pauseSteps = 0;       // paused steps still to run
         boolean pausedDone = false;
         boolean finished = false;
-        int endTick = hard ? 36 : locked ? 48 : load ? (second ? 10 : 16) : lan ? 16 : 62;
+        int endTick = hard ? 36 : locked ? 48 : queue ? 8 : load ? (second ? 10 : 16) : lan ? 16 : 62;
         for (int iter = 0; iter < 400 && !finished; iter++) {
             int done = ticksF.getInt(server);
             int t = done + 1;
@@ -557,6 +558,26 @@ final class IntegratedProbe {
                         String port = server.publish(WorldSettings.GameMode.CREATIVE, true);
                         lines.add("lanport i:" + t + " " + u(String.valueOf(port)));
                     }
+                } else if (queue) {
+                    // the packet queue of a memory connection (`LocalConnection.tick`): 2501 packets are read per tick, and after a kick the rest of the
+                    // queue is still handled on the removed player, then `onDisconnect` runs again. Cheats are off: the owner is no operator, so
+                    // the eleventh chat message of a tick kicks it ("disconnect.spam").
+                    if (t == 4) {
+                        // 2600 small steps in one tick: the position after the tick says how many were read (the other 99 are read in tick 5)
+                        double x0 = p.x;
+                        for (int k = 1; k <= 2600; k++) {
+                            send(client, lines, t, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(x0 + 0.001 * k, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                        }
+                    }
+                    if (t == 8) {
+                        lines.add("cstop i:" + done + " i:3");
+                        lines.add("queuekick i:" + t);
+                        for (int k = 0; k < 11; k++) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("hi"));
+                        // behind the kick: a step (the removed player moves, the second save writes it), a chat and a second would-be kick (guarded)
+                        send(client, lines, t, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x + 0.5, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                        for (int k = 0; k < 2; k++) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("late"));
+                        send(client, lines, t, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x + 1.0, p.y, p.y + 1.62, p.z, p.yaw, p.pitch, true));
+                    }
                 } else if (!hard) {
                     if (t == 5) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/seed"));
                     if (t == 6) send(client, lines, t, new net.minecraft.network.packet.ChatMessagePacket("/stop"));
@@ -586,7 +607,7 @@ final class IntegratedProbe {
                     send(client, lines, t, new net.minecraft.network.packet.DisconnectPacket("disconnect.quitting"));
                     client.stop();
                 }
-                if (!hard && !locked && !load && !lan && done == 40 && !pausedDone) {
+                if (!hard && !locked && !load && !lan && !queue && done == 40 && !pausedDone) {
                     // the game menu opens: the client pauses the connection, the server saves once and stops ticking for 3 steps
                     pausedDone = true;
                     pauseSteps = 3;
@@ -650,7 +671,7 @@ final class IntegratedProbe {
                     lines.add("worlddeleted z:" + (worldDir.exists() ? 0 : 1) + " z:" + (running(server) ? 0 : 1));
                     finished = true;
                 }
-            } else if (locked) {
+            } else if (locked || queue) {
                 if (after == endTick && done != after) {
                     // (the quit packet of the tick was handled: `onDisconnect` of the owner ended the server)
                     lines.add("stopped z:" + (running(server) ? 0 : 1));

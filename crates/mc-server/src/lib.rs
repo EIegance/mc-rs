@@ -56,6 +56,11 @@ pub fn fnv(b: &[u8]) -> i64 {
     h as i64
 }
 
+/// `LocalConnection.tick` reads packets while `n-- >= 0` from `n = 2500`: 2501 per tick.
+pub const MEMORY_PACKETS_PER_TICK: usize = 2501;
+/// `RemoteConnection.tick` polls while `n-- >= 0` from `n = 1000`: 1001 per tick.
+pub const SOCKET_PACKETS_PER_TICK: usize = 1001;
+
 /// `ServerPlayerEntity`'s connection side and `ServerPlayNetworkHandler`'s state.
 #[derive(Debug)]
 pub struct ServerPlayer {
@@ -111,6 +116,11 @@ pub struct ServerPlayer {
     /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
     /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
     pub close_requested: bool,
+    /// The player's connection is a memory connection (`LocalConnection`: the integrated server's owner), not a socket: its
+    /// handler keeps handling the queue after a kick, a packet's exception is a crash, 2501 packets are read per tick.
+    pub memory: bool,
+    /// `ServerPlayNetworkHandler.disconnected`: set by `disconnect` and by `onDisconnect` (the player has left the list).
+    pub disconnected: bool,
     /// `interactionManager`'s mining state.
     pub interaction: interact::Interaction,
     /// The player menu's tracked stacks (`Menu.trackedStacks`, 45 slots).
@@ -197,9 +207,6 @@ pub struct Net {
     /// while `track_connection_losses` is set (the owner's ends the server). The dedicated server leaves it off.
     pub connection_losses: Vec<String>,
     pub track_connection_losses: bool,
-    /// The connections are memory connections (the integrated server): `ConnectionListener.tick` turns a handler's exception
-    /// into a crash ("Ticking memory connection") instead of kicking the player with "Internal server error".
-    pub memory_connections: bool,
     /// The integrated server's Open to LAN (`IntegratedServer.publish`): the listener and the pinger. Shared with the client's pipe handling.
     pub lan: Option<std::rc::Rc<std::cell::RefCell<lan::LanHost>>>,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
@@ -324,7 +331,6 @@ impl Net {
             next_conn: 1,
             connection_losses: Vec::new(),
             track_connection_losses: false,
-            memory_connections: false,
             lan: None,
             ops: mc_jvm::JavaHashMap::new(),
             op_level: 4,
@@ -545,6 +551,8 @@ impl Net {
             complete_health: f32::from_bits(1),
             incoming: Vec::new(),
             close_requested: false,
+            memory: false,
+            disconnected: false,
             closed_at: None,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
@@ -687,6 +695,7 @@ impl Net {
         let nid = self.players[idx].network_id;
         let body_gone = !world.entity_order.contains(&eid);
         let mut gone = self.players.remove(idx);
+        gone.disconnected = true;
         if body_gone {
             self.tracker_forget_viewer(nid);
         }
@@ -823,7 +832,7 @@ impl Net {
         self.players[idx].moved = false;
         self.players[idx].handler_ticks += 1;
         // connection.tick(): the packets the client sent are handled
-        let due: Vec<Vec<u8>> = {
+        let mut due: Vec<Vec<u8>> = {
             let inc = &mut self.players[idx].incoming;
             let mut due = Vec::new();
             inc.retain(|(t, b)| {
@@ -837,15 +846,31 @@ impl Net {
             due
         };
         let conn = self.players[idx].conn;
+        let memory = self.players[idx].memory;
+        // `LocalConnection.tick`: `int n = 2500; while (n-- >= 0 && !readQueue.isEmpty())` reads 2501 packets; `RemoteConnection.tick`:
+        // `int n = 1000; while (n-- >= 0) poll()` reads 1001. The rest waits in the queue for the next tick, ahead of what arrives later.
+        let cap = if memory { MEMORY_PACKETS_PER_TICK } else { SOCKET_PACKETS_PER_TICK };
+        let leftover: Vec<Vec<u8>> = if due.len() > cap { due.split_off(cap) } else { Vec::new() };
+        let handled_count = due.len();
         let mut idx = idx;
-        let mut gone_while_handling = None;
+        // a kick while the queue is handled (`ServerPlayNetworkHandler.disconnect`: the player leaves the list and the connection closes)
+        let mut kicked_while_handling = false;
         for b in due {
+            if kicked_while_handling {
+                // `LocalConnection.tick` goes on with the queue: the handler (disconnected, its player removed) handles the packet. A
+                // socket's `RemoteConnection.tick` still polls but `!listener.isDisconnected()` keeps it from handling the rest.
+                if !memory {
+                    break;
+                }
+                self.handle_on_departed(world, conn, &b);
+                continue;
+            }
             // `ConnectionListener.tick`: an exception of one connection's handler kicks that player ("Internal server error"),
             // the others go on; what the handler would have done after the exception does not happen
             let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_incoming(world, idx, &b)));
             if let Err(payload) = handled {
                 // (`var2.connection instanceof LocalConnection`: the exception is rethrown as a crash of the server)
-                if !self.memory_connections && self.contain_packet_panic(world, conn, &*payload) {
+                if !memory && self.contain_packet_panic(world, conn, &*payload) {
                     return;
                 }
                 std::panic::resume_unwind(payload);
@@ -853,30 +878,47 @@ impl Net {
             // (a respawn moves the player to the end of the list with a new entity)
             match self.players.iter().position(|p| p.conn == conn) {
                 Some(i) => idx = i,
-                // disconnected while handling: (a closed socket reads nothing more) the handler's tick still runs to its
-                // end on the departed player
                 None => {
-                    gone_while_handling = self.departed.iter().rev().find(|p| p.conn == conn).map(|p| p.name.clone());
-                    break;
+                    if !memory {
+                        break;
+                    }
+                    kicked_while_handling = true;
                 }
             }
         }
-        if self.track_connection_losses {
-            // (a memory connection closed with its queue empty: `LocalConnection.tick` ends with `onDisconnect`)
-            if let Some(name) = gone_while_handling {
-                self.connection_losses.push(name);
-            }
+        if memory && handled_count >= MEMORY_PACKETS_PER_TICK - 1 {
+            // (`readQueue.size() > n` after the loop: a log line only)
+            eprintln!("Memory connection overburdened; after processing 2500 packets, we still have {} to go!", leftover.len());
         }
-        // `LocalConnection.tick`'s end: closed (a 255 was handled: `handleDisconnect`) and the queue empty -> `onDisconnect`
+        let queue_empty = leftover.is_empty();
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
-            if self.players[i].close_requested {
-                let name = self.players[i].name.clone();
-                // (`handleDisconnect` closed the connection when the 255 was handled: `closed_at`, set then, cuts what the
-                // packets after it, this removal and the keep-alive send)
-                self.lost_connection(world, i, tick);
-                if self.track_connection_losses {
-                    self.connection_losses.push(name);
+            // (the packets left stay first in the queue; a removed handler is never ticked again, they are dropped with it)
+            let mut queue: Vec<(i32, Vec<u8>)> = leftover.into_iter().map(|b| (tick + 1, b)).collect();
+            queue.append(&mut self.players[i].incoming);
+            self.players[i].incoming = queue;
+        }
+        // `LocalConnection.tick`'s end: `if (closed && readQueue.isEmpty()) listener.onDisconnect(...)`. Closed: a 255 was handled
+        // (`handleDisconnect`), or the handler kicked the player (`disconnect` closes the connection; its `onDisconnect` has no
+        // `!disconnected` guard: the player is told as gone and removed a second time).
+        if memory && queue_empty {
+            match self.players.iter().position(|p| p.conn == conn) {
+                Some(i) if self.players[i].close_requested => {
+                    let name = self.players[i].name.clone();
+                    // (`handleDisconnect` closed the connection when the 255 was handled: `closed_at`, set then, cuts what the
+                    // packets after it, this removal and the keep-alive send)
+                    self.lost_connection(world, i, tick);
+                    if self.track_connection_losses {
+                        self.connection_losses.push(name);
+                    }
                 }
+                Some(_) => {}
+                None if kicked_while_handling => {
+                    let name = self.on_disconnect_departed(world, conn, tick);
+                    if self.track_connection_losses {
+                        self.connection_losses.push(name);
+                    }
+                }
+                None => {}
             }
         }
         let here = self.players.iter().position(|p| p.conn == conn);
@@ -899,6 +941,37 @@ impl Net {
             sp.keepalive_sent = Some((std::time::Instant::now(), id));
             self.send_conn(conn, tick, &KeepAlive { timeMillis: id });
         }
+    }
+
+    /// A packet of a memory connection whose player has been removed (a kick earlier in the queue): the handler still handles it,
+    /// on the player entity it kept (flagged removed, in its world until the next tick sweeps it). The departed player is put
+    /// back on the list for the call, so that the handler finds it where it expects it, and taken off again.
+    fn handle_on_departed(&mut self, world: &mut World, conn: u32, bytes: &[u8]) {
+        let k = self.departed.iter().rposition(|p| p.conn == conn).expect("the departed player");
+        let sp = self.departed.remove(k);
+        let eid = sp.eid;
+        self.players.push(sp);
+        let idx = self.players.len() - 1;
+        self.handle_incoming(world, idx, bytes);
+        if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
+            assert_eq!(self.players[i].eid, eid, "a respawn of a removed player is not ported");
+            let sp = self.players.remove(i);
+            self.departed.push(sp);
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.onDisconnect` of a handler whose player was already removed by `disconnect`: no guard, so the
+    /// leaving message goes out again, the player is saved again (with what the rest of the queue did to it), removed from the world
+    /// and the chunk map again (nothing left to do there, unless the packets after the kick put it back into a chunk) and the
+    /// player list is told again. Returns the player's name.
+    fn on_disconnect_departed(&mut self, world: &mut World, conn: u32, tick: i32) -> String {
+        let k = self.departed.iter().rposition(|p| p.conn == conn).expect("the departed player");
+        let sp = self.departed.remove(k);
+        let name = sp.name.clone();
+        self.players.push(sp);
+        let idx = self.players.len() - 1;
+        self.lost_connection(world, idx, tick);
+        name
     }
 
     /// `handleKeepAlive`: an answer with the last id updates the ping, `(ping * 3 + delay) / 4` (the delay is wall

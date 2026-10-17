@@ -352,6 +352,7 @@ impl Link {
             let net = server.net();
             // (`LocalConnection.getAddress`: 127.0.0.1:0)
             net.players[idx].ip = Some("127.0.0.1".to_string());
+            net.players[idx].memory = true;
             self.conn = Some(net.players[idx].conn);
             self.buf.clear();
         }
@@ -539,7 +540,6 @@ impl IntegratedServer {
         let net = host.server.net();
         net.net_mode = true;
         net.track_connection_losses = true;
-        net.memory_connections = true;
         // (`IntegratedServer.init`: `setMotd(username + " - " + world name)`; `publish` opens the listener and the pinger later)
         net.lan = Some(std::rc::Rc::new(std::cell::RefCell::new(crate::lan::LanHost::new(&motd))));
         IntegratedServer {
@@ -1351,6 +1351,161 @@ mod tests {
         let mut buf: Vec<u8> = got.concat();
         let packets = split_packets(&mut buf).unwrap();
         assert_eq!(packets.last().map(|p| p[0]), Some(255), "the kick's 255 is the last the client reads");
+    }
+
+    fn slot_of(s: &mut IntegratedServer, eid: u64) -> i32 {
+        match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => p.selected_slot,
+            _ => unreachable!(),
+        }
+    }
+
+    fn count(hay: &[u8], needle: &[u8]) -> usize {
+        hay.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    /// A step for the owner: its own position (the answer to the login teleport once, then small moves), stance 1.62.
+    fn step_packet(s: &mut IntegratedServer, eid: u64, dx: f64) -> Vec<u8> {
+        let (x, y, z, yaw, pitch) = match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch),
+            _ => unreachable!(),
+        };
+        frame(&mc_net::packets_gen::PlayerMovePositionAndAngles { x: x + dx, minY: y, y: y + 1.62, z, yaw, pitch, onGround: true, hasPos: true, hasAngles: true })
+    }
+
+    #[test]
+    fn a_memory_connection_reads_2501_packets_per_tick_and_the_rest_next_tick() {
+        // `LocalConnection.tick`: `int n = 2500; while (n-- >= 0 && !readQueue.isEmpty())` handles 2501 packets
+        let tmp = Temp::new("cap-memory");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.recv_all();
+        let eid = s.host.server.net().players[0].eid;
+        let mut bytes = Vec::new();
+        for _ in 0..2501 {
+            bytes.extend(frame(&mc_net::packets_gen::SelectSlot { slot: 3 }));
+        }
+        for _ in 0..2 {
+            bytes.extend(frame(&mc_net::packets_gen::SelectSlot { slot: 5 }));
+        }
+        pipe.send(bytes);
+        s.step();
+        assert_eq!(slot_of(&mut s, eid), 3, "the 2501st packet was the last one read");
+        assert_eq!(s.host.server.net().players[0].incoming.len(), 2, "two are left in the queue");
+        s.step();
+        assert_eq!(slot_of(&mut s, eid), 5, "the rest is read first in the next tick");
+        assert!(s.host.server.net().players[0].incoming.is_empty());
+        // and exactly 2501 fit: nothing is left over
+        let mut bytes = Vec::new();
+        for _ in 0..2501 {
+            bytes.extend(frame(&mc_net::packets_gen::SelectSlot { slot: 1 }));
+        }
+        pipe.send(bytes);
+        s.step();
+        assert_eq!(slot_of(&mut s, eid), 1);
+        assert!(s.host.server.net().players[0].incoming.is_empty(), "2501 packets are one tick's");
+    }
+
+    #[test]
+    fn a_socket_connection_polls_1001_packets_per_tick_and_the_rest_waits() {
+        // `RemoteConnection.tick`: `int n = 1000; while (n-- >= 0) poll()`: 1001 polls (the LAN players of an integrated server)
+        let tmp = Temp::new("cap-socket");
+        let mut s = open(&tmp.0);
+        let idx = s.host.server.login("alex");
+        let eid = s.host.server.net().players[idx].eid;
+        assert!(!s.host.server.net().players[idx].memory);
+        let t = s.ticks() + 1;
+        for _ in 0..1001 {
+            s.host.server.queue_incoming(idx, t, frame(&mc_net::packets_gen::SelectSlot { slot: 2 }));
+        }
+        s.host.server.queue_incoming(idx, t, frame(&mc_net::packets_gen::SelectSlot { slot: 6 }));
+        s.step();
+        assert_eq!(slot_of(&mut s, eid), 2, "1001 are handled");
+        assert_eq!(s.host.server.net().players[idx].incoming.len(), 1);
+        s.step();
+        assert_eq!(slot_of(&mut s, eid), 6);
+    }
+
+    #[test]
+    fn the_queue_behind_a_kick_is_still_handled_on_the_removed_player_and_on_disconnect_runs_again() {
+        // `ServerPlayNetworkHandler.disconnect` removes the player and closes the connection; `LocalConnection.tick` goes on with the
+        // queue (the handler keeps handling: a turn changes the removed entity, a chat is still broadcast, a second spam check does
+        // nothing: `!disconnected`) and then, the connection closed and the queue empty, calls `onDisconnect`, which has no guard:
+        // the leaving message and the player list entry go out a second time and the player is saved again.
+        let tmp = Temp::new("kick-queue");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let eid = s.host.server.net().players[0].eid;
+        let answer = step_packet(&mut s, eid, 0.0);
+        pipe.send(answer);
+        s.step();
+        assert!(s.host.server.net().players[0].teleported, "the answer to the login teleport");
+        let alex = s.host.server.login("alex");
+        s.host.server.net().players[alex].outbox.clear();
+        pipe.recv_all();
+        let mut bytes = Vec::new();
+        for _ in 0..11 {
+            bytes.extend(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("hi"), system: false }));
+        }
+        bytes.extend(frame(&mc_net::packets_gen::SelectSlot { slot: 7 }));
+        bytes.extend(frame(&mc_net::packets_gen::PlayerMoveAngles { yaw: 33.0, pitch: 12.0, onGround: true, ..Default::default() }));
+        for _ in 0..2 {
+            bytes.extend(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("late"), system: false }));
+        }
+        pipe.send(bytes);
+        s.step();
+        let net = s.host.server.net();
+        assert!(net.players.iter().all(|p| p.name != "steve"), "kicked for spam");
+        let seen = net.players.iter().find(|p| p.name == "alex").expect("alex").outbox.clone();
+        assert_eq!(count(&seen, &utf16("multiplayer.player.left")), 2, "told twice: `disconnect` and `onDisconnect`");
+        let mut buf = seen.clone();
+        let ids: Vec<u8> = split_packets(&mut buf).expect("whole packets").iter().map(|p| p[0]).collect();
+        assert_eq!(ids.iter().filter(|&&i| i == 201).count(), 2, "the player list entry goes out twice: {ids:?}");
+        assert_eq!(count(&seen, &utf16("\"late\"")), 2, "the chat behind the kick is still handled, and broadcast");
+        assert_eq!(slot_of(&mut s, eid), 7, "the removed player's handler still handled the packets behind the kick");
+        let yaw = match &s.host.server.world.entity_map[&eid] {
+            mc_core::entity::Entity::Player(p) => p.base.yaw,
+            _ => unreachable!(),
+        };
+        assert_eq!(yaw, 33.0, "the removed player turned");
+        assert!(pipe.stop_requested(), "`onDisconnect` of the owner's handler stops the server");
+        // the client gets the kick and nothing after it
+        let mut buf: Vec<u8> = pipe.recv_all().concat();
+        let packets = split_packets(&mut buf).unwrap();
+        assert_eq!(packets.last().map(|p| p[0]), Some(255));
+        assert_eq!(packets.iter().filter(|p| p[0] == 255).count(), 1, "one kick packet");
+    }
+
+    #[test]
+    fn a_kick_with_more_packets_behind_it_than_one_tick_reads_never_runs_on_disconnect() {
+        // the handler is disconnected: `ConnectionListener.tick` removes it after this tick; the packets left in the queue are never
+        // handled and `closed && readQueue.isEmpty()` is false, so `onDisconnect` does not run (the owner's logout is not seen)
+        let tmp = Temp::new("kick-capped");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        let alex = s.host.server.login("alex");
+        s.host.server.net().players[alex].outbox.clear();
+        pipe.recv_all();
+        let mut bytes = Vec::new();
+        for _ in 0..11 {
+            bytes.extend(frame(&mc_net::packets_gen::ChatMessage { message: JString::from("hi"), system: false }));
+        }
+        for _ in 0..2600 {
+            bytes.extend(frame(&mc_net::packets_gen::SelectSlot { slot: 1 }));
+        }
+        pipe.send(bytes);
+        s.step();
+        let net = s.host.server.net();
+        assert!(net.players.iter().all(|p| p.name != "steve"));
+        let seen = net.players.iter().find(|p| p.name == "alex").expect("alex").outbox.clone();
+        assert_eq!(count(&seen, &utf16("multiplayer.player.left")), 1, "only `disconnect` told them");
+        assert!(!pipe.stop_requested(), "no `onDisconnect`: the server goes on");
     }
 
     #[test]
