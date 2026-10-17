@@ -134,7 +134,8 @@ impl World {
                         let owner_name = o.name.clone();
                         self.player_can_attack(&owner_name, &target_name)
                     }
-                    _ => panic!("a wolf whose owner is out of the entity map taking its side in a fight between players is not ported"),
+                    // (both callers, the owner-hurt goals, have just found the owner as a player in the map)
+                    _ => unreachable!("a wolf's owner is a player in the entity map when it takes its side"),
                 }
             }
             _ => true,

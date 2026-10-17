@@ -170,9 +170,10 @@ impl World {
     }
 
     /// `MonsterEntity.targetInSight(target, distance)` (and a spider's leap over it).
-    fn old_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, blaze: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn old_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &mut crate::entity::PigmanState, silverfish_delay: &mut i32, blaze: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
         if kind == MobKind::Blaze {
-            self.blaze_target_in_sight(e, l, blaze, stopped_moving, target, distance);
+            self.blaze_target_in_sight(e, l, m, blaze, stopped_moving, target, distance);
             return;
         }
         if kind == MobKind::Silverfish {
@@ -181,7 +182,7 @@ impl World {
             let t_max_y = self.entity_map[&target].base().shape.max_y;
             if l.attack_timer <= 0 && distance < 1.2f32 && t_max_y > e.shape.min_y && t_min_y < e.shape.max_y {
                 l.attack_timer = 20;
-                self.monster_try_damage(e, l, kind, target);
+                self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts { mob: &mut *m, ender: Some(&mut *ender), pigman: Some(&mut *pigman), silverfish_delay: Some(&mut *silverfish_delay) }, kind, target);
             }
             return;
         }
@@ -209,12 +210,12 @@ impl World {
         let t_max_y = self.entity_map[&target].base().shape.max_y;
         if l.attack_timer <= 0 && distance < 2.0f32 && t_max_y > e.shape.min_y && t_min_y < e.shape.max_y {
             l.attack_timer = 20;
-            self.monster_try_damage(e, l, kind, target);
+            self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts { mob: &mut *m, ender: Some(&mut *ender), pigman: Some(&mut *pigman), silverfish_delay: Some(&mut *silverfish_delay) }, kind, target);
         }
     }
 
     /// `PathFinderMobEntity.aiTick()` of a spider or an enderman.
-    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &crate::entity::PigmanState, blaze: &mut crate::entity::BlazeState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
+    pub(super) fn old_ai_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut MobBase, kind: MobKind, ender: &mut EnderState, pigman: &mut crate::entity::PigmanState, silverfish_delay: &mut i32, blaze: &mut crate::entity::BlazeState, path: &mut Option<Path>, fast_cooldown: &mut i32) {
         if *fast_cooldown > 0 {
             *fast_cooldown -= 1;
             assert!(*fast_cooldown != 0, "a fleeing mob's speed bonus ending is not ported");
@@ -232,7 +233,7 @@ impl World {
             let (dx, dy, dz) = ((e.x - tx) as f32, (e.y - ty) as f32, (e.z - tz) as f32);
             let distance = sqrt_d((dx * dx + dy * dy + dz * dz) as f64);
             if self.mob_can_see(e, l, t) {
-                self.old_target_in_sight(e, l, m, kind, blaze, &mut stopped_moving, t, distance);
+                self.old_target_in_sight(e, l, m, kind, ender, pigman, silverfish_delay, blaze, &mut stopped_moving, t, distance);
             }
         } else {
             m.walk_target = None;
@@ -495,20 +496,30 @@ impl World {
 
     /// `ZombiePigmanEntity.getAngryTo(target)`: it walks to the target, angry for 400 to 799 ticks, the sound after a delay.
     pub(super) fn pigman_get_angry(c: &mut PathMob, target: u64) {
-        c.mob.walk_target = Some(target);
-        c.pigman.anger = 400 + c.living.random.next_int_bounded(400);
-        c.pigman.sound_delay = c.living.random.next_int_bounded(40);
+        Self::pigman_get_angry_parts(&mut c.living, &mut c.mob, &mut c.pigman, target);
+    }
+
+    /// [`World::pigman_get_angry`] on the parts of the pigman.
+    pub(super) fn pigman_get_angry_parts(l: &mut LivingBase, mob: &mut MobBase, pigman: &mut crate::entity::PigmanState, target: u64) {
+        mob.walk_target = Some(target);
+        pigman.anger = 400 + l.random.next_int_bounded(400);
+        pigman.sound_delay = l.random.next_int_bounded(40);
     }
 
     /// `ZombiePigmanEntity.takeDamage` before `super.takeDamage`: a player attacker angers every pigman within 32 blocks
     /// of this one (in the world's entity lists; each draws its own Random), then this one.
     pub(super) fn pigman_anger_around(&mut self, c: &mut PathMob, attacker: u64) {
-        let grown = c.base.shape.grown(32.0, 32.0, 32.0);
+        self.pigman_anger_around_parts(&c.base, &mut c.living, &mut c.mob, &mut c.pigman, attacker);
+    }
+
+    /// [`World::pigman_anger_around`] on the parts of the pigman (a pigman that is being ticked, hurt by a player's thorns).
+    pub(super) fn pigman_anger_around_parts(&mut self, e: &EntityBase, l: &mut LivingBase, mob: &mut MobBase, pigman: &mut crate::entity::PigmanState, attacker: u64) {
+        let grown = e.shape.grown(32.0, 32.0, 32.0);
         let ids: Vec<u64> = self
             .entity_order
             .iter()
             .copied()
-            .filter(|id| *id != c.base.id)
+            .filter(|id| *id != e.id)
             .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(o)) if o.kind == MobKind::ZombiePigman && o.base.in_chunk && o.base.shape.intersects(&grown)))
             .collect();
         for id in ids {
@@ -516,7 +527,7 @@ impl World {
                 Self::pigman_get_angry(o, attacker);
             }
         }
-        Self::pigman_get_angry(c, attacker);
+        Self::pigman_get_angry_parts(l, mob, pigman, attacker);
     }
 
     /// `Entity.isInWaterOrRain()`.

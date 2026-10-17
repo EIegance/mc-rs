@@ -286,47 +286,13 @@ impl World {
     /// `LivingEntity.takeDamage`.
     pub(super) fn pathmob_take_damage_src(&mut self, m: &mut PathMob, attacker: Option<Attacker>, amount: f32, bypasses_armor: bool) -> bool {
         let attacker_id = attacker.map(|a| a.id);
+        let base_kind = m.kind;
         match m.kind {
             MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Enderman | MobKind::Wither => {
-                if m.kind == MobKind::Enderman {
-                    // EndermanEntity.takeDamage: setAngry(true); an EntityDamageSource with a player attacker: attackedByPlayer
-                    m.living.set_ender_angry(true);
-                    if attacker.is_some_and(|a| a.player) {
-                        m.ender.attacked_by_player = true;
-                    }
-                    // `source instanceof ProjectileDamageSource` (an arrow, a thrown snowball / egg / pearl): attackedByPlayer is cleared and
-                    // the enderman teleports (up to 64 tries, `teleport()`), taking no damage; true when one succeeded
-                    if std::mem::take(&mut m.living.damage_flags).projectile {
-                        m.ender.attacked_by_player = false;
-                        for _ in 0..64 {
-                            if self.enderman_teleport(&mut m.base, &mut m.living) {
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                if m.kind == MobKind::ZombiePigman {
-                    // ZombiePigmanEntity.takeDamage: a player's blow angers the pigmen around (and this one)
-                    if let Some(a) = attacker.filter(|a| a.player) {
-                        self.pigman_anger_around(m, a.id);
-                    }
-                }
-                // SilverfishEntity.takeDamage: an EntityDamageSource (an attacker) or magic
-                if attacker.is_some() || bypasses_armor {
-                    Self::silverfish_hurt(m);
-                }
-                let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker);
-                if hit {
-                    // MonsterEntity.takeDamage: its rider and its vehicle (and itself) do not become the walk target
-                    if m.base.rider != attacker_id && m.base.vehicle != attacker_id && attacker_id != Some(m.base.id) {
-                        m.mob.walk_target = attacker_id;
-                    }
-                    if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {
-                        self.zombie_reinforcements(m, attacker, None);
-                    }
-                }
-                hit
+                let PathMob { base, living, mob, ender, pigman, silverfish_delay, .. } = m;
+                let mut parts = super::reinforce::MonsterParts { mob, ender: Some(ender), pigman: Some(pigman), silverfish_delay: Some(silverfish_delay) };
+                let kind = base_kind;
+                self.monster_take_damage_parts(base, living, &mut parts, kind, attacker, amount, bypasses_armor, None)
             }
             // (a slime is no MonsterEntity: no walk target)
             MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Squid => Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker),
