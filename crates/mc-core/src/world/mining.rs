@@ -1763,7 +1763,9 @@ pub enum PlayerDamage {
     /// `DamageSource.fireball(fireball, null)` = `ProjectileDamageSource("onFire", fireball, fireball)`: the fireball is its own
     /// attacker (`shooter` is its id, `x` / `z` its position; not a living entity: `setAttacker` never runs, no revenge, the
     /// record in the damage tracker is not a mob's), 1 a large fireball, 2 a small one (the name in the death message).
-    Fireball { shooter: u64, x: f64, z: f64, own: u8 },
+    /// `player`: the shooter is a player (a ghast's fireball deflected by a player's blow: `ProjectileEntity.takeDamage` makes the
+    /// attacker the shooter): the blow is refused without pvp, it is the attacking player (hit timer), a death is its kill.
+    Fireball { shooter: u64, x: f64, z: f64, own: u8, player: bool },
     /// `DamageSource.thrown(snowball / egg / pearl, thrower)` at damage 0 (D141): a projectile source, not scaled; the
     /// damage is always 0 (a throwable hitting a player), so nothing but a sleeping player waking up happens. `player`:
     /// the thrower is a player (without pvp `ServerPlayerEntity.takeDamage` refuses it before that).
@@ -1885,7 +1887,7 @@ impl PlayerDamage {
     /// `source.getAttacker() instanceof PlayerEntity`.
     pub fn attacker_is_player(self) -> bool {
         // (the thrower is a player only when `player` says so)
-        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Thrown { player: true, .. })
+        matches!(self, PlayerDamage::Player { .. } | PlayerDamage::Thorns { player: true, .. } | PlayerDamage::PlayerExplosion { .. } | PlayerDamage::IndirectMagic { player: true, .. } | PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Fireball { player: true, .. } | PlayerDamage::Thrown { player: true, .. })
     }
 }
 

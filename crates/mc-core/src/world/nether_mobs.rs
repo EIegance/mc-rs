@@ -306,10 +306,15 @@ impl World {
             None => {
                 // ProjectileEntity(world, x, y, z, ax, ay, az): size 1 x 1, setPositionAndAngles, setPosition, the normalized acceleration
                 let mut f = FireballEntity::new(small, self.entity_randoms);
+                // (the server's WitherSkullEntity has no such constructor: `new WitherSkullEntity(world)` by hand, which sizes the box
+                // before it is placed, as a skull read back from a chunk is)
+                if kind >= 2 {
+                    f.base.set_size(0.3125f32, 0.3125f32);
+                }
                 f.base.set_position(x, y, z);
                 let len = sqrt_d(ax * ax + ay * ay + az * az) as f64;
                 f.accel = (ax / len * 0.1, ay / len * 0.1, az / len * 0.1);
-                if kind >= 1 {
+                if kind == 1 {
                     f.base.set_size(0.3125f32, 0.3125f32);
                 }
                 f
@@ -604,7 +609,7 @@ impl World {
                 Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
                 Some(Entity::Bat(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
                 _ => match self.removed_positions.get(&sid) {
-                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: false, living: true },
+                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true },
                     None => panic!("a fireball whose shooter was never in the world"),
                 },
             },
@@ -622,7 +627,7 @@ impl World {
             Some(Entity::Player(pl)) => {
                 let mut p = pl.clone();
                 let own = if shot { 0 } else if f.small { 2 } else { 1 };
-                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Fireball { shooter: attacker.id, x: attacker.x, z: attacker.z, own }, amount);
+                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Fireball { shooter: attacker.id, x: attacker.x, z: attacker.z, own, player: attacker.player }, amount);
                 self.entity_map.insert(hid, Entity::Player(p));
                 hit
             }
@@ -646,22 +651,90 @@ impl World {
                 let hit = if shot {
                     let look = self.attacker_look_vector(attacker.id);
                     Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id))
-                } else if other.small || other.wither || other.base.invulnerable {
-                    // (SmallFireballEntity / WitherSkullEntity.takeDamage: false; `isInvulnerable`)
-                    false
                 } else {
-                    // `ProjectileEntity.takeDamage` with the fireball itself as the attacker: marked damaged; `Entity.getLookVector()` is
-                    // null (the velocity stays) and the attacker is no `LivingEntity` (the shooter stays); true
-                    other.base.damaged = true;
-                    true
+                    Self::fireball_take_damage_by_projectile(&mut other)
                 };
                 self.entity_map.insert(hid, Entity::Fireball(other));
                 hit
             }
             // EnderCrystalEntity.takeDamage(DamageSource.fireball(..), amount): any damage makes it explode (true)
             Some(Entity::Crystal(_)) => self.crystal_take_damage(hid),
+            // a bat: LivingEntity.takeDamage (a roosting bat wakes up first), a fire and projectile source
+            Some(Entity::Bat(_)) => {
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&hid) else { unreachable!() };
+                b.living.damage_flags = crate::entity::DamageFlags { fire: true, projectile: true, ..Default::default() };
+                let hit = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), Some(attacker));
+                self.entity_map.insert(hid, Entity::Bat(b));
+                hit
+            }
+            // Entity.takeDamage: `markDamaged` unless invulnerable, never taken (a falling block, a primed TNT)
+            Some(Entity::FallingBlock(_)) | Some(Entity::PrimedTnt(_)) => {
+                let b = self.entity_map.get_mut(&hid).expect("entity").base_mut();
+                if !b.invulnerable {
+                    b.damaged = true;
+                }
+                false
+            }
+            // MinecartEntity / BoatEntity.takeDamage(fireball source, amount): a creative player (the shooter of a deflected fireball)
+            // breaks it at once; the source is a fire source (a furnace or TNT cart's drops, the TNT cart goes off)
+            Some(Entity::Minecart(_)) => {
+                let Some(Entity::Minecart(mut m)) = self.entity_map.get(&hid).cloned() else { unreachable!() };
+                let hit = match self.shooter_player_copy(f.shooter) {
+                    Some((sid, mut sp)) => {
+                        let hit = self.minecart_take_damage_src(&mut m, amount, Some(&mut sp), super::vehicles::CartHit { fire: true, explosive: false });
+                        self.entity_map.insert(sid, Entity::Player(Box::new(sp)));
+                        hit
+                    }
+                    None => self.minecart_take_damage_src(&mut m, amount, None, super::vehicles::CartHit { fire: true, explosive: false }),
+                };
+                self.entity_map.insert(hid, Entity::Minecart(m));
+                hit
+            }
+            Some(Entity::Boat(_)) => {
+                let Some(Entity::Boat(mut b)) = self.entity_map.get(&hid).cloned() else { unreachable!() };
+                let hit = match self.shooter_player_copy(f.shooter) {
+                    Some((sid, mut sp)) => {
+                        let hit = self.boat_take_damage(&mut b, amount, Some(&mut sp));
+                        self.entity_map.insert(sid, Entity::Player(Box::new(sp)));
+                        hit
+                    }
+                    None => self.boat_take_damage(&mut b, amount, None),
+                };
+                self.entity_map.insert(hid, Entity::Boat(b));
+                hit
+            }
+            // DecorationEntity.takeDamage(fireball source): removed, its items dropped (none for a creative shooter)
+            Some(Entity::Hanging(_)) => {
+                let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&hid) else { unreachable!() };
+                let creative = f.shooter.and_then(|s| match self.entity_map.get(&s) {
+                    Some(Entity::Player(p)) => Some(p.abilities.creative_mode),
+                    _ => None,
+                });
+                let hit = self.hanging_take_damage(&mut h, creative);
+                self.entity_map.insert(hid, Entity::Hanging(h));
+                hit
+            }
             other => panic!("a fireball hurting {other:?} is not ported"),
         }
+    }
+
+    /// The shooter of a projectile when it is a player in the map: its id and a copy (the caller puts the changed copy back).
+    fn shooter_player_copy(&self, shooter: Option<u64>) -> Option<(u64, PlayerEntity)> {
+        shooter.and_then(|s| match self.entity_map.get(&s) {
+            Some(Entity::Player(p)) => Some((s, (**p).clone())),
+            _ => None,
+        })
+    }
+
+    /// `ProjectileEntity.takeDamage` with a projectile as its own attacker (a shooterless fireball, a dispenser's arrow): marked
+    /// damaged; `Entity.getLookVector()` is null (the velocity stays) and the attacker is no `LivingEntity` (the shooter stays); true.
+    /// A small fireball or a wither skull refuses (`takeDamage` is false), as does an invulnerable one.
+    pub(super) fn fireball_take_damage_by_projectile(f: &mut FireballEntity) -> bool {
+        if f.small || f.wither || f.base.invulnerable {
+            return false;
+        }
+        f.base.damaged = true;
+        true
     }
 
     /// The network id of an entity in the map (0 if gone).

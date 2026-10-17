@@ -411,6 +411,18 @@ impl World {
                 });
                 result = self.hanging_take_damage(h, creative);
             }
+            // ProjectileEntity.takeDamage(DamageSource.thrown(..), 0) of a ghast's fireball: marked damaged; a thrower deflects it along
+            // its look vector and becomes its shooter (a dispenser's throwable has none: false)
+            Entity::Fireball(f) => {
+                result = match attacker {
+                    Some(a) => {
+                        let look = self.attacker_look_vector(a.id);
+                        let nid = self.entity_network_id(a.id);
+                        Self::fireball_take_damage(f, Some((a.id, look)), nid)
+                    }
+                    None => Self::fireball_take_damage(f, None, 0),
+                };
+            }
             _ => unreachable!("an entity without collision"),
         }
         self.entity_map.insert(hid, target);
@@ -879,6 +891,19 @@ impl World {
             Entity::Crystal(_) => {
                 self.entity_map.insert(hid, t);
                 return self.crystal_take_damage(hid);
+            }
+            // ProjectileEntity.takeDamage(DamageSource.arrow(arrow, shooter), amount) of a ghast's fireball: marked damaged; the
+            // shooter deflects it along its look vector and becomes its shooter. A dispenser's arrow is its own attacker (no
+            // look vector, no living entity): the fireball is only marked damaged.
+            Entity::Fireball(f) => {
+                let at = attacker(self);
+                if at.living {
+                    let look = self.attacker_look_vector(at.id);
+                    let nid = self.entity_network_id(at.id);
+                    Self::fireball_take_damage(f, Some((at.id, look)), nid)
+                } else {
+                    Self::fireball_take_damage_by_projectile(f)
+                }
             }
             _ => unreachable!("an entity without collision"),
         };
