@@ -1,0 +1,13 @@
+# S5: the survival inventory with 36 sprite items (every item sprite is a rectangle of the stitched items atlas: flat, layered leather armor and spawn egg)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+inventory=200:45
+invitems=0:256:1,1:261:1,2:262:5,3:263:2,4:264:3,5:267:1,6:297:4,7:298:1,8:299:1,9:260:2,10:326:1,11:327:1,12:328:1,13:329:1,14:332:16,15:333:1,16:335:1,17:341:3,18:344:12,19:346:1,20:349:5,21:351:4,22:352:7,23:354:1,24:355:1,25:356:1,26:357:8,27:359:1,28:383:50,29:374:2,30:385:3,31:386:1,32:388:9,33:389:1,34:391:64,35:398:1

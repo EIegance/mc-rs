@@ -19,6 +19,8 @@ pub mod kinds;
 pub mod rain;
 pub mod scene;
 #[cfg(test)]
+mod atlas_uv_tests;
+#[cfg(test)]
 mod emitter_tests;
 #[cfg(test)]
 mod event_tests;
@@ -386,20 +388,21 @@ impl ParticleManager {
                 gl::AlphaFunc(gl::GREATER, 0.003_921_569);
             }
             if l == 2 {
-                for i in 0..self.layers[2].len() {
-                    let name = match &self.layers[2][i].surface {
-                        Surface::Item(name) => name.clone(),
-                        _ => continue,
-                    };
-                    ctx.bind_sprite(1, Some(&name));
-                    let p = &mut self.layers[2][i];
+                // the items atlas, one batch like the other layers: each particle's sprite rectangle is looked up first
+                for p in self.layers[2].iter_mut() {
+                    if let Surface::Item(name) = &p.surface {
+                        p.item_uv = ctx.bind_atlas_sprite(1, Some(name));
+                    }
+                }
+                ctx.bind_atlas_sprite(1, None);
+                let t: &mut Tesselator = &mut ctx.tess;
+                t.begin();
+                for p in self.layers[2].iter_mut() {
                     let b = kinds::light_level(p, tick, light);
-                    let t = &mut ctx.tess;
-                    t.begin();
                     t.brightness(b);
                     kinds::render(p, t, atlas, tick, view, cam, light);
-                    t.end();
                 }
+                t.end();
             } else {
                 let t: &mut Tesselator = &mut ctx.tess;
                 t.begin();

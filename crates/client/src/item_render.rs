@@ -346,20 +346,27 @@ struct Shape {
     offset: (f64, f64, f64),
     /// The `x, y, z` arguments of `tesselate<Face>Face(block, x, y, z, sprite)` (zero for every shape but the hopper's).
     origin: (f64, f64, f64),
-}
-
-/// The texture coordinates of a sprite of its own texture, pulled in as the stitched atlas pulls them in
-/// (`TextureAtlasSprite.init`: `uMin = x / w + 0.01 / w` ..., 0.01 texel at each edge): the sprite is 16 texels wide here.
-pub(crate) const UMIN: f32 = 0.01f32 / 16.0f32;
-pub(crate) const UMAX: f32 = 1.0f32 - 0.01f32 / 16.0f32;
-
-/// `Sprite.getU(d)` / `getV(d)`: `min + (max - min) * d / 16`.
-fn uv(d: f64) -> f64 {
-    let span = UMAX - UMIN;
-    (UMIN + span * d as f32 / 16.0f32) as f64
+    /// `[uMin, uMax, vMin, vMax]` of the sprite the faces are drawn with: its rectangle of the stitched blocks atlas
+    /// (`Shape::bind`).
+    sprite_uv: [f32; 4],
 }
 
 impl Shape {
+    /// Binds the blocks atlas and takes the sprite's coordinates in it (`None`: `missingno`).
+    fn bind(&mut self, ctx: &mut Ctx, sprite: Option<&str>) {
+        self.sprite_uv = ctx.bind_atlas_sprite(0, sprite);
+    }
+
+    /// `sprite.getU(d)`.
+    fn u(&self, d: f64) -> f64 {
+        crate::atlas::interpolated_u(self.sprite_uv[0], self.sprite_uv[1], d) as f64
+    }
+
+    /// `sprite.getV(d)`.
+    fn v(&self, d: f64) -> f64 {
+        crate::atlas::interpolated_v(self.sprite_uv[2], self.sprite_uv[3], d) as f64
+    }
+
     fn prepare(&mut self, b: [f64; 6]) {
         self.min_x = b[0];
         self.min_y = b[1];
@@ -380,22 +387,22 @@ impl Shape {
 
     /// `tesselateBottomFace` (no ambient occlusion: the item path).
     fn bottom(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_x * 16.0), self.u(self.max_x * 16.0), self.v(self.min_z * 16.0), self.v(self.max_z * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.bottom_rot {
             2 => {
-                u10 = uv(self.min_z * 16.0);
-                v14 = uv(16.0 - self.max_x * 16.0);
-                u12 = uv(self.max_z * 16.0);
-                v16 = uv(16.0 - self.min_x * 16.0);
+                u10 = self.u(self.min_z * 16.0);
+                v14 = self.v(16.0 - self.max_x * 16.0);
+                u12 = self.u(self.max_z * 16.0);
+                v16 = self.v(16.0 - self.min_x * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u18 = u10;
@@ -404,10 +411,10 @@ impl Shape {
                 v16 = v22;
             }
             1 => {
-                u10 = uv(16.0 - self.max_z * 16.0);
-                v14 = uv(self.min_x * 16.0);
-                u12 = uv(16.0 - self.min_z * 16.0);
-                v16 = uv(self.max_x * 16.0);
+                u10 = self.u(16.0 - self.max_z * 16.0);
+                v14 = self.v(self.min_x * 16.0);
+                u12 = self.u(16.0 - self.min_z * 16.0);
+                v16 = self.v(self.max_x * 16.0);
                 u18 = u12;
                 u20 = u10;
                 u10 = u18;
@@ -416,10 +423,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(16.0 - self.max_x * 16.0);
-                v14 = uv(16.0 - self.min_z * 16.0);
-                v16 = uv(16.0 - self.max_z * 16.0);
+                u10 = self.u(16.0 - self.min_x * 16.0);
+                u12 = self.u(16.0 - self.max_x * 16.0);
+                v14 = self.v(16.0 - self.min_z * 16.0);
+                v16 = self.v(16.0 - self.max_z * 16.0);
                 u18 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -433,22 +440,22 @@ impl Shape {
 
     /// `tesselateTopFace`.
     fn top(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) = (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(self.min_z * 16.0), uv(self.max_z * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_x * 16.0), self.u(self.max_x * 16.0), self.v(self.min_z * 16.0), self.v(self.max_z * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u18, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.top_rot {
             1 => {
-                u10 = uv(self.min_z * 16.0);
-                v14 = uv(16.0 - self.max_x * 16.0);
-                u12 = uv(self.max_z * 16.0);
-                v16 = uv(16.0 - self.min_x * 16.0);
+                u10 = self.u(self.min_z * 16.0);
+                v14 = self.v(16.0 - self.max_x * 16.0);
+                u12 = self.u(self.max_z * 16.0);
+                v16 = self.v(16.0 - self.min_x * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u18 = u10;
@@ -457,10 +464,10 @@ impl Shape {
                 v16 = v22;
             }
             2 => {
-                u10 = uv(16.0 - self.max_z * 16.0);
-                v14 = uv(self.min_x * 16.0);
-                u12 = uv(16.0 - self.min_z * 16.0);
-                v16 = uv(self.max_x * 16.0);
+                u10 = self.u(16.0 - self.max_z * 16.0);
+                v14 = self.v(self.min_x * 16.0);
+                u12 = self.u(16.0 - self.min_z * 16.0);
+                v16 = self.v(self.max_x * 16.0);
                 u18 = u12;
                 u20 = u10;
                 u10 = u18;
@@ -469,10 +476,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(16.0 - self.max_x * 16.0);
-                v14 = uv(16.0 - self.min_z * 16.0);
-                v16 = uv(16.0 - self.max_z * 16.0);
+                u10 = self.u(16.0 - self.min_x * 16.0);
+                u12 = self.u(16.0 - self.max_x * 16.0);
+                v14 = self.v(16.0 - self.min_z * 16.0);
+                v16 = self.v(16.0 - self.max_z * 16.0);
                 u18 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -486,23 +493,22 @@ impl Shape {
 
     /// `tesselateNorthFace` (`renderFlipped` is false for items).
     fn north(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) =
-            (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_x * 16.0), self.u(self.max_x * 16.0), self.v(16.0 - self.max_y * 16.0), self.v(16.0 - self.min_y * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.north_rot {
             2 => {
-                u10 = uv(self.min_y * 16.0);
-                v14 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(self.max_y * 16.0);
-                v16 = uv(16.0 - self.max_x * 16.0);
+                u10 = self.u(self.min_y * 16.0);
+                v14 = self.v(16.0 - self.min_x * 16.0);
+                u12 = self.u(self.max_y * 16.0);
+                v16 = self.v(16.0 - self.max_x * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u40 = u10;
@@ -511,10 +517,10 @@ impl Shape {
                 v16 = v22;
             }
             1 => {
-                u10 = uv(16.0 - self.max_y * 16.0);
-                v14 = uv(self.max_x * 16.0);
-                u12 = uv(16.0 - self.min_y * 16.0);
-                v16 = uv(self.min_x * 16.0);
+                u10 = self.u(16.0 - self.max_y * 16.0);
+                v14 = self.v(self.max_x * 16.0);
+                u12 = self.u(16.0 - self.min_y * 16.0);
+                v16 = self.v(self.min_x * 16.0);
                 u40 = u12;
                 u20 = u10;
                 u10 = u40;
@@ -523,10 +529,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(16.0 - self.max_x * 16.0);
-                v14 = uv(self.max_y * 16.0);
-                v16 = uv(self.min_y * 16.0);
+                u10 = self.u(16.0 - self.min_x * 16.0);
+                u12 = self.u(16.0 - self.max_x * 16.0);
+                v14 = self.v(self.max_y * 16.0);
+                v16 = self.v(self.min_y * 16.0);
                 u40 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -540,23 +546,22 @@ impl Shape {
 
     /// `tesselateSouthFace`.
     fn south(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) =
-            (uv(self.min_x * 16.0), uv(self.max_x * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_x * 16.0), self.u(self.max_x * 16.0), self.v(16.0 - self.max_y * 16.0), self.v(16.0 - self.min_y * 16.0));
         if self.min_x < 0.0 || self.max_x > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.south_rot {
             1 => {
-                u10 = uv(self.min_y * 16.0);
-                v16 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(self.max_y * 16.0);
-                v14 = uv(16.0 - self.max_x * 16.0);
+                u10 = self.u(self.min_y * 16.0);
+                v16 = self.v(16.0 - self.min_x * 16.0);
+                u12 = self.u(self.max_y * 16.0);
+                v14 = self.v(16.0 - self.max_x * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u40 = u10;
@@ -565,10 +570,10 @@ impl Shape {
                 v16 = v22;
             }
             2 => {
-                u10 = uv(16.0 - self.max_y * 16.0);
-                v14 = uv(self.min_x * 16.0);
-                u12 = uv(16.0 - self.min_y * 16.0);
-                v16 = uv(self.max_x * 16.0);
+                u10 = self.u(16.0 - self.max_y * 16.0);
+                v14 = self.v(self.min_x * 16.0);
+                u12 = self.u(16.0 - self.min_y * 16.0);
+                v16 = self.v(self.max_x * 16.0);
                 u40 = u12;
                 u20 = u10;
                 u10 = u40;
@@ -577,10 +582,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_x * 16.0);
-                u12 = uv(16.0 - self.max_x * 16.0);
-                v14 = uv(self.max_y * 16.0);
-                v16 = uv(self.min_y * 16.0);
+                u10 = self.u(16.0 - self.min_x * 16.0);
+                u12 = self.u(16.0 - self.max_x * 16.0);
+                v14 = self.v(self.max_y * 16.0);
+                v16 = self.v(self.min_y * 16.0);
                 u40 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -594,23 +599,22 @@ impl Shape {
 
     /// `tesselateWestFace`.
     fn west(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) =
-            (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_z * 16.0), self.u(self.max_z * 16.0), self.v(16.0 - self.max_y * 16.0), self.v(16.0 - self.min_y * 16.0));
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.west_rot {
             2 => {
-                u10 = uv(self.min_y * 16.0);
-                v14 = uv(16.0 - self.min_z * 16.0);
-                u12 = uv(self.max_y * 16.0);
-                v16 = uv(16.0 - self.max_z * 16.0);
+                u10 = self.u(self.min_y * 16.0);
+                v14 = self.v(16.0 - self.min_z * 16.0);
+                u12 = self.u(self.max_y * 16.0);
+                v16 = self.v(16.0 - self.max_z * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u40 = u10;
@@ -619,10 +623,10 @@ impl Shape {
                 v16 = v22;
             }
             1 => {
-                u10 = uv(16.0 - self.max_y * 16.0);
-                v14 = uv(self.max_z * 16.0);
-                u12 = uv(16.0 - self.min_y * 16.0);
-                v16 = uv(self.min_z * 16.0);
+                u10 = self.u(16.0 - self.max_y * 16.0);
+                v14 = self.v(self.max_z * 16.0);
+                u12 = self.u(16.0 - self.min_y * 16.0);
+                v16 = self.v(self.min_z * 16.0);
                 u40 = u12;
                 u20 = u10;
                 u10 = u40;
@@ -631,10 +635,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_z * 16.0);
-                u12 = uv(16.0 - self.max_z * 16.0);
-                v14 = uv(self.max_y * 16.0);
-                v16 = uv(self.min_y * 16.0);
+                u10 = self.u(16.0 - self.min_z * 16.0);
+                u12 = self.u(16.0 - self.max_z * 16.0);
+                v14 = self.v(self.max_y * 16.0);
+                v16 = self.v(self.min_y * 16.0);
                 u40 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -648,23 +652,22 @@ impl Shape {
 
     /// `tesselateEastFace`.
     fn east(&self) {
-        let (mut u10, mut u12, mut v14, mut v16) =
-            (uv(self.min_z * 16.0), uv(self.max_z * 16.0), uv(16.0 - self.max_y * 16.0), uv(16.0 - self.min_y * 16.0));
+        let (mut u10, mut u12, mut v14, mut v16) = (self.u(self.min_z * 16.0), self.u(self.max_z * 16.0), self.v(16.0 - self.max_y * 16.0), self.v(16.0 - self.min_y * 16.0));
         if self.min_z < 0.0 || self.max_z > 1.0 {
-            u10 = UMIN as f64;
-            u12 = UMAX as f64;
+            u10 = self.sprite_uv[0] as f64;
+            u12 = self.sprite_uv[1] as f64;
         }
         if self.min_y < 0.0 || self.max_y > 1.0 {
-            v14 = UMIN as f64;
-            v16 = UMAX as f64;
+            v14 = self.sprite_uv[2] as f64;
+            v16 = self.sprite_uv[3] as f64;
         }
         let (mut u40, mut u20, mut v22, mut v24) = (u12, u10, v14, v16);
         match self.east_rot {
             1 => {
-                u10 = uv(self.min_y * 16.0);
-                v14 = uv(16.0 - self.max_z * 16.0);
-                u12 = uv(self.max_y * 16.0);
-                v16 = uv(16.0 - self.min_z * 16.0);
+                u10 = self.u(self.min_y * 16.0);
+                v14 = self.v(16.0 - self.max_z * 16.0);
+                u12 = self.u(self.max_y * 16.0);
+                v16 = self.v(16.0 - self.min_z * 16.0);
                 v22 = v14;
                 v24 = v16;
                 u40 = u10;
@@ -673,10 +676,10 @@ impl Shape {
                 v16 = v22;
             }
             2 => {
-                u10 = uv(16.0 - self.max_y * 16.0);
-                v14 = uv(self.min_z * 16.0);
-                u12 = uv(16.0 - self.min_y * 16.0);
-                v16 = uv(self.max_z * 16.0);
+                u10 = self.u(16.0 - self.max_y * 16.0);
+                v14 = self.v(self.min_z * 16.0);
+                u12 = self.u(16.0 - self.min_y * 16.0);
+                v16 = self.v(self.max_z * 16.0);
                 u40 = u12;
                 u20 = u10;
                 u10 = u40;
@@ -685,10 +688,10 @@ impl Shape {
                 v24 = v14;
             }
             3 => {
-                u10 = uv(16.0 - self.min_z * 16.0);
-                u12 = uv(16.0 - self.max_z * 16.0);
-                v14 = uv(self.max_y * 16.0);
-                v16 = uv(self.min_y * 16.0);
+                u10 = self.u(16.0 - self.min_z * 16.0);
+                u12 = self.u(16.0 - self.max_z * 16.0);
+                v14 = self.v(self.max_y * 16.0);
+                v16 = self.v(self.min_y * 16.0);
                 u40 = u12;
                 u20 = u10;
                 v22 = v14;
@@ -701,9 +704,9 @@ impl Shape {
     }
 
     /// The six faces in renderAsItem's order (bottom, top, north, south, west, east), each with its sprite.
-    fn six(&self, ctx: &mut Ctx, sprites: [Option<&str>; 6]) {
+    fn six(&mut self, ctx: &mut Ctx, sprites: [Option<&str>; 6]) {
         for (face, s) in sprites.iter().enumerate() {
-            ctx.bind_sprite(0, *s);
+            self.bind(ctx, *s);
             self.face(face);
         }
     }
@@ -770,7 +773,7 @@ fn render_hopper_item(ctx: &mut Ctx, s: &mut Shape) {
     s.six(ctx, [outside, Some("hopper_top"), outside, outside, outside, outside]);
     let var26 = 0.125f32;
     s.origin = ((-1.0f32 + var26) as f64, 0.0, 0.0);
-    ctx.bind_sprite(0, outside);
+    s.bind(ctx, outside);
     s.east();
     s.origin = ((1.0f32 - var26) as f64, 0.0, 0.0);
     s.west();
@@ -779,13 +782,13 @@ fn render_hopper_item(ctx: &mut Ctx, s: &mut Shape) {
     s.origin = (0.0, 0.0, (1.0f32 - var26) as f64);
     s.north();
     s.origin = (0.0, -1.0 + var9, 0.0);
-    ctx.bind_sprite(0, inside);
+    s.bind(ctx, inside);
     s.top();
     s.origin = (0.0, 0.0, 0.0);
     // the forced sprite: every face of the neck is the outside one
     let (var27, var28) = (0.25f64, 0.25f64);
     s.prepare([var27, var28, var27, 1.0 - var27, var9 - 0.002, 1.0 - var27]);
-    ctx.bind_sprite(0, outside);
+    s.bind(ctx, outside);
     s.east();
     s.west();
     s.south();
@@ -802,7 +805,7 @@ pub fn render_frame_box(ctx: &mut Ctx, bounds: [f64; 6], sprite: &'static str) {
     s.prepare(bounds);
     unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
     translate(-0.5, -0.5, -0.5);
-    ctx.bind_sprite(0, Some(sprite));
+    s.bind(ctx, Some(sprite));
     s.bottom();
     s.top();
     for face in 2..6 {
@@ -854,19 +857,19 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             s.prepare(b.bounds);
             unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
             translate(-0.5, -0.5, -0.5);
-            ctx.bind_sprite(0, b.sprites_meta[0]);
+            s.bind(ctx, b.sprites_meta[0]);
             s.bottom();
             if grass {
                 let c = color_of(b.color, brightness);
                 unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
             }
-            ctx.bind_sprite(0, b.sprites_meta[1]);
+            s.bind(ctx, b.sprites_meta[1]);
             s.top();
             if grass {
                 unsafe { gl::Color4f(brightness, brightness, brightness, 1.0) };
             }
             for face in 2..6 {
-                ctx.bind_sprite(0, b.sprites_meta[face]);
+                s.bind(ctx, b.sprites_meta[face]);
                 s.face(face);
             }
             translate(0.5, 0.5, 0.5);
@@ -878,7 +881,7 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             let offsets = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, o), (0.0, 0.0, -o), (o, 0.0, 0.0), (-o, 0.0, 0.0)];
             for (face, off) in offsets.iter().enumerate() {
                 s.offset = *off;
-                ctx.bind_sprite(0, b.sprites[face]);
+                s.bind(ctx, b.sprites[face]);
                 s.face(face);
             }
             translate(0.5, 0.5, 0.5);
@@ -886,7 +889,8 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
         1 => {
             // `tesselateCross(block, metadata, -0.5, -0.5, -0.5, 1.0F)` under `normal(0, -1, 0)` (the mooshroom's
             // mushrooms): two crossed planes of the block's sprite
-            ctx.bind_sprite(0, b.sprites_meta[0]);
+            s.bind(ctx, b.sprites_meta[0]);
+            let [uu0, uu1, vv0, vv1] = s.sprite_uv;
             let (x, y, z, size) = (-0.5f64, -0.5f64, -0.5f64, 1.0f32);
             let r = 0.45 * size as f64;
             let (x0, x1, z0, z1) = (x + 0.5 - r, x + 0.5 + r, z + 0.5 - r, z + 0.5 + r);
@@ -894,22 +898,22 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             let v = |px: f64, py: f64, pz: f64, u: f32, w: f32| crate::entity_render::tvd(px, py, pz, u, w);
             crate::entity_render::tb_begin();
             crate::entity_render::tb_normal(0.0, -1.0, 0.0);
-            v(x0, y1, z0, UMIN, UMIN);
-            v(x0, y0, z0, UMIN, UMAX);
-            v(x1, y0, z1, UMAX, UMAX);
-            v(x1, y1, z1, UMAX, UMIN);
-            v(x1, y1, z1, UMIN, UMIN);
-            v(x1, y0, z1, UMIN, UMAX);
-            v(x0, y0, z0, UMAX, UMAX);
-            v(x0, y1, z0, UMAX, UMIN);
-            v(x0, y1, z1, UMIN, UMIN);
-            v(x0, y0, z1, UMIN, UMAX);
-            v(x1, y0, z0, UMAX, UMAX);
-            v(x1, y1, z0, UMAX, UMIN);
-            v(x1, y1, z0, UMIN, UMIN);
-            v(x1, y0, z0, UMIN, UMAX);
-            v(x0, y0, z1, UMAX, UMAX);
-            v(x0, y1, z1, UMAX, UMIN);
+            v(x0, y1, z0, uu0, vv0);
+            v(x0, y0, z0, uu0, vv1);
+            v(x1, y0, z1, uu1, vv1);
+            v(x1, y1, z1, uu1, vv0);
+            v(x1, y1, z1, uu0, vv0);
+            v(x1, y0, z1, uu0, vv1);
+            v(x0, y0, z0, uu1, vv1);
+            v(x0, y1, z0, uu1, vv0);
+            v(x0, y1, z1, uu0, vv0);
+            v(x0, y0, z1, uu0, vv1);
+            v(x1, y0, z0, uu1, vv1);
+            v(x1, y1, z0, uu1, vv0);
+            v(x1, y1, z0, uu0, vv0);
+            v(x1, y0, z0, uu0, vv1);
+            v(x0, y0, z1, uu1, vv1);
+            v(x0, y1, z1, uu1, vv0);
             crate::entity_render::tb_end();
         }
         22 => {
@@ -1033,19 +1037,21 @@ pub struct ItemRenderer {
 }
 
 impl ItemRenderer {
-    /// `drawTexture(x, y, sprite, 16, 16)` over the whole bound sprite.
-    fn draw_texture(&self, x: i32, y: i32, w: i32, h: i32) {
+    /// `drawTexture(x, y, sprite, w, h)`: the sprite's rectangle of the bound atlas, `uv` = `[uMin, uMax, vMin, vMax]`
+    /// (`Ctx::bind_atlas_sprite`).
+    fn draw_texture(&self, x: i32, y: i32, w: i32, h: i32, uv: [f32; 4]) {
         let z = self.z_offset;
         let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        let [u0, u1, v0, v1] = uv;
         unsafe {
             gl::Begin(gl::QUADS);
-            gl::TexCoord2f(0.0, 1.0);
+            gl::TexCoord2f(u0, v1);
             gl::Vertex3f(x0, y1, z);
-            gl::TexCoord2f(1.0, 1.0);
+            gl::TexCoord2f(u1, v1);
             gl::Vertex3f(x1, y1, z);
-            gl::TexCoord2f(1.0, 0.0);
+            gl::TexCoord2f(u1, v0);
             gl::Vertex3f(x1, y0, z);
-            gl::TexCoord2f(0.0, 0.0);
+            gl::TexCoord2f(u0, v0);
             gl::Vertex3f(x0, y0, z);
             gl::End();
         }
@@ -1081,18 +1087,18 @@ impl ItemRenderer {
             let g = g.unwrap();
             unsafe { gl::Disable(gl::LIGHTING) };
             for pass in 0..=1 {
-                ctx.bind_sprite(1, g.sprite[pass]);
+                let uv = ctx.bind_atlas_sprite(1, g.sprite[pass]);
                 let c = color_of(g.tint[pass], 1.0);
                 unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
-                self.draw_texture(x, y, 16, 16);
+                self.draw_texture(x, y, 16, 16, uv);
             }
             unsafe { gl::Enable(gl::LIGHTING) };
         } else {
             unsafe { gl::Disable(gl::LIGHTING) };
-            ctx.bind_sprite(g.map_or(1, |g| g.atlas), g.and_then(|g| g.sprite[0]));
+            let uv = ctx.bind_atlas_sprite(g.map_or(1, |g| g.atlas), g.and_then(|g| g.sprite[0]));
             let c = color_of(tint(0), 1.0);
             unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
-            self.draw_texture(x, y, 16, 16);
+            self.draw_texture(x, y, 16, 16, uv);
             unsafe { gl::Enable(gl::LIGHTING) };
         }
         unsafe { gl::Enable(gl::CULL_FACE) };
@@ -1210,6 +1216,22 @@ fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The faces of a block drawn as an item take their coordinates from the sprite's rectangle of the stitched blocks atlas
+    /// (`sprite.getU(d)` / `getV(d)`), not from a 16 px texture of their own.
+    #[test]
+    fn faces_interpolate_inside_the_sprites_atlas_rectangle() {
+        let mut s = Shape::default();
+        // a sprite one texel from the corner of a 512 x 512 atlas, 16 texels wide: (x + 0.01) / w .. (x + 16 - 0.01) / w
+        let (w, x, y) = (512.0f32, 16.0f32, 32.0f32);
+        s.sprite_uv = [x / w + 0.01 / w, (x + 16.0) / w - 0.01 / w, y / w + 0.01 / w, (y + 16.0) / w - 0.01 / w];
+        s.prepare([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.u(0.0), s.sprite_uv[0] as f64);
+        assert_eq!(s.u(16.0), crate::atlas::interpolated_u(s.sprite_uv[0], s.sprite_uv[1], 16.0) as f64);
+        assert!((s.u(8.0) - ((x + 8.0) / w) as f64).abs() < 1e-7, "the middle of the sprite is the middle of its cell");
+        assert!((s.v(8.0) - ((y + 8.0) / w) as f64).abs() < 1e-7);
+        assert!(s.u(8.0) > 0.03 && s.v(8.0) > 0.06, "atlas coordinates, not 0..1 of a texture of its own");
+    }
 
     /// `Item.hasEnchantmentGlint`: an `ench` tag gives it, except on the items that override it (a plain golden apple has none).
     #[test]

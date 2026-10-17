@@ -28,6 +28,18 @@ impl std::hash::Hasher for NameHasher {
     }
 }
 
+/// `TextureAtlasSprite.getU(delta)` of a sprite whose coordinates are `u_min` / `u_max`: `uMin + (uMax - uMin) * (float) delta / 16`.
+pub fn interpolated_u(u_min: f32, u_max: f32, delta: f64) -> f32 {
+    let var3 = u_max - u_min;
+    u_min + var3 * delta as f32 / 16.0
+}
+
+/// `TextureAtlasSprite.getV(delta)`: `vMin + (vMax - vMin) * ((float) delta / 16)`.
+pub fn interpolated_v(v_min: f32, v_max: f32, delta: f64) -> f32 {
+    let var3 = v_max - v_min;
+    v_min + var3 * (delta as f32 / 16.0)
+}
+
 /// A stitched sprite: its place in the atlas, its texture coordinates and its frames (ARGB, `width * height`).
 #[derive(Clone, Debug)]
 pub struct Sprite {

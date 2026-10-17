@@ -2772,22 +2772,22 @@ fn render_thrown(ctx: &mut Ctx, t: &mc_core::entity::ThrownEntity, d: (f64, f64,
         gl::Scalef(0.5, 0.5, 0.5);
     }
     if let Some(c) = overlay {
-        ctx.bind_sprite(1, Some("potion_overlay"));
+        let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(1, Some("potion_overlay"));
         unsafe {
             gl::Color3f((c >> 16 & 0xFF) as f32 / 255.0, (c >> 8 & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0);
             gl::PushMatrix();
             gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
             gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-            billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
+            billboard_quad(u_min, v_max, u_max, v_min);
             gl::PopMatrix();
             gl::Color3f(1.0, 1.0, 1.0);
         }
     }
-    ctx.bind_sprite(1, Some(sprite));
+    let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(1, Some(sprite));
     unsafe {
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
+        billboard_quad(u_min, v_max, u_max, v_min);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
     }
@@ -2894,7 +2894,7 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
 /// `ProjectileRenderer.render`: the fire charge sprite as a billboard, scaled 2.0 for a ghast's fireball and 0.5 for a
 /// blaze's small one (`ProjectileEntity.getLightLevel` is full bright).
 fn render_fireball(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, f64, f64), v: &View) {
-    ctx.bind_sprite(1, Some("fireball"));
+    let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(1, Some("fireball"));
     let speed = fireball_scale(f.small);
     unsafe {
         gl::PushMatrix();
@@ -2903,7 +2903,7 @@ fn render_fireball(ctx: &mut Ctx, f: &mc_core::entity::FireballEntity, d: (f64, 
         gl::Scalef(speed / 1.0, speed / 1.0, speed / 1.0);
         gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
         gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-        billboard_quad(item_render::UMIN, item_render::UMAX, item_render::UMAX, item_render::UMIN);
+        billboard_quad(u_min, v_max, u_max, v_min);
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
     }

@@ -50,7 +50,7 @@ pub enum Surface {
     Sheet,
     /// A sprite of the block atlas (`TextureAtlasSprite`), by name; None: the atlas's missing sprite.
     Block(Option<&'static str>),
-    /// An item's own texture (`textures/items/<name>.png`); drawn from the whole 16 px image.
+    /// A sprite of the items atlas, by name (`Particle::item_uv` holds its rectangle of the stitched atlas).
     Item(String),
     /// A texture of its own, bound by the particle (`explosion.png`, `footprint.png`): the lit layer only.
     Own(&'static str),
@@ -92,6 +92,9 @@ pub struct Particle {
     pub sprite_column: i32,
     pub offset_u: f32,
     pub offset_v: f32,
+    /// `[uMin, uMax, vMin, vMax]` of an item particle's sprite in the stitched items atlas (`TextureAtlasSprite`), set by the
+    /// manager before the layer is drawn (`Ctx::bind_atlas_sprite`).
+    pub item_uv: [f32; 4],
     pub on_ground: bool,
     pub no_clip: bool,
     pub removed: bool,
@@ -133,6 +136,7 @@ impl Particle {
             sprite_column: 0,
             offset_u: 0.0,
             offset_v: 0.0,
+            item_uv: [0.0, 1.0, 0.0, 1.0],
             on_ground: false,
             no_clip: false,
             removed: false,
@@ -389,10 +393,10 @@ impl Particle {
         );
     }
 
-    /// `BlockParticle.render` / `ItemParticle.render`: the quad is the particle's own fragment of the sprite (a
-    /// random 1/4 of its 16 px, `offsetU` / `offsetV`), coloured without alpha.
-    pub fn render_fragment(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
-        let (var8, var9, var10, var11) = match &self.surface {
+    /// The corners `(u0, u1, v0, v1)` of the particle's fragment of its sprite, as `BlockParticle.render` / `ItemParticle.render` take
+    /// them.
+    pub fn fragment_uv(&self, atlas: &crate::atlas::Atlas) -> (f32, f32, f32, f32) {
+        match &self.surface {
             Surface::Block(name) => {
                 let s = atlas.sprite(name.unwrap_or("missingno"));
                 (
@@ -402,16 +406,14 @@ impl Particle {
                     s.get_v(((self.offset_v + 1.0) / 4.0 * 16.0) as f64),
                 )
             }
-            // the item's own 16 px texture, with the sprite's 0.01 texel inset (`TextureAtlasSprite.init`) that keeps `getU(d)` off
-            // the texel boundaries: `uMin + (uMax - uMin) * (float) d / 16`
+            // the item's sprite of the stitched items atlas: `getU(d)` / `getV(d)` of its coordinates
             Surface::Item(_) => {
-                let (min, max) = (0.01_f32 / 16.0, 1.0_f32 - 0.01_f32 / 16.0);
-                let at = |d: f32| min + (max - min) * d / 16.0;
+                let [u_min, u_max, v_min, v_max] = self.item_uv;
                 (
-                    at(self.offset_u / 4.0 * 16.0),
-                    at((self.offset_u + 1.0) / 4.0 * 16.0),
-                    at(self.offset_v / 4.0 * 16.0),
-                    at((self.offset_v + 1.0) / 4.0 * 16.0),
+                    crate::atlas::interpolated_u(u_min, u_max, (self.offset_u / 4.0 * 16.0) as f64),
+                    crate::atlas::interpolated_u(u_min, u_max, ((self.offset_u + 1.0) / 4.0 * 16.0) as f64),
+                    crate::atlas::interpolated_v(v_min, v_max, (self.offset_v / 4.0 * 16.0) as f64),
+                    crate::atlas::interpolated_v(v_min, v_max, ((self.offset_v + 1.0) / 4.0 * 16.0) as f64),
                 )
             }
             _ => {
@@ -419,7 +421,13 @@ impl Particle {
                 let var10 = (self.sprite_column as f32 + self.offset_v / 4.0) / 16.0;
                 (var8, var8 + 0.015609375, var10, var10 + 0.015609375)
             }
-        };
+        }
+    }
+
+    /// `BlockParticle.render` / `ItemParticle.render`: the quad is the particle's own fragment of the sprite (a
+    /// random 1/4 of its 16 px, `offsetU` / `offsetV`), coloured without alpha.
+    pub fn render_fragment(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
+        let (var8, var9, var10, var11) = self.fragment_uv(atlas);
         let var12 = 0.1 * self.size;
         let (var13, var14, var15) = self.view_pos(tick_delta, cam);
         t.color_f3(self.red, self.green, self.blue);

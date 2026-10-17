@@ -117,13 +117,12 @@ pub struct Ctx {
     /// The items atlas's compass and clock (D202).
     special: special_sprites::SpecialSprites,
     /// The frame each animated sprite of the blocks atlas shows now (RGBA, by sprite name): `TextureAtlas.updateAnimations` writes
-    /// into the one atlas every block draws from, so the held and inventory blocks (textures of their own here, `bind_sprite`, and
-    /// the hand's atlas copy, `bind_atlas_sprite`) follow it: the portal, fire, water and lava animate there too. A sprite not in
-    /// here is still at its first frame.
+    /// into the one atlas every block draws from, so the held and inventory blocks (the atlas copy of `bind_atlas_sprite`) follow
+    /// it: the portal, fire, water and lava animate there too. A sprite not in here is still at its first frame.
     block_frames: HashMap<String, Vec<u8>>,
     /// The animation tick a scene pinned the block atlas to (`pin_block_sprites`).
     pinned_block_anim: Option<i32>,
-    /// The stitched blocks (0) and items (1) atlases as textures, built when a held or dropped item first needs them
+    /// The stitched blocks (0) and items (1) atlases as textures, built when an item or block sprite is first drawn
     /// (`bind_atlas_sprite`): the coordinates of a sprite are the atlas's own, so the GPU samples exactly as the original's.
     atlases: [Option<(atlas::Atlas, Texture)>; 2],
     pub timer: timer::TickTimer,
@@ -179,23 +178,15 @@ impl Ctx {
                 t.bind();
                 unsafe { gl::TexSubImage2D(gl::TEXTURE_2D, 0, s.x, s.y, size, size, gl::RGBA, gl::UNSIGNED_BYTE, rgba.as_ptr() as *const _) };
             }
-            if let (Some(t), Some((size, rgba))) = (self.textures.get(&format!("#sprite/1/{name}")), self.special.current(name)) {
-                t.bind();
-                special_sprites::upload(size, rgba);
-            }
         }
     }
 
-    /// A block-atlas sprite changed its frame (`TextureAtlasSprite.tick` -> `TextureUtil.upload` into the atlas): the copies this
-    /// context holds - the sprite as a texture of its own and its rectangle of the hand's atlas - take the frame too.
+    /// A block-atlas sprite changed its frame (`TextureAtlasSprite.tick` -> `TextureUtil.upload` into the atlas): the copy this
+    /// context holds - the sprite's rectangle of the stitched blocks atlas - takes the frame too.
     pub fn set_block_frame(&mut self, name: &str, size: i32, argb: &[u32]) {
         let mut rgba = Vec::with_capacity(argb.len() * 4);
         for &c in argb {
             rgba.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
-        }
-        if let Some(t) = self.textures.get(&format!("#sprite/0/{name}")) {
-            t.bind();
-            special_sprites::upload(size, &rgba);
         }
         if let Some((a, t)) = self.atlases[0].as_ref() {
             let s = a.sprite(name);
@@ -328,52 +319,6 @@ impl Ctx {
         tex.bind();
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
-    }
-
-    /// Binds one sprite of the blocks (atlas 0) or items (atlas 1) atlas as a texture of its own: the first frame of
-    /// an animated sprite; a missing or unnamed sprite is `missingno` (the magenta and black checkerboard).
-    pub fn bind_sprite(&mut self, atlas: i32, name: Option<&str>) {
-        let key = match name {
-            Some(n) => format!("#sprite/{atlas}/{n}"),
-            None => "#missingno".to_string(),
-        };
-        if let Some(t) = self.textures.get(&key) {
-            t.bind();
-            return;
-        }
-        let dir = if atlas == 0 { "blocks" } else { "items" };
-        let img = name.and_then(|n| self.res.get(&format!("textures/{dir}/{n}.png")).ok()).and_then(|b| Image::decode_png(&b).ok());
-        let img = match img {
-            Some(mut img) => {
-                if img.height > img.width {
-                    img.rgba.truncate((img.width * img.width * 4) as usize);
-                    img.height = img.width;
-                }
-                // an animated block sprite shows the frame the blocks atlas is at
-                if let Some(rgba) = name.filter(|_| atlas == 0).and_then(|n| self.block_frames.get(n)) {
-                    if rgba.len() == img.rgba.len() {
-                        img.rgba.copy_from_slice(rgba);
-                    }
-                }
-                // the compass and the clock show the frame their sprite is at (`CompassSprite` / `ClockSprite`, D202)
-                if let Some((size, rgba)) = name.filter(|_| atlas == 1).and_then(|n| self.special.current(n)) {
-                    if size as u32 == img.width {
-                        img.rgba.copy_from_slice(rgba);
-                    }
-                }
-                img
-            }
-            None => missing_image(),
-        };
-        let tex = Texture::upload(&img);
-        tex.bind();
-        // The original draws sprites out of the stitched atlas with coordinates pulled in by 0.01 texel (`uMin = x / w +
-        // 0.01 / w`); a sprite of its own texture is sampled the same way when its edges clamp instead of wrapping.
-        unsafe {
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
-        }
-        self.textures.insert(key, tex);
     }
 
     /// `Minecraft.getTime()`.
