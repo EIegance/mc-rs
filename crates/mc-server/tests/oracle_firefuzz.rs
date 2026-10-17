@@ -23,7 +23,7 @@ fn fuzz(name: &str, ticks: usize) {
     let c = cells.expect("cells");
     eprintln!("{name}: {} cell changes in {} ticks", c.changes, c.changed_ticks);
     assert!(c.changes > 500, "the fire did something");
-    pool.report(name, false);
+    pool.report(name, true);
 }
 
 #[test]

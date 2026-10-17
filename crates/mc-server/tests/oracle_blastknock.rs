@@ -20,7 +20,7 @@ fn blastknock_matches_oracle() {
         c.check(run, t, 800);
         pool.check(run, t);
     });
-    pool.report("blastknock", false);
+    pool.report("blastknock", true);
     let c = cells.expect("cells");
     eprintln!("blastknock: {} cell changes in {} ticks", c.changes, c.changed_ticks);
     assert!(c.changes > 100, "the blasts did something");

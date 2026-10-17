@@ -12,7 +12,7 @@ mod stage;
 fn poolmobs_matches_oracle() {
     let mut pool = vpool::Pool::default();
     stage::run_stage("worldpoolmobs.golden", 950, "poolmobs", |run, t| pool.check(run, t));
-    pool.report("poolmobs", false);
+    pool.report("poolmobs", true);
 }
 
 /// One monster at a time: a zombie out of range, behind a wall, in the open; creepers, skeletons, a spider; a zombie with a villager.
@@ -20,7 +20,7 @@ fn poolmobs_matches_oracle() {
 fn poolmobs2_matches_oracle() {
     let mut pool = vpool::Pool::default();
     stage::run_stage("worldpoolmobs2.golden", 440, "poolmobs2", |run, t| pool.check(run, t));
-    pool.report("poolmobs2", false);
+    pool.report("poolmobs2", true);
 }
 
 /// Sheep that follow the first player (wheat in hand): a path to the player every tick.
@@ -28,5 +28,5 @@ fn poolmobs2_matches_oracle() {
 fn poolmobs3_matches_oracle() {
     let mut pool = vpool::Pool::default();
     stage::run_stage("worldpoolmobs3.golden", 260, "poolmobs3", |run, t| pool.check(run, t));
-    pool.report("poolmobs3", false);
+    pool.report("poolmobs3", true);
 }

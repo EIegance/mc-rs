@@ -20,7 +20,7 @@ fn carts(name: &str, ticks: usize, min_changes: usize) {
         c.check(run, t, ticks as i32);
         pool.check(run, t);
     });
-    pool.report(name, false);
+    pool.report(name, true);
     let c = cells.expect("cells");
     eprintln!("{name}: {} cell changes in {} ticks", c.changes, c.changed_ticks);
     assert!(c.changes > min_changes, "the blasts did something");
