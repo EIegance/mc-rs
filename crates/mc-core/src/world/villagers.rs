@@ -137,6 +137,8 @@ impl World {
                 let so = (e.x - tx, e.y - ty, e.z - tz);
                 // (the mob's own getPathfindingFavor: a villager's is 0, a creeper's a monster's, an ocelot's an animal's)
                 let kind = ax.kind;
+                // (`getVec3dPool().create(target.x, target.y, target.z)`)
+                self.vec3_pool.create_n(1);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), move |w, x, y, z| match kind {
                     MobKind::Creeper => w.monster_pathfinding_favor(x, y, z),
                     MobKind::Ocelot => w.animal_pathfinding_favor(x, y, z),
@@ -223,6 +225,8 @@ impl World {
                 let home = ax.vil.home;
                 // getTargetAwayFromPosition(entity, 16, 7, pos)
                 let so = (home.0 as f64 - e.x, home.1 as f64 - e.y, home.2 as f64 - e.z);
+                // (`getVec3dPool().create(home.x, home.y, home.z)`)
+                self.vec3_pool.create_n(1);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), |_w, _x, _y, _z| 0.0f32) else {
                     return false;
                 };
@@ -264,6 +268,8 @@ impl World {
                     return true;
                 }
                 let so = (door.x as f64 - e.x, door.y as f64 - e.y, door.z as f64 - e.z);
+                // (`getVec3dPool().create(nextDoor.x, nextDoor.y, nextDoor.z)`)
+                self.vec3_pool.create_n(1);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 10, 7, Some(so), |w, x, y, z| w.monster_pathfinding_favor(x, y, z)) else {
                     return false;
                 };
@@ -407,6 +413,8 @@ impl World {
                     // getTargetAwayFromPosition(entity, 14, 3, the door's indoors spot)
                     let p = (d.indoors_x() as f64 + 0.5, d.indoors_y() as f64, d.indoors_z() as f64 + 0.5);
                     let so = (p.0 - e.x, p.1 - e.y, p.2 - e.z);
+                    // (`getVec3dPool().create(door.indoorsX + 0.5, door.indoorsY, door.indoorsZ + 0.5)`)
+                    self.vec3_pool.create_n(1);
                     if let Some((tx, ty, tz)) = self.target_finder_ext(e, l, Some(&ax.vil), 14, 3, Some(so), |_w, _x, _y, _z| 0.0f32) {
                         self.nav_move_to(e, l, nav, tx as f64, ty as f64, tz as f64, 1.0, ax.safe_fall);
                     }

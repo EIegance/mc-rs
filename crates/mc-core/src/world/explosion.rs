@@ -387,7 +387,7 @@ impl World {
                     self.entity_map.insert(id, Entity::Player(p));
                     // (Vec3d's constructor turns a -0.0 component into 0.0; a vector the pool hands out again keeps it)
                     let new = self.vec3_pool.create();
-                    let warm = self.vec3_pool_warm || !new;
+                    let warm = !new;
                     let z = |v: f64| if v == 0.0 && !warm { 0.0 } else { v };
                     hurt_players.push((id, (z(nx * impact), z(ny * impact), z(nz * impact))));
                 }

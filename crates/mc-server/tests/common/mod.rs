@@ -140,8 +140,6 @@ pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
 
 /// Compares a connection's packets at tick `t` with the original's records tagged `tag`.
 pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &str, ignore: &[u8]) {
-    let env_ignore: Vec<u8> = vec![60u8]; // EXPLORE-ONLY
-    let ignore: &[u8] = if env_ignore.is_empty() { ignore } else { &env_ignore };
     let mine: Vec<Want> = sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
     let want: Vec<Want> = want_for_tag(records, t, tag).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
     let first = (0..mine.len().max(want.len())).find(|&i| match (mine.get(i), want.get(i)) {
@@ -199,13 +197,13 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
     let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
     assert_eq!(ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>(), "tick {t}: the entities");
-    if std::env::var("ESTATE_DEBUG").is_ok() || (4..=7).contains(&t) { // EXPLORE-ONLY
+    if std::env::var("ESTATE_DEBUG").is_ok() {
         for e in &have {
             let b = e.base();
             eprintln!("have {t} {} {:?} {:?} {:?} {:?} {:?} {:?} yaw {} {}", b.network_id, b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z, b.yaw, if let Entity::PathMob(m) = e { format!("{:?}", m.kind) } else { String::new() });
         }
     }
-    { // EXPLORE-ONLY: every entity that differs this tick
+    { // a diagnostic for a failing run: every entity that differs this tick (the assertions below name only the first)
         let mut bad = Vec::new();
         for (r, e) in want.iter().zip(&have) {
             let b = e.base();

@@ -19,8 +19,6 @@ pub struct Opts {
     pub limit: Option<usize>,
     /// Keep the bytes of packets up to this size for the first difference's printout (a debugging aid; default 300).
     pub keep_bytes: Option<usize>,
-    /// From this tick on the original's `Vec3dPool` is taken as warm (an explosion's player velocity keeps a -0.0: an open divergence).
-    pub pool_warm_from: Option<i32>,
     /// Debug printout of one mob: (network id, first tick, last tick).
     pub debug_mob: Option<(i32, i32, i32)>,
     /// Coverage: the first player is sent at least this many packets of each id over the run.
@@ -170,9 +168,6 @@ pub fn run(file: &str, opts: Opts) {
             if let Some(d) = opts.time_of_day {
                 run.server.world.day_time = d;
             }
-        }
-        if opts.pool_warm_from.is_some_and(|w| t >= w) {
-            run.server.world.vec3_pool_warm = true;
         }
         if t == 40 {
             let i = run.server.login_at("probe2", t);

@@ -3558,6 +3558,8 @@ impl World {
                     let z = floor_d(e.z + l.random.next_int_bounded(20) as f64 - 10.0);
                     if !self.has_sky_access(x, y, z) && self.monster_pathfinding_favor(x, y, z) < 0.0 {
                         *target = (x as f64, y as f64, z as f64);
+                        // (`getVec3dPool().create(x, y, z)`)
+                        self.vec3_pool.create_n(1);
                         return true;
                     }
                 }
