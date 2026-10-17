@@ -1,0 +1,17 @@
+# Q25: other players crossing a block-light boundary between two ticks (z 9.9 -> 10.1, night, torches at z 7), drawn at partial 0.0.
+# Entity.getLightLevel reads the CURRENT position's cell (z 10), never the interpolated one; yaw / body / head turn between the ticks.
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=8
+time=18000
+weather=clear
+wait=200
+partial=0.0
+e1=player 11.0 4 10.1 px=11.0 pz=9.9 yaw=200 lyaw=150 body=190 lbody=140 head=215 lhead=160 swing=3.0 amount=0.8 lamount=0.5 held=276
+e2=player 15.0 4 10.1 px=15.0 pz=9.9 yaw=180 lyaw=180 body=180 lbody=180 head=180 lhead=180 swing=1.0 amount=0.3 lamount=0.2 helmet=306 chest=307
+e3=player 19.0 4 10.1 px=19.0 pz=9.9 yaw=160 lyaw=190 body=165 lbody=185 head=150 lhead=200 swing=2.0 amount=0.9 lamount=0.9 held=1
+e4=player 23.0 4 10.1 px=23.0 pz=9.9 yaw=180 lyaw=180 body=180 lbody=180 head=180 lhead=180 sneak=1 held=261

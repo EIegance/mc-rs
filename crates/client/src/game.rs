@@ -2231,8 +2231,7 @@ impl Game {
         let cells = crate::block_renderer::ChunkMapView::new(chunks, has_sky);
         let light = |b: &mc_core::entity::EntityBase| -> i32 {
             use crate::block_renderer::BlockView;
-            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
-            let y = (b.y - b.eye_height as f64 + (b.shape.max_y - b.shape.min_y) * 0.66).floor() as i32;
+            let (x, y, z) = crate::entity_render::light_cell(b);
             cells.light_color(x, y, z, 0)
         };
         let block = |x: i32, y: i32, z: i32| -> i32 {
@@ -2261,11 +2260,10 @@ impl Game {
         };
         // `Entity.getBrightness`: the dimension's brightness table at the entity's cell
         let entity_brightness = |b: &mc_core::entity::EntityBase| -> f32 {
-            let (x, z) = (b.x.floor() as i32, b.z.floor() as i32);
+            let (x, y, z) = crate::entity_render::light_cell(b);
             if self.chunk_at(x >> 4, z >> 4).is_none() {
                 return 0.0;
             }
-            let y = (b.y - b.eye_height as f64 + (b.shape.max_y - b.shape.min_y) * 0.66).floor() as i32;
             table[self.raw_brightness(x, y, z).clamp(0, 15) as usize]
         };
         let crystal = |id: u64| -> Option<(f64, f64, f64, i32)> {
