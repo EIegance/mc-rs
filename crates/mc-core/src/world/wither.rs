@@ -441,11 +441,10 @@ impl World {
             self.dragon_part_take_damage(did, k, source, amount);
         } else if let Some(hid) = hit {
             match f.shooter {
-                // `hit.takeDamage(DamageSource.mob(shooter), 8.0F) && !hit.isAlive()` heals the shooter by 5. A shooter that left the
-                // world (the wither died) is still the object `shooter` points to, at the place it was removed from; it heals only
-                // while alive, which a removed one is not.
+                // `hit.takeDamage(DamageSource.mob(shooter), 8.0F) && !hit.isAlive()` heals the shooter by 5 (a skull whose shooter
+                // was removed is removed itself in `ProjectileEntity.tick`, so the shooter is in the world here)
                 Some(sid) => {
-                    let attacker = match self.entity_or_ghost(sid) {
+                    let attacker = match self.entity_map.get(&sid) {
                         Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
                         other => panic!("a wither skull whose shooter is {other:?} is not ported"),
                     };

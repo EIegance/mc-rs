@@ -15,8 +15,8 @@ import net.minecraft.util.math.MathHelper;
  * <li>70 a wither skull with no shooter (made by hand, the server has no such constructor; what a skull is after its chunk
  * was unloaded and loaded again) hits the first player: {@code DamageSource.MAGIC} 5, the wither effect (10 s on normal), the blast;
  * 90 one hits the pig; 110 one hits the player on hard (40 s); 130 one hits a second pig on hard.</li>
- * <li>150 a skull shot by a pig that is removed in the same tick (the shooter is gone when the skull arrives): {@code
- * DamageSource.mob(pig)} 8 (12 on hard) from the place the pig was removed.</li>
+ * <li>150 a skull shot by a pig that is removed in the same tick: {@code ProjectileEntity.tick} removes a projectile whose shooter is
+ * removed, so it never arrives.</li>
  * <li>175 to 201 a ghast's large fireball with no shooter, 2 blocks south of the first player, flying north at him, is punched by him
  * one tick later: the fireball flies south along his look vector with him as its shooter and hits a pig (6 damage as a player's
  * fireball: the player is the attacking player, the pig dies and drops experience).</li>
@@ -30,7 +30,7 @@ import net.minecraft.util.math.MathHelper;
  * player)}, pvp; 215 a skull with no shooter hits the second player; 225 (health 3) a punched fireball kills the second player (the
  * death message names the first).</li>
  * </ul>
- * Records: {@code hdiff}, {@code rule}, {@code itemrandom}, {@code wfill}, {@code cmob i:tick i:kind d:x d:y d:z i:networkId},
+ * Records: {@code hdiff}, {@code rule}, {@code pvp}, {@code itemrandom}, {@code wfill}, {@code cmob i:tick i:kind d:x d:y d:z i:networkId},
  * {@code cproj i:tick i:kind i:shooterNetworkId d:x d:y d:z d:ax d:ay d:az} (kind 0 large fireball, 2 wither skull; shooter 0 none),
  * {@code oent} (as in "nethertransfer3": 41 boat, 42 minecart, 65 bat, 16 splash potion), {@code mkill}, {@code health}, {@code p2at}, {@code p2health}.
  */
@@ -169,7 +169,7 @@ final class ScenarioProjhit extends Scenario {
         if (i == 110) proj(c, 2, 0, c.p.x + 3.5, y, c.p.z, -1.0, 0.0, 0.0);
         if (i == 125) mob(c, 90, c.p.x - 3.0, py, c.p.z + 5.0);
         if (i == 130) proj(c, 2, 0, c.p.x + 3.5, y, c.p.z + 5.0, -1.0, 0.0, 0.0);
-        // a skull whose shooter is gone
+        // a skull whose shooter is removed vanishes
         if (i == 150) {
             pigC = mob(c, 90, c.p.x + 4.5, py, c.p.z);
             proj(c, 2, pigC, c.p.x + 3.5, y, c.p.z, -100.0, 0.0, 0.0);
@@ -181,7 +181,17 @@ final class ScenarioProjhit extends Scenario {
         if (i == 175) mob(c, 90, c.p.x, py, c.p.z + 5.0);
         if (i == 180) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
         if (i == 181) interact(c, fb, 1);
-        // ... into the second player
+        // ... into the second player; with pvp off (210 to 213) the blow is refused
+        if (i == 208) {
+            c.server.setPvpEnabled(false);
+            c.lines.add("pvp i:208 i:0");
+        }
+        if (i == 209) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
+        if (i == 210) interact(c, fb, 1);
+        if (i == 213) {
+            c.server.setPvpEnabled(true);
+            c.lines.add("pvp i:213 i:1");
+        }
         if (i == 200) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
         if (i == 201) interact(c, fb, 1);
         // a skull with no shooter hits the second player; a punched fireball kills it

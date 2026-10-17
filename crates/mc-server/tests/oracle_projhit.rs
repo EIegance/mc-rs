@@ -23,7 +23,7 @@ fn projhit_matches_oracle() {
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, 310);
-    let ops = ["rule", "hdiff", "wfill", "cmob", "cproj", "oent", "held", "bmarrow", "mkill", "health", "p2at", "p2health"];
+    let ops = ["rule", "hdiff", "pvp", "wfill", "cmob", "cproj", "oent", "held", "bmarrow", "mkill", "health", "p2at", "p2health"];
     let script: Vec<mc_golden::Record> = run.records.iter().filter(|r| ops.contains(&r.op.as_str())).cloned().collect();
     let find = |run: &Run, nid: i32| *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
     let mut second: Option<u64> = None;
@@ -50,6 +50,7 @@ fn projhit_matches_oracle() {
             let eid = run.eid;
             match r.op.as_str() {
                 "hdiff" => run.server.world.difficulty = r.v(1).i(),
+                "pvp" => run.server.world.pvp = r.v(1).i() != 0,
                 "rule" => run.server.world.mob_griefing = false,
                 "wfill" => {
                     let (x0, y0, z0, x1, y1, z1, id) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).i());
@@ -167,7 +168,7 @@ fn projhit_matches_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    assert_eq!(projectiles, 15);
+    assert_eq!(projectiles, 16);
     assert!(withered, "the skulls gave the first player the wither effect");
     assert!(windows[0] < 20.0 && windows[1] < 20.0 && windows[2] < 20.0, "the first player was hurt by the skulls: {windows:?}");
     assert!(!pigs_dead.is_empty(), "a pig died");
@@ -176,7 +177,7 @@ fn projhit_matches_oracle() {
     assert!(bats_hurt >= 2, "the fireball and the skull hurt two bats: {bats_hurt}");
     let bats: Vec<f32> = run.server.world.entity_map.values().filter_map(|e| if let Entity::Bat(b) = e { Some(b.living.health) } else { None }).collect();
     assert!(bats.iter().any(|h| *h < 6.0), "the potions hurt a bat: {bats:?}");
-    assert_eq!(deflected.len(), 5, "the first player deflected five fireballs: three punched, one by a snowball, one by an arrow");
+    assert_eq!(deflected.len(), 6, "the first player deflected six fireballs: four punched, one by a snowball, one by an arrow");
     assert!(p2_hurt, "the punched fireball hurt the second player before it was killed");
     assert!(min_health2 <= 0.0, "the second player was killed by the last fireball");
     eprintln!("projhit: {total} packets in {ticks} ticks identical ({} pigs died, first player lowest {windows:?})", pigs_dead.len());
