@@ -2051,16 +2051,16 @@ mod tests {
                     _ => continue,
                 }
                 let have = [b.base.velocity_x, b.base.velocity_y, b.base.velocity_z];
-                for k in 0..3 {
-                    assert_eq!(have[k].to_bits(), sim.v[k].to_bits(), "tick {t}: velocity axis {k} after the packet ({} vs {})", have[k], sim.v[k]);
+                for (k, (h, w)) in have.iter().zip(&sim.v).enumerate() {
+                    assert_eq!(h.to_bits(), w.to_bits(), "tick {t}: velocity axis {k} after the packet ({h} vs {w})");
                 }
             }
             w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
             sim.tick(floor);
             let have = [b.base.x, b.base.shape.min_y, b.base.z, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z];
             let want = [(sim.bx.0 + sim.bx.1) / 2.0, sim.y, (sim.bz.0 + sim.bz.1) / 2.0, sim.v[0], sim.v[1], sim.v[2]];
-            for k in 0..6 {
-                assert_eq!(have[k].to_bits(), want[k].to_bits(), "tick {t}: field {k} after the client tick ({} vs {})", have[k], want[k]);
+            for (k, (h, w)) in have.iter().zip(&want).enumerate() {
+                assert_eq!(h.to_bits(), w.to_bits(), "tick {t}: field {k} after the client tick ({h} vs {w})");
             }
             peak = peak.max((b.base.x - 16.5).hypot(b.base.z - 16.5));
         }
