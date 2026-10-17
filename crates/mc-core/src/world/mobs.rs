@@ -1335,12 +1335,12 @@ impl World {
     /// `Entity.playSound(name, volume, pitch)` of a mob: `World.playSound(entity, ...)`, heard by every player.
     /// A player's own sounds (`PlayerEntity.playSound`: `World.playSound(PlayerEntity, ...)`) go to the others only.
     pub(super) fn living_sound(&mut self, e: &EntityBase, name: &'static str, volume: f32, pitch: f32) {
-        let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
         if self.remote_mob_move {
-            // a client plays the sounds of the mobs it ticks itself
-            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
+            // a client's `World.playSound(entity, ...)` only calls the event listeners, and `WorldRenderer.playSound(String, ...)` is empty:
+            // what is heard is the server's packet 62 (only `ClientWorld.playSound(..., ignoreDistance)` makes noise)
             return;
         }
+        let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
         let except = self.player_ids.contains(&e.id).then_some(e.network_id);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });
     }
@@ -1709,8 +1709,7 @@ impl World {
             c.living.horse = horse_before;
         }
         if self.remote_mob_move {
-            // the client plays it itself (`world.playSound(entity ...)` reaches its sound engine)
-            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
+            // silent on a client (`playLivingSound` -> `World.playSound(entity, ...)`: its listener is empty); the draws above are made
             return;
         }
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });

@@ -22,7 +22,6 @@ MUTS = [
     # MobEntity.baseTick's ambient timer on a client
     (CM, 'if c.living.random.next_int_bounded(1000) < delay {\n                c.mob.ambient_sound_delay = -c.living.ambient_interval;', 'if c.living.random.next_int_bounded(1000) <= delay {\n                c.mob.ambient_sound_delay = -c.living.ambient_interval;'),
     (CM, 'c.mob.ambient_sound_delay += 1;\n            if c.living.random.next_int_bounded(1000)', 'c.mob.ambient_sound_delay += 2;\n            if c.living.random.next_int_bounded(1000)'),
-    (MB, 'if self.remote_mob_move {\n            // the client plays it itself', 'if false {\n            // the client plays it itself'),
     (MB, 'if horse_before.is_some() {\n            c.living.horse = horse_before;\n        }', 'if horse_before.is_some() {\n            let _ = &horse_before;\n        }'),
     (CM, '        l.horse = before;\n', ''),
     # the horse
@@ -38,7 +37,6 @@ MUTS = [
     (OA, 'let t = i as f64 / (128 - 1) as f64;', 'let t = i as f64 / 128.0;'),
     (OA, 'let vx = (r.next_float() - 0.5f32) * 0.2f32;', 'let vx = (r.next_float() - 0.5f32) * 0.3f32;'),
     (OA, 'let py = oy + (e.y - oy) * t + r.next_double() * e.height as f64;', 'let py = oy + (e.y - oy) * t + r.next_double() * e.width as f64;'),
-    (OA, 'name: "mob.endermen.portal", pos: (ox, oy, oz), volume: 1.0, pitch: 1.0 });', 'name: "mob.endermen.portal", pos: (e.x, e.y, e.z), volume: 1.0, pitch: 1.0 });'),
     (OA, 'if self.remote_mob_move {\n                self.remote_particles.push(super::client_ticks::ClientParticle { name: "portal"', 'if false {\n                self.remote_particles.push(super::client_ticks::ClientParticle { name: "portal"'),
     # the data -> state side
     (NE, 'put("blockmeta", byte(d, 17).unwrap_or(0).to_string());', 'put("blockmeta", "0".to_string());'),

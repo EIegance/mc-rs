@@ -704,10 +704,8 @@ impl World {
                 self.remote_particles.push(super::client_ticks::ClientParticle { name: "portal".into(), pos: (px, py, pz), vel: (vx as f64, vy as f64, vz as f64) });
             }
         }
-        if self.remote_mob_move {
-            // `world.playSound(oldX, oldY, oldZ, ...)`, then the entity's own at the new place
-            self.remote_sounds.push(super::client_mobs::ClientSound { name: "mob.endermen.portal", pos: (ox, oy, oz), volume: 1.0, pitch: 1.0 });
-        } else {
+        // (`world.playSound(oldX, oldY, oldZ, ...)` and the entity's own at the new place: both silent on a client, whose listener is empty)
+        if !self.remote_mob_move {
             self.entity_notify(EntityEvent::Sound { name: "mob.endermen.portal", x: ox, y: oy, z: oz, volume: 1.0, pitch: 1.0, except: None });
         }
         self.living_sound(e, "mob.endermen.portal", 1.0, 1.0);

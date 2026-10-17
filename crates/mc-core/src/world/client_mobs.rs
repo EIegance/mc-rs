@@ -344,9 +344,9 @@ impl World {
     fn blaze_client_pre(&mut self, c: &mut PathMob) {
         let r = &c.living.random;
         if r.next_int_bounded(24) == 0 {
-            let volume = 1.0f32 + r.next_float();
-            let pitch = r.next_float() * 0.7f32 + 0.3f32;
-            self.remote_sounds.push(ClientSound { name: "fire.fire", pos: (c.base.x + 0.5, c.base.y + 0.5, c.base.z + 0.5), volume, pitch });
+            // (`world.playSound(x, y, z, "fire.fire", ...)`, the 6-argument one: silent on a client; the draws are made)
+            let _volume = 1.0f32 + r.next_float();
+            let _pitch = r.next_float() * 0.7f32 + 0.3f32;
         }
         if !c.base.on_ground && c.base.velocity_y < 0.0 {
             c.base.velocity_y *= 0.6;
@@ -429,17 +429,18 @@ impl World {
         }
     }
 
-    /// `LivingEntity.doEvent(2 | 3)`: the hurt or death sound a client plays on the status (`getHurtSound`, `getSoundVolume`, a pitch
-    /// round 1; `takeDamage` and `die` do nothing there).
-    pub fn client_status_sound(e: &EntityBase, l: &mut LivingBase, death: bool) -> Option<ClientSound> {
+    /// `LivingEntity.doEvent(2 | 3)`: the hurt or death sound on the status (`getHurtSound`, `getSoundVolume`, a pitch round 1) is
+    /// `playSound(entity ...)`: silent on a client (the server's packet is heard), but its draws are made; `takeDamage` and `die` do
+    /// nothing there.
+    pub fn client_status_sound(l: &mut LivingBase, death: bool) {
         // (a horse's `getHurtSound` / `getDeathSound` call `setEating` and `updateAnger`, which are `!isMultiplayer`: the draw stays, the
         // flags are the server's)
         let before = l.horse.clone();
         let horse = if l.horse.is_some() { Some(if death { Self::horse_death_sound(l) } else { Self::horse_hurt_sound(l) }) } else { None };
         l.horse = before;
-        let name = horse.or(if death { l.death_sound } else { l.hurt_sound });
-        let pitch = (l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32;
-        name.map(|name| ClientSound { name, pos: (e.x, e.y - e.eye_height as f64, e.z), volume: l.sound_volume, pitch })
+        let _name = horse.or(if death { l.death_sound } else { l.hurt_sound });
+        // (the pitch is an argument: drawn whether or not there is a sound)
+        let _pitch = (l.random.next_float() - l.random.next_float()) * 0.2f32 + 1.0f32;
     }
 
     /// `ChickenEntity.mobTick` after `super.mobTick()` (the egg is the server's).

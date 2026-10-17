@@ -136,9 +136,9 @@ fn a_dry_enderman_draws_two_portal_particles_a_tick_in_the_originals_order() {
 
 /// A burning enderman: `isOnFire()` is the synced flag, and `EndermanEntity.mobTick` teleports it on a client as well (not guarded by
 /// `isMultiplayer`): the 64 tries of a random spot, and on a success the trail of 128 portal particles from the old place to the new
-/// one and the portal sound at both ends, every draw in the original's order.
+/// one (the portal sounds, `World.playSound` and `Entity.playSound`, are silent on a client), every draw in the original's order.
 #[test]
-fn a_burning_enderman_teleports_on_the_client_with_its_trail_and_both_sounds() {
+fn a_burning_enderman_teleports_on_the_client_with_its_trail_and_no_sound() {
     let mut w = world();
     floor(&mut w, 12);
     let mut e = Entities::new();
@@ -147,9 +147,9 @@ fn a_burning_enderman_teleports_on_the_client_with_its_trail_and_both_sounds() {
     e.data(5, &data(&[(0, SyncedValue::Byte(1))]));
     let mut teleported = false;
     for _ in 0..400 {
-        let (pos, width, height, eye) = {
+        let (pos, width, height) = {
             let m = mob(&e, 5);
-            ((m.base.x, m.base.y, m.base.z), m.base.width as f64, m.base.height as f64, m.base.eye_height as f64)
+            ((m.base.x, m.base.y, m.base.z), m.base.width as f64, m.base.height as f64)
         };
         let mut rp = Replay::of(&e, 5);
         e.sounds.clear();
@@ -166,7 +166,7 @@ fn a_burning_enderman_teleports_on_the_client_with_its_trail_and_both_sounds() {
         let ty = pos.1 + (rep.next_int_bounded(64) - 32) as f64;
         let tz = pos.2 + (rep.next_double() - 0.5) * 64.0;
         if portal.len() == 2 {
-            assert!(!e.sounds.iter().any(|s| s.name == "mob.endermen.portal"), "a failed try is silent");
+            assert!(e.sounds.is_empty(), "a failed try is silent");
             continue;
         }
         assert_eq!(portal.len(), 130, "the pair, then the trail");
@@ -185,11 +185,7 @@ fn a_burning_enderman_teleports_on_the_client_with_its_trail_and_both_sounds() {
             assert!(near(g.pos.0, px) && near(g.pos.1, py) && near(g.pos.2, pz), "trail {i}: {:?} against {:?}", g.pos, (px, py, pz));
             assert_eq!(g.vel, (vx as f64, vy as f64, vz as f64), "trail {i}");
         }
-        let sounds: Vec<_> = e.sounds.iter().filter(|s| s.name == "mob.endermen.portal").collect();
-        assert_eq!(sounds.len(), 2, "world.playSound at the old place, the entity's own at the new");
-        assert_eq!(sounds[0].pos, pos);
-        assert!(near(sounds[1].pos.0, x1) && near(sounds[1].pos.2, z1) && near(sounds[1].pos.1, y1 - eye), "{:?}", sounds[1].pos);
-        assert_eq!((sounds[0].volume, sounds[0].pitch, sounds[1].volume, sounds[1].pitch), (1.0, 1.0, 1.0, 1.0));
+        assert!(e.sounds.is_empty(), "the portal sounds are silent on a client: its listener is empty (the server's packets are heard)");
         teleported = true;
         break;
     }
@@ -340,7 +336,7 @@ fn a_horse_steps_its_grass_rearing_and_mouth_progresses_from_the_synced_flags() 
 
 /// `HorseBaseEntity.mobTick` on a client: `nextInt(200) == 0` sets the rearing counter `type` to 1, `tick` counts it on to 8 and back to
 /// 0 (so it reads 2 after the tick that set it). The flags the server owns are never set by the client's own copy of the sounds and
-/// timers (`setEating`, `updateAnger`, the grazing: all `!isMultiplayer`), and the client plays the ambient and hurt sounds itself.
+/// timers (`setEating`, `updateAnger`, the grazing: all `!isMultiplayer`), and the ambient and hurt sounds are silent on a client (their draws are made).
 #[test]
 fn a_horse_counts_its_rearing_timer_and_leaves_the_servers_flags_alone() {
     let mut w = world();
@@ -348,7 +344,7 @@ fn a_horse_counts_its_rearing_timer_and_leaves_the_servers_flags_alone() {
     let mut e = Entities::new();
     assert!(e.add_mob(5, HORSE, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &flags(2)));
     seed(&mut e, 5, 14);
-    let (mut before, mut starts, mut ambient, mut rebuilt) = (0, 0, 0, false);
+    let (mut before, mut starts, mut rolled, mut rebuilt) = (0, 0, false, false);
     for _ in 0..4000 {
         if before == 4 && !rebuilt {
             // a data packet rebuilds the horse: the timer goes on
@@ -366,14 +362,14 @@ fn a_horse_counts_its_rearing_timer_and_leaves_the_servers_flags_alone() {
         }
         before = after;
         assert_eq!(h.flags, 2, "the client's copy never eats, grazes or rears by itself");
-        ambient += e.sounds.drain(..).filter(|s| s.name == "mob.horse.idle").count();
+        assert!(e.sounds.is_empty(), "the ambient sound is silent on a client");
+        rolled |= mob(&e, 5).mob.ambient_sound_delay < 0;
     }
     assert!(starts >= 5, "about one tick in 200 starts it: {starts}");
-    assert!(ambient > 0, "MobEntity.baseTick plays the ambient sound on a client too");
+    assert!(rolled, "MobEntity.baseTick rolled the ambient sound (the timer went to -interval) and drew its pitch");
     // status 2: the hurt sound, and still no flag
     e.event(5, 2);
-    let names: Vec<_> = e.sounds.drain(..).map(|s| s.name).collect();
-    assert_eq!(names, vec!["mob.horse.hit"]);
+    assert!(e.sounds.is_empty(), "the hurt sound is silent on a client");
     assert_eq!(horse_state(&e, 5).flags, 2);
 }
 
@@ -454,18 +450,24 @@ fn a_spider_climbs_when_the_synced_flag_says_so() {
     assert!(mob(&e, 5).living.climbing_wall);
 }
 
-/// `MobEntity.baseTick` on a client: the ambient sound is played by the copy itself (the server's packet comes besides).
+/// `MobEntity.baseTick` on a client: the copy rolls and draws for its ambient sound (the timer resets), but `playSound(entity ...)` is
+/// silent there: only the server's packet is heard.
 #[test]
-fn a_remote_pig_plays_its_own_ambient_sound() {
+fn a_remote_pig_rolls_its_ambient_sound_silently() {
     let mut w = world();
     floor(&mut w, 12);
     let mut e = Entities::new();
     assert!(e.add_mob(5, 90, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
     seed(&mut e, 5, 15);
-    let mut said = 0;
+    let (mut said, mut last) = (0, 0);
     for _ in 0..600 {
         e.tick(&mut w);
-        said += e.sounds.drain(..).filter(|s| s.name == "mob.pig.say").count();
+        assert!(e.sounds.is_empty());
+        let delay = mob(&e, 5).mob.ambient_sound_delay;
+        if delay < last {
+            said += 1;
+        }
+        last = delay;
     }
     assert!(said >= 2, "{said}");
 }
