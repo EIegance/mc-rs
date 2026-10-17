@@ -12,7 +12,7 @@ is only the fine-grained steering wheel; it is far from its own cap.
 
 **Per-window target:** `needed_weekly_per_hour = (92 - weekly_used) / hours_to_weekly_reset`, then
 `window_target = needed_weekly_per_hour x 5 / 0.28` (2026-10-16 19:40 UTC: 16 % used, 103 h left -> 0.74 %/h -> ~13 % per
-window). Floor 11 %, ceiling `window_target + 3 %`. A user-announced heavy day is planned for by lowering the target
+window). Floor 11 %, ceiling `min(window_target + 3 %, 15 %)` (user, 2026-10-17: 15 % per window is the hard max). A user-announced heavy day is planned for by lowering the target
 before it, or it falls into the next week.
 
 **Budget line inside a window:** `allowed = window_target x minutes_elapsed / 300`.
