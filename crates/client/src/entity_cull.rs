@@ -238,6 +238,13 @@ mod tests {
     }
 
     #[test]
+    fn a_firework_is_drawn_to_64_blocks_whatever_its_size() {
+        let rocket = Entity::Firework(mc_core::entity::FireworkEntity::bare(0));
+        near(limit(&rocket, false, 1.0), 64.0);
+        near(limit(&rocket, false, 2.0), 128.0);
+    }
+
+    #[test]
     fn the_factor_scales_every_limit() {
         for line in ["pig 0 64 0", "item 0 64 0 id=1", "arrow 0 64 0", "itemframe 4 64 4 id=1", "knot 4 64 4", "snowball 0 64 0"] {
             let e = entity(line);
