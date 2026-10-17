@@ -217,8 +217,18 @@ impl WalkClient {
                 self.double_tap_sprint_time = 0;
             }
         }
-        // (the Rust client's sprint key)
-        if keys.sprint && p.base.on_ground && forward >= 0.8f32 && !sneaking && !p.base.sprinting && can_sprint && p.item_in_use.is_none() && !p.living.has_effect(super::effects::BLINDNESS) {
+        // (the Rust client's Ctrl sprint, not vanilla: the same `setSprinting(true)` as the double tap, under the same conditions - on the
+        // ground, moving forward, not sneaking, not pushed into a wall, food or creative, no item in use, not blind)
+        if keys.sprint
+            && p.base.on_ground
+            && forward >= 0.8f32
+            && !sneaking
+            && !p.base.colliding_horizontally
+            && !p.base.sprinting
+            && can_sprint
+            && p.item_in_use.is_none()
+            && !p.living.has_effect(super::effects::BLINDNESS)
+        {
             self.set_sprinting(p, true);
         }
         if sneaking {

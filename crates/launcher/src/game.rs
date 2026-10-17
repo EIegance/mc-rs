@@ -191,6 +191,11 @@ impl Layout {
             cmd.env("MC_BG_FPS", settings.background_fps.min(60).to_string());
             // likewise always set: the uncapped switch (not vanilla) is off unless the instance's checkbox says so
             cmd.env("MC_UNCAPPED_FPS", if settings.uncapped_fps { "1" } else { "0" });
+            // the Ctrl sprint (not vanilla; off unless the checkbox says so): the variable always, the flag only when on
+            cmd.env("MC_CTRL_SPRINT", if settings.ctrl_sprint { "1" } else { "0" });
+            if settings.ctrl_sprint {
+                cmd.arg("--ctrl-sprint");
+            }
             // the entity render distance (not vanilla above 100 %): the flag and the variable, always set (100 % = vanilla)
             let factor = entity_distance_factor(settings.entity_distance_percent);
             cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);
@@ -371,6 +376,9 @@ pub struct Settings {
     /// The Rust client's uncapped frame rate (`MC_UNCAPPED_FPS=1`): no vsync and no frame sync. Not vanilla; for perf
     /// testing. Off by default.
     pub uncapped_fps: bool,
+    /// The Rust client's Ctrl sprint (`--ctrl-sprint`, `MC_CTRL_SPRINT=1`): holding Left Ctrl while moving forward sprints, besides
+    /// vanilla's double tap of forward. Not vanilla; off by default.
+    pub ctrl_sprint: bool,
     /// The Rust client's entity render distance as a percentage of vanilla's (`--entity-distance`, `MC_ENTITY_DISTANCE`):
     /// 100 = vanilla (the default), up to 400. Not vanilla above 100. The original draws a dropped item only within 16
     /// blocks and a pig within 58; this stretches every such limit (and the block entities').
@@ -401,6 +409,7 @@ impl Default for Settings {
             background_fps: 0,
             perf_layer: true,
             uncapped_fps: false,
+            ctrl_sprint: false,
             entity_distance_percent: 100,
         }
     }
@@ -572,6 +581,30 @@ mod tests {
             assert_eq!(env_of(&cmd, "MC_UNCAPPED_FPS"), vec![Some(std::ffi::OsString::from(want))]);
         }
         let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    /// Q21: the Ctrl sprint reaches the Rust client as the variable (always set) and the flag (only when on); off is vanilla.
+    #[test]
+    fn the_rust_client_gets_the_ctrl_sprint_switch() {
+        let layout = scratch_layout("ctrl-sprint");
+        for (on, want) in [(false, "0"), (true, "1")] {
+            let settings = Settings { ctrl_sprint: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(env_of(&cmd, "MC_CTRL_SPRINT"), vec![Some(std::ffi::OsString::from(want))]);
+            assert_eq!(args_of(&cmd).iter().any(|a| a == "--ctrl-sprint"), on, "the flag only when on");
+        }
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_ctrl_sprint_setting_round_trips() {
+        let s = Settings { ctrl_sprint: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.ctrl_sprint);
+        // a launcher.json from before the setting loads with it off (vanilla's double tap only)
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(!old.ctrl_sprint);
+        assert!(!Settings::default().ctrl_sprint);
     }
 
     #[test]

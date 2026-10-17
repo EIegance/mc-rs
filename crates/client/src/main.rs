@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bg_fps;
+mod ctrl_sprint;
 mod entity_cull;
 mod uncapped;
 mod debug_info;
@@ -2401,6 +2402,12 @@ fn main() {
     entity_cull::set_factor(entity_distance);
     if entity_distance > 1.0 {
         eprintln!("[client] entity render distance x{entity_distance} (not vanilla; --entity-distance / MC_ENTITY_DISTANCE)");
+    }
+    // `--ctrl-sprint` / `MC_CTRL_SPRINT=1` (not vanilla; off by default): holding Left Ctrl while moving forward sprints
+    let ctrl_sprint = ctrl_sprint::parse(args.iter().any(|a| a == "--ctrl-sprint"), std::env::var("MC_CTRL_SPRINT").ok().as_deref());
+    ctrl_sprint::set(ctrl_sprint);
+    if ctrl_sprint {
+        eprintln!("[client] Ctrl to sprint (not vanilla; --ctrl-sprint / MC_CTRL_SPRINT=1)");
     }
     let uncapped = uncapped::parse(args.iter().any(|a| a == "--uncapped-fps"), std::env::var("MC_UNCAPPED_FPS").ok().as_deref());
     if uncapped {

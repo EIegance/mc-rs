@@ -2341,6 +2341,8 @@ impl World {
             if let Some(mut fuse) = c.living.creeper_fuse {
                 // CreeperEntity.tick: the fuse follows the direction the ignite goal set (the hiss at the start)
                 if c.living.is_alive(&c.base) {
+                    // CreeperEntity.tick: `lastFuse = fuse` first
+                    c.living.creeper_last_fuse = fuse;
                     let dir = c.living.creeper_dir;
                     if dir > 0 && fuse == 0 {
                         self.living_sound(&c.base, "random.fuse", 1.0f32, 0.5f32);
