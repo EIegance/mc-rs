@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview 2026-10-17</title>
+<style>
+:root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#5d5d57; --line:#d8d8d0; --head:#ecece4; --ok:#1d6b2e; --warn:#8a5a00; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+}
+body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; margin:0; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+h1 { font-size:24px; margin:0 0 4px; }
+h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+p.sub { color:var(--muted); margin:0 0 16px; }
+ul { margin:6px 0; padding-left:22px; }
+li { margin:2px 0; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:14px; }
+th, td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+th { background:var(--head); }
+code { font:13px ui-monospace,Consolas,monospace; }
+.fixed { color:var(--ok); font-weight:600; }
+.notbug { color:var(--muted); font-weight:600; }
+.open { color:var(--warn); font-weight:600; }
+.nums td:first-child { white-space:nowrap; width:1%; }
+.wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<main>
+<h1>Overview 2026-10-17</h1>
+<p class="sub">Minecraft 1.6.4 Rust port. Work from 00:00 UTC to about 19:15 UTC. Source: git log, docs/QUEUE.md and the pending decision notes.</p>
+
+<h2>Summary</h2>
+<ul>
+  <li>Playtest 3 (your notes and the tester's): 26 items sorted. Most are fixed; Q14 and Q15 were not bugs; Q25 and Q26 are open, Q19 (general performance) is later.</li>
+  <li>The playtest 2 backlog is closed: blocks inside players, book screen, XP orbs, entities through portals, client light, uncapped frame rate and more.</li>
+  <li>The client sandbox is deleted. Single player always runs on the integrated server.</li>
+  <li>Occlusion culling (C1) hides mobs behind terrain without changing a pixel: 2.7x faster on 480 hidden mobs.</li>
+  <li>New soaks and mutation runs against the original server found real bugs, listed below.</li>
+</ul>
+<div class="wrap">
+<table class="nums">
+<tr><td>Commits</td><td>150 since 00:00 UTC (108 without merges, 46 of them <code>fix:</code> or <code>feat:</code>)</td></tr>
+<tr><td>New oracle work</td><td>17 new soaks, plus new probe scenarios: combatpanics, portalents, portalents2, endtransfer2, firelone, fireball2, witherinv, worldintegratedqueue, tntcarts, blastknock, blastzoo, poolmobs. New screen scenes: portal effects, culling stress (12), atlas sprites (4)</td></tr>
+<tr><td>Last verify</td><td><code>LANDED d3a84c2e ... verify OK, screens OK 218/218</code></td></tr>
+<tr><td>Usage</td><td>Weekly limit 18 % at 00:00 UTC, 33 % at 19:15 UTC. The three 5-hour windows used about 13 %, 13 % and 18 %.</td></tr>
+</table>
+</div>
+
+<h2>Playtest 3 fixes</h2>
+<div class="wrap">
+<table>
+<tr><th>Item</th><th>Status</th><th>What was wrong, what changed</th><th>Commit</th></tr>
+<tr><td>Q1</td><td class="fixed">fixed</td><td>Server crashed when a wolf bit a zombie or a cave spider poisoned a mob. Every wolf target and the poison are ported, with an oracle.</td><td><code>3d770fe3</code></td></tr>
+<tr><td>Q1b</td><td class="fixed">fixed</td><td>Server crashed when Thorns hurt a zombie or pigman on hard, or a monster used Fire Aspect or knockback on a mob. Ported, oracle <code>combatpanics</code>.</td><td><code>58551f85</code></td></tr>
+<tr><td>Q2</td><td class="fixed">fixed</td><td>Dimension changes: chunks of the new dimension landed in the old world, the player floated in unloaded chunks, the credits did not answer the server. The respawn packet now switches the world in packet order. A vanilla-client server crash was not reproduced (needs a log).</td><td><code>eb1c01f3</code></td></tr>
+<tr><td>Q3</td><td class="fixed">fixed</td><td>Ghost chests, ender chests, enchanting tables and portal blocks stayed after being broken. Block-change packets now drop block entities.</td><td><code>b6330a9f</code></td></tr>
+<tr><td>Q4</td><td class="fixed">fixed</td><td>No chest lid animation on a server. Block event 54 and the other lid and beacon packets handled.</td><td><code>b6330a9f</code></td></tr>
+<tr><td>Q5</td><td class="fixed">fixed</td><td>A retracting piston head used the sticky texture. The moving top follows its base.</td><td><code>02c03f41</code></td></tr>
+<tr><td>Q6</td><td class="fixed">fixed</td><td>Signs had no editing screen. Packet 133 opens the editor, packet 130 goes back, the &gt; &lt; markers work.</td><td><code>88e636c4</code></td></tr>
+<tr><td>Q7</td><td class="fixed">fixed</td><td>Brewed potions kept the Water Bottle name and texture. Name, colour and sprite now follow the damage value.</td><td><code>b52c4a37</code></td></tr>
+<tr><td>Q8</td><td class="fixed">fixed</td><td>Nether portal had no sound, wobble or overlay. Portal timer, trigger sound and overlay added (not under nausea).</td><td><code>adbec42d</code></td></tr>
+<tr><td>Q9</td><td class="fixed">fixed</td><td>Own player did not sit when riding, body did not turn with the horse, no jump bar. Fixed with packet 19.</td><td><code>76df351a</code></td></tr>
+<tr><td>Q10</td><td class="fixed">fixed</td><td>Own hand and body were still drawn under Invisibility. Own invisibility flag respected.</td><td><code>abca2cb0</code></td></tr>
+<tr><td>Q11</td><td class="fixed">fixed (recheck)</td><td>Blocks could be placed inside yourself. The client now refuses before sending the click (see P6b below).</td><td><code>ab87c067</code></td></tr>
+<tr><td>Q12</td><td class="fixed">partly</td><td>Fishing bobber had no bubble trail in water: fixed. Sprint and death smoke were fixed earlier (P24). Splash spread judged vanilla; needs a recording if still seen.</td><td><code>abca2cb0</code></td></tr>
+<tr><td>Q13</td><td class="fixed">fixed</td><td>Squids jittered on land and spun at blocks. The previous pose now lives on the entity.</td><td><code>8053a897</code></td></tr>
+<tr><td>Q13b</td><td class="fixed">fixed</td><td>Creeper fuse flash did not match. The fuse state lives on the entity.</td><td><code>0fc77c56</code></td></tr>
+<tr><td>Q14</td><td class="notbug">not a bug</td><td>Chat history length: line counts match vanilla. Send a screenshot if it still looks different.</td><td>-</td></tr>
+<tr><td>Q15</td><td class="notbug">not a bug</td><td>Vanilla plays no sound when placing redstone dust. XP pitch: recheck.</td><td>-</td></tr>
+<tr><td>Q16</td><td class="fixed">fixed</td><td>Respawn needed two clicks. The death screen now closes on respawn.</td><td><code>02c03f41</code></td></tr>
+<tr><td>Q17</td><td class="fixed">fixed</td><td>Name tags did not show. They now show under the crosshair like vanilla, also on bats.</td><td><code>db82b635</code></td></tr>
+<tr><td>Q19</td><td class="open">open</td><td>General client performance is slower than vanilla. Later, large.</td><td>-</td></tr>
+<tr><td>Q20</td><td class="fixed">fixed</td><td>Entities drew from further away than vanilla. Vanilla per-kind distances now; the old longer distance is a launcher slider.</td><td><code>1b1d8406</code></td></tr>
+<tr><td>Q21</td><td class="fixed">fixed</td><td>New launcher option: Ctrl to sprint (extension).</td><td><code>0fc77c56</code></td></tr>
+<tr><td>Q22</td><td class="fixed">fixed</td><td>Server list showed no MOTD or players. It pings its servers now; the Rust server answers the ping like the original.</td><td><code>c03abccd</code></td></tr>
+<tr><td>Q23</td><td class="fixed">fixed</td><td>Red debug messages on screen taken off the normal view.</td><td><code>0fc77c56</code></td></tr>
+<tr><td>Q24</td><td class="fixed">fixed</td><td>A fireball without a shooter hitting a player or a fireball crashed the server. Ported, oracle <code>firelone</code>.</td><td><code>8c184dfd</code></td></tr>
+<tr><td>Q24b</td><td class="fixed">fixed</td><td>An arrow or snowball deflecting a ghast fireball, a wither skull without a shooter, a fireball on a bat or a vehicle, a witch potion on a bat: all crashed the server. All ported.</td><td><code>8495b6a6</code></td></tr>
+<tr><td>Q25</td><td class="open">open (running)</td><td>Shading on other players flickers while they move. Being checked with moving-player scenes against the original.</td><td>-</td></tr>
+<tr><td>Q26</td><td class="open">open</td><td>Render gaps found by culling: standing sign at metadata 8, a dying zombie and an enderman state differ from the original.</td><td>-</td></tr>
+</table>
+</div>
+
+<h2>Other work</h2>
+<div class="wrap">
+<table>
+<tr><th>Item</th><th>What</th><th>Commit</th></tr>
+<tr><td>P6b</td><td>Blocks can no longer be placed into any entity's hitbox: the client refuses before sending the click. The vanilla server does accept it, so this is client-side.</td><td><code>ab87c067</code></td></tr>
+<tr><td>P26</td><td>XP orbs of other players tick on the client between server packets (they sat still before).</td><td><code>134fb329</code></td></tr>
+<tr><td>1.2b</td><td>Integrated server: queue handling after a kick, onDisconnect twice, 2501-packet cap. Oracle <code>worldintegratedqueue</code>.</td><td><code>1f82062c</code></td></tr>
+<tr><td>M2</td><td>Client use-on logic for eye of ender, bed, fire charge, spawn egg, jukebox disc.</td><td><code>323d758c</code></td></tr>
+<tr><td>P24</td><td>Particles: sprint chips, death puffs, every note block instrument, shorn mooshroom puff.</td><td><code>d31f59fe</code></td></tr>
+<tr><td>P11</td><td>Book and quill / written book screen with both packets.</td><td><code>44fd2f43</code></td></tr>
+<tr><td>P2 + P3</td><td>Uncapped frame rate (<code>--uncapped-fps</code>), launcher RAM setting. The 120 cap was the vanilla "Balanced" option.</td><td><code>bcad8314</code></td></tr>
+<tr><td>P13 / P13b</td><td>Entities through portals were already ported; the oracle found a villager draw in the Nether and a bat panic (fixed). Bobbers and dying mobs through portals added.</td><td><code>4e179441</code>, <code>fb588b74</code></td></tr>
+<tr><td>Item 8</td><td>Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing. Client mob sounds made silent like vanilla.</td><td><code>a66fe781</code>, <code>0a26c4e9</code></td></tr>
+<tr><td>P27</td><td>Client relight: block-change packets run the same height-map and light update as vanilla. Client light equals server light in tests.</td><td><code>d9629463</code></td></tr>
+<tr><td>1.7</td><td>Client sandbox deleted.</td><td><code>6fe765a4</code></td></tr>
+<tr><td>S2 / S2b</td><td>Sounds a vanilla client never plays itself are silent (orb fizz, pickup pop, rod cast). A client's piston is silent; item bob offset lives on the entity.</td><td><code>081a5fcd</code>, <code>3cc5e042</code></td></tr>
+<tr><td>Item 5</td><td>GUI, particle, projectile and vehicle sprites come from the stitched atlases like the original. Every old scene still 0.000 %.</td><td><code>1b923e46</code></td></tr>
+<tr><td>Item 15</td><td>Flaky tests: causes found (clock-seeded Randoms, a client world without the empty-chunk rule); replayable clock seed, fixes, rates in the note.</td><td><code>f4acf793</code></td></tr>
+<tr><td>C1</td><td>Occlusion culling that changes no pixel, on by default, launcher option. Dry-draw: 2.7x on 480 hidden mobs (3.91 to 1.45 ms/frame). 218 scenes identical, 1810 random cameras identical.</td><td><code>1a16cfc7</code></td></tr>
+<tr><td>B2 soaks</td><td>17 new soaks against the original: chunk borders, saves, mob crowds, many players, portals with logout and login, random redstone, random fire. All identical after the fixes below.</td><td><code>d0fc2a5b</code>, <code>a383e04a</code>, <code>0a85b552</code></td></tr>
+<tr><td>B2 mutation</td><td>Whole-file mutants of nether mobs, wither, combat, pets, walk. 44 % of the nether mob mutants survived; new tests <code>fireball2</code>, <code>witherinv</code>, explosion fire. No divergence from the original found.</td><td><code>ec43979e</code>, <code>07565bbf</code></td></tr>
+<tr><td>B3</td><td>TNT minecarts: 100 carts no longer overflow the stack, nested knockback pushes carts in flight, <code>Vec3dPool</code> ported. 17 of 19 mutants killed, 2 equivalent.</td><td><code>48de6ab2</code></td></tr>
+</table>
+</div>
+
+<h2>Bugs the tests found that nobody reported</h2>
+<ul>
+  <li>A carried dimension-change tracking was handed to a pigman added in the destination first (panic). <code>c4949e85</code></li>
+  <li>An arrow or snowball deflecting a ghast fireball crashed the server (Q24b).</li>
+  <li>100 TNT minecarts in one pit overflowed the stack. Nested blasts now continue on a larger stack.</li>
+  <li>A cart hit by a blast was out of the entity map during its own damage, so it lost nested knockback.</li>
+  <li>A zombie takes its reinforcement roll on fall and fire damage too; the port skipped it and its Random drifted.</li>
+  <li>A mob that remembered a player who changed dimension kept a stale copy of that player.</li>
+  <li>A villager drew a StayIndoors roll in the Nether and End; a bat panicked in a portal.</li>
+  <li>Thorns hurting a zombie on hard, and two players fighting, panicked the server.</li>
+  <li>The original probe itself raced: with 3+ other players its IO thread ran while the server thread worked. Pinned by closing the IO gate again.</li>
+</ul>
+
+<h2>Open / next</h2>
+<ul>
+  <li><b>B4</b> extreme portal soak: portals where vanilla never puts them, many entity kinds crossing, logouts in transit, then mutation runs. Running.</li>
+  <li><b>D1</b> simulation distance option (extension; default is vanilla). Next.</li>
+  <li><b>Q25</b> other players' shading flicker. Running.</li>
+  <li><b>Q26</b> render gaps found by culling (sign, dying zombie, enderman).</li>
+  <li><b>K1</b> launcher skins are seen only by yourself (low priority).</li>
+  <li><b>V1</b> the Oracle VM is missing about 30 goldens; recapture over several hours.</li>
+  <li><b>Q19</b> general client performance.</li>
+</ul>
+
+<h2>Things to try in play</h2>
+<ul>
+  <li>Options &gt; Video &gt; Performance &gt; "Max FPS": uncapped frame rate (same as <code>--uncapped-fps</code>).</li>
+  <li>Launcher: "Occlusion culling" (on by default). Look for anything that pops in behind walls.</li>
+  <li>Launcher: entity render distance slider (the default is the vanilla distance now).</li>
+  <li>Launcher: "Ctrl to sprint" option.</li>
+  <li>Recheck: placing blocks into yourself (Q11), light after block changes (P27), potion names (Q7), signs (Q6), portals and the Nether round trip (Q2, Q8).</li>
+</ul>
+</main>
+</body>
+</html>
