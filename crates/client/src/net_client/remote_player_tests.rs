@@ -116,3 +116,38 @@ fn a_data_packet_in_mid_walk_does_not_disturb_the_body_or_the_limbs() {
     assert!(sneaking, "the flag reached the player");
     assert_eq!(plain, with_data, "the rebuild changed what the renderer interpolates");
 }
+
+/// (yaw, body yaw) after each tick of a player at rest that is turned to 120 * 360 / 256 degrees by one packet: the yaw eases over 3 ticks
+/// and the body is held within 75 degrees of it (and pushed a fifth of the turn beyond 50 degrees: `turn * turn > 2500`).
+const TURN: [(f32, f32); 4] = [(56.25, 11.25), (112.5, 52.5), (168.75, 108.75), (168.75, 120.75)];
+
+#[test]
+fn the_body_of_a_player_that_turns_its_head_is_held_within_75_degrees_either_way() {
+    for sign in [1.0f32, -1.0] {
+        let mut w = world();
+        let mut e = Entities::new();
+        e.add_player(9, "Turner", (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None);
+        e.moved(&mut w, 9, (0, 0, 0), Some(((sign * 120.0) as i8, 0)));
+        for (tick, (yaw, body)) in TURN.iter().enumerate() {
+            e.tick(&mut w);
+            let p = player(&e, 9);
+            assert!((p.base.yaw - sign * yaw).abs() < 1e-3, "sign {sign} tick {tick}: yaw {} not {}", p.base.yaw, sign * yaw);
+            assert!((p.living.body_yaw - sign * body).abs() < 1e-3, "sign {sign} tick {tick}: body {} not {}", p.living.body_yaw, sign * body);
+        }
+    }
+}
+
+#[test]
+fn a_player_that_moves_less_than_five_hundredths_of_a_block_a_tick_does_not_turn_its_body() {
+    // +4/32 over three ticks: 0.0417 a tick, `0.0417^2 = 0.00174 < 0.0025000002`
+    let mut w = world();
+    let mut e = Entities::new();
+    e.add_player(9, "Creeper", (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None);
+    e.moved(&mut w, 9, (4, 0, 0), None);
+    for tick in 0..3 {
+        e.tick(&mut w);
+        let p = player(&e, 9);
+        assert!(p.base.x > 8.0, "tick {tick}: it moved");
+        assert_eq!(p.living.body_yaw, 0.0, "tick {tick}: too slow to turn the body");
+    }
+}
