@@ -22,7 +22,7 @@ fn projhit_matches_oracle() {
     }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
-    assert_eq!(ticks, 310);
+    assert_eq!(ticks, 320);
     let ops = ["rule", "hdiff", "pvp", "wfill", "cmob", "cproj", "oent", "held", "bmarrow", "mkill", "health", "p2at", "p2health"];
     let script: Vec<mc_golden::Record> = run.records.iter().filter(|r| ops.contains(&r.op.as_str())).cloned().collect();
     let find = |run: &Run, nid: i32| *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
@@ -97,8 +97,10 @@ fn projhit_matches_oracle() {
                 "bmarrow" => {
                     let mut a = ArrowEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), run.server.world.entity_randoms);
                     a.dispense(r.v(4).d(), r.v(5).d(), r.v(6).d(), r.v(7).f(), r.v(8).f());
-                    a.shooter = Some(eid);
-                    a.shooter_network_id = run.server.world.entity_map[&eid].base().network_id;
+                    if r.v(9).i() == 1 {
+                        a.shooter = Some(eid);
+                        a.shooter_network_id = run.server.world.entity_map[&eid].base().network_id;
+                    }
                     assert!(run.server.add_entity_at(Entity::Arrow(a), t));
                 }
                 "mkill" => {
@@ -172,7 +174,7 @@ fn projhit_matches_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
-    assert_eq!(projectiles, 16);
+    assert_eq!(projectiles, 17);
     assert!(withered, "the skulls gave the first player the wither effect");
     assert!(windows[0] < 20.0 && windows[1] < 20.0 && windows[2] < 20.0, "the first player was hurt by the skulls: {windows:?}");
     assert!(!pigs_dead.is_empty(), "a pig died");

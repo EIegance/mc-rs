@@ -24,7 +24,7 @@ import net.minecraft.util.math.MathHelper;
  * fourth.</li>
  * <li>255 to 275 splash potions with no thrower on bats: poison, harming (1 block off) and healing.</li>
  * <li>272 to 300 the first player's snowball (thrown for real) and then his arrow (made by hand, he is its shooter) hit a ghast's
- * fireball with no shooter: it is deflected along his look vector into a pig ({@code bmarrow i:tick d:x d:y d:z d:dx d:dy d:dz f:force
+ * fireball with no shooter: it is deflected along his look vector into a pig; 300 an arrow with no shooter only marks one damaged ({@code bmarrow i:tick d:x d:y d:z d:dx d:dy d:dz f:force
  * f:scale i:shooter}, {@code held i:tick i:slot i:id i:count i:damage}).</li>
  * <li>196 to 230 the same punched fireball hits the second player (put 7 blocks south): {@code DamageSource.fireball(fireball,
  * player)}, pvp; 215 a skull with no shooter hits the second player; 225 (health 3) a punched fireball kills the second player (the
@@ -106,6 +106,15 @@ final class ScenarioProjhit extends Scenario {
         }
         c.world.addEntity(e);
         c.lines.add("oent i:" + c.i + " i:" + kind + " d:" + hex(x) + " d:" + hex(y) + " d:" + hex(z) + " d:" + hex(0.0) + " d:" + hex(0.0) + " d:" + hex(0.0) + " i:" + extra);
+    }
+
+    /** An arrow flying south from the first player's chest, shot by him ({@code shooter} 1) or by nobody (a dispenser's). */
+    void arrow(Ctx c, int shooter) {
+        net.minecraft.entity.projectile.ArrowEntity a = new net.minecraft.entity.projectile.ArrowEntity(c.world, c.p.x, py + 1.5, c.p.z + 0.5);
+        a.dispense(0.0, 0.0, 1.0, 1.5F, 0.0F);
+        if (shooter == 1) a.shooter = c.p;
+        c.world.addEntity(a);
+        c.lines.add("bmarrow i:" + c.i + " d:" + hex(c.p.x) + " d:" + hex(py + 1.5) + " d:" + hex(c.p.z + 0.5) + " d:" + hex(0.0) + " d:" + hex(0.0) + " d:" + hex(1.0) + " f:" + hexf(1.5F) + " f:" + hexf(0.0F) + " i:" + shooter);
     }
 
     void before(Ctx c) throws Exception {
@@ -237,11 +246,10 @@ final class ScenarioProjhit extends Scenario {
         if (i == 290) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 3.5, 0.0, 0.0, -1.0);
         if (i == 291) {
             mob(c, 90, c.p.x, py, c.p.z + 8.0);
-            net.minecraft.entity.projectile.ArrowEntity a = new net.minecraft.entity.projectile.ArrowEntity(c.world, c.p.x, py + 1.5, c.p.z + 0.5);
-            a.dispense(0.0, 0.0, 1.0, 1.5F, 0.0F);
-            a.shooter = c.p;
-            c.world.addEntity(a);
-            c.lines.add("bmarrow i:" + i + " d:" + hex(c.p.x) + " d:" + hex(py + 1.5) + " d:" + hex(c.p.z + 0.5) + " d:" + hex(0.0) + " d:" + hex(0.0) + " d:" + hex(1.0) + " f:" + hexf(1.5F) + " f:" + hexf(0.0F) + " i:1");
+            arrow(c, 1);
         }
+        // a dispenser's arrow (no shooter: its own attacker) only marks a fireball damaged; the fireball goes on and hits the player
+        if (i == 300) proj(c, 0, 0, c.p.x, y, c.p.z + 3.5, 0.0, 0.0, -1.0);
+        if (i == 301) arrow(c, 0);
     }
 }
