@@ -11,6 +11,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
   remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
+  remote.py clippy [--vm gcp]                        verify's two clippy passes (default + perf layer) on the current
+                                                    work, own target dirs; for agents (never run `verify` from a worktree)
   remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
                                                     ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
@@ -536,6 +538,26 @@ def cmd_test(a):
     return rc
 
 
+def cmd_clippy(a):
+    """verify.py's two clippy passes (default `--workspace --release --tests`, perf layer `--all-targets` with
+    PERF_FEATURES) on the current work (uncommitted included, like `test`), in the caller's own snapshot and target dirs,
+    so agents can lint without `verify` (which shares one VM dir). Prints the first complaints, then CLIPPY OK / FAILED."""
+    disk_guard(a.vm, disk_estimate_gb("test"), "clippy", a.force_disk)
+    sha = snapshot_commit()
+    sync(a.vm, [sha])
+    name = snapname_for_cwd()
+    perf = " ".join(f"--features {f}" for f in ("mc-server/perf-layer", "client/perf-layer"))
+    lint = ("grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120")
+    cmd = (f"C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); "
+           f"rc=0; $C clippy --workspace --release --tests --target-dir \"$HOME/mcwt/target-{name}-clippy\" -- -D warnings 2>&1 | {lint}; "
+           f"[ ${{PIPESTATUS[0]}} -eq 0 ] || rc=1; "
+           f"$C clippy --workspace --all-targets {perf} --target-dir \"$HOME/mcwt/target-{name}-clippy-perf\" -- -D warnings 2>&1 | {lint}; "
+           f"[ ${{PIPESTATUS[0]}} -eq 0 ] || rc=1; exit $rc")
+    job, rc = run(a.vm, "test", name, sha, cmd)
+    print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {a.vm})", flush=True)
+    return rc
+
+
 def cmd_capture(a):
     overlay = overlay_mode() == "1"
     shadow = capture_shadow_bytes(a.vm, a.suites) if overlay else 0
@@ -671,6 +693,7 @@ def main(argv):
     p.add_argument("--export", action="store_true", help="verify.py's vanilla-export check (check_world_export.py)")
     p.set_defaults(f=cmd_verify)
     p = sub.add_parser("test"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_test)
+    p = sub.add_parser("clippy"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_clippy)
     p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
     p = sub.add_parser("mutate"); vm_arg(p); force_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)

@@ -64,7 +64,7 @@ the coordinator merges. In the main checkout: do not commit.
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
   `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
 - Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
-- Rust 1.99: before reporting, `cargo clippy --release -p <touched crates> --all-targets -- -D warnings` is clean.
+- Rust 1.99: before reporting, clippy is clean: `python -I tools/scripts/remote.py clippy --vm gcp` (verify's two passes, default + perf layer, on your uncommitted work; prints CLIPPY OK). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
 ## Decision entry
 Write it to a NEW file `docs/decisions/pending/<your-branch-slug>.md` (heading `## D-pending: <title>`; what, why,

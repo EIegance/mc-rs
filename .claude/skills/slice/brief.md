@@ -44,7 +44,7 @@ Scope: <"stay within the brief" | "extend freely">.
 
 ## Done (all required; a report missing one is sent back)
 1. The test command and its pass line (`identical` / `N passed, 0 failed`), on GCP for heavy runs.
-2. clippy `-D warnings` clean for the touched crates.
+2. `python -I tools/scripts/remote.py clippy --vm gcp` prints `CLIPPY OK` (both passes, the whole workspace; never `remote.py verify` from a worktree).
 3. One conventional commit in the worktree.
 4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
