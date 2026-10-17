@@ -29,6 +29,8 @@ pub(super) struct RemoteGame {
     pub entered: bool,
     /// A dimension change: the downloading screen again.
     pub downloading_again: bool,
+    /// `handleGameEvent` 4: the credits screen opens (the player left the End).
+    pub credits: bool,
     /// `LocalClientPlayerEntity.healthInitialized`.
     pub health_initialized: bool,
     /// The server's last health, food and saturation (the body's own hunger and healing are not the client's).
@@ -322,6 +324,7 @@ impl Game {
             started: false,
             entered: false,
             downloading_again: false,
+            credits: false,
             health_initialized: false,
             vitals: (20.0, 20, 5.0),
             left: None,
@@ -637,6 +640,11 @@ impl Game {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.close_screen))
     }
 
+    /// The server sent game event 4: `openScreen(new CreditsScreen())`.
+    pub fn take_remote_credits(&mut self) -> bool {
+        self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.credits))
+    }
+
     /// A dimension change: the downloading screen opens again.
     pub fn take_downloading_again(&mut self) -> bool {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.downloading_again))
@@ -702,16 +710,32 @@ impl Game {
                 r.net.send(&KeepAlive { timeMillis: 0 });
             }
         }
-        let Some(mut world) = self.world.take() else {
+        let Some(world) = self.world.take() else {
             self.remote = Some(r);
             return;
         };
-        let events = r.net.tick(&mut world);
+        let (world, events) = self.remote_net_tick(ctx, &mut r, world);
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);
         }
         self.remote = Some(r);
+    }
+
+    /// `ClientNetworkHandler.tick` with the world switches of respawn packets: the packets are handled in order, and the ones after
+    /// a respawn packet that changed the dimension go into the new world (`handlePlayerRespawn` made it on the spot) - the chunks of
+    /// the new dimension that follow it in the same read must not land in the world that is being left.
+    fn remote_net_tick(&mut self, ctx: &Ctx, r: &mut RemoteGame, mut world: Box<World>) -> (Box<World>, Vec<Event>) {
+        let mut events = r.net.tick(&mut world);
+        while r.net.take_world_switch() {
+            self.world = Some(world);
+            for e in std::mem::take(&mut events) {
+                self.remote_event(ctx, r, e);
+            }
+            world = self.world.take().expect("the world the respawn packet made");
+            events = r.net.tick(&mut world);
+        }
+        (world, events)
     }
 
     /// What `ClientNetworkHandler` does in a client tick, then the player's own update (`LocalClientPlayerEntity.tick`).
@@ -774,7 +798,7 @@ impl Game {
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
         r.net.entities.own_look = Some((self.yaw, self.pitch));
-        let events = r.net.tick(&mut world);
+        let (mut world, events) = self.remote_net_tick(ctx, &mut r, world);
         // ClientWorld.tick, after the connection: `tickChunks` - the light check near a random player and the border-light checks of
         // up to 10 ticking chunks (the players in list order: the own player first, the others by entity id)
         let mut players = vec![self.pos];
@@ -1360,6 +1384,7 @@ impl Game {
                     b.abilities.creative_mode = creative;
                 }
             }
+            Event::Credits => r.credits = true,
             Event::ChunkLoaded(x, z) => {
                 // the chunk packet's notifyRegionChanged over the whole column
                 self.mesh.notify_chunk(x, z);
@@ -1869,6 +1894,38 @@ mod tests {
         }
         assert!(b.base.on_ground);
         (w, b)
+    }
+
+    /// Q2 (play-test 3: "dying in the End crashes the client: chunk 2,2 not loaded"): a client world that has no chunk at all (the new
+    /// world of a respawn packet before the first chunk arrives) with the body standing where the server put it. Every tick of the
+    /// client's world and body runs: `ClientChunkCache.hasChunk` is always true and `getChunk` answers the `EmptyChunk`, so nothing may
+    /// read an unloaded chunk as a failure.
+    #[test]
+    fn a_client_world_without_chunks_ticks_with_the_body_in_it() {
+        for dimension in [0, -1, 1] {
+            let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty: 1, max_players: 20, generator: String::new() };
+            let mut w = client_world(&info);
+            let mut b = make_remote_body("Respawned", false);
+            World::set_position_and_angles(&mut b.base, &mut b.living, 40.5, 70.0, 40.5, 0.0, 0.0);
+            let mut walk = mc_core::world::WalkClient::default();
+            let keys = WalkKeys { forward: true, ..WalkKeys::default() };
+            let colors = crate::render_world::Colormaps { grass: vec![0xFF48B518; 256 * 256], foliage: vec![0xFF48B518; 256 * 256] };
+            let mut particles = crate::particles::ParticleManager::default();
+            for _ in 0..200 {
+                w.time += 1;
+                w.ambient_darkness = w.calculate_ambient_darkness(1.0);
+                let pos = (b.base.x, b.base.y, b.base.z);
+                w.client_tick_chunks(&[pos]);
+                w.client_tick_block_entities();
+                let y0 = b.base.y;
+                walk.tick(&mut w, &mut b, &keys);
+                let (dy, ground) = (b.base.y - y0, b.base.on_ground);
+                w.player_client_check_fall(&mut b, dy, ground);
+                let view = crate::particles::kinds::PlayerView { x: b.base.x, y: b.base.y, z: b.base.z, min_y: b.base.shape.min_y, velocity_y: b.base.velocity_y };
+                crate::particles::client_tick(&mut particles, &mut w, &colors, pos, Some(view));
+            }
+            assert!(b.base.y.is_finite(), "dimension {dimension}");
+        }
     }
 
     /// Packets 41 / 42 on the client's player: the effect is stored (an upgrade combined), no modifier appears with it, the removal

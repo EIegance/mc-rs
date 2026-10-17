@@ -693,6 +693,8 @@ pub struct World {
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
     /// metadata, the height and the sky access of a missing chunk read as the `EmptyChunk`'s 0 / false instead of panicking.
     pub empty_for_missing: bool,
+    /// The `EmptyChunk` a client world answers for a chunk that has not arrived (reset before every mutable use: it stores nothing).
+    empty_chunk: Chunk,
     /// A client world's `Dimension.biomeSource` (no chunk source): `new BiomeSource(world)` over the settings' seed, which the client makes
     /// 0 (`new WorldSettings(0L, ..)`); made on first use.
     client_biome_source: Option<Box<crate::biome_source::BiomeSource>>,
@@ -841,6 +843,7 @@ impl World {
             dropped_items: Vec::new(),
             assumed_loaded: Default::default(),
             empty_for_missing: false,
+            empty_chunk: Chunk::empty(0, 0),
             client_biome_source: None,
             empty_biomes: Box::new([255; 256]),
             source: None,
@@ -1462,10 +1465,20 @@ impl World {
     }
 
     fn loaded(&self, cx: i32, cz: i32) -> &Chunk {
-        self.chunks.get(&(cx, cz)).unwrap_or_else(|| self.missing_chunk(cx, cz))
+        match self.chunks.get(&(cx, cz)) {
+            Some(c) => c,
+            // (`ClientChunkCache.getChunk` answers the shared `EmptyChunk`)
+            None if self.empty_for_missing => &self.empty_chunk,
+            None => self.missing_chunk(cx, cz),
+        }
     }
 
     fn loaded_mut(&mut self, cx: i32, cz: i32) -> &mut Chunk {
+        if self.empty_for_missing && !self.chunks.contains_key(&(cx, cz)) {
+            // (the `EmptyChunk` ignores what is written to it: a fresh one for every use)
+            self.empty_chunk = Chunk::empty(0, 0);
+            return &mut self.empty_chunk;
+        }
         match self.chunks.get_mut(&(cx, cz)) {
             Some(c) => c,
             None => Self::missing_chunk_in(&self.assumed_loaded, cx, cz),

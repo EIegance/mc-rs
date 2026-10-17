@@ -145,6 +145,8 @@ pub enum Event {
     Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool },
     ChunkLoaded(i32, i32),
     ChunkUnloaded(i32, i32),
+    /// `handleGameEvent` 4: `openScreen(new CreditsScreen())` (the way out of the End; its end answers with `ClientStatus 1`).
+    Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
     Attach { rider: i32, vehicle: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
@@ -232,6 +234,11 @@ pub struct Remote {
     pub started: bool,
     pub chunks_loaded: u32,
     pub kicked: Option<String>,
+    /// `minecraft.player.dimension`: the dimension of the world the packets go into (the login's, then every respawn packet's).
+    dimension: i32,
+    /// A respawn packet changed the dimension: `handlePlayerRespawn` made a new world, which the packets after it belong to. The tick
+    /// stopped there; the game makes the world and reads on (see [`Remote::take_world_switch`]).
+    world_switch: bool,
     /// `ClientNetworkHandler.random`: scatters the particles of packet 63.
     random: mc_jvm::JavaRandom,
 }
@@ -300,12 +307,20 @@ impl Remote {
             started: false,
             chunks_loaded: 0,
             kicked: None,
+            dimension: 0,
+            world_switch: false,
             random: mc_jvm::JavaRandom::new(crate::clock_seed()),
         }
     }
 
     pub fn closed(&self) -> bool {
         self.phase == Phase::Closed
+    }
+
+    /// Whether the last [`Remote::tick`] stopped at a respawn packet that changed the dimension (once): the caller handles the
+    /// events it returned - the `Respawn` among them makes the new world - and ticks again with that world.
+    pub fn take_world_switch(&mut self) -> bool {
+        std::mem::take(&mut self.world_switch)
     }
 
     /// Writes what is queued to the socket (done by every tick).
@@ -389,6 +404,7 @@ impl Remote {
                     };
                     self.note(format!("logged in: entity {} mode {} dimension {} difficulty {}", info.entity_id, info.game_mode, info.dimension, info.difficulty));
                     self.phase = Phase::Play;
+                    self.dimension = info.dimension;
                     self.entities.own_id = Some(info.entity_id);
                     self.login = Some(info.clone());
                     let s = self.settings.clone();
@@ -436,9 +452,14 @@ impl Remote {
             budget -= 1;
             *self.packets_in.entry(raw.id()).or_insert(0) += 1;
             self.apply(&raw, world, &mut ev);
-            if self.phase == Phase::Closed {
+            if self.phase == Phase::Closed || self.world_switch {
                 break;
             }
+        }
+        if self.world_switch {
+            // (the packets after a respawn packet belong to the world it made: they stay queued until the game has switched worlds)
+            self.conn.flush();
+            return ev;
         }
         if self.phase != Phase::Closed {
             if let Some(r) = self.conn.closed.clone() {
@@ -480,6 +501,16 @@ impl Remote {
             }
             9 => {
                 let p: PlayerRespawn = raw.parse();
+                if p.dimension != self.dimension {
+                    // handlePlayerRespawn: another dimension is a new `ClientWorld` - nothing of the old one stays (the entities it
+                    // held are gone with it; the chunks and entities of the new one come in the packets that follow)
+                    self.dimension = p.dimension;
+                    self.world_switch = true;
+                    self.started = false;
+                    self.entities.map.clear();
+                    self.entities.own_hook = None;
+                    self.entities.local_ride = None;
+                }
                 ev.push(Event::Respawn { dimension: p.dimension, difficulty: p.difficulty, game_mode: p.gameMode.map_or(0, |g| g.id()) });
             }
             13 => {
@@ -722,6 +753,7 @@ impl Remote {
                     1 => ev.push(Event::Rain(true)),
                     2 => ev.push(Event::Rain(false)),
                     3 => ev.push(Event::GameMode(p.data)),
+                    4 => ev.push(Event::Credits),
                     6 => ev.push(Event::ArrowHit),
                     _ => {}
                 }
@@ -1523,5 +1555,269 @@ mod tests {
         }
         assert!(handle.join().is_err());
     }
-}
 
+    // ---- dimension changes on a live (integrated) server, Q2
+
+    /// What `Game` does with the connection for a dimension change, without a window: the events of a tick are handled in order, a
+    /// `Respawn` that changed the dimension makes the new `ClientWorld` on the spot and the tick goes on into it, a position packet is
+    /// echoed (`handlePlayerMove`), and the body stands where the server put it (it sends its position every tick).
+    struct MiniClient {
+        remote: Remote,
+        world: World,
+        eye: (f64, f64, f64),
+        dimension: i32,
+        respawns: Vec<i32>,
+        teleports: usize,
+        credits: bool,
+        creditsat: Option<u32>,
+        ticks: u32,
+    }
+
+    impl MiniClient {
+        fn tick(&mut self) {
+            self.ticks += 1;
+            let mut events = self.remote.tick(&mut self.world);
+            loop {
+                for e in std::mem::take(&mut events) {
+                    match e {
+                        Event::Respawn { dimension, difficulty, .. } => {
+                            if dimension != self.dimension {
+                                self.dimension = dimension;
+                                let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
+                                self.world = crate::game::remote::client_world(&info);
+                            }
+                            self.respawns.push(dimension);
+                        }
+                        Event::Teleport { x, eye_y, z, yaw, pitch, .. } => {
+                            self.eye = (x, eye_y, z);
+                            self.teleports += 1;
+                            self.remote.send_teleport_echo(x, eye_y - 1.62, eye_y, z, yaw, pitch);
+                        }
+                        Event::Credits => {
+                            self.credits = true;
+                            self.creditsat = Some(self.ticks + 30);
+                        }
+                        Event::Disconnected(f) => panic!("disconnected: {f:?}"),
+                        _ => {}
+                    }
+                }
+                if !self.remote.take_world_switch() {
+                    break;
+                }
+                events = self.remote.tick(&mut self.world);
+            }
+            if self.creditsat == Some(self.ticks) {
+                self.remote.send_respawn();
+            }
+            let (x, y, z) = self.eye;
+            self.remote.send_movement(x, y - 1.62, y, z, 0.0, 0.0, true, false, false);
+        }
+
+        fn chunk_under_the_body(&self) -> bool {
+            self.world.chunk((self.eye.0.floor() as i32) >> 4, (self.eye.2.floor() as i32) >> 4).is_some()
+        }
+    }
+
+    /// The integrated server with the player logged in and its chunks around it, and the client of the above.
+    fn live_game(tmp: &std::path::Path) -> (mc_server::integrated::IntegratedServer, MiniClient) {
+        let pipe = mc_server::integrated::MemoryPipe::new();
+        let mut cfg = host_config(tmp);
+        cfg.view_distance = 3;
+        let mut server = mc_server::integrated::IntegratedServer::open(mc_server::integrated::IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        let info = loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(info)) => break info,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        };
+        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0 };
+        for _ in 0..30 {
+            server.step();
+            c.tick();
+        }
+        assert!(c.chunk_under_the_body(), "the overworld's chunks came");
+        (server, c)
+    }
+
+    fn run(server: &mut mc_server::integrated::IntegratedServer, c: &mut MiniClient, n: usize) {
+        for _ in 0..n {
+            server.step();
+            c.tick();
+        }
+    }
+
+    /// [`run`] for a client that reads three server ticks at once (a slow frame, a busy socket): the respawn packet of a dimension change and
+    /// the chunk packets of the ticks after it reach the client in one read.
+    fn run_lagging(server: &mut mc_server::integrated::IntegratedServer, c: &mut MiniClient, n: usize) {
+        for _ in 0..n {
+            server.step();
+            server.step();
+            server.step();
+            c.tick();
+        }
+    }
+
+    /// The player's feet cell in the overworld.
+    fn feet(server: &mut mc_server::integrated::IntegratedServer) -> (i32, i32, i32) {
+        use mc_core::entity::Entity;
+        let eid = server.host.server.net().players[0].eid;
+        match server.host.server.world.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => (p.base.x.floor() as i32, p.base.shape.min_y.floor() as i32, p.base.z.floor() as i32),
+            _ => panic!("the player is in the overworld"),
+        }
+    }
+
+    /// A lit portal three blocks ahead of the feet cell on a stone floor; returns its cell (the player stands in it after the teleport).
+    fn light_portal(server: &mut mc_server::integrated::IntegratedServer, (px, py, pz): (i32, i32, i32)) -> (i32, i32, i32) {
+        let (cx, cz) = (px, pz + 3);
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            let fill = |w: &mut World, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, id: i32| {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            w.set_block_with_metadata(x, y, z, id, 0, 2);
+                        }
+                    }
+                }
+            };
+            fill(w, cx - 4, py - 3, cz - 3, cx + 5, py + 8, cz + 3, 0);
+            fill(w, cx - 4, py - 3, cz - 3, cx + 5, py - 1, cz + 3, 1);
+            fill(w, cx, py - 1, cz, cx + 1, py - 1, cz, 49);
+            fill(w, cx - 1, py, cz, cx - 1, py + 2, cz, 49);
+            fill(w, cx + 2, py, cz, cx + 2, py + 2, cz, 49);
+            fill(w, cx, py + 3, cz, cx + 1, py + 3, cz, 49);
+            fill(w, cx, py, cz, cx + 1, py + 2, cz, 90);
+        });
+        server.step();
+        (cx, py, cz)
+    }
+
+    fn teleport_to(server: &mut mc_server::integrated::IntegratedServer, x: f64, y: f64, z: f64) {
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.teleport_player_at(0, t, x, y, z, 0.0, 0.0);
+    }
+
+    /// Q2: a player through a nether portal against the real server (the integrated one, stepped): the chunks of the new dimension come
+    /// in the same read as the respawn packet that announces it and must land in the world the respawn packet made (the client had them
+    /// in the world it was leaving, and floated in empty chunks). A death there and a second visit load the Nether's chunks saved to
+    /// disk when the first visit ended.
+    #[test]
+    fn a_nether_portal_lands_the_chunks_in_the_new_world() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let feet_cell = feet(&mut server);
+        let (cx, py, cz) = light_portal(&mut server, feet_cell);
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+        run(&mut server, &mut c, 120);
+        assert_eq!(c.dimension, -1, "the player reached the Nether ({:?})", c.respawns);
+        run(&mut server, &mut c, 40);
+        assert!(c.chunk_under_the_body(), "the Nether's chunks landed in the Nether's world (eye {:?}, {} chunks)", c.eye, c.world.loaded_chunk_count());
+        assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
+        assert_eq!(c.world.dimension, -1);
+        // dies there: the respawn is in the overworld (the Nether's chunks are saved and unloaded with nobody in it)
+        let t = server.host.server.net().ticks + 1;
+        assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
+        run(&mut server, &mut c, 10);
+        c.remote.send_respawn();
+        run(&mut server, &mut c, 100);
+        assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
+        assert!(c.chunk_under_the_body());
+        assert_eq!(c.world.dimension, 0);
+        // the second visit
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+        run_lagging(&mut server, &mut c, 120);
+        assert_eq!(c.dimension, -1, "the second visit reached the Nether ({:?})", c.respawns);
+        run_lagging(&mut server, &mut c, 40);
+        assert!(c.chunk_under_the_body(), "the saved Nether chunks landed in the Nether's world");
+        assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
+    }
+
+    /// An end portal under the player: the End (the chunks land in the End's world), then the exit portal there: the credits (game
+    /// event 4) and, at their end, `ClientStatus 1`, which puts the player in the overworld with its chunks; then a death in the End
+    /// and the Respawn button.
+    #[test]
+    fn the_end_its_exit_credits_and_a_death_there_land_the_chunks_in_the_right_world() {
+        use mc_core::entity::Entity;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let portal = |server: &mut mc_server::integrated::IntegratedServer, dim: i32, x: i32, y: i32, z: i32| {
+            let t = server.host.server.net().ticks + 1;
+            server.host.server.world_edit_in_at(dim, t, |w| {
+                // (`EndPortalBlock.onBlockAdded` removes the block outside the overworld unless the dragon was defeated)
+                w.end_portal_force_place = true;
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        w.set_block_with_metadata(x + dx, y - 1, z + dz, 1, 0, 2);
+                        w.set_block_with_metadata(x + dx, y, z + dz, 119, 0, 2);
+                        for h in 1..4 {
+                            w.set_block_with_metadata(x + dx, y + h, z + dz, 0, 0, 2);
+                        }
+                    }
+                }
+            });
+        };
+        let (px, py, pz) = feet(&mut server);
+        portal(&mut server, 0, px, py, pz);
+        server.step();
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
+        run_lagging(&mut server, &mut c, 60);
+        assert_eq!(c.dimension, 1, "the player reached the End ({:?})", c.respawns);
+        run_lagging(&mut server, &mut c, 40);
+        assert!(c.chunk_under_the_body(), "the End's chunks landed in the End's world");
+        assert_eq!(c.world.dimension, 1);
+        // the exit portal: a platform of portal blocks under the player in the End
+        let eid = server.host.server.net().players[0].eid;
+        let (ex, ey, ez) = server.host.server.with_end(|w| match w.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => (p.base.x.floor() as i32, p.base.shape.min_y.floor() as i32, p.base.z.floor() as i32),
+            _ => panic!("the player is in the End"),
+        });
+        portal(&mut server, 1, ex, ey, ez);
+        for _ in 0..100 {
+            if c.credits {
+                break;
+            }
+            run_lagging(&mut server, &mut c, 1);
+        }
+        assert!(c.credits, "game event 4 opened the credits");
+        // (the respawn is at the world spawn, where the first portal stands: it goes before the player is back)
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    w.set_block_with_metadata(px + dx, py, pz + dz, 0, 0, 2);
+                }
+            }
+        });
+        run_lagging(&mut server, &mut c, 60);
+        assert_eq!(c.dimension, 0, "the answer to the credits brought the player home ({:?})", c.respawns);
+        run_lagging(&mut server, &mut c, 40);
+        assert!(c.chunk_under_the_body(), "the overworld's chunks landed in the new overworld");
+        assert_eq!(c.world.dimension, 0);
+        // dies in the End: the death screen's Respawn is `ClientStatus 1`
+        c.credits = false;
+        c.creditsat = None;
+        let (px, py, pz) = feet(&mut server);
+        portal(&mut server, 0, px, py, pz);
+        server.step();
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
+        run_lagging(&mut server, &mut c, 60);
+        assert_eq!(c.dimension, 1);
+        let t = server.host.server.net().ticks + 1;
+        assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
+        run_lagging(&mut server, &mut c, 10);
+        c.remote.send_respawn();
+        run_lagging(&mut server, &mut c, 60);
+        assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
+        assert!(c.chunk_under_the_body(), "the overworld's chunks landed after the respawn");
+        assert_eq!(c.world.dimension, 0);
+    }
+}
