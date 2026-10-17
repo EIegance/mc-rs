@@ -1,0 +1,19 @@
+# Q27: skull items (damage 0..4) held by players and mobs, seen from the front (the flat item sprite in the right hand)
+world=ents
+seed=1
+x=13.0
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+time=6000
+weather=clear
+wait=200
+e1=player 9.5 4 5.0 yaw=180 held=397 helddmg=0
+e2=player 11.5 4 5.0 yaw=180 held=397 helddmg=1
+e3=player 13.5 4 5.0 yaw=180 held=397 helddmg=2
+e4=player 15.5 4 5.0 yaw=180 held=397 helddmg=3
+e5=player 17.5 4 5.0 yaw=180 held=397 helddmg=4
+e6=zombie 11.5 4 8.0 yaw=180 held=397 helddmg=3
+e7=skeleton 14.0 4 8.0 yaw=180 held=397 helddmg=4
+e8=pigman 16.5 4 8.0 yaw=180 held=397 helddmg=1

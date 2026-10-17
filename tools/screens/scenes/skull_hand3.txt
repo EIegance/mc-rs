@@ -1,0 +1,12 @@
+# Q27: a skull item (damage 3) in the first person hand
+world=ents_torch
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=5
+hand=397:3

@@ -1,0 +1,17 @@
+# Q27: skull items (damage 0..4, then a stack of 7) lying as entities
+world=ents_torch
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=14
+e1=item 9.5 4.1 6.5 id=397 dmg=0 count=1 age=10 hover=0.5
+e2=item 11.5 4.1 6.5 id=397 dmg=1 count=1 age=20 hover=1.5
+e3=item 13.5 4.1 6.5 id=397 dmg=2 count=1 age=30 hover=2.5
+e4=item 15.5 4.1 6.5 id=397 dmg=3 count=1 age=40 hover=3.5
+e5=item 17.5 4.1 6.5 id=397 dmg=4 count=1 age=50 hover=4.5
+e6=item 19.5 4.1 6.5 id=397 dmg=4 count=7 age=60 hover=5.5

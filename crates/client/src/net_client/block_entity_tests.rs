@@ -404,6 +404,53 @@ fn a_skull_beacon_and_spawner_packet_reads_into_the_block_entity() {
     }
 }
 
+fn skull_packet(x: i32, y: i32, z: i32, skull_type: i8, rot: i8, owner: Option<&str>) -> BlockEntityUpdate {
+    // `SkullBlockEntity.getUpdatePacket`: `writeNbt` (id, x, y, z, SkullType, Rot, ExtraType) as a type 4 update
+    let mut nbt = mc_core::nbt::NbtCompound::new();
+    nbt.put("id", mc_core::nbt::Nbt::String(mc_jvm::JString::from("Skull")));
+    nbt.put("SkullType", mc_core::nbt::Nbt::Byte(skull_type));
+    nbt.put("Rot", mc_core::nbt::Nbt::Byte(rot));
+    if let Some(o) = owner {
+        nbt.put("ExtraType", mc_core::nbt::Nbt::String(mc_jvm::JString::from(o)));
+    }
+    BlockEntityUpdate { x, y, z, type_: 4, nbt: Some(mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: nbt }) }
+}
+
+fn skull_of(w: &mut World, x: i32, y: i32, z: i32) -> (i32, i32, String) {
+    match w.get_block_entity(x, y, z) {
+        Some(BlockEntity::Skull { skull_type, rotation, extra_type }) => (*skull_type, *rotation, extra_type.to_string()),
+        other => panic!("no skull at {x} {y} {z}: {other:?}"),
+    }
+}
+
+#[test]
+fn every_skull_type_of_a_packet_reaches_the_block_entity_the_renderer_reads() {
+    let mut w = client();
+    set_block(&mut w, 3, 64, 3, 20, 0);
+    // a skull the chunk packet brought (no block entity yet: `getBlockEntity` makes it, as a default skeleton skull)
+    w.chunk_mut(0, 0).unwrap().sections[4].as_mut().unwrap().set_block(2, 0, 2, 144);
+    assert_eq!(skull_of(&mut w, 2, 64, 2), (0, 0, String::new()));
+    for (ty, rot) in [(0i8, 0i8), (1, 3), (2, 7), (3, 11), (4, 15)] {
+        apply_update(&mut w, &skull_packet(2, 64, 2, ty, rot, None));
+        assert_eq!(skull_of(&mut w, 2, 64, 2), (ty as i32, rot as i32, String::new()), "type {ty}");
+    }
+    // a named head, then a metadata-only block change keeps the block entity (same block id)
+    apply_update(&mut w, &skull_packet(2, 64, 2, 3, 5, Some("Notch")));
+    assert_eq!(skull_of(&mut w, 2, 64, 2), (3, 5, "Notch".to_string()));
+    set_block(&mut w, 2, 64, 2, 144, 1);
+    assert_eq!(skull_of(&mut w, 2, 64, 2), (3, 5, "Notch".to_string()));
+    // another block there and a new skull: a fresh block entity again, until its own packet
+    set_block(&mut w, 2, 64, 2, 20, 0);
+    assert!(!entities_at(&w, 2, 64, 2));
+    set_block(&mut w, 2, 64, 2, 144, 1);
+    assert_eq!(skull_of(&mut w, 2, 64, 2), (0, 0, String::new()));
+    apply_update(&mut w, &skull_packet(2, 64, 2, 4, 9, None));
+    assert_eq!(skull_of(&mut w, 2, 64, 2), (4, 9, String::new()));
+    // a skull packet for a place without a skull block is ignored
+    apply_update(&mut w, &skull_packet(8, 64, 8, 2, 1, None));
+    assert!(!entities_at(&w, 8, 64, 8));
+}
+
 #[test]
 fn a_client_beacon_measures_its_pyramid_every_80_ticks_without_giving_effects() {
     let mut w = client();
