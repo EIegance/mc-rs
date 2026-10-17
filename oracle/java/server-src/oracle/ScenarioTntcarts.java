@@ -159,12 +159,12 @@ class ScenarioTntcarts extends EdgeBase {
             }
         }
         // TNT blocks beside the pit and in the open: the blasts prime them
-        fill(c, x0 + cols + 2, py, z0, x0 + cols + 2, py + 1, z0 + 2, 46, 0);
+        fill(c, x0 + cols + 2, py, z0, x0 + cols + 2, py + 1, z0 + 2, 46);
         put(c, x0 - 3, py, z0 + rows + 1, 46, 0);
         put(c, x0 - 3, py + 1, z0 + rows + 1, 46, 0);
         // cover: a glass wall and a fence in front of the player on the way to the pit, a slab
-        fill(c, px + 2, py, pz - 2, px + 2, py + 1, pz + 2, 20, 0);
-        fill(c, px + 3, py, pz - 1, px + 3, py, pz + 1, 85, 0);
+        fill(c, px + 2, py, pz - 2, px + 2, py + 1, pz + 2, 20);
+        fill(c, px + 3, py, pz - 1, px + 3, py, pz + 1, 85);
         put(c, px + 4, py, pz + 3, 44, 0);
         put(c, px + 4, py, pz - 3, 44, 8);
     }
