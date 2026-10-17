@@ -51,6 +51,8 @@ pub(super) struct RemoteGame {
     pub script_walk: i32,
     /// The network id of the entity the player rides (`attach`, packet 39).
     pub vehicle: Option<i32>,
+    /// `horseJumpTimer` / `horseJumpSize` of the player: the jump bar while it rides a horse.
+    pub horse_jump: super::horse_jump::HorseJump,
     /// `--do goto:NAME`: walk towards the entity of that name until within reach, looking at it.
     pub goto: Option<String>,
     /// `--do stand:X,Z`: walk to that point (within a third of a block), looking at it.
@@ -59,6 +61,37 @@ pub(super) struct RemoteGame {
     pub script_keys: Option<(WalkKeys, i32)>,
     /// `--do sneak:on`: the sneak key is held until `sneak:off`.
     pub script_sneak: bool,
+}
+
+impl RemoteGame {
+    /// A game on a connection that has logged in.
+    pub(super) fn new(net: Box<Remote>, info: LoginInfo) -> Self {
+        RemoteGame {
+                net,
+                inter: Interaction::default(),
+                info,
+                ticks: 0,
+                started: false,
+                entered: false,
+                downloading_again: false,
+                credits: false,
+                health_initialized: false,
+                vitals: (20.0, 20, 5.0),
+                left: None,
+                told_windows: false,
+                close_screen: false,
+                respawned: false,
+                using: false,
+                use_state: None,
+                script_walk: 0,
+                vehicle: None,
+                horse_jump: super::horse_jump::HorseJump::default(),
+                goto: None,
+                stand: None,
+                script_keys: None,
+                script_sneak: false,
+        }
+    }
 }
 
 /// `MC_TRACE_BODY=1`: every tick of the body prints its position (the checks compare the fall during the terrain download).
@@ -171,6 +204,35 @@ pub(super) fn ride_input(keys: &WalkKeys) -> (f32, f32) {
         sideways = (sideways as f64 * 0.3) as f32;
     }
     (sideways * 0.98f32, forward * 0.98f32)
+}
+
+/// The part of `LocalClientPlayerEntity.tick` for a player that rides (`isRiding()`): its tick (the horse jump of `tickMovement`), the
+/// vehicle puts it on its seat (`rideTick`), and only the angles and the input go out. False (and the body's `vehicle` cleared) when the
+/// vehicle is not among the entities the server told about.
+pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntity, keys: &WalkKeys, yaw: f32, pitch: f32) -> bool {
+    // (`Entity.vehicle` of the body: the model sits, the body follows a living vehicle's, the HUD shows its health or the jump bar)
+    b.base.vehicle = None;
+    let Some(vid) = r.vehicle else { return false };
+    let Some(e) = r.net.entities.map.get(&vid) else { return false };
+    b.base.vehicle = Some(vid as u64);
+    let on_horse = e.kind == "horse";
+    // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
+    let seat = w.vehicle_rider_position(&e.entity, &b.base, true, false);
+    super::third_person::seat_rider(b, seat, yaw, pitch);
+    super::third_person::rider_body_on(b, &e.entity);
+    b.base.velocity_x = 0.0;
+    b.base.velocity_y = 0.0;
+    b.base.velocity_z = 0.0;
+    // `InputClientPlayerEntity.tickMovement`'s horse jump (inside `tick`, before the input packets): the release of the key
+    // sends `PlayerMovementActionPacket(6, power)`
+    if let Some(power) = r.horse_jump.tick(on_horse, keys.jump) {
+        let id = r.info.entity_id;
+        r.net.send(&mc_net::packets_gen::PlayerMovementAction { id, action: 6, data: power });
+    }
+    let (sideways, forward) = ride_input(keys);
+    r.net.entities.local_ride = Some((forward, yaw));
+    r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
+    true
 }
 
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
@@ -318,30 +380,7 @@ impl Game {
             p.creative = info.game_mode == 1;
             p.selected = 0;
         }
-        self.remote = Some(Box::new(RemoteGame {
-            net,
-            inter: Interaction::default(),
-            info,
-            ticks: 0,
-            started: false,
-            entered: false,
-            downloading_again: false,
-            credits: false,
-            health_initialized: false,
-            vitals: (20.0, 20, 5.0),
-            left: None,
-            told_windows: false,
-            close_screen: false,
-            respawned: false,
-            using: false,
-            use_state: None,
-            script_walk: 0,
-            vehicle: None,
-            goto: None,
-            stand: None,
-            script_keys: None,
-            script_sneak: false,
-        }));
+        self.remote = Some(Box::new(RemoteGame::new(net, info)));
         self.new_remote_body(mode);
     }
 
@@ -1011,23 +1050,11 @@ impl Game {
         // (the local player's place and eye height, for what looks at it)
         r.net.entities.own_pos = Some((b.base.x, b.base.y, b.base.z, 0.12));
         r.net.entities.own_box = Some(b.base.shape);
-        if let Some(vid) = r.vehicle {
-            if let Some(e) = r.net.entities.map.get(&vid) {
-                let (yaw, pitch) = (self.yaw, self.pitch);
-                // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
-                let seat = w.vehicle_rider_position(&e.entity, &b.base, true, false);
-                super::third_person::seat_rider(b, seat, yaw, pitch);
-                super::third_person::rider_body_on(b, &e.entity);
-                b.base.velocity_x = 0.0;
-                b.base.velocity_y = 0.0;
-                b.base.velocity_z = 0.0;
-                self.pos = (b.base.x, b.base.y, b.base.z);
-                let (sideways, forward) = ride_input(keys);
-                r.net.entities.local_ride = Some((forward, yaw));
-                r.net.send_ride(yaw, pitch, b.base.on_ground, sideways, forward, keys.jump, keys.sneak);
-                return;
-            }
+        if tick_riding(r, w, b, keys, self.yaw, self.pitch) {
+            self.pos = (b.base.x, b.base.y, b.base.z);
+            return;
         }
+        r.horse_jump.tick(false, keys.jump);
         self.last_walk_distance = b.base.walk_distance;
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
@@ -2106,7 +2133,7 @@ mod tests {
     /// P6b: `ClientPlayerInteractionManager.useBlock` asks `BlockItem.onPlace` (`canPlace` with no entity ignored) before it sends the click, so
     /// the client refuses a block into the cell of any entity that blocks building - its own player too, which the server would accept
     /// (`isUnobstructed(box, ignore = player)`).
-    mod place_precheck {
+    pub(super) mod place_precheck {
         use super::*;
         use crate::net_client::{conn::Connection, Settings};
         use mc_core::entity::PlayerEntity;
@@ -2115,7 +2142,7 @@ mod tests {
         use std::net::{TcpListener, TcpStream};
         use std::time::Duration;
 
-        fn remote() -> (Remote, TcpStream) {
+        pub(super) fn remote() -> (Remote, TcpStream) {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let conn = Connection::open("127.0.0.1", port).unwrap();
@@ -2126,7 +2153,7 @@ mod tests {
         }
 
         /// The packets the server's end received (`id: fields`), the handshake first.
-        fn received(net: &mut Remote, peer: &mut TcpStream) -> Vec<String> {
+        pub(super) fn received(net: &mut Remote, peer: &mut TcpStream) -> Vec<String> {
             net.flush();
             let mut bytes = Vec::new();
             let mut buf = [0u8; 4096];
@@ -2454,6 +2481,137 @@ mod tests {
             let rc = right_click_block(&mut inter, &mut net, &mut w, None, 0, &None, false, (12, 63, 12, 1), (0.5, 1.0, 0.5));
             assert_eq!(rc, RightClick { took: false, sent: true, air: false });
             assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+    }
+    /// Q9 (play-test 3): the player on a vehicle of a server game. The body has the vehicle (`Entity.vehicle`: the model sits, the body angle
+    /// follows a living vehicle's, the HUD shows its health or the jump bar) and the horse jump of `tickMovement` goes out as packet 19.
+    mod riding_own {
+        use super::place_precheck::{received, remote};
+        use super::*;
+        use mc_net::packets::{SyncedEntry, SyncedValue};
+
+        fn horse_flags(v: i32) -> Option<Vec<Option<SyncedEntry>>> {
+            Some(vec![Some(SyncedEntry { type_: 2, id: 16, value: Some(SyncedValue::Int(v)), dirty: true })])
+        }
+
+        /// A game on a loopback connection with a body, a cart (id 8) and a saddled horse (id 5) next to it.
+        fn game() -> (Box<RemoteGame>, std::net::TcpStream, World, Box<PlayerEntity>) {
+            let (net, peer) = remote();
+            let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+            let mut r = Box::new(RemoteGame::new(Box::new(net), info.clone()));
+            let w = client_world(&info);
+            assert!(r.net.entities.add_object(8, 10, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+            assert!(r.net.entities.add_mob(5, 100, (12 * 32, 64 * 32, 8 * 32), 0, 0, 0, &horse_flags(2 | 4)));
+            r.net.entities.own_id = Some(1);
+            let b = make_remote_body("Rider", false);
+            (r, peer, w, b)
+        }
+
+        fn packets(r: &mut RemoteGame, peer: &mut std::net::TcpStream, id: u8) -> Vec<String> {
+            let prefix = format!("{id}: ");
+            received(&mut r.net, peer).into_iter().filter(|p| p.starts_with(&prefix)).collect()
+        }
+
+        #[test]
+        fn the_body_has_the_vehicle_it_rides_and_loses_it_when_it_gets_off() {
+            let (mut r, _peer, mut w, mut b) = game();
+            let keys = WalkKeys::default();
+            assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0), "no vehicle: walking");
+            assert_eq!(b.base.vehicle, None);
+            r.vehicle = Some(8);
+            assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            assert_eq!(b.base.vehicle, Some(8));
+            let c = r.net.entities.map[&8].entity.base().clone();
+            assert_eq!((b.base.x, b.base.z), (c.x, c.z));
+            // `startRiding(null)`
+            r.vehicle = None;
+            assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            assert_eq!(b.base.vehicle, None);
+            // a vehicle the server never told about (or has removed) is no vehicle
+            r.vehicle = Some(99);
+            assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            assert_eq!(b.base.vehicle, None);
+        }
+
+        #[test]
+        fn the_jump_key_on_a_horse_sends_the_power_when_it_is_let_go() {
+            let (mut r, mut peer, mut w, mut b) = game();
+            r.vehicle = Some(5);
+            let held = WalkKeys { jump: true, ..WalkKeys::default() };
+            let mut sizes = Vec::new();
+            for _ in 0..4 {
+                assert!(tick_riding(&mut r, &mut w, &mut b, &held, 0.0, 0.0));
+                sizes.push(r.horse_jump.size());
+            }
+            // (pressed: 0, then the timer 1, 2, 3 in tenths)
+            assert_eq!(sizes, vec![0.0, 0.1f32, 2.0f32 * 0.1f32, 3.0f32 * 0.1f32]);
+            assert!(packets(&mut r, &mut peer, 19).is_empty(), "nothing goes out while the key is held");
+            assert!(tick_riding(&mut r, &mut w, &mut b, &WalkKeys::default(), 0.0, 0.0));
+            let power = (3.0f32 * 0.1f32 * 100.0f32) as i32;
+            let got = packets(&mut r, &mut peer, 19);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].contains("action=6") && got[0].contains(&format!("data={power}")), "{}", got[0]);
+        }
+
+        #[test]
+        fn the_jump_packet_comes_before_the_input_packets_of_its_tick() {
+            let (mut r, mut peer, mut w, mut b) = game();
+            r.vehicle = Some(5);
+            let held = WalkKeys { jump: true, ..WalkKeys::default() };
+            tick_riding(&mut r, &mut w, &mut b, &held, 0.0, 0.0);
+            tick_riding(&mut r, &mut w, &mut b, &WalkKeys::default(), 0.0, 0.0);
+            let ids: Vec<String> = received(&mut r.net, &mut peer).into_iter().filter(|p| !p.starts_with("2:")).map(|p| p.split(':').next().unwrap().to_string()).collect();
+            // tick 1: angles (12), input (27); tick 2: the jump (19), angles, input
+            assert_eq!(ids, ["12", "27", "19", "12", "27"]);
+        }
+
+        #[test]
+        fn a_cart_sends_no_jump_and_has_no_bar() {
+            let (mut r, mut peer, mut w, mut b) = game();
+            r.vehicle = Some(8);
+            let held = WalkKeys { jump: true, ..WalkKeys::default() };
+            for keys in [held, held, WalkKeys::default()] {
+                tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+            }
+            assert!(packets(&mut r, &mut peer, 19).is_empty());
+            assert_eq!(r.horse_jump.size(), 0.0);
+        }
+
+        /// A horse that turns with its rider (the rider's yaw is the horse's, body and head with it): the angle the rider's model is drawn
+        /// at follows the horse's body between two ticks.
+        #[test]
+        fn the_riders_body_angle_follows_the_horse() {
+            let (mut r, _peer, mut w, _b) = game();
+            r.vehicle = Some(5);
+            r.net.entities.attach(1, 5, 1);
+            let mut yaw = 0.0f32;
+            let mut last = (0.0, 0.0);
+            for _ in 0..8 {
+                yaw += 20.0;
+                r.net.entities.own_look = Some((yaw, 0.0));
+                r.net.entities.local_ride = Some((0.98, yaw));
+                r.net.entities.tick(&mut w);
+                let Entity::PathMob(m) = &r.net.entities.map[&5].entity else { unreachable!() };
+                last = (m.living.last_body_yaw, m.living.body_yaw);
+            }
+            assert_eq!(last, (140.0, 160.0), "the horse's body is the rider's yaw");
+            // the drawn body: the horse's between its two ticks (140 + 20 / 4 = 145), the head 5 degrees away: inside the 85, kept
+            let drawn = crate::entity_render::rider_body_yaw(150.0, last.0, last.1, 0.25);
+            assert_eq!(drawn, 145.0);
+        }
+
+        #[test]
+        fn a_head_turned_far_from_the_mount_pulls_the_body_after_it() {
+            // the head 120 degrees from a still mount: held at 85, a fifth of the excess pulls it further (85 * 85 > 2500)
+            assert_eq!(crate::entity_render::rider_body_yaw(120.0, 0.0, 0.0, 0.5), 120.0 - 85.0 + 85.0 * 0.2);
+            assert_eq!(crate::entity_render::rider_body_yaw(-120.0, 0.0, 0.0, 0.5), -120.0 + 85.0 - 85.0 * 0.2);
+            // just inside the 85: not clamped, pulled by a fifth of it
+            assert_eq!(crate::entity_render::rider_body_yaw(84.5, 0.0, 0.0, 0.5), 84.5f32 - 84.5f32 + 84.5f32 * 0.2);
+            assert_eq!(crate::entity_render::rider_body_yaw(-84.5, 0.0, 0.0, 0.5), -84.5f32 + 84.5f32 + -84.5f32 * 0.2);
+            // within 50 degrees (50 * 50 = 2500): the body is the mount's
+            assert_eq!(crate::entity_render::rider_body_yaw(50.0, 0.0, 0.0, 0.5), 0.0);
+            // the short way round: 350 -> 10 at half is 0 (360)
+            assert_eq!(crate::entity_render::rider_body_yaw(0.0, 350.0, 10.0, 0.5), 0.0);
         }
     }
 }

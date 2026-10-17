@@ -1,0 +1,18 @@
+# Q9: the jump bar that replaces the experience bar while the player rides a horse (icons.png 0,84 and 0,89): charge 0.6 (109 of 183 pixels)
+world=ents
+seed=1
+x=16.5
+y=6.32
+z=8.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0
+opt.fancyGraphics=false
+hotbar=1:1:0:0,5:32:0:0,276:1:0:0
+hotbarsel=1
+rideme=1
+horsejump=0.6
+e1=horse 16.5 4.0 8.5 yaw=0 body=0 head=0 variant=259 flags=6

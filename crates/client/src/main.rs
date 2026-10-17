@@ -886,6 +886,7 @@ impl App {
                     g.set_scene_hand(s.hand);
                     g.scene_crack = s.extra.crack;
                     g.perspective = s.extra.view;
+                    g.set_scene_ride(s.extra.ride_me, s.extra.horse_jump);
                     g.set_scene_particles(s.particles.clone());
                 }
                 sound::world_changed();
@@ -2005,6 +2006,8 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             .collect(),
             night_vision: keys.get("nightvision").and_then(|v| v.parse().ok()),
             blindness: keys.get("blindness").and_then(|v| v.parse().ok()),
+            ride_me: keys.get("rideme").and_then(|v| v.trim().parse().ok()),
+            horse_jump: keys.get("horsejump").and_then(|v| v.trim().parse().ok()),
             portal: keys.get("portal").and_then(|v| v.parse().ok()),
             hotbar: keys.get("hotbar").map(|v| {
                 v.split(',')
