@@ -108,6 +108,14 @@ pub fn run(file: &str, opts: Opts) {
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
+    // the static Randoms the probe pinned (`Item.random`, `EnchantmentHelper.RANDOM`: Q1b)
+    if let Some(r) = run.records.iter().find(|r| r.op == "itemrandom") {
+        let seed = r.v(0).l();
+        run.server.world.item_random = Some(mc_jvm::JavaRandom::new(seed));
+    }
+    if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
+        run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
@@ -121,7 +129,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -311,6 +319,70 @@ pub fn run(file: &str, opts: Opts) {
                         let Some(Entity::Player(mut p)) = w.entity_map.remove(&eid) else { panic!("the player") };
                         w.player_add_effect(&mut p, mc_core::entity::EffectInstance::new(id, dur, amp));
                         w.entity_map.insert(eid, Entity::Player(p));
+                    });
+                }
+                // Q1b: a worn piece of the first player (`armor i:tick i:slot i:id i:n (i:ench i:level)*`)
+                "armor" => {
+                    let mut st = mc_core::item::ItemStack::new(r.v(2).i(), 1, 0);
+                    for k in 0..r.v(3).i() as usize {
+                        mc_core::enchant::add_enchantment(&mut st, r.v(4 + 2 * k).i(), r.v(5 + 2 * k).i());
+                    }
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        p.inventory.armor[r.v(1).i() as usize] = Some(st);
+                    }
+                }
+                "health" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
+                        p.living.health = r.v(1).f();
+                    }
+                }
+                // the second player put somewhere / its health (as the stage runner does)
+                "p2at" => {
+                    let eid2 = second.expect("the second player").1;
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
+                        mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f(), r.v(5).f());
+                    }
+                    run.server.world.sync_player_pos_from_map(eid2);
+                }
+                "p2health" => {
+                    let eid2 = second.expect("the second player").1;
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid2) {
+                        p.living.health = r.v(1).f();
+                    }
+                }
+                // D197.mob: a mob with worn pieces, not initialized (`m197 i:tick i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage
+                // i:ne (i:ench i:level){ne} i:named [u:name]){n}`)
+                "m197" => {
+                    let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+                    let mut m = new_mob(&mut run.server.world, kind, x, y, z);
+                    mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                    let mut o = 7;
+                    for _ in 0..r.v(6).i() {
+                        let (slot, id, damage, ne) = (r.v(o).i() as usize, r.v(o + 1).i(), r.v(o + 2).i(), r.v(o + 3).i() as usize);
+                        let mut st = mc_core::item::ItemStack::new(id, 1, damage);
+                        for k in 0..ne {
+                            mc_core::enchant::add_enchantment(&mut st, r.v(o + 4 + 2 * k).i(), r.v(o + 5 + 2 * k).i());
+                        }
+                        o += 4 + 2 * ne;
+                        assert_eq!(r.v(o).i(), 0, "a named piece");
+                        o += 1;
+                        mc_core::world::World::mob_set_equipment(&mut m, slot, Some(st));
+                    }
+                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                }
+                // a wolf tamed by another player (`wtame2 i:tick i:nid u:owner`): setTamed(true), setOwnerName, 20 health
+                "wtame2" => {
+                    let nid = r.v(1).i();
+                    let owner = String::from_utf16(r.units(2)).expect("an owner name");
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the wolf");
+                    run.server.world_edit_at(t, |w| {
+                        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                            m.tame.set_tamed(true);
+                            m.tame.owner = owner.clone();
+                            m.living.max_health = 20.0;
+                            m.living.max_health_dirty = true;
+                            m.living.health = 20.0;
+                        }
                     });
                 }
                 other => unreachable!("{other}"),

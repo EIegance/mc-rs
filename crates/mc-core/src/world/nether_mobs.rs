@@ -70,11 +70,11 @@ impl World {
     /// `BlazeEntity.targetInSight(target, distance)`: a melee hit when touching, else within 30 the fire cycle (a charge of 60
     /// ticks with the fire flag, three small fireballs 6 ticks apart - the first step only lights it -, then 100 ticks off),
     /// turning to the target and standing still (`stoppedMoving`).
-    pub(super) fn blaze_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, b: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
+    pub(super) fn blaze_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut crate::entity::MobBase, b: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
         let tb = self.entity_map[&target].base().clone();
         if l.attack_timer <= 0 && distance < 2.0f32 && tb.shape.max_y > e.shape.min_y && tb.shape.min_y < e.shape.max_y {
             l.attack_timer = 20;
-            self.monster_try_damage(e, l, MobKind::Blaze, target);
+            self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), MobKind::Blaze, target);
         } else if distance < 30.0f32 {
             let var3 = tb.x - e.x;
             let var5 = tb.shape.min_y + (tb.height / 2.0f32) as f64 - (e.y + (e.height / 2.0f32) as f64);
@@ -695,8 +695,7 @@ impl World {
     /// living targets.)
     pub(super) fn player_attack_fireball(&mut self, p: &mut PlayerEntity, target: u64, f: &mut FireballEntity) {
         let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
-        let held = p.inventory.items[p.selected_slot as usize].clone();
-        assert!(super::monsters::ench_level(held.as_ref(), 20) == 0, "fire aspect is not ported");
+        // (Fire Aspect does nothing here: its three steps are all gated by `target instanceof LivingEntity`)
         let mut knockback = 0;
         if p.base.sprinting {
             knockback += 1;

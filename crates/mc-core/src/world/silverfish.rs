@@ -63,6 +63,13 @@ impl World {
         }
     }
 
+    /// [`World::silverfish_hurt`] on the call-for-help delay of a silverfish.
+    pub(super) fn silverfish_hurt_delay(delay: &mut i32) {
+        if *delay <= 0 {
+            *delay = 20;
+        }
+    }
+
     /// `SilverfishEntity.aiTick()` after `super.aiTick()` (the old AI): the call for help counts down and, at 0, breaks infested
     /// blocks around (each makes a new silverfish; a coin flip ends the search); a silverfish with no walk target and no path
     /// hides in a stone block next to it (one of six faces) or wanders.
