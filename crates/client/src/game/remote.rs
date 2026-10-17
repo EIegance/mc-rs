@@ -2591,6 +2591,9 @@ mod tests {
             // the head 120 degrees from a still mount: held at 85, a fifth of the excess pulls it further (85 * 85 > 2500)
             assert_eq!(crate::entity_render::rider_body_yaw(120.0, 0.0, 0.0, 0.5), 120.0 - 85.0 + 85.0 * 0.2);
             assert_eq!(crate::entity_render::rider_body_yaw(-120.0, 0.0, 0.0, 0.5), -120.0 + 85.0 - 85.0 * 0.2);
+            // just inside the 85: not clamped, pulled by a fifth of it
+            assert_eq!(crate::entity_render::rider_body_yaw(84.5, 0.0, 0.0, 0.5), 84.5f32 - 84.5f32 + 84.5f32 * 0.2);
+            assert_eq!(crate::entity_render::rider_body_yaw(-84.5, 0.0, 0.0, 0.5), -84.5f32 + 84.5f32 + -84.5f32 * 0.2);
             // within 50 degrees (50 * 50 = 2500): the body is the mount's
             assert_eq!(crate::entity_render::rider_body_yaw(50.0, 0.0, 0.0, 0.5), 0.0);
             // the short way round: 350 -> 10 at half is 0 (360)
