@@ -200,3 +200,39 @@ pub fn block_entity_packet(world: &mut World, x: i32, y: i32, z: i32) -> Option<
 fn update(x: i32, y: i32, z: i32, kind: i32, nbt: mc_core::nbt::NbtCompound) -> Box<dyn Packet> {
     Box::new(BlockEntityUpdate { x, y, z, type_: kind, nbt: Some(NamedCompound { name: JString::new(), compound: nbt }) })
 }
+
+#[cfg(test)]
+mod skull_tests {
+    use super::*;
+
+    /// `SkullBlockEntity.getUpdatePacket` (Q27): a type 4 update whose compound is the block entity's `writeNbt`, so the client learns the
+    /// skull's type (a wither skeleton, zombie, head or creeper skull), its turn and its owner.
+    #[test]
+    fn a_skull_sends_its_type_rotation_and_owner_as_a_type_4_update() {
+        let mut w = World::new(true);
+        w.insert_chunk(Chunk::empty(0, 0));
+        w.set_block_with_metadata(3, 64, 4, 144, 1, 2);
+        for (ty, rot, owner) in [(0, 0, ""), (1, 5, ""), (2, 9, ""), (3, 15, "Notch"), (4, 1, "")] {
+            match w.get_block_entity(3, 64, 4) {
+                Some(BlockEntity::Skull { skull_type, rotation, extra_type }) => {
+                    *skull_type = ty;
+                    *rotation = rot;
+                    *extra_type = JString::from(owner);
+                }
+                other => panic!("{other:?}"),
+            }
+            let pkt = block_entity_packet(&mut w, 3, 64, 4).expect("a skull has an update packet");
+            assert_eq!(pkt.id(), 132);
+            let mut buf = mc_net::Out::new();
+            pkt.write(&mut buf).unwrap();
+            let mut got = BlockEntityUpdate::default();
+            got.read(&mut mc_net::In::new(&buf.buf)).unwrap();
+            assert_eq!((got.x, got.y, got.z, got.type_), (3, 64, 4, 4));
+            let t = &got.nbt.expect("the compound").compound;
+            assert_eq!(t.get_string("id").map(|s| s.to_string()).as_deref(), Some("Skull"));
+            assert!(matches!(t.get("SkullType"), Some(mc_core::nbt::Nbt::Byte(b)) if *b as i32 == ty), "type {ty}");
+            assert!(matches!(t.get("Rot"), Some(mc_core::nbt::Nbt::Byte(b)) if *b as i32 == rot), "rot {rot}");
+            assert_eq!(t.get_string("ExtraType").map(|s| s.to_string()).as_deref(), Some(owner));
+        }
+    }
+}

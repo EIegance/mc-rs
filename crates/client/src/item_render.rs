@@ -174,10 +174,26 @@ fn java_format_value(v: &str) -> String {
     out
 }
 
+/// `SkullItem.getName(stack)` of a player head (damage 3) with an owner: `I18n.translate("item.skull.player.name", owner)`; None for any
+/// other stack (the table's name applies).
+pub fn skull_owner_name(stack: &ItemStack, lang: &Lang) -> Option<String> {
+    if stack.id != 397 || stack.metadata != 3 {
+        return None;
+    }
+    match stack.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
+        None => None,
+        Some(Nbt::String(o)) => Some(lang.translate_format("item.skull.player.name", &[&o.to_string()])),
+        Some(_) => panic!("ClassCastException: a SkullOwner that is not a string is not ported"),
+    }
+}
+
 /// `getHoverName()`.
 pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
     // a name set on an anvil (`display.Name`)
     if let Some(name) = mc_core::anvil::custom_hover_name(stack) {
+        return name;
+    }
+    if let Some(name) = skull_owner_name(stack, lang) {
         return name;
     }
     gui(stack).map_or_else(|| format!("item.{}", stack.id), |g| resolve(g.tooltip[0], lang))
@@ -189,6 +205,10 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
         Some(g) => g.tooltip.iter().map(|s| resolve(s, lang)).collect(),
         None => vec![hover_name(stack, lang)],
     };
+    // (the first line is `getHoverName()`: a player head with an owner is "<owner>'s Head")
+    if let Some(name) = skull_owner_name(stack, lang) {
+        lines[0] = name;
+    }
     // the enchantments: after the item's own hover text (none for an enchantable item), before the attribute modifiers' blank line
     let ench = enchantment_lines(stack, lang);
     if !ench.is_empty() {
@@ -1274,5 +1294,34 @@ mod tests {
         let book = enchanted_book(34, 3);
         assert_eq!(tooltip(&book, false, &lang), vec!["Enchanted Book", "Unbreaking III"]);
         assert_eq!(java_format_value("%d of %2$.1f"), "%s of %2$s");
+    }
+
+    #[test]
+    fn a_skull_item_is_named_after_its_type_and_a_player_head_after_its_owner() {
+        let lang = Lang::load(
+            b"item.skull.skeleton.name=Skeleton Skull\nitem.skull.wither.name=Wither Skeleton Skull\nitem.skull.zombie.name=Zombie Head\n\
+              item.skull.char.name=Head\nitem.skull.creeper.name=Creeper Head\nitem.skull.player.name=%s's Head\n",
+        );
+        let names = ["Skeleton Skull", "Wither Skeleton Skull", "Zombie Head", "Head", "Creeper Head", "Skeleton Skull", "Skeleton Skull"];
+        for (damage, want) in names.iter().enumerate() {
+            let s = ItemStack::new(397, 1, damage as i32);
+            assert_eq!(hover_name(&s, &lang), *want, "damage {damage}");
+            assert_eq!(tooltip(&s, false, &lang)[0], *want, "damage {damage}");
+        }
+        let owned = |meta: i32| {
+            let mut s = ItemStack::new(397, 1, meta);
+            let mut tag = mc_core::nbt::NbtCompound::new();
+            tag.put("SkullOwner", Nbt::String(mc_jvm::JString::from("Notch")));
+            s.nbt = Some(tag);
+            s
+        };
+        // only a head (damage 3) has an owner's name
+        assert_eq!(hover_name(&owned(3), &lang), "Notch's Head");
+        assert_eq!(tooltip(&owned(3), false, &lang)[0], "Notch's Head");
+        assert_eq!(hover_name(&owned(2), &lang), "Zombie Head");
+        // a name set on an anvil wins
+        let mut named = owned(3);
+        mc_core::anvil::set_name(&mut named, "Mine");
+        assert_eq!(hover_name(&named, &lang), "Mine");
     }
 }

@@ -524,10 +524,11 @@ pub(crate) fn render_sign_model(ctx: &mut Ctx, id: i32, meta: i32, lines: &[mc_j
     }
 }
 
-/// `SkullRenderer.render(x, y, z, metadata, rotation, skullType, name)` with `SkullModel` (a single 8 x 8 x 8 head).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32, mut rotation: f32, skull_type: i32, name: &str) {
-    let (tex, humanoid) = match skull_type {
+/// The texture of `SkullRenderer.render`'s switch on the skull type and whether it takes the 64 x 64 `humanoidModel` (the zombie's):
+/// 0 and any unknown type the skeleton, 1 the wither skeleton, 2 the zombie, 3 a player's head (`STEVE_LOCATION`, or the owner's skin
+/// when a name is stored), 4 the creeper.
+pub(crate) fn skull_texture(skull_type: i32, name: &str) -> (&'static str, bool) {
+    match skull_type {
         1 => ("textures/entity/skeleton/wither_skeleton.png", false),
         2 => ("textures/entity/zombie/zombie.png", true),
         3 => {
@@ -538,7 +539,13 @@ pub(crate) fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32,
         }
         4 => ("textures/entity/creeper/creeper.png", false),
         _ => ("textures/entity/skeleton/skeleton.png", false),
-    };
+    }
+}
+
+/// `SkullRenderer.render(x, y, z, metadata, rotation, skullType, name)` with `SkullModel` (a single 8 x 8 x 8 head).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_skull(ctx: &mut Ctx, x: f32, y: f32, z: f32, metadata: i32, mut rotation: f32, skull_type: i32, name: &str) {
+    let (tex, humanoid) = skull_texture(skull_type, name);
     ctx.bind(tex);
     let mut skull = Part::new(if humanoid { (64, 64) } else { (64, 32) }, 0, 0);
     skull.add_box(-4.0, -8.0, -4.0, 8, 8, 8, 0.0);
@@ -1204,5 +1211,25 @@ fn render_end_portal(ctx: &mut Ctx, v: &View, d: (f64, f64, f64)) {
         gl::Disable(gl::TEXTURE_GEN_Q);
         gl::Enable(gl::LIGHTING);
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod skull_tests {
+    use super::skull_texture;
+
+    #[test]
+    fn the_skull_type_picks_the_texture_and_the_model() {
+        // SkullRenderer.render: 0 (and any unknown type) skeleton, 1 wither skeleton, 2 zombie (the 64 x 64 model), 3 steve / owner, 4 creeper
+        let skeleton = ("textures/entity/skeleton/skeleton.png", false);
+        assert_eq!(skull_texture(0, ""), skeleton);
+        assert_eq!(skull_texture(1, ""), ("textures/entity/skeleton/wither_skeleton.png", false));
+        assert_eq!(skull_texture(2, ""), ("textures/entity/zombie/zombie.png", true));
+        assert_eq!(skull_texture(3, ""), ("textures/entity/steve.png", false));
+        assert_eq!(skull_texture(3, "Notch"), ("textures/entity/steve.png", false));
+        assert_eq!(skull_texture(4, ""), ("textures/entity/creeper/creeper.png", false));
+        for t in [5, 6, 127, -1, i32::MIN] {
+            assert_eq!(skull_texture(t, ""), skeleton, "type {t}");
+        }
     }
 }

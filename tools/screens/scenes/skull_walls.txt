@@ -1,0 +1,11 @@
+# Q27: the wall skulls of the blocks1 world (metadata 2..5 x the five types: SkullRenderer's wall offsets and fixed turns), from above
+world=blocks1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=11.0
+y=14.0
+z=324.5
+yaw=0
+pitch=60
