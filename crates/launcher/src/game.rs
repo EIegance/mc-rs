@@ -189,6 +189,8 @@ impl Layout {
             }
             // always set, so a cap in the launcher's own environment does not leak into an instance set to off
             cmd.env("MC_BG_FPS", settings.background_fps.min(60).to_string());
+            // likewise always set: the uncapped switch (not vanilla) is off unless the instance's checkbox says so
+            cmd.env("MC_UNCAPPED_FPS", if settings.uncapped_fps { "1" } else { "0" });
             apply_perf_layer(&mut cmd, settings.perf_layer);
             return Ok(cmd);
         }
@@ -208,7 +210,7 @@ impl Layout {
         };
         set_option(&game_dir, "skin", &pack_name)?;
         let mut cmd = Command::new(self.java());
-        cmd.arg(format!("-Xmx{}M", settings.memory_mb))
+        cmd.arg(xmx_arg(settings.memory_mb))
             .arg(format!("-Djava.library.path={}", self.game().join("natives").display()))
             .arg("-cp")
             .arg(self.classpath(build, Side::Client)?)
@@ -231,7 +233,7 @@ impl Layout {
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
         write_server_properties(&game_dir, settings.server_port)?;
         let mut cmd = Command::new(self.java());
-        cmd.arg(format!("-Xmx{}M", settings.memory_mb))
+        cmd.arg(xmx_arg(settings.memory_mb))
             .arg("-cp")
             .arg(self.classpath(build, Side::Server)?)
             .arg("net.minecraft.server.MinecraftServer")
@@ -239,6 +241,12 @@ impl Layout {
             .current_dir(&game_dir);
         Ok(cmd)
     }
+}
+
+/// The JVM's heap limit for a Java launch: the memory setting as `-Xmx<N>M` (the launcher sets no `-Xms`). The Rust
+/// client has no JVM heap and gets no such argument: its memory is native, so the setting does not limit it.
+pub fn xmx_arg(memory_mb: u32) -> String {
+    format!("-Xmx{memory_mb}M")
 }
 
 /// The performance layer switch for a Rust process (client, `mc_serve`): off sets `MC_PERF_LAYER=0`, on leaves the
@@ -343,6 +351,7 @@ fn write_server_properties(dir: &Path, port: u16) -> Result<(), String> {
 pub struct Settings {
     pub username: String,
     pub build: Build,
+    /// The memory for a Java launch (`-Xmx`, see `xmx_arg`); the Rust client has no JVM heap and does not use it.
     pub memory_mb: u32,
     pub server_port: u16,
     pub join_local_server: bool,
@@ -356,6 +365,9 @@ pub struct Settings {
     /// The performance layer (multithreaded chunk generation, meshing and saving; same game behaviour). Off sets
     /// `MC_PERF_LAYER=0` for the Rust processes the launcher starts.
     pub perf_layer: bool,
+    /// The Rust client's uncapped frame rate (`MC_UNCAPPED_FPS=1`): no vsync and no frame sync. Not vanilla; for perf
+    /// testing. Off by default.
+    pub uncapped_fps: bool,
 }
 
 impl Default for Settings {
@@ -370,6 +382,7 @@ impl Default for Settings {
             texture_pack: None,
             background_fps: 0,
             perf_layer: true,
+            uncapped_fps: false,
         }
     }
 }
@@ -492,6 +505,64 @@ mod tests {
             let env: Vec<_> = cmd.get_envs().filter(|(k, _)| *k == "MC_BG_FPS").map(|(_, v)| v.map(|v| v.to_owned())).collect();
             assert_eq!(env, vec![Some(std::ffi::OsString::from(want))]);
         }
+    }
+
+    /// A throwaway project folder holding the few files the command lines look for: the jars, the version JSON and a
+    /// stand-in `mc-client.exe` (the command is only built, never run). Lets the tests run without the game files.
+    fn scratch_layout(tag: &str) -> Layout {
+        let root = std::env::temp_dir().join(format!("mc-launcher-{tag}-{}", std::process::id()));
+        let game = root.join("vendor-private").join("1.6.4");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(root.join("target").join("release")).unwrap();
+        std::fs::write(game.join("client.jar"), b"").unwrap();
+        std::fs::write(game.join("server.jar"), b"").unwrap();
+        std::fs::write(game.join("1.6.4.json"), r#"{"libraries":[]}"#).unwrap();
+        std::fs::write(root.join("target").join("release").join("mc-client.exe"), b"").unwrap();
+        Layout { root }
+    }
+
+    fn args_of(cmd: &Command) -> Vec<String> {
+        cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    fn env_of(cmd: &Command, key: &str) -> Vec<Option<std::ffi::OsString>> {
+        cmd.get_envs().filter(|(k, _)| *k == key).map(|(_, v)| v.map(|v| v.to_owned())).collect()
+    }
+
+    #[test]
+    fn the_memory_setting_is_the_java_heap_limit() {
+        assert_eq!(xmx_arg(2048), "-Xmx2048M");
+        let layout = scratch_layout("xmx");
+        let settings = Settings { memory_mb: 2048, ..Settings::default() };
+        let client = layout.client_command(Build::Original, &settings, None, None).expect("client command");
+        assert_eq!(args_of(&client)[0], "-Xmx2048M");
+        let server = layout.server_command(Build::Original, &settings).expect("server command");
+        assert_eq!(args_of(&server)[0], "-Xmx2048M");
+        // the Rust client has no JVM heap: no -Xmx for it
+        let rust = layout.client_command(Build::Rust, &settings, None, None).expect("rust command");
+        assert!(!args_of(&rust).iter().any(|a| a.starts_with("-Xmx")));
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_rust_client_gets_the_uncapped_switch() {
+        let layout = scratch_layout("uncapped");
+        for (on, want) in [(false, "0"), (true, "1")] {
+            let settings = Settings { uncapped_fps: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(env_of(&cmd, "MC_UNCAPPED_FPS"), vec![Some(std::ffi::OsString::from(want))]);
+        }
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_ram_and_uncapped_settings_round_trip() {
+        let s = Settings { memory_mb: 3072, uncapped_fps: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!((back.memory_mb, back.uncapped_fps), (3072, true));
+        // a launcher.json from before these settings loads with the defaults (1024 MB, off)
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!((old.memory_mb, old.uncapped_fps), (1024, false));
     }
 
     /// Starts the named dedicated server through the same code the Start/Stop buttons use.

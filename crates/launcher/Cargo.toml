@@ -19,5 +19,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
+# Off Windows (the test VM) winit needs a windowing backend to build; the launcher itself is Windows-only. Windows is unchanged.
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "persistence", "x11", "wayland"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"

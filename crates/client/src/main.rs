@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bg_fps;
+mod uncapped;
 mod debug_info;
 mod block_render_table;
 mod block_entity_render;
@@ -533,6 +534,8 @@ struct App {
     last_sync: Option<std::time::Instant>,
     /// `MC_BG_FPS` / `--bg-fps`: the background frame cap (not vanilla, off by default; `bg_fps`).
     bg: bg_fps::BgFps,
+    /// `--uncapped-fps` / `MC_UNCAPPED_FPS=1`: no vsync and no `Display.sync` (not vanilla, perf testing; `uncapped`).
+    uncapped: bool,
     /// `Minecraft.paused` as `runGameLoop` last left it (D206): a pausing screen over a single player game. It is read before the
     /// next frame's `Timer.advance` (so it lags the screen by one frame, as vanilla).
     paused: bool,
@@ -1056,6 +1059,8 @@ impl App {
             let o = &self.ctx.as_ref().unwrap().options;
             (o.fullscreen, o.vsync)
         };
+        // uncapped (`--uncapped-fps`): no vsync whatever the option says; the option itself is left as saved
+        let vs = vs && !self.uncapped;
         if fs != self.fullscreen {
             self.toggle_fullscreen();
         }
@@ -1813,6 +1818,7 @@ impl App {
         let max = if title { 2 } else { self.ctx.as_ref().map_or(0, |c| c.options.fps_limit) };
         // GameRenderer.getTargetFrameRate: 200, 120 for 1 (balanced), 35 for 2 (power saver)
         let vanilla = match max {
+            _ if self.uncapped => None,
             m if m <= 0 => None,
             1 => Some(120),
             2 => Some(35),
@@ -2167,7 +2173,7 @@ impl ApplicationHandler for App {
         let lang = lang::Lang::load(&res.get("lang/en_US.lang").unwrap_or_default());
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);
-        self.vsync = options.vsync;
+        self.vsync = options.vsync && !self.uncapped;
         let interval = if self.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
         let _ = surface.set_swap_interval(&context, interval);
         let language = options.language.clone();
@@ -2387,6 +2393,10 @@ fn main() {
         _ => oracle || arg("--do").is_some() || std::env::var("MC_SANDBOX_PLAY").is_ok() || std::env::var("MC_REMOTE_PLAY").is_ok(),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
+    let uncapped = uncapped::parse(args.iter().any(|a| a == "--uncapped-fps"), std::env::var("MC_UNCAPPED_FPS").ok().as_deref());
+    if uncapped {
+        eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");
+    }
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
         skin: arg("--skin").map(PathBuf::from),
@@ -2446,6 +2456,7 @@ fn main() {
         frames: 0,
         last_sync: None,
         bg,
+        uncapped,
         paused: false,
         integrated_mode: !sandbox,
         // (`--integrated` alone: the default mode, the single-player menu or `--open play:FOLDER` starts the world)
