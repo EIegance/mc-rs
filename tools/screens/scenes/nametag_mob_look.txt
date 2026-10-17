@@ -1,0 +1,17 @@
+# Q17: a mob with a custom name shows it only while the crosshair is on it (Wilbur); the visible flag is off for all of them
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=pig 16.5 4 4.5 yaw=180 cname=Wilbur
+e2=pig 19.0 4 4.5 yaw=180 cname=Charlotte
+e3=cow 16.5 4 7.0 yaw=180 cname=Behind
+e4=sheep 13.5 4 4.5 yaw=180 cname=Templeton cnamevisible=0
+e5=pig 22.0 4 5.0 yaw=180

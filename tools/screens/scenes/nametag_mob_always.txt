@@ -1,0 +1,16 @@
+# Q17: the visible flag: Wilbur is looked at and has it, Charlotte has it and is not looked at, Templeton is neither
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=pig 16.5 4 4.5 yaw=180 cname=Wilbur cnamevisible=1
+e2=pig 19.0 4 4.5 yaw=180 cname=Charlotte cnamevisible=1
+e3=cow 13.5 4 4.5 yaw=180 cname=Templeton
+e4=zombie 22.0 4 5.0 yaw=180 cname=Grumm cnamevisible=1

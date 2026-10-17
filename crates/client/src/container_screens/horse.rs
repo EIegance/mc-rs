@@ -148,6 +148,9 @@ pub fn draw_entity(ctx: &mut Ctx, entity: &mc_core::entity::Entity, px: i32, py:
         atlas: None,
         atlas_id: 0,
         display_gui: true,
+        // (the horse is at the camera's side: its tag is near; `Minecraft.targetEntity` is not passed to a screen)
+        camera: (e.base().x, e.base().y, e.base().z),
+        target: None,
         vehicle: &vehicle,
         map: &map,
         falling: &falling,

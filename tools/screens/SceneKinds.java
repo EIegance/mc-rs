@@ -332,6 +332,8 @@ final class SceneKinds {
         }
         if (e instanceof MobEntity && s.has("cname")) {
             ((MobEntity) e).setCustomName(s.s("cname", ""));
+        }
+        if (e instanceof MobEntity && (s.has("cname") || s.has("cnamevisible"))) {
             ((MobEntity) e).setCustomNameVisibility(s.b("cnamevisible"));
         }
         if (s.has("nid")) {

@@ -1024,6 +1024,8 @@ fn named_sound_pitch(byte: i32) -> f32 {
 mod block_entity_tests;
 #[cfg(test)]
 mod client_mob_tests;
+#[cfg(test)]
+mod name_tag_tests;
 
 #[cfg(test)]
 mod client_sound_tests;

@@ -41,6 +41,8 @@ mod walk;
 pub use walk::{PlayerTravel, WalkClient, WalkInput, WalkKeys};
 mod beds;
 mod hazards;
+/// `Entity.getName()` of a mob kind (`entity.<key>.name`): what a name tag shows when a mob has no custom name.
+pub use hazards::mob_name as mob_display_name;
 mod sb;
 pub mod storage;
 mod prefetch;

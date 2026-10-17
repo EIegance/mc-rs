@@ -2181,6 +2181,27 @@ impl Game {
         Some(crate::block_renderer::BlockRenderer::new(&view, &self.atlas, &self.colors, self.fancy, self.ao).selection_box(id, x, y, z))
     }
 
+    /// `Minecraft.targetEntity` of this frame (`GameRenderer.pick`): the living entity under the crosshair, by entity id. The ray
+    /// starts at the camera entity's eyes (`cam`) and looks along its angles between the last tick's and the current ones.
+    fn name_target(&self, cam: (f64, f64, f64), partial: f32) -> Option<u64> {
+        let pick = crate::name_target::Pick {
+            origin: cam,
+            yaw: self.last_yaw + (self.yaw - self.last_yaw) * partial,
+            pitch: self.last_pitch + (self.pitch - self.last_pitch) * partial,
+            extended_reach: self.player.borrow().creative,
+            block_distance: self.target.map(|h| {
+                let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+                ((p.0 - cam.0).powi(2) + (p.1 - cam.1).powi(2) + (p.2 - cam.2).powi(2)).sqrt()
+            }),
+            vehicle: self.remote.as_ref().and_then(|r| r.vehicle).map(|v| v as u64),
+        };
+        match self.remote.as_ref() {
+            Some(r) => crate::name_target::targeted(r.net.entities.map.iter().filter(|(_, e)| !e.hidden).map(|(id, e)| (*id as u64, &e.entity)), &pick),
+            None if self.world.is_none() => crate::name_target::targeted(self.scene_entities.iter().map(|e| (e.base().id, e)), &pick),
+            None => None,
+        }
+    }
+
     /// The entities: falling blocks as cubes, everything else through `entity_render` (the vanilla renderers and models).
     fn render_entities(&self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
         use mc_core::entity::Entity;
@@ -2326,6 +2347,7 @@ impl Game {
             crate::block_renderer::BlockRenderer::new(&cells, &self.atlas, &self.colors, self.fancy, self.ao).render_falling_block(id, meta, x, y, z);
         };
         let billboard = self.billboard_angles(partial);
+        let target = self.name_target(cam, partial);
         let view = crate::entity_render::View {
             cam,
             partial,
@@ -2343,6 +2365,8 @@ impl Game {
             atlas: Some(&self.atlas),
             atlas_id: self.renderer.atlas_id(),
             display_gui: !self.hide_gui || self.scene_name_tags,
+            camera: self.pos,
+            target,
             vehicle: &vehicle,
             map: &map,
             falling: &falling,

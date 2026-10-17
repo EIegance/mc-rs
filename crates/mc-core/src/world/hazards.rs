@@ -11,7 +11,7 @@ use crate::math_helper::{ceil_f, floor_d};
 use mining::PlayerDamage;
 
 /// `Entity.getDisplayName()` of a mob kind (`entity.<key>.name`, translated by the server's English language file).
-fn mob_name(k: MobKind) -> &'static str {
+pub fn mob_name(k: MobKind) -> &'static str {
     match k {
         MobKind::Chicken => "Chicken",
         MobKind::Pig => "Pig",
