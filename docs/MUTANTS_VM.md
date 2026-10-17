@@ -587,3 +587,9 @@ the explosion's fire flag at the call site, the sprint knockback at yaw 30, `dam
 - 350 `bbc >= 0`, 387 `false` in `wither_break_block`: equivalent (a counter at 0 stays non-positive; the else arm is unreachable).
 - 500 magic damage to a bat `bypasses_armor`: equivalent (a bat has no armour). 581 `Bat | Player => true`: unreachable (a bat or player attacker has the `player`/living flags the arm before checks).
 - 526 `damaged` on a falling block: scenario extended (re-run pending, see above).
+
+### combat.rs (partial: 23 of 50 mutants done when the session ended; the run continues on the VM, report `B2_combat-20261017-161313`)
+11 killed, 12 survived so far (no explanation or killer yet; these are the next work):
+- 30 `acting_player_names.push` deleted; 43 `on_fire_timer >= 0`; 89 `crit && dmg >= 0.0`; 105 `set_ender_angry(true)` deleted (attack on an enderman); 136 `Horse && rider` to `||`.
+- 161 attack knockback `/ 180.0f32` to `180.1f32`: like the fireball punch, the player's yaw is 0 in every attack scenario, so the knockback direction is never tested at another yaw. Same fix: turn the player first.
+- 224 a pig's `saddled: true`; 266 `hanging_interact` deleted; 293 villager customer guard `&&` to `||`; 321 `player_drop_item(335)` (a bucket drop, 335 to 336); 332 chicken food id 295 to 296; 338 zombie golden-apple cure guard `==` to `!=`.
