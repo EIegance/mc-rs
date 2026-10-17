@@ -97,6 +97,10 @@ pub trait Screen {
     fn is_sleep(&self) -> bool {
         false
     }
+    /// The death screen (`DeathScreen`): a respawn packet closes it (`respawnPlayer`).
+    fn is_death(&self) -> bool {
+        false
+    }
     /// The screen shown after `handleLogin` until the first position packet.
     fn is_downloading_terrain(&self) -> bool {
         false

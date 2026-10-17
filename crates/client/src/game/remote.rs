@@ -40,6 +40,8 @@ pub(super) struct RemoteGame {
     pub told_windows: bool,
     /// `handleCloseInventoryMenu`: the screen closes (`openScreen(null)`).
     pub close_screen: bool,
+    /// A respawn packet made the player again (`respawnPlayer`): an open death screen closes after it (`openScreen(null)`).
+    pub respawned: bool,
     /// An item that is used for a while (food, a bow, a drink, a raised sword) was started: letting go of the button stops it.
     pub using: bool,
     /// `PlayerEntity.itemInUse` / `itemUseTimer` of the client's own player: the selected slot and the timer of the item it
@@ -330,6 +332,7 @@ impl Game {
             left: None,
             told_windows: false,
             close_screen: false,
+            respawned: false,
             using: false,
             use_state: None,
             script_walk: 0,
@@ -639,6 +642,11 @@ impl Game {
     /// The server closed the window: the open screen closes (`openScreen(null)`).
     pub fn take_remote_close(&mut self) -> bool {
         self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.close_screen))
+    }
+
+    /// A respawn packet made the player again: the open death screen closes (`respawnPlayer`'s `openScreen(null)`).
+    pub fn take_remote_respawned(&mut self) -> bool {
+        self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.respawned))
     }
 
     /// The server sent game event 4: `openScreen(new CreditsScreen())`.
@@ -1370,6 +1378,7 @@ impl Game {
                 if let Some(w) = self.world.as_mut() {
                     w.spawn_point = (8, 64, 8);
                 }
+                r.respawned = true;
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();

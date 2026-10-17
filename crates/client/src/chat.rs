@@ -579,6 +579,63 @@ mod tests {
         assert_eq!(c.scroll, 0);
     }
 
+    /// `getVisibleLineCount()` = `getHeight() / 9`: the open chat screen (focused, 1.0 -> 180 px) shows 20 lines, the closed chat
+    /// (0.44366196 -> 90 px) 10. The history is kept at 100 lines either way.
+    #[test]
+    fn the_open_chat_shows_twenty_lines_and_the_closed_one_ten() {
+        let (_d, o) = options();
+        let mut c = ChatGui::default();
+        for i in 0..120 {
+            add(&mut c, &o, &format!("m{i}"), 0);
+        }
+        assert_eq!(c.trimmed.len(), 100);
+        assert_eq!(c.visible_lines(&o), 10);
+        c.focused = true;
+        assert_eq!(ChatGui::height_of(o.chat_height_focused), 180);
+        assert_eq!(c.visible_lines(&o), 20);
+        // scrolling the open chat stops with 20 lines still on the screen: 100 - 20 = 80 lines back
+        c.scroll(&o, 1000);
+        assert_eq!(c.scroll, 80);
+        c.scroll(&o, -1000);
+        assert_eq!(c.scroll, 0);
+        // one line past the last full page is clamped too
+        c.scroll(&o, 81);
+        assert_eq!(c.scroll, 80);
+        c.scroll(&o, -1000);
+    }
+
+    /// Page Up on the open chat moves `visible - 1` lines (`getVisibleLineCount() - 1`), Page Down back by the same.
+    #[test]
+    fn the_open_chat_pages_by_nineteen_lines() {
+        let (_d, o) = options();
+        let mut c = ChatGui { focused: true, ..Default::default() };
+        for i in 0..100 {
+            add(&mut c, &o, &format!("m{i}"), 0);
+        }
+        let page = c.visible_lines(&o) - 1;
+        assert_eq!(page, 19);
+        c.scroll(&o, page);
+        assert_eq!(c.scroll, 19);
+        c.scroll(&o, -page);
+        assert_eq!(c.scroll, 0);
+    }
+
+    /// A line that arrives while the chat is open and scrolled back moves the view with it (`addMessage`'s `scroll(1)`).
+    #[test]
+    fn a_new_line_keeps_a_scrolled_open_chat_on_the_same_lines() {
+        let (_d, o) = options();
+        let mut c = ChatGui::default();
+        for i in 0..50 {
+            add(&mut c, &o, &format!("m{i}"), 0);
+        }
+        c.focused = true;
+        c.scroll(&o, 5);
+        assert_eq!(c.scroll, 5);
+        add(&mut c, &o, "new", 0);
+        assert_eq!(c.scroll, 6);
+        assert!(c.has_new_messages);
+    }
+
     #[test]
     fn the_sent_lines_are_remembered_once_in_a_row() {
         let mut c = ChatGui::default();
