@@ -51,6 +51,7 @@ mod mesh_ahead;
 mod mesh_queue;
 mod mob_models;
 mod multiplayer;
+mod server_ping;
 mod options;
 mod options_screens;
 mod particles;

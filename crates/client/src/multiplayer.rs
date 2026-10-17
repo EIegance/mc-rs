@@ -1,8 +1,10 @@
 //! `MultiplayerScreen` with servers.dat (`ServerList`), `AddServerScreen` (add / edit) and `DirectConnectScreen`.
-//! LAN discovery (`LanServerDetector` / `LanServerList`, in `mc_server::lan`) is ported. Not ported: pinging servers.
+//! LAN discovery (`LanServerDetector` / `LanServerList`, in `mc_server::lan`) and the pinging of the servers
+//! (`server_ping.rs`: MOTD, players, signal bars, "out of date") are ported.
 //! Joining opens `ConnectScreen` (`connect.rs`).
 
 use crate::gui::{self, Button};
+use crate::server_ping::{self, Shared};
 use crate::screen::{render_background, Action, Base, ConfirmScreen, Screen};
 use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
@@ -21,6 +23,8 @@ pub struct ServerEntry {
     pub hide_address: bool,
     /// `acceptTextures` (null when never answered: not written).
     pub accept_textures: Option<bool>,
+    /// `status`, `motd`, `ping`, `protocol`, `version`, `loaded`: what the poll thread fills (shared by the clones, as the entry is one object).
+    pub ping: Shared,
 }
 
 fn servers_path(ctx: &Ctx) -> std::path::PathBuf {
@@ -42,6 +46,7 @@ fn load_servers(ctx: &Ctx) -> Vec<ServerEntry> {
                     ip: s("ip"),
                     hide_address: b("hideAddress"),
                     accept_textures: if c.contains("acceptTextures") { Some(b("acceptTextures")) } else { None },
+                    ping: Shared::default(),
                 });
             }
         }
@@ -179,6 +184,7 @@ impl MultiplayerScreen {
                     ip: s.ip.clone(),
                     hide_address: s.hide_address,
                     accept_textures: None,
+                    ping: Shared::default(),
                 }));
                 return Action::Open(Box::new(AddServerScreen::new(self.new_server.clone())));
             }
@@ -300,7 +306,8 @@ impl Screen for MultiplayerScreen {
             if i < self.servers.len() + self.lan.len() {
                 let prev = self.selected;
                 self.selected = i as i32;
-                let join = true; // protocol is unknown without pinging: treated as compatible
+                // (`var4 == null || var4.protocol == 78`: a LAN game has no entry)
+                let join = self.servers.get(i).is_none_or(|s| s.ping.get().protocol == 78);
                 let own = i < self.servers.len();
                 self.base.button(1).active = join;
                 self.base.button(7).active = own;
@@ -323,16 +330,33 @@ impl Screen for MultiplayerScreen {
         let hide_all = ctx.options.hide_server_address;
         let (w, ticks) = (self.base.width, self.ticks);
         let selected = if self.selected >= 0 { Some(self.selected as usize) } else { None };
+        // `tooltip` (reset at the start of `render`)
+        let mut tooltip: Option<String> = None;
         self.list.draw(ctx, n, n as i32 * 36, selected, &mut |ctx, i, x, y, _h| {
             if i < servers.len() {
+                // `renderServerEntry`: the poll starts here, for an entry on screen
                 let s = &servers[i];
+                server_ping::start_if_needed(&s.ping, &s.ip);
+                let f = s.ping.get();
                 gui::draw_string(ctx, &s.name, x + 2, y + 1, 16777215);
-                gui::draw_string(ctx, "\u{a7}8Pinging is not ported", x + 2, y + 12, 8421504);
+                gui::draw_string(ctx, &f.motd, x + 2, y + 12, 8421504);
+                let sw = ctx.font.width(&f.status);
+                gui::draw_string(ctx, &f.status, x + 215 - sw, y + 12, 8421504);
+                if f.protocol != 78 {
+                    let v = format!("\u{a7}4{}", f.version);
+                    let vw = ctx.font.width(&v);
+                    gui::draw_string(ctx, &v, x + 200 - vw, y + 1, 8421504);
+                }
                 let addr = if !hide_all && !s.hide_address { s.ip.clone() } else { hidden.clone() };
                 gui::draw_string(ctx, &addr, x + 2, y + 12 + 11, 3158064);
                 unsafe { render_gl::gl::Color4f(1.0, 1.0, 1.0, 1.0) };
                 ctx.bind("textures/gui/icons.png");
-                gui::draw_texture(&mut ctx.tess, 0.0, x + 205, y, 0, 176 + 5 * 8, 10, 8);
+                let (col, row, tip) = server_ping::icon(&f, i, ctx.time_ms());
+                gui::draw_texture(&mut ctx.tess, 0.0, x + 205, y, col * 10, 176 + row * 8, 10, 8);
+                let m = 4;
+                if mouse_x >= x + 205 - m && mouse_y >= y - m && mouse_x <= x + 205 + 10 + m && mouse_y <= y + 8 + m {
+                    tooltip = Some(tip);
+                }
             } else if i < servers.len() + lan.len() {
                 // `renderLanServerEntry`
                 let l = &lan[i - servers.len()];
@@ -352,6 +376,13 @@ impl Screen for MultiplayerScreen {
         });
         gui::draw_centered_string(ctx, &title, w / 2, 20, 16777215);
         self.base.render_buttons(ctx, mouse_x, mouse_y);
+        if let Some(t) = tooltip {
+            // `drawTooltip`
+            let (x, y) = (mouse_x + 12, mouse_y - 12);
+            let tw = ctx.font.width(&t);
+            gui::fill_gradient(&mut ctx.tess, 0.0, x - 3, y - 3, x + tw + 3, y + 8 + 3, -1073741824, -1073741824);
+            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &t, x, y, -1);
+        }
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
