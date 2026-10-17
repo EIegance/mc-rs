@@ -411,6 +411,35 @@ fn render_ender_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::EnderC
 fn render_sign(ctx: &mut Ctx, v: &View, lines: &[mc_jvm::JString; 4], pos: (i32, i32, i32), d: (f64, f64, f64)) {
     let id = v.block(pos.0, pos.1, pos.2);
     let meta = v.meta(pos.0, pos.1, pos.2);
+    // (`currentRow` is -1 on a sign that is not being edited: the world never draws the markers)
+    render_sign_model(ctx, id, meta, lines, -1, d);
+}
+
+/// `Block.STANDING_SIGN`.
+pub(crate) const STANDING_SIGN: i32 = 63;
+
+/// The turn (degrees about the vertical axis) the sign gets in `SignRenderer.render` and in `SignEditScreen.render`: the standing sign
+/// `metadata * 360 / 16.0F`, a wall sign (any other block) 180 / 90 / -90 for the metadata 2 / 4 / 5, else 0.
+pub(crate) fn sign_yaw(id: i32, meta: i32) -> f32 {
+    if id == STANDING_SIGN {
+        return (meta * 360) as f32 / 16.0;
+    }
+    let mut yaw = 0.0f32;
+    if meta == 2 {
+        yaw = 180.0;
+    }
+    if meta == 4 {
+        yaw = 90.0;
+    }
+    if meta == 5 {
+        yaw = -90.0;
+    }
+    yaw
+}
+
+/// `SignRenderer.render(sign, dx, dy, dz, tickDelta)` for a sign whose block is `id` (the standing sign, else a wall sign) with the
+/// metadata `meta`; the line `current_row` (`SignBlockEntity.currentRow`, -1: none) is drawn as `> text <`.
+pub(crate) fn render_sign_model(ctx: &mut Ctx, id: i32, meta: i32, lines: &[mc_jvm::JString; 4], current_row: i32, d: (f64, f64, f64)) {
     // SignModel: the board (0, 0) and the pole (0, 14) on the default 64 x 32 texture
     let mut board = Part::new((64, 32), 0, 0);
     board.add_box(-12.0, -14.0, -1.0, 24, 12, 2, 0.0);
@@ -419,24 +448,13 @@ fn render_sign(ctx: &mut Ctx, v: &View, lines: &[mc_jvm::JString; 4], pos: (i32,
     let var10 = 0.6666667f32;
     unsafe {
         gl::PushMatrix();
-        if id == 63 {
+        if id == STANDING_SIGN {
             gl::Translatef(d.0 as f32 + 0.5, d.1 as f32 + 0.75 * var10, d.2 as f32 + 0.5);
-            let var11 = (meta * 360) as f32 / 16.0;
-            gl::Rotatef(-var11, 0.0, 1.0, 0.0);
+            gl::Rotatef(-sign_yaw(id, meta), 0.0, 1.0, 0.0);
             pole.visible = true;
         } else {
-            let mut var12 = 0.0f32;
-            if meta == 2 {
-                var12 = 180.0;
-            }
-            if meta == 4 {
-                var12 = 90.0;
-            }
-            if meta == 5 {
-                var12 = -90.0;
-            }
             gl::Translatef(d.0 as f32 + 0.5, d.1 as f32 + 0.75 * var10, d.2 as f32 + 0.5);
-            gl::Rotatef(-var12, 0.0, 1.0, 0.0);
+            gl::Rotatef(-sign_yaw(id, meta), 0.0, 1.0, 0.0);
             gl::Translatef(0.0, -0.3125, -0.4375);
             pole.visible = false;
         }
@@ -458,8 +476,10 @@ fn render_sign(ctx: &mut Ctx, v: &View, lines: &[mc_jvm::JString; 4], pos: (i32,
     }
     let var13 = 0;
     for (var14, line) in lines.iter().enumerate() {
-        let text = line.to_string_lossy();
-        // currentRow is -1 on a client sign that is not being edited
+        let mut text = line.to_string_lossy();
+        if var14 as i32 == current_row {
+            text = format!("> {text} <");
+        }
         let w = ctx.font.width(&text);
         let Ctx { font, res, tess, .. } = ctx;
         font.draw(res, tess, &text, -w / 2, var14 as i32 * 10 - lines.len() as i32 * 5, var13, false);

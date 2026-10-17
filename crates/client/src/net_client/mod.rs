@@ -114,6 +114,9 @@ pub type WireAttribute = (String, f64, WireMods);
 /// What a packet asks the game to do.
 #[derive(Debug)]
 pub enum Event {
+    /// `handleOpenSignEditor` (133): the sign (or other block entity) at the place is to be edited; `action` 0 makes a sign when the
+    /// world has no block entity there yet.
+    OpenSignEditor { action: i32, x: i32, y: i32, z: i32 },
     /// `handleBlockEvent`: a piston extends or retracts, a chest opens or closes, a note block sounds.
     BlockAction { x: i32, y: i32, z: i32, block: i32, kind: i32, data: i32 },
     /// The raw (JSON) chat line.
@@ -694,6 +697,11 @@ impl Remote {
                 let p: mc_net::packets::SignUpdate = raw.parse();
                 ev.extend(block_entities::apply_sign(world, &p).map(Event::Chat));
             }
+            // `handleOpenSignEditor`: the game looks for the block entity (it is the world's) and opens the screen
+            133 => {
+                let p: OpenSignEditor = raw.parse();
+                ev.push(Event::OpenSignEditor { action: p.action, x: p.x, y: p.y, z: p.z });
+            }
             132 => {
                 let p: mc_net::packets::BlockEntityUpdate = raw.parse();
                 block_entities::apply_update(world, &p);
@@ -925,6 +933,9 @@ impl Remote {
                 eprintln!("[net] creative slot {slot} {:?}", item.as_ref().map(|s| (s.id, s.size, s.metadata)));
                 self.send(&mc_net::packets_gen::CreativeMenuSlot { slot, item: item.as_ref().map(entities::net_item) });
             }
+            NetOut::SignUpdate { x, y, z, lines } => {
+                self.send(&mc_net::packets::SignUpdate { x, y, z, lines: Some(lines.to_vec()) });
+            }
             NetOut::Payload { channel, data } => {
                 let size = data.len() as i32;
                 self.send(&CustomPayload { channel: JString::from(channel), size, data: Some(data) });
@@ -1053,6 +1064,59 @@ mod tests {
         assert_eq!(actions, 3, "{events:?}");
         assert_eq!(notes.len(), 1, "one note: the bass drum's, {events:?}");
         assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
+    }
+
+    /// Q6: packet 133 is the game's event (the place and the action), and what the sign editor hands back goes out as packet 130 with the
+    /// four lines.
+    #[test]
+    fn packet_133_opens_the_sign_editor_and_the_screen_answers_with_packet_130() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        let mut out = mc_net::Out::new();
+        mc_net::packets_gen::OpenSignEditor { action: 0, x: -12, y: 64, z: 7 }.write(&mut out).unwrap();
+        peer.write_all(&[133]).unwrap();
+        peer.write_all(&out.buf).unwrap();
+        let mut world = World::new(true);
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            events.extend(remote.tick(&mut world));
+            if !events.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(events.as_slice(), [Event::OpenSignEditor { action: 0, x: -12, y: 64, z: 7 }]), "{events:?}");
+        let mut lines: [JString; 4] = std::array::from_fn(|_| JString::new());
+        lines[0] = JString::from("Hi");
+        lines[3] = JString::from("end");
+        remote.send_menu_out(crate::player::NetOut::SignUpdate { x: -12, y: 64, z: 7, lines });
+        remote.tick(&mut world);
+        let mut want = vec![130u8];
+        want.extend_from_slice(&(-12i32).to_be_bytes());
+        want.extend_from_slice(&64i16.to_be_bytes());
+        want.extend_from_slice(&7i32.to_be_bytes());
+        for l in ["Hi", "", "", "end"] {
+            let u: Vec<u16> = l.encode_utf16().collect();
+            want.extend_from_slice(&(u.len() as i16).to_be_bytes());
+            u.iter().for_each(|c| want.extend_from_slice(&c.to_be_bytes()));
+        }
+        // (what the peer gets after the handshake the connection sent first)
+        peer.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = peer.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert!(got.ends_with(&want), "{got:?}");
     }
 
     #[test]
