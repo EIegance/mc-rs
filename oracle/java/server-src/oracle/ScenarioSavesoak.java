@@ -16,7 +16,7 @@ package oracle;
  * </ul>
  * A second player joins at 40 and stays at the spawn (which keeps the spawn area loaded).
  */
-final class ScenarioSavesoak extends ScenarioBordersoak {
+class ScenarioSavesoak extends ScenarioBordersoak {
     int sx, sy, sz;
     double spx, spy, spz;
     int destX, destZ;
@@ -33,10 +33,18 @@ final class ScenarioSavesoak extends ScenarioBordersoak {
         return 20;
     }
 
-    static final int[][] AWAY = {{300, 410}, {640, 750}};
+    /** Windows (first tick away, first tick after it) in which the area is out. */
+    int[][] windows() {
+        return new int[][]{{300, 410}, {640, 750}};
+    }
+
+    /** Ticks of the console's save-all. */
+    int[] saves() {
+        return new int[]{260, 600};
+    }
 
     boolean away(Ctx c) {
-        for (int[] w : AWAY) {
+        for (int[] w : windows()) {
             if (c.i >= w[0] - 1 && c.i < w[1]) return true;
         }
         return false;
@@ -139,17 +147,48 @@ final class ScenarioSavesoak extends ScenarioBordersoak {
         }
         chat(c, 8, "/tp probe " + (sx + 400) + " 140 " + sz);
         super.before(c);
-        command(c, 260, "save-all");
-        command(c, 600, "save-all");
+        for (int t : saves()) command(c, t, "save-all");
         String home = "/tp probe " + spx + " " + spy + " " + spz;
         String dest = "/tp probe " + (sx + 400) + " 140 " + sz;
-        chat(c, 300, home);
-        chat(c, 400, dest);
-        chat(c, 640, home);
-        chat(c, 740, dest);
-        // the client answers each teleport with its position (the server moves the chunk watchers when a position packet comes in)
-        for (int t : new int[]{9, 301, 401, 641, 741}) {
-            if (i == t) answerTeleport(c);
+        java.util.List<Integer> answers = new java.util.ArrayList<Integer>();
+        answers.add(9);
+        for (int[] w : windows()) {
+            chat(c, w[0], home);
+            chat(c, w[1] - 10, dest);
+            answers.add(w[0] + 1);
+            answers.add(w[1] - 9);
         }
+        // the client answers each teleport with its position (the server moves the chunk watchers when a position packet comes in)
+        if (answers.contains(i)) answerTeleport(c);
+    }
+}
+
+/**
+ * Variant "savesoak2": the same with other seeds and timings - the area goes out while the pistons are mid-stroke (60 ticks after the
+ * first save, short absences of 25 and 40 ticks, three of them) and the saves come right before and during an absence.
+ */
+final class ScenarioSavesoak2 extends ScenarioSavesoak {
+    long seed() {
+        return 4402L;
+    }
+
+    int ticks() {
+        return 900;
+    }
+
+    int airPercent() {
+        return 35;
+    }
+
+    int toggleEvery() {
+        return 1;
+    }
+
+    int[][] windows() {
+        return new int[][]{{237, 262}, {330, 370}, {451, 480}};
+    }
+
+    int[] saves() {
+        return new int[]{236, 331, 700};
     }
 }

@@ -312,3 +312,14 @@ class ScenarioBordersoak extends EdgeBase {
         cartPut(c, x, y, z, id, meta, 3);
     }
 }
+
+/** Variant "bordersoak2": another seed, a denser random contraption with a toggle every tick. */
+final class ScenarioBordersoak2 extends ScenarioBordersoak {
+    long seed() {
+        return 8088L;
+    }
+
+    int airPercent() {
+        return 35;
+    }
+}

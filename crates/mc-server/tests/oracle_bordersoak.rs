@@ -25,13 +25,12 @@ struct Stats {
     chest_items: Vec<usize>,
 }
 
-#[test]
-fn bordersoak_matches_oracle() {
+fn soak(name: &str) {
     let ticks = 1200usize;
     let mut cells: Option<cells::Cells> = None;
     let mut st = Stats::default();
     let mut corner = (0, 0, 0);
-    stage::run_stage("worldbordersoak.golden", ticks, "bordersoak", |run, t| {
+    stage::run_stage(&format!("world{name}.golden"), ticks, name, |run, t| {
         let c = cells.get_or_insert_with(|| cells::Cells::new(run));
         c.check(run, t, ticks as i32);
         if corner == (0, 0, 0) {
@@ -74,7 +73,7 @@ fn bordersoak_matches_oracle() {
     let across_x = st.carts.values().filter(|s| s.0 < bx as f64 && s.1 > bx as f64).count();
     let across_z = st.carts.values().filter(|s| s.2 < bz as f64 && s.3 > bz as f64).count();
     let stats = format!(
-        "bordersoak: {} cell changes in {} ticks; falling-block ticks {}, max items {}, boats {}; lane chests {:?}; carts {} (across x {across_x}, across z {across_z})",
+        "{name}: {} cell changes in {} ticks; falling-block ticks {}, max items {}, boats {}; lane chests {:?}; carts {} (across x {across_x}, across z {across_z})",
         c.changes,
         c.changed_ticks,
         st.falling_ticks,
@@ -83,8 +82,19 @@ fn bordersoak_matches_oracle() {
         st.chest_items,
         st.carts.len()
     );
-    eprintln!("{stats}");    assert!(c.changes > 1000, "the contraption kept moving: {stats}");
+    eprintln!("{stats}");
+    assert!(c.changes > 1000, "the contraption kept moving: {stats}");
     assert!(st.falling_ticks > 5, "sand and gravel fell: {stats}");
     assert!(across_x > 0, "a minecart crossed the x border: {stats}");
     assert!(st.chest_items.iter().any(|&n| n > 0), "items crossed a border by hoppers: {stats}");
+}
+
+#[test]
+fn bordersoak_matches_oracle() {
+    soak("bordersoak");
+}
+
+#[test]
+fn bordersoak2_matches_oracle() {
+    soak("bordersoak2");
 }

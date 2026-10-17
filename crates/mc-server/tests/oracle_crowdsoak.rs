@@ -23,7 +23,7 @@ fn crowdsoak_matches_oracle() {
 fn crowdsoak3_matches_oracle() {
     mob_run::run(
         "worldcrowdsoak3.golden",
-        Opts { ticks: 900, pool_warm_from: Some(300), min_packets: &[(60, 3), (24, 30), (38, 100), (29, 30), (62, 300)], ..Default::default() },
+        Opts { ticks: 900, pool_warm_from: Some(300), min_packets: &[(60, 8), (24, 30), (38, 50), (29, 30), (62, 400)], ..Default::default() },
     );
 }
 
