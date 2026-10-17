@@ -1643,15 +1643,8 @@ mod tests {
         }
     }
 
-    /// Q2: a player through a nether portal against the real server (the integrated one, stepped): the chunks of the new dimension come
-    /// in the same read as the respawn packet that announces it and must land in the world the respawn packet made (the client had them
-    /// in the world it was leaving, and floated in empty chunks).
-    #[test]
-    fn a_nether_portal_lands_the_chunks_in_the_new_world() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut server, mut c) = live_game(tmp.path());
-        let (px, py, pz) = feet(&mut server);
-        // a lit portal three blocks ahead, the player in it
+    /// A lit portal three blocks ahead of the feet cell on a stone floor; returns its cell (the player stands in it after the teleport).
+    fn light_portal(server: &mut mc_server::integrated::IntegratedServer, (px, py, pz): (i32, i32, i32)) -> (i32, i32, i32) {
         let (cx, cz) = (px, pz + 3);
         let t = server.host.server.net().ticks + 1;
         server.host.server.world_edit_at(t, |w| {
@@ -1673,14 +1666,47 @@ mod tests {
             fill(w, cx, py, cz, cx + 1, py + 2, cz, 90);
         });
         server.step();
+        (cx, py, cz)
+    }
+
+    fn teleport_to(server: &mut mc_server::integrated::IntegratedServer, x: f64, y: f64, z: f64) {
         let t = server.host.server.net().ticks + 1;
-        server.host.server.teleport_player_at(0, t, cx as f64 + 1.0, py as f64, cz as f64 + 0.5, 0.0, 0.0);
+        server.host.server.teleport_player_at(0, t, x, y, z, 0.0, 0.0);
+    }
+
+    /// Q2: a player through a nether portal against the real server (the integrated one, stepped): the chunks of the new dimension come
+    /// in the same read as the respawn packet that announces it and must land in the world the respawn packet made (the client had them
+    /// in the world it was leaving, and floated in empty chunks). A death there and a second visit load the Nether's chunks saved to
+    /// disk when the first visit ended.
+    #[test]
+    fn a_nether_portal_lands_the_chunks_in_the_new_world() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let feet_cell = feet(&mut server);
+        let (cx, py, cz) = light_portal(&mut server, feet_cell);
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
         run(&mut server, &mut c, 120);
         assert_eq!(c.dimension, -1, "the player reached the Nether ({:?})", c.respawns);
         run(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the Nether's chunks landed in the Nether's world (eye {:?}, {} chunks)", c.eye, c.world.loaded_chunk_count());
         assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
         assert_eq!(c.world.dimension, -1);
+        // dies there: the respawn is in the overworld (the Nether's chunks are saved and unloaded with nobody in it)
+        let t = server.host.server.net().ticks + 1;
+        assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
+        run(&mut server, &mut c, 10);
+        c.remote.send_respawn();
+        run(&mut server, &mut c, 100);
+        assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
+        assert!(c.chunk_under_the_body());
+        assert_eq!(c.world.dimension, 0);
+        // the second visit
+        teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+        run(&mut server, &mut c, 120);
+        assert_eq!(c.dimension, -1, "the second visit reached the Nether ({:?})", c.respawns);
+        run(&mut server, &mut c, 40);
+        assert!(c.chunk_under_the_body(), "the saved Nether chunks landed in the Nether's world");
+        assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
     }
 
     /// An end portal under the player: the End (the chunks land in the End's world), then the exit portal there: the credits (game
