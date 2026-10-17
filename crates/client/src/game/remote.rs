@@ -760,6 +760,17 @@ impl Game {
         // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
         r.net.entities.own_look = Some((self.yaw, self.pitch));
         let events = r.net.tick(&mut world);
+        // ClientWorld.tick, after the connection: `tickChunks` - the light check near a random player and the border-light checks of
+        // up to 10 ticking chunks (the players in list order: the own player first, the others by entity id)
+        let mut players = vec![self.pos];
+        players.extend(r.net.entities.map.iter().filter(|(id, _)| Some(**id) != r.net.entities.own_id).filter_map(|(_, e)| match &e.entity {
+            Entity::Player(_) => {
+                let b = e.entity.base();
+                Some((b.x, b.y, b.z))
+            }
+            _ => None,
+        }));
+        world.client_tick_chunks(&players);
         // `PlayerEntity.fishingBobber` of the local player: the first person hand shows the cast rod and the third person body a stick
         if let Some(b) = self.body.as_mut() {
             b.fish_hook = r.net.entities.own_hook;

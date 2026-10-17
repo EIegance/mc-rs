@@ -648,6 +648,8 @@ pub struct World {
     /// Identity hashes for the ticking set's new `ChunkPos` objects (see [`tick::IdentityHashes`]), unless a test
     /// supplies the original's for the next tick (by position).
     identities: tick::IdentityHashes,
+    /// `ClientWorld.lastTickingChunks`: the chunks `tickAmbienceAndLight` already ran for in this round.
+    last_ticking_chunks: std::collections::HashSet<(i32, i32)>,
     pub identity_override: Option<HashMap<(i32, i32), i32>>,
     /// `LeavesBlock.decayRegion` (32^3, the block object's: kept between calls, even when stale).
     decay_region: Vec<i32>,
@@ -879,6 +881,7 @@ impl World {
             ambient_sound_cooldown: 0,
             ticking_chunks: mc_jvm::JavaHashMap::new(),
             identities: Default::default(),
+            last_ticking_chunks: Default::default(),
             identity_override: None,
             difficulty: 1,
             liquid_adjacent_sources: [0; 2],
@@ -1848,7 +1851,7 @@ impl World {
     }
 
     /// `WorldChunk.updateHeightMap(localX, y, localZ)`.
-    fn update_height_map(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32) {
+    pub fn update_height_map(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32) {
         let has_sky = self.has_sky_light;
         let col = (lz << 4 | lx) as usize;
         let c = self.loaded(cx, cz);
