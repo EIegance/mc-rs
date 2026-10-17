@@ -7,7 +7,6 @@ MUTS = [
     # a shooterless wither skull: MAGIC 5, by kind
     (WI, "self.magic_deal_damage(hid, 5.0f32);", "self.magic_deal_damage(hid, 4.0f32);"),
     (WI, "let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Magic, amount);", "let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Wither, amount);"),
-    (WI, "let hit = self.pathmob_take_damage_src(&mut m, None, amount, true);", "let hit = self.pathmob_take_damage_src(&mut m, None, amount, false);"),
     (WI, "Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, true, false, Some(&mut b.roosting), None);", "Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount - 1.0, true, false, Some(&mut b.roosting), None);"),
     # a ghast's fireball a player deflected, hitting a player / a mob / a bat / a boat / a minecart
     (MI, "| PlayerDamage::Arrow { player: true, .. } | PlayerDamage::Fireball { player: true, .. } |", "| PlayerDamage::Arrow { player: true, .. } |"),

@@ -181,16 +181,16 @@ final class ScenarioProjhit extends Scenario {
         if (i == 175) mob(c, 90, c.p.x, py, c.p.z + 5.0);
         if (i == 180) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
         if (i == 181) interact(c, fb, 1);
-        // ... into the second player; with pvp off (210 to 213) the blow is refused
+        // ... into the second player; with pvp off (208 to 218) the blow is refused
         if (i == 208) {
             c.server.setPvpEnabled(false);
             c.lines.add("pvp i:208 i:0");
         }
         if (i == 209) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
         if (i == 210) interact(c, fb, 1);
-        if (i == 213) {
+        if (i == 218) {
             c.server.setPvpEnabled(true);
-            c.lines.add("pvp i:213 i:1");
+            c.lines.add("pvp i:218 i:1");
         }
         if (i == 200) fb = proj(c, 0, 0, c.p.x, y, c.p.z + 2.0, 0.0, 0.0, -1.0);
         if (i == 201) interact(c, fb, 1);

@@ -36,6 +36,7 @@ fn projhit_matches_oracle() {
     let mut pigs_dead = std::collections::HashSet::new();
     let mut p2_hurt = false;
     let mut bats_hurt = 0;
+    let mut p2_hp = std::collections::BTreeMap::new();
     let mut deflected = std::collections::HashSet::new();
     for k in 0..ticks {
         let t = k as i32 + 1;
@@ -155,6 +156,9 @@ fn projhit_matches_oracle() {
                 deflected.insert(*id);
             }
         }
+        if let Some(Entity::Player(p)) = second.and_then(|e| run.server.world.entity_map.get(&e)) {
+            p2_hp.insert(t, p.living.health);
+        }
         if t == 250 {
             bats_hurt = run.server.world.entity_map.values().filter(|e| matches!(e, Entity::Bat(b) if b.living.health < 6.0)).count();
         }
@@ -178,6 +182,7 @@ fn projhit_matches_oracle() {
     let bats: Vec<f32> = run.server.world.entity_map.values().filter_map(|e| if let Entity::Bat(b) = e { Some(b.living.health) } else { None }).collect();
     assert!(bats.iter().any(|h| *h < 6.0), "the potions hurt a bat: {bats:?}");
     assert_eq!(deflected.len(), 6, "the first player deflected six fireballs: four punched, one by a snowball, one by an arrow");
+    assert_eq!(p2_hp[&208], p2_hp[&217], "the fireball a player punched at the second player with pvp off did nothing");
     assert!(p2_hurt, "the punched fireball hurt the second player before it was killed");
     assert!(min_health2 <= 0.0, "the second player was killed by the last fireball");
     eprintln!("projhit: {total} packets in {ticks} ticks identical ({} pigs died, first player lowest {windows:?})", pigs_dead.len());
