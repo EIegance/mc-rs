@@ -16,3 +16,23 @@ fn crowdsoak_matches_oracle() {
         Opts { ticks: 900, pool_warm_from: Some(300), min_packets: &[(60, 10), (24, 30), (38, 150), (29, 80), (62, 400), (8, 10)], ..Default::default() },
     );
 }
+
+/// A mob farm: three spawners in a dark room above the pit, a water current carrying the mobs over a hole in the floor, a 12 block
+/// fall into the pit (ScenarioCrowdsoak3).
+#[test]
+fn crowdsoak3_matches_oracle() {
+    mob_run::run(
+        "worldcrowdsoak3.golden",
+        Opts { ticks: 900, pool_warm_from: Some(300), min_packets: &[(60, 3), (24, 30), (38, 100), (29, 30), (62, 300)], ..Default::default() },
+    );
+}
+
+/// The pit by day on normal difficulty with rain from 200, a lava pool and a water pool, a wooden shed, slimes, zombie pigmen,
+/// endermen, silverfish and witches among the usual mobs, a snow golem and ocelots (ScenarioCrowdsoak2).
+#[test]
+fn crowdsoak2_matches_oracle() {
+    mob_run::run(
+        "worldcrowdsoak2.golden",
+        Opts { ticks: 900, pool_warm_from: Some(300), min_packets: &[(60, 3), (24, 30), (38, 100), (29, 60), (62, 300)], ..Default::default() },
+    );
+}

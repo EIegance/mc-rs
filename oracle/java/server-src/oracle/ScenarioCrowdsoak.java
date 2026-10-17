@@ -14,7 +14,7 @@ import net.minecraft.util.math.MathHelper;
  * ticks and a TNT block chain (planks, bookshelves, glass round it) is lit at 300 and 620; creepers blow holes in the pit's wall and
  * furniture. 900 ticks; a second player joins at 40 and stands beside the first from 42.
  */
-final class ScenarioCrowdsoak extends StageMode {
+class ScenarioCrowdsoak extends StageMode {
     Random rnd;
 
     int ticks() {
@@ -32,6 +32,23 @@ final class ScenarioCrowdsoak extends StageMode {
     /** The hostile mob kinds of a wave. */
     int[] kinds() {
         return new int[]{54, 54, 51, 51, 50, 50, 52, 59};
+    }
+
+    /** The time of day at tick 1 (night by default). */
+    long timeOfDay() {
+        return 15000L;
+    }
+
+    /** Extra furniture / hazards of the pit, at tick 2 (after the standard ones). */
+    void pit(Ctx c) {
+    }
+
+    /** More friends or other things at tick 5. */
+    void friends(Ctx c) {
+    }
+
+    /** Called at every tick after the standard script. */
+    void extra(Ctx c) throws Exception {
     }
 
     int waveEvery() {
@@ -91,8 +108,8 @@ final class ScenarioCrowdsoak extends StageMode {
             D197.pinEnchantRandom(c, 20171L);
             c.world.difficulty = difficulty();
             c.lines.add("hdiff i:1 i:" + difficulty());
-            c.world.getData().setTimeOfDay(15000L);
-            c.lines.add("wtime i:1 l:15000");
+            c.world.getData().setTimeOfDay(timeOfDay());
+            c.lines.add("wtime i:1 l:" + timeOfDay());
         }
         if (i == 2) {
             px = MathHelper.floor(c.p.x);
@@ -118,6 +135,7 @@ final class ScenarioCrowdsoak extends StageMode {
             // a second, short chain in the south west
             D172.fill(c, px - 11, py, pz - 10, px - 8, py, pz - 10, 46, 0);
             D172.fill(c, px - 11, py + 1, pz - 10, px - 8, py + 1, pz - 10, 4, 0);
+            pit(c);
         }
         if (i == 3) {
             give(c, 0, 267, 1, 0);
@@ -143,6 +161,7 @@ final class ScenarioCrowdsoak extends StageMode {
             D172.make(c, 120, px - 7.5, py, pz - 5.5, 0.0F, 2, true);
             D172.make(c, 120, px - 5.5, py, pz - 7.5, 0.0F, 2, true);
         }
+        if (i == 5) friends(c);
         second(c);
         if (i == 45) {
             int w3 = D172.make(c, 95, px + 3.5, py, pz - 0.5, 0.0F, 2, true).networkId;
@@ -163,10 +182,57 @@ final class ScenarioCrowdsoak extends StageMode {
         }
         if (i == 300) D197.tnt(c, px + 2.5, py, pz + 9.5, 30);
         if (i == 620) D197.tnt(c, px - 12.5, py, pz - 9.5, 25, true);
+        extra(c);
     }
 
     @Override
     boolean pnbt() {
         return true;
+    }
+}
+
+/**
+ * Variant crowdsoak2: the pit by day (zombies and skeletons burn; the fire spreads over the planks), normal difficulty, thunder
+ * from 200, a lava pool and a water pool on the floor, and a wider palette: slimes, zombie pigmen, endermen, silverfish, witches
+ * (from 200), spiders; a snow golem and two ocelots tamed by nobody on the friends' side.
+ */
+final class ScenarioCrowdsoak2 extends ScenarioCrowdsoak {
+    long seed() {
+        return 2929L;
+    }
+
+    int difficulty() {
+        return 2;
+    }
+
+    long timeOfDay() {
+        return 4000L;
+    }
+
+    int[] kinds() {
+        return new int[]{54, 54, 51, 52, 55, 57, 58, 60, 59, 50};
+    }
+
+    void pit(Ctx c) {
+        // a lava pool (3 x 3) and a water pool (3 x 3) in the floor, sunk 1 block, in front of the player
+        D172.fill(c, px - 5, py - 1, pz + 4, px - 3, py - 1, pz + 6, 11, 0);
+        D172.fill(c, px + 3, py - 1, pz - 7, px + 5, py - 1, pz - 5, 9, 0);
+        // a wooden shed with a bed of hay (flammable): burning mobs set it alight
+        D172.fill(c, px - 11, py, pz + 3, px - 9, py + 2, pz + 5, 5, 0);
+        D172.fill(c, px - 10, py, pz + 4, px - 10, py + 1, pz + 4, 0, 0);
+    }
+
+    void friends(Ctx c) {
+        D172.make(c, 97, px + 6.5, py, pz - 3.5, 0.0F, 2, true);
+        D172.make(c, 98, px - 4.5, py, pz - 5.5, 0.0F, 2, true);
+        D172.make(c, 98, px - 3.5, py, pz - 6.5, 0.0F, 2, true);
+    }
+
+    void extra(Ctx c) throws Exception {
+        if (c.i == 200) {
+            c.world.getData().setRaining(true);
+            c.world.getData().setRainTime(3000);
+            c.lines.add("wweather i:200 i:1 i:3000");
+        }
     }
 }
