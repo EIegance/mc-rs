@@ -456,6 +456,8 @@ impl World {
             var41 += 0.5;
         }
         let _ = y;
+        // (`getVec3dPool().create(x, var41, z)`)
+        self.vec3_pool.create_n(1);
         Some((x, var41, z))
     }
 
@@ -1118,10 +1120,17 @@ impl World {
     /// `MinecartEntity.push(entity)` where `entity` is another cart: the pusher is `m` (being ticked), `this` is the cart
     /// `other` in the world.
     fn minecart_push_cart(&mut self, other: u64, m: &mut MinecartEntity) {
-        let Some(Entity::Minecart(o)) = self.entity_map.get_mut(&other) else { return };
+        let made = self.minecart_push_cart_counted(other, m);
+        self.vec3_pool.create_n(made);
+    }
+
+    /// [`World::minecart_push_cart`], returning the vectors the original takes from its pool: two `create` and two `normalize` once the
+    /// carts are apart by 0.01 or more (before the angle test).
+    fn minecart_push_cart_counted(&mut self, other: u64, m: &mut MinecartEntity) -> usize {
+        let Some(Entity::Minecart(o)) = self.entity_map.get_mut(&other) else { return 0 };
         // this = o, entity = m
         if Some(m.base.id) == o.base.rider {
-            return;
+            return 0;
         }
         let dx = m.base.x - o.base.x;
         let dz = m.base.z - o.base.z;
@@ -1145,16 +1154,17 @@ impl World {
             // entity instanceof MinecartEntity
             let ox = m.base.x - o.base.x;
             let oz = m.base.z - o.base.z;
-            let len = (ox * ox + oz * oz).sqrt();
+            // (Vec3d.normalize takes `MathHelper.sqrt(double)`: a float)
+            let len = crate::math_helper::sqrt_d(ox * ox + oz * oz) as f64;
             // Vec3d.normalize: a zero vector stays zero
             let (n1x, n1z) = if len < 1.0E-4 { (0.0, 0.0) } else { (ox / len, oz / len) };
             let yawr = o.base.yaw * std::f32::consts::PI / 180.0f32;
             let (cx, cz) = (crate::math_helper::cos(yawr) as f64, crate::math_helper::sin(yawr) as f64);
-            let l2 = (cx * cx + cz * cz).sqrt();
+            let l2 = crate::math_helper::sqrt_d(cx * cx + cz * cz) as f64;
             let (n2x, n2z) = if l2 < 1.0E-4 { (0.0, 0.0) } else { (cx / l2, cz / l2) };
             let var16 = (n1x * n2x + n1z * n2z).abs();
             if var16 < 0.8f32 as f64 {
-                return;
+                return 4;
             }
             let mut var18 = m.base.velocity_x + o.base.velocity_x;
             let mut var20 = m.base.velocity_z + o.base.velocity_z;
@@ -1181,7 +1191,9 @@ impl World {
                 m.base.velocity_z *= 0.2f32 as f64;
                 m.add_velocity(var18 + var26, 0.0, var20 + var31);
             }
+            return 4;
         }
+        0
     }
 
     /// `getMinecartType()`.

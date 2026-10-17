@@ -151,6 +151,7 @@ impl World {
     /// Stores where the entity `id` was when it left, and forgets the oldest quarter of what is remembered when
     /// [`REMOVED_LIMIT`] is passed.
     fn remember_removed(&mut self, id: u64, pos: (f64, f64, f64)) {
+        self.mob_visibility.remove(&id);
         if self.removed_positions.insert(id, pos).is_none() {
             self.removed_order.push_back(id);
         }

@@ -37,7 +37,20 @@ impl World {
         let Some((tx, ty, tz, eye, _, _)) = self.target_body(target) else { return false };
         let from = (e.x, e.y + l.eye_height(e) as f64, e.z);
         let to = (tx, ty + eye as f64, tz);
+        // (the two end points are `getVec3dPool().create(..)`)
+        self.vec3_pool.create_n(2);
         self.ray_trace(from, to).is_none()
+    }
+
+    /// `MobVisibilityCache.canSee(entity)`: the goals ask the mob's cache, which keeps this tick's answers (it is cleared at the start
+    /// of the mob's `serverTickAi`).
+    pub(super) fn mob_can_see_cached(&mut self, e: &EntityBase, l: &LivingBase, target: u64) -> bool {
+        if let Some(c) = self.mob_visibility.get(&e.id).and_then(|v| v.iter().find(|c| c.0 == target)) {
+            return c.1;
+        }
+        let seen = self.mob_can_see(e, l, target);
+        self.mob_visibility.entry(e.id).or_default().push((target, seen));
+        seen
     }
 
     /// `MobEntity.getSafeFallDistance()` (used by every path search; a creeper's own: below) 3 without an attack target, else the health above
@@ -101,7 +114,7 @@ impl World {
         if !ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz)) {
             return false;
         }
-        if check_visibility && !self.mob_can_see(e, l, t) {
+        if check_visibility && !self.mob_can_see_cached(e, l, t) {
             return false;
         }
         if let Some((flag, cooldown)) = nav_state {
@@ -146,7 +159,7 @@ impl World {
             return false;
         }
         if check_visibility {
-            if self.mob_can_see(e, l, t) {
+            if self.mob_can_see_cached(e, l, t) {
                 *time_without_visibility = 0;
             } else {
                 *time_without_visibility += 1;

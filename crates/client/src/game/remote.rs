@@ -274,6 +274,16 @@ fn add_explosion_velocity(b: &mut PlayerEntity, v: (f32, f32, f32)) {
     b.base.velocity_z += v.2 as f64;
 }
 
+/// What the two velocity packets do to the local player's body: a blast (60) adds the packet's velocity, the server's own entity
+/// velocity (28: what its body has after a blow or a blast) replaces the body's.
+pub(crate) fn apply_velocity_event(b: &mut PlayerEntity, ev: &Event) {
+    match ev {
+        Event::OwnVelocity(vx, vy, vz) => (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (*vx, *vy, *vz),
+        Event::Explosion { velocity, .. } => add_explosion_velocity(b, *velocity),
+        _ => {}
+    }
+}
+
 /// The body of `minecraft.player`: made away from the real world (the chunks around the player may not be there yet) and put
 /// where the first position packet says.
 /// `handlePlayerXp`: the body's experience, and the level in the shared player too (`sync_levels` does nothing in a server game: the
@@ -1551,7 +1561,7 @@ impl Game {
             }
             Event::OwnVelocity(vx, vy, vz) => {
                 if let Some(b) = self.body.as_mut() {
-                    (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (vx, vy, vz);
+                    apply_velocity_event(b, &Event::OwnVelocity(vx, vy, vz));
                 }
             }
             Event::Explosion { x, y, z, power, blocks, velocity } => {
@@ -1561,7 +1571,7 @@ impl Game {
                     self.particles.explosion(w, &rec);
                 }
                 if let Some(b) = self.body.as_mut() {
-                    add_explosion_velocity(b, velocity);
+                    apply_velocity_event(b, &Event::Explosion { x, y, z, power, blocks: Vec::new(), velocity });
                 }
             }
             Event::Pickup { entity, hidden, collector } => {
@@ -1943,6 +1953,119 @@ mod tests {
         }
         assert!(b.base.on_ground);
         (w, b)
+    }
+
+
+    /// The client's mini-simulation of a body let go on flat stone (`LivingEntity.tickMovement`'s 0.005 cut-off, then `moveRelative` with no
+    /// input: the friction `0.54600006F` on the ground, `0.91F` in the air, gravity `0.08` and `0.98F` on the vertical, `Entity.move`
+    /// stopping at the floor): written from the Java, apart from the port's walking code.
+    struct Flight {
+        /// The box (`Entity.move` offsets it and the position is where its middle is): min x, max x, min y, min z, max z.
+        bx: (f64, f64),
+        y: f64,
+        bz: (f64, f64),
+        v: [f64; 3],
+        on_ground: bool,
+    }
+
+    impl Flight {
+        fn tick(&mut self, floor: f64) {
+            for v in self.v.iter_mut() {
+                if v.abs() < 0.005 {
+                    *v = 0.0;
+                }
+            }
+            let friction = if self.on_ground { 0.54600006f32 } else { 0.91f32 } as f64;
+            self.bx = (self.bx.0 + self.v[0], self.bx.1 + self.v[0]);
+            self.bz = (self.bz.0 + self.v[2], self.bz.1 + self.v[2]);
+            let wanted = self.y + self.v[1];
+            if wanted < floor {
+                self.y = floor;
+                self.on_ground = self.v[1] < 0.0;
+                self.v[1] = 0.0;
+            } else {
+                self.y = wanted;
+                self.on_ground = false;
+            }
+            self.v[1] -= 0.08;
+            self.v[1] *= 0.98f32 as f64;
+            self.v[0] *= friction;
+            self.v[2] *= friction;
+        }
+    }
+
+    /// B3 (play-test: "how far a blast pushes the player"): the velocity packets the original server sent the first player in the
+    /// blast-knockback run (`worldblastknock.golden`: 48 TNT and TNT minecart blasts at 1 to 9 blocks, with and without cover and Blast
+    /// Protection) go through the client's own packet code (`explosion_event`, `own_velocity_event`, `apply_velocity_event`) one client tick at
+    /// a time. A blast (60) adds its floats to the body's velocity, the entity velocity of the player's own entity (28) replaces it
+    /// (the packets keep the server's order), and the body then flies as the vanilla formulas say: the velocity after every packet and the
+    /// position and velocity after every tick are the mini-simulation's, bit by bit.
+    #[test]
+    fn the_blast_packets_of_the_original_move_the_body_as_the_vanilla_client_does() {
+        use mc_net::Packet;
+        const GOLDEN: &str = "worldblastknock.golden";
+        if !mc_golden::path(GOLDEN).exists() {
+            eprintln!("{GOLDEN} is not here (the goldens live on the VMs): the blast replay is skipped");
+            return;
+        }
+        let records = mc_golden::load(GOLDEN);
+        let own = records.iter().find(|r| r.op == "playerinfo").expect("playerinfo").v(0).i();
+        let ticks = records.iter().filter(|r| r.op == "tickstate").count() as i32;
+        let (mut w, mut b) = flat_client_world();
+        // the middle of the 32 x 32 floor, at rest on its stone (top at 64)
+        World::set_position_and_angles(&mut b.base, &mut b.living, 16.5, 64.0, 16.5, 0.0, 0.0);
+        let floor = 64.0;
+        for _ in 0..5 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        }
+        assert!(b.base.on_ground && b.base.shape.min_y == floor, "at rest on the floor: {}", b.base.shape.min_y);
+        let sh = b.base.shape;
+        let mut sim = Flight { bx: (sh.min_x, sh.max_x), y: sh.min_y, bz: (sh.min_z, sh.max_z), v: [b.base.velocity_x, b.base.velocity_y, b.base.velocity_z], on_ground: true };
+        let (mut blasts, mut own_velocities, mut peak) = (0, 0, 0.0f64);
+        for t in 1..=ticks {
+            for r in records.iter().filter(|r| r.op == "sentx" && r.v(0).i() == t) {
+                let payload = r.bytes(2);
+                match r.v(1).i() {
+                    60 => {
+                        let mut p = mc_net::packets::Explosion::default();
+                        p.read(&mut mc_net::In::new(payload)).expect("a blast packet");
+                        let floats = (p.playerVelocityX, p.playerVelocityY, p.playerVelocityZ);
+                        // (the blast's cells belong to the original's world: the client world here is another)
+                        p.damagedBlocks = Some(Vec::new());
+                        let ev = crate::net_client::explosion_event(&p, &mut w);
+                        apply_velocity_event(&mut b, &ev);
+                        sim.v = [sim.v[0] + floats.0 as f64, sim.v[1] + floats.1 as f64, sim.v[2] + floats.2 as f64];
+                        blasts += 1;
+                    }
+                    28 => {
+                        let mut p = mc_net::packets_gen::EntityVelocity::default();
+                        p.read(&mut mc_net::In::new(payload)).expect("a velocity packet");
+                        if p.id != own {
+                            continue;
+                        }
+                        let ev = crate::net_client::own_velocity_event(&p);
+                        apply_velocity_event(&mut b, &ev);
+                        sim.v = [p.velocityX as f64 / 8000.0, p.velocityY as f64 / 8000.0, p.velocityZ as f64 / 8000.0];
+                        own_velocities += 1;
+                    }
+                    _ => continue,
+                }
+                let have = [b.base.velocity_x, b.base.velocity_y, b.base.velocity_z];
+                for (k, (h, w)) in have.iter().zip(&sim.v).enumerate() {
+                    assert_eq!(h.to_bits(), w.to_bits(), "tick {t}: velocity axis {k} after the packet ({h} vs {w})");
+                }
+            }
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            sim.tick(floor);
+            let have = [b.base.x, b.base.shape.min_y, b.base.z, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z];
+            let want = [(sim.bx.0 + sim.bx.1) / 2.0, sim.y, (sim.bz.0 + sim.bz.1) / 2.0, sim.v[0], sim.v[1], sim.v[2]];
+            for (k, (h, w)) in have.iter().zip(&want).enumerate() {
+                assert_eq!(h.to_bits(), w.to_bits(), "tick {t}: field {k} after the client tick ({h} vs {w})");
+            }
+            peak = peak.max((b.base.x - 16.5).hypot(b.base.z - 16.5));
+        }
+        eprintln!("blast replay: {blasts} blasts and {own_velocities} own-velocity packets in {ticks} ticks, the body got {peak:.2} blocks from its start");
+        assert!(blasts >= 40 && own_velocities >= 10, "the run has blasts to replay: {blasts} / {own_velocities}");
     }
 
     /// Q2 (play-test 3: "dying in the End crashes the client: chunk 2,2 not loaded"): a client world that has no chunk at all (the new

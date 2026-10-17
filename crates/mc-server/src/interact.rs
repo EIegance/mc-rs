@@ -139,6 +139,7 @@ impl Net {
         if let Some((did, k)) = part {
             let (px, py, pz) = Self::player_pos(world, eid);
             let Some((_, (tx, ty, tz))) = mc_core::world::dragon_part_shape(world, mc_core::world::dragon_part_id(did, k)) else { return };
+            world.vec3_pool.create_n(2);
             let sees = world.ray_trace((px, py + 1.62f32 as f64, pz), (tx, ty, tz)).is_none();
             let range = if sees { 36.0 } else { 9.0 };
             let (dx, dy, dz) = (px - tx, py - ty, pz - tz);
@@ -164,6 +165,7 @@ impl Net {
         };
         let (tx, ty, tz) = (b.x, b.y, b.z);
         let invalid = matches!(t, Entity::Item(_) | Entity::XpOrb(_) | Entity::Arrow(_)) || tid == eid;
+        world.vec3_pool.create_n(2);
         let sees = world.ray_trace((px, py + 1.62f32 as f64, pz), (tx, ty + eye as f64, tz)).is_none();
         let range = if sees { 36.0 } else { 9.0 };
         let (dx, dy, dz) = (px - tx, py - ty, pz - tz);

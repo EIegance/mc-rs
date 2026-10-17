@@ -139,6 +139,8 @@ impl World {
         }
         let (yaw, pitch) = (p.base.yaw, p.living.pitch);
         let (px, py, pz) = (p.base.x, p.base.y, p.base.z);
+        // (`getLookVector(1.0F)` and its `normalize`, the vector to the enderman and its `normalize`: four vectors from the pool)
+        self.vec3_pool.create_n(4);
         let d2r = (std::f64::consts::PI / 180.0) as f32;
         let pi = std::f32::consts::PI;
         let c = crate::math_helper::cos(-yaw * d2r - pi);
@@ -163,6 +165,8 @@ impl World {
             // player.canSee(this)
             let from = (px, py + 1.62f32 as f64, pz);
             let to = (e.x, e.y + (e.height * 0.85f32) as f64, e.z);
+            // (the two end points of `player.canSee(this)`)
+            self.vec3_pool.create_n(2);
             self.ray_trace(from, to).is_none()
         } else {
             false
@@ -258,6 +262,8 @@ impl World {
         if path.is_some() && l.random.next_int_bounded(100) != 0 {
             let width2 = (e.width * 2.0f32) as f64;
             let p = path.as_mut().expect("some");
+            // (`path.getCurrentPos(this)`, again after each `advance()`: a vector from the pool each)
+            self.vec3_pool.create_n(1);
             let mut cur = Some(p.pos(e.width, p.current));
             while let Some((cx, _cy, cz)) = cur {
                 let (dx, dy, dz) = (cx - e.x, 0.0, cz - e.z);
@@ -270,6 +276,7 @@ impl World {
                     *path = None;
                     break;
                 }
+                self.vec3_pool.create_n(1);
                 cur = Some(p.pos(e.width, p.current));
             }
             l.jumping = false;

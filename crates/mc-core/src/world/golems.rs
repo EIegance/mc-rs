@@ -348,6 +348,8 @@ impl World {
                 }
                 // getTargetAwayFromPosition(entity, 16, 7, the target): towards it
                 let so = (tx - e.x, ty - e.y, tz - e.z);
+                // (`getVec3dPool().create(target.x, target.y, target.z)`)
+                self.vec3_pool.create_n(1);
                 let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), |_w, _x, _y, _z| 0.0f32) else { return false };
                 *pos = (x as f64, y as f64, z as f64);
                 true

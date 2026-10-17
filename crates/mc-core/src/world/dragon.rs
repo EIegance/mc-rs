@@ -329,6 +329,8 @@ impl World {
         let aim = 180.0 - mc_jvm::strict_trig::atan2(dx, dz) * 180.0 / PI_FD;
         let mut turn = wrap_degrees_d(aim - c.base.yaw as f64);
         turn = turn.clamp(-50.0, 50.0);
+        // (`create(..).normalize()` three times a tick: the way to the target, the way it faces, the way it moves)
+        self.vec3_pool.create_n(4);
         let to_target = normalize(d.target_x - c.base.x, d.target_y - c.base.y, d.target_z - c.base.z);
         let facing = normalize(sin(c.base.yaw * PI_F / 180.0f32) as f64, c.base.velocity_y, -cos(c.base.yaw * PI_F / 180.0f32) as f64);
         let dot = facing.0 * to_target.0 + facing.1 * to_target.1 + facing.2 * to_target.2;
@@ -354,6 +356,7 @@ impl World {
         } else {
             Self::move_no_clip(&mut c.base, vx, vy, vz);
         }
+        self.vec3_pool.create_n(2);
         let heading = normalize(c.base.velocity_x, c.base.velocity_y, c.base.velocity_z);
         let along = heading.0 * facing.0 + heading.1 * facing.1 + heading.2 * facing.2;
         let mut damp = ((along + 1.0) as f32) / 2.0f32;

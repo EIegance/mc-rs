@@ -217,7 +217,9 @@ impl World {
         }
         let from = (t.base.x, t.base.y, t.base.z);
         let mut to = (t.base.x + t.base.velocity_x, t.base.y + t.base.velocity_y, t.base.z + t.base.velocity_z);
+        self.vec3_pool.create_n(2);
         let block_hit = self.ray_trace(from, to);
+        self.vec3_pool.create_n(2 + usize::from(block_hit.is_some()));
         if let Some(h) = &block_hit {
             to = h.point;
         }
@@ -241,7 +243,9 @@ impl World {
                 }
             };
             let g = 0.3f32 as f64;
-            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+            let (clipped, made) = shape.grown(g, g, g).clip_counted(from, to);
+            self.vec3_pool.create_n(made);
+            if let Some(p) = clipped {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
@@ -250,6 +254,8 @@ impl World {
             }
         }
         if let Some(hid) = hit_entity {
+            // (`new HitResult(entity)`)
+            self.vec3_pool.create_n(1);
             // takeDamage(DamageSource.thrown(this, thrower), 0): hooked when it took the hit. (The bobber that is hit goes on with its
             // own tick: what the hit does to it - an ender crystal's blast pushes everything near, it included, and marks it damaged
             // - must reach this very object, not the map's copy of this tick's start: the copy is replaced by the current state for

@@ -49,6 +49,7 @@ mod prefetch;
 pub mod mining;
 pub mod chests;
 mod explosion;
+mod vec3_pool;
 mod ray_shapes;
 mod leash;
 mod mob_items;
@@ -68,6 +69,7 @@ mod brewing;
 mod mobs;
 pub mod ai;
 pub use explosion::{stairs_ray_shape, RayHit};
+pub use vec3_pool::Vec3Pool;
 mod items;
 mod orbs;
 mod spawner;
@@ -333,6 +335,9 @@ pub struct ForeignThrower {
     pub holds_rod: bool,
 }
 
+/// A cart taking a blast's damage: its entity id, its body and the pushes the blasts inside gave it.
+pub type CartInFlight = (u64, crate::entity::EntityBase, Vec<(f64, f64, f64)>);
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -496,12 +501,12 @@ pub struct World {
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
     pub explosion_charged_skull: bool,
-    /// B2 (open divergence, `docs/decisions/pending/b2-soaks-part1.md`): the original's `Vec3dPool.create` hands out a cached vector
-    /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and only a
-    /// new one (the constructor turns -0.0 into 0.0) beyond that; the port does not count the pool and always normalizes (the cold
-    /// case: right for an explosion early in a run). A test that knows the original's pool was warm sets this: the player velocities
-    /// of an explosion packet keep their -0.0.
-    pub vec3_pool_warm: bool,
+    /// `World.getVec3dPool()`, as a counter (see [`Vec3Pool`]): the original's `Vec3dPool.create` hands out a cached vector
+    /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and a
+    /// new one (the constructor turns -0.0 into 0.0) beyond that; the player velocities of an explosion packet show which.
+    pub vec3_pool: Vec3Pool,
+    /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
+    pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
     pub game_rules: crate::game_rules::GameRules,
     /// The explosions whose `EntityEvent::Explosion` the server has not sent yet.
@@ -580,6 +585,12 @@ pub struct World {
     pub explosion_random: JavaRandom,
     /// The source of the explosion being made is a TNT minecart: whether it is primed (`isPrimed()`).
     pub cart_blast: Option<bool>,
+    /// How many explosions are being made inside one another (a TNT minecart or an end crystal hit by a blast goes off from inside
+    /// `damageEntities`): every few levels the blast continues on a fresh thread stack (see [`World::explode_full`]).
+    pub explosion_depth: u32,
+    /// TNT minecarts a blast is taking damage (and so the next blasts inside it): the cart is out of `entity_map` meanwhile, its body
+    /// is kept here, with the knockbacks the nested blasts gave it (see [`World::explosion_damage_entities`]).
+    pub carts_in_flight: Vec<CartInFlight>,
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
@@ -822,7 +833,8 @@ impl World {
             do_mob_spawning: true,
             mob_griefing: true,
             explosion_charged_skull: false,
-            vec3_pool_warm: false,
+            vec3_pool: Vec3Pool::default(),
+            mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),
             scoreboard: crate::scoreboard::Scoreboard::new(),
@@ -862,6 +874,8 @@ impl World {
             math_random: JavaRandom::new(0),
             explosion_random: JavaRandom::new(0x5DEECE66D),
             cart_blast: None,
+            explosion_depth: 0,
+            carts_in_flight: Vec::new(),
             pending_transfers: Vec::new(),
             portal_resume: false,
             end_portal_snapshot: None,

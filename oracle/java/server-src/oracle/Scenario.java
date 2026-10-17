@@ -74,6 +74,15 @@ abstract class Scenario {
         return false;
     }
 
+    /**
+     * Whether the overworld's {@code Vec3dPool} is recorded after each tick ({@code vpool i:tick i:size i:sizeThisTick}): the number
+     * of vectors the pool holds (its high-water mark) and the number the tick took from it. An explosion's player
+     * velocity is a pooled vector: a new one turns a -0.0 into 0.0, a reused one keeps it (B3).
+     */
+    boolean poolStats() {
+        return false;
+    }
+
     /** The scenario class for a variant name, or null (a built-in variant or none). */
     static Scenario byName(String variant) {
         if (variant == null || variant.isEmpty()) return null;

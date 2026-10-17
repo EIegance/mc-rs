@@ -231,6 +231,8 @@ impl World {
                     self.entity_notify(EntityEvent::WorldEvent { event: 1008, x: e.x as i32, y: e.y as i32, z: e.z as i32, data: 0, except: None });
                     let mut f = self.new_fireball_by_mob(false, e, l.pitch, var11, var13, var15);
                     f.explosion_power = g.fireball_strength;
+                    // (`getLookVector(1.0F)`: a vector from the pool)
+                    self.vec3_pool.create_n(1);
                     let look = Self::look_vector(e.yaw, l.pitch);
                     let reach = 4.0f64;
                     f.base.x = e.x + look.0 * reach;
@@ -440,7 +442,9 @@ impl World {
         }
         let from = (f.base.x, f.base.y, f.base.z);
         let mut to = (f.base.x + f.base.velocity_x, f.base.y + f.base.velocity_y, f.base.z + f.base.velocity_z);
+        self.vec3_pool.create_n(2);
         let block_hit = self.ray_trace(from, to);
+        self.vec3_pool.create_n(2 + usize::from(block_hit.is_some()));
         if let Some(h) = &block_hit {
             to = h.point;
         }
@@ -470,13 +474,18 @@ impl World {
                 }
             };
             let g = 0.3f32 as f64;
-            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+            let (clipped, made) = shape.grown(g, g, g).clip_counted(from, to);
+            self.vec3_pool.create_n(made);
+            if let Some(p) = clipped {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
                     best = d;
                 }
             }
+        }
+        if hit_entity.is_some() {
+            self.vec3_pool.create_n(1);
         }
         if hit_entity.is_some() || block_hit.is_some() {
             self.fireball_on_hit(f, hit_entity, block_hit);
@@ -650,6 +659,7 @@ impl World {
                 let Some(Entity::Fireball(mut other)) = self.entity_map.remove(&hid) else { unreachable!() };
                 let hit = if shot {
                     let look = self.attacker_look_vector(attacker.id);
+                    self.vec3_pool.create_n(1);
                     Self::fireball_take_damage(&mut other, Some((attacker.id, look)), self.entity_network_id(attacker.id))
                 } else {
                     Self::fireball_take_damage_by_projectile(&mut other)

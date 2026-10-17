@@ -133,7 +133,9 @@ impl World {
         }
         let from = (t.base.x, t.base.y, t.base.z);
         let mut to = (t.base.x + t.base.velocity_x, t.base.y + t.base.velocity_y, t.base.z + t.base.velocity_z);
+        self.vec3_pool.create_n(2);
         let block_hit = self.ray_trace(from, to);
+        self.vec3_pool.create_n(2 + usize::from(block_hit.is_some()));
         if let Some(h) = &block_hit {
             to = h.point;
         }
@@ -159,13 +161,18 @@ impl World {
                 }
             };
             let g = 0.3f32 as f64;
-            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+            let (clipped, made) = shape.grown(g, g, g).clip_counted(from, to);
+            self.vec3_pool.create_n(made);
+            if let Some(p) = clipped {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
                     best = d;
                 }
             }
+        }
+        if hit_entity.is_some() {
+            self.vec3_pool.create_n(1);
         }
         // (a hit entity replaces the block hit; a nether portal block hit is no impact: the throwable flies on, in the portal)
         let portal_hit = hit_entity.is_none() && block_hit.as_ref().is_some_and(|h| self.get_block(h.x, h.y, h.z) == 90);
@@ -530,6 +537,8 @@ impl World {
         if id > 0 {
             // updateShape, then getCollisionShape containing the arrow (open box)
             if let Some(b) = self.collision_shape(id, a.block_x, a.block_y, a.block_z) {
+                // (`var2.contains(getVec3dPool().create(x, y, z))`)
+                self.vec3_pool.create_n(1);
                 let (x, y, z) = (a.base.x, a.base.y, a.base.z);
                 if x > b.min_x && x < b.max_x && y > b.min_y && y < b.max_y && z > b.min_z && z < b.max_z {
                     a.in_ground = true;
@@ -560,7 +569,10 @@ impl World {
         a.in_air_ticks += 1;
         let from = (a.base.x, a.base.y, a.base.z);
         let mut to = (a.base.x + a.base.velocity_x, a.base.y + a.base.velocity_y, a.base.z + a.base.velocity_z);
+        // (the two end points, the trace, the two end points again and the block hit's point: vectors from the pool)
+        self.vec3_pool.create_n(2);
         let block_hit = self.ray_trace_ext(from, to, true);
+        self.vec3_pool.create_n(2 + usize::from(block_hit.is_some()));
         if let Some(h) = &block_hit {
             to = h.point;
         }
@@ -580,13 +592,18 @@ impl World {
                 }
             };
             let g = 0.3f32 as f64;
-            if let Some(p) = shape.grown(g, g, g).clip(from, to) {
+            let (clipped, made) = shape.grown(g, g, g).clip_counted(from, to);
+            self.vec3_pool.create_n(made);
+            if let Some(p) = clipped {
                 let d = ((p.0 - from.0) * (p.0 - from.0) + (p.1 - from.1) * (p.1 - from.1) + (p.2 - from.2) * (p.2 - from.2)).sqrt();
                 if d < best || best == 0.0 {
                     hit_entity = Some(id);
                     best = d;
                 }
             }
+        }
+        if hit_entity.is_some() {
+            self.vec3_pool.create_n(1);
         }
         // a player that cannot be hurt (abilities.invulnerable; a shooter that may not attack it: no teams) is no hit
         // at all - the block hit of that tick is dropped with it

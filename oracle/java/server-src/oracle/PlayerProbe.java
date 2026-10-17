@@ -34,6 +34,8 @@ final class PlayerProbe {
         /** "sent" for the first player's connection, "sent2" ... for others. */
         final String tag;
         PacketHandler listener;
+        /** A scenario that plays a client (ScenarioBlastfly) hears every packet the server sends this connection. */
+        java.util.function.Consumer<Packet> tap;
 
         Fake(List<String> lines, int[] tick) {
             this(lines, tick, "sent");
@@ -48,6 +50,7 @@ final class PlayerProbe {
         @Override public void setListener(PacketHandler l) { listener = l; }
 
         @Override public void send(Packet p) {
+            if (tap != null) tap.accept(p);
             try {
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
                 p.write(new DataOutputStream(bo));
@@ -55,7 +58,8 @@ final class PlayerProbe {
                 long h = 0xcbf29ce484222325L;
                 for (byte x : b) h = (h ^ (x & 255)) * 0x100000001b3L;
                 lines.add(tag + " i:" + tick[0] + " i:" + p.getId() + " i:" + b.length + " l:" + h);
-                if (b.length <= 300) lines.add(tag + "x i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
+                // (a blast, packet 60, is kept whole whatever its size: the client tests replay what it pushes the player with)
+                if (b.length <= 300 || p.getId() == 60) lines.add(tag + "x i:" + tick[0] + " i:" + p.getId() + " " + ServerProbe.hex(b));
             } catch (java.io.IOException e) {
                 throw new RuntimeException(e);
             }
@@ -1253,6 +1257,12 @@ final class PlayerProbe {
             StringBuilder uq = new StringBuilder("unloadq i:" + i);
             for (Object o : queued) { long v = (Long) o; uq.append(" i:").append((int) v).append(" i:").append((int) (v >> 32)); }
             lines.add(uq.toString());
+            if (scn != null && scn.poolStats()) {
+                // (no reflection: the first lookup of a class in the reflection caches takes an identity hash code from the main thread's
+                // stream, which shifts the hash of every object made after it - the HashSet orders of the whole run)
+                net.minecraft.util.math.Vec3dPool vp = world.getVec3dPool();
+                lines.add("vpool i:" + i + " i:" + vp.getSize() + " i:" + vp.getSizeThisTick());
+            }
             net.minecraft.world.WorldData d = world.getData();
             lines.add("tickstate i:" + i + " l:" + d.getTime() + " l:" + ((java.util.concurrent.atomic.AtomicLong) seedField.get(wr.get(world))).get()
                     + " i:" + ((java.util.Set<?>) pending.get(world)).size() + " i:" + lcg.getInt(world));

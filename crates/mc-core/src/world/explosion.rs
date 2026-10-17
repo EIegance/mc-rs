@@ -146,6 +146,45 @@ impl World {
     /// `Explosion`'s own unseeded Random (a fireball's explosion).
     #[allow(clippy::too_many_arguments)]
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
+        // A blast sets off the TNT minecarts and end crystals it reaches from inside its entity loop, each in turn inside the last: a
+        // hundred carts in one pit nest a hundred explosions. The frames of the port are big (entities are moved about by value), a
+        // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels (a level takes about 21 KB: 94 of them 2 MB) the blast goes on on a fresh stack.
+        // (The JVM needs about a kilobyte a level; a thousand nested explosions overflow its stack too.)
+        const LEVELS_PER_STACK: u32 = 4;
+        const STACK_BYTES: usize = 4 << 20;
+        self.explosion_depth += 1;
+        if self.explosion_depth.is_multiple_of(LEVELS_PER_STACK) {
+            // (the world is not `Send`: it holds `Rc`s and hooks. The thread works alone, the caller waits for it in `join`: nothing
+            // else touches the world meanwhile)
+            struct WorldPtr(*mut World);
+            // SAFETY: see above - the pointer is used by one thread at a time, and the scope ends before `self` is used again
+            unsafe impl Send for WorldPtr {}
+            impl WorldPtr {
+                fn get(&self) -> *mut World {
+                    self.0
+                }
+            }
+            let ptr = WorldPtr(self as *mut World);
+            std::thread::scope(|s| {
+                let joined = std::thread::Builder::new()
+                    .name("explosion".into())
+                    .stack_size(STACK_BYTES)
+                    // SAFETY: as above
+                    .spawn_scoped(s, move || unsafe { (*ptr.get()).explode_full_body(source, x, y, z, power, destructive, create_fire) })
+                    .expect("a thread for the nested explosion")
+                    .join();
+                if let Err(panic) = joined {
+                    std::panic::resume_unwind(panic);
+                }
+            });
+        } else {
+            self.explode_full_body(source, x, y, z, power, destructive, create_fire);
+        }
+        self.explosion_depth -= 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explode_full_body(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
         self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z));
         if create_fire {
@@ -244,6 +283,8 @@ impl World {
             floor_d(z + p as f64 + 1.0) as f64,
         );
         let mut hurt_players = Vec::new();
+        // (`Vec3d var37 = getVec3dPool().create(x, y, z)`, the blast's centre)
+        self.vec3_pool.create_n(1);
         for id in self.entities_in_box(source, &b) {
             // a part of the ender dragon: `takeDamage` routes the blast to the dragon
             if let Some((did, k)) = super::dragon::dragon_part_of(id) {
@@ -264,7 +305,28 @@ impl World {
                 self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Explosion, damage as f32);
                 continue;
             }
-            let Some(e) = self.entity_map.get(&id) else { continue };
+            let Some(e) = self.entity_map.get(&id) else {
+                // A cart this blast set off from inside an earlier blast's damage loop is out of the map while it takes that damage: it
+                // is dead (`takeDamage` does nothing) but is pushed all the same by every blast inside its own
+                if let Some(k) = self.carts_in_flight.iter().rposition(|c| c.0 == id) {
+                    let eb = self.carts_in_flight[k].1.clone();
+                    let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
+                    if dist > 1.0 {
+                        continue;
+                    }
+                    // (getEyeHeight() of a minecart is 0)
+                    let (ex, ey, ez) = (eb.x - x, eb.y + 0.0 - y, eb.z - z);
+                    let l = sqrt_d(ex * ex + ey * ey + ez * ez) as f64;
+                    if l == 0.0 {
+                        continue;
+                    }
+                    let (nx, ny, nz) = (ex / l, ey / l, ez / l);
+                    let density = self.block_density(x, y, z, &eb.shape) as f64;
+                    let impact = (1.0 - dist) * density;
+                    self.carts_in_flight[k].2.push((nx * impact, ny * impact, nz * impact));
+                }
+                continue;
+            };
             let eb = e.base().clone();
             // getEyeHeight(): a server player's 1.62, a living entity's 0.85 of its height, else 0
             let eye = match e {
@@ -323,8 +385,9 @@ impl World {
                     };
                     self.player_take_damage(&mut p, dmg, damage as f32);
                     self.entity_map.insert(id, Entity::Player(p));
-                    // (Vec3d's constructor turns a -0.0 component into 0.0)
-                    let warm = self.vec3_pool_warm;
+                    // (Vec3d's constructor turns a -0.0 component into 0.0; a vector the pool hands out again keeps it)
+                    let new = self.vec3_pool.create();
+                    let warm = !new;
                     let z = |v: f64| if v == 0.0 && !warm { 0.0 } else { v };
                     hurt_players.push((id, (z(nx * impact), z(ny * impact), z(nz * impact))));
                 }
@@ -369,7 +432,15 @@ impl World {
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {
+                            self.carts_in_flight.push((id, m.base.clone(), Vec::new()));
                             self.minecart_take_damage_src(&mut m, damage as f32, igniter.as_mut().map(|i| &mut *i.1), super::vehicles::CartHit { fire: false, explosive: true });
+                            // the pushes the blasts inside this one gave the cart, before this blast's own
+                            let (_, _, pushes) = self.carts_in_flight.pop().expect("the cart in flight");
+                            for (dx, dy, dz) in pushes {
+                                m.base.velocity_x += dx;
+                                m.base.velocity_y += dy;
+                                m.base.velocity_z += dz;
+                            }
                             self.entity_map.insert(id, Entity::Minecart(m));
                         }
                         Entity::Boat(mut b) => {
@@ -459,6 +530,10 @@ impl World {
                         if Some(id) == except {
                             continue;
                         }
+                        // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
+                        if !self.entity_map.contains_key(&id) && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                            out.push(id);
+                        }
                         if let Some(e) = self.entity_map.get(&id) {
                             if e.base().shape.intersects(b) {
                                 out.push(id);
@@ -497,6 +572,8 @@ impl World {
                     let px = b.min_x + (b.max_x - b.min_x) * a as f64;
                     let py = b.min_y + (b.max_y - b.min_y) * c as f64;
                     let pz = b.min_z + (b.max_z - b.min_z) * d as f64;
+                    // (the sample point: `getVec3dPool().create(x, y, z)`)
+                    self.vec3_pool.create_n(1);
                     if self.ray_trace((px, py, pz), (x, y, z)).is_none() {
                         clear += 1;
                     }
@@ -604,6 +681,8 @@ impl World {
                 fy += dy * az;
                 fz = nz;
             }
+            // (`getVec3dPool().create(from.x, from.y, from.z)` at every step)
+            self.vec3_pool.create_n(1);
             bx = floor_d(fx);
             if face == 5 {
                 bx -= 1;
@@ -648,7 +727,9 @@ impl World {
             if !(liquids && meta == 0) {
                 return None;
             }
-            return ray_hit_point(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point });
+            let (hit, made) = ray_hit_point_counted(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], x, y, z, from, to);
+            self.vec3_pool.create_n(made);
+            return hit.map(|(face, point)| RayHit { x, y, z, face, point });
         }
         if !props.can_ray_trace {
             return None;
@@ -851,7 +932,9 @@ impl World {
         if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145 | 132) {
             self.block_bounds.insert(id, bounds);
         }
-        ray_hit_point(&bounds, x, y, z, from, to).map(|(face, point)| RayHit { x, y, z, face, point })
+        let (hit, made) = ray_hit_point_counted(&bounds, x, y, z, from, to);
+        self.vec3_pool.create_n(made);
+        hit.map(|(face, point)| RayHit { x, y, z, face, point })
     }
 
     /// `StairsBlock.rayTrace`: the eight corner octants are each ray traced as a block of their own (`updateShape` with
@@ -861,7 +944,9 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn stairs_ray_hit(&mut self, id: i32, meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
         self.block_bounds.insert(id, stairs_octant(7));
-        stairs_ray_shape(meta, x, y, z, from, to)
+        let (hit, made) = stairs_ray_shape_counted(meta, x, y, z, from, to);
+        self.vec3_pool.create_n(made);
+        hit
     }
 }
 
@@ -882,10 +967,18 @@ fn stairs_octant(t: i32) -> [f64; 6] {
 /// the six octants the stair fills are ray traced, the hit farthest from `to` wins. It depends on the metadata only (no
 /// neighbour), so the client aims with it too (the missing quarter / half of a stair lets the ray through).
 pub fn stairs_ray_shape(meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<RayHit> {
+    stairs_ray_shape_counted(meta, x, y, z, from, to).0
+}
+
+/// [`stairs_ray_shape`] and the vectors the original takes from its pool for the eight octant traces.
+pub fn stairs_ray_shape_counted(meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> (Option<RayHit>, usize) {
     const ROTATIONS: [[usize; 2]; 8] = [[2, 6], [3, 7], [2, 3], [6, 7], [0, 4], [1, 5], [0, 1], [4, 5]];
     let mut hits: [Option<Hit>; 8] = [None; 8];
+    let mut made = 0;
     for (t, hit) in hits.iter_mut().enumerate() {
-        *hit = ray_hit_point(&stairs_octant(t as i32), x, y, z, from, to);
+        let (h, n) = ray_hit_point_counted(&stairs_octant(t as i32), x, y, z, from, to);
+        *hit = h;
+        made += n;
     }
     let rot = ROTATIONS[((meta & 3) + if meta & 4 == 4 { 4 } else { 0 }) as usize];
     for r in rot {
@@ -900,12 +993,15 @@ pub fn stairs_ray_shape(meta: i32, x: i32, y: i32, z: i32, from: (f64, f64, f64)
             found = Some(RayHit { x, y, z, face, point: p });
         }
     }
-    found
+    (found, made)
 }
 
 /// `Block.rayTrace` after `updateShape`: the nearest of the six intersections with the bounds' face planes that lies
 /// within the face (relative to the block).
-fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<Hit> {
+/// The number of vectors the original takes from its `Vec3dPool` for it: `from.add` and `to.add`, one for each
+/// of the six plane intersections that exists (`intermediateWith*` before the bounds test), and on a hit `var13.add(x, y, z)` and
+/// the `HitResult`'s own copy.
+fn ray_hit_point_counted(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to: (f64, f64, f64)) -> (Option<Hit>, usize) {
     let f = (from.0 - x as f64, from.1 - y as f64, from.2 - z as f64);
     let t = (to.0 - x as f64, to.1 - y as f64, to.2 - z as f64);
     let lim = 1.0E-7f32 as f64;
@@ -926,13 +1022,15 @@ fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to
     let in_y = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.2 >= b[2] && p.2 <= b[5];
     let in_z = |p: &(f64, f64, f64)| p.0 >= b[0] && p.0 <= b[3] && p.1 >= b[1] && p.1 <= b[4];
     // the six candidates in vanilla's order; the nearest to `from` wins, ties to the earlier (strict <)
+    let raw = [inter(0, b[0]), inter(0, b[3]), inter(1, b[1]), inter(1, b[4]), inter(2, b[2]), inter(2, b[5])];
+    let made = raw.iter().flatten().count();
     let cands = [
-        inter(0, b[0]).filter(in_x),
-        inter(0, b[3]).filter(in_x),
-        inter(1, b[1]).filter(in_y),
-        inter(1, b[4]).filter(in_y),
-        inter(2, b[2]).filter(in_z),
-        inter(2, b[5]).filter(in_z),
+        raw[0].filter(in_x),
+        raw[1].filter(in_x),
+        raw[2].filter(in_y),
+        raw[3].filter(in_y),
+        raw[4].filter(in_z),
+        raw[5].filter(in_z),
     ];
     let dist = |p: &(f64, f64, f64)| (p.0 - f.0) * (p.0 - f.0) + (p.1 - f.1) * (p.1 - f.1) + (p.2 - f.2) * (p.2 - f.2);
     // faces: x min 4, x max 5, y min 0, y max 1, z min 2, z max 3
@@ -944,7 +1042,8 @@ fn ray_hit_point(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, f64), to
             best = Some((FACES[i], c));
         }
     }
-    best.map(|(f, p)| (f, (p.0 + x as f64, p.1 + y as f64, p.2 + z as f64)))
+    let hit = best.map(|(f, p)| (f, (p.0 + x as f64, p.1 + y as f64, p.2 + z as f64)));
+    (hit, 2 + made + if hit.is_some() { 2 } else { 0 })
 }
 
 /// Blocks whose ray test is the default one on their bounds (no `updateShape` / `rayTrace` / `canRayTrace` override

@@ -565,6 +565,8 @@ impl World {
             return false;
         }
         nav.speed = speed;
+        // (`getTempPos()`: a vector from the pool)
+        self.vec3_pool.create_n(1);
         let sy = self.nav_surface_y(e, l, nav);
         nav.last_stuck_check_time = nav.ticks;
         nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
@@ -610,6 +612,8 @@ impl World {
             return false;
         }
         nav.speed = speed;
+        // (`getTempPos()`: a vector from the pool)
+        self.vec3_pool.create_n(1);
         let sy = self.nav_surface_y(e, l, nav);
         nav.last_stuck_check_time = nav.ticks;
         nav.last_stuck_check_pos = (e.x, sy as f64, e.z);
@@ -642,6 +646,8 @@ impl World {
             self.nav_update_path(e, l, nav);
         }
         if !nav.is_done() {
+            // (`path.getCurrentPos(mob)`)
+            self.vec3_pool.create_n(1);
             let p = nav.path.as_ref().expect("not done");
             let (x, y, z) = p.pos(e.width, p.current);
             mv.x = x;
@@ -654,6 +660,8 @@ impl World {
 
     /// `PathNavigation.updatePath`.
     fn nav_update_path(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation) {
+        // (`getTempPos()`, and a `path.getPos` in each step of the two loops below)
+        self.vec3_pool.create_n(1);
         let sy = self.nav_surface_y(e, l, nav);
         let from = (e.x, sy as f64, e.z);
         let path = nav.path.as_mut().expect("not done");
@@ -666,6 +674,7 @@ impl World {
         }
         let w2 = e.width * e.width;
         for i in path.current..end {
+            self.vec3_pool.create_n(1);
             let p = path.pos(e.width, i);
             let (dx, dy, dz) = (p.0 - from.0, p.1 - from.1, p.2 - from.2);
             if dx * dx + dy * dy + dz * dz < w2 as f64 {
@@ -677,6 +686,7 @@ impl World {
         let path_snapshot = path.clone();
         let mut i = end as i64 - 1;
         while i >= path_snapshot.current as i64 {
+            self.vec3_pool.create_n(1);
             let to = path_snapshot.pos(e.width, i as usize);
             if self.can_move_directly(l, from, to, w, h, w) {
                 nav.path.as_mut().expect("set").current = i as usize;
@@ -847,6 +857,10 @@ impl World {
                     }
                 }
             }
+        }
+        // (`getVec3dPool().create(x, y, z)` of the position found)
+        if found.is_some() {
+            self.vec3_pool.create_n(1);
         }
         found
     }

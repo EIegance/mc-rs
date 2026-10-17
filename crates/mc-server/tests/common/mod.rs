@@ -49,6 +49,8 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
         world.tick_server();
     }
     assert_eq!(world.random.internal_seed(), records.iter().find(|r| r.op == "seedwarm").unwrap().v(0).l(), "World.random after the warm-up");
+    // (the original's warm-up ticks the world by hand, not through `MinecraftServer`: its vector pool starts with the first tick)
+    world.vec3_pool = Default::default();
     // as the probe: every entity from generation (the warm-up's drops) is gone; the entity counter and Math.random()
     // are reset before the player is made
     world.entity_order.clear();
@@ -199,6 +201,23 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
         for e in &have {
             let b = e.base();
             eprintln!("have {t} {} {:?} {:?} {:?} {:?} {:?} {:?} yaw {} {}", b.network_id, b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z, b.yaw, if let Entity::PathMob(m) = e { format!("{:?}", m.kind) } else { String::new() });
+        }
+    }
+    { // a diagnostic for a failing run: every entity that differs this tick (the assertions below name only the first)
+        let mut bad = Vec::new();
+        for (r, e) in want.iter().zip(&have) {
+            let b = e.base();
+            let got = [b.x, b.y, b.z, b.velocity_x, b.velocity_y, b.velocity_z];
+            let mut d: Vec<usize> = (0..6).filter(|&k| got[k].to_bits() != r.v(2 + k).d_bits()).collect();
+            if b.yaw.to_bits() != r.v(8).f_bits() {
+                d.push(8);
+            }
+            if !d.is_empty() {
+                bad.push(format!("{}:{:?}", b.network_id, d));
+            }
+        }
+        if !bad.is_empty() {
+            eprintln!("DIFFERING tick {t} ({}): {}", bad.len(), bad.join(" "));
         }
     }
     for (r, e) in want.iter().zip(&have) {

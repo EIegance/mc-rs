@@ -2944,7 +2944,8 @@ impl World {
     ) {
         l.far_from_player_ticks += 1;
         self.check_despawn(e, l);
-        // sensing cleared (the visibility cache is not modelled, see targets.rs); the target selector, then the goals
+        // sensing: the visibility cache is cleared; the target selector, then the goals
+        self.mob_visibility.remove(&e.id);
         m.target_selector_ticks += 1;
         self.target_selector_tick(e, l, m, nav, ax, ts);
         ax.attack_target = m.attack_target;
@@ -3068,7 +3069,7 @@ impl World {
                     // setLookatValues(target, 30, 30): a living entity's eyes
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     let (pause, s) = (*pause_when_idle, *speed);
-                    if pause || self.mob_can_see(e, l, t) {
+                    if pause || self.mob_can_see_cached(e, l, t) {
                         *update_countdown -= 1;
                         if *update_countdown <= 0 {
                             *update_countdown = 4 + l.random.next_int_bounded(7);
@@ -3112,7 +3113,7 @@ impl World {
                     let (tx, ty, tz, eye, min_y, _) = self.target_body(t).expect("a ranged attack's target that was never in the world");
                     let (dx, dy, dz) = (e.x - tx, e.y - min_y, e.z - tz);
                     let d = dx * dx + dy * dy + dz * dz;
-                    let sees = self.mob_can_see(e, l, t);
+                    let sees = self.mob_can_see_cached(e, l, t);
                     if sees {
                         *seen_target_ticks += 1;
                     } else {
@@ -3154,7 +3155,7 @@ impl World {
                     Some(t) => {
                         let (tx, ty, tz, ..) = self.target_body(t).expect("the target of a creeper that was never in the world");
                         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
-                        l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see(e, l, t) { -1 } else { 1 };
+                        l.creeper_dir = if dx * dx + dy * dy + dz * dz > 49.0 || !self.mob_can_see_cached(e, l, t) { -1 } else { 1 };
                     }
                 },
                 Goal::BreakDoor { .. } => self.break_door_tick(e, l, &mut g.goals[i].1),
@@ -3557,6 +3558,8 @@ impl World {
                     let z = floor_d(e.z + l.random.next_int_bounded(20) as f64 - 10.0);
                     if !self.has_sky_access(x, y, z) && self.monster_pathfinding_favor(x, y, z) < 0.0 {
                         *target = (x as f64, y as f64, z as f64);
+                        // (`getVec3dPool().create(x, y, z)`)
+                        self.vec3_pool.create_n(1);
                         return true;
                     }
                 }

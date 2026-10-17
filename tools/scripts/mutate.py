@@ -297,7 +297,8 @@ def main(argv):
                 out, timed_out = execute(cmd, a.testpar, d, wenv, a)
             finally:
                 write_file(p, raw)
-            if timed_out or "test result: FAILED" in out:
+            # (a test binary that aborts - a stack overflow, a signal - prints no "test result: FAILED", and the binaries before it print "ok")
+            if timed_out or "test result: FAILED" in out or "fatal runtime error" in out or "error: test failed" in out:
                 v = "KILLED"
             elif "test result: ok." in out:
                 v = "SURVIVED"
