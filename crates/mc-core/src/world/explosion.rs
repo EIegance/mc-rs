@@ -148,10 +148,10 @@ impl World {
     pub fn explode_full(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool) {
         // A blast sets off the TNT minecarts and end crystals it reaches from inside its entity loop, each in turn inside the last: a
         // hundred carts in one pit nest a hundred explosions. The frames of the port are big (entities are moved about by value), a
-        // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels the blast goes on on a fresh stack.
+        // thread's stack (2 MB in a test, 1 MB for a Windows main thread) is not, so every few levels (a level takes about 21 KB: 94 of them 2 MB) the blast goes on on a fresh stack.
         // (The JVM needs about a kilobyte a level; a thousand nested explosions overflow its stack too.)
-        const LEVELS_PER_STACK: u32 = 2;
-        const STACK_BYTES: usize = 64 << 20;
+        const LEVELS_PER_STACK: u32 = 4;
+        const STACK_BYTES: usize = 4 << 20;
         self.explosion_depth += 1;
         if self.explosion_depth.is_multiple_of(LEVELS_PER_STACK) {
             // (the world is not `Send`: it holds `Rc`s and hooks. The thread works alone, the caller waits for it in `join`: nothing

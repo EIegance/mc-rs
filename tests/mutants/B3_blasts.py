@@ -9,7 +9,7 @@ T = 'crates/mc-core/src/world/targets.rs'
 M = 'crates/mc-core/src/world/mobs.rs'
 MUTS = [
     # the blast inside a blast
-    (X, '        const LEVELS_PER_STACK: u32 = 2;', '        const LEVELS_PER_STACK: u32 = 1_000_000;'),
+    (X, '        const LEVELS_PER_STACK: u32 = 4;', '        const LEVELS_PER_STACK: u32 = 1_000_000;'),
     (X, '                            self.carts_in_flight.push((id, m.base.clone(), Vec::new()));', '                            // (mutant: deleted)'),
     (X, '                                m.base.velocity_x += dx;', '                                m.base.velocity_x -= dx;'),
     (X, '                    let (ex, ey, ez) = (eb.x - x, eb.y + 0.0 - y, eb.z - z);', '                    let (ex, ey, ez) = (eb.x - x, eb.y + 1.0 - y, eb.z - z);'),

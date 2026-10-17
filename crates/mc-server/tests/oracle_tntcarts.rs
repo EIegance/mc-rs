@@ -28,7 +28,8 @@ fn carts(name: &str, ticks: usize, min_changes: usize) {
 
 #[test]
 fn tntcarts20_matches_oracle() {
-    carts("tntcarts20", 300, 100);
+    // (650 ticks: the pool is trimmed at ticks 301 and 602, the second time by 2000 of its 99461)
+    carts("tntcarts20", 650, 100);
 }
 
 #[test]
