@@ -232,6 +232,62 @@ impl World {
         }
     }
 
+    /// `ClientWorld.tickChunks` (a multiplayer client): `World.purgeTickingChunks` - the 15 x 15 chunks around each player
+    /// into the ticking set, the ambient cooldown, and one `checkLight` at a random cell within 5 blocks of a random player
+    /// (`World.random`) - then `tickAmbienceAndLight` for at most 10 ticking chunks not yet done in this round
+    /// (`lastTickingChunks`), whose only work on a client is `WorldChunk.checkBorderLight` (the mood sound needs `!isMultiplayer`).
+    /// A chunk that is not loaded is the `ClientChunkCache`'s blank chunk: it takes one of the 10 and does nothing. `players`
+    /// are the world's players' (x, y, z) in list order. The set's iteration order follows the simulated identity hashes
+    /// (the original's are the JVM's; they only order the chunks of one round, not what a round does).
+    pub fn client_tick_chunks(&mut self, players: &[(f64, f64, f64)]) {
+        self.ticking_chunks.clear();
+        for &(px, _, pz) in players {
+            let (cx, cz) = ((px / 16.0).floor() as i32, (pz / 16.0).floor() as i32);
+            for dx in -7..=7 {
+                for dz in -7..=7 {
+                    let (x, z) = (dx + cx, dz + cz);
+                    let identity = match &self.identity_override {
+                        Some(m) => *m.get(&(x, z)).expect("identity hash of a ticking chunk"),
+                        None => self.identities.next(),
+                    };
+                    self.ticking_chunks.insert(ChunkPos { x, z, identity }, ());
+                }
+            }
+        }
+        if self.ambient_sound_cooldown > 0 {
+            self.ambient_sound_cooldown -= 1;
+        }
+        if !players.is_empty() {
+            let i = self.random.next_int_bounded(players.len() as i32) as usize;
+            let (px, py, pz) = players[i];
+            let x = px.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            let y = py.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            let z = pz.floor() as i32 + self.random.next_int_bounded(11) - 5;
+            self.check_light(x, y, z);
+        }
+        // ClientWorld.tickChunks: lastTickingChunks.retainAll(tickingChunks); a full round starts again
+        let order = self.ticking_chunks.key_list();
+        let now: std::collections::HashSet<(i32, i32)> = order.iter().map(|p| (p.x, p.z)).collect();
+        self.last_ticking_chunks.retain(|k| now.contains(k));
+        if self.last_ticking_chunks.len() == now.len() {
+            self.last_ticking_chunks.clear();
+        }
+        let mut done = 0;
+        for pos in order {
+            if self.last_ticking_chunks.contains(&(pos.x, pos.z)) {
+                continue;
+            }
+            if self.chunks.contains_key(&(pos.x, pos.z)) {
+                self.check_border_light(pos.x, pos.z);
+            }
+            self.last_ticking_chunks.insert((pos.x, pos.z));
+            done += 1;
+            if done >= 10 {
+                return;
+            }
+        }
+    }
+
     /// `WorldChunk.checkBorderLight`: up to 8 of the chunk's 4096 (section, x, z) columns per tick: in each air block (or,
     /// for a missing section, each block on its edge) a neighbouring light source has its light rechecked, and the block
     /// itself. Only chunks the Nether's generator made are not done at creation (`nextBorderLightCheck` 0).

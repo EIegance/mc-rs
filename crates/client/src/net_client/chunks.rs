@@ -8,7 +8,6 @@ use mc_core::chunk::{Chunk, Section};
 use mc_core::world::World;
 use mc_net::packets::{BlocksUpdate, WorldChunk, WorldChunks};
 use mc_net::packets_gen::BlockUpdate;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// `WorldChunk.update(data, sections, sectionsWithBlockIdsUpper, full)`. `Err`: the data is shorter than the sections say.
 pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, full: bool, has_sky: bool) -> Result<(), String> {
@@ -119,12 +118,17 @@ pub fn apply_chunk(world: &mut World, p: &WorldChunk) -> Result<ChunkEvent, Stri
         return Ok(unload(world, cx, cz));
     }
     let has_sky = world.has_sky_light;
+    let dimension = world.dimension;
     if p.full && world.chunk(cx, cz).is_none() {
         world.insert_chunk(Chunk::empty(cx, cz));
     }
     let Some(chunk) = world.chunk_mut(cx, cz) else { return Ok(ChunkEvent::Ignored) };
     let data = p.data.as_deref().ok_or("chunk packet without data")?;
     update_chunk(chunk, data, p.sectionsWithData, p.sectionsWithBlockIdsUpper, p.full, has_sky)?;
+    // `handleWorldChunk`: a partial update, or any chunk outside the overworld, gets its border-light checks started again
+    if !p.full || dimension != 0 {
+        chunk.next_border_light_check = 0;
+    }
     Ok(ChunkEvent::Loaded(cx, cz))
 }
 
@@ -134,6 +138,7 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
         return Err("bulk chunk packet without its arrays".into());
     };
     let has_sky = world.has_sky_light;
+    let dimension = world.dimension;
     let mut out = Vec::new();
     for i in 0..xs.len() {
         let (cx, cz) = (xs[i], zs[i]);
@@ -143,6 +148,10 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
         let chunk = world.chunk_mut(cx, cz).expect("just inserted");
         let data = datas[i].as_deref().ok_or("bulk chunk without data")?;
         update_chunk(chunk, data, secs[i], uppers[i], true, has_sky)?;
+        // `handleWorldChunks`
+        if dimension != 0 {
+            chunk.next_border_light_check = 0;
+        }
         out.push(ChunkEvent::Loaded(cx, cz));
     }
     Ok(out)
@@ -157,56 +166,69 @@ pub fn unload(world: &mut World, cx: i32, cz: i32) -> ChunkEvent {
     }
 }
 
-/// `setBlockWithMetadataFromPacket(x, y, z, id, meta)`: stored, the height map follows, the light is checked (a chunk
-/// edge whose neighbour is missing cannot be lit: the check then stops where the world ends). Returns whether the
-/// chunk exists.
+/// `setBlockWithMetadataFromPacket(x, y, z, id, meta)` = `World.setBlockWithMetadata(.., 3)` on the client: the chunk stores the
+/// block (`WorldChunk.setBlockWithMetadataAt`: the server-only callbacks do nothing there), the height map follows through
+/// `updateHeightMap` - which rewrites the sky light of the column (0 from the old height to the new one, then falling off below
+/// it) and re-lights the neighbours - and `checkLight` runs whether or not the block changed. The client never runs
+/// `WorldChunk.tick` (`lightGaps`; only `ServerWorld` does), so this is all the sky light a placed roof gets. Returns whether
+/// the chunk exists.
 pub fn set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
-    if !(0..256).contains(&y) {
+    if !(-30000000..30000000).contains(&x) || !(-30000000..30000000).contains(&z) || !(0..256).contains(&y) {
         return false;
     }
-    let has_sky = world.has_sky_light;
-    let Some(chunk) = world.chunk_mut(x >> 4, z >> 4) else { return false };
-    let (lx, lz) = (x & 15, z & 15);
-    let old = chunk.get_block(lx, y, lz);
-    if old == id && chunk.get_metadata(lx, y, lz) == meta {
-        return true;
+    let (cx, cz) = (x >> 4, z >> 4);
+    if world.chunk(cx, cz).is_none() {
+        // (an `EmptyChunk` stores nothing; `checkLight` then finds its area not loaded)
+        world.check_light(x, y, z);
+        return false;
     }
+    let changed = set_block_in_chunk(world, x, y, z, id, meta);
+    world.check_light(x, y, z);
+    if changed && world.track_dirty {
+        world.dirty.push((x, y, z));
+    }
+    true
+}
+
+/// `WorldChunk.setBlockWithMetadataAt` as the client runs it (`isMultiplayer`: no `beforeRemoved` / `onRemoved` / `onAdded`).
+fn set_block_in_chunk(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
+    let has_sky = world.has_sky_light;
+    let (cx, cz) = (x >> 4, z >> 4);
+    let (lx, lz) = (x & 15, z & 15);
+    let chunk = world.chunk_mut(cx, cz).expect("the chunk exists");
+    let col = (lz << 4 | lx) as usize;
+    if y >= chunk.precipitation_height[col] - 1 {
+        chunk.precipitation_height[col] = -999;
+    }
+    let old_height = chunk.height_map[col];
+    if chunk.get_block(lx, y, lz) == id && chunk.get_metadata(lx, y, lz) == meta {
+        return false;
+    }
+    let mut created = false;
     if chunk.sections[(y >> 4) as usize].is_none() {
         if id == 0 {
-            return true;
+            return false;
         }
         chunk.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
+        created = y >= old_height;
     }
     let s = chunk.sections[(y >> 4) as usize].as_mut().expect("the section exists");
     s.set_block(lx, y & 15, lz, id.clamp(0, 4095));
     s.set_metadata(lx, y & 15, lz, meta & 15);
-    // WorldChunk.updateHeightMap
-    let col = (lz << 4 | lx) as usize;
-    chunk.precipitation_height[col] = -999;
-    let h = chunk.height_map[col];
-    if block::opacity(id) != 0 {
-        if y >= h {
-            chunk.height_map[col] = y + 1;
-        }
-    } else if y == h - 1 {
-        let mut yy = y;
-        let mut nh = 0;
-        while yy > 0 {
-            if block::opacity(chunk.get_block(lx, yy - 1, lz)) != 0 {
-                nh = yy;
-                break;
+    if created {
+        chunk.populate_height_map(has_sky);
+    } else {
+        if block::opacity(id & 4095) > 0 {
+            if y >= old_height {
+                world.update_height_map(cx, cz, lx, y + 1, lz);
             }
-            yy -= 1;
+        } else if y == old_height - 1 {
+            world.update_height_map(cx, cz, lx, y, lz);
         }
-        chunk.height_map[col] = nh;
-    }
-    // the light around the change: only where the neighbourhood is loaded (the checks read up to 16 blocks away)
-    let loaded = |dx: i32, dz: i32| world.chunk((x + dx) >> 4, (z + dz) >> 4).is_some();
-    if loaded(-16, -16) && loaded(16, -16) && loaded(-16, 16) && loaded(16, 16) {
-        let _ = catch_unwind(AssertUnwindSafe(|| world.check_light(x, y, z)));
-    }
-    if world.track_dirty {
-        world.dirty.push((x, y, z));
+        // recheckGap(localX, localZ)
+        let chunk = world.chunk_mut(cx, cz).expect("the chunk exists");
+        chunk.recheck_gap[col] = true;
+        chunk.recheck_gaps = true;
     }
     true
 }
@@ -362,5 +384,300 @@ mod tests {
         let mut p = chunk_packet(&server, 0, 0, true, 65535);
         p.data = p.data.map(|d| d[..100].to_vec());
         assert!(apply_chunk(&mut client, &p).is_err());
+    }
+
+    // ---- P27: the floor under an overhang (a roof placed while connected) ----
+
+    /// 5 x 5 chunks of flat ground: stone below y = 60, a height map and the straight-down sky light (no `lightGaps`).
+    fn flat() -> World {
+        let mut w = World::new(true);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                let mut blocks = vec![0u8; 16 * 16 * 128];
+                for bx in 0..16 {
+                    for bz in 0..16 {
+                        for y in 0..60 {
+                            blocks[bx << 11 | bz << 7 | y] = 1;
+                        }
+                    }
+                }
+                let mut c = Chunk::from_blocks(&blocks, cx, cz, true);
+                c.populate_height_map(true);
+                w.insert_chunk(c);
+            }
+        }
+        w
+    }
+
+    /// The client world a login makes, filled by the chunk packets of `flat()`.
+    fn client_flat() -> World {
+        let server = flat();
+        let mut client = World::new(true);
+        client.empty_for_missing = true;
+        client.is_multiplayer = true;
+        let all: Vec<(i32, i32)> = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z))).collect();
+        apply_chunks(&mut client, &chunks_packet(&server, &all)).unwrap();
+        client
+    }
+
+    /// A player's box: a 5 x 4 roof at `roof_y`, then the back and side walls, then a roof block and a wall block broken.
+    fn box_edits(roof_y: i32) -> Vec<(i32, i32, i32, i32)> {
+        let mut v = Vec::new();
+        for x in 6..=10 {
+            for z in 6..=9 {
+                v.push((x, roof_y, z, 1));
+            }
+        }
+        for y in 60..roof_y {
+            for x in 6..=10 {
+                v.push((x, y, 9, 1));
+            }
+            for z in 6..=8 {
+                v.push((6, y, z, 1));
+                v.push((10, y, z, 1));
+            }
+        }
+        v.push((8, roof_y, 7, 0));
+        v.push((8, 61, 9, 0));
+        v
+    }
+
+    fn same_world(server: &World, client: &World) {
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                let (a, b) = (server.chunk(cx, cz).unwrap(), client.chunk(cx, cz).unwrap());
+                same(a, b);
+                assert_eq!(a.height_map, b.height_map, "height map of chunk {cx} {cz}");
+            }
+        }
+    }
+
+    /// The roof alone: the client's sky light under it is the server's `setBlockWithMetadata` light - 15 minus the distance to the
+    /// open sky - not the 15 the packet left there (the original client never runs `lightGaps`).
+    #[test]
+    fn a_roof_placed_on_the_client_darkens_the_floor_under_it_like_the_server() {
+        let mut server = flat();
+        let mut client = client_flat();
+        for (x, y, z, id) in box_edits(63).into_iter().take(20) {
+            server.set_block_with_metadata(x, y, z, id, 0, 3);
+            set_block(&mut client, x, y, z, id, 0);
+        }
+        same_world(&server, &client);
+        for (x, y, z, want) in [(8, 61, 7, 13), (8, 60, 8, 13), (8, 62, 8, 13), (8, 61, 6, 14), (6, 61, 6, 14), (8, 61, 5, 15), (8, 63, 7, 0), (8, 64, 7, 15)] {
+            assert_eq!(client.get_light(mc_core::world::LightType::Sky, x, y, z), want, "client sky light at {x} {y} {z}");
+            assert_eq!(server.get_light(mc_core::world::LightType::Sky, x, y, z), want, "server sky light at {x} {y} {z}");
+        }
+    }
+
+    /// The whole build in a loaded section (roof at 63) and in a section the roof creates (roof at 70, `populateHeightMap`): the same
+    /// light, blocks and height map as the server's, after every edit.
+    #[test]
+    fn a_built_box_has_the_servers_light_on_the_client() {
+        for roof_y in [63, 70] {
+            let mut server = flat();
+            let mut client = client_flat();
+            for (x, y, z, id) in box_edits(roof_y) {
+                server.set_block_with_metadata(x, y, z, id, 0, 3);
+                set_block(&mut client, x, y, z, id, 0);
+                same_world(&server, &client);
+            }
+        }
+    }
+
+    /// `World.setBlockWithMetadata` checks the light also when the block did not change.
+    #[test]
+    fn an_unchanged_block_still_checks_the_light() {
+        let mut client = client_flat();
+        for (x, y, z, id) in box_edits(63).into_iter().take(20) {
+            set_block(&mut client, x, y, z, id, 0);
+        }
+        client.set_light(mc_core::world::LightType::Sky, 8, 61, 7, 15);
+        assert!(set_block(&mut client, 8, 61, 7, 0, 0));
+        assert_eq!(client.get_light(mc_core::world::LightType::Sky, 8, 61, 7), 13);
+    }
+
+    /// One edit on both worlds (the server's `setBlockWithMetadata`, the client's packet), then the same blocks, light and height map.
+    fn edit(server: &mut World, client: &mut World, (x, y, z, id, meta): (i32, i32, i32, i32, i32)) {
+        server.set_block_with_metadata(x, y, z, id, meta, 3);
+        set_block(client, x, y, z, id, meta);
+        same_world(server, client);
+    }
+
+    fn block_light(w: &World, x: i32, y: i32, z: i32) -> i32 {
+        w.get_light(mc_core::world::LightType::Block, x, y, z)
+    }
+
+    /// Light sources placed and broken (a torch in the box, glowstone in the open, under the roof and in a shaft) leave the client
+    /// with the server's block light after every edit.
+    #[test]
+    fn light_sources_placed_and_broken_light_the_client_like_the_server() {
+        let (mut server, mut client) = (flat(), client_flat());
+        for (x, y, z, id) in box_edits(63).into_iter().take(20) {
+            edit(&mut server, &mut client, (x, y, z, id, 0));
+        }
+        edit(&mut server, &mut client, (8, 60, 7, 50, 5));
+        assert_eq!(block_light(&client, 8, 60, 7), 14);
+        assert_eq!(block_light(&client, 8, 60, 8), 13);
+        assert_eq!(block_light(&client, 8, 60, 9), 12);
+        edit(&mut server, &mut client, (20, 60, 20, 89, 0));
+        assert_eq!(block_light(&client, 20, 60, 20), 15);
+        assert_eq!(block_light(&client, 20, 61, 22), 12);
+        edit(&mut server, &mut client, (8, 61, 8, 89, 0));
+        edit(&mut server, &mut client, (8, 60, 7, 0, 0));
+        assert_eq!(block_light(&client, 8, 60, 7), 13);
+        edit(&mut server, &mut client, (8, 61, 8, 0, 0));
+        assert_eq!(block_light(&client, 8, 61, 8), 0);
+        edit(&mut server, &mut client, (20, 60, 20, 0, 0));
+        assert_eq!(block_light(&client, 20, 61, 22), 0);
+        // a lamp in a shaft: stone dug out, the glowstone put in, the roof of the shaft left
+        for y in [59, 58, 57] {
+            edit(&mut server, &mut client, (30, y, 30, 0, 0));
+        }
+        edit(&mut server, &mut client, (30, 57, 30, 89, 0));
+        edit(&mut server, &mut client, (30, 57, 30, 0, 0));
+    }
+
+    /// Opening a roof, digging down, closing a shaft: the sky light follows the server's after every edit, and the floor is lit again
+    /// when the roof is gone.
+    #[test]
+    fn opening_a_roof_and_digging_light_the_client_like_the_server() {
+        let (mut server, mut client) = (flat(), client_flat());
+        let edits = box_edits(63);
+        for &(x, y, z, id) in &edits {
+            edit(&mut server, &mut client, (x, y, z, id, 0));
+        }
+        // the roof goes, block by block
+        for x in 6..=10 {
+            for z in 6..=9 {
+                edit(&mut server, &mut client, (x, 63, z, 0, 0));
+            }
+        }
+        assert_eq!(client.get_light(mc_core::world::LightType::Sky, 8, 61, 7), 15);
+        // a shaft down to y = 52, a cave to the side of it, the shaft closed at the top again
+        for y in (52..=59).rev() {
+            edit(&mut server, &mut client, (20, y, 20, 0, 0));
+        }
+        for x in 21..=24 {
+            edit(&mut server, &mut client, (x, 53, 20, 0, 0));
+            edit(&mut server, &mut client, (x, 52, 20, 0, 0));
+        }
+        edit(&mut server, &mut client, (20, 59, 20, 1, 0));
+        edit(&mut server, &mut client, (20, 58, 20, 1, 0));
+        edit(&mut server, &mut client, (20, 59, 20, 0, 0));
+        // an overhang built over the open shaft, placed from the top down and then from the side
+        for (x, z) in [(19, 20), (21, 20), (20, 19), (20, 21)] {
+            edit(&mut server, &mut client, (x, 61, z, 1, 0));
+        }
+        edit(&mut server, &mut client, (20, 61, 20, 1, 0));
+    }
+
+    /// `handleWorldChunk` / `handleWorldChunks`: a chunk outside the overworld, or a partial update, starts its border-light checks
+    /// again; a full overworld chunk does not.
+    #[test]
+    fn border_light_checks_restart_for_the_nether_and_partial_updates() {
+        let server = server_world();
+        let mut overworld = World::new(true);
+        apply_chunk(&mut overworld, &chunk_packet(&server, 0, 0, true, 65535)).unwrap();
+        assert_eq!(overworld.chunk(0, 0).unwrap().next_border_light_check, 4096);
+        apply_chunk(&mut overworld, &chunk_packet(&server, 0, 0, false, 65535)).unwrap();
+        assert_eq!(overworld.chunk(0, 0).unwrap().next_border_light_check, 0);
+        apply_chunks(&mut overworld, &chunks_packet(&server, &[(1, 1)])).unwrap();
+        assert_eq!(overworld.chunk(1, 1).unwrap().next_border_light_check, 4096);
+        let mut nether = World::new(true);
+        nether.dimension = -1;
+        apply_chunks(&mut nether, &chunks_packet(&server, &[(1, 1)])).unwrap();
+        assert_eq!(nether.chunk(1, 1).unwrap().next_border_light_check, 0);
+        apply_chunk(&mut nether, &chunk_packet(&server, 0, 0, true, 65535)).unwrap();
+        assert_eq!(nether.chunk(0, 0).unwrap().next_border_light_check, 0);
+    }
+
+    /// `ClientWorld.tickChunks` -> `checkBorderLight`: in the Nether a light source whose light was never propagated (a chunk packet
+    /// that carries no light for it) is found by the per-tick border checks - 8 of a chunk's 4096 columns per visit, at most 10
+    /// chunks a tick - and lit.
+    #[test]
+    fn the_border_light_checks_light_a_source_the_packet_left_dark() {
+        let mut client = World::new(false);
+        client.dimension = -1;
+        client.empty_for_missing = true;
+        client.is_multiplayer = true;
+        let mut c = Chunk::empty(0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..60 {
+                    let s = c.sections[y >> 4].get_or_insert_with(|| Box::new(Section::new((y as i32 >> 4) << 4, false)));
+                    s.set_block(x, y as i32 & 15, z, 87);
+                }
+            }
+        }
+        // a glowstone at (2, 61, 14): light 0 around it, as a packet without light data leaves it
+        let s = c.sections[3].get_or_insert_with(|| Box::new(Section::new(48, false)));
+        s.set_block(2, 13, 14, 89);
+        c.next_border_light_check = 0;
+        client.insert_chunk(c);
+        for (cx, cz) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+            client.insert_chunk(Chunk::empty(cx, cz));
+        }
+        assert_eq!(block_light(&client, 3, 61, 14), 0);
+        let players = [(8.0, 62.0, 8.0)];
+        let mut ticks = 0;
+        while block_light(&client, 3, 61, 14) == 0 && ticks < 20000 {
+            client.client_tick_chunks(&players);
+            ticks += 1;
+        }
+        assert_eq!(block_light(&client, 3, 61, 14), 14, "after {ticks} ticks");
+        // (column 3 + 2 * 16 + 14 * 256 = 3619 is the 453rd visit; the player's own chunk comes round once in 225 chunks / 10 = 23 ticks)
+        assert!((9500..11000).contains(&ticks), "{ticks} ticks");
+    }
+
+    /// `World.purgeTickingChunks`: every tick one `checkLight` at a random cell within 5 blocks of a random player, which in time
+    /// puts right a cell of the client's world that is wrong.
+    #[test]
+    fn the_random_light_check_near_the_player_corrects_a_wrong_cell() {
+        let mut client = client_flat();
+        client.set_light(mc_core::world::LightType::Sky, 8, 62, 8, 3);
+        let players = [(8.5, 62.0, 8.5)];
+        let mut ticks = 0;
+        while client.get_light(mc_core::world::LightType::Sky, 8, 62, 8) != 15 && ticks < 50000 {
+            client.client_tick_chunks(&players);
+            ticks += 1;
+        }
+        assert_eq!(client.get_light(mc_core::world::LightType::Sky, 8, 62, 8), 15, "after {ticks} ticks");
+    }
+
+    /// `WorldChunk.setBlockWithMetadataAt`: the precipitation height of the column is forgotten for a block at or above it - 1.
+    #[test]
+    fn a_block_forgets_the_precipitation_height_at_or_above_it() {
+        let mut client = client_flat();
+        let col = 4 << 4 | 3;
+        client.chunk_mut(0, 0).unwrap().precipitation_height[col] = 64;
+        set_block(&mut client, 3, 62, 4, 1, 0);
+        assert_eq!(client.chunk(0, 0).unwrap().precipitation_height[col], 64);
+        set_block(&mut client, 3, 63, 4, 1, 0);
+        assert_eq!(client.chunk(0, 0).unwrap().precipitation_height[col], -999);
+    }
+
+    /// An unchanged block marks nothing for the renderer (the light check still ran: see above).
+    #[test]
+    fn an_unchanged_block_marks_nothing_dirty() {
+        let mut client = client_flat();
+        client.track_dirty = true;
+        assert!(set_block(&mut client, 8, 61, 7, 0, 0));
+        assert!(client.dirty.is_empty());
+        assert!(set_block(&mut client, 8, 61, 7, 1, 0));
+        assert_eq!(client.dirty, vec![(8, 61, 7)]);
+    }
+
+    /// The random light check picks any of the world's players, not only the first.
+    #[test]
+    fn the_random_light_check_also_serves_the_second_player() {
+        let mut client = client_flat();
+        client.set_light(mc_core::world::LightType::Sky, 8, 62, 8, 3);
+        let players = [(200.0, 62.0, 200.0), (8.5, 62.0, 8.5)];
+        let mut ticks = 0;
+        while client.get_light(mc_core::world::LightType::Sky, 8, 62, 8) != 15 && ticks < 80000 {
+            client.client_tick_chunks(&players);
+            ticks += 1;
+        }
+        assert_eq!(client.get_light(mc_core::world::LightType::Sky, 8, 62, 8), 15, "after {ticks} ticks");
     }
 }
