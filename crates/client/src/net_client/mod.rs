@@ -1633,6 +1633,17 @@ mod tests {
         }
     }
 
+    /// [`run`] for a client that reads three server ticks at once (a slow frame, a busy socket): the respawn packet of a dimension change and
+    /// the chunk packets of the ticks after it reach the client in one read.
+    fn run_lagging(server: &mut mc_server::integrated::IntegratedServer, c: &mut MiniClient, n: usize) {
+        for _ in 0..n {
+            server.step();
+            server.step();
+            server.step();
+            c.tick();
+        }
+    }
+
     /// The player's feet cell in the overworld.
     fn feet(server: &mut mc_server::integrated::IntegratedServer) -> (i32, i32, i32) {
         use mc_core::entity::Entity;
@@ -1702,9 +1713,9 @@ mod tests {
         assert_eq!(c.world.dimension, 0);
         // the second visit
         teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
-        run(&mut server, &mut c, 120);
+        run_lagging(&mut server, &mut c, 120);
         assert_eq!(c.dimension, -1, "the second visit reached the Nether ({:?})", c.respawns);
-        run(&mut server, &mut c, 40);
+        run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the saved Nether chunks landed in the Nether's world");
         assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
     }
@@ -1738,9 +1749,9 @@ mod tests {
         server.step();
         let t = server.host.server.net().ticks + 1;
         server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
-        run(&mut server, &mut c, 60);
+        run_lagging(&mut server, &mut c, 60);
         assert_eq!(c.dimension, 1, "the player reached the End ({:?})", c.respawns);
-        run(&mut server, &mut c, 40);
+        run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the End's chunks landed in the End's world");
         assert_eq!(c.world.dimension, 1);
         // the exit portal: a platform of portal blocks under the player in the End
@@ -1750,10 +1761,10 @@ mod tests {
             _ => panic!("the player is in the End"),
         });
         portal(&mut server, 1, ex, ey, ez);
-        run(&mut server, &mut c, 100);
+        run_lagging(&mut server, &mut c, 100);
         assert!(c.credits, "game event 4 opened the credits");
         assert_eq!(c.dimension, 0, "the answer to the credits brought the player home ({:?})", c.respawns);
-        run(&mut server, &mut c, 40);
+        run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed in the new overworld");
         assert_eq!(c.world.dimension, 0);
         // dies in the End: the death screen's Respawn is `ClientStatus 1`
@@ -1764,13 +1775,13 @@ mod tests {
         server.step();
         let t = server.host.server.net().ticks + 1;
         server.host.server.teleport_player_at(0, t, px as f64 + 0.5, py as f64, pz as f64 + 0.5, 0.0, 0.0);
-        run(&mut server, &mut c, 60);
+        run_lagging(&mut server, &mut c, 60);
         assert_eq!(c.dimension, 1);
         let t = server.host.server.net().ticks + 1;
         assert!(server.host.server.damage_player_at(0, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
-        run(&mut server, &mut c, 10);
+        run_lagging(&mut server, &mut c, 10);
         c.remote.send_respawn();
-        run(&mut server, &mut c, 60);
+        run_lagging(&mut server, &mut c, 60);
         assert_eq!(c.dimension, 0, "the respawn put the player in the overworld ({:?})", c.respawns);
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed after the respawn");
         assert_eq!(c.world.dimension, 0);
