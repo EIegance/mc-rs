@@ -257,9 +257,6 @@ pub struct Game {
     last_eased_pitch: f32,
     /// `options.viewDistance` as of the last tick (a new world's renderer needs it).
     view_distance: i32,
-    /// `InputClientPlayerEntity.portalTime` / `lastPortalTime`: the purple overlay and the wobble of the camera.
-    portal_time: f32,
-    last_portal_time: f32,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
@@ -464,8 +461,6 @@ impl Game {
             last_eased_yaw: 0.0,
             last_eased_pitch: 0.0,
             view_distance: ctx.options.view_distance,
-            portal_time: 0.0,
-            last_portal_time: 0.0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             remote: None,
@@ -822,6 +817,14 @@ impl Game {
     pub fn set_scene_night_vision(&mut self, duration: Option<i32>) {
         if let Some(d) = duration {
             self.player.borrow_mut().effects = vec![(16, 0, d, false)];
+        }
+    }
+
+    /// `portal=<f>` of a viewed scene: `portalTime` and `lastPortalTime` pinned (the partial tick does not matter then).
+    pub fn set_scene_portal(&mut self, portal: Option<f32>) {
+        if let Some(f) = portal {
+            self.walk.portal_time = f;
+            self.walk.last_portal_time = f;
         }
     }
 
@@ -1653,15 +1656,13 @@ impl Game {
         if ctx.options.view_bobbing {
             self.apply_view_bobbing(partial);
         }
-        let portal = self.last_portal_time + (self.portal_time - self.last_portal_time) * partial;
+        let portal = self.walk.last_portal_time + (self.walk.portal_time - self.walk.last_portal_time) * partial;
         if portal > 0.0 {
-            let speed = if self.body.as_ref().is_some_and(|b| b.living.has_effect(9)) { 7.0f32 } else { 20.0f32 };
-            let mut var6 = 5.0f32 / (portal * portal + 5.0) - portal * 0.04;
-            var6 *= var6;
-            let t = (self.render_ticks as f32 + partial) * speed;
+            let nausea = self.body.as_ref().is_some_and(|b| b.living.has_effect(mc_core::world::effects::NAUSEA));
+            let (t, scale) = portal_wobble(portal, self.render_ticks as f32, partial, nausea);
             unsafe {
                 gl::Rotatef(t, 0.0, 1.0, 1.0);
-                gl::Scalef(1.0 / var6, 1.0, 1.0);
+                gl::Scalef(scale, 1.0, 1.0);
                 gl::Rotatef(-t, 0.0, 1.0, 1.0);
             }
         }
@@ -2538,11 +2539,7 @@ impl Game {
     /// `GameGui.renderPortalOverlay`: the nether portal's sprite over the whole screen, more opaque the longer the body has stood in
     /// a portal.
     fn render_portal_overlay(&self, ctx: &mut Ctx, mut portal_time: f32, width: i32, height: i32) {
-        if portal_time < 1.0 {
-            portal_time *= portal_time;
-            portal_time *= portal_time;
-            portal_time = portal_time * 0.8 + 0.2;
-        }
+        portal_time = portal_overlay_alpha(portal_time);
         unsafe {
             gl::Disable(gl::ALPHA_TEST);
             gl::Disable(gl::DEPTH_TEST);
@@ -2804,8 +2801,10 @@ impl Game {
         if pumpkin {
             self.render_pumpkin_overlay(ctx, width, height);
         }
-        let portal = self.last_portal_time + (self.portal_time - self.last_portal_time) * partial;
-        if portal > 0.0 {
+        // (`GameGui.render`: not while the nausea of a potion is on - its own swirl is the picture then)
+        let portal = self.walk.last_portal_time + (self.walk.portal_time - self.walk.last_portal_time) * partial;
+        let nauseous = self.body.as_ref().is_some_and(|b| b.living.has_effect(mc_core::world::effects::NAUSEA));
+        if portal_overlay_shown(portal, nauseous) {
             self.render_portal_overlay(ctx, portal, width, height);
         }
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
@@ -3239,6 +3238,31 @@ pub(crate) fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> i32 {
         b = q8(fb);
     }
     (0xff000000u32 as i32) | (r << 16) | (g << 8) | b
+}
+
+/// `GameRenderer.setupCamera`'s swirl of a body in a portal (`f` = the interpolated `portalTime`, above 0): the angle
+/// `(ticks + partial) * 20` (7 with nausea) of the rotation about (0, 1, 1) and the scale `1 / f1` along x, with
+/// `f1 = (5 / (f*f + 5) - f * 0.04)^2`.
+pub fn portal_wobble(portal: f32, ticks: f32, partial: f32, nausea: bool) -> (f32, f32) {
+    let speed = if nausea { 7.0f32 } else { 20.0f32 };
+    let mut var6 = 5.0f32 / (portal * portal + 5.0f32) - portal * 0.04f32;
+    var6 *= var6;
+    ((ticks + partial) * speed, 1.0f32 / var6)
+}
+
+/// `GameGui.render`: the overlay is drawn when `!hasStatusEffect(NAUSEA)` and the interpolated `portalTime` is above 0.
+pub fn portal_overlay_shown(portal: f32, nausea: bool) -> bool {
+    !nausea && portal > 0.0f32
+}
+
+/// `GameGui.renderPortalOverlay`'s alpha: `f^4 * 0.8 + 0.2` below 1, else `f`.
+pub fn portal_overlay_alpha(mut portal_time: f32) -> f32 {
+    if portal_time < 1.0f32 {
+        portal_time *= portal_time;
+        portal_time *= portal_time;
+        portal_time = portal_time * 0.8f32 + 0.2f32;
+    }
+    portal_time
 }
 
 #[cfg(test)]

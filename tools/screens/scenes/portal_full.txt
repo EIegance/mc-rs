@@ -1,0 +1,16 @@
+# Q8: the purple portal overlay (portalTime 1.0, full) and the swirl of the camera, animated sprites pinned at tick 7
+world=ents
+seed=1
+time=6000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+opt.fancyGraphics=false
+anim=7
+portal=1.0
+hotbar=1:1:0:0
+hotbarsel=0
