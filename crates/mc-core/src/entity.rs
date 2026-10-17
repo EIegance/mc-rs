@@ -530,6 +530,8 @@ pub struct XpOrbEntity {
     /// Where the igniter was when last seen (vanilla keeps the entity object: a player gone from the world stays
     /// where it was).
     pub igniter_pos: (f64, f64, f64),
+    /// The igniter's `getEyeHeight()` (the server's player: 1.62; a client's players differ, see `OrbPlayer`).
+    pub igniter_eye: f32,
     pub last_target_tick: i32,
     pub random: mc_jvm::JavaRandom,
 }
@@ -542,7 +544,7 @@ impl XpOrbEntity {
         base.set_size(0.5, 0.5);
         base.eye_height = base.height / 2.0;
         base.set_position(x, y, z);
-        Self { base, render_ticks: 0, age: 0, pickup_delay: 0, health: 5, xp, igniter: None, igniter_pos: (0.0, 0.0, 0.0), last_target_tick: 0, random: mc_jvm::JavaRandom::new(seed) }
+        Self { base, render_ticks: 0, age: 0, pickup_delay: 0, health: 5, xp, igniter: None, igniter_pos: (0.0, 0.0, 0.0), igniter_eye: 1.62f32, last_target_tick: 0, random: mc_jvm::JavaRandom::new(seed) }
     }
 
     /// `ExperienceOrbEntity.roundSize(xp)`: the largest orb value not above it (`dropXp` splits by it).

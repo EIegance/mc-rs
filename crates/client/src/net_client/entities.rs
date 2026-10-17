@@ -578,10 +578,9 @@ impl Entities {
                 new.pickup_delay = old.pickup_delay;
             }
             // (an orb's value is in its spawn packet, not in its data: the rebuild keeps it)
+            // (and everything its own tick runs on: velocity, Random, the player it is drawn to)
             if let (Entity::XpOrb(new), Entity::XpOrb(old)) = (&mut e, &r.entity) {
-                new.xp = old.xp;
-                new.age = old.age;
-                new.render_ticks = old.render_ticks;
+                *new = old.clone();
             }
             r.entity = e;
             r.hidden = r.kind == "item" && !r.data.contains_key(&10);
@@ -914,7 +913,19 @@ impl Entities {
         let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
         let kv: BTreeMap<String, String> = [("xp".to_string(), xp.to_string())].into_iter().collect();
         let s = spec(id, "xporb", (x, y, z), &kv, &[]);
-        if let Some(e) = self.build(&s) {
+        if let Some(mut e) = self.build(&s) {
+            if let Entity::XpOrb(o) = &mut e {
+                // new ExperienceOrbEntity(world, x, y, z, xp): its own Random, and the yaw and the velocity from Math.random (the client's
+                // own draws; the server's packets 28 / 31 / 34 set the orb right); `networkId = packet.id`
+                o.random = mc_jvm::JavaRandom::new(self.scratch.entity_randoms);
+                self.scratch.entity_randoms += 1;
+                let m = &mut self.scratch.math_random;
+                o.base.yaw = (m.next_double() * 360.0) as f32;
+                o.base.velocity_x = ((m.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+                o.base.velocity_y = ((m.next_double() * 0.2) as f32 * 2.0f32) as f64;
+                o.base.velocity_z = ((m.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+                o.base.network_id = id;
+            }
             self.insert(id, "xporb", "", e, (pos.0, pos.1, pos.2), 0);
         }
     }
@@ -1181,7 +1192,8 @@ impl Entities {
             }
             self.tick_entity(world, id, &boxes, &mut particles);
             // a bobber that removed itself (1200 ticks in the ground, the void) is gone from the world
-            if self.map.get(&id).is_some_and(|r| matches!(&r.entity, Entity::Bobber(b) if b.base.removed)) {
+            // (an orb that is 6000 ticks old removes itself too)
+            if self.map.get(&id).is_some_and(|r| matches!(&r.entity, Entity::Bobber(b) if b.base.removed) || matches!(&r.entity, Entity::XpOrb(o) if o.base.removed)) {
                 self.remove(id);
             }
         }
@@ -1265,12 +1277,30 @@ impl Entities {
         }
     }
 
+    /// `World.players` of the client: the local player first, then the others (their eye heights: `ClientPlayerEntity` 0.12,
+    /// `RemoteClientPlayerEntity` 1.82).
+    fn orb_players(&self) -> Vec<mc_core::world::OrbPlayer> {
+        let own = self.own_id.zip(self.own_pos).map(|(id, p)| mc_core::world::OrbPlayer { id: id as u64, pos: (p.0, p.1, p.2), eye: p.3 });
+        let others = self.map.values().filter_map(|r| match &r.entity {
+            Entity::Player(p) => Some(mc_core::world::OrbPlayer { id: r.id as u64, pos: (p.base.x, p.base.y, p.base.z), eye: 1.82f32 }),
+            _ => None,
+        });
+        own.into_iter().chain(others).collect()
+    }
+
     /// `Entity.tick` of what the table holds: the interpolation of `LivingEntity.mobTick` and the limbs, the swing, the hurt and death
     /// timers; a minecart eases to the packet's place; a boat has its own tick.
     fn tick_body(&mut self, world: &mut World, r: &mut RemoteEntity, rider: Option<u64>, particles: &mut Vec<ClientParticle>) {
         if let Entity::Crystal(c) = &mut r.entity {
             // EnderCrystalEntity.tick
             world.crystal_client_tick(c);
+            return;
+        }
+        if let Entity::XpOrb(o) = &mut r.entity {
+            // ExperienceOrbEntity.tick: gravity, the pull to the nearest player within 8, the move and the friction (the pickup is the server's)
+            let players = self.orb_players();
+            let out = world.client_orb_tick(o, &players);
+            self.sounds.extend(out);
             return;
         }
         if let Entity::Boat(b) = &mut r.entity {
@@ -2435,5 +2465,295 @@ mod tests {
             }
         }
         panic!("the bobber was never removed");
+    }
+
+    fn orb_of(e: &Entities, id: i32) -> &mc_core::entity::XpOrbEntity {
+        let Entity::XpOrb(o) = &e.map[&id].entity else { unreachable!() };
+        o
+    }
+
+    /// The velocity of an orb in the air after one `ExperienceOrbEntity.tick` with the player at `player` (eye height `eye`) already its
+    /// target: gravity, the pull, the 0.98 drag - written out from the original, in its order.
+    fn orb_air_tick(orb: (f64, f64, f64), player: Option<((f64, f64, f64), f32)>, v: (f64, f64, f64)) -> (f64, f64, f64) {
+        let mut v = v;
+        v.1 -= 0.03f32 as f64;
+        if let Some((p, eye)) = player {
+            let r = 8.0f64;
+            let (dx, dy, dz) = ((p.0 - orb.0) / r, (p.1 + eye as f64 - orb.1) / r, (p.2 - orb.2) / r);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            let mut pull = 1.0 - d;
+            if pull > 0.0 {
+                pull *= pull;
+                v.0 += dx / d * pull * 0.1;
+                v.1 += dy / d * pull * 0.1;
+                v.2 += dz / d * pull * 0.1;
+            }
+        }
+        let f = 0.98f32 as f64;
+        (v.0 * f, v.1 * f, v.2 * f)
+    }
+
+    /// The report (playtest): the orbs of a thrown bottle sat still between the server's packets. A remote orb falls on gravity 0.03 with
+    /// the 0.98 drag on the client's own tick; a velocity packet (28) sets its velocity, a move packet (31) sets its place at once and
+    /// leaves the velocity be.
+    #[test]
+    fn a_remote_orb_falls_on_gravity_and_drag_between_the_servers_packets() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.add_orb(7, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(7, (0, 0, 0));
+        let (mut y, mut vy) = (orb_of(&e, 7).base.y, 0.0f64);
+        for k in 1..=5 {
+            e.tick(&mut w);
+            vy -= 0.03f32 as f64;
+            y += vy;
+            vy *= 0.98f32 as f64;
+            let o = orb_of(&e, 7);
+            assert_eq!(o.base.velocity_y, vy, "tick {k}");
+            assert!((o.base.y - y).abs() < 1e-9, "tick {k}: y {} expected {y}", o.base.y);
+            assert_eq!((o.base.velocity_x, o.base.velocity_z), (0.0, 0.0), "tick {k}");
+            assert_eq!((o.age, o.render_ticks), (k, k), "tick {k}");
+        }
+        // 31: the place at once (not eased), the velocity kept
+        e.moved(&mut w, 7, (32, 0, 0), None);
+        let o = orb_of(&e, 7);
+        assert_eq!((o.base.x, o.base.y), (9.0, 20.0));
+        assert_eq!(o.base.velocity_y, vy);
+        e.tick(&mut w);
+        let o = orb_of(&e, 7);
+        let expected = orb_air_tick((9.0, 20.0, 8.0), None, (0.0, vy, 0.0));
+        assert!((o.base.y - (20.0 + vy - 0.03f32 as f64)).abs() < 1e-9, "the next tick goes on from the packet's place: {}", o.base.y);
+        assert_eq!(o.base.velocity_y, expected.1);
+        // 28 again: the velocity is set, not added
+        e.velocity(7, (800, 0, -800));
+        assert_eq!((orb_of(&e, 7).base.velocity_x, orb_of(&e, 7).base.velocity_z), (0.1, -0.1));
+    }
+
+    /// The spawn packet (26) builds `new ExperienceOrbEntity(world, x, y, z, xp)`: 0.5 wide, the value, `networkId = packet.id`, a random
+    /// yaw and a velocity of up to 0.2 sideways and 0.4 up from `Math.random`.
+    #[test]
+    fn a_spawned_orb_has_the_constructors_size_and_velocity() {
+        let mut e = Entities::new();
+        e.add_orb(12, (8 * 32, 20 * 32, 8 * 32), 37);
+        let o = orb_of(&e, 12);
+        assert_eq!((o.xp, o.base.network_id, o.base.width, o.base.height), (37, 12, 0.5, 0.5));
+        assert!(o.base.velocity_x.abs() <= 0.2 && o.base.velocity_z.abs() <= 0.2 && (0.0..=0.4).contains(&o.base.velocity_y));
+        assert!((0.0..360.0).contains(&o.base.yaw));
+        // the draws, in the constructor's order, from the client's Math.random (here the scratch world's, seeded 0)
+        let mut m = mc_jvm::JavaRandom::new(0);
+        let yaw = (m.next_double() * 360.0) as f32;
+        let vx = ((m.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+        let vy = ((m.next_double() * 0.2) as f32 * 2.0f32) as f64;
+        let vz = ((m.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
+        assert_eq!((o.base.yaw, o.base.velocity_x, o.base.velocity_y, o.base.velocity_z), (yaw, vx, vy, vz));
+    }
+
+    /// A data packet rebuilds the entity from its scene line; the orb keeps everything its own tick runs on.
+    #[test]
+    fn a_data_packet_keeps_the_orbs_state() {
+        let mut e = Entities::new();
+        e.add_orb(7, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(7, (800, 0, 0));
+        if let Some(RemoteEntity { entity: Entity::XpOrb(o), .. }) = e.map.get_mut(&7) {
+            o.age = 9;
+            o.igniter = Some(4);
+        }
+        e.data(7, &Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(0)), dirty: true })]));
+        let o = orb_of(&e, 7);
+        assert_eq!((o.xp, o.age, o.igniter, o.base.velocity_x, o.base.network_id), (3, 9, Some(4), 0.1, 7));
+    }
+
+    /// `Entity.changeDimension` is the server's: a client's orb in a nether portal or an end portal stays where it is (the
+    /// server's packets move or remove it).
+    #[test]
+    fn a_remote_orb_in_a_portal_stays_on_the_client() {
+        for portal in [90, 119] {
+            let mut w = world();
+            floor(&mut w);
+            for x in 6..10 {
+                for y in 4..7 {
+                    for z in 6..10 {
+                        w.set_block_with_metadata(x, y, z, portal, 0, 0);
+                    }
+                }
+            }
+            let mut e = Entities::new();
+            e.add_orb(7, (8 * 32, 5 * 32, 8 * 32), 3);
+            e.velocity(7, (0, 0, 0));
+            for k in 0..6 {
+                e.tick(&mut w);
+                assert!(e.map.contains_key(&7) && !orb_of(&e, 7).base.removed, "block {portal}, tick {k}");
+            }
+        }
+    }
+
+    /// The pull: within 8 blocks of a player the orb accelerates to the player's eye (`getEyeHeight`: 0.12 for the local player, 1.82 for
+    /// a remote one) by `(1 - d)^2 * 0.1`; the first search is made at once for a network id of 99 (`lastTargetUpdateTick < renderTicks - 20 +
+    /// networkId % 100`).
+    #[test]
+    fn a_remote_orb_is_pulled_to_the_local_and_to_a_remote_player() {
+        let mut w = world();
+        floor(&mut w);
+        // the local player
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 20.0, 11.0, 0.12));
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(99, (0, 0, 0));
+        e.tick(&mut w);
+        let o = orb_of(&e, 99);
+        let expected = orb_air_tick((8.0, 20.0, 8.0), Some(((8.0, 20.0, 11.0), 0.12)), (0.0, 0.0, 0.0));
+        assert!(expected.2 > 0.0);
+        assert_eq!((o.base.velocity_x, o.base.velocity_y, o.base.velocity_z), expected);
+        assert_eq!(o.igniter, Some(1));
+        // a remote player (it ticks after the orb: the orb's id is lower)
+        let mut e = Entities::new();
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(99, (0, 0, 0));
+        e.add_player(100, "Other", (8 * 32, 20 * 32, 11 * 32), 0, 0, 0, &None);
+        let pos = {
+            let b = e.map[&100].entity.base();
+            (b.x, b.y, b.z)
+        };
+        e.tick(&mut w);
+        let o = orb_of(&e, 99);
+        let expected = orb_air_tick((8.0, 20.0, 8.0), Some((pos, 1.82f32)), (0.0, 0.0, 0.0));
+        assert!(expected.2 > 0.0 && expected.1 > orb_air_tick((8.0, 20.0, 8.0), Some((pos, 0.12f32)), (0.0, 0.0, 0.0)).1);
+        assert_eq!((o.base.velocity_x, o.base.velocity_y, o.base.velocity_z), expected);
+        assert_eq!(o.igniter, Some(100));
+    }
+
+    /// A player at 8 blocks or more is no target (`squaredDistance < range * range`); one a little nearer is; the nearer of two wins.
+    #[test]
+    fn a_remote_orb_ignores_a_player_beyond_eight_blocks() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 20.0, 16.0, 0.12));
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(99, (0, 0, 0));
+        // (the first tick: the orb has not fallen away from the exact distance yet)
+        e.tick(&mut w);
+        let o = orb_of(&e, 99);
+        assert_eq!(o.igniter, None);
+        assert_eq!((o.base.velocity_x, o.base.velocity_z), (0.0, 0.0), "exactly 8 blocks away: no pull");
+        // 7.96875 blocks: pulled
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 20.0, 8.0 + 7.96875, 0.12));
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.velocity(99, (0, 0, 0));
+        e.tick(&mut w);
+        let o = orb_of(&e, 99);
+        assert_eq!(o.igniter, Some(1));
+        assert!(o.base.velocity_z > 0.0);
+        // two players: the nearer one (the local player is 5 away, the remote one 3)
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 20.0, 13.0, 0.12));
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.add_player(100, "Other", (8 * 32, 20 * 32, 5 * 32), 0, 0, 0, &None);
+        e.tick(&mut w);
+        assert_eq!(orb_of(&e, 99).igniter, Some(100));
+        // at equal distances the first player of the list stays (`var14 < var9`): the local player
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 20.0, 13.0, 0.12));
+        e.add_orb(99, (8 * 32, 20 * 32, 8 * 32), 3);
+        e.add_player(100, "Other", (8 * 32, 20 * 32, 3 * 32), 0, 0, 0, &None);
+        e.tick(&mut w);
+        assert_eq!(orb_of(&e, 99).igniter, Some(1));
+    }
+
+    /// The target is looked up again only every `20 - networkId % 100` ticks: with a network id of 7 the first search is in the 15th tick
+    /// (`0 < renderTicks - 13`), and before it the orb falls straight.
+    #[test]
+    fn a_remote_orb_searches_for_its_player_on_the_originals_schedule() {
+        let mut w = world();
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        e.own_pos = Some((8.0, 37.0, 11.0, 0.12));
+        e.add_orb(7, (8 * 32, 40 * 32, 8 * 32), 3);
+        e.velocity(7, (0, 0, 0));
+        let mut first = None;
+        for k in 1..=20 {
+            e.tick(&mut w);
+            if first.is_none() && orb_of(&e, 7).base.velocity_z != 0.0 {
+                first = Some(k);
+            }
+        }
+        assert_eq!(first, Some(15));
+    }
+
+    /// On the ground: the box stops (the vertical velocity is lost), the friction of the block below (stone 0.6 * 0.98) slows it, and
+    /// the ground bounce turns the (zero) vertical velocity.
+    #[test]
+    fn a_remote_orb_on_the_ground_slides_with_the_blocks_friction() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        // (y 4.25: the 0.5 box rests on the floor, whose top is at 4)
+        e.add_orb(7, (8 * 32, 136, 8 * 32), 3);
+        e.velocity(7, (800, 0, 0));
+        e.tick(&mut w);
+        let o = orb_of(&e, 7);
+        assert!(o.base.on_ground);
+        let f = (0.6f32 * 0.98f32) as f64;
+        assert_eq!(o.base.velocity_x, 0.1 * f);
+        assert_eq!(o.base.velocity_y, 0.0);
+        assert!((o.base.x - 8.1).abs() < 1e-9);
+        e.tick(&mut w);
+        assert_eq!(orb_of(&e, 7).base.velocity_x, 0.1 * f * f);
+    }
+
+    /// In lava (`getMaterial == LAVA`): up with 0.2, the sideways velocity from two draws of the orb's own Random each, then the pitch of
+    /// the fizz (`2.0 + nextFloat() * 0.4`), which the client plays itself; the draws come in the original's order.
+    #[test]
+    fn a_remote_orb_in_lava_bounces_and_fizzes_with_its_own_random() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 5..12 {
+            for y in 4..7 {
+                for z in 5..12 {
+                    w.set_block_with_metadata(x, y, z, 11, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        e.add_orb(7, (8 * 32, 5 * 32, 8 * 32), 3);
+        e.velocity(7, (0, 0, 0));
+        if let Some(RemoteEntity { entity: Entity::XpOrb(o), .. }) = e.map.get_mut(&7) {
+            o.random = mc_jvm::JavaRandom::new(1234);
+        }
+        e.tick(&mut w);
+        let mut r = mc_jvm::JavaRandom::new(1234);
+        let vx = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
+        let vz = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
+        let pitch = 2.0f32 + r.next_float() * 0.4f32;
+        let o = orb_of(&e, 7);
+        let f = 0.98f32 as f64;
+        assert_eq!((o.base.velocity_x, o.base.velocity_z), (vx * f, vz * f));
+        assert_eq!(o.base.velocity_y, 0.2f32 as f64 * f);
+        let fizz: Vec<_> = e.sounds.iter().filter(|s| s.name == "random.fizz").collect();
+        assert_eq!(fizz.len(), 1, "{:?}", e.sounds);
+        assert_eq!((fizz[0].volume, fizz[0].pitch), (0.4f32, pitch));
+    }
+
+    /// `age >= 6000` removes the orb on the client too (`ExperienceOrbEntity.tick` has no `isMultiplayer` branch); the table drops it.
+    #[test]
+    fn a_remote_orb_removes_itself_at_age_6000() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        e.add_orb(7, (8 * 32, 136, 8 * 32), 3);
+        if let Some(RemoteEntity { entity: Entity::XpOrb(o), .. }) = e.map.get_mut(&7) {
+            o.age = 5998;
+        }
+        e.tick(&mut w);
+        assert!(e.map.contains_key(&7), "age 5999: still there");
+        e.tick(&mut w);
+        assert!(!e.map.contains_key(&7), "age 6000: gone");
     }
 }
