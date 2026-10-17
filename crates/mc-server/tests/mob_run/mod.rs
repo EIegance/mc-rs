@@ -116,6 +116,17 @@ pub fn run(file: &str, opts: Opts) {
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
     }
+    // the identity hashes of the attribute instances of the entities the probe saw (the order of a HashSet of attributes): the
+    // first record of an entity id counts
+    {
+        let mut seen = std::collections::HashSet::new();
+        for r in run.records.iter().filter(|r| r.op == "attrhash") {
+            let nid = r.v(0).i();
+            if seen.insert(nid) {
+                run.server.net().attr_hashes.insert(nid, (r.v(1).i(), r.v(2).i()));
+            }
+        }
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }

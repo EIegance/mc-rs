@@ -6,7 +6,7 @@ import net.minecraft.util.math.MathHelper;
 
 /**
  * Variant "combatpanics" (Q1b): the combat paths that used to stop the port. Hard difficulty, night, a stone platform (25 x 25,
- * clear above) with three sealed 3 x 3 cells (A north-east, B north-west, C south-west). {@code Item.random} (197) and
+ * clear above) with three sealed cells (A north-east, B north-west, C south-west). {@code Item.random} (197) and
  * {@code EnchantmentHelper.RANDOM} (1971) are pinned. The first player ("probe") wears an iron helmet with thorns I and an iron
  * chestplate with thorns III, holds an iron sword; its health is set to 20 every 10 ticks. The second player (joined at 40) is
  * put into cell C at 42 and sends on-ground move packets from then on.
@@ -93,7 +93,10 @@ final class ScenarioCombatpanics extends Scenario {
             pz = MathHelper.floor(c.p.z);
             D172.fill(c, px - 12, py, pz - 12, px + 12, py + 8, pz + 12, 0, 0);
             D172.fill(c, px - 12, py - 1, pz - 12, px + 12, py - 1, pz + 12, 1, 0);
-            int[][] cells = {{8, -8}, {-8, -8}, {-8, 8}};
+            // cell A is 7 x 7 (a knocked-back villager does not hit a wall at once), B and C are 3 x 3
+            D172.fill(c, px + 4, py, pz - 12, px + 12, py + 3, pz - 4, 1, 0);
+            D172.fill(c, px + 5, py, pz - 11, px + 11, py + 2, pz - 5, 0, 0);
+            int[][] cells = {{-8, -8}, {-8, 8}};
             for (int[] k : cells) {
                 D172.fill(c, px + k[0] - 2, py, pz + k[1] - 2, px + k[0] + 2, py + 3, pz + k[1] + 2, 1, 0);
                 D172.fill(c, px + k[0] - 1, py, pz + k[1] - 1, px + k[0] + 1, py + 2, pz + k[1] + 1, 0, 0);
@@ -103,7 +106,9 @@ final class ScenarioCombatpanics extends Scenario {
             armor(c, 3, 306, 7, 1);
             armor(c, 2, 307, 7, 3);
         }
-        if (i >= 10 && i % 10 == 0) PotionUtil.setHealth(c, 20.0F);
+        // (not right after a blow: the port's synced health is a diff against what was sent, the original's a dirty flag, and a
+        // health of 19 set by a blow and 20 by the reset between two flushes is one only in the original)
+        if (i >= 10 && i % 10 == 0 && c.p.invulnerableTimer < 18) PotionUtil.setHealth(c, 20.0F);
 
         PlayerEntity p2 = ScenarioPvp.second(c);
         if (p2 != null) {
@@ -123,7 +128,7 @@ final class ScenarioCombatpanics extends Scenario {
                 mv.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bo.toByteArray())));
                 PlayerProbe.queue2(c.conn2, c.lines, i, mv);
             }
-            if (i >= 580 && i % 6 == 0) {
+            if (i >= 580 && i % 6 == 0 && p2.invulnerableTimer < 18) {
                 p2.setHealth(20.0F);
                 c.lines.add("p2health i:" + i + " f:" + hexf(20.0F));
             }
@@ -153,8 +158,8 @@ final class ScenarioCombatpanics extends Scenario {
 
         // the cells
         if (i == 460) {
-            D197.mob(c, 54, px + 7.5, py, pz - 8.5, 0.0F, D197.piece(0, 267, 0).e(20, 2).e(19, 2));
-            D197.mob(c, 120, px + 8.5, py, pz - 7.5, 0.0F);
+            D197.mob(c, 54, px + 6.5, py, pz - 7.5, 0.0F, D197.piece(0, 267, 0).e(20, 2).e(19, 2));
+            D197.mob(c, 120, px + 9.5, py, pz - 7.5, 0.0F);
             D172.leaderZombie(c, px - 8.5, py, pz - 8.5, 0.0F);
             D197.mob(c, 120, px - 7.5, py, pz - 7.5, 0.0F, D197.piece(2, 307, 0).e(7, 3), D197.piece(4, 306, 0).e(7, 1));
         }

@@ -457,7 +457,10 @@ impl Net {
             // WolfEntity.initAttributes: the speed's setBase comes before the health's
             v.push(("generic.movementSpeed", speed));
         }
-        if (health != 20.0 || l.is_wolf || !l.health_mods.is_empty()) && !v.iter().any(|x| x.0 == "generic.maxHealth") {
+        // (a base the kind set in its constructor is inserted there; a maximum health that only has a modifier - a leader zombie's,
+        // added by `initialize` - is inserted after the constructor's work, so after the speed)
+        let health_set_by_kind = health != 20.0 || l.is_wolf;
+        if health_set_by_kind && !v.iter().any(|x| x.0 == "generic.maxHealth") {
             v.push(("generic.maxHealth", health));
         }
         if speed != 0.7f32 as f64 && l.ai_enabled || speed != 0.1f32 as f64 && !l.ai_enabled {
@@ -472,6 +475,9 @@ impl Net {
             if let Some(e) = v.iter_mut().find(|x| x.0 == "generic.movementSpeed") {
                 e.1 = if speed != 0.7f32 as f64 { speed } else { 0.1f32 as f64 };
             }
+        }
+        if !health_set_by_kind && !l.health_mods.is_empty() {
+            v.push(("generic.maxHealth", health));
         }
         self.identity_order(nid, v)
     }
