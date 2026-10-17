@@ -40,6 +40,7 @@ mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
+mod potion_gui;
 mod keys;
 mod lan_screen;
 mod lang;

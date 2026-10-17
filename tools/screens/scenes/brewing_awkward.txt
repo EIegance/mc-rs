@@ -1,0 +1,16 @@
+# Q7: potions without effects as a brewing stand makes them in the survival inventory: the water bottle (0), awkward (16), thick (32), mundane (8192
+# and 64), splash ones (16400, 16416, 16384) and the drinkable ones with the 8192 bit (8208, 8224): damage values the creative tab does not list
+# must still show the liquid colour of a potion without effects (water blue) and their bottle. (Potions with effects glint on the wall clock, which
+# a scene does not pin: those are in the unit tests of crates/client/src/potion_gui.rs.)
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+inventory=200:45
+invitems=9:373:1:0,10:373:1:16,11:373:1:32,12:373:1:8192,13:373:1:64,14:373:1:16400,15:373:1:16416,16:373:1:8208,17:373:1:8224,18:373:1:16384

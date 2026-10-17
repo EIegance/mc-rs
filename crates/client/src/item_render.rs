@@ -81,6 +81,10 @@ pub fn has_enchantment_glint(stack: &ItemStack) -> bool {
 
 /// The GUI data of a stack: the exact entry, else the item at metadata 0 (stacks the table has never seen).
 pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
+    // a potion's name, tooltip, colour and glint follow from its damage value, whatever a brewing stand made of it
+    if stack.id == 373 {
+        return Some(crate::potion_gui::of(stack));
+    }
     let idx = item_index();
     idx.get(&(stack.id, stack.metadata, book_enchantment(stack)))
         .or_else(|| idx.get(&(stack.id, stack.metadata, None)))
