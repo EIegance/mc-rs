@@ -13,6 +13,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R27 | P27 landed 8762e4bd: block-change packets now run setBlockWithMetadataAt (updateHeightMap + checkLight always) + ClientWorld.tickChunks light checks; client light == server light in tests. Recheck in play; scene overhang_floor to add | S-M | Sonnet | landed |
 | R28 | P5 dropped (user 2026-10-17: the stutter was the old sandbox single-player, gone with the integrated server) | | | dropped |
 | R29-R35 | landed 2026-10-17: 1.7 sandbox deleted 253bc52c; P13b a9219fd7 (bobber / dying mob portals, oracles portalents2 + endtransfer2); S2 d070e360 (client-only sounds silenced: orb fizz, pickup pop, rod cast, fireball splash; open: piston block-event sound leak); Q7 cae649c3 (potion names / tint / sprite by damage); Q3+Q4 ebc33a14 (block-change packets drop block entities, chest pairing, chest / ender chest / beacon lid ticks, packets 130/132); Q1 + Q2 30643d28 (wolf vs any mob, cave spider poison on mobs, Fire Aspect; dimension change: chunk packets after respawn, credits -> ClientStatus 1, empty chunk for missing). All verify OK + screens 188/188 | | | landed |
+| R36-R48 | landed 2026-10-17 08:30-13:30 UTC (all verify OK + screens 188-202/202): Q6 signs 89b58d50; Q1b combat panics (thorns, monster Fire Aspect; oracle combatpanics), Q8 portal timer / overlay, Q5 piston head + Q16 respawn 24e38a82; carried dimension tracking given to a pigman (panic) fixed 2efb4c92; Q9 own riding pose + horse jump bar, Q13 squid jitter, Q17 name tags, Q10 own invisibility + Q12 bobber bubbles, Q20 vanilla entity culling + launcher slider 01c0c5a7; Q22 server list ping + mc_serve ping answers, Q13b creeper fuse + Q21 ctrl sprint + Q23 red diagnostics off 87785cd9; Q24 shooterless fireball (oracle firelone) d309108c; S2b piston sound + item hover af9514cb. Not bugs: Q14 chat counts match, Q15 redstone has no place sound in vanilla | | | landed |
+| R49 | Q24b: shooterless wither skull + deflected fireball + other projectile panics | S | Sonnet | running |
+| R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
 ## Playtest 3 (2026-10-17; user + a tester; `.gib/Playtest 3 notes/`: "mc-rs Playtest 5 server ....md", "10-16-26.md")
@@ -23,25 +26,25 @@ Build used is unknown: items marked (recheck) were fixed today before or during 
 | Q2 | landed 30643d28 (vanilla-client server crash NOT reproduced: needs a log; End-death client panic site not found, made vanilla-safe). Was: **CRASH dimensions**: vanilla client changing dimension on the Rust server crashes the server; Rust client after a dimension change floats stuck in unloaded chunks (/kill fixes); End exit portal -> ghost state (others see you frozen) until relog (vanilla clients go back fine); dying in the End crashes the client (`world.rs:1221` chunk 2,2 not loaded) | M | Sonnet | integrated + mc_serve, both clients |
 | Q3 | landed ebc33a14. Was: Block-entity ghosts on the client: broken chest / trapped chest re-renders when a block is placed in its cell (until relog); ender chest never derenders; grids of chests + trapped chests -> ghost chests; enchanting table book stays; broken end portal blocks stay | M | Sonnet | block-entity render cache not cleared ("perf optimizations"?) |
 | Q4 | landed ebc33a14. Was: No chest lid animation on a server (block event 54) | S | Haiku | |
-| Q1b | **CRASH server**: a zombie / pigman hurt by a player's Thorns on hard panics (`monster_try_damage` needs a MobBase; pigman anger needs the PathMob); a monster's own Fire Aspect / knockback on a mob target panics (command-armed only); two players fighting panics in `wolf_should_attack` | S | Sonnet | q1 note |
-| Q5 | Retracting regular piston head drawn with the sticky texture | S | Haiku | |
-| Q6 | Signs: no editing screen, no text rendering | M | Sonnet | |
+| Q1b | landed b3df6d2c. Was: **CRASH server**: a zombie / pigman hurt by a player's Thorns on hard panics (`monster_try_damage` needs a MobBase; pigman anger needs the PathMob); a monster's own Fire Aspect / knockback on a mob target panics (command-armed only); two players fighting panics in `wolf_should_attack` | S | Sonnet | q1 note |
+| Q5 | landed 24e38a82. Was: Retracting regular piston head drawn with the sticky texture | S | Haiku | |
+| Q6 | landed 89b58d50. Was: Signs: no editing screen, no text rendering | M | Sonnet | |
 | Q7 | landed cae649c3. Was: Brewing: result keeps "Water Bottle" name / texture on the client (awkward potion etc.) | S | Sonnet | slot / metadata update |
-| Q8 | Nether portal: no sounds (ambient, travel), no nausea wobble / overlay in survival | S | Sonnet | |
-| Q9 | Own player in a vehicle in F5 stands (others sit fine); own body does not turn with the horse; no horse jump meter | S-M | Sonnet | |
-| Q10 | Invisibility: own hand / body still drawn (others fine) | S | Haiku | |
+| Q8 | landed 47e33ccd. Was: Nether portal: no sounds (ambient, travel), no nausea wobble / overlay in survival | S | Sonnet | |
+| Q9 | landed 01c0c5a7. Was: Own player in a vehicle in F5 stands (others sit fine); own body does not turn with the horse; no horse jump meter | S-M | Sonnet | |
+| Q10 | landed 01c0c5a7. Was: Invisibility: own hand / body still drawn (others fine) | S | Haiku | |
 | Q11 | (recheck: P6b 5db79c35) blocks placeable inside yourself | | | |
-| Q12 | Particles: fishing bobber in water has no bubble trail; (recheck P24 ebc96524) sprint particles, death smoke timing; splash spread + snowball/egg puffs judged vanilla by P24 -> needs a side-by-side recording | S | Sonnet | |
-| Q13 | Squids jitter on land / spin wildly touching blocks | S | Sonnet | client squid tick |
-| Q14 | Chat: vanilla shows a longer history when opened | S | Haiku | GuiNewChat line counts |
-| Q15 | Sounds: placing redstone dust silent; XP pickup still too high-pitched | S | Haiku | |
-| Q16 | Respawn button needs two clicks (first respawns, menu stays) | S | Haiku | |
-| Q17 | Names do not render on named entities (name tags) | S | Sonnet | |
+| Q12 | bobber bubbles landed 01c0c5a7; rest recheck. Was: Particles: fishing bobber in water has no bubble trail; (recheck P24 ebc96524) sprint particles, death smoke timing; splash spread + snowball/egg puffs judged vanilla by P24 -> needs a side-by-side recording | S | Sonnet | |
+| Q13 | landed 01c0c5a7. Was: Squids jitter on land / spin wildly touching blocks | S | Sonnet | client squid tick |
+| Q14 | not reproduced (counts match vanilla; send a screenshot). Was: Chat: vanilla shows a longer history when opened | S | Haiku | GuiNewChat line counts |
+| Q15 | redstone: vanilla has no place sound; XP pitch: recheck. Was: Sounds: placing redstone dust silent; XP pickup still too high-pitched | S | Haiku | |
+| Q16 | landed 24e38a82. Was: Respawn button needs two clicks (first respawns, menu stays) | S | Haiku | |
+| Q17 | landed 01c0c5a7. Was: Names do not render on named entities (name tags) | S | Sonnet | |
 | Q19 | PERF: Rust client generally slower than vanilla (later) | L | Opus | |
-| Q20 | Entity render distance larger than vanilla: match vanilla; launcher slider for the current longer distance (extension) | S | Sonnet | |
-| Q21 | Launcher option: ctrl to sprint (extension) | S | Haiku | |
-| Q22 | Server list ping (multiplayer screen MOTD / players: packet 254 / 255) | S-M | Sonnet | |
-| Q23 | Phase out the red debug messages the Rust client prints on screen (dimension change etc.) | S | Haiku | |
+| Q20 | landed 01c0c5a7. Was: Entity render distance larger than vanilla: match vanilla; launcher slider for the current longer distance (extension) | S | Sonnet | |
+| Q21 | landed 87785cd9. Was: Launcher option: ctrl to sprint (extension) | S | Haiku | |
+| Q22 | landed 87785cd9. Was: Server list ping (multiplayer screen MOTD / players: packet 254 / 255) | S-M | Sonnet | |
+| Q23 | landed 87785cd9. Was: Phase out the red debug messages the Rust client prints on screen (dimension change etc.) | S | Haiku | |
 
 ## Playtest 2026-10-16 (user; listed, not started; P17+ from `.gib/Playtest 2 notes/8-15-26.md`)
 | # | Item | Size | Model | Notes |
