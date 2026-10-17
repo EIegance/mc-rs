@@ -108,6 +108,7 @@ mod horse_inv;
 pub mod maps;
 pub use maps::{MapData, MapDecoration, MapFrame, MapHolder};
 pub use horse_inv::is_horse_armor;
+pub use orbs::OrbPlayer;
 pub use vehicles::is_rail;
 
 /// `LightType`.

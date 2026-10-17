@@ -8,6 +8,15 @@ use super::*;
 use crate::entity::{Entity, PlayerEntity, XpOrbEntity};
 use crate::math_helper::floor_d;
 
+/// A player a client knows (`World.players` of the client: its own and the remote ones, in that order): the id, where it is and
+/// `getEyeHeight()` (0.12 for the local player, 1.82 for a `RemoteClientPlayerEntity`).
+#[derive(Clone, Copy, Debug)]
+pub struct OrbPlayer {
+    pub id: u64,
+    pub pos: (f64, f64, f64),
+    pub eye: f32,
+}
+
 impl World {
     /// What `Entity.move` did to an orb on the way (as `item_move_after`): true when its tick ends (the end portal).
     pub(super) fn orb_move_after(&mut self, o: &mut XpOrbEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
@@ -18,6 +27,10 @@ impl World {
                 continue;
             }
             if op == crate::entity::HazardOp::EndPortal {
+                // (`Entity.changeDimension` is `!world.isClient`: a client's orb stays where it is until the server's packet)
+                if self.remote_mob_move {
+                    continue;
+                }
                 // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): in the End the orb goes to the overworld's spawn,
                 // elsewhere to the End (the rest of this object's tick is thrown away)
                 self.queue_end_portal_change(Entity::XpOrb(o.clone()));
@@ -33,8 +46,28 @@ impl World {
         false
     }
 
-    /// `ExperienceOrbEntity.tick`.
+    /// `ExperienceOrbEntity.tick` on a client for an orb the server told about (packet 26): the same method as the server runs - there
+    /// is no `isMultiplayer` branch in it - over the client's players, with the sounds it plays itself returned (`Entity.playSound` on a
+    /// `ClientWorld` plays them locally). No dimension change (that is the server's), no block reacts to it (`remote_mob_move`); the
+    /// pickup is `onPlayerCollision`'s `!isMultiplayer` branch, the server's. The server's position packets set the orb right.
+    pub fn client_orb_tick(&mut self, o: &mut XpOrbEntity, players: &[OrbPlayer]) -> Vec<super::client_mobs::ClientSound> {
+        let remote = self.remote_mob_move;
+        self.remote_mob_move = true;
+        // (the portal step of `Entity.baseTick` is the server's)
+        self.portal_resume = true;
+        self.orb_tick_in(o, Some(players));
+        self.remote_mob_move = remote;
+        self.pending_transfers.clear();
+        std::mem::take(&mut self.remote_sounds)
+    }
+
+    /// `ExperienceOrbEntity.tick` on the server.
     pub(super) fn orb_tick(&mut self, o: &mut XpOrbEntity) {
+        self.orb_tick_in(o, None);
+    }
+
+    /// `ExperienceOrbEntity.tick`; `players` are the client's players (None: the server's, looked up in the entity map).
+    fn orb_tick_in(&mut self, o: &mut XpOrbEntity, players: Option<&[OrbPlayer]>) {
         let (lx, lz) = (o.base.x, o.base.z);
         if self.small_base_tick(&mut o.base, &mut o.health) {
             // Entity.changeDimension: the orb as it is now goes over, this one is removed
@@ -61,21 +94,27 @@ impl World {
         if o.last_target_tick < o.render_ticks - 20 + o.base.network_id % 100 {
             let keep = match o.igniter {
                 Some(id) => {
-                    let (px, py, pz) = self.igniter_position(o, id);
+                    let (px, py, pz) = self.orb_igniter_position(o, id, players);
                     let (dx, dy, dz) = (px - o.base.x, py - o.base.y, pz - o.base.z);
                     dx * dx + dy * dy + dz * dz <= range * range
                 }
                 None => false,
             };
             if !keep {
-                o.igniter = self.nearest_player(o.base.x, o.base.y, o.base.z, range);
+                o.igniter = match players {
+                    None => self.nearest_player(o.base.x, o.base.y, o.base.z, range),
+                    Some(ps) => Self::nearest_of(ps, o.base.x, o.base.y, o.base.z, range),
+                };
             }
             o.last_target_tick = o.render_ticks;
         }
         if let Some(id) = o.igniter {
-            let (px, py, pz) = self.igniter_position(o, id);
+            let (px, py, pz) = self.orb_igniter_position(o, id, players);
+            if let Some(p) = players.and_then(|ps| ps.iter().find(|p| p.id == id)) {
+                o.igniter_eye = p.eye;
+            }
             let dx = (px - o.base.x) / range;
-            let dy = (py + 1.62f32 as f64 - o.base.y) / range;
+            let dy = (py + o.igniter_eye as f64 - o.base.y) / range;
             let dz = (pz - o.base.z) / range;
             let d = (dx * dx + dy * dy + dz * dz).sqrt();
             let mut pull = 1.0 - d;
@@ -115,7 +154,39 @@ impl World {
     /// `Entity.playSound(name, volume, pitch)` of an orb: `World.playSound(entity, ...)`, heard by every player.
     fn orb_sound(&mut self, o: &XpOrbEntity, name: &'static str, volume: f32, pitch: f32) {
         let (x, y, z) = (o.base.x, o.base.y - o.base.eye_height as f64, o.base.z);
+        if self.remote_mob_move {
+            self.remote_sounds.push(super::client_mobs::ClientSound { name, pos: (x, y, z), volume, pitch });
+            return;
+        }
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
+    }
+
+    /// The igniter's position on the client: where the player table has it now, or where it was last seen.
+    fn orb_igniter_position(&self, o: &mut XpOrbEntity, id: u64, players: Option<&[OrbPlayer]>) -> (f64, f64, f64) {
+        match players {
+            None => self.igniter_position(o, id),
+            Some(ps) => {
+                if let Some(p) = ps.iter().find(|p| p.id == id) {
+                    o.igniter_pos = p.pos;
+                }
+                o.igniter_pos
+            }
+        }
+    }
+
+    /// `World.getNearestPlayer(x, y, z, range)` over the client's players.
+    fn nearest_of(players: &[OrbPlayer], x: f64, y: f64, z: f64, range: f64) -> Option<u64> {
+        let mut best = -1.0f64;
+        let mut found = None;
+        for p in players {
+            let (dx, dy, dz) = (p.pos.0 - x, p.pos.1 - y, p.pos.2 - z);
+            let d = dx * dx + dy * dy + dz * dz;
+            if (range < 0.0 || d < range * range) && (best == -1.0 || d < best) {
+                best = d;
+                found = Some(p.id);
+            }
+        }
+        found
     }
 
     /// The igniter's position: the player's now, or where it was last seen.

@@ -1,0 +1,23 @@
+"""Hand-picked mutants of the client orb tick (mutgen only picked test lines)."""
+MUTS = [
+    ('crates/client/src/net_client/entities.rs', '                *new = old.clone();', '                // (mutant: deleted)'),
+    ('crates/client/src/net_client/entities.rs', '                o.base.network_id = id;', '                // (mutant: deleted)'),
+    ('crates/client/src/net_client/entities.rs', '                o.base.velocity_y = ((m.next_double() * 0.2) as f32 * 2.0f32) as f64;', '                o.base.velocity_y = ((m.next_double() * 0.2) as f32 * 1.0f32) as f64;'),
+    ('crates/client/src/net_client/entities.rs', '            let players = self.orb_players();\n            let out = world.client_orb_tick(o, &players);', '            let players = Vec::new();\n            let out = world.client_orb_tick(o, &players);'),
+    ('crates/client/src/net_client/entities.rs', '            self.sounds.extend(out);\n            return;\n        }\n        if let Entity::Boat', '            let _ = out;\n            return;\n        }\n        if let Entity::Boat'),
+    ('crates/client/src/net_client/entities.rs', 'pos: (p.base.x, p.base.y, p.base.z), eye: 1.82f32 }', 'pos: (p.base.x, p.base.y, p.base.z), eye: 1.62f32 }'),
+    ('crates/client/src/net_client/entities.rs', 'own.into_iter().chain(others).collect()', 'others.chain(own).collect()'),
+    ('crates/client/src/net_client/entities.rs', 'matches!(&r.entity, Entity::XpOrb(o) if o.base.removed)', 'matches!(&r.entity, Entity::XpOrb(o) if !o.base.removed)'),
+    ('crates/mc-core/src/world/orbs.rs', '        self.portal_resume = true;\n        self.orb_tick_in(o, Some(players));', '        self.orb_tick_in(o, Some(players));'),
+    ('crates/mc-core/src/world/orbs.rs', '                if self.remote_mob_move {\n                    continue;\n                }', '                if !self.remote_mob_move {\n                    continue;\n                }'),
+    ('crates/mc-core/src/world/orbs.rs', '        self.remote_mob_move = true;\n        // (the portal', '        // (the portal'),
+    ('crates/mc-core/src/world/orbs.rs', '        if self.remote_mob_move {\n            self.remote_sounds.push', '        if !self.remote_mob_move {\n            self.remote_sounds.push'),
+    ('crates/mc-core/src/world/orbs.rs', '            let dy = (py + o.igniter_eye as f64 - o.base.y) / range;', '            let dy = (py - o.base.y) / range;'),
+    ('crates/mc-core/src/world/orbs.rs', '                o.igniter_eye = p.eye;', '                // (mutant: deleted)'),
+    ('crates/mc-core/src/world/orbs.rs', '            if (range < 0.0 || d < range * range) && (best == -1.0 || d < best) {\n                best = d;\n                found = Some(p.id);', '            if (range < 0.0 || d <= range * range) && (best == -1.0 || d < best) {\n                best = d;\n                found = Some(p.id);'),
+    ('crates/mc-core/src/world/orbs.rs', '            if (range < 0.0 || d < range * range) && (best == -1.0 || d < best) {\n                best = d;\n                found = Some(p.id);', '            if (range < 0.0 || d < range * range) && (best == -1.0 || d > best) {\n                best = d;\n                found = Some(p.id);'),
+    ('crates/mc-core/src/world/orbs.rs', '                if let Some(p) = ps.iter().find(|p| p.id == id) {\n                    o.igniter_pos = p.pos;', '                if let Some(p) = ps.iter().find(|p| p.id != id) {\n                    o.igniter_pos = p.pos;'),
+    ('crates/mc-core/src/world/orbs.rs', '                    Some(ps) => Self::nearest_of(ps, o.base.x, o.base.y, o.base.z, range),', '                    Some(ps) => Self::nearest_of(ps, o.base.x, o.base.y + 1.0, o.base.z, range),'),
+    ('crates/mc-core/src/world/orbs.rs', '        self.pending_transfers.clear();\n        std::mem::take(&mut self.remote_sounds)', '        self.pending_transfers.clear();\n        Vec::new()'),
+    ('crates/mc-core/src/world/orbs.rs', '            let dy = (py + o.igniter_eye as f64 - o.base.y) / range;', '            let dy = (py + o.igniter_eye as f64 - o.base.y) / (range + 1.0);'),
+]
