@@ -56,6 +56,15 @@ pub fn run_nether(golden: &str, ticks_expected: usize, expect_log: &[&str], hook
 
 /// [`run_nether`] for a world of seed `seed`, with `spawn_monsters` as server.properties had it.
 pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> (usize, usize) {
+    run_nether_inner(golden, seed, spawn_monsters, ticks_expected, expect_log, true, hook)
+}
+
+/// [`run_nether`] for a scenario in which the player never leaves the overworld (nobody is in the Nether).
+pub fn run_nether_stay(golden: &str, ticks_expected: usize, expect_log: &[&str], hook: TickHook) -> usize {
+    run_nether_inner(golden, 3, false, ticks_expected, expect_log, false, hook).0
+}
+
+fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expected: usize, expect_log: &[&str], needs_nether: bool, hook: TickHook) -> (usize, usize) {
     let mut run = start_seeded(golden, seed);
     run.server.world.spawn_animals = true;
     run.server.world.spawn_monsters = spawn_monsters;
@@ -65,6 +74,10 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
     run.server.world.item_random = Some(mc_jvm::JavaRandom::new(item_seed));
     let nether_random = run.records.iter().find(|r| r.op == "netherrandom").expect("netherrandom").v(0).l();
     run.server.enable_nether(seed, nether_random, TICK_LCG, TICK_SOUND_COOLDOWN);
+    // the identity hashes of horses' jump strength attributes (`horsehash i:nid i:hash`)
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
@@ -316,6 +329,6 @@ pub fn run_nether_world(golden: &str, seed: i64, spawn_monsters: bool, ticks_exp
     let log = run.server.with_nether(|w| w.portal_log.clone());
     eprintln!("portal forcer: the Nether {:?}, the overworld {:?}", log, run.server.world.portal_log);
     assert_eq!(log, expect_log, "the PortalForcer's paths in the Nether");
-    assert!(in_nether > 40, "the player spent {in_nether} ticks in the Nether");
+    assert!(!needs_nether || in_nether > 40, "the player spent {in_nether} ticks in the Nether");
     (total, in_nether)
 }

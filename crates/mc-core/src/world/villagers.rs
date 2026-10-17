@@ -176,7 +176,8 @@ impl World {
                 true
             }
             Goal::StayIndoors { door, x, y } => {
-                if self.ambient_darkness < 4 && !self.is_raining() {
+                // (`(!isSunny() || isRaining()) && !dimension.noSky`: the Nether and the End draw nothing here)
+                if (self.ambient_darkness < 4 && !self.is_raining()) || !self.has_sky_light {
                     return false;
                 }
                 if l.random.next_int_bounded(50) != 0 {

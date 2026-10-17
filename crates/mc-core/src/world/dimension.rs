@@ -172,6 +172,7 @@ impl World {
         self.portal_resume = true;
         match e {
             Entity::PathMob(m) => self.animal_tick(m),
+            Entity::Bat(b) => self.bat_tick(b),
             Entity::Item(i) => self.item_tick(i),
             Entity::Thrown(t) => self.thrown_tick(t),
             Entity::Arrow(a) => self.arrow_tick(a),
@@ -179,7 +180,7 @@ impl World {
             Entity::Boat(b) => self.boat_tick(b),
             Entity::Minecart(m) => self.minecart_tick(m),
             Entity::Firework(f) => self.firework_tick(f),
-            _ => unreachable!("only mobs, items, throwables, arrows, orbs, vehicles and rockets are carried over"),
+            _ => unreachable!("only mobs, bats, items, throwables, arrows, orbs, vehicles and rockets are carried over"),
         }
         self.portal_resume = false;
     }

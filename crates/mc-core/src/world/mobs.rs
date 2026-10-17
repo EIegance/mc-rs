@@ -118,7 +118,16 @@ impl World {
         if b.roosting != r0 {
             b.roost_version += 1;
         }
-        assert!(b.base.pending_dimension.is_none(), "a bat changing dimension is not ported");
+        self.portal_resume = false;
+        if let Some(to) = b.base.pending_dimension.take() {
+            // Entity.baseTick's portal step: Entity.changeDimension(to) (as a mob's in `animal_tick`): the bat as it is now goes over,
+            // the rest of its tick is run by `resume_after_portal` in the destination
+            let mut old = b.clone();
+            old.base.dimension = to;
+            self.pending_transfers.push((Entity::Bat(old), to));
+            b.base.removed = true;
+            return;
+        }
         // MobEntity.baseTick: the ambient sound
         if b.living.is_alive(&b.base) {
             let delay = b.mob.ambient_sound_delay;
@@ -164,6 +173,17 @@ impl World {
             b.base.y = floor_d(b.base.y) as f64 + 1.0 - b.base.height as f64;
         } else {
             b.base.velocity_y *= 0.6f32 as f64;
+        }
+        if let Some(to) = b.base.pending_dimension.take() {
+            // Entity.changeDimension(1) from the end portal block it touched in its move: the bat as it is now goes over
+            let mut old = b.clone();
+            if let Some((base, living)) = self.end_portal_snapshot.take() {
+                (old.base, old.living) = (base, living);
+            }
+            old.base.dimension = to;
+            old.base.pending_dimension = None;
+            self.pending_transfers.push((Entity::Bat(old), to));
+            b.base.removed = true;
         }
     }
 
