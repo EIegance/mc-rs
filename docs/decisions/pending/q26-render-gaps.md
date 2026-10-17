@@ -26,5 +26,5 @@ The masks hid different things from the brief's list; the findings (`crates/clie
 state. Treating `bright` as a per-entity parameter of every renderer: only `LivingEntityRenderer` and `WolfRenderer` read `getBrightness`.
 
 **Evidence.** `screens.py all`: 221/221 SCREENS OK (new goldens: occl_zoo, occl_zoo2, occl_zoo_open recaptured with `endseed`, sign_rows_a/b/c);
-unit tests `entity_render::tests` (shake draws and reseed, brightness, converting angle); `remote.py clippy`: CLIPPY OK. Mutants: tests/mutants/Q26_render_gaps.py.
+unit tests `entity_render::tests` (shake draws and reseed, brightness, converting angle); `remote.py clippy`: CLIPPY OK. Mutants: tests/mutants/Q26_render_gaps.py, 10 of 10 killed (oracle VM).
 Left: `PrimedTntRenderer` brightness; the spawner-display and GUI callers keep brightness 1 (their `View.brightness` is the constant 1).
