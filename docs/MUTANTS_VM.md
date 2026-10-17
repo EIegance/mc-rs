@@ -547,3 +547,49 @@ Hand-written mutants in these files (not mutgen): D229 (6), D233 (4), D234 (5).
 - Harness: `mutate.py --testpar` never passed its baseline (testpar's summary line always contains `failed; build`); fixed (the check now applies to the cargo path only).
 - Goldens: the Oracle VM had no goldens for 148 suites (captured now; `worldnight` is not deterministic there, as before) and 9 stale ones (recaptured: naturaljockey,
   farmland, namedkill, adventure, wolves, protect, spawnernbt, skeleton, survival). The client test `game::usage::tests::a_sandbox_throw_follows_the_original` fails on the Linux VM (not looked into).
+
+## B2 mutation campaign (Oracle VM, 2026-10-17)
+
+Mutants: `tests/mutants/B2_<module>.py`, whole-file `mutgen --files --max 50` (flipped comparisons, literals +1, deleted statements, `true`/`false`, swapped `&&`/`||`). Run with
+`remote.py mutate FILE --test mc-server/oracle_X ...` on the Oracle VM; both VMs were at 90-95 % disk (other agents' target dirs), so `-n 1 --force-disk`
+(first runs `-n 2`). Kills = `FAILED` only; the baseline of each run passed. 33 goldens were missing on the VM (captured and promoted: combatpanics, fireaspect,
+walk, wolfkinds, wolfmobs, integrated*, ...; `worldsoak`/`worldstormsoak` are B2 part 1's and were left out).
+
+| Module | Tests | Killed / mutants | Survivors |
+|---|---|---|---|
+| world/nether_mobs.rs | netherblaze/ghast/magma/wither/fortress, pigmen, witherfight, dragonhits, crystalhits, projhit, projgone, dragonskull, enddragonmobs, firelone | 28 / 50 | 22, below |
+| world/wither.rs | netherwither, witherbuild, witherfight, projhit, projgone, dragonskull, dragonhits | 37 / 50 | 13, below |
+| world/combat.rs | attack, pvp, combatpanics, fireaspect, thorns*, zombieattack, skeletonkill, namedkill, wolfbite, protect, armed, mobnamed, death, breed, shear, trade, ocelot, eggbaby | run in flight at the end of the session: see `tests/mutants/B2_combat.py`, report `B2_combat-20261017-161313` on the VM | - |
+| pets, walk, server tracker / netio, client chunks / entities | (mutant lists generated, not run) | - | - |
+
+New tests that kill survivors: `oracle_fireball2` (`ScenarioFireball2`, suite `worldfireball2`: ghasts in water and lava, fireballs through lava / water rows, small fireballs into the wall in every direction, sprinting
+player punching a large and a small fireball at yaw 30, skulls at difficulty easy on a pig and a falling block), `oracle_witherinv` (`ScenarioWitherinv`: blows on every tick around the end of the 220 ticks of invulnerability),
+`mc-core/tests/explosion_fire.rs` (the flaming flag of a ghast's explosion; the original draws the fire from an unseeded Random, so no golden can hold it).
+Re-run of the nether_mobs survivors with `oracle_fireball2` (22 mutants, first version of the scenario): 7 killed (lava velocity 0.5, splash pitch, fireball in-water flag, lava fire 300,
+small-fireball face 2, small-fireball `&&`, sprint reset). Wither re-run (`oracle_fireball2`, `witherinv`): easy-difficulty skull effect and the `invulnerability > 0` edge killed.
+Not yet re-run (scenario extended afterwards, `tests/mutants/B2_r2.py`, 5 mutants, tests fireball2 + witherinv + mc-core/explosion_fire): second water entry (splash draws), lava box edge `min_z + 0.1`,
+the explosion's fire flag at the call site, the sprint knockback at yaw 30, `damaged` on a falling block hit by a skull.
+
+### nether_mobs.rs survivors, explained
+- 114 delete `update_velocity` in water: equivalent. A ghast calls `moveEntityWithHeading(0, 0)`; `updateVelocity` with zero input does nothing.
+- 138 walk animation speed `4.0` to `4.1`: equivalent on the server (render-only limb swing, never sent).
+- 176 `d2 < 1.0` to `<=`, 493 `>= 180` to `>`, 447 `grown(1.0)` to `1.1`: boundaries (exact equality, or a box 0.1 off) not sampled; left.
+- 249 `charge_ticks > 0` to `>= 0`: needs a ghast whose target is 64 to 100 blocks away (targeted, out of range), outside the loaded area of the scenarios; left (next).
+- 352 splash particle draw deleted, 388 lava box `+ 0.2`, 530 fire flag, 792 knockback: real gaps, scenario extended (see B2_r2, not yet run).
+- 373 `on_fire_timer = 1` in water: equivalent (the next block counts it down to 0 in the same tick).
+- 433 in-ground velocity scaling: unreachable without an NBT-loaded `inGround` fireball (vanilla never sets it in flight).
+- 474 distance sign: needs two targets one above the other on an inclined shot; left (next).
+- 612 `living: false` of a ghost shooter, 698 the shooter's reinsert after a boat hit: need a shooter who left the world / rides the boat; left.
+
+### wither.rs survivors, explained
+- 65 `update_neighbors(.., 1)`: the id passed to the neighbours of the cleared blocks; only matters to a neighbour that reads it (repeater-class blocks); left (next).
+- 130 `head <= 1`, 196 `>= 0.05`, 214 `nid > 1`, 221 `ty - eye`, 227 side head pitch deleted: the side heads' angles are render-only (the client reads them; no packet carries them): equivalent for the server oracle.
+- 350 `bbc >= 0`, 387 `false` in `wither_break_block`: equivalent (a counter at 0 stays non-positive; the else arm is unreachable).
+- 500 magic damage to a bat `bypasses_armor`: equivalent (a bat has no armour). 581 `Bat | Player => true`: unreachable (a bat or player attacker has the `player`/living flags the arm before checks).
+- 526 `damaged` on a falling block: scenario extended (re-run pending, see above).
+
+### combat.rs (partial: 23 of 50 mutants done when the session ended; the run continues on the VM, report `B2_combat-20261017-161313`)
+11 killed, 12 survived so far (no explanation or killer yet; these are the next work):
+- 30 `acting_player_names.push` deleted; 43 `on_fire_timer >= 0`; 89 `crit && dmg >= 0.0`; 105 `set_ender_angry(true)` deleted (attack on an enderman); 136 `Horse && rider` to `||`.
+- 161 attack knockback `/ 180.0f32` to `180.1f32`: like the fireball punch, the player's yaw is 0 in every attack scenario, so the knockback direction is never tested at another yaw. Same fix: turn the player first.
+- 224 a pig's `saddled: true`; 266 `hanging_interact` deleted; 293 villager customer guard `&&` to `||`; 321 `player_drop_item(335)` (a bucket drop, 335 to 336); 332 chicken food id 295 to 296; 338 zombie golden-apple cure guard `==` to `!=`.
