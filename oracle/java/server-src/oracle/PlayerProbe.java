@@ -34,6 +34,8 @@ final class PlayerProbe {
         /** "sent" for the first player's connection, "sent2" ... for others. */
         final String tag;
         PacketHandler listener;
+        /** A scenario that plays a client (ScenarioBlastfly) hears every packet the server sends this connection. */
+        java.util.function.Consumer<Packet> tap;
 
         Fake(List<String> lines, int[] tick) {
             this(lines, tick, "sent");
@@ -48,6 +50,7 @@ final class PlayerProbe {
         @Override public void setListener(PacketHandler l) { listener = l; }
 
         @Override public void send(Packet p) {
+            if (tap != null) tap.accept(p);
             try {
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
                 p.write(new DataOutputStream(bo));
