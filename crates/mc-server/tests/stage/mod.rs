@@ -2,6 +2,7 @@
 //! `fill` records are set at tick 2, `give` / `food` / `armor` at their ticks, the recorded client packets are queued,
 //! and every tick's packets and entity states are compared with the original's (the second player joins at 40).
 
+mod blast;
 mod boatfall;
 mod carts;
 mod combat;
@@ -362,6 +363,7 @@ pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: imp
             assert!(run.server.add_entity_at(Entity::Arrow(a), t));
         }
         carts::apply(&mut run, t);
+        blast::apply(&mut run, t, second);
         combat::apply(&mut run, t);
         boatfall::apply(&mut run, t);
         edge::apply(&mut run, t);
