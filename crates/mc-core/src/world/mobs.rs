@@ -2865,6 +2865,10 @@ impl World {
     fn squid_mob_tick_on(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut crate::entity::SquidState, multiplayer: bool) {
         const PI32: f32 = std::f32::consts::PI;
         const TAU32: f32 = (std::f64::consts::PI * 2.0) as f32;
+        s.last_body_pitch = s.body_pitch;
+        s.last_body_roll = s.body_roll;
+        s.last_tentacle_movement = s.tentacle_movement;
+        s.last_tentacle_rotation = s.tentacle_rotation;
         s.tentacle_movement += s.tentacle_speed;
         if s.tentacle_movement > TAU32 {
             s.tentacle_movement -= TAU32;

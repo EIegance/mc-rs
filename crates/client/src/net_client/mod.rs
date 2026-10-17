@@ -1895,4 +1895,106 @@ mod tests {
         assert!(c.chunk_under_the_body(), "the overworld's chunks landed after the respawn");
         assert_eq!(c.world.dimension, 0);
     }
+
+    // ---- Q13: squids on land and at walls, against the live (integrated) server
+
+    /// A stage near the player: a stone floor one below the feet, air above, a pond (water four deep, surface level with the floor).
+    fn squid_stage(server: &mut mc_server::integrated::IntegratedServer, (px, py, pz): (i32, i32, i32)) {
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            let fill = |w: &mut World, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, id: i32| {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            w.set_block_with_metadata(x, y, z, id, 0, 2);
+                        }
+                    }
+                }
+            };
+            fill(w, px - 2, py - 8, pz + 3, px + 20, py + 10, pz + 24, 0);
+            fill(w, px - 2, py - 8, pz + 3, px + 20, py - 2, pz + 24, 1);
+            fill(w, px - 2, py - 1, pz + 3, px + 20, py - 1, pz + 24, 1);
+            // the pond: x px+10..px+16, z pz+5..pz+11
+            fill(w, px + 10, py - 5, pz + 5, px + 16, py - 1, pz + 11, 9);
+        });
+        server.step();
+    }
+
+    fn squid_ids(server: &mut mc_server::integrated::IntegratedServer) -> Vec<i32> {
+        use mc_core::entity::{Entity, MobKind};
+        server.host.server.world.entity_map.values().filter_map(|e| match e {
+            Entity::PathMob(m) if m.kind == MobKind::Squid => Some(m.base.network_id),
+            _ => None,
+        }).collect()
+    }
+
+    fn add_squid(server: &mut mc_server::integrated::IntegratedServer, x: f64, y: f64, z: f64) -> i32 {
+        use mc_core::entity::{Entity, MobKind};
+        let t = server.host.server.net().ticks + 1;
+        let before = squid_ids(server);
+        let mut m = server.host.server.world.new_animal(MobKind::Squid, x, y, z);
+        mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 90.0, 0.0);
+        assert!(server.host.server.add_entity_at(Entity::PathMob(m), t));
+        server.step();
+        squid_ids(server).into_iter().find(|i| !before.contains(i)).expect("the new squid")
+    }
+
+    /// What the renderer interpolates for the squid with this network id, at a partial tick.
+    fn squid_pose(c: &MiniClient, nid: i32, partial: f32) -> Option<[f32; 3]> {
+        use mc_core::entity::Entity;
+        let Entity::PathMob(m) = &c.remote.entities.map.get(&nid)?.entity else { return None };
+        Some(crate::entity_render::squid_view(m, partial))
+    }
+
+    /// The squid's current pose, as the entity holds it.
+    fn squid_current(c: &MiniClient, nid: i32) -> Option<[f32; 3]> {
+        use mc_core::entity::Entity;
+        let Entity::PathMob(m) = &c.remote.entities.map.get(&nid)?.entity else { return None };
+        Some([m.squid.tentacle_rotation, m.squid.body_pitch, m.squid.body_roll])
+    }
+
+    /// Runs the live server and the client for `ticks` ticks and checks, every tick, that the squid is drawn from the previous tick's pose
+    /// to this one's (partial 0 = the pose the frame before the tick ended on, 1 = the current pose), however many data packets rebuilt
+    /// the entity on the way. Returns the number of data packets the client got and the number of ticks the pose changed.
+    fn squid_draws_between_its_ticks(server: &mut mc_server::integrated::IntegratedServer, c: &mut MiniClient, nid: i32, ticks: usize) -> (u32, usize) {
+        let data_before = c.remote.packets_in.get(&40).copied().unwrap_or(0);
+        let mut last_now = squid_current(c, nid);
+        let mut moved = 0;
+        for t in 0..ticks {
+            run(server, c, 1);
+            let Some(now) = squid_current(c, nid) else { panic!("tick {t}: the squid is gone from the client") };
+            if let Some(last) = last_now {
+                for partial in [0.0f32, 0.3, 0.7, 1.0] {
+                    let want = [0, 1, 2].map(|i| last[i] + (now[i] - last[i]) * partial);
+                    assert_eq!(squid_pose(c, nid, partial).unwrap(), want, "tick {t}, partial {partial}: drawn from {last:?} to {now:?}");
+                }
+                if last != now {
+                    moved += 1;
+                }
+            }
+            last_now = Some(now);
+        }
+        (c.remote.packets_in.get(&40).copied().unwrap_or(0) - data_before, moved)
+    }
+
+    /// Q13: a squid dropped on dry land (its air runs down, so the server sends its data every three ticks) and one swimming along the
+    /// walls and floor of a pond (touching a block flips it between wet and dry): the pose is drawn from the previous tick to this one
+    /// across the data packets that rebuild the entity.
+    #[test]
+    fn a_squid_on_land_and_at_the_walls_of_a_pond_is_drawn_smoothly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let feet_cell = feet(&mut server);
+        squid_stage(&mut server, feet_cell);
+        run(&mut server, &mut c, 10);
+        let (px, py, pz) = feet_cell;
+        let land = add_squid(&mut server, (px + 4) as f64 + 0.5, (py + 2) as f64, (pz + 8) as f64 + 0.5);
+        let pond = add_squid(&mut server, (px + 13) as f64 + 0.5, (py - 3) as f64, (pz + 8) as f64 + 0.5);
+        run(&mut server, &mut c, 3);
+        let (data_packets, moved) = squid_draws_between_its_ticks(&mut server, &mut c, land, 90);
+        assert!(data_packets >= 20, "the squid on land is rebuilt from its data ({data_packets} packets)");
+        assert!(moved > 60, "and its pose moves ({moved} ticks)");
+        let (_, moved) = squid_draws_between_its_ticks(&mut server, &mut c, pond, 160);
+        assert!(moved > 100, "the pond's squid swims ({moved} ticks)");
+    }
 }

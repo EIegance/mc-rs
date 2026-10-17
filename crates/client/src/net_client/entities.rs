@@ -2115,6 +2115,64 @@ mod tests {
         assert!(tentacle >= 0.0);
     }
 
+    /// The squid's animation values the renderer interpolates between: `SquidRenderer.getBob` / `applyRotation` read
+    /// `lastTentacleRotation`, `lastBodyPitch`, `lastBodyRoll` (the previous tick's) and the current ones.
+    fn squid_now(e: &Entities, id: i32) -> [f32; 3] {
+        let (t, p, r) = squid_state(e, id);
+        [t, p, r]
+    }
+
+    fn squid_drawn(e: &Entities, id: i32, partial: f32) -> [f32; 3] {
+        let Entity::PathMob(m) = &e.map[&id].entity else { unreachable!() };
+        crate::entity_render::squid_view(m, partial)
+    }
+
+    /// Q13 (play-test 3: "squids jitter on land and spin wildly"): out of the water a squid's air runs down, so the server sends its
+    /// data every few ticks, and the client rebuilds the entity from each packet. The rebuild forgot the previous tick's pitch, roll and
+    /// tentacle (they were pinned to a scene line's zeros), so for the frames of that tick the squid was drawn between zero and its
+    /// pose - upright to tilted, a roll sweeping from 0 to hundreds of degrees - and snapped back at the next tick. A data packet must change
+    /// nothing in what is drawn: at partial 0 the previous tick's values, at 1 the current, in between the mix.
+    #[test]
+    fn a_data_packet_leaves_a_squids_drawn_pose_alone() {
+        for water in [true, false] {
+            let mut w = world();
+            if water {
+                for x in 0..32 {
+                    for z in 0..32 {
+                        for y in 60..70 {
+                            w.set_block_with_metadata(x, y, z, 9, 0, 2);
+                        }
+                    }
+                }
+            }
+            let mut e = Entities::new();
+            assert!(e.add_mob(5, 94, (16 * 32, 64 * 32, 16 * 32), 0, 0, 0, &None));
+            e.velocity(5, (800, 400, 0));
+            let mut prev: Option<[f32; 3]> = None;
+            let mut checked = 0;
+            for t in 0..90 {
+                if t % 3 == 0 {
+                    // (the air, data 1: it is what changes every tick out of the water)
+                    e.data(5, &entry(1, SyncedValue::Short(300 - t as i16)));
+                }
+                e.tick(&mut w);
+                let now = squid_now(&e, 5);
+                if let Some(last) = prev {
+                    for partial in [0.0f32, 0.25, 0.5, 1.0] {
+                        let want = [0, 1, 2].map(|i| last[i] + (now[i] - last[i]) * partial);
+                        let got = squid_drawn(&e, 5, partial);
+                        assert_eq!(got, want, "water {water}, tick {t}, partial {partial}: drawn {got:?}, between {last:?} and {now:?}");
+                    }
+                    if last != now {
+                        checked += 1;
+                    }
+                }
+                prev = Some(now);
+            }
+            assert!(checked > 40, "the pose moved on {checked} ticks");
+        }
+    }
+
     fn entry(id: i32, value: SyncedValue) -> Option<Vec<Option<SyncedEntry>>> {
         Some(vec![Some(SyncedEntry { type_: 0, id, value: Some(value), dirty: true })])
     }
