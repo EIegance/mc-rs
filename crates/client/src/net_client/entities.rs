@@ -2541,7 +2541,7 @@ mod tests {
         assert!(o.base.velocity_x.abs() <= 0.2 && o.base.velocity_z.abs() <= 0.2 && (0.0..=0.4).contains(&o.base.velocity_y));
         assert!((0.0..360.0).contains(&o.base.yaw));
         // the draws, in the constructor's order, from the client's Math.random (here the scratch world's, seeded 0)
-        let mut m = mc_jvm::JavaRandom::new(0);
+        let m = mc_jvm::JavaRandom::new(0);
         let yaw = (m.next_double() * 360.0) as f32;
         let vx = ((m.next_double() * 0.2f32 as f64 - 0.1f32 as f64) as f32 * 2.0f32) as f64;
         let vy = ((m.next_double() * 0.2) as f32 * 2.0f32) as f64;
@@ -2728,7 +2728,7 @@ mod tests {
             o.random = mc_jvm::JavaRandom::new(1234);
         }
         e.tick(&mut w);
-        let mut r = mc_jvm::JavaRandom::new(1234);
+        let r = mc_jvm::JavaRandom::new(1234);
         let vx = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
         let vz = ((r.next_float() - r.next_float()) * 0.2f32) as f64;
         let pitch = 2.0f32 + r.next_float() * 0.4f32;
