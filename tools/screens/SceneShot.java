@@ -699,6 +699,12 @@ public final class SceneShot extends Minecraft {
             // the frame that follows this tick is the one the Hook captures: draw it into the framebuffer object if the window is too small
             bindCaptureFramebuffer(sw, sh);
         }
+        // endseed=<n>: EndermanRenderer's own Random (`new Random()`, unseeded: an angry enderman's shake draws two gaussians from it per frame)
+        // is `new Random(n)` for the frame that follows this tick; the Rust side starts every frame from the same seed
+        if (scene.getProperty("endseed") != null) {
+            Object er = net.minecraft.client.render.entity.EntityRenderDispatcher.INSTANCE.getRenderer(net.minecraft.entity.living.mob.monster.EndermanEntity.class);
+            Names.field(net.minecraft.client.render.entity.EndermanRenderer.class, "random").set(er, new java.util.Random(Long.parseLong(scene.getProperty("endseed").trim())));
+        }
         pinnedThisFrame = true;
     }
 

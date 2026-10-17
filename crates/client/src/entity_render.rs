@@ -316,8 +316,41 @@ pub const DYE_COLORS: [[f32; 3]; 16] = [
     [0.1, 0.1, 0.1],
 ];
 
+thread_local! {
+    /// `EndermanRenderer.random` (`new Random()`: unseeded in vanilla, so the live game seeds it from the clock) and the seed a scene pins
+    /// it to before every frame (`endseed`; the capture pins the original's the same way before the frame it reads).
+    static ENDERMAN_RANDOM: mc_jvm::JavaRandom = mc_jvm::JavaRandom::new(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64),
+    );
+    static ENDERMAN_SEED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A scene's `endseed=<n>`: `EndermanRenderer.random` starts every frame as `new Random(n)`.
+pub fn pin_enderman_random(seed: i64) {
+    ENDERMAN_SEED.with(|s| s.set(Some(seed)));
+    ENDERMAN_RANDOM.with(|r| r.set_seed(seed));
+}
+
+/// The pinned scene's frame starts: `EndermanRenderer.random` is `new Random(endseed)` again (no `endseed`: it runs on).
+fn restart_enderman_random() {
+    if let Some(seed) = ENDERMAN_SEED.with(|s| s.get()) {
+        ENDERMAN_RANDOM.with(|r| r.set_seed(seed));
+    }
+}
+
+/// `EndermanRenderer.render` of an angry enderman: `dx += random.nextGaussian() * 0.02; dz += random.nextGaussian() * 0.02`.
+fn enderman_shake(d: (f64, f64, f64)) -> (f64, f64, f64) {
+    ENDERMAN_RANDOM.with(|r| {
+        let var10 = 0.02;
+        let dx = d.0 + r.next_gaussian() * var10;
+        let dz = d.2 + r.next_gaussian() * var10;
+        (dx, d.1, dz)
+    })
+}
+
 /// The state the batch of entities needs: `Lighting.turnOn()`, the texture and alpha test on, blending off.
 pub fn begin() {
+    restart_enderman_random();
     lighting::turn_on();
     begin_unlit();
 }
@@ -478,8 +511,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                     (Kind::Chicken { bob: (sin(fp) + 1.0) * fs }, m.age < 0)
                 }
                 MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
-                MobKind::Zombie => (Kind::Zombie, m.zombie_baby),
-                MobKind::ZombiePigman => (Kind::ZombiePigman, m.zombie_baby),
+                MobKind::Zombie => (Kind::Zombie { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
+                MobKind::ZombiePigman => (Kind::ZombiePigman { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::Villager => (Kind::Villager { profession: m.vil.profession }, m.age < 0),
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
@@ -580,6 +613,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             }
             let name = mob_name_info(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
             NAME.with(|n| *n.borrow_mut() = Some(name));
+            // EndermanRenderer.render: an angry enderman shakes (its renderer's own Random, two draws: x then z)
+            let d = if matches!(kind, Kind::Enderman { angry: true, .. }) { enderman_shake(d) } else { d };
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
             // MobRenderer.render: renderRiders draws the lead after the model
             if let Some(h) = m.living.leashed.then_some(m.living.leash_holder).flatten().and_then(|id| (v.holder)(id)) {
@@ -898,11 +933,11 @@ enum Kind {
     Cow,
     Sheep { sheared: bool, color: i32, neck: f32, head: f32 },
     Chicken { bob: f32 },
-    Zombie,
+    Zombie { converting: bool },
     /// `ZombieEntity.isVillager()`; `converting`: `isConverting()` (the body shakes).
     ZombieVillager { converting: bool },
     /// `ZombiePigmanEntity`: a `ZombieEntity` drawn by `ZombieRenderer` with its own texture.
-    ZombiePigman,
+    ZombiePigman { converting: bool },
     Skeleton { wither: bool },
     Creeper { fuse: f32, powered: bool },
     Spider,
@@ -971,9 +1006,9 @@ impl Kind {
             Kind::Cow => "textures/entity/cow/cow.png",
             Kind::Sheep { .. } => "textures/entity/sheep/sheep.png",
             Kind::Chicken { .. } => "textures/entity/chicken.png",
-            Kind::Zombie => "textures/entity/zombie/zombie.png",
+            Kind::Zombie { .. } => "textures/entity/zombie/zombie.png",
             Kind::ZombieVillager { .. } => "textures/entity/zombie/zombie_villager.png",
-            Kind::ZombiePigman => "textures/entity/zombie_pigman.png",
+            Kind::ZombiePigman { .. } => "textures/entity/zombie_pigman.png",
             // VillagerRenderer.getTextureLocation
             Kind::Villager { profession } => match profession {
                 0 => "textures/entity/villager/farmer.png",
@@ -1025,7 +1060,7 @@ impl Kind {
 
     /// The kinds `ZombieRenderer` draws (`UndeadMobRenderer`: armour, held item, helmet).
     fn is_zombie(&self) -> bool {
-        matches!(self, Kind::Zombie | Kind::ZombieVillager { .. } | Kind::ZombiePigman)
+        matches!(self, Kind::Zombie { .. } | Kind::ZombieVillager { .. } | Kind::ZombiePigman { .. })
     }
 }
 
@@ -1260,7 +1295,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Horse(_) => r.horse.render(a, SCALE),
         Kind::Sheep { .. } => r.sheep.render(a, SCALE),
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
-        Kind::Zombie | Kind::ZombiePigman => r.zombie.render(a, SCALE),
+        Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
@@ -1285,7 +1320,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
 
 /// `bindTexture(mob, layer, tickDelta)` and the decoration model's render for one layer, in the normal pass.
 #[allow(clippy::too_many_arguments)]
-fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, eq: &Equip) {
+fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, ticks: f32, bright: f32, entity_bright: f32, eq: &Equip) {
     if armored(k) && draw_armor_layer(ctx, r, k, layer, a, ticks, bright, eq) {
         unsafe {
             gl::Disable(gl::BLEND);
@@ -1304,7 +1339,7 @@ fn draw_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &Anim, 
     match (k, layer) {
         (Kind::Wolf(w), 0) if w.wet => {
             // WolfRenderer.bindTexture: layer 0 while wet - the wild wolf skin shaded by the shake progress
-            let shade = bright * (0.75f32 + w.shake / 2.0f32 * 0.25f32);
+            let shade = entity_bright * (0.75f32 + w.shake / 2.0f32 * 0.25f32);
             ctx.bind("textures/entity/wolf/wolf.png");
             unsafe { gl::Color3f(shade, shade, shade) };
             r.wolf.render(a, SCALE);
@@ -1611,6 +1646,26 @@ pub(crate) fn rider_body_yaw(head_yaw: f32, vehicle_last: f32, vehicle_now: f32,
     body_yaw
 }
 
+/// `Entity.getBrightness(tickDelta)` of a living entity (`world`: the brightness table at its cell); `BlazeEntity` and `MagmaCubeEntity`
+/// answer 1.
+fn living_brightness(k: &Kind, world: impl FnOnce() -> f32) -> f32 {
+    if matches!(k, Kind::Blaze | Kind::MagmaCube { .. }) {
+        1.0
+    } else {
+        world()
+    }
+}
+
+/// `ZombieRenderer.applyRotation`: a converting zombie (`isConverting()`, whatever the kind of zombie) turns its body by
+/// `(float)(Math.cos(entity.ticks * 3.25) * Math.PI * 0.25)`; any other entity by nothing.
+fn zombie_shake(k: &Kind, ticks: i32) -> f32 {
+    if let Kind::Zombie { converting: true } | Kind::ZombiePigman { converting: true } | Kind::ZombieVillager { converting: true } = k {
+        (mc_jvm::strict_trig::cos(ticks as f64 * 3.25) * std::f64::consts::PI * 0.25) as f32
+    } else {
+        0.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     RENDERERS.with(|cell| {
@@ -1623,6 +1678,8 @@ fn render_living(ctx: &mut Ctx, k: Kind, base: &EntityBase, l: &LivingBase, baby
 #[allow(clippy::too_many_arguments, clippy::manual_clamp)] // (Java's ifs leave a NaN alone)
 fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBase, l: &LivingBase, baby: bool, d: (f64, f64, f64), v: &View, bright: f32, eq: &Equip) {
     let t = v.partial;
+    // `Entity.getBrightness(tickDelta)` (the hurt / dying overlay's red, a wet wolf's shade); BlazeEntity and MagmaCubeEntity answer 1
+    let entity_bright = living_brightness(&k, || (v.brightness)(base));
     // UndeadMobRenderer.render / PlayerRenderer.render: the model hangs from the eyes
     let mut dy = d.1;
     if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
@@ -1683,11 +1740,9 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                         gl::Translatef(0.0, -0.1, 0.0);
                     }
                 }
-                // ZombieRenderer.applyRotation: a converting zombie villager shakes its body
+                // ZombieRenderer.applyRotation: a converting zombie (`isConverting()`, any zombie) shakes its body
                 let mut rot_yaw = body_yaw;
-                if let Kind::ZombieVillager { converting: true } = k {
-                    rot_yaw += (mc_jvm::strict_trig::cos(base.ticks as f64 * 3.25) * std::f64::consts::PI * 0.25) as f32;
-                }
+                rot_yaw += zombie_shake(&k, base.ticks);
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
@@ -1896,7 +1951,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     // the decoration layers
     for layer in 0..4 {
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-        draw_layer(ctx, r, &k, layer, &a, ticks, bright, eq);
+        draw_layer(ctx, r, &k, layer, &a, ticks, bright, entity_bright, eq);
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look) {
@@ -1923,7 +1978,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         // item in the right hand
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
         let model = match k {
-            Kind::Zombie | Kind::ZombiePigman => &r.zombie,
+            Kind::Zombie { .. } | Kind::ZombiePigman { .. } => &r.zombie,
             Kind::ZombieVillager { .. } => &r.zombie_villager,
             Kind::Skeleton { .. } => &r.skeleton,
             _ => &r.player,
@@ -2024,10 +2079,10 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
             gl::DepthFunc(gl::EQUAL);
         }
         if l.damaged_timer > 0 || l.death_ticks > 0 {
-            unsafe { gl::Color4f(bright, 0.0, 0.0, 0.4) };
+            unsafe { gl::Color4f(entity_bright, 0.0, 0.0, 0.4) };
             draw_main(r, &k, &a);
-            unsafe { gl::Color4f(bright, 0.0, 0.0, 0.4) };
-            draw_overlay_layers(r, &k, &a, eq, [bright, 0.0, 0.0, 0.4]);
+            unsafe { gl::Color4f(entity_bright, 0.0, 0.0, 0.4) };
+            draw_overlay_layers(r, &k, &a, eq, [entity_bright, 0.0, 0.0, 0.4]);
         }
         if (overlay >> 24) & 0xFF > 0 {
             let c = |s: u32| (overlay >> s & 0xFF) as f32 / 255.0;
@@ -3109,6 +3164,41 @@ mod tests {
     fn info(e: &mc_core::entity::Entity, target: Option<u64>) -> NameInfo {
         let mc_core::entity::Entity::PathMob(m) = e else { panic!("a mob") };
         mob_name_info(&m.living, &m.base, "Pig", target)
+    }
+
+    #[test]
+    fn an_angry_enderman_shakes_by_two_gaussians_of_its_renderers_random() {
+        pin_enderman_random(77);
+        let r = mc_jvm::JavaRandom::new(77);
+        let (x, z) = (r.next_gaussian() * 0.02, r.next_gaussian() * 0.02);
+        let d = enderman_shake((1.5, 2.5, -3.5));
+        assert_eq!(d, (1.5 + x, 2.5, -3.5 + z), "dx, then dz; dy stays");
+        // the next frame starts from the seed again; within a frame the stream runs on
+        let second = enderman_shake((0.0, 0.0, 0.0));
+        let (x2, z2) = (r.next_gaussian() * 0.02, r.next_gaussian() * 0.02);
+        assert_eq!(second, (x2, 0.0, z2));
+        restart_enderman_random();
+        assert_eq!(enderman_shake((1.5, 2.5, -3.5)), d);
+    }
+
+    #[test]
+    fn a_dying_creature_is_tinted_by_the_brightness_at_its_cell_but_blazes_and_magma_cubes_are_full_bright() {
+        assert_eq!(living_brightness(&Kind::Pig { saddled: false }, || 0.25), 0.25);
+        assert_eq!(living_brightness(&Kind::Zombie { converting: false }, || 0.5), 0.5);
+        assert_eq!(living_brightness(&Kind::Blaze, || 0.25), 1.0);
+        assert_eq!(living_brightness(&Kind::MagmaCube { stretch: 0.0, size: 1 }, || 0.25), 1.0);
+    }
+
+    #[test]
+    fn any_converting_zombie_turns_its_body_by_the_cosine_of_its_ticks() {
+        let want = (mc_jvm::strict_trig::cos(100.0 * 3.25) * std::f64::consts::PI * 0.25) as f32;
+        assert!(want != 0.0);
+        for k in [Kind::Zombie { converting: true }, Kind::ZombiePigman { converting: true }, Kind::ZombieVillager { converting: true }] {
+            assert_eq!(zombie_shake(&k, 100), want);
+        }
+        for k in [Kind::Zombie { converting: false }, Kind::ZombiePigman { converting: false }, Kind::ZombieVillager { converting: false }, Kind::Spider] {
+            assert_eq!(zombie_shake(&k, 100), 0.0);
+        }
     }
 
     #[test]
