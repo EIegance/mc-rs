@@ -212,7 +212,7 @@ mod tests {
         let mut b = body(&mut w, 64.0);
         let mut walk = WalkClient::default();
         settle(&mut w, &mut b, &mut walk, 3);
-        b.living.effects.insert(mc_core::world::effects::NAUSEA, mc_core::entity::EffectInstance { id: 9, duration: 62, amplifier: 0, ambient: false, permanent: false });
+        b.living.effects.insert(9, mc_core::entity::EffectInstance { id: 9, duration: 62, amplifier: 0, ambient: false, permanent: false });
         tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
         assert_eq!(walk.portal_time, 0.006666667f32);
         assert_eq!(walk.portal_trigger, None);
