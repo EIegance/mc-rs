@@ -1,0 +1,33 @@
+"""Curated mutants of the P11 book screen state machine (crates/client/src/book_screen.rs, production lines only).
+Run: remote.py mutate tests/mutants/p11_book.py --testpar "-p client -k book_screen --no-doc --profile release" -n 4 --vm gcp"""
+F = 'crates/client/src/book_screen.rs'
+MUTS = [
+    (F, 'c != 167 && (mc_core', 'c != 168 && (mc_core'),
+    (F, 'u.iter().rposition(|&c| c > 32)', 'u.iter().rposition(|&c| c > 31)'),
+    (F, 'page_count = (list.elements.len() as i32).max(1);', 'page_count = (list.elements.len() as i32).max(0);'),
+    (F, 'if pages.is_none() && unsigned {', 'if pages.is_none() {'),
+    (F, 'let y = 4 + 192;', 'let y = 4 + 191;'),
+    (F, 'b.visible = !unsigned || !signing;', 'b.visible = !unsigned && !signing;'),
+    (F, 'let finalize_active = !java_trim(&self.title).is_empty();', 'let finalize_active = !self.title.is_empty();'),
+    (F, 'let prev = !signing && self.current_page > 0;', 'let prev = !signing && self.current_page >= 0;'),
+    (F, 'if !(self.unsigned && self.dirty) {', 'if !self.unsigned {'),
+    (F, 'while pages.elements.len() > 1 {', 'while pages.elements.len() > 0 {'),
+    (F, 'channel = "MC|BSign";', 'channel = "MC|BEdit";'),
+    (F, 'self.book.id = 387;', 'self.book.id = 388;'),
+    (F, 'tag.put("title", Nbt::String(java_trim(&self.title)));', 'tag.put("title", Nbt::String(self.title.clone()));'),
+    (F, 'if button != 0 {\n            return;', 'if button > 5 {\n            return;'),
+    (F, 'if self.current_page < self.page_count - 1 {\n                self.current_page += 1;\n            } else if self.unsigned', 'if self.current_page <= self.page_count - 1 {\n                self.current_page += 1;\n            } else if self.unsigned'),
+    (F, 'if pages.elements.len() < 50 {', 'if pages.elements.len() < 51 {'),
+    (F, 'self.page_count += 1;', 'self.page_count += 2;'),
+    (F, 'if self.title.len() < 16 && chr_valid(chr)', 'if self.title.len() < 17 && chr_valid(chr)'),
+    (F, 'split_height(&probe) <= 118 && content.len() < 256', 'split_height(&probe) <= 130 && content.len() < 256'),
+    (F, 'split_height(&probe) <= 118 && content.len() < 256', 'split_height(&probe) <= 118 && content.len() < 257'),
+    (F, "if chr == '\\u{16}' {", "if chr == '\\u{15}' {"),
+    (F, '28 | 156 => self.write(', '28 => self.write('),
+    (F, 'if key == 1 {\n            self.closed = true;', 'if key == 2 {\n            self.closed = true;'),
+    (F, 'if p.net {', 'if !p.net {'),
+    (F, 's.id = self.st.book.id;', 's.id = s.id;'),
+    (F, '386 => true,\n            387 => false,', '386 => false,\n            387 => true,'),
+    (F, 'if self.current_page >= 0 && (self.current_page as usize) < p.elements.len() {\n                p.elements[self.current_page as usize] = Nbt::String(content);\n                self.dirty = true;', 'if self.current_page >= 0 && (self.current_page as usize) < p.elements.len() {\n                p.elements[self.current_page as usize] = Nbt::String(content);'),
+    (F, 'id == 5 && self.signing {\n            self.finalize_book(true);\n            self.closed = true;', 'id == 5 && self.signing {\n            self.finalize_book(true);'),
+]

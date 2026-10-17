@@ -275,6 +275,8 @@ pub struct Game {
     sneaking: bool,
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
+    /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
+    book_request: bool,
     panics_in_row: i32,
     /// The mining state of `ClientPlayerInteractionManager` and the crack overlay it shows.
     mining: crate::mining::Mining,
@@ -546,6 +548,7 @@ impl Game {
             paused: false,
             sneaking: false,
             screen_request: false,
+            book_request: false,
             panics_in_row: 0,
             mining: crate::mining::Mining::default(),
             scripted_hold: false,
@@ -3081,6 +3084,11 @@ impl Game {
     /// (`ItemStack != old || size differs`: the hand dips).
     fn use_held_item(&mut self, before: Option<(i32, i32, i32)>) -> bool {
         let Some((id, size, meta)) = before else { return false };
+        // a book and quill, a written book: `openEditBookScreen`; the stack does not change
+        if matches!(id, 386 | 387) {
+            self.open_edit_book_screen();
+            return false;
+        }
         if self.body.is_none() {
             return false;
         }
@@ -3389,6 +3397,17 @@ impl Game {
     /// Whether the last click opened a container menu (the caller opens its screen); resets.
     pub fn take_screen_request(&mut self) -> bool {
         std::mem::take(&mut self.screen_request)
+    }
+
+    /// `openEditBookScreen`: the request taken by [`Self::take_screen_request`] is the held book's screen; resets.
+    pub fn take_book_request(&mut self) -> bool {
+        std::mem::take(&mut self.book_request)
+    }
+
+    /// `BookAndQuillItem.startUsing` / `WrittenBookItem.startUsing` on the client: `player.openEditBookScreen(stack)`.
+    pub(crate) fn open_edit_book_screen(&mut self) {
+        self.book_request = true;
+        self.screen_request = true;
     }
 
     /// Writes the menu's slots into the container after clicks (before the world ticks), and releases the container

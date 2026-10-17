@@ -1593,6 +1593,10 @@ impl Game {
             if bump {
                 self.hand.on_item_used();
             }
+            // `Item.startUsing` of a book and quill / a written book: `openEditBookScreen`
+            if held.as_ref().is_some_and(|s| matches!(s.id, 386 | 387)) {
+                self.open_edit_book_screen();
+            }
             if held.as_ref().is_some_and(|s| s.id == 346) {
                 self.client_use_rod();
             }

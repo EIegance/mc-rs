@@ -353,16 +353,27 @@ impl TextRenderer {
     }
 
     /// `splitAndDraw(text, x, y, width, color)`: the text wrapped at `width`, one line per `fontHeight`, in one colour
-    /// (no shadow). Formatting codes are not ported.
+    /// (no shadow). A text with formatting codes is wrapped by `split` (the codes carry over to the next line).
     pub fn split_and_draw(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, width: i32, color: i32) {
-        assert!(!text.contains('\u{a7}'), "wrapping text with formatting codes is not ported");
         self.reset();
         let text = text.trim_end_matches('\n');
         let mut y = y;
+        if text.contains('\u{a7}') {
+            for line in self.split(text, width) {
+                self.draw_layer_at(res, tess, &line, x, y, color, false);
+                y += self.font_height;
+            }
+            return;
+        }
         for line in self.insert_line_breaks(text, width).split('\n') {
             self.draw_layer_at(res, tess, line, x, y, color, false);
             y += self.font_height;
         }
+    }
+
+    /// `splitAndGetHeight(text, width)`: `fontHeight` per wrapped line.
+    pub fn split_and_get_height(&self, text: &str, width: i32) -> i32 {
+        self.font_height * self.split(text, width).len() as i32
     }
 
     /// `insertLineBreaks(text, width)` for text without formatting codes.
