@@ -321,6 +321,16 @@ pub fn chunk_pos_to_long(x: i32, z: i32) -> i64 {
     (x as i64 & 0xffffffff) | ((z as i64 & 0xffffffff) << 32)
 }
 
+/// A player in another dimension as the fishing bobber of this world reads its thrower (`getItemInHand`, `removed`, `isAlive`,
+/// `squaredDistanceTo`): the position, whether it lives, whether a fishing rod is in its hand.
+#[derive(Clone, Debug)]
+pub struct ForeignThrower {
+    pub id: u64,
+    pub pos: (f64, f64, f64),
+    pub alive: bool,
+    pub holds_rod: bool,
+}
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -628,6 +638,11 @@ pub struct World {
     pub players: Vec<(f64, f64, f64)>,
     /// The players' entity ids, in the same order (`World.players`: `getNearestPlayer`).
     pub player_ids: Vec<u64>,
+    /// The players that are in another dimension, as a fishing bobber sees its thrower (the server refreshes them whenever it puts
+    /// a world in the slot, and before every tick).
+    pub foreign_throwers: Vec<ForeignThrower>,
+    /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
+    pub foreign_hook_clears: Vec<u64>,
     /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
     /// pickup in the same tick is not in it yet).
     pub pickup_snapshots: Vec<Box<crate::entity::PlayerEntity>>,
@@ -873,6 +888,8 @@ impl World {
             xp_dropped: 0,
             players: Vec::new(),
             player_ids: Vec::new(),
+            foreign_throwers: Vec::new(),
+            foreign_hook_clears: Vec::new(),
             pickup_snapshots: Vec::new(),
             last_player_death: None,
             pvp: true,
