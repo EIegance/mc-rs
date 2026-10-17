@@ -440,14 +440,24 @@ impl World {
             };
             self.dragon_part_take_damage(did, k, source, amount);
         } else if let Some(hid) = hit {
-            let Some(sid) = f.shooter else { panic!("a wither skull without a shooter hitting something is not ported") };
-            let attacker = match self.entity_map.get(&sid) {
-                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
-                other => panic!("a wither skull whose shooter is {other:?} is not ported"),
-            };
-            if self.mob_deal_damage(attacker, hid, 8.0f32) && !self.entity_alive(hid) {
-                if let Some(Entity::PathMob(sm)) = self.entity_map.get_mut(&sid) {
-                    Self::living_heal(&mut sm.living, 5.0f32);
+            match f.shooter {
+                // `hit.takeDamage(DamageSource.mob(shooter), 8.0F) && !hit.isAlive()` heals the shooter by 5 (a skull whose shooter
+                // was removed is removed itself in `ProjectileEntity.tick`, so the shooter is in the world here)
+                Some(sid) => {
+                    let attacker = match self.entity_map.get(&sid) {
+                        Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+                        other => panic!("a wither skull whose shooter is {other:?} is not ported"),
+                    };
+                    if self.mob_deal_damage(attacker, hid, 8.0f32) && !self.entity_alive(hid) {
+                        if let Some(Entity::PathMob(sm)) = self.entity_map.get_mut(&sid) {
+                            Self::living_heal(&mut sm.living, 5.0f32);
+                        }
+                    }
+                }
+                // `hit.takeDamage(DamageSource.MAGIC, 5.0F)`: a skull with no shooter (it is not saved with its chunk, so a skull in
+                // flight when the chunk unloaded has none after the reload)
+                None => {
+                    self.magic_deal_damage(hid, 5.0f32);
                 }
             }
             let duration = match self.difficulty {
@@ -462,6 +472,64 @@ impl World {
         let griefing = self.mob_griefing;
         self.explode_skull(f.base.id, f.base.x, f.base.y, f.base.z, 1.0f32, griefing, f.charged);
         f.base.removed = true;
+    }
+
+    /// `Entity.takeDamage(DamageSource.MAGIC, amount)` for any target: the player's damage (bypasses armour, no exhaustion), a mob's
+    /// own `takeDamage` chain with no attacker (magic damage: a witch takes 0.15 times), a bat, a crystal (it explodes), a vehicle or
+    /// a hanging entity (no player: nothing breaks at once), a falling block or a primed TNT (`markDamaged`, false). False if nothing
+    /// was taken.
+    pub(super) fn magic_deal_damage(&mut self, target: u64, amount: f32) -> bool {
+        match self.entity_map.get(&target) {
+            Some(Entity::Player(pl)) => {
+                let mut p = pl.clone();
+                let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Magic, amount);
+                self.entity_map.insert(target, Entity::Player(p));
+                hit
+            }
+            Some(Entity::PathMob(_)) => {
+                let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&target) else { unreachable!() };
+                m.living.damage_magic = true;
+                let hit = self.pathmob_take_damage_src(&mut m, None, amount, true);
+                m.living.damage_magic = false;
+                self.entity_map.insert(target, Entity::PathMob(m));
+                hit
+            }
+            Some(Entity::Bat(_)) => {
+                let Some(Entity::Bat(mut b)) = self.entity_map.remove(&target) else { unreachable!() };
+                b.living.damage_magic = true;
+                let hit = Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, true, false, Some(&mut b.roosting), None);
+                b.living.damage_magic = false;
+                self.entity_map.insert(target, Entity::Bat(b));
+                hit
+            }
+            Some(Entity::Crystal(_)) => self.crystal_take_damage(target),
+            Some(Entity::Minecart(_)) => {
+                let Some(Entity::Minecart(mut m)) = self.entity_map.get(&target).cloned() else { unreachable!() };
+                let hit = self.minecart_take_damage(&mut m, amount, None);
+                self.entity_map.insert(target, Entity::Minecart(m));
+                hit
+            }
+            Some(Entity::Boat(_)) => {
+                let Some(Entity::Boat(mut b)) = self.entity_map.get(&target).cloned() else { unreachable!() };
+                let hit = self.boat_take_damage(&mut b, amount, None);
+                self.entity_map.insert(target, Entity::Boat(b));
+                hit
+            }
+            Some(Entity::Hanging(_)) => {
+                let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&target) else { unreachable!() };
+                let hit = self.hanging_take_damage(&mut h, None);
+                self.entity_map.insert(target, Entity::Hanging(h));
+                hit
+            }
+            Some(Entity::FallingBlock(_)) | Some(Entity::PrimedTnt(_)) => {
+                let b = self.entity_map.get_mut(&target).expect("entity").base_mut();
+                if !b.invulnerable {
+                    b.damaged = true;
+                }
+                false
+            }
+            other => panic!("magic damage to {other:?} is not ported"),
+        }
     }
 
     /// `LivingEntity.addStatusEffect(instance)` of a living entity in the map (not the wither's, which refuses all).

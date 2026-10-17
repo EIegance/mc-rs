@@ -2,8 +2,7 @@
 //! (the impact: the living entities within 4 x 2 x 4 of it get the effects scaled by their distance, `affectHealth` for
 //! the instant ones, the world event 2002) and `StatusEffect.affectHealth`.
 //!
-//! Not ported (panics): custom potion effects (`CustomPotionEffects` in the stack's tag), a potion thrown by a dispenser
-//! or a mob (witches), a creative player's splash potion, a splash potion hitting a bat, the death of a player by it.
+//! Not ported (panics): custom potion effects (`CustomPotionEffects` in the stack's tag), a creative player's splash potion.
 
 use super::mobs::Attacker;
 use super::mining::PlayerDamage;
@@ -116,10 +115,16 @@ impl World {
 
     /// The loop body of `PotionEntity.onCollision` for one living entity.
     fn potion_affect(&mut self, id: u64, thrower: Option<u64>, effects: &[PotionEffect], prox: f64) {
-        let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
+        // (the thrower is a Java reference: one that left the world - a witch killed while its potion flew, a player who quit - is
+        // still the object `getThrower()` returns, with its last position)
+        let attacker = thrower.map(|tid| match self.entity_or_ghost(tid) {
             Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
             Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
-            _ => panic!("a potion thrown by something other than a player or a mob is not ported"),
+            Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+            _ => match self.removed_positions.get(&tid) {
+                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&tid), living: true },
+                None => panic!("a potion whose thrower was never in the world is not ported"),
+            },
         });
         let is_player = matches!(self.entity_map.get(&id), Some(Entity::Player(_)));
         let Some(mut target) = (if is_player { self.entity_map.get(&id).cloned() } else { self.entity_map.remove(&id) }) else { return };
@@ -133,7 +138,8 @@ impl World {
                     match &mut target {
                         Entity::Player(p) => self.player_add_effect(p, inst),
                         Entity::PathMob(m) => self.mob_add_effect(&mut m.living, inst),
-                        _ => panic!("a potion hitting a bat is not ported"),
+                        Entity::Bat(b) => self.mob_add_effect(&mut b.living, inst),
+                        _ => unreachable!("a potion target is a player, a mob or a bat"),
                     }
                 }
             }
@@ -147,7 +153,8 @@ impl World {
         let undead = match target {
             Entity::Player(_) => false,
             Entity::PathMob(m) => m.living.is_undead(),
-            _ => panic!("a potion hitting a bat is not ported"),
+            Entity::Bat(b) => b.living.is_undead(),
+            _ => unreachable!("a potion target is a player, a mob or a bat"),
         };
         let id = e.id;
         if (id != 6 || undead) && (id != 7 || !undead) {
@@ -173,6 +180,12 @@ impl World {
                         }
                         m.living.damage_magic = false;
                     }
+                    // a bat: LivingEntity.takeDamage (a roosting bat wakes up first), magic damage that bypasses armour
+                    Entity::Bat(b) => {
+                        b.living.damage_magic = true;
+                        Self::living_take_damage_from(self, &mut b.base, &mut b.living, n as f32, true, false, Some(&mut b.roosting), attacker);
+                        b.living.damage_magic = false;
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -181,6 +194,7 @@ impl World {
             match target {
                 Entity::Player(p) => Self::living_heal(&mut p.living, n as f32),
                 Entity::PathMob(m) => Self::living_heal(&mut m.living, n as f32),
+                Entity::Bat(b) => Self::living_heal(&mut b.living, n as f32),
                 _ => unreachable!(),
             }
         }
