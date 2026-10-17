@@ -35,6 +35,12 @@ Probe facts: the original sends a player's health to himself when its dirty flag
 two flushes sends 20 only in the original; the port diffs the value. The probe therefore never resets health in the tick after a blow
 (not a vanilla-reachable situation: regeneration is 80 ticks apart).
 
+**Mutants** (30 on the diff + 4 rechecked after a Knockback I zombie was added): 26 + 4 killed. Survivors: `fire_aspect > 0` ->
+`>= 0` twice (level 0 sets fire for 0 s: equivalent), `velocity_dirty = false` (the hurt knockback already marked it dirty:
+equivalent), the 32-block pigman box grown by 0.1 (no pigman 32.0-32.1 away), the rider / vehicle / self conditions of the walk
+target (`&&` -> `||`, `!=` -> `==`: only a mounted monster or a self-hit differs; not in the probe), the walk-target fallback of the
+reinforcement target (always the same entity as the attacker in the probe).
+
 **Alternatives.** Rebuilding a temporary `PathMob` from the parts for the thorns blow - rejected (nav, goals, ... cannot be cheaply
 rebuilt and the zombie in hand is the live copy). A deferred "hurt by thorns" queue applied after the tick - rejected (draw order
 and packet order would differ).
