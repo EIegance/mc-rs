@@ -378,6 +378,10 @@ impl World {
         }
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         p.cape_tick(x, y, z);
+        // (the minutes-played statistic is local) `if (vehicle == null) minecartTravelStartPos = null`
+        if p.base.vehicle.is_none() {
+            p.minecart_travel_start = None;
+        }
         self.hunger_tick(p);
     }
 

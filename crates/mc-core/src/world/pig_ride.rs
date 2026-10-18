@@ -114,7 +114,10 @@ impl World {
                 let Some(Entity::Player(mut p)) = self.entity_map.get(&rider).cloned() else { unreachable!("the rider") };
                 let sel = p.selected_slot as usize;
                 let mut st = p.inventory.items[sel].take().expect("the held carrot");
-                self.stack_take_damage_and_break(&mut p, &mut st, 1);
+                if self.stack_take_damage_and_break(&mut p, &mut st, 1) {
+                    // ItemStack.takeDamageAndBreak: the broken-item statistic
+                    self.entity_notify(EntityEvent::Stat { player: rider, stat: 16973824 + CARROT_ON_A_STICK, amount: 1 });
+                }
                 if st.size == 0 {
                     let mut rod = ItemStack::new(346, 1, 0);
                     rod.nbt = st.nbt.clone();
@@ -155,7 +158,9 @@ impl World {
                             }
                         }
                     }
-                    self.stack_take_damage_and_break(p, &mut stack, 7);
+                    if self.stack_take_damage_and_break(p, &mut stack, 7) {
+                        self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + CARROT_ON_A_STICK, amount: 1 });
+                    }
                     if stack.size == 0 {
                         let mut rod = ItemStack::new(346, 1, 0);
                         rod.nbt = stack.nbt.clone();

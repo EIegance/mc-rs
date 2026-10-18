@@ -806,10 +806,21 @@ impl Menu<'_> {
         self.check_achievements(item_id);
         for i in 0..self.menu.grid.len() {
             if let Some(s) = &self.menu.grid[i] {
-                if matches!(s.id, 326 | 327 | 335 | 373 | 438) || props(s.id).max_damage < 0 {
-                    panic!("recipe remainders are not ported");
-                }
+                let id = s.id;
                 self.remove(1 + i, 1);
+                // Item.hasRecipeRemainder: the water, lava and milk buckets leave a bucket (`insertable` is always true): into the
+                // inventory, else back into the emptied grid cell, else dropped
+                if matches!(id, 326 | 327 | 335) {
+                    let mut rem = ItemStack::new(325, 1, 0);
+                    let creative = self.creative;
+                    if !self.inv.add_item(&mut rem, creative) {
+                        if self.menu.grid[i].is_none() {
+                            self.set(1 + i, Some(rem));
+                        } else {
+                            self.events.push(MenuEvent::Drop(rem));
+                        }
+                    }
+                }
             }
         }
     }
