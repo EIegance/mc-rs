@@ -369,9 +369,10 @@ impl World {
                 Some(Entity::PrimedTnt(t)) => t.igniter,
                 _ => None,
             });
-            let igniter_pos = tnt_igniter.map(|ig| match self.entity_map.get(&ig) {
+            // (the igniter is the player object the TNT holds: one that left the world is still at the place it was removed from)
+            let igniter_pos = tnt_igniter.map(|ig| match self.entity_or_ghost(ig) {
                 Some(Entity::Player(p)) => (ig, p.base.x, p.base.z),
-                _ => panic!("an explosion credited to a player who left is not ported"),
+                _ => panic!("an explosion credited to an igniter that was never a player in the world is not ported"),
             });
             match self.entity_map.get(&id).expect("entity") {
                 Entity::Item(it) => {
@@ -411,7 +412,7 @@ impl World {
                 // DecorationEntity.takeDamage(explosion source): removed, its items dropped unless the blast is a creative
                 // player's (the TNT's igniter)
                 Entity::Hanging(_) => {
-                    let creative = igniter_pos.map(|(ig, _, _)| matches!(self.entity_map.get(&ig), Some(Entity::Player(p)) if p.abilities.creative_mode));
+                    let creative = igniter_pos.map(|(ig, _, _)| matches!(self.entity_or_ghost(ig), Some(Entity::Player(p)) if p.abilities.creative_mode));
                     let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&id) else { unreachable!() };
                     self.hanging_take_damage(&mut h, creative);
                     self.entity_map.insert(id, Entity::Hanging(h));
@@ -437,9 +438,9 @@ impl World {
                 Entity::Minecart(_) | Entity::Boat(_) => {
                     // (the igniter stays in the map - the tracker looks the players up when the broken vehicle's drops are added -: a copy
                     // is hurt and put back)
-                    let mut igniter = igniter_pos.and_then(|(ig, _, _)| match self.entity_map.get(&ig) {
-                        Some(Entity::Player(p)) => Some((ig, p.clone())),
-                        _ => None,
+                    let mut igniter = igniter_pos.map(|(ig, _, _)| match self.entity_map.get(&ig) {
+                        Some(Entity::Player(p)) => (ig, p.clone()),
+                        _ => panic!("a vehicle blown up by an igniter that left the world is not ported"),
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {

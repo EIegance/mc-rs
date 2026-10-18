@@ -294,15 +294,25 @@ impl World {
 
 impl World {
     /// The villager `vid` (a copy: put back with `put_villager`).
+    ///
+    /// The `IMerchant` object lives on when the villager leaves the world (a menu that was open keeps working on it): the object
+    /// that left is used then ([`World::entity_or_ghost`]).
     fn take_villager(&self, vid: u64) -> crate::entity::PathMob {
-        match self.entity_map.get(&vid) {
+        match self.entity_or_ghost(vid) {
             Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => v.clone(),
             _ => panic!("a trader that left the world is not ported"),
         }
     }
 
     fn put_villager(&mut self, vid: u64, v: crate::entity::PathMob) {
-        self.entity_map.insert(vid, Entity::PathMob(v));
+        match self.entity_map.entry(vid) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                e.insert(Entity::PathMob(v));
+            }
+            std::collections::hash_map::Entry::Vacant(_) => {
+                self.ghosts.insert(vid, Entity::PathMob(v));
+            }
+        }
     }
 
     /// `VillagerEntity.getOffers(player)`: made on first use (`addTradeOffers(1)`).
@@ -318,7 +328,7 @@ impl World {
 
     /// `VillagerEntity.getCustomer()`.
     pub fn villager_customer(&self, vid: u64) -> Option<u64> {
-        match self.entity_map.get(&vid) {
+        match self.entity_or_ghost(vid) {
             Some(Entity::PathMob(v)) => v.vil.customer,
             _ => None,
         }
@@ -326,7 +336,7 @@ impl World {
 
     /// `VillagerEntity.setCustomer(player)`.
     pub fn villager_set_customer(&mut self, vid: u64, customer: Option<u64>) {
-        if let Some(Entity::PathMob(v)) = self.entity_map.get_mut(&vid) {
+        if let Some(Entity::PathMob(v)) = self.entity_or_ghost_mut(vid) {
             v.vil.customer = customer;
         }
     }

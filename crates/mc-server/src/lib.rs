@@ -269,6 +269,9 @@ pub struct Net {
     pub arbitrary_attr_hashes: bool,
     /// The players that left, with their packet logs (not kept in network mode).
     pub departed: Vec<ServerPlayer>,
+    /// The entity ids a respawned player's connection had before (the old player object, which things that were made by it still
+    /// hold, belongs to the handler that now serves the new one): old entity id -> connection.
+    pub(crate) former_eids: std::collections::HashMap<u64, u32>,
     /// Between ticks (a login, a lost connection): the tick the packets are logged at.
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
@@ -425,6 +428,7 @@ impl Net {
             eager_flush: None,
             arbitrary_attr_hashes: false,
             departed: Vec::new(),
+            former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
             pending_console: Vec::new(),
@@ -1132,6 +1136,17 @@ impl Net {
                 sp.ping = (sp.ping * 3 + delay) / 4;
             }
         }
+    }
+
+    /// The connection of the player object with entity id `eid`: a connected one, one that left, or one a respawn replaced (the
+    /// handler of the object that things made by it still hold).
+    pub(crate) fn conn_for_eid(&self, eid: u64) -> Option<u32> {
+        self.players
+            .iter()
+            .find(|p| p.eid == eid)
+            .or_else(|| self.departed.iter().rev().find(|p| p.eid == eid))
+            .map(|p| p.conn)
+            .or_else(|| self.former_eids.get(&eid).copied())
     }
 
     /// [`Net::send`] to the player on connection `conn`, connected or departed (a handler that disconnected its player

@@ -663,7 +663,7 @@ impl World {
         // getLastAttacker(): the damage tracker's initial attacker, else the attacking player, else the attacker
         let killer = l.initial_attacker().or(l.attacking_player).or(l.attacker);
         if let Some(k) = killer {
-            if matches!(self.entity_map.get(&k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
+            if matches!(self.entity_or_ghost(k), Some(Entity::Player(_))) || attacker.is_some_and(|a| a.player && a.id == k) {
                 self.entity_notify(EntityEvent::Stat { player: k, stat: 2023, amount: 1 });
                 // the totalKillCount objectives (`PlayerEntity.takeKillScore`)
                 self.sb_take_kill_score(k, false);

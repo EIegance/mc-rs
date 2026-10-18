@@ -276,6 +276,10 @@ pub enum EntityEvent {
     Message { player: u64, key: &'static str },
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`, its network part (the entity was already moved).
     Teleport { player: u64, x: f64, y: f64, z: f64, yaw: f32, pitch: f32 },
+    /// `ServerPlayerEntity.teleport(x, y, z)` of a player object that has left this world's entity map (an ender pearl's thrower: a
+    /// player that quit or died and respawned): the handler it had moves the player object it serves now with the old object's
+    /// angles, or does nothing when the connection is closed (`ghost`: the old object's entity id).
+    GhostTeleport { ghost: u64, x: f64, y: f64, z: f64, yaw: f32, pitch: f32 },
     /// `ServerPlayerEntity.trySleep` succeeded: the `PlayerSleepPacket` to the trackers, the teleport, the packet again
     /// to the player.
     Sleep { player: u64, x: i32, y: i32, z: i32, px: f64, py: f64, pz: f64, yaw: f32, pitch: f32 },

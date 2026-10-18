@@ -88,7 +88,8 @@ impl World {
             PlayerDamage::Thrown { thrower: Some(t), .. } => t,
             s => s.attacker().expect("a player attacker"),
         };
-        match self.entity_map.get(&id) {
+        // (the attacker is the player object: it keeps its name when it has left the world)
+        match self.entity_or_ghost(id) {
             Some(Entity::Player(a)) => a.name.clone(),
             _ => panic!("the attacking player of that damage source is out of the entity map (scoreboard teams are not ported for it)"),
         }
@@ -96,7 +97,7 @@ impl World {
 
     /// The name of the player `id` (it may be out of the entity map while it acts: `attacker` carries it then).
     fn player_raw_name(&self, id: u64) -> String {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => p.name.clone(),
             _ => self.acting_player_names.iter().rev().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).unwrap_or_else(|| panic!("the killer {id} is out of the entity map (scoreboard kill counts are not ported for it)")),
         }
