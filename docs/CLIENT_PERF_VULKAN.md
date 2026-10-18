@@ -73,15 +73,15 @@ options, a fix that changes the look, a default value):
    QUEUE row "user decision <slug>", and applies the answer later.
 
 ## 5. Open questions for the user
-- **Q1**: once Vulkan is good, should it be the default renderer of the user's own builds (personal / friend packages),
-  with GL still the vanilla reference? (CLAUDE.md says GL stays default; until answered, GL stays default.)
+- **Q1** (answered 2026-10-18 23:45): Vulkan will be the user's primary renderer, and GL is the 1:1 parity reference. GL stays
+  the default of the oracle, screens and tests. The coordinator flips the default of the personal builds once VK7 passes the look gate.
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
   fishing-rod fix (assumed on in Vulkan).
 - **Q3** (VK0): the client relight (Starlight concept) fixes dark patches by changing the light that is drawn. When you switch it on,
   should it also work with the GL renderer, or Vulkan only? (Working default: an option for both renderers, off; GL scenes are gated
   with it off.)
-- **Q4** (VK0): does any machine you care about (friends' PCs) have a GPU older than GTX 900 / RX 400 / Intel HD 500 (no Vulkan
-  1.2)? If not, Vulkan 1.2 is the minimum (D5).
+- **Q4** (answered 2026-10-18 23:45): two tiers. Vulkan 1.2 is the baseline fallback, and a modern tier is detected at start and
+  can be overridden in the launcher (D5, 6.1b).
 
 ## 6. Plan and slices
 
@@ -99,12 +99,30 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
   Vulkan therefore starts right after S0, not after 7 M slices of call-site churn. That churn would also collide with every
   playtest fix in the same 50 files. **The typed seam S1-S6 is parked** as optional cleanup (REVIEW item 9). The trace keeps it cheap
   if it is ever wanted.
-- **D2. Where Vulkan emulates fixed function, and where it is native.**
-  - *Emulated (cheap correctness):* GUI, text, title, HUD, sky, clouds, weather, entities, block entities, the hand, overlays.
+  - **What the layer costs:**
+    - Each GL call pays one predictable branch and one dynamic call, about 2 ns. At 20-30 k calls a frame that is about
+      0.05 ms.
+    - The emulator then does the tracking that the GL driver does internally: it stores the state on the CPU, hashes a
+      pipeline key at each draw (about 16 bytes, FxHash, then a cache lookup), copies matrices into push constants and
+      copies vertices into the ring.
+    - All of this exists only in builds with the `vulkan` feature, and only while Vulkan is active.
+    - **The GL path is untouched**: with or without the feature, the GL trace is identical (VK4 proves it).
+  - **What it blocks while a subsystem is still emulated:**
+    - *Instancing:* every GL draw stays one Vulkan draw, in GL order, with state changes in between.
+    - *GPU-driven work:* the CPU decides what is drawn.
+    - *Batching across textures:* bindless textures do not help, because the binds come one by one.
+    - *Deferred effects:* fixed function produces no normals or material output for a G-buffer, so no ray tracing, SSAO or
+      dynamic-light shading. There are also no previous transforms, so no motion vectors for TAA or temporal upscalers.
+    - *Async overlap:* those passes cannot run on another queue.
+    - Hence the retirement plan (6.1a).
+- **D2. Where Vulkan emulates fixed function, and where it is native.** Vulkan is the user's **primary** renderer, and GL is the
+  parity reference (user, 2026-10-18 23:45). Emulation is a **bootstrap**: it makes Vulkan complete early (VK7). 6.1a then replaces
+  it, subsystem by subsystem. In the end state the emulator only covers rare leftovers.
+  - *Emulated first (bootstrap):* GUI, text, title, HUD, sky, clouds, weather, entities, block entities, the hand, overlays.
     `render-vk` keeps the GL state on the CPU. A draw turns the state into a pipeline key (few bits; the rest is dynamic state and
     push constants). Immediate mode and `DrawArrays` go into a per-frame ring buffer. Display lists are recorded op lists, replayed
     by `CallList(s)`, and model-part lists become static device buffers.
-  - *Native (the FPS):* **terrain** (VK8-VK11) and later **particles** (VK12).
+  - *Native from the start:* **terrain** (VK8-VK11), then **particles** (VK12), then the subsystems of 6.1a.
 - **D3. Parity-only parts of the item-2 Vulkan outline are cut.** The cuts: V0 driver probes, the D24 requirement, last-vertex
   provoking vertex, depth-clip control, Bresenham wide lines, logic op as a must, and the 0.5 % tolerance gate. Instead:
   - **Depth:** reverse-Z `D32_SFLOAT` everywhere. The emulator maps GL clip z to reverse-Z and flips the depth compare functions, so
@@ -131,8 +149,14 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
     permutations would explode into pipelines. It also tracks resources on every call, the cost of the GUI's many small draws. It
     hides the arena / deferred-free / `DrawIndirectCount` control VulkanMod's design is built on.
   - **Shaders:** WGSL compiled to SPIR-V by `naga` in `build.rs` (pure Rust). VK3 proves it, with checked-in SPIR-V as the fallback.
-  - **Minimum:** Vulkan 1.2 + `VK_KHR_dynamic_rendering` + `VK_EXT_extended_dynamic_state` (GTX 900 / RX 400 / Intel Gen9 class on
-    current drivers). Missing Vulkan means a message and GL.
+    Modern-tier stages that naga may not cover (mesh / task shaders, ray queries) are written in GLSL, compiled with `glslangValidator`
+    (Vulkan SDK, PC) and checked in as SPIR-V. A test recompiles them when the tool is present.
+  - **Two tiers** (user, 2026-10-18; answers Q4):
+    - *Baseline tier* (the fallback): Vulkan 1.2 + `VK_KHR_dynamic_rendering` + `VK_EXT_extended_dynamic_state`. That is GTX 900 /
+      RX 400 / Intel Gen9 class on current drivers.
+    - *Modern tier:* 6.1b.
+    - At start, capability detection picks the tier; the launcher setting `vk_tier` overrides it.
+    - Missing Vulkan means a message and GL.
 - **D6. Settings reach the client through one options file.** The launcher writes `<instance game dir>/rust-graphics.txt`
   (`key=value`) before each Rust launch, from `Settings.graphics`, and passes `--graphics <path>` (env `MC_GRAPHICS`). Any key can be
   overridden by env `MC_GFX_<KEY>` for tests and benches. A missing key takes its default; an unknown key gets one warning. This keeps
@@ -141,6 +165,46 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
   culling, uncapped, ...) stay where they are.
 - **Starlight (doc section 2):** a client-side relight **for drawing only**: an overlay of light values read by the mesher, entity
   brightness and particles. The client `World`'s vanilla light and the server's light are untouched.
+
+### 6.1a Retiring the emulator (native paths, subsystem by subsystem)
+
+- **Hook:** each native path hooks in at a renderer-level sink in the shared client code, as VK8's `TerrainSink` does. The sink is a
+  small trait in the subsystem. Its GL impl is today's code (`GLTRACE OK`); its Vulkan impl collects draw records.
+- **Order by measured share:** VK6 adds `MC_EMU_PROFILE`. Per frame and per subsystem (the frame log's spans tag the emulator's calls),
+  it gives the emulator's CPU ms, GL calls, draws, pipeline binds and uploaded bytes, as frame-log columns and an F3 line. After each N
+  slice, re-measure on the bench path and on `occl_open`, a chest room, F3 open and an inventory. The next slice is the largest share
+  left.
+- **End state:** the emulator counter reads ~0 calls in normal play. The leftovers are the title panorama blur, maps, credits,
+  book / sign screens and debug draws.
+
+| id | size | subsystem -> native path | hook | first guess at the share | needs / par |
+|---|---|---|---|---|---|
+| N1 | M (x2) | **Entities** -> instanced models. Part meshes sit in a device buffer, built at first use as the lists are now. Each instance carries a 3x4 transform, lightmap brightness, overlay colour (hurt, flash) and a texture index. One indirect instanced draw per model kind and texture; armour and glint as passes; shadows and name tags batched | `entity_model.rs` `Part::call_list` / `render_force_transform` (where C1's dry draw already hooks) | largest: entities were 19 % of a flying frame (PERF 8.4); 462 mobs = 6 ms GPU (14.4) | VK7, M1 helps; par: N2, N5 |
+| N2 | M | **GUI + text** -> one batched quad stream per layer: glyphs, widgets, slots, gradients, with a texture index | `font.rs` glyph emit, `gui.rs` blits, GUI tesselator ends | F3 ~30 k calls, a container 2-3 k | VK7; par: N1, N5 |
+| N3 | M | **Items** (held, dropped, GUI, frames) -> cached extruded / block meshes per sprite, instanced as N1, glint pass | `item_render.rs`, `game/hand.rs` | per-vertex tesselator use (PERF 8.4) | N1 |
+| N4 | M | **Block entities** (chests, signs via N2's font in world space, skulls, beacon beam, pistons, end portal shader, spawner / book via N1) | `block_entity_render.rs` per kind | chest rooms: 20-50 calls each | N1, N2 |
+| N5 | S-M | **Sky / clouds / weather** -> static sky and star buffers; clouds as a static mesh with the scroll in the shader (vanilla rebuilds them every frame: 0.2 ms, PERF 16.6); rain / snow instanced | `sky_render.rs`, `weather.rs`, `game.rs` clouds | 0.2-0.4 ms | VK7; par: N1, N2 |
+| N6 | S | **Hand and overlays** -> hand via N1, held item via N3, screen overlays (pumpkin, vignette, portal, fire, water) as one overlay pass | `game/hand.rs` | small | N1, N3 |
+
+### 6.1b Modern tier (on top of the baseline; research in `vk0-research.md` section 11)
+
+The user's GPU decides what is measured first: VK3's `vk_info` prints every feature below on the PC. Each row has its own setting
+and falls back on baseline hardware.
+
+| id | feature | gain here | cost | baseline fallback |
+|---|---|---|---|---|
+| M0 | Tier detection, `vk_tier`, Vulkan 1.3 core (dynamic rendering, synchronization2, maintenance4) | simpler paths, fewer barriers | S (after VK5) | KHR / EXT forms on 1.2 |
+| M1 | Descriptor indexing (bindless textures) + buffer device address | N1-N4 batch across textures in one draw; vertex pulling from the arenas; required by M4 / M8. Most baseline GPUs have both, so used wherever present | S-M (before N1) | per-texture batches, bound buffers |
+| M2 | GPU-driven culling, step 2: **two-phase Hi-Z occlusion** for sections and N1 instances. Phase 1 draws last frame's visible set and builds the depth pyramid; phase 2 tests the rest and draws the newly visible. Nothing pops | hidden caves / rooms cost nothing | M (after VK11) | VK11 frustum-only |
+| M3 | Async compute + transfer queues, timeline semaphores (core 1.2) | culling overlaps the raster; chunk uploads from the meshing workers without frame stalls (1 % lows); the relight's big refills on the GPU | M | one queue, serialised |
+| M4 | Mesh / task shaders (`VK_EXT_mesh_shader`) for terrain meshlets: per-meshlet culling and LOD choice on the GPU | mainly at far LOD distances; little at view 16 | L (2 M, with LOD) | VK10 / VK11 indirect path over the same arenas |
+| M5 | FSR 1 (MIT, one spatial shader pair) | GPU-bound cases (RT on, 4K) | S | native resolution |
+| M6 | Temporal upscaler: FSR 2/3 (MIT, C++ SDK by FFI), DLSS (NVIDIA NGX, proprietary SDK, C API by FFI, RTX only), XeSS (Intel, proprietary, all vendors). Needs F4's motion vectors and N1 (no motion vectors while emulated). SDK binaries go in `vendor-private/` | as M5, sharper | M each | M5 / native |
+| M7 | Variable rate shading (`VK_KHR_fragment_shading_rate`) | small: this game's fragments are cheap; pixel-art edges suffer | S | off |
+| M8 | Hardware ray tracing (acceleration structures + ray queries): a BLAS per section from the native meshes (cut-outs by any-hit alpha), entities after N1. Effects: M8b sun / moon shadows, M8c AO, M8d water reflections | the look the user asks for; costs GPU time | L (M8a structures, then one M per effect) | hidden |
+
+- **Proposed order:** M0, M1 (feeds N1), M2, M3, M5, M8a-d, M4 (with LOD), M6, M7.
+- **Off by default, a crossroads screenshot each** (section 4), because they change the look: M5, M6, M7, every M8 effect.
 
 ### 6.2 Settings (all launcher-only for now; default = vanilla look unless the slice proves no pixel changes)
 
@@ -153,7 +217,10 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
 | `fog_scale`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` | vanilla | VK-D | both |
 | `particle_amount_<kind>` (0..100 %), `potion_particles`, `far_block_particles` | 100, on, on | VK-P | both |
 | `terrain_path` | `native`, `emulated` (debug) | VK9 | Vulkan |
-| `gpu_culling` | `on`, `off`; `hiz_occlusion` `off` | VK11 | Vulkan |
+| `gpu_culling` | `on`, `off`; `gpu_occlusion` `on` (M2, two-phase: nothing pops) | VK11, M2 | Vulkan |
+| `vk_tier` | `auto`, `baseline`, `modern` | M0 | Vulkan |
+| `native_<subsystem>` (entities, gui, items, block_entities, sky, hand) | `on`, `emulated` (debug / A-B) | N1-N6 | Vulkan |
+| `mesh_shaders`; `upscaler` + `render_scale`; `vrs`; `rt_shadows`, `rt_ao`, `rt_reflections` | `auto`; `off`, 100 %; `off`; `off` | M4-M8 | Vulkan modern |
 | `chunk_fade` + `chunk_fade_ms` | `none`, `fade`, `slide`; 400 | F1 | Vulkan |
 | `aa` | `off`, `msaa2/4/8`, `fxaa`, `smaa`, `taa` | F2-F4 | Vulkan |
 | `mipmaps` + `anisotropy` | `0` (vanilla), 1-4; `off`, 2-16 | F5 | Vulkan |
@@ -164,7 +231,7 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
 Columns: **GPU** = needs the user's PC (screens, Vulkan on real hardware, benches); everything else runs on GCP. "par:" = can run in
 parallel with the slices listed (files disjoint).
 
-| id | size | goal | files | test | GPU | needs / || |
+| id | size | goal | files | test | GPU | needs / par |
 |---|---|---|---|---|---|---|
 | **VK1** | M | Options file + launcher group (D6), `MC_GFX_BENCH` / `MC_GFX_DIFF` for any boolean key, **particle frustum culling** (pc; exact) | `client/src/gfx_options.rs` (new), `main.rs` (args, bench), `particles/mod.rs`, `launcher/src/{game,main}.rs` | screens part_* / rain / ents at 0.000 % on and off; `MC_GFX_DIFF` identical; `MC_GFX_BENCH` medians | yes (end) | - ; par: VK2, VK3 |
 | **VK2** (=S0) | S-M | GL call trace; its generator is the base of VK4 | `render-gl/build.rs`, `render-gl/src/lib.rs`, `gltrace.py` | determinism, sensitivity, `GLTRACE OK` | no (llvmpipe), fallback PC | - ; par: VK1, VK3 |
@@ -175,12 +242,12 @@ parallel with the slices listed (files disjoint).
 | VK-P | S | Particle amount per kind, potion particles, far block-break skip (Flerovium); the particle is still constructed, so the Random streams are vanilla's | `particles/{mod,events}.rs` | defaults 0.000 %; unit tests | short | VK1 |
 | **VK4** | M | GL dispatch layer (D1): `GlApi` trait of the used commands, feature `vulkan`, registration; a `ForwardApi` test backend | `render-gl/build.rs`, `render-gl/src/lib.rs`, client `Cargo.toml` | trace through `ForwardApi` = trace of raw GL (`GLTRACE OK`): every used command dispatches; default build `.text` within 0.5 % | no | VK2 |
 | **VK5** | M | `renderer=vulkan` in the client: window surface, swapchain, present modes (vsync FIFO, off MAILBOX, uncapped IMMEDIATE, bg fps), resize, frame loop, offscreen target + readback for `--scene --screenshot`, GPU timestamps for `MC_GPU_TIMER`; GL fallback | `main.rs` (device split), `render-vk/src/{device,frame}.rs` | GL trace identical; VK window clears and presents; lavapipe headless scene runs | yes | VK3, VK4 |
-| **VK6** | M | Emulator core: state, matrices, immediate mode, `DrawArrays`, textures / samplers / uploads, pipeline cache + dynamic state, uber shader (texture x colour x lightmap, alpha test, fog linear / exp / radial), reverse-Z, mid-frame clears | `render-vk/src/emu/**` | GUI / HUD / title scenes vs vanilla goldens: look gate (6.4); validation-clean on lavapipe | yes | VK5 |
+| **VK6** | M | Emulator core: state, matrices, immediate mode, `DrawArrays`, textures / samplers / uploads, pipeline cache + dynamic state, uber shader (texture x colour x lightmap, alpha test, fog linear / exp / radial), reverse-Z, mid-frame clears; the `MC_EMU_PROFILE` counter (6.1a) | `render-vk/src/emu/**` | GUI / HUD / title scenes vs vanilla goldens: look gate (6.4); validation-clean on lavapipe | yes | VK5 |
 | **VK7** | M | Emulator complete: display lists (record / replay, part lists as static meshes), lighting + colour material, normalize, texture matrices, texgen, polygon offset, colour-mask passes, lines as quads, logic op, `CopyTexSubImage2D`, `Get*` from state. **Vulkan is playable** | `render-vk/src/emu/**` | `screens.py --renderer vulkan all`: look gate; validation-clean | yes | VK6 ; CROSSROADS `vk-fixed-function-look` likely |
 | **VK8** | S | Terrain sink in `render_world.rs`: `TerrainSink` trait (upload section / remove / draw pass with visibility); GL impl = today's display lists | `render_world.rs`, upload site in `main.rs` / `game.rs` | `GLTRACE OK` (GL byte-identical) | no | VK2 ; par: VK4-VK7 |
 | **VK9** | M | Native terrain v1 (D4): regions, arenas, compact vertices converted on the meshing workers, staging, per-section draws with the section table, vanilla pass / translucent order | `render-vk/src/terrain/**`, worker hook in `mesh_ahead.rs` / `render_world.rs` compile path | look gate on terrain scenes; **perf_bench spin / fly GL vs VK** (first FPS row) | yes | VK7, VK8 |
 | **VK10** | M | Indirect multi-draw, facing buckets, region octree frustum, draw stats in F3 | `render-vk/src/terrain/**` | look gate identical to VK9's; perf_bench + `MC_GFX_BENCH=terrain_path` | yes | VK9 |
-| **VK11** | M | GPU-driven culling (compute writes commands + count), LOD-ready section table; optional Hi-Z occlusion | `render-vk/src/terrain/**`, shaders | as VK10; CROSSROADS `vk-hiz-popping` if Hi-Z on | yes | VK10 |
+| **VK11** | M | GPU-driven culling (compute writes commands + count), LOD-ready section table (occlusion: M2 in 6.1b) | `render-vk/src/terrain/**`, shaders | as VK10 | yes | VK10 |
 | VK12 | M | Native particles: instanced billboards (AsyncParticles), per-tick light cache (pc) | `render-vk/src/particles.rs`, `particles/mod.rs` (export instances) | look gate part_*; bench with `part_storm` | yes | VK7, VK1 |
 | F1 | S | Chunk fade / slide (chunksfadein) from `first_drawn` | terrain shader, section table | look; default `none` = VK10's frames | yes | VK10 |
 | F2 | M | MSAA (+ alpha-to-coverage for cut-outs) and FXAA | `render-vk/src/post/**`, targets | look; frame time per mode | yes | VK7 ; CROSSROADS `vk-aa` |
@@ -197,6 +264,8 @@ Order and waves:
 - **Wave 3:** VK5, VK6, VK7, in sequence.
 - **Wave 4:** VK9, VK10, VK11, in sequence.
 - **Features (F1-F6, VK12) after VK10:** F2-F5 touch `post/` and `atlas.rs`, so they are parallel with F1 / F6 / VK12.
+- **Retirement (6.1a) after VK7, in parallel with wave 4:** M1 first, then N1 + N2 + N5 in parallel, then N3, N4, N6.
+- **Modern tier (6.1b):** M0 after VK5, M2 after VK11, the rest by the PC's `vk_info` and measurements.
 
 First measurable gains on the user's PC:
 - **VK1:** particle-heavy scenes, GL, default on.
@@ -230,7 +299,7 @@ That is the room LOD needs.
   - `vk-aa`, `vk-taa`: blur of the pixel-art textures.
   - `vk-mipmaps`: distant textures soften.
   - `vk-dynlight-falloff`: stepped like block light, or smooth.
-  - `vk-hiz-popping`: one-frame pops when turning.
+  - `vk-upscaler`, `vk-vrs`, `vk-rt-shadows`, `vk-rt-ao`, `vk-rt-reflections` (6.1b): each modern look effect.
   - `rod-fix`: the look of the fixed line.
 
 ### 6.5 Briefs for wave 1
@@ -320,7 +389,10 @@ First read `.claude/agents/porter.md` and follow it: it is your role definition.
      `wideLines`, `logicOp`, `depthClipControl`, `timestampComputeAndGraphics`.
    - `D32_SFLOAT` and `B8G8R8A8_UNORM` support.
    - Memory heaps, including a device-local host-visible (ReBAR) heap.
-   - `minimum_met()` per D5.
+   - Modern tier (6.1b): API 1.3, `descriptorIndexing` (+ runtime arrays, update-after-bind), `bufferDeviceAddress`,
+     `timelineSemaphore`, `synchronization2`, `VK_EXT_mesh_shader` (task / mesh, limits), `VK_KHR_acceleration_structure` +
+     `VK_KHR_ray_query`, `VK_KHR_fragment_shading_rate`, the queue families (a dedicated compute / transfer queue), subgroup size.
+   - `minimum_met()` per D5, and `tier()`: `Baseline` | `Modern`.
 4. `Headless`:
    - An `R8G8B8A8_UNORM` colour target + `D32_SFLOAT` (reverse-Z: clear 0, compare GREATER), dynamic rendering.
    - One pipeline from WGSL compiled to SPIR-V by `naga` in `build.rs`, with a push constant.

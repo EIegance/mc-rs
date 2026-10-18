@@ -147,3 +147,93 @@ mapped into the world pass's view and projection; third person: the right arm's 
   alpha-preserving downsampling for cut-out leaves). That is a visible look change (less shimmer, softer distance): a crossroads.
 - MSAA smooths geometry edges only; cut-out foliage needs alpha-to-coverage to benefit. FXAA / SMAA are post passes (cheap, slight
   blur of pixel-art textures). TAA needs camera jitter and motion vectors (and blurs the pixel art in motion): last, crossroads.
+
+### 11. The modern tier (revision 2026-10-18 23:45: Vulkan is the user's primary renderer, plus a tier for modern hardware)
+
+Facts and judgement per feature, for this game. "Baseline" = the D5 minimum (Vulkan 1.2 + dynamic rendering + extended dynamic state).
+
+- **Vulkan 1.3 core:**
+  - Dynamic rendering, `synchronization2`, extended dynamic state 1 / 2, maintenance4, inline uniform blocks and subgroup size
+    control are all core.
+  - The code gets simpler (one barrier API, no render-pass objects), not faster.
+  - On 1.2 the KHR / EXT forms do the same, so the two tiers share one code path with thin wrappers.
+- **Descriptor indexing (bindless):**
+  - A 1.2 feature, present on nearly all baseline hardware (NVIDIA Maxwell+, AMD GCN4+, Intel Gen9+ with current drivers).
+  - It is the precondition for instancing entities, items and block entities **across textures** (mob skins, chest textures, player
+    skins): one draw per model kind instead of one per texture.
+  - Fallback: sort the instances by texture and split the draws.
+- **Buffer device address:**
+  - A 1.2 feature, widely present.
+  - It allows vertex pulling from the terrain arenas: one pipeline for every vertex format, including LOD meshes in another format.
+  - It allows pointer tables for GPU-driven passes.
+  - Mesh shaders and ray tracing (acceleration structure builds) need it.
+- **Draw indirect count + GPU culling:**
+  - `drawIndirectCount` is a 1.2 feature (all desktop GPUs).
+  - Single-phase Hi-Z from the last frame's depth pops when the camera turns.
+  - **Two-phase occlusion** does not pop (Aaltonen / Haar, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015; Nanite uses it):
+    1. draw what was visible last frame;
+    2. build the depth pyramid;
+    3. test everything else against it and draw what is newly visible;
+    4. keep the visibility bits for the next frame.
+  - Large gains in caves, valleys and villages.
+  - It also works on the baseline (compute + indirect count).
+  - Conservative for opaque terrain, though not exact in the strict sense.
+- **Mesh / task shaders** (`VK_EXT_mesh_shader`; NVIDIA Turing+, AMD RDNA2+, Intel Arc):
+  - The terrain becomes meshlets (for example 64 quads with one facing). The task stage culls meshlets by frustum, facing cone and
+    Hi-Z, and picks the LOD per meshlet.
+  - 1.6.4's terrain at view 16 is not vertex-bound on a 4060 Ti (Q19: the GPU is busy 0.64 ms of a 1.9 ms frame), so the gain shows
+    mainly at long LOD distances.
+  - naga's WGSL support for mesh shaders is experimental (2025-2026), so these stages are GLSL compiled with glslang to SPIR-V (D5).
+- **Async compute** (a dedicated compute queue family exists on NVIDIA / AMD). Candidates:
+  - Culling + Hi-Z for the next frame, overlapping the end of the current raster.
+  - The client relight's large refills when a big batch of chunks arrives (a flood fill per region, iterated on the GPU).
+  - GPU particle simulation, but only for purely visual particles (rain splashes, far drips). The ticked particles stay on the CPU,
+    because their paths are vanilla's.
+- **Timeline semaphores** (core in 1.2, so both tiers):
+  - One counter per queue simplifies the frames in flight.
+  - The meshing workers' uploads can go through a **transfer queue** without blocking the graphics queue: better 1 % lows during
+    chunk storms (PERF 12, 15).
+- **Variable rate shading** (`VK_KHR_fragment_shading_rate`):
+  - Coarse shading where it is not seen (fogged distance, sky).
+  - This game's fragment shaders are trivial (texture x colour x lightmap), so the saving is small, and coarse shading blurs the
+    pixel-art edges.
+  - Last, behind a crossroads.
+- **Upscalers.** Personal, non-distributed use is within the licences; the SDK binaries stay out of git, in `vendor-private/`.
+  - *FSR 1:* MIT, a spatial EASU + RCAS shader pair, easy to port to WGSL, runs on any GPU. Blurs pixel art somewhat (crossroads).
+  - *FSR 2 / 3:* MIT, the FidelityFX SDK (C++, with a Vulkan backend). From Rust: a C wrapper built with `cc` / cmake, then FFI.
+    Temporal: needs jitter, depth and motion vectors.
+  - *DLSS* (Super Resolution; Frame Generation on RTX 40): the NVIDIA DLSS SDK (NGX), a proprietary licence that allows use in
+    applications, a C API with Vulkan support. From Rust: FFI (the `dlss_wgpu` crate shows it is feasible). RTX only; the user's
+    4060 Ti qualifies.
+  - *XeSS:* Intel SDK, proprietary licence, Vulkan supported since XeSS 1.3, C API, runs on all vendors (DP4a path).
+  - Every temporal upscaler needs motion vectors for everything that moves. The emulated passes have none (no previous transforms),
+    so temporal upscaling waits for N1 (entities native) and F4 (the TAA infrastructure).
+- **Hardware ray tracing** (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`; RTX 20+, RX 6000+, Arc):
+  - One BLAS per section, built from the native meshes: the opaque layer as triangles, cut-outs with an any-hit alpha test or as
+    opaque AABBs. Refit or rebuild it on remesh.
+  - A TLAS per frame, including N1's entity instances.
+  - Effects, with ray queries in the existing passes:
+    - sun / moon shadows (one ray per pixel, a soft step without a denoiser);
+    - AO (replaces or multiplies vanilla's smooth-light AO);
+    - water reflections (pass 1).
+  - Each effect changes the look: off by default, with crossroads screenshots per effect.
+  - Needs BDA and descriptor indexing.
+
+### 12. What the dispatch layer costs, and why the emulation must be retired
+
+- **Per GL call in a `vulkan` build:**
+  - A predicted flag test plus a `&dyn GlApi` call: about 2 ns.
+  - At 20-30 k calls a frame (item2-renderer-seam section 1) that is about 0.05 ms.
+  - The default and reference builds have no branch at all (feature off).
+- **In the emulator:**
+  - The work: state stores, a pipeline-key hash per draw, push-constant copies of the matrices, vertex copies into the ring, and
+    display-list replay (an op walk).
+  - This is the work a GL driver does internally, so the emulated subsystems end up at about GL's cost, not below it.
+- **What emulation cannot do:**
+  - merge draws (each GL draw is followed by matrix and state changes in vanilla's order);
+  - cull on the GPU;
+  - batch across textures;
+  - give per-object motion vectors (TAA, temporal upscalers);
+  - write a G-buffer (RT, deferred lights).
+- These are exactly what the native paths N1-N6 bring. So the emulator is a bootstrap with a retirement plan, as in VulkanMod (it keeps
+  its GL emulation for leftovers but draws terrain and much else natively).
