@@ -2217,6 +2217,9 @@ pub struct LivingBase {
     /// Counts the changes of a player's `absorption` (synced data 17, `setAbsorptionAmount`): an absorption effect that is added again
     /// takes its modifier off (4 -> 0) and puts it on (0 -> 4) in one go, which leaves the entry dirty although it is back at its value.
     pub absorption_version: u32,
+    /// Counts the changes of `health` (synced data 6, `LivingEntity.setHealth`): a health that went down and came back to the value the
+    /// entry holds within a tick (a burn and the peaceful regeneration) leaves the entry dirty, so the tracker sends it all the same.
+    pub health_version: u32,
     /// A villager.
     pub is_villager: bool,
     /// An iron golem (its collisions with monsters pick an attack target; kept in `push_attack_target`).
@@ -2435,6 +2438,14 @@ impl LivingBase {
         }
     }
 
+    /// `LivingEntity.setHealth` (the value already clamped): the watcher's entry 6 changes when the value differs from the one it holds.
+    pub fn set_health(&mut self, v: f32) {
+        if self.health != v {
+            self.health_version += 1;
+        }
+        self.health = v;
+    }
+
     /// `EndermanEntity.setAngry`: `syncedData.update(18, ...)`, which marks the entry dirty when the value changes.
     pub fn set_ender_angry(&mut self, v: bool) {
         if self.ender_angry != v {
@@ -2571,6 +2582,7 @@ impl LivingBase {
             ender_angry: false,
             ender_angry_version: 0,
             absorption_version: 0,
+            health_version: 0,
             is_villager: false,
             is_iron_golem: false,
             push_attack_target: None,

@@ -775,16 +775,12 @@ impl Net {
         world.update_players_sleeping_status(None);
         self.chunk_map_remove_player(world, eid);
         // A player whose dead body already left the world (`tickPostDeath`, D193) is no longer in `entity_order`, so no removal
-        // event will come to take it out of the trackers' viewer sets. Vanilla leaves it there (the packets go to a closed
-        // handler: nothing observable); here a viewer without a connection would panic in `player_by_network_id` (found by the
-        // mc_bot soak, D222), so it is dropped without a packet.
-        let nid = self.players[idx].network_id;
-        let body_gone = !world.entity_order.contains(&eid);
+        // event will come to take it out of the trackers' viewer sets: vanilla leaves it there for good, and the trackers' packets
+        // go to its closed handler (S2: an item falling 20 ticks after the player was kicked for "flying" while dead still sends its
+        // velocity and teleport packets there, and the departed connection's list shows them). `tracker_send` and the other users of
+        // a viewer's connection look the player up and fall back to the departed list.
         let mut gone = self.players.remove(idx);
         gone.disconnected = true;
-        if body_gone {
-            self.tracker_forget_viewer(nid);
-        }
         if self.net_mode {
             // (the socket layer writes what is left in the outbox, then closes)
             gone.sent.clear();

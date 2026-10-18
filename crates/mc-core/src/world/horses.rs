@@ -101,7 +101,7 @@ impl World {
         if l.random.next_int_bounded(900) == 0 && l.death_ticks == 0 {
             // heal(1.0F)
             if l.health > 0.0 {
-                l.health = (l.health + 1.0f32).clamp(0.0, l.max_health);
+                l.set_health((l.health + 1.0f32).clamp(0.0, l.max_health));
             }
         }
         let eating = l.horse.as_ref().expect("a horse").flag(32);

@@ -287,7 +287,7 @@ impl LivingBase {
                 self.max_health = crate::entity::attribute_value(base, &self.health_mods) as f32;
                 self.max_health_dirty = true;
                 if self.health > self.max_health {
-                    self.health = self.max_health;
+                    self.set_health(self.max_health);
                 }
             }
             _ => {}
@@ -481,7 +481,7 @@ impl World {
     pub(super) fn living_heal(l: &mut LivingBase, amount: f32) {
         let h = l.health;
         if h > 0.0f32 {
-            l.health = (h + amount).clamp(0.0, l.max_health);
+            l.set_health((h + amount).clamp(0.0, l.max_health));
         }
     }
 

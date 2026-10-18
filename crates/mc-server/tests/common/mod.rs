@@ -150,9 +150,11 @@ pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &
     });
     if let Some(first) = first {
         let show = |v: &[Want]| {
+            // (MC_SHOW_ALL=1: the whole tick, not 12 packets from the first difference)
+            let all = std::env::var("MC_SHOW_ALL").is_ok();
             v.iter()
-                .skip(first.saturating_sub(2))
-                .take(12)
+                .skip(if all { 0 } else { first.saturating_sub(2) })
+                .take(if all { 400 } else { 12 })
                 .map(|(id, len, h, b)| format!("{id}/{len}/{h}{}", b.as_ref().map(|b| format!(" {}", mc_net::hex(b))).unwrap_or_default()))
                 .collect::<Vec<_>>()
                 .join("

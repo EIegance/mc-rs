@@ -2071,7 +2071,7 @@ impl World {
             p.exhaustion = (p.exhaustion + exhaustion).min(40.0f32);
             let l = &mut p.living;
             let h = l.health;
-            l.health = (h - rest).clamp(0.0, l.max_health);
+            l.set_health((h - rest).clamp(0.0, l.max_health));
             self.player_record_damage(p, source, h, rest);
         }
     }

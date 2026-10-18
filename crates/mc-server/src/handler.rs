@@ -327,6 +327,8 @@ impl Net {
             p.base.on_ground = pk.on_ground;
             w.player_movement_stats(p, dx, dy, dz);
         });
+        // (what the move made - a burn in lava or fire: its damage, the statistic - is sent where it happens)
+        self.drain_entity_events(world);
         let (ex, ez) = match &world.entity_map[&eid] {
             Entity::Player(p) => (nx - p.base.x, nz - p.base.z),
             _ => unreachable!(),
