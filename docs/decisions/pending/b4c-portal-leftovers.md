@@ -33,3 +33,9 @@ observer of the destination (sounds, blocks) because the old object's own state 
 
 **Evidence.** `anvilhelm`, `b4tail` (Nether -> End, observer on the platform), `b4tail2` (End -> overworld, observer in a room 8 blocks from the lava cage
 and the rocket), `b4cmap` all identical; without the fixes `b4cmap` differs at tick 10 (the map packet) and `b4tail` / `b4tail2` at the explosion's `World.random`.
+
+**Mutants** (`tests/mutants/b4c_portal_leftovers.py`, oracle VM, 4 tests): 17, 12 killed. Survivors: the player's `FallingBlock` source (only an anvil hurts entities
+without NBT, so equivalent), `orb_tick_rest` (the friction read of a chunk already generated), the fire step's `Fire` op and fizz for non-living kinds (the old object's
+damage is lost with it; the fizz needs rain at the destination), the network-id check of a holder in the same world (ids collide only across worlds).
+Test geometry notes: an item inside a portal block is pushed out of it (`noClip`) and never touches it, so `b4tail2` drops it from above, at rest; the
+overworld's rooms are set after the observer's chunks are loaded (a `put` into an unloaded chunk of another dimension did not persist in either run).
