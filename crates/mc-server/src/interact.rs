@@ -368,7 +368,7 @@ impl Net {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_hand_action(&mut self, world: &mut World, idx: usize, action: i32, x: i32, y: i32, z: i32, face: i32) {
         let eid = self.players[idx].eid;
-        // (updateLastActionTime: the idle timeout is not ported)
+        // (updateLastActionTime: done by the dispatch, `Net::touch`)
         match action {
             3 | 4 => {
                 // dropItem(whole: action 3, the whole selected stack; action 4, one item): the stack leaves the slot,
@@ -449,7 +449,7 @@ impl Net {
     /// `ServerPlayNetworkHandler.handleSignBlockEntityUpdate(packet)`: the text a player typed into the sign it edits.
     pub(crate) fn handle_sign_update(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::SignUpdate) {
         let eid = self.players[idx].eid;
-        // (updateLastActionTime: the idle timeout is not ported)
+        // (updateLastActionTime: done by the dispatch, `Net::touch`)
         let mut lines = pk.lines.clone().expect("four lines");
         world.sign_update(eid, pk.x, pk.y, pk.z, &mut lines);
     }
