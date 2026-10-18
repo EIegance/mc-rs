@@ -24,6 +24,16 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
+| # | Item | Size | Model | Notes |
+|---|---|---|---|---|
+| P7-1 | Creative nether portal still NOT instant (P6-9 found the original's oracle arrives at tick 17 and called it vanilla) - compare side by side with the original CLIENT live (client-side portal timer from Q8 `portal_tick`, the server's `getMaxInPortalTime` for creative, cooldown after arrival) | S | Sonnet | needs PC |
+| P7-2 | Hard POP when a sound is cut off (minecart rolling sound stops as the cart leaves the track); vanilla just ends. Mixer needs vanilla's stop behaviour (paulscode / OpenAL: `MovingSoundMinecart` volume -> 0 then stop; source stop without a click: ramp / end at a zero crossing / OpenAL's own smoothing) | S-M | Sonnet | |
+| P7-3 | Eating / drinking sounds layered (heard several times at once): likely the eater gets its own sound twice (vanilla `EntityPlayer.playSound` -> `playSoundToNearExcept(this, ...)`: the server must NOT send the eater its own eat / drink sound; the client plays it locally) | S | Sonnet | |
+| P7-4 | Red debug texts still shown (e.g. entering a vehicle shows how to dismount): vanilla 1.6.4 does show "mount.onboard" (Press LSHIFT to dismount) via `setRecordPlaying` with the colour-cycling record-text style above the hotbar - check our text / colour / position / duration vs vanilla; remove any other non-vanilla red lines (Q23 moved six) | S | Haiku | |
+| P7-5 | Furnace minecart given coal shows no smoke particles (`EntityMinecartFurnace.onUpdate`: `isMinecartPowered()` (data 16) -> "largesmoke" each tick at the client) | S | Haiku | |
+| P7-6 | Creative: right-click with food plays a short hand animation then cancels; vanilla shows nothing (`ItemFood.onItemRightClick`: `player.canEat(alwaysEdible)` false in creative (`!capabilities.disableDamage`) -> no `setItemInUse`); client prediction must not start the use | S | Haiku | |
+
 ## Playtest 6 (2026-10-18; user, portable build 2d923d80 = before the Q19 perf fixes; `.gib/Playtest 6 ....md`)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
