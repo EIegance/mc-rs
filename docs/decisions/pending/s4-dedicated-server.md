@@ -41,3 +41,12 @@ Not tested: spawn protection outside the overworld, the 1200-tick `disconnect.ti
 
 **Alternatives rejected.** Reading the keys but ignoring them (silent); refusing `online-mode=true` only with a warning (hard rule 4 asks for a
 refusal); a mock of the original's client for the login (the bot is the original's own protocol, replayed).
+
+**Done / open.** Done: every row above, all tests green (mc-server + mc-core 779 passed, CLIPPY OK). Mutants (tests/mutants/S4_*.py): spawnprot 12/14
+killed, keys 15/15 (after strengthening: a Nether with 9 chunks and a lava source, a watcher at the build limit, the ban file), login 16/23.
+Survivors, left: lily pad `isAir(y+1)` and `metadata == 0` (the ray only hits still water, so the second is equivalent; the first needs a ray that
+crosses a block above the water); `portal_due(.., nether_allowed)` is redundant (portal_time never rises) ; login: an S2C-only packet id (C2S
+whitelist), the 1.5 s partial-ping timer, the 600-tick count (the replay counts every poll), packets 1 / 108 / 250 ignored in the login, the
+"Forever" case-insensitivity and 12 AM of the ban header, a lone CR in `read_lines`. Open: enable-query / enable-rcon listeners (QueryResponseHandler,
+RconServer / RconClient; the oracle needs runtime ports), snooper (never), FLAT, enable-command-block (S6), the 1200-tick `disconnect.timeout`, IPv6
+`canLogin`, spawn protection outside the overworld, `view-distance=15` population.
