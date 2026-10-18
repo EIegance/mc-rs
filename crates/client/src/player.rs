@@ -261,7 +261,7 @@ impl SandboxPlayer {
     pub fn click_player_menu_with(&mut self, id: i32, click_data: i32, action: i32, send: bool) {
         let creative = self.creative;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new(), world: None };
             let item = m.click(id, click_data, action);
             (item, m.events)
         }));
@@ -297,7 +297,7 @@ impl SandboxPlayer {
             self.inv.cursor = None;
         }
         let creative = self.creative;
-        let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new() };
+        let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new(), world: None };
         m.close();
         let events = m.events;
         // (the client's `closeMenu` does not run `Menu.close`: what the close drops is the server's, and no drop statistic is counted here)
@@ -315,7 +315,7 @@ impl SandboxPlayer {
         open.menu.anvil.xp_level = xp;
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
             let item = m.click(id, click_data, action);
             (item, m.events)
         }));
@@ -338,7 +338,7 @@ impl SandboxPlayer {
     pub fn close_open_menu(&mut self) {
         let creative = self.creative;
         let Some(open) = self.open.as_mut() else { return };
-        let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new() };
+        let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
         m.close();
         let events = m.events;
         open.closing = true;
@@ -370,7 +370,7 @@ impl SandboxPlayer {
         }
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
             let accepted = m.button_click(id, xp);
             (accepted, m.events)
         }));
@@ -408,7 +408,7 @@ impl SandboxPlayer {
         open.menu.anvil.xp_level = xp;
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
             m.anvil_set_item_name(&name);
             m.events
         }));
@@ -434,7 +434,7 @@ impl SandboxPlayer {
         let MenuKind::Beacon(x, y, z) = open.menu.kind else { return };
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
             let had = m.beacon_take_payment();
             (had, m.events)
         }));
@@ -459,7 +459,7 @@ impl SandboxPlayer {
         let Some(open) = self.open.as_mut() else { return };
         let inv = &mut self.inv;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new() };
+            let mut m = Menu { inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
             m.trade_select(index);
             m.events
         }));

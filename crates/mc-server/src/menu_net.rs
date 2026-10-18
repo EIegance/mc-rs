@@ -129,7 +129,7 @@ impl Net {
             w.enchant_prepare(menu);
             // an anvil's result slot asks whether the player has the levels
             menu.anvil.xp_level = p.xp_level;
-            let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new() };
+            let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new(), world: Some(&mut *w) };
             let r = f(&mut m);
             let events = m.events;
             if let Some((x, y, z)) = simple {
@@ -303,8 +303,8 @@ impl Net {
         });
         if in_menu && known && sane {
             let slot = pk.slot as usize;
-            with_player(world, eid, |_w, p| {
-                let mut m = Menu { inv: &mut p.inventory, menu: &mut p.menu, creative: true, events: Vec::new() };
+            with_player(world, eid, |w, p| {
+                let mut m = Menu { inv: &mut p.inventory, menu: &mut p.menu, creative: true, events: Vec::new(), world: Some(&mut *w) };
                 m.set_item(slot, stack);
             });
             // playerMenu.setSynced(player, true): window 0's flag (the current menu's when no container is open)
