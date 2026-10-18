@@ -204,6 +204,8 @@ final class ScenarioCraftspecial extends Scenario {
         table(0, 0, named(300, 0, "Pants"), dye(6), dye(7));
         table(0, 0, s(298, 1, 0));
         table(0, 0, dye(1), dye(2));
+        table(0, 0, s(299, 1, 0), dye(0), dye(2), dye(3), dye(4), dye(5), dye(6), dye(7), dye(8));
+        table(1, 0, s(300, 1, 0), dye(1), dye(9), dye(10), dye(11), dye(12), dye(13), dye(14), dye(15));
 
         // firework stars
         table(0, 0, gp(), dye(1));

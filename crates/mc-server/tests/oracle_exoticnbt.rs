@@ -60,5 +60,5 @@ fn exoticnbt_matches_oracle() {
         after: Box::new(|_, _| {}),
     };
     d164::run_scenario("worldexoticnbt.golden", 90, "exoticnbt", hooks);
-    assert_eq!(checked, 13);
+    assert_eq!(checked, 15);
 }

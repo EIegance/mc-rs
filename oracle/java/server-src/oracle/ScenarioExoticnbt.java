@@ -181,6 +181,14 @@ final class ScenarioExoticnbt extends Scenario {
             for (int k = 0; k < n.length; k++) n[k] = mod("f" + k, 0.5 * (k + 1), k % 3, 0x7654321L * (k + 5), 0xfedcbaL * (k * 13 + 2));
             attr(f, "generic.followRange", 16.0, n);
             exent(c, f, false);
+            // exactly 12 and exactly 24 modifiers: the tables do not grow yet
+            for (int cnt = 12; cnt <= 24; cnt += 12) {
+                NbtCompound q = pig(c, 4.5, -3.5 - cnt / 12);
+                NbtCompound[] qm = new NbtCompound[cnt];
+                for (int k = 0; k < cnt; k++) qm[k] = mod("q" + k, 0.01 * (k + 1), k % 3, 0x2468ace1L * (k + 11), 0x13579bdfL * (k * 5 + 3));
+                attr(q, "generic.followRange", 16.0, qm);
+                exent(c, q, false);
+            }
             // three modifiers with one id: each replaces the one before
             NbtCompound dup = pig(c, 8.5, -1.5);
             attr(dup, "generic.followRange", 16.0, mod("d1", 1.0, 0, 5L, 5L), mod("d2", 2.0, 1, 5L, 5L), mod("d3", 3.0, 2, 5L, 5L));
