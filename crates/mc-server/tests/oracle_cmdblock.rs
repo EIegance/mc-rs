@@ -68,7 +68,7 @@ fn run(golden: &str, ticks: usize, name: &str, enabled: bool, saves: usize) -> V
 #[test]
 fn cmdblock_matches_oracle() {
     let saves = mc_golden::load("worldcmdblock.golden").iter().filter(|r| r.op == "bechunk").count();
-    let console = run("worldcmdblock.golden", 362, "cmdblock", true, saves);
+    let console = run("worldcmdblock.golden", 368, "cmdblock", true, saves);
     // (the packets are the original's, so the original ran these: the commands of the blocks really executed)
     // (the console log holds the translation keys: the test has no language file)
     let said = console.iter().filter(|l| *l == "chat.type.announcement").count();

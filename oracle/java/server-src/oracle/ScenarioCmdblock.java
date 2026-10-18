@@ -41,7 +41,7 @@ class ScenarioCmdblock extends CmdBase {
         "gamemode 0 @a[name=probe2]",
         "say @a",
         "say @r",
-        "say @p[r=4]",
+        "say @p[r=30]",
         "say @a[x=0,y=0,z=0,r=10]",
         "say @a[c=1]",
         "say @a[m=1,c=-1]",
@@ -147,6 +147,8 @@ class ScenarioCmdblock extends CmdBase {
             click(26, vx, py, pz + 4, 1);
             click(31, vx, py, pz + 4, 1);
             click(33, bx, py, pz + 4, 1);
+            // the operator (creative) breaks the comparator's command block at the end: no drop, the comparator and the lamp follow
+            mine(LAB_START + LAB_STEP * LAB.length + 24, 0, cx, py, lz);
         }
         if (i < 5) {
             console(c, 3, "op probe");
@@ -205,5 +207,6 @@ class ScenarioCmdblock extends CmdBase {
         if (i == end + 14) late(c, cx, py + 1, lz, 152, 0);
         if (i == end + 17) late(c, cx, py + 1, lz, 0, 0);
         if (i == end + 22) saveBoth(c);
+        if (i == end + 27) saveBoth(c);
     }
 }
