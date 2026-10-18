@@ -3,7 +3,8 @@
 //! root) are refused: converting them to the 1.6 `assets/` layout is not something 1.6.4 does and is not done here.
 //!
 //! 1.6.4 selects a pack by its file name, stored as `skin:<name>` in options.txt (`ResourcePacks` reads `options.skin`);
-//! the Rust client takes the path with `--resourcepack`.
+//! the Rust client takes the path with `--resourcepack` and puts that pack over the jar's textures, under the one the player
+//! chooses in the game (Options > Resource Packs..., from the game folder's own `resourcepacks/`, stored the same way).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

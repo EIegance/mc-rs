@@ -245,6 +245,11 @@ pub struct SceneExtra {
     /// `signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>` (Q6): the sign editor open on the sign block entity at that place, with its
     /// `row` and `ticks` and the mouse pinned (the oracle pins the screen's fields after every tick).
     pub sign: Option<SceneSign>,
+    /// `respacks=<mouseX>:<mouseY>` (RP1): the Resource Packs screen open over the world, the mouse pinned there.
+    pub respacks: Option<(i32, i32)>,
+    /// `respackselect=<N>` (RP1, not in the oracle's scenes: the original starts with the pack its options name): the running game clicks
+    /// entry N of the Resource Packs screen (0 is Default) before the frame is taken.
+    pub respack_select: Option<usize>,
 }
 
 /// A scene's open sign editor (see [`SceneExtra::sign`]).

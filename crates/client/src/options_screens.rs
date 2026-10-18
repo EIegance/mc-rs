@@ -1,9 +1,9 @@
 //! The options screens: `OptionsScreen`, `VideoOptionsScreen`, `ControlsOptionsScreen`, `ChatOptionsScreen`
-//! ("Multiplayer Settings"), `LanguageOptionsScreen` and `SnooperScreen`. Resource packs open a "not ported" note.
+//! ("Multiplayer Settings"), `LanguageOptionsScreen` and `SnooperScreen`. Resource packs open `resource_pack_screen`.
 
 use crate::gui::{self, Button};
 use crate::options::{GameOptions, Opt};
-use crate::screen::{render_background, Action, Base, MessageScreen, Screen};
+use crate::screen::{render_background, Action, Base, Screen};
 use crate::widgets::ListWidget;
 use crate::Ctx;
 
@@ -85,7 +85,7 @@ impl Screen for OptionsScreen {
                 102 => Some(Box::new(LanguageScreen::new())),
                 103 => Some(Box::new(ChatOptionsScreen::new())),
                 104 => Some(Box::new(SnooperScreen::new())),
-                105 => Some(Box::new(MessageScreen::not_ported(ctx, "resourcePack.title", "Resource pack selection"))),
+                105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
                 200 => {
                     ctx.options.save();
                     return Action::Back;
@@ -334,17 +334,22 @@ pub struct Language {
     pub label: String,
 }
 
-/// `LanguageManager.getLanguages()`: the default pack's languages, sorted by code.
+/// `LanguageManager.getLanguages()`: the `language` section of the `pack.mcmeta` of the default pack and of every pack on the
+/// stack (`LanguageManager.reload(packs)`; the first definition of a code wins; a pack whose section does not parse is skipped
+/// with a warning), sorted by code (`TreeSet<Language>`).
 pub fn languages(ctx: &mut Ctx) -> Vec<Language> {
-    let mut out = Vec::new();
-    if let Ok(bytes) = ctx.res.root("pack.mcmeta") {
-        if let Ok(serde_json::Value::Object(root)) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            if let Some(serde_json::Value::Object(langs)) = root.get("language") {
-                for (code, v) in langs {
-                    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    out.push(Language { code: code.clone(), label: format!("{} ({})", s("name"), s("region")) });
+    let mut out: Vec<Language> = Vec::new();
+    for (n, meta) in ctx.res.pack_metas().into_iter().enumerate() {
+        let Some(bytes) = meta else { continue };
+        match crate::pack_meta::read_languages(&bytes) {
+            Ok(defs) => {
+                for d in defs {
+                    if !out.iter().any(|l| l.code == d.code) {
+                        out.push(Language { code: d.code, label: format!("{} ({})", d.name, d.region) });
+                    }
                 }
             }
+            Err(e) => eprintln!("[client] Unable to parse metadata section of resourcepack #{n}: {e}"),
         }
     }
     out.sort_by(|a, b| a.code.cmp(&b.code));

@@ -1,6 +1,6 @@
 //! The local profile's skin and cape, and the texture pack, from the launcher's flags: `--username`, `--skin <png>`,
 //! `--cape <png>`, `--resourcepack <zip or folder>`. The skin and cape are read once and kept as resource overrides
-//! under the keys below; 1.6.4 has no skin for an offline player other than the one a skin server gives, so only the
+//! under the keys below (the launcher's pack is the extra layer of the resource stack: see `resources`); 1.6.4 has no skin for an offline player other than the one a skin server gives, so only the
 //! player with the profile's name (the local body, and other players with that name) wears them.
 //!
 //! The extension `MCRS|Skin` (`mc_net::skin_channel`) lets the other Rust clients of a server see the profile's skin: the client

@@ -686,4 +686,30 @@ mod tests {
         assert_eq!(back.last_server, "localhost:25565");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// RP1: the selected resource pack is `skin:<file name>` in vanilla's place among the lines (after `clouds`, before `lastServer`); a
+    /// name with a colon reads back cut at it (`String.split(":")`), "Default" is the default.
+    #[test]
+    fn the_selected_pack_is_the_skin_line() {
+        let dir = std::env::temp_dir().join(format!("mcr-options-skin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut o = GameOptions::new(&dir);
+        assert_eq!(o.skin, "Default");
+        o.skin = "My Pack v2.zip".into();
+        o.save();
+        let text = std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| *l == "skin:My Pack v2.zip").expect("the skin line");
+        assert_eq!(lines[at - 1], "clouds:true");
+        assert!(lines[at + 1].starts_with("lastServer:"));
+        assert_eq!(GameOptions::new(&dir).skin, "My Pack v2.zip");
+        // a folder pack with a colon in its name (possible off Windows): the file keeps the whole name, the reader the part before it
+        o.skin = "a:b".into();
+        o.save();
+        assert_eq!(GameOptions::new(&dir).skin, "a");
+        // an options.txt from the original game with the line missing: Default
+        std::fs::write(dir.join("options.txt"), "music:0.5\n").unwrap();
+        assert_eq!(GameOptions::new(&dir).skin, "Default");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -1,0 +1,15 @@
+# RP1: the Resource Packs screen over the world, three packs in the folder (alpha.zip with an icon, beta: a folder with a long name and a long
+# description and no icon, gamma.zip) and nothing selected: Default is the highlighted entry. The mouse is pinned.
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+packs=alpha,beta,gamma
+respacks=300:120

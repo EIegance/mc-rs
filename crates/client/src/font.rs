@@ -20,6 +20,8 @@ pub struct TextRenderer {
     colors: [i32; 32],
     valid_chars: Vec<char>,
     font: Texture,
+    /// `fontLocation`: where the glyph sheet is read from (again on a reload).
+    path: String,
     pages: HashMap<u32, Texture>,
     unicode: bool,
     x: f32,
@@ -75,6 +77,7 @@ impl TextRenderer {
             colors,
             valid_chars,
             font,
+            path: path.to_string(),
             pages: HashMap::new(),
             unicode: false,
             x: 0.0,
@@ -91,6 +94,23 @@ impl TextRenderer {
         };
         t.measure(&image);
         Ok(t)
+    }
+
+    /// `reload(resourceManager)` -> `init()`: the glyph sheet, the widths and the glyph sizes are read again (the texture manager
+    /// reloads the sheet and the unicode pages; the colour table, `unicode`, the random and the drawing state stay). The glyph sizes
+    /// are read into the array that is there (`InputStream.read(glyphSizes)`): a shorter file leaves the old tail.
+    pub fn reload(&mut self, res: &mut Resources) -> Result<(), String> {
+        let image = Image::decode_png(&res.get(&self.path)?)?;
+        self.font.delete();
+        self.font = Texture::upload(&image);
+        for (_, page) in self.pages.drain() {
+            page.delete();
+        }
+        self.measure(&image);
+        let sizes = res.get("font/glyph_sizes.bin")?;
+        let n = sizes.len().min(self.glyph_sizes.len());
+        self.glyph_sizes[..n].copy_from_slice(&sizes[..n]);
+        Ok(())
     }
 
     /// `init()`: each glyph's width from the rightmost column with any non-transparent pixel.

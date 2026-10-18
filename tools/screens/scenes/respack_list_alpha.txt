@@ -1,0 +1,16 @@
+# RP1: the Resource Packs screen with alpha.zip selected at the start (options.txt `skin:alpha.zip`): its font, its words (title, "Finished",
+# the folder line), its list background; the alpha entry highlighted.
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+packs=alpha,beta,gamma
+opt.skin=alpha.zip
+respacks=300:120

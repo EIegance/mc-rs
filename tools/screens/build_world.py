@@ -1097,9 +1097,22 @@ def world_outline():
     return w
 
 
+def world_packs():
+    """RP1: blocks the test packs change, in two rows: stone, dirt, cobblestone, glass, leaves and grass at z 9 (y 4), a lava pool and a
+    water pool at z 13."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    for n, (bid, meta) in enumerate(((1, 0), (3, 0), (4, 0), (20, 0), (18, 0), (2, 0))):
+        w.set(14 + 2 * n, 4, 9, bid, meta)
+    w.fill(14, 3, 13, 16, 3, 13, 11)
+    w.fill(20, 3, 13, 22, 3, 13, 9)
+    return w
+
+
 WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "chestgrid": (world_chestgrid, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
+WORLDS["packs"] = (world_packs, (16, 4, 4))
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))

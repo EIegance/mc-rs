@@ -167,7 +167,22 @@ impl Mixer {
 pub struct MixerOutput {
     mixer: Arc<Mixer>,
     root: PathBuf,
+    /// The resource packs over the assets folder, the topmost first (`reload`).
+    packs: Vec<PathBuf>,
     cache: HashMap<PathBuf, Arc<Decoded>>,
+}
+
+/// A sound file by its path under the assets folder (`sound/mob/pig/say1.ogg`): `Sounds.getSoundUrl` reads it through the
+/// resource manager, so the first pack that has `assets/minecraft/<rel>` wins over the assets folder's own file.
+pub fn read_sound(root: &Path, packs: &[PathBuf], rel: &str) -> Result<Vec<u8>, String> {
+    let name = format!("assets/minecraft/{rel}");
+    for p in packs {
+        let mut pack = crate::resources::Pack::new(p);
+        if let Some(b) = pack.read(&name) {
+            return Ok(b);
+        }
+    }
+    std::fs::read(root.join(rel)).map_err(|e| e.to_string())
 }
 
 impl MixerOutput {
@@ -214,7 +229,7 @@ impl MixerOutput {
             })
             .map_err(|e| e.to_string())?;
         let mixer = rx.recv().map_err(|e| e.to_string())??;
-        Ok(Self { mixer, root: root.to_path_buf(), cache: HashMap::new() })
+        Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), cache: HashMap::new() })
     }
 }
 
@@ -243,13 +258,22 @@ impl Output for MixerOutput {
     fn cache_bytes(&self) -> usize {
         self.cache.values().map(|d| d.data.len() * 2).sum()
     }
+    fn reload(&mut self, packs: Vec<PathBuf>) {
+        {
+            let mut s = self.mixer.state.lock().unwrap();
+            s.voices.clear();
+            s.pending = Default::default();
+        }
+        self.cache.clear();
+        self.packs = packs;
+    }
     fn play(&mut self, v: NewVoice) {
         let path = self.root.join(&v.file);
         match v.kind {
             Kind::Sfx => {
                 let data = match self.cache.get(&path) {
                     Some(d) => d.clone(),
-                    None => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+                    None => match read_sound(&self.root, &self.packs, &v.file).and_then(|b| decode_ogg(&b)) {
                         Ok(d) => {
                             let d = Arc::new(d);
                             self.cache.insert(path, d.clone());
@@ -267,7 +291,8 @@ impl Output for MixerOutput {
                 // a stream: decoded in the background, started when ready
                 self.mixer.state.lock().unwrap().pending[kind_index(v.kind)] = true;
                 let mixer = self.mixer.clone();
-                std::thread::spawn(move || match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+                let (root, packs, rel) = (self.root.clone(), self.packs.clone(), v.file.clone());
+                std::thread::spawn(move || match read_sound(&root, &packs, &rel).and_then(|b| decode_ogg(&b)) {
                     Ok(d) => mixer.add(v.kind, Arc::new(d), v.pitch, v.gain, v.spatial),
                     Err(e) => {
                         eprintln!("music {}: {e}", path.display());
@@ -307,7 +332,7 @@ impl Output for MixerOutput {
         let path = self.root.join(&v.file);
         let data = match self.cache.get(&path) {
             Some(d) => d.clone(),
-            None => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| decode_ogg(&b)) {
+            None => match read_sound(&self.root, &self.packs, &v.file).and_then(|b| decode_ogg(&b)) {
                 Ok(d) => {
                     let d = Arc::new(d);
                     self.cache.insert(path, d.clone());
@@ -441,5 +466,46 @@ mod tests {
         let d = decode_ogg(&bytes).unwrap();
         assert!(d.rate >= 8000 && d.channels >= 1 && d.data.len() > 100);
         assert!(d.data.iter().any(|&s| s.abs() > 100), "not silence");
+    }
+}
+
+/// RP1: a resource pack's sound replaces the assets folder's file of the same name (`Sounds.getSoundUrl` reads through the resource manager).
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    fn zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut z = zip::ZipWriter::new(file);
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in entries {
+            z.start_file(*name, opts).unwrap();
+            std::io::Write::write_all(&mut z, bytes).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn the_topmost_pack_with_the_file_wins_over_the_assets_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("assets");
+        std::fs::create_dir_all(root.join("sound/random")).unwrap();
+        std::fs::write(root.join("sound/random/click.ogg"), b"root-click").unwrap();
+        std::fs::write(root.join("sound/random/pop.ogg"), b"root-pop").unwrap();
+        let low = t.path().join("low.zip");
+        zip(&low, &[("assets/minecraft/sound/random/click.ogg", b"low-click"), ("assets/minecraft/sound/random/pop.ogg", b"low-pop")]);
+        let high = t.path().join("high");
+        std::fs::create_dir_all(high.join("assets/minecraft/sound/random")).unwrap();
+        std::fs::write(high.join("assets/minecraft/sound/random/click.ogg"), b"high-click").unwrap();
+        // no packs: the assets folder
+        assert_eq!(read_sound(&root, &[], "sound/random/click.ogg").unwrap(), b"root-click");
+        // the packs, the topmost first
+        let packs = vec![high.clone(), low.clone()];
+        assert_eq!(read_sound(&root, &packs, "sound/random/click.ogg").unwrap(), b"high-click");
+        assert_eq!(read_sound(&root, &packs, "sound/random/pop.ogg").unwrap(), b"low-pop", "a pack falls through to the one below");
+        // a file only the folder has, and one nobody has
+        std::fs::write(root.join("sound/random/only.ogg"), b"root-only").unwrap();
+        assert_eq!(read_sound(&root, &packs, "sound/random/only.ogg").unwrap(), b"root-only");
+        assert!(read_sound(&root, &packs, "sound/random/none.ogg").is_err());
     }
 }

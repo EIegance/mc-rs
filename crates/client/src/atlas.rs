@@ -141,34 +141,52 @@ pub struct SpriteAnim {
 
 impl SpriteAnim {
     /// `AnimationMetadataSerializer.deserialize` (`frametime` default 1, a frame is an index or `{index, time}`), then
-    /// the default list `TextureAtlasSprite.load` builds when there are no frames. `None` when the file is no animation.
-    pub fn parse(mcmeta: &[u8], strip_frames: usize) -> Option<SpriteAnim> {
-        let j: serde_json::Value = serde_json::from_slice(mcmeta).ok()?;
-        let a = j.get("animation")?;
-        let default_time = a.get("frametime").and_then(|v| v.as_i64()).map_or(1, |v| v as i32);
-        assert!(default_time >= 1, "frametime out of range");
-        let mut index = Vec::new();
+    /// the default list `TextureAtlasSprite.load` builds when there are no frames. `Ok(None)` when the file has no
+    /// `animation` section; an error is an exception in vanilla (the sprite is not loaded).
+    pub fn parse(mcmeta: &[u8], strip_frames: usize) -> Result<Option<SpriteAnim>, String> {
+        use crate::pack_meta::{as_int, int_or_default, parse_object, section};
+        let root = parse_object(mcmeta)?;
+        let Some(a) = section(&root, "animation")? else { return Ok(None) };
+        let default_time = int_or_default("animation", a.get("frametime"), "frametime", Some(1), 1, i32::MAX)?;
+        let mut raw_index: Vec<i32> = Vec::new();
         let mut time = Vec::new();
-        if let Some(arr) = a.get("frames").and_then(|f| f.as_array()) {
-            for e in arr {
-                if let Some(i) = e.as_u64() {
-                    index.push(i as usize);
-                    time.push(-1);
-                } else if e.is_object() {
-                    index.push(e.get("index").and_then(|v| v.as_u64()).expect("animation frame without an index") as usize);
-                    time.push(e.get("time").and_then(|v| v.as_i64()).map_or(-1, |v| v as i32));
+        if let Some(f) = a.get("frames") {
+            let arr = f.as_array().ok_or_else(|| format!("Invalid animation->frames: expected array, was {f}"))?;
+            for (i, e) in arr.iter().enumerate() {
+                match e {
+                    serde_json::Value::Number(_) | serde_json::Value::String(_) | serde_json::Value::Bool(_) => {
+                        raw_index.push(as_int(e).map_err(|_| format!("Invalid animation->frames->{i}: expected number, was {e}"))?);
+                        time.push(-1);
+                    }
+                    serde_json::Value::Object(o) => {
+                        let t = int_or_default("animation", o.get("time"), &format!("frames->{i}->time"), Some(-1), 1, i32::MAX)?;
+                        let ix = int_or_default("animation", o.get("index"), &format!("frames->{i}->index"), None, 0, i32::MAX)?;
+                        raw_index.push(ix);
+                        time.push(t);
+                    }
+                    // (null and arrays: `deserializeFrame` gives null and the frame is left out)
+                    _ => {}
                 }
             }
         }
-        let explicit = !index.is_empty();
-        if !explicit {
-            index = (0..strip_frames).collect();
+        int_or_default("animation", a.get("width"), "width", Some(-1), 1, i32::MAX)?;
+        int_or_default("animation", a.get("height"), "height", Some(-1), 1, i32::MAX)?;
+        let explicit = !raw_index.is_empty();
+        let index: Vec<usize> = if explicit {
+            let mut v = Vec::with_capacity(raw_index.len());
+            for &i in &raw_index {
+                // (`TextureAtlasSprite.load`: `frameindex >= frames` is refused; a negative index fails in `List.set`)
+                if i < 0 || i as usize >= strip_frames {
+                    return Err(if i < 0 { format!("Index {i} out of bounds") } else { format!("invalid frameindex {i}") });
+                }
+                v.push(i as usize);
+            }
+            v
+        } else {
             time = vec![-1; strip_frames];
-        }
-        for &i in &index {
-            assert!(i < strip_frames, "invalid frameindex {i}");
-        }
-        Some(SpriteAnim { index, time, default_time, explicit })
+            (0..strip_frames).collect()
+        };
+        Ok(Some(SpriteAnim { index, time, default_time, explicit }))
     }
 
     /// `AnimationMetadata.getFrameTime(i)`.
@@ -413,6 +431,57 @@ fn missing_frame() -> Vec<u32> {
     v
 }
 
+/// What `TextureAtlasSprite.load` makes of a sprite's file: its width (the frames are `width` x `width`), the frames (ARGB; the
+/// whole strip) and the animation.
+pub struct LoadedSprite {
+    pub width: i32,
+    pub frames: Vec<Vec<u32>>,
+    pub anim: Option<SpriteAnim>,
+}
+
+/// `TextureAtlasSprite.load(resourceManager.getResource(textures/<dir>/<name>.png))`. None where vanilla logs and leaves the sprite
+/// out (the atlas gives it `missingno`): the file is missing or not an image, its `.mcmeta` is invalid, a texture that is not an
+/// animation is not square, a frame index is out of range.
+pub fn load_sprite(res: &mut crate::resources::Resources, dir: &str, name: &str) -> Option<LoadedSprite> {
+    let path = format!("textures/{dir}/{name}.png");
+    let Ok((bytes, meta)) = res.get_with_meta(&path) else {
+        eprintln!("Using missing texture, unable to load: minecraft:{path}");
+        return None;
+    };
+    let Ok(img) = Image::decode_png(&bytes) else {
+        eprintln!("Using missing texture, unable to load: minecraft:{path}");
+        return None;
+    };
+    let w = img.width as i32;
+    let strip = (img.height as i32 / w.max(1)).max(0) as usize;
+    let anim = match meta.as_deref().map(|m| SpriteAnim::parse(m, strip)) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(a))) => Some(a),
+        Some(Err(e)) => {
+            eprintln!("Unable to parse animation metadata from minecraft:{path}: {e}");
+            return None;
+        }
+    };
+    if anim.is_none() && img.height != img.width {
+        eprintln!("Unable to parse animation metadata from minecraft:{path}: broken aspect ratio and not an animation");
+        return None;
+    }
+    let frames_n = if anim.is_some() { strip } else { 1 };
+    // (`getFrame(0)` of a sprite with no frame at all is the crash of `loadAndStitch`)
+    assert!(frames_n > 0, "Stitching texture atlas: {path} has no frames");
+    let mut frames = Vec::with_capacity(frames_n);
+    for f in 0..frames_n as i32 {
+        let mut px = Vec::with_capacity((w * w) as usize);
+        for y in 0..w {
+            for x in 0..w {
+                px.push(img.argb(x as u32, (f * w + y) as u32));
+            }
+        }
+        frames.push(px);
+    }
+    Some(LoadedSprite { width: w, frames, anim })
+}
+
 impl Atlas {
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
     /// sprite that cannot be read becomes `missingno`.
@@ -428,27 +497,9 @@ impl Atlas {
     fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
         for name in names {
-            let bytes = res.get(&format!("textures/{dir}/{name}.png")).ok();
-            let img = bytes.and_then(|b| Image::decode_png(&b).ok());
-            let Some(img) = img else { continue };
-            let w = img.width as i32;
-            let frames_n = (img.height as i32 / w).max(1);
-            let mut frames = Vec::with_capacity(frames_n as usize);
-            for f in 0..frames_n {
-                let mut px = Vec::with_capacity((w * w) as usize);
-                for y in 0..w {
-                    for x in 0..w {
-                        px.push(img.argb(x as u32, (f * w + y) as u32));
-                    }
-                }
-                frames.push(px);
-            }
-            let anim = res
-                .get(&format!("textures/{dir}/{name}.png.mcmeta"))
-                .ok()
-                .and_then(|m| SpriteAnim::parse(&m, frames_n as usize));
-            let frame_order = anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
-            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: w, height: w, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames, frame_order, anim, flip_h: false });
+            let Some(l) = load_sprite(res, dir, name) else { continue };
+            let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
+            sprites.push(Sprite { name: name.to_string(), x: 0, y: 0, width: l.width, height: l.width, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: l.frames, frame_order, anim: l.anim, flip_h: false });
         }
         sprites.push(Sprite { name: "missingno".into(), x: 0, y: 0, width: 16, height: 16, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0, frames: vec![missing_frame()], frame_order: Vec::new(), anim: None, flip_h: false });
         let mut holders: Vec<Holder> = sprites

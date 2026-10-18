@@ -1,0 +1,17 @@
+# RP1: the Rust game starts with the default textures and the player clicks alpha.zip in the Resource Packs screen (a resource reload): the
+# frame must be the one the original draws when it STARTS with alpha.zip selected (the capture of respack_world_alpha). Only alpha.zip is in
+# the folder, so it is entry 1 (0 is Default).
+golden=respack_world_alpha
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=1
+packs=alpha
+respackselect=1

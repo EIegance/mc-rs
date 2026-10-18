@@ -1,0 +1,15 @@
+# RP1: the pack scene's world with alpha.zip selected at the start: a 16x16 stone, a 32x32 (HD) dirt stitched among the 16x16 sprites, the
+# lava strip with its own frame list (the pinned animation tick 1), the glass whose .mcmeta does not read (missingno), the pack's grass colour map.
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=1
+packs=alpha,beta,gamma
+opt.skin=alpha.zip

@@ -7,7 +7,8 @@
 //!
 //! Usage: `mc-client --jar <client.jar> [--gameDir DIR] [--username NAME] [--width 854] [--height 480]
 //! [--skin PNG] [--cape PNG] [--resourcepack ZIP|DIR]`. The skin and cape go to the player named `--username`
-//! (the local body and other players with that name); the resource pack is looked in before the jar. The skin is also shared with the
+//! (the local body and other players with that name); the resource pack is the launcher's: it sits over the jar and under the pack
+//! chosen in the game (Options > Resource Packs..., `<gameDir>/resourcepacks`, `skin:` in options.txt). The skin is also shared with the
 //! other Rust players of a server (`MCRS|Skin`, an extension) unless `--no-share-skin` is given.
 
 mod animal_models;
@@ -72,6 +73,9 @@ mod pick_block;
 mod pickup_fx;
 mod player;
 mod render_world;
+mod pack_meta;
+mod resource_pack_screen;
+mod resource_packs;
 mod resources;
 mod net_client;
 mod scene_entities;
@@ -139,6 +143,11 @@ pub struct Ctx {
     pub display_width: i32,
     pub display_height: i32,
     pub options: options::GameOptions,
+    /// `Minecraft.resourcePacks`: the `<game dir>/resourcepacks` repository and the pack selected from it (`options.skin`).
+    pub packs: resource_packs::ResourcePacks,
+    /// `reload_resources` ran since the app last looked: it rebuilds what it keeps (the stitched atlas and the colour maps a new
+    /// world starts with, the open world's meshes).
+    pub resources_reloaded: bool,
     /// `Minecraft.gameDir` (saves/, options.txt, servers.dat).
     pub game_dir: PathBuf,
     /// A world is open (screens draw the dark gradient instead of the dirt background).
@@ -256,11 +265,11 @@ impl Ctx {
             self.textures.insert(path.to_string(), t);
             return;
         }
-        let tex = match self.res.get(path).and_then(|b| Image::decode_png(&b)) {
-            Ok(img) => {
+        let tex = match self.res.get_with_meta(path).and_then(|(b, m)| Image::decode_png(&b).map(|i| (i, m))) {
+            Ok((img, meta)) => {
                 let img = if path == skins::CAPE_KEY { skins::cape_sheet(img) } else if path == skins::SKIN_KEY { skins::skin_sheet(img) } else { img };
                 let t = Texture::upload(&img);
-                self.apply_mcmeta(path);
+                Self::apply_mcmeta(path, meta.as_deref());
                 t
             }
             Err(e) => {
@@ -305,11 +314,17 @@ impl Ctx {
     }
 
     /// `SimpleTexture.load`: the `.mcmeta` beside a texture may ask for linear filtering (`blur`) and clamping.
-    fn apply_mcmeta(&mut self, path: &str) {
-        let Ok(meta) = self.res.get(&format!("{path}.mcmeta")) else { return };
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&meta) else { return };
-        let flag = |k: &str| json.get("texture").and_then(|t| t.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
-        let (blur, clamp) = (flag("blur"), flag("clamp"));
+    /// `meta` is the `.mcmeta` the resource lookup found (see `Resources::get_with_meta`); one that does not read is logged and ignored.
+    fn apply_mcmeta(path: &str, meta: Option<&[u8]>) {
+        let Some(meta) = meta else { return };
+        let (blur, clamp) = match pack_meta::read_texture(meta) {
+            Ok(Some(flags)) => flags,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("Failed reading metadata of: {path}: {e}");
+                return;
+            }
+        };
         let filter = if blur { gl::LINEAR } else { gl::NEAREST } as i32;
         let wrap = if clamp { gl::CLAMP } else { gl::REPEAT } as i32;
         unsafe {
@@ -369,13 +384,52 @@ impl Ctx {
     /// it (1.6.4 ships only en_US in the jar; the others come from the launcher's asset index).
     pub fn set_language(&mut self, code: &str) {
         self.options.language = code.to_string();
-        let mut lang = lang::Lang::load(&self.res.get("lang/en_US.lang").unwrap_or_default());
+        self.lang = self.read_lang(code);
+    }
+
+    /// `Locale.reload(resourceManager, [en_US, code])`: `lang/en_US.lang`, then `lang/<code>.lang`, of every pack in turn (the default
+    /// pack's first, so a pack's line wins; 1.6.4 ships only en_US in the jar, the others come from the launcher's asset index).
+    fn read_lang(&mut self, code: &str) -> lang::Lang {
+        let mut lang = lang::Lang::load_many(&self.res.get_all("lang/en_US.lang"));
         if code != "en_US" {
-            if let Ok(b) = self.res.get(&format!("lang/{code}.lang")) {
+            for b in self.res.get_all(&format!("lang/{code}.lang")) {
                 lang.overlay(&b);
             }
         }
-        self.lang = lang;
+        lang
+    }
+
+    /// `Minecraft.reloadResources`: the pack list is rebuilt from the selection, then every listener reloads, in the order they were
+    /// added: the language (`Locale`), the texture manager (every loaded texture and both atlases are made again from the packs,
+    /// animations start over), the sound engine, the two text renderers (glyph sheet, widths, glyph sizes) and the grass and foliage
+    /// colour maps. The world renderer's reload (`worldRenderer.reload()`) and the colour maps the open world draws with are the
+    /// app's: it sees `resources_reloaded`.
+    pub fn reload_resources(&mut self) {
+        self.res.set_selected(self.packs.selected_path());
+        let mut names = vec!["Default".to_string()];
+        names.extend(self.res.pack_paths().iter().rev().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())));
+        eprintln!("[client] Reloading ResourceManager: {}", names.join(", "));
+        // LanguageManager.reload(resourceManager)
+        let code = self.options.language.clone();
+        self.lang = self.read_lang(&code);
+        // TextureManager.reload
+        for (_, t) in self.textures.drain() {
+            t.delete();
+        }
+        for a in self.atlases.iter_mut() {
+            if let Some((_, t)) = a.take() {
+                t.delete();
+            }
+        }
+        self.block_frames.clear();
+        self.pinned_block_anim = None;
+        self.special.reload(&mut self.res);
+        // SoundEngine.reload
+        sound::reload(self.res.pack_paths());
+        // TextRenderer.reload (the default font, then the enchanting table's)
+        self.font.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
+        self.galactic.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
+        self.resources_reloaded = true;
     }
 }
 
@@ -969,6 +1023,19 @@ impl App {
                     self.pinned_mouse = Some(e.mouse);
                     self.open_container_screen(event_loop);
                 }
+                // a scene's `respacks=<mouseX>:<mouseY>`: the Resource Packs screen over the world, the mouse pinned
+                if let Some((mx, my)) = self.scene.as_ref().and_then(|s| s.extra.respacks) {
+                    self.pinned_mouse = Some((mx, my));
+                    self.handle(Action::Open(Box::new(resource_pack_screen::ResourcePacksScreen::new())), event_loop);
+                }
+                // a scene's `respackselect=<N>`: the click on entry N of that screen in the running game (the reload runs, the world is drawn
+                // with the new pack as a game that started with it would be)
+                if let Some(n) = self.scene.as_ref().and_then(|s| s.extra.respack_select) {
+                    let ctx = self.ctx.as_mut().unwrap();
+                    ctx.packs.reload();
+                    resource_pack_screen::ResourcePacksScreen::entry_clicked(ctx, n);
+                    self.apply_resource_reload();
+                }
                 // a scene's `signgui=`: the sign editor over the world on the sign block entity of the viewed chunks
                 if let (Some(sg), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.sign.clone()), self.game.as_mut()) {
                     g.open_sign_editor(0, sg.pos.0, sg.pos.1, sg.pos.2);
@@ -1172,7 +1239,10 @@ impl App {
                     self.open_container_screen(event_loop);
                 }
             } else if let Input::Key { code, .. } = input {
-                // in the game
+                // in the game: F3 + S or F3 + T is `reloadResources()` (the key goes on to its own binding as well: T is the chat key)
+                if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
+                    self.ctx.as_mut().unwrap().reload_resources();
+                }
                 match code {
                     keys::ESCAPE => {
                         self.set_grab(false);
@@ -1684,6 +1754,25 @@ impl App {
         pace
     }
 
+    /// After `Ctx::reload_resources`: what the app keeps of the old packs is made again. The stitched atlas and the colour maps a
+    /// world starts with are dropped (the next world stitches them), and the open world gets the new ones with all its sections
+    /// dirty (`worldRenderer.reload()`).
+    fn apply_resource_reload(&mut self) {
+        let Some(ctx) = self.ctx.as_mut() else { return };
+        if !std::mem::take(&mut ctx.resources_reloaded) {
+            return;
+        }
+        self.atlas = None;
+        self.colormaps = None;
+        if let Some(g) = self.game.as_mut() {
+            let atlas = std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384));
+            let colors = std::sync::Arc::new(render_world::Colormaps::load(&mut ctx.res));
+            self.atlas = Some(atlas.clone());
+            self.colormaps = Some(colors.clone());
+            g.reload_resources(ctx, atlas, colors);
+        }
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = std::time::Instant::now();
         let pace = self.pace();
@@ -1715,6 +1804,7 @@ impl App {
             if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
                 self.handle(a, event_loop);
             }
+            self.apply_resource_reload();
             self.update_paused();
             frame_log::end_frame();
             self.bg.wait_hidden();
@@ -1790,6 +1880,7 @@ impl App {
         if let Some(a) = self.ctx.as_mut().unwrap().pending.take() {
             self.handle(a, event_loop);
         }
+        self.apply_resource_reload();
         self.frames += 1;
         self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
         if let Some((path, after)) = self.screenshot.clone() {
@@ -2057,6 +2148,11 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 .collect()
         }),
         creative_tab: keys.get("creative").and_then(|v| v.trim().parse().ok()),
+        respacks: keys.get("respacks").and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        }),
+        respack_select: keys.get("respackselect").and_then(|v| v.trim().parse().ok()),
         ench: keys.get("enchgui").and_then(|v| {
             let (a, b) = v.split_once(':')?;
             let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());
@@ -2407,11 +2503,17 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
         let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
-        let font = font::TextRenderer::new(&mut res, clock_seed()).unwrap_or_else(|e| fatal(&e));
-        let galactic = font::TextRenderer::new_from(&mut res, clock_seed(), "textures/font/ascii_sga.png").unwrap_or_else(|e| fatal(&e));
-        let lang = lang::Lang::load(&res.get("lang/en_US.lang").unwrap_or_default());
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);
+        // `new ResourcePacks(dir, defaultPack, serializers, options)` then `reloadResources()`: the pack `options.skin` names is
+        // on the stack before the first resource is read
+        let default_icon = res.root("pack.png").ok().and_then(|b| Image::decode_png(&b).ok());
+        let default_metadata = res.root("pack.mcmeta").ok().and_then(|b| pack_meta::read_pack(&b).ok().flatten());
+        let packs = resource_packs::ResourcePacks::new(&self.game_dir.join("resourcepacks"), default_icon, default_metadata, &options.skin);
+        res.set_selected(packs.selected_path());
+        let font = font::TextRenderer::new(&mut res, clock_seed()).unwrap_or_else(|e| fatal(&e));
+        let galactic = font::TextRenderer::new_from(&mut res, clock_seed(), "textures/font/ascii_sga.png").unwrap_or_else(|e| fatal(&e));
+        let lang = lang::Lang::load_many(&res.get_all("lang/en_US.lang"));
         self.vsync = options.vsync && !self.uncapped;
         let interval = if self.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
         let _ = surface.set_swap_interval(&context, interval);
@@ -2445,6 +2547,8 @@ impl ApplicationHandler for App {
             display_width: size.width.max(1) as i32,
             display_height: size.height.max(1) as i32,
             options,
+            packs,
+            resources_reloaded: false,
             game_dir: self.game_dir.clone(),
             in_world: false,
             world_hardcore: false,
@@ -2468,6 +2572,7 @@ impl ApplicationHandler for App {
         ctx.set_language(&language);
         if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
             sound::init(&self.jar, &self.game_dir, &ctx.options);
+            sound::reload(ctx.res.pack_paths());
         }
         let fullscreen = ctx.options.fullscreen;
         self.ctx = Some(ctx);

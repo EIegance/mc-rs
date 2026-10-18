@@ -388,6 +388,7 @@ pub fn glu_perspective(fovy: f32, aspect: f32, z_near: f32, z_far: f32) -> [f32;
 }
 
 /// A decoded RGBA image (rows top to bottom).
+#[derive(Clone, Debug)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -426,6 +427,11 @@ impl Image {
 pub struct Texture(pub u32);
 
 impl Texture {
+    /// `glDeleteTextures`: the texture is gone (a reload drops what it replaces).
+    pub fn delete(self) {
+        unsafe { gl::DeleteTextures(1, &self.0) };
+    }
+
     /// `TextureUtil.uploadImage` without blur or clamp: nearest filtering, repeat wrapping.
     pub fn upload(image: &Image) -> Texture {
         let mut id = 0;
