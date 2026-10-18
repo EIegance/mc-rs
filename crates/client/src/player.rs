@@ -619,6 +619,20 @@ mod tests {
         assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);
     }
 
+    /// The player's own menu closed with a stack on the cursor: nothing is counted (the client's `closeMenu` runs no `Menu.close`).
+    #[test]
+    fn closing_the_inventory_with_a_cursor_stack_counts_no_drop() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.inv.items[0] = Some(ItemStack::new(5, 4, 0));
+        // the first hotbar slot of the player's menu is slot 36: pick the stack up
+        p.click_player_menu(36, 0, 0);
+        assert!(p.inv.cursor.is_some());
+        p.close_menu();
+        assert_eq!(p.stat_drops, 0);
+        assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4, "the close still drops it for the sandbox's own accounting");
+    }
+
     /// A crafting table menu: clicks move stacks between the hotbar and the 3x3 grid (the table menu's slot ids), the
     /// result follows the grid, and closing drops the cursor stack and what is left in the grid.
     #[test]
