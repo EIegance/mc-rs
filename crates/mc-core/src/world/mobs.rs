@@ -573,7 +573,7 @@ impl World {
                     w.living_sound(e, name, v, pitch);
                 }
             }
-            w.living_die(e, l, attacker);
+            w.living_die(e, l, attacker, flags.arrow);
         } else if fresh {
             let horse_name = if l.horse.is_some() { Some(Self::horse_hurt_sound(l)) } else { None };
             let pitch = Self::living_sound_pitch(l);
@@ -613,7 +613,7 @@ impl World {
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (looting 0) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
-    fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>) {
+    fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>, by_arrow: bool) {
         if l.is_villager {
             self.villager_die_hook(e, l, attacker);
         }
@@ -678,6 +678,16 @@ impl World {
                 if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(m)) if m.kind == MobKind::Skeleton) {
                     let id = 2256 + l.random.next_int_bounded(2267 - 2256 + 1);
                     self.entity_drop_stack(e, crate::item::ItemStack::new(id, 1, 0), 0.0);
+                }
+            }
+        }
+        // SkeletonEntity.die (either type): after `super.die(source)`, a skeleton an arrow of a player killed from 50 blocks or more
+        // (horizontally; the player's position as the arrow's hit found it) is the "snipeSkeleton" achievement
+        if by_arrow && matches!(l.loot, Loot::Skeleton | Loot::WitherSkeleton) {
+            if let Some(a) = attacker.filter(|a| a.player) {
+                let (dx, dz) = (a.x - e.x, a.z - e.z);
+                if dx * dx + dz * dz >= 2500.0 {
+                    self.entity_notify(EntityEvent::Stat { player: a.id, stat: 5242880 + 16, amount: 1 });
                 }
             }
         }
@@ -756,6 +766,12 @@ impl World {
             *fuse = (*fuse as f32 + distance * 1.5f32) as i32;
             if *fuse > 30 - 5 {
                 *fuse = 30 - 5;
+            }
+        }
+        // PigEntity.takeFallDamage: after the super's, a fall of more than 5 with a player on its back is the "flyPig" achievement
+        if matches!(l.loot, crate::entity::Loot::Pig { .. }) && distance > 5.0f32 && !self.remote_mob_move {
+            if let Some(r) = e.rider.filter(|r| matches!(self.entity_map.get(r), Some(Entity::Player(_)))) {
+                self.entity_notify(EntityEvent::Stat { player: r, stat: 5242880 + 15, amount: 1 });
             }
         }
     }

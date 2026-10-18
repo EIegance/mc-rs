@@ -382,7 +382,7 @@ impl World {
     }
 
     /// `PlayerEntity.tickRidingRelatedStats` (the distance statistics are local: nothing is sent; the kilometre
-    /// achievement is not reachable in a test).
+    /// achievement "onARail" is not local).
     fn player_riding_stats(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
         if p.base.vehicle.is_some() {
             let n = crate::math_helper::sqrt_d(x * x + y * y + z * z);
@@ -392,8 +392,12 @@ impl World {
                 match p.minecart_travel_start {
                     None => p.minecart_travel_start = Some((fx, fy, fz)),
                     Some((sx, sy, sz)) => {
-                        let (a, b, c) = ((sx - fx) as f64, (sy - fy) as f64, (sz - fz) as f64);
-                        assert!(a * a + b * b + c * c < 1000000.0, "the minecart kilometre achievement is not ported");
+                        // Vec3i.squaredDistanceTo(int, int, int) is float arithmetic
+                        let (a, b, c) = ((sx - fx) as f32, (sy - fy) as f32, (sz - fz) as f32);
+                        if a * a + b * b + c * c >= 1000000.0f32 {
+                            // incrementStat(Achievements.TRAVEL_KILOMETER_BY_MINECART, 1): sent on every moving tick from then on
+                            self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 11, amount: 1 });
+                        }
                     }
                 }
             }
