@@ -812,6 +812,12 @@ impl World {
                 }
             }
         }
+        self.minecart_tick_rest(m);
+    }
+
+    /// What `MinecartEntity.tick()` does after `checkBlockCollisions`: the angles, the push of the carts around, the rider, the kind's own tick.
+    /// It also runs on the old cart in the destination of an end portal ([`World::end_portal_tail`]).
+    pub(super) fn minecart_tick_rest(&mut self, m: &mut MinecartEntity) {
         m.pitch = 0.0;
         let var23 = m.last_x - m.base.x;
         let var11 = m.last_z - m.base.z;

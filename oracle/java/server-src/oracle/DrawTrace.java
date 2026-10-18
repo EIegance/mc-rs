@@ -24,7 +24,15 @@ final class DrawTrace extends java.util.Random {
         for (StackTraceElement f : new Throwable().getStackTrace()) {
             String cn = f.getClassName();
             if (cn.startsWith("net.minecraft") || cn.startsWith("oracle") || cn.length() <= 3) {
-                sb.append(' ').append(cn.substring(cn.lastIndexOf('.') + 1)).append('.').append(f.getMethodName()).append(':').append(f.getLineNumber());
+                String shown = cn.substring(cn.lastIndexOf('.') + 1);
+                if (cn.length() <= 3) {
+                    try {
+                        shown = Names.simpleName(Class.forName(cn, false, DrawTrace.class.getClassLoader())) + "(" + cn + ")";
+                    } catch (Throwable t) {
+                        // keep the official name
+                    }
+                }
+                sb.append(' ').append(shown).append('.').append(f.getMethodName()).append(':').append(f.getLineNumber());
                 if (++n >= 30) break;
             }
         }

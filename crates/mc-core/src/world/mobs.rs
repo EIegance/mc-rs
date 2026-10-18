@@ -981,14 +981,16 @@ impl World {
             }
             self.living_travel(e, l, s, f, pt);
         }
-        if l.pushes {
+        // (a mob that touched an end portal block in its move is in the destination from there on: its pushes are made there,
+        // by `World::end_portal_tail`)
+        if l.pushes && e.pending_dimension.is_none() {
             self.push_away_colliding(e, l);
         }
     }
 
     /// `LivingEntity.pushAwayCollidingEntities`: every pushable entity in the box grown by 0.2 sideways is pushed
     /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
-    fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+    pub(super) fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let g = 0.2f32 as f64;
         for id in self.entities_in_box(Some(e.id), &e.shape.grown(g, 0.0, g)) {
             let Some(other) = self.entity_map.get_mut(&id) else { continue };

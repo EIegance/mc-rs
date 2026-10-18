@@ -247,6 +247,9 @@ impl Net {
         let yaw = new.base().yaw;
         Self::place_any(&mut new, spawn.0 as f64, surface as f64, spawn.2 as f64, yaw);
         world.add_existing_entity(new);
+        // the rest of the old object's move goes on in the overworld (`setWorld`), at the scaled position, where it is not listed
+        old.base_mut().id = u64::MAX;
+        world.end_portal_tail(&mut old);
         self.drain_entity_events(world);
         self.swap_to(world, 1);
     }
@@ -310,10 +313,15 @@ impl Net {
             world.add_existing_entity(new);
         }
         // the rest of the old object's tick runs in the End (`changeDimension` returns into the middle of its move); ported for
-        // the rocket (its launch sound at age 0)
+        // the rocket (its launch sound at age 0) and the mobs (the rest of the move, their pushes)
         if let Entity::Firework(f) = &mut old {
             world.firework_tail(f);
         }
+        if added.is_none() {
+            // (a dying mob is not listed in the End: it excludes nothing)
+            old.base_mut().id = u64::MAX;
+        }
+        world.end_portal_tail(&mut old);
         if let Some(id) = added {
             world.entity_map.insert(id, old);
         }
