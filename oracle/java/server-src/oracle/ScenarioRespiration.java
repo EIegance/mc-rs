@@ -11,7 +11,7 @@ import net.minecraft.util.math.MathHelper;
  * <ul>
  * <li>0 nothing worn, 1 / 2 / 3 an iron helmet with Respiration I / II / III, 4 iron boots with Respiration II (any worn piece counts),
  * 5 Respiration III and Water Breathing for 70 ticks (the air stays where it was);</li>
- * <li>three cows in the water from tick 5 (Respiration III on the helmet, I on the boots, none): their air runs out as slowly as the pieces say;</li>
+ * <li>four cows in the water from tick 5 (Respiration III on the helmet, I on the boots, II on the stick in the hand, none): their air runs out as slowly as the pieces say;</li>
  * <li>then Aqua Affinity: a block of dirt is dug under water (start, a finish after 14 ticks: refused without Aqua Affinity, another try that
  * ends after 60: accepted) and with an Aqua Affinity helmet (the 14-tick finish is accepted).</li>
  * </ul>
@@ -71,10 +71,12 @@ final class ScenarioRespiration extends Scenario {
             D172.fill(c, px - 6, py, pz - 6, px + 6, py + 3, pz + 6, 9, 0);
         }
         if (i == 5) {
-            // three cows in the water: Respiration III on the helmet, Respiration I on the boots, nothing (their air drops from the start)
+            // four cows in the water: Respiration III on the helmet, Respiration I on the boots, nothing (their air drops from the start)
             D197.mob(c, 92, px + 3.5, py, pz - 2.5, 0.0F, D197.piece(4, 306, 0).e(5, 3));
             D197.mob(c, 92, px - 3.5, py, pz - 2.5, 0.0F, D197.piece(1, 309, 0).e(5, 1));
             D197.mob(c, 92, px, py, pz - 3.5, 0.0F);
+            // (a mob's getEquipment() includes the hand)
+            D197.mob(c, 92, px + 3.5, py, pz + 2.5, 0.0F, D197.piece(0, 280, 0).e(5, 2));
         }
         int k = (i - T0) / PHASE;
         int d = (i - T0) % PHASE;
