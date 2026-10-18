@@ -278,7 +278,7 @@ impl AchievementsScreen {
 
     fn render_tooltip(&self, ctx: &mut Ctx, stats: &PlayerStats, a: &Achievement, mouse_x: i32, mouse_y: i32) {
         let name = ctx.lang.translate(&a.key());
-        let description = ctx.lang.translate(&a.description_key());
+        let description = crate::client_stats::achievement_description(a, &ctx.lang, &ctx.options);
         let (var42, var44) = (mouse_x + 12, mouse_y - 4);
         let parent_ok = stats.has_parent_achievement(a);
         if parent_ok {
