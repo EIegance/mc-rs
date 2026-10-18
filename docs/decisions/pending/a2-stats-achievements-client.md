@@ -50,3 +50,5 @@ overwritten: the Rust side starts from the values, the minutes row moves at most
 GameGui.vignetteBrightness to 0 at each frame start (it eases 1 % a frame, so the frame depends on the frame count); a screen scene clears the
 chat (commands' replies). Hotbar scenes over the forest world differ in the sky (`hotbar=` without a screen: the port's sky darker, original
 unchanged): a separate HUD / sky bug seen while bisecting, not fixed here (left).
+
+A2b follow-up: ach_map is kept as tools/screens/scenes/ach_map.pending (not gated, like f3_debug.pending). Open item, 45-minute time box spent without a fix: the vanilla gradient is the same Screen.renderBackground (no drawDefaultBackground override) and drawOffset is 0 there, so the difference is in GL state left from the previous frame. Also open: hotbar= over the forest world (no screen) darkens the port's sky (about 0.8x at the top, original unchanged); seen by bisecting, not fixed.
