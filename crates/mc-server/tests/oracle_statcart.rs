@@ -3,7 +3,7 @@
 //! 1000000, float arithmetic, three axes) from the block where the ride's first moving tick was, the achievement is sent on every
 //! tick it moves. The probe sets the player's private start position (`mcstart`) 999 blocks behind and gives the cart its speed
 //! (`mcvel`); the player gets off (the start position is cleared); a second ride sends nothing, until the start position is set
-//! 800 blocks behind in x and 599 in z and the cart moves one block more. Both connections, every entity's state and the
+//! 599 blocks behind in x, 640 above and 480 ahead in z (squared distance 998801) and the cart moves one block more (exactly 1000000). Both connections, every entity's state and the
 //! player's save data match the original's.
 
 mod common;

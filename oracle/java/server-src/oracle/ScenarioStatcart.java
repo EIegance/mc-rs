@@ -9,8 +9,8 @@ import net.minecraft.util.math.MathHelper;
  * arithmetic, to the block where the ride's first moving tick was) from where the ride began. A real ride of a thousand
  * blocks takes 2500 ticks, so the probe sets the private start position ({@code mcstart}): ride 1 starts 999 blocks behind (the
  * tick the block coordinate changes the distance is exactly 1000: sent from then on); the player gets off, which clears the start
- * position, and ride 2 on another cart sends nothing for a while, then the start is set 800 blocks behind in x and 599 in z
- * (squared distance 998801) and the cart moving one block more makes it 1000402. Rails are set without neighbour updates, the
+ * position, and ride 2 on another cart sends nothing for a while, then the start is set 599 blocks behind in x, 640 above and 480 ahead in z
+ * (squared distance 358801 + 409600 + 230400 = 998801) and the cart moving one block more makes it exactly 1000000. Rails are set without neighbour updates, the
  * minecarts get their speed from the probe ({@code mcvel}).
  */
 final class ScenarioStatcart extends Scenario {
@@ -80,7 +80,7 @@ final class ScenarioStatcart extends Scenario {
             answers.add(i + 1);
         }
         if (i == 66) vel(c, cart2, 0.4);
-        if (i == 80) start(c, MathHelper.floor(c.p.x) - 800, MathHelper.floor(c.p.y), MathHelper.floor(c.p.z) - 599);
+        if (i == 80) start(c, MathHelper.floor(c.p.x) - 599, MathHelper.floor(c.p.y) + 640, MathHelper.floor(c.p.z) + 480);
         if (i == 100) {
             PlayerProbe.queue(c.conn, c.lines, c.i, PlayerProbe.action(c.p.networkId, 1));
             answers.add(i + 2);
