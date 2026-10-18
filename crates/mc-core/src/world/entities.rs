@@ -654,6 +654,14 @@ impl World {
                 }
             }
         }
+        // (and without spawn-npcs, a villager: `Npc`)
+        if !self.spawn_npcs {
+            if let Entity::PathMob(c) = &self.entity_map[&id] {
+                if c.kind == crate::entity::MobKind::Villager {
+                    self.entity_map.get_mut(&id).unwrap().base_mut().removed = true;
+                }
+            }
+        }
         let b = self.entity_map[&id].base();
         let (x, z) = (floor_d(b.x), floor_d(b.z));
         if !self.is_area_loaded_box(x - 32, 0, z - 32, x + 32, 0, z + 32) {

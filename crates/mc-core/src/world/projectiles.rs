@@ -31,7 +31,7 @@ impl World {
             t.last_pitch = t.pitch;
             t.last_yaw = t.base.yaw;
             // the portal step: true when `changeDimension` is due (the caller carries the entity over)
-            if !self.empty_for_missing && Self::portal_step(&mut t.base, false) {
+            if !self.empty_for_missing && Self::portal_step(&mut t.base, false, self.nether_allowed) {
                 return true;
             }
         }

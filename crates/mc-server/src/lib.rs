@@ -62,6 +62,11 @@ pub const MEMORY_PACKETS_PER_TICK: usize = 2501;
 /// `RemoteConnection.tick` polls while `n-- >= 0` from `n = 1000`: 1001 per tick.
 pub const SOCKET_PACKETS_PER_TICK: usize = 1001;
 
+/// `MinecraftServer.getTimeMillis()` (`System.currentTimeMillis()`).
+pub fn time_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 /// `ServerPlayerEntity`'s connection side and `ServerPlayNetworkHandler`'s state.
 #[derive(Debug)]
 pub struct ServerPlayer {
@@ -153,6 +158,8 @@ pub struct ServerPlayer {
     pub skin_channel: bool,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
+    /// `ServerPlayerEntity.lastActionTime` (`getTimeMillis()` at the last packet that counts as an action; 0: none yet).
+    pub last_action_ms: i64,
 }
 
 impl ServerPlayer {
@@ -209,6 +216,7 @@ impl ServerPlayer {
             skin_channel: false,
             skin: None,
             skin_uploads: 0,
+            last_action_ms: 0,
         }
     }
 }
@@ -329,6 +337,17 @@ pub struct Net {
     pub properties: Option<properties::ServerProperties>,
     pub files_dir: Option<std::path::PathBuf>,
     pub idle_timeout: i32,
+    /// `server.properties` `allow-nether`: only the overworld is ticked while false (the worlds' portal steps do nothing).
+    pub nether_allowed: bool,
+    /// `server.properties` `texture-pack` (`MinecraftServer.getResourcePackUrl`): sent to each player at login (`MC|TPack`) when not empty.
+    pub texture_pack: String,
+    /// `MinecraftServer.getWorldHeight()` (`max-build-height`, 64 to 256 in steps of 16): the build limit of the packet handlers.
+    pub world_height: i32,
+    /// `DedicatedServer.getDefaultGameMode()` (the `gamemode` property; `/defaultgamemode` changes the levels' data, not this): what
+    /// `force-gamemode` puts a returning player in.
+    pub property_game_mode: i32,
+    /// Players whose idle timeout ran out in their tick (their entity ids): kicked once the world's entities have ticked.
+    pub(crate) idle_kicks: Vec<u64>,
     /// `stop` / `save-all` asked for (the binary does it after the tick), `save-off`.
     pub stop_requested: bool,
     pub save_requested: bool,
@@ -435,6 +454,11 @@ impl Net {
             properties: None,
             files_dir: None,
             idle_timeout: 0,
+            nether_allowed: true,
+            texture_pack: String::new(),
+            world_height: 256,
+            property_game_mode: 0,
+            idle_kicks: Vec::new(),
             stop_requested: false,
             save_requested: false,
             saving_disabled: false,
@@ -708,6 +732,11 @@ impl Net {
         }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(idx, tick, &Self::world_time_packet(world));
+        if !self.texture_pack.is_empty() {
+            // ServerPlayerEntity.sendResourcePack(url, 16): `MC|TPack`, the url, a NUL, the resolution (`String.getBytes()`: UTF-8 here)
+            let data = format!("{}\u{0}{}", self.texture_pack, 16).into_bytes();
+            self.send(idx, tick, &CustomPayload { channel: js("MC|TPack"), size: data.len() as i32, data: Some(data) });
+        }
         // the player's status effects (a saved player's ActiveEffects), before initMenu
         if let Some(Entity::Player(pl)) = world.entity_map.get(&eid) {
             let nid = pl.base.network_id;
@@ -910,6 +939,16 @@ impl Net {
                 }
             }
         }
+        // a player that has done nothing for `player-idle-timeout` minutes is kicked (`getPlayerIdleTimeout() * 1000 * 60` is an int)
+        let last = self.players[idx].last_action_ms;
+        if last > 0 && self.idle_timeout > 0 && time_millis() - last > self.idle_timeout.wrapping_mul(1000).wrapping_mul(60) as i64 {
+            self.idle_kicks.push(p.base.id);
+        }
+    }
+
+    /// `ServerPlayerEntity.updateLastActionTime()`.
+    pub(crate) fn touch(&mut self, idx: usize) {
+        self.players[idx].last_action_ms = time_millis();
     }
 
     /// `ServerPlayNetworkHandler.tick()` (called by the connection listener each server tick).
@@ -1277,6 +1316,9 @@ impl Server {
             let level_data = if net.is_owner(name) { net.sp_player_data.clone() } else { None };
             if let Some(c) = level_data {
                 mc_core::entity_nbt::read_player(&mut p, &c).expect("the player data of level.dat reads");
+                if net.force_game_mode && c.get("playerGameType").is_some() {
+                    p.game_mode = net.property_game_mode;
+                }
                 world.player_read_asleep(&mut p);
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
@@ -1287,6 +1329,10 @@ impl Server {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
                             mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
+                            // ServerPlayerEntity.readCustomNbt: with force-gamemode the saved mode gives way to the server's
+                            if net.force_game_mode && root.compound.get("playerGameType").is_some() {
+                                p.game_mode = net.property_game_mode;
+                            }
                             world.player_read_asleep(&mut p);
                             if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
                                 riding = Some(c.clone());
@@ -1411,6 +1457,17 @@ impl Server {
         });
     }
 
+    /// `PlayerManager.createForLogin`'s first half: every player whose name equals `name` ignoring case is disconnected with `reason`
+    /// (`networkHandler.disconnect`: the player is saved and leaves).
+    pub fn kick_same_name(&mut self, name: &str, reason: &str) {
+        let conns: Vec<u32> = self.net().players.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.conn).collect();
+        for conn in conns {
+            let Some(idx) = self.net().players.iter().position(|p| p.conn == conn) else { continue };
+            let dim = self.net().players[idx].dim;
+            self.with_net_in(dim, |net, world| net.disconnect(world, idx, reason));
+        }
+    }
+
     /// `PlayerManager.onServerClosed`: every player is disconnected with `reason` (`ServerPlayNetworkHandler.disconnect`: the
     /// reason packet, the player leaves and is saved). The packets stay in the departed players' outboxes.
     pub fn close_connections(&mut self, reason: &str) {
@@ -1454,7 +1511,8 @@ impl Server {
         self.with_net(|net, world| net.entity_map_tick(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
-            if !exists {
+            // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)
+            if !exists || !self.net().nether_allowed {
                 continue;
             }
             // the dimension takes the slot (and the Net with it) for its tick; its time is the overworld's, just ticked

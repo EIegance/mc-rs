@@ -8,6 +8,38 @@ pub fn trim(s: &str) -> &str {
     s.trim_matches(|c: char| c <= ' ')
 }
 
+/// The lines `BufferedReader.readLine()` returns: a line ends at `\n`, `\r` or `\r\n`; the end of the text ends the last one (a text ending
+/// in a line end has no empty line after it).
+pub fn read_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    let mut pending = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => {
+                out.push(std::mem::take(&mut cur));
+                pending = false;
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(std::mem::take(&mut cur));
+                pending = false;
+            }
+            c => {
+                cur.push(c);
+                pending = true;
+            }
+        }
+    }
+    if pending {
+        out.push(cur);
+    }
+    out
+}
+
 /// `s.split(" ")`: the empty strings at the end are dropped (so are all of them when nothing else is there, except for the
 /// empty input, which gives one empty string).
 pub fn split_space(s: &str) -> Vec<String> {

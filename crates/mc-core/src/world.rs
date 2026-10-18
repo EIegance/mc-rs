@@ -494,6 +494,11 @@ pub struct World {
     /// the blocks within `radius` (Chebyshev distance) of [`World::spawn_point`] (a non-operator on a server with operators, in the
     /// overworld, with a positive `spawn-protection`); set by the packet handler around the item uses that ask `World.canModify`.
     pub spawn_prot: Option<i32>,
+    /// `server.properties` `spawn-npcs` (`MinecraftServer.shouldSpawnNpcs`): when false, `ServerWorld.tickEntity` removes villagers.
+    pub spawn_npcs: bool,
+    /// `server.properties` `allow-nether` (`MinecraftServer.isNetherAllowed`): when false, `Entity.baseTick` never takes an entity
+    /// through a portal (`inPortal` stays set) and the server ticks only the overworld.
+    pub nether_allowed: bool,
     /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
     pub populate_entities: bool,
     /// The UUID of a leader zombie's "Leader zombie bonus" max health modifier (`UUID.randomUUID`, sent in packet 44),
@@ -851,6 +856,8 @@ impl World {
             leader_uuids: HashMap::new(),
             spawn_point: (0, 64, 0),
             spawn_prot: None,
+            spawn_npcs: true,
+            nether_allowed: true,
             populate_entities: false,
             horse_group: None,
             spawn_animals: true,

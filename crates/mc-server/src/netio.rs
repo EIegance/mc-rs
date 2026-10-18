@@ -226,11 +226,9 @@ impl Listener {
                 let ip = c.addr.rsplit_once(':').map_or(c.addr.clone(), |(h, _)| h.to_string());
                 if let Some(reason) = net.can_login(&ip, &name) {
                     Self::disconnect(c, &reason);
-                } else if net.players.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-                    Self::disconnect(c, "You logged in from another location");
-                } else if net.players.len() as i32 >= net.max_players {
-                    Self::disconnect(c, "The server is full!");
                 } else {
+                    // PlayerManager.createForLogin: a player of that name (ignoring case) already in the game is let go of first
+                    server.kick_same_name(&name, "You logged in from another location");
                     eprintln!("{name} [{}] logged in", c.addr);
                     let idx = server.login(&name);
                     // (ServerPlayerEntity.getIp: the address of the connection)

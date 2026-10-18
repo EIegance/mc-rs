@@ -82,6 +82,8 @@ impl World {
         w.populate_entities = true;
         w.difficulty = overworld.difficulty;
         w.spawn_animals = overworld.spawn_animals;
+        w.spawn_npcs = overworld.spawn_npcs;
+        w.nether_allowed = overworld.nether_allowed;
         w.pvp = overworld.pvp;
         w.dedicated = overworld.dedicated;
         w.spawn_monsters = overworld.spawn_monsters;
@@ -110,6 +112,8 @@ impl World {
         w.populate_entities = true;
         w.difficulty = overworld.difficulty;
         w.spawn_animals = overworld.spawn_animals;
+        w.spawn_npcs = overworld.spawn_npcs;
+        w.nether_allowed = overworld.nether_allowed;
         w.pvp = overworld.pvp;
         w.dedicated = overworld.dedicated;
         w.spawn_monsters = overworld.spawn_monsters;

@@ -251,7 +251,7 @@ impl World {
             l.last_pitch = l.pitch;
             l.last_yaw = e.yaw;
             // the portal timers; a mob that stood in a portal changes dimension (the caller carries it over). Not sprinting.
-            let change = Self::portal_step(e, false);
+            let change = Self::portal_step(e, false, self.nether_allowed);
             if change {
                 e.pending_dimension = Some(if self.dimension == -1 { 0 } else { -1 });
                 return;

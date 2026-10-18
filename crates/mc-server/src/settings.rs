@@ -210,45 +210,28 @@ impl DedicatedSettings {
         }
     }
 
-    /// The settings whose value this server cannot honour, each as a line for the start-up message.
+    /// The settings whose value this server cannot honour, each as a line for the start-up message. (`spawn-npcs`, `texture-pack`,
+    /// `force-gamemode`, `player-idle-timeout`, `allow-nether`, `max-build-height`, `hardcore` and `gamemode=-1` are all ported: S4.)
     pub fn unsupported(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |key: &str, why: &str| v.push(format!("{key}: {why}"));
-        if !self.spawn_npcs {
-            no("spawn-npcs=false", "removing villagers is not ported");
-        }
-        if !self.texture_pack.is_empty() {
-            no("texture-pack", "offering a resource pack (MC|TPack) is not ported; leave it empty");
-        }
-        if self.force_gamemode {
-            no("force-gamemode=true", "forcing the game mode at login is not ported");
-        }
-        if self.player_idle_timeout != 0 {
-            no("player-idle-timeout", "kicking idle players is not ported; use 0");
-        }
-        if self.enable_query {
-            no("enable-query=true", "the query listener is not ported");
-        }
-        if self.enable_rcon {
-            no("enable-rcon=true", "remote console is not ported");
-        }
-        if !self.allow_nether {
-            no("allow-nether=false", "a world without portals to the Nether is not ported");
-        }
         if self.enable_command_block {
             no("enable-command-block=true", "command blocks are not ported");
-        }
-        if self.max_build_height != 256 {
-            no("max-build-height", &format!("{} is not ported (only 256)", self.max_build_height));
-        }
-        if self.hardcore == Some(true) {
-            no("hardcore=true", "creating a hardcore world is not ported");
         }
         if world_type_key(&self.level_type) == "flat" {
             no("level-type=FLAT", "the superflat generator is not ported");
         }
-        if self.game_mode_id() == -1 {
-            no("gamemode=-1", "the \"not set\" game mode is not ported");
+        v
+    }
+
+    /// What this server does not do with settings it accepts: one line each, for the start-up log.
+    pub fn notices(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.enable_query {
+            v.push("enable-query=true: the GS4 query listener is not part of this server (the setting is accepted and has no effect)".to_string());
+        }
+        if self.enable_rcon {
+            v.push("enable-rcon=true: the remote console is not part of this server (the setting is accepted and has no effect)".to_string());
         }
         v
     }
@@ -373,7 +356,10 @@ mod tests {
             assert_eq!(name, Some("world"));
             false
         });
-        assert_eq!(s.unsupported().len(), 12, "{:?}", s.unsupported());
+        // (S4 ported the rest: only the command blocks (S6) and the superflat generator are refused)
+        assert_eq!(s.unsupported().len(), 2, "{:?}", s.unsupported());
+        // the query listener and the remote console are accepted, with a note
+        assert_eq!(s.notices().len(), 2, "{:?}", s.notices());
         // hardcore only matters when the world is created
         let mut p = ServerProperties::from_text(b"hardcore=true\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true);

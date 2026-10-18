@@ -16,10 +16,10 @@ use mc_net::packets::{GameMode, PlayerRespawn};
 
 impl Net {
     /// Whether the player's base tick would call `changeDimension` this tick (see `World::portal_step`).
-    pub(crate) fn portal_due(p: &PlayerEntity) -> bool {
+    pub(crate) fn portal_due(p: &PlayerEntity, nether_allowed: bool) -> bool {
         let max = if p.abilities.invulnerable { 0 } else { 80 };
-        // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
-        p.base.in_portal && p.base.vehicle.is_none() && p.base.portal_time >= max
+        // (`vehicle == null && portalTime++ >= max`: a rider does not count up; `allow-nether=false`: never)
+        nether_allowed && p.base.in_portal && p.base.vehicle.is_none() && p.base.portal_time >= max
     }
 
     /// The portal step of `Entity.baseTick` when it changes the player's dimension: the counters, then the transfer; the
@@ -36,7 +36,7 @@ impl Net {
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let change = with_player(world, eid, |_w, p| {
             let invulnerable = p.abilities.invulnerable;
-            World::portal_step(&mut p.base, invulnerable)
+            World::portal_step(&mut p.base, invulnerable, true)
         });
         assert!(change, "the portal step was due");
         self.change_dimension(world, idx, to);
@@ -220,6 +220,12 @@ impl Net {
     /// loaded: it is announced and removed at the destination's next removal pass), a copy made from its NBT is added after
     /// the `PortalForcer` has placed it, and the original is removed.
     pub(crate) fn process_transfers(&mut self, world: &mut World) {
+        // (`ServerPlayerEntity.tick`'s idle kick, carried out once the world's entities have ticked)
+        for eid in std::mem::take(&mut self.idle_kicks) {
+            if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
+                self.disconnect(world, idx, "You have been idle for too long!");
+            }
+        }
         let pending = std::mem::take(&mut world.pending_transfers);
         for (old, to) in pending {
             self.transfer_entity(world, old, to);

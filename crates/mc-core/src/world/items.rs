@@ -122,7 +122,7 @@ impl World {
     /// halved), the void below y -64. (Portals: not ported; no sprint particles.)
     pub(super) fn small_base_tick(&mut self, base: &mut crate::entity::EntityBase, health: &mut i32) -> bool {
         // the portal step comes first: true when `changeDimension` is due (the tick ends there)
-        if !self.portal_resume && Self::portal_step(base, false) {
+        if !self.portal_resume && Self::portal_step(base, false, self.nether_allowed) {
             return true;
         }
         let shape = base.shape;

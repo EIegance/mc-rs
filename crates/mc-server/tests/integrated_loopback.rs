@@ -237,6 +237,9 @@ fn host_config(dir: &Path) -> HostConfig {
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,
+        spawn_npcs: true,
+        allow_nether: true,
+        hardcore: false,
         files: dir.to_path_buf(),
     }
 }

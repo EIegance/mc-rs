@@ -45,6 +45,12 @@ pub struct HostConfig {
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
+    /// `spawn-npcs`: false removes villagers when they tick (`ServerWorld.tickEntity`).
+    pub spawn_npcs: bool,
+    /// `allow-nether`: false ticks the overworld only and keeps every entity out of the portals.
+    pub allow_nether: bool,
+    /// `hardcore` of a new world (a loaded world keeps its own).
+    pub hardcore: bool,
     /// Where `crash-reports/` goes.
     pub files: PathBuf,
 }
@@ -140,7 +146,7 @@ impl Host {
                     map_features: cfg.generate_structures,
                     spawn: started.spawn,
                     level_name: cfg.world_name.clone(),
-                    hardcore: false,
+                    hardcore: cfg.hardcore,
                     allow_commands: false,
                     last_played: 0,
                     size_on_disk: 0,
@@ -173,6 +179,7 @@ impl Host {
         server.net().player_dir = Some(dir.join("players"));
         server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
         server.net().allow_flight = cfg.allow_flight;
+        server.net().nether_allowed = cfg.allow_nether;
         // (hidden test hook of tests/crash_safety.rs: MC_SERVE_TEST_PANIC_TICK=N makes server tick N panic)
         if let Ok(v) = std::env::var("MC_SERVE_TEST_PANIC_TICK") {
             server.net().test_panic_tick = v.parse().ok();
@@ -292,6 +299,8 @@ pub fn apply_world_rules(world: &mut World, cfg: &HostConfig, hardcore: bool) {
         world.set_allowed_mob_spawns(cfg.monsters, cfg.spawn_animals);
     }
     world.pvp = cfg.pvp;
+    world.spawn_npcs = cfg.spawn_npcs;
+    world.nether_allowed = cfg.allow_nether;
 }
 
 pub fn generator_type(name: &str) -> WorldGeneratorType {
@@ -543,6 +552,9 @@ mod tests {
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,
+            spawn_npcs: true,
+            allow_nether: true,
+            hardcore: false,
             files: dir.to_path_buf(),
         }
     }

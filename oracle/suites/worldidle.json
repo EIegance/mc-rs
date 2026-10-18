@@ -1,0 +1,2 @@
+{"worldidle": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 150 idle", "boot": true,
+               "spawn-animals": "true", "spawn-monsters": "false", "player-idle-timeout": "2"}}

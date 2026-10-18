@@ -779,7 +779,7 @@ impl World {
                 self.minecart_remove(m);
             }
             // the portal step (the nether is allowed; a rider does not count)
-            if !self.empty_for_missing && Self::portal_step(&mut m.base, false) {
+            if !self.empty_for_missing && Self::portal_step(&mut m.base, false, self.nether_allowed) {
                 // Entity.changeDimension: the cart as it is now goes over, this one is removed
                 self.queue_dimension_change(Entity::Minecart(m.clone()));
                 m.base.removed = true;

@@ -393,7 +393,7 @@ impl Net {
             if dx * dx + dy * dy + dz * dz > 36.0 {
                 return;
             }
-            if y >= 256 {
+            if y >= self.world_height {
                 return;
             }
         }
@@ -531,6 +531,7 @@ impl Net {
     /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255). The items that ask
     /// `World.canModify` (buckets, a glass bottle, a lily pad, a spawn egg) see the player's spawn protection.
     pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
+        self.touch(idx);
         world.spawn_prot = self.spawn_protection_radius(world, idx);
         self.handle_player_use_inner(world, idx, pk);
         world.spawn_prot = None;
@@ -676,7 +677,7 @@ impl Net {
                 self.send_player_menu(world, idx);
                 return;
             }
-        } else if y < 255 || face != 1 && y < 256 {
+        } else if y < self.world_height - 1 || face != 1 && y < self.world_height {
             let (px, py, pz) = Self::player_pos(world, eid);
             let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
             if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 && !self.is_spawn_protected(world, idx, x, z) {
@@ -772,8 +773,8 @@ impl Net {
             }
             updates = true;
         } else {
-            // the top face of a block at the height limit (y = 255; `getWorldHeight()` is 256): "build.tooHigh", in red
-            let json = crate::chat::translatable("build.tooHigh", Some("red"), &["256"]);
+            // the top face of a block at the height limit (`getWorldHeight() - 1`; 256 unless `max-build-height` says less): "build.tooHigh", in red
+            let json = crate::chat::translatable("build.tooHigh", Some("red"), &[&self.world_height.to_string()]);
             self.send(idx, tick, &mc_net::packets_gen::ChatMessage { message: mc_net::JString::from(json.as_str()), system: true });
             updates = true;
         }

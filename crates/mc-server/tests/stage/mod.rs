@@ -105,8 +105,16 @@ pub fn check_scoreboard(run: &mut Run, t: i32) {
 }
 
 /// Replays `golden` (`ticks` ticks); `check` runs after each tick with the tick number.
-pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, mut check: impl FnMut(&mut Run, i32)) {
+#[allow(dead_code)]
+pub fn run_stage(golden: &str, ticks_expected: usize, name: &str, check: impl FnMut(&mut Run, i32)) {
+    run_stage_with(golden, ticks_expected, name, |_| {}, check)
+}
+
+/// [`run_stage`] with `setup` run on the server right after the login, before the first tick (a server setting the probe's
+/// `server.properties` had: `allow-nether`, `spawn-npcs` ...).
+pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: impl FnOnce(&mut Run), mut check: impl FnMut(&mut Run, i32)) {
     let mut run = start(golden);
+    setup(&mut run);
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;

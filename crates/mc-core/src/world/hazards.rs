@@ -164,21 +164,24 @@ impl World {
     /// The portal part of `Entity.baseTick` (the nether is allowed; nothing is ridden): inside a portal the time
     /// counts up and, at `getMaxNetherPortalTime()` (80; 0 when invulnerable; 0 for other entities), `changeDimension`
     /// is due (the return value; the cooldown is set); outside it decays by 4. The cooldown counts down.
-    pub fn portal_step(e: &mut crate::entity::EntityBase, invulnerable: bool) -> bool {
+    pub fn portal_step(e: &mut crate::entity::EntityBase, invulnerable: bool, nether_allowed: bool) -> bool {
         let max = if e.portal_player && !invulnerable { 80 } else { 0 };
         let mut change = false;
         if e.in_portal {
-            // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
-            if e.vehicle.is_none() {
-                let t = e.portal_time;
-                e.portal_time += 1;
-                if t >= max {
-                    e.portal_time = max;
-                    e.portal_cooldown = e.portal_cooldown_len();
-                    change = true;
+            // (`allow-nether=false`: nothing happens, and `inPortal` stays set - the decay below is the `else` of `inPortal`)
+            if nether_allowed {
+                // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
+                if e.vehicle.is_none() {
+                    let t = e.portal_time;
+                    e.portal_time += 1;
+                    if t >= max {
+                        e.portal_time = max;
+                        e.portal_cooldown = e.portal_cooldown_len();
+                        change = true;
+                    }
                 }
+                e.in_portal = false;
             }
-            e.in_portal = false;
         } else {
             if e.portal_time > 0 {
                 e.portal_time -= 4;
@@ -218,7 +221,7 @@ impl World {
                 // (`!world.isMultiplayer && world instanceof ServerWorld`: a client of a server has no portal step at all)
                 // (the caller hoists the step before the tick; one that was not - a flag raised between the hoist and the base tick -
                 // leaves the change to the caller after the tick: `portal_change_pending`, the rest of that tick runs where it began)
-                if Self::portal_step(e, p_invulnerable) {
+                if Self::portal_step(e, p_invulnerable, self.nether_allowed) {
                     self.portal_change_pending = true;
                 }
             }
