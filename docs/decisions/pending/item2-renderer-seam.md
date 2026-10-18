@@ -1,3 +1,5 @@
+> Superseded in part by `docs/CLIENT_PERF_VULKAN.md` section 6 (VK0, 2026-10-18): S0 kept as VK2, S1-S6 parked (generated GL dispatch instead), the Vulkan outline (section 4) replaced.
+
 ## D-pending: the renderer seam (item 2) - a typed GL 1.x command interface, GL backend unchanged, Vulkan later
 
 Spec only (architect, 2026-10-17). Source: REVIEW_2026-10-15 3.5 / 5.9 ("No renderer seam": `render-gl` is bindings +
