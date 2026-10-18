@@ -33,7 +33,7 @@ fn the_sparks_start_inside_the_targets_box() {
     let mut w = World::new(true);
     let mut pm = manager();
     pm.add_emitter(&mut w, 7, true, (0.0, 0.0, 0.0));
-    let sparks: Vec<&Particle> = pm.layers.iter().flatten().filter(|p| matches!(p.kind, Kind::Crit { .. })).collect();
+    let sparks: Vec<&Particle> = pm.layers.iter().flatten().map(|b| &**b).filter(|p| matches!(p.kind, Kind::Crit { .. })).collect();
     assert!(!sparks.is_empty());
     for p in sparks {
         // (x and z within width / 4 of the target, y within height / 4 of its middle: the spark has moved once in its own constructor tick)

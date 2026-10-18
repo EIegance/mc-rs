@@ -39,7 +39,7 @@ fn manager() -> ParticleManager {
 }
 
 fn spells(pm: &ParticleManager) -> Vec<&Particle> {
-    pm.layers[0].iter().filter(|p| matches!(p.kind, Kind::Spell { .. })).collect()
+    pm.layers[0].iter().map(|b| &**b).filter(|p| matches!(p.kind, Kind::Spell { .. })).collect()
 }
 
 /// `doWorldEvent(2002)`: 8 chips of the bottle (`iconcrack_373_<data>`), then 100 `spell` (`instantSpell` for an instant effect) on a ring of
@@ -126,7 +126,7 @@ fn a_note_block_adds_its_note_for_every_instrument() {
     }
     w.entity_events.push(EntityEvent::BlockEvent { x: 5, y: 70, z: 5, block: 54, kind: 1, data: 1 });
     pm.drain_events(&mut w, &colors());
-    let notes: Vec<&Particle> = pm.layers.iter().flatten().filter(|p| matches!(p.kind, Kind::Note { .. })).collect();
+    let notes: Vec<&Particle> = pm.layers.iter().flatten().map(|b| &**b).filter(|p| matches!(p.kind, Kind::Note { .. })).collect();
     assert_eq!(notes.len(), 5, "one per instrument, none for the chest");
     for (kind, p) in notes.iter().enumerate() {
         let kind = kind as i32;
