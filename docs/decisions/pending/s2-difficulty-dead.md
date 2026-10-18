@@ -36,4 +36,4 @@ spawner hits one), wither skull effect at difficulty (witherbuild covers 0 / 2),
 covers the quit), bed respawn variants. `getLocalDifficulty` exists in 1.6.4 (chunk inhabited time + moon): ported, used by
 `initialize`.
 
-**Evidence.** All the tests above identical (`dead3: ... identical`); mutants in `tests/mutants/S2_difficulty_dead.py`.
+**Evidence.** All the tests above identical; regression 758 passed, 0 failed; CLIPPY OK. Mutants (`tests/mutants/S2_difficulty_dead.py` and `_b`, Oracle VM, 18): 17 killed, 1 survived (the local difficulty factor 1/2 on easy: only a rare equipment roll sees it).
