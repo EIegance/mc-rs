@@ -315,11 +315,8 @@ impl Net {
         if let Some(new) = new {
             world.add_existing_entity(new);
         }
-        // the rest of the old object's tick runs in the End (`changeDimension` returns into the middle of its move); ported for
-        // the rocket (its launch sound at age 0) and the mobs (the rest of the move, their pushes)
-        if let Entity::Firework(f) = &mut old {
-            world.firework_tail(f);
-        }
+        // the rest of the old object's tick runs in the End (`changeDimension` returns into the middle of its move): see
+        // `World::end_portal_tail`
         if added.is_none() {
             // (a dying mob is not listed in the End: it excludes nothing)
             old.base_mut().id = u64::MAX;

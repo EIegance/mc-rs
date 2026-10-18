@@ -1861,6 +1861,7 @@ impl PlayerDamage {
             explosive: matches!(self, PlayerDamage::Explosion { .. } | PlayerDamage::PlayerExplosion { .. }),
             projectile: matches!(self, PlayerDamage::Arrow { .. } | PlayerDamage::Fireball { .. } | PlayerDamage::Thrown { .. }),
             arrow: matches!(self, PlayerDamage::Arrow { .. }),
+            block: matches!(self, PlayerDamage::Anvil | PlayerDamage::FallingBlock),
         }
     }
 
@@ -1945,12 +1946,24 @@ impl World {
         // incrementStat(DAMAGE_TAKEN, Math.round(amount * 10)), before LivingEntity.takeDamage
         let id = p.base.id;
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (amount * 10.0f32 + 0.5f32).floor() as i32 });
-        let l = &mut p.living;
-        l.far_from_player_ticks = 0;
+        p.living.far_from_player_ticks = 0;
         // LivingEntity.takeDamage: fire resistance
-        if source.is_fire() && l.has_effect(super::effects::FIRE_RESISTANCE) {
+        if source.is_fire() && p.living.has_effect(super::effects::FIRE_RESISTANCE) {
             return false;
         }
+        if matches!(source, PlayerDamage::Anvil | PlayerDamage::FallingBlock) && p.inventory.armor[3].is_some() {
+            // the helmet takes `(int)(amount * 4.0F + random.nextFloat() * amount * 2.0F)` and the blow is softened (before the
+            // invulnerability timer; the broken-item statistic goes out as the stack breaks)
+            let wear = (amount * 4.0f32 + p.living.random.next_float() * amount * 2.0f32) as i32;
+            let mut st = p.inventory.armor[3].take().expect("the helmet");
+            let id = st.id;
+            if self.stack_take_damage_and_break(p, &mut st, wear) {
+                self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + id, amount: 1 });
+            }
+            p.inventory.armor[3] = Some(st);
+            amount *= 0.75f32;
+        }
+        let l = &mut p.living;
         l.walk_animation_speed = 1.5;
         let mut fresh = true;
         if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {

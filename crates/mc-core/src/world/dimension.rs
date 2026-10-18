@@ -266,15 +266,16 @@ impl World {
     /// gave it) is thrown away afterwards; the copy is there already.
     pub fn end_portal_tail(&mut self, e: &mut Entity) {
         let rest = std::mem::take(&mut e.base_mut().portal_rest);
-        if !rest.is_empty() {
-            let mut damage = Vec::new();
-            for (x, y, z) in rest {
-                self.block_collision_at(e.base_mut(), x, y, z, &mut damage);
-            }
-            // (the old object is removed: a second end portal block does nothing)
-            damage.retain(|d| *d != crate::entity::HazardOp::EndPortal);
-            assert!(damage.is_empty(), "an entity touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
+        let mut damage = Vec::new();
+        for (x, y, z) in rest {
+            self.block_collision_at(e.base_mut(), x, y, z, &mut damage);
         }
+        // (the old object is removed: a second end portal block does nothing)
+        damage.retain(|d| *d != crate::entity::HazardOp::EndPortal);
+        if self.end_portal_tail_plain(e, &mut damage) {
+            return;
+        }
+        assert!(damage.is_empty(), "an entity touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
         if let Entity::Bobber(b) = e {
             // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination, then the angles, the water slices, the bite
             self.end_portal_move_tail(&mut b.base, b.in_water);
@@ -301,6 +302,54 @@ impl World {
         if living.pushes {
             self.push_away_colliding(base, living);
         }
+    }
+
+    /// The tail of the kinds with nothing alive about them (an item, an orb, a rocket, a falling block, a primed TNT, an arrow): the rest of the
+    /// move (the fire step, the fizz) with what the cells did (`damage`), then the rest of the tick, all in this world, the destination; true
+    /// when `e` is one of them. What the old object does to itself is lost with it; what it does to the world (a sound, an explosion, a block
+    /// set or removed, a chunk read) is the destination's.
+    fn end_portal_tail_plain(&mut self, e: &mut Entity, damage: &mut Vec<crate::entity::HazardOp>) -> bool {
+        match e {
+            Entity::Item(_) | Entity::XpOrb(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) => {}
+            // (an arrow's `checkBlockCollisions` is the last thing it does, and damage does nothing to it)
+            Entity::Arrow(_) => return true,
+            _ => return false,
+        }
+        let fizz = self.end_portal_move_fire(e.base_mut(), damage);
+        let damage = std::mem::take(damage);
+
+        let (x, y, z) = (e.base().x, e.base().y, e.base().z);
+        match e {
+            Entity::Item(it) => {
+                // (`setPositionAndAngles` set `lastX` too: the item has not moved from the block it was in)
+                if !self.item_move_after(it, damage, fizz, x, z) {
+                    self.item_tick_rest(it, x, y, z);
+                }
+            }
+            Entity::XpOrb(o) => {
+                if !self.orb_move_after(o, damage, fizz, x, z) {
+                    self.orb_tick_rest(o);
+                }
+            }
+            Entity::FallingBlock(f) => self.falling_tick_rest(f, damage, fizz, x, z),
+            Entity::PrimedTnt(t) => self.tnt_tick_rest(t, damage, fizz, x, z),
+            Entity::Firework(f) => self.firework_move_after(f, damage, fizz, x, z),
+            _ => unreachable!(),
+        }
+        true
+    }
+
+    /// The fire step of `Entity.move`, run in the destination of an end portal for an entity that has no fire resistance logic of its own:
+    /// touching a fire source costs 1 (a `Fire` op for the caller), a burning entity in water or rain is put out (the fizz: true).
+    fn end_portal_move_fire(&mut self, base: &mut crate::entity::EntityBase, damage: &mut Vec<crate::entity::HazardOp>) -> bool {
+        let wet = base.in_water
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y), floor_d(base.z))
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y + base.height as f64), floor_d(base.z));
+        let contact = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
+        if contact && !base.immune_to_fire {
+            damage.push(crate::entity::HazardOp::Fire);
+        }
+        Self::move_tail_fire(base, contact, wet, 0)
     }
 
     /// The end of `Entity.move` after `checkBlockCollisions`, run in the destination of an end portal: `isInWaterOrRain` (which loads the

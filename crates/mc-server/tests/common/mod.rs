@@ -454,6 +454,33 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
 pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64, v: (f64, f64, f64), extra: i32) {
     use mc_core::entity::{ArrowEntity, Entity, FallingBlockEntity, FireworkEntity, ItemEntity, PrimedTntEntity, ThrownEntity, ThrownKind, XpOrbEntity};
     let seed = w.entity_randoms;
+    // B4c's kinds (ScenarioB4tail): 401 an item that is `extra` ticks old, 402 a primed TNT with a fuse of `extra`, 403 falling sand that has fallen for
+    // `extra` ticks
+    if (401..=403).contains(&kind) {
+        let mut e = match kind {
+            401 => {
+                let mut i = ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, 3, 0));
+                i.base.ticks = extra;
+                Entity::Item(i)
+            }
+            402 => {
+                let mut t = PrimedTntEntity::new(x, y, z);
+                t.fuse = extra;
+                Entity::PrimedTnt(t)
+            }
+            _ => {
+                let mut f = FallingBlockEntity::new(x, y, z, 12, 0);
+                f.falling_ticks = extra;
+                Entity::FallingBlock(f)
+            }
+        };
+        if kind == 403 {
+            let b = e.base_mut();
+            (b.velocity_x, b.velocity_y, b.velocity_z) = v;
+        }
+        assert!(w.add_entity(e));
+        return;
+    }
     let mut e = match kind {
         1 => Entity::Item(ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, 3, 0))),
         2 => Entity::XpOrb(XpOrbEntity::new(x, y, z, extra, seed)),

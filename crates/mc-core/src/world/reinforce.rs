@@ -42,7 +42,8 @@ impl World {
             }
             // `source instanceof ProjectileDamageSource`: attackedByPlayer is cleared and the enderman teleports (up to 64 tries),
             // taking no damage; true when one succeeded
-            if std::mem::take(&mut l.damage_flags).projectile {
+            if l.damage_flags.projectile {
+                l.damage_flags = Default::default();
                 ender.attacked_by_player = false;
                 for _ in 0..64 {
                     if self.enderman_teleport(e, l) {

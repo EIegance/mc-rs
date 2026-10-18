@@ -522,6 +522,13 @@ impl World {
         if flags.fire && l.has_effect(super::effects::FIRE_RESISTANCE) {
             return false;
         }
+        if flags.block && l.equipment[4].is_some() {
+            // `(source == ANVIL || source == FALLING_BLOCK) && getEquipment(4) != null`: the helmet takes
+            // `(int)(amount * 4.0F + random.nextFloat() * amount * 2.0F)` and the blow is softened (before the invulnerability timer)
+            let wear = (amount * 4.0f32 + l.random.next_float() * amount * 2.0f32) as i32;
+            w.mob_wear_piece(e, l, 4, wear);
+            amount *= 0.75f32;
+        }
         l.walk_animation_speed = 1.5;
         let mut fresh = true;
         if l.invulnerable_timer as f32 > 20.0f32 / 2.0f32 {

@@ -495,6 +495,19 @@ impl Net {
                 _ => None,
             })
             .collect();
+        // the maps are the dimensions' common storage: a holder is the very player object, wherever it is
+        world.foreign_map_players = if world.maps.is_empty() {
+            Vec::new()
+        } else {
+            self.players
+                .iter()
+                .filter(|p| p.dim != world.dimension)
+                .filter_map(|p| match self.others.iter().find(|o| o.world.dimension == p.dim)?.world.entity_map.get(&p.eid) {
+                    Some(mc_core::entity::Entity::Player(pl)) => Some((**pl).clone()),
+                    _ => None,
+                })
+                .collect()
+        };
     }
 
     /// B2: a player who is in another dimension is the very object the mobs of `world` still hold a reference to (an angry pigman's

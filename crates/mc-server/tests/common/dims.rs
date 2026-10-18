@@ -149,7 +149,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
             });
         }
         // the extra players: joins, packets, leaves, put somewhere, made invulnerable (`MpPlayers`, `mpinvul i:tick i:n`)
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "mplogin" | "mpquit" | "mpat" | "mpinvul") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "mplogin" | "mpquit" | "mpat" | "mpinvul" | "mpgive") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let conn_of = |sessions: &Vec<(i32, u32)>, n: i32| sessions.iter().rev().find(|s| s.0 == n).map(|s| s.1).expect("the session joined");
             match r.op.as_str() {
                 "mplogin" => {
@@ -176,6 +176,9 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
                         if let Some(Entity::Player(p)) = w.entity_map.get_mut(&eid) {
                             if r.op == "mpat" {
                                 mc_core::world::World::set_position_and_angles(&mut p.base, &mut p.living, r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).f());
+                            } else if r.op == "mpgive" {
+                                // `mpgive i:tick i:n i:slot i:id i:count i:damage`: a stack in a hotbar slot of the session's player
+                                p.inventory.items[r.v(2).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(3).i(), r.v(4).i(), r.v(5).i()));
                             } else {
                                 p.abilities.invulnerable = true;
                             }

@@ -1,8 +1,6 @@
 //! The anvil in the world (D164): `AnvilMenu`'s result slot wearing the block (`anvil_used`), the falling anvil
 //! (`FallingBlockEntity.takeFallDamage`: the entities under it take `Math.min(floor((ceil(distance - 1)) * 2), 40)`, the
 //! anvil may break), and what an `ANVIL` / `FALLING_BLOCK` damage source does to the entities it meets.
-//!
-//! Not ported (panics): an anvil on an entity wearing a helmet (`takeDamageAndBreak`).
 
 use super::*;
 use crate::entity::{Entity, FallingBlockEntity, MobKind, PlayerEntity};
@@ -66,7 +64,6 @@ impl World {
                     Some(Entity::Player(p)) => p.clone(),
                     _ => unreachable!(),
                 };
-                assert!(p.inventory.armor[3].is_none(), "an anvil or a falling block on a player wearing a helmet is not ported");
                 let src = if anvil { super::mining::PlayerDamage::Anvil } else { super::mining::PlayerDamage::FallingBlock };
                 self.player_take_damage(&mut p, src, amount);
                 self.entity_map.insert(id, Entity::Player(p));
@@ -77,14 +74,16 @@ impl World {
                 // LivingEntity.takeDamage(source, amount) with the kind's override chain (DamageSource.ANVIL / FALLING_BLOCK
                 // have no attacker and no flags)
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
-                assert!(m.living.equipment[4].is_none(), "an anvil or a falling block on a mob wearing a helmet is not ported");
+                m.living.damage_flags = crate::entity::DamageFlags::BLOCK;
                 self.pathmob_take_damage_src(&mut m, None, amount, false);
+                m.living.damage_flags = Default::default();
                 self.entity_map.insert(id, Entity::PathMob(m));
             }
             Entity::Bat(_) => {
                 let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
-                assert!(b.living.equipment[4].is_none(), "an anvil or a falling block on a mob wearing a helmet is not ported");
+                b.living.damage_flags = crate::entity::DamageFlags::BLOCK;
                 Self::living_take_damage_from(self, &mut b.base, &mut b.living, amount, false, false, Some(&mut b.roosting), None);
+                b.living.damage_flags = Default::default();
                 self.entity_map.insert(id, Entity::Bat(b));
             }
             // MinecartEntity.takeDamage / BoatEntity.takeDamage: the swing and the damage (no attacker)

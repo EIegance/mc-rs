@@ -37,6 +37,13 @@ impl World {
         if self.item_move_after(it, damage, fizz, lx, lz) {
             return;
         }
+        self.item_tick_rest(it, lx, ly, lz);
+    }
+
+    /// `ItemEntity.tick` after its `move`: the lava bounce and the merging every 25 ticks or when the block changed, the friction, the age.
+    /// It also runs on the removed old item in the destination of an end portal ([`World::end_portal_tail`]; `(lx, ly, lz)` is then where
+    /// `setPositionAndAngles` put it).
+    pub(super) fn item_tick_rest(&mut self, it: &mut ItemEntity, lx: f64, ly: f64, lz: f64) {
         // (int) casts truncate towards zero
         let moved = lx as i32 != it.base.x as i32 || ly as i32 != it.base.y as i32 || lz as i32 != it.base.z as i32;
         if moved || it.base.ticks % 25 == 0 {
