@@ -1421,6 +1421,8 @@ impl Server {
     }
 
     /// `MinecraftServer.tick()`: the overworld, then the Nether (when it exists), then the connections.
+    ///
+    /// Mod tick events (planned, item 3) will run before and after this vanilla body, never inside it.
     pub fn tick(&mut self) {
         self.tick_with(|_| {});
     }

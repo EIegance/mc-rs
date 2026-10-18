@@ -7,6 +7,11 @@
 //!
 //! Float semantics follow the original: `float` where it uses `float`, `double` for positions and texture
 //! coordinates, the tesselator's `(float)` conversions at the vertex.
+//!
+//! Extending (mod system, planned, item 3): a mod block either uses a vanilla render type with its own sprites or
+//! registers a render type of its own, drawn through the renderer seam (`rd::`, item 2) and never through `gl::`.
+//! Mod sprites go in an atlas of their own, because adding them to the vanilla atlas would move vanilla's stitched
+//! sprites. The vanilla render types here keep vanilla's call order.
 
 #![allow(clippy::precedence, clippy::identity_op, clippy::if_same_then_else, clippy::manual_range_patterns, clippy::needless_range_loop, clippy::manual_clamp, dead_code, clippy::too_many_arguments)]
 

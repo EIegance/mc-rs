@@ -1,5 +1,9 @@
 //! Items as data (`ItemStack`), enchanted-book loot and loot tables (`LootEntry`, `WeightedPicker`), bug-for-bug.
 //! The static registries come from the original (`item_table.rs`, generated; checked by `oracle_items`).
+//!
+//! Extending (mod system, planned, item 3): mod items get ids allocated per world outside the vanilla ones (item ids
+//! below 4096 are block items; vanilla's last item is 2267). Mod data on a stack goes in tag keys that contain `:`
+//! (`"mymod:key"`). No vanilla key does, so a vanilla export strips them by that rule alone.
 
 use crate::item_table::{EnchantmentProps, ItemProps, LootProps, DUNGEON_LOOT, ENCHANTMENTS_ALL, ITEMS};
 use crate::math_helper;

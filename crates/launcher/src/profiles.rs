@@ -3,6 +3,9 @@
 //! Everything lives under the launcher's data folder (`run/`): `profiles.json` holds the list, each profile's skin and
 //! cape are copies in `profiles/<name>/`, and texture packs are copies in `resourcepacks/`. The user's own files are
 //! only ever read. Offline accounts only (CLAUDE.md rule 4): a profile is a name and its own images, nothing is fetched.
+//!
+//! A profile is a player identity, not a mod selection. Mod sets (planned, item 3) are kept beside it in
+//! `modsets.json` and chosen on the Play tab, and a mod's launcher settings come from its `mod.toml`, not from code.
 
 use std::path::{Path, PathBuf};
 

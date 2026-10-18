@@ -1,6 +1,11 @@
 //! The static block registry of `net.minecraft.block.Block` after `Block.<clinit>`: per-id properties and the
 //! static arrays (`OPACITIES`, `LIGHT`, `IS_TRANSLUCENT`, ...). The table itself is generated from the original
 //! (`block_table.rs`, D24); behaviour (ticks, placement, ...) is ported per block class as needed.
+//!
+//! Extending (mod system, planned: docs/decisions/pending/item3-mod-system.md 2.2): this table is vanilla's and no mod changes it. Mod blocks get
+//! numeric ids allocated per world and are looked up in the session's registry only for an id this table does not
+//! have, so a vanilla id never takes the mod path and a session without mods sees exactly this table. A mod block's
+//! behaviour defaults to vanilla's `Block` base-class methods.
 
 pub use crate::block_table::Material;
 use crate::block_table::{BLOCKS, INDEX};
