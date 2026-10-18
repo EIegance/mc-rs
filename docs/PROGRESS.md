@@ -1,6 +1,6 @@
 # Progress (index - keep under 50 lines)
 
-Updated 2026-10-17 08:10 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
+Updated 2026-10-18 02:00 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
 
 ## Current goal
 Bug-for-bug Rust port of Minecraft 1.6.4, verified against the original jars; then mod loader, Vulkan renderer,
@@ -9,14 +9,14 @@ pixel-exact on 185 scenes; single-player runs the integrated server (vanilla's m
 the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 
 ## State
-- 2026-10-17 00:00-08:10 (one coordinator, user away from 05:20): 17 slices landed, all verified on GCP (+ screens
-  188/188 once the PC was free), pushed at 4c7e9992: client placement precheck (P6b), orb tick, packet queue, book screen,
-  entity portals, client mob ticks, client relight, sandbox DELETED (1.7), client-only sounds silenced, potion names,
-  block-entity ghosts, wolf / cave spider crashes, dimension-change fixes. Log: `docs/history/PROGRESS_LOG.md` top.
+- 2026-10-17 (one coordinator session, ~36 h incl. an unattended day): playtest 3 (Q1-Q27) fixed or explained; soaks B2 / B3 / B4
+  + mutation campaign found and fixed real bugs (100-TNT-cart stack overflow, fireball deflect crash, pigman tracking panic,
+  portal limbo, ...); C1 occlusion culling, C2 vanilla-like chunk fill, D1 simulation-distance option, K1 skins (WIP);
+  sandbox deleted (1.7). Report: `docs/reports/overview-2026-10-17.html`. Pushed at the QUEUE commit after beb6b57f.
 - Usage: `/pace` - weekly 90-93 % by the reset (Tue 03:00 UTC), ~13 % per 5-hour window, HARD CAP 15 % per window.
-  Heavy jobs on the VMs; agents lint with `remote.py clippy`, never `remote.py verify`. Check both VMs' disk each hour.
-- Next: `docs/QUEUE.md` "Playtest 3" Q-rows (Q1b thorns crash, Q6 signs, Q8 portal effects, Q9 riding pose / horse jump
-  bar, Q5, Q10, Q12-Q17, Q20-Q23), then B2 (edge-case soaks + mutation campaign to break things). Nothing is running.
+  Agents lint with `remote.py clippy`, capture on GCP too, never `remote.py verify`. Clean both VMs' disks every hour.
+- The user is PLAYTESTING (since 2026-10-18 01:30 UTC): nothing on the PC; `land.py --no-screens`.
+- Next: QUEUE row R67 (resume K1, B4b, Q19 WIP branches), then the QUEUE top rows (2 renderer seam, 3 mod-loader seams).
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |
