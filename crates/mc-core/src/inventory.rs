@@ -1,5 +1,5 @@
 //! `PlayerInventory`: the 36 main slots (0-8 the hotbar) and the 4 armor slots, and `addItem` as the original stacks
-//! picked-up items. Stacks with tags are not ported (comparing tags panics).
+//! picked-up items.
 
 use crate::item::ItemStack;
 
@@ -25,11 +25,7 @@ const MAX_STACK: i32 = 64;
 
 /// `ItemStack.matchesNbt(a, b)` for two stacks.
 fn matches_nbt(a: &ItemStack, b: &ItemStack) -> bool {
-    match (&a.nbt, &b.nbt) {
-        (None, None) => true,
-        (None, Some(_)) => false,
-        _ => panic!("comparing item tags is not ported"),
-    }
+    crate::world::World::item_nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())
 }
 
 fn is_damageable(s: &ItemStack) -> bool {

@@ -775,7 +775,16 @@ impl Net {
         let (menu_id, menu_slot) = (self.players[idx].open_id, menu.slot_of_inventory(sel) as i32);
         let same = match (cur, &pk.itemInHand) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && a.nbt.is_none() && b.nbt.is_none(),
+            // ItemStack.matches(selected, packet.itemInHand): the selected stack is `this` (the packet's tag carries the name it was
+            // written under)
+            (Some(a), Some(b)) => {
+                let theirs = b.nbt.as_ref().map(|n| {
+                    let mut c = n.compound.clone();
+                    c.name = n.name.clone();
+                    c
+                });
+                a.size == b.size && a.id == b.id && a.metadata == b.metadata && mc_core::world::World::item_nbt_matches(a.nbt.as_ref(), theirs.as_ref())
+            }
             _ => false,
         };
         if !same {

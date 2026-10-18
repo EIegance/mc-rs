@@ -383,11 +383,7 @@ impl World {
             return false;
         }
         // ItemStack.matchesNbt
-        match (&a.nbt, &b.nbt) {
-            (None, None) => true,
-            (None, Some(_)) => false,
-            _ => panic!("comparing item tags (matchesNbt) is not ported"),
-        }
+        super::monsters::nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())
     }
 
     /// The private `pushItem(inventory, item, slot, side)`: into an empty slot, or merged into an equal stack; on
