@@ -20,7 +20,7 @@ import net.minecraft.world.WorldSettings;
  * chunks are not watched any more), and every other packet is ignored. The player is invulnerable from the arrival (the void and
  * the ender dragon do not decide the run).
  */
-final class ScenarioEndcreative extends ScenarioEndenter {
+class ScenarioEndcreative extends ScenarioEndenter {
     static final double TX = 254.5, TZ = 263.5;
     double cx, cy, cz, cvy;
 

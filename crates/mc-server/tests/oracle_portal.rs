@@ -62,6 +62,11 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_pla
             }
             second = Some(eid);
         }
+        // the game mode of the first player (`gamemode i:tick i:mode`, between ticks)
+        for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            run.server.set_game_mode_at(idx, t, r.v(1).i());
+        }
         // a console line the scenario queues (D208: console i:tick u:<UTF-16>; it runs at the end of the tick's worlds)
         for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let line = String::from_utf16(r.units(1)).expect("a console line");
@@ -239,4 +244,10 @@ fn portal_with_a_second_player_matches_oracle() {
 #[test]
 fn portal_selectors_across_dimensions_match_oracle() {
     run_portal("worldportal2pcmd.golden", 400, &["built", "found", "cached"], true);
+}
+
+/// P6-9: a creative player (`getMaxNetherPortalTime` 0) changes dimension on the first tick in the portal block, not after 80.
+#[test]
+fn creative_nether_portal_matches_oracle() {
+    run_portal("worldcreativenether.golden", 70, &["built", "found"], false);
 }

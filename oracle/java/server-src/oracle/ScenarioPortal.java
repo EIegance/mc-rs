@@ -24,6 +24,8 @@ class ScenarioPortal extends Scenario {
      * and sends nothing more; {@code spawnPig} false: no zombie pigman. */
     int killAt = -1, respawnAt = -1;
     boolean spawnPig = true;
+    /** The debugging dump of the Nether at ticks 98 and 99 (it loads the Nether's chunks around the player: a subclass whose arrival is not at 100 turns it off). */
+    boolean dumpNetherAt98 = true;
     boolean respawned = false;
     /** The client stands still after the answer to the arrival's teleport (subclass hook). */
     boolean standAfterArrival = false;
@@ -199,7 +201,7 @@ class ScenarioPortal extends Scenario {
             c.lines.add("itemrandom l:145");
         } else {
             recordNether(c, i - 1);
-            if (i == 98 || i == 99) dumpNether(c, i - 1);
+            if (dumpNetherAt98 && (i == 98 || i == 99)) dumpNether(c, i - 1);
         }
         if (i == 1) {
             standStill(c);
