@@ -291,6 +291,11 @@ pub struct WorldRenderer {
     /// atlas' opaque texels they are judged by. Empty and None while the culling is off.
     occ: HashMap<(i32, i32, i32), Box<crate::occlusion::FaceMasks>>,
     opaque: Option<crate::occlusion::OpaqueMap>,
+    /// A live world (not a viewed scene): a slot that `sortChunks` gives another origin is blank until its section is compiled again
+    /// (`RenderChunk.setOrigin` -> `reset()`, `markDirty()`), whatever the port still holds for that position (slice P6-7).
+    reset_recycled: bool,
+    /// The sections of the slots `sort_chunks` recycled since the last `take_recycled` (with `reset_recycled`).
+    recycled: Vec<(i32, i32, i32)>,
 }
 
 /// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
@@ -318,6 +323,8 @@ impl WorldRenderer {
             window_sorted: false,
             occ: HashMap::default(),
             opaque: crate::occlusion::enabled().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
+            reset_recycled: false,
+            recycled: Vec::new(),
         };
         r.reload(view_distance);
         for m in meshes {
@@ -345,6 +352,19 @@ impl WorldRenderer {
         self.sorted = (0..n).collect();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
+        self.recycled.clear();
+    }
+
+    /// Slice P6-7: whether a slot that `sortChunks` moves to another position is blank until that section is compiled again, as
+    /// vanilla's `RenderChunk.setOrigin` makes it (live worlds). Off (the default): the slot shows what the port has for the new position.
+    pub fn set_reset_recycled(&mut self, on: bool) {
+        self.reset_recycled = on;
+    }
+
+    /// The sections of the slots `sort_chunks` recycled since the last call (`setOrigin` -> `markDirty()`): the caller resets their flags
+    /// and marks the loaded ones dirty.
+    pub fn take_recycled(&mut self) -> Vec<(i32, i32, i32)> {
+        std::mem::take(&mut self.recycled)
     }
 
     /// The slot's copy of its section's lists (see `Slot::lists`).
@@ -499,7 +519,14 @@ impl WorldRenderer {
                     let i = ((z * 16 + y) * self.count_x + x) as usize;
                     if self.slots[i].origin != (ox, y * 16, oz) {
                         self.slots[i].origin = (ox, y * 16, oz);
-                        self.refresh_slot(i);
+                        if self.reset_recycled {
+                            // `setOrigin`: `reset()` (no lists, not compiled) and `markDirty()`
+                            let key = (ox >> 4, y, oz >> 4);
+                            self.replace(key, None);
+                            self.recycled.push(key);
+                        } else {
+                            self.refresh_slot(i);
+                        }
                     }
                 }
             }
@@ -622,6 +649,25 @@ impl WorldRenderer {
             }
         }
         c
+    }
+
+    /// `MC_MESH_ORDER_LOG`: whether a section of the column `(cx, cz)` in the window is flagged visible (`cullChunks`), meshed or not.
+    pub fn column_drawn(&self, cx: i32, cz: i32, visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
+        if self.count_x <= 0 || self.slots.is_empty() || !self.in_window(cx, cz) {
+            return false;
+        }
+        let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
+        let _ = (x, z);
+        (0..16).any(|y| visible((cx, y, cz)))
+    }
+
+    /// `MC_MESH_ORDER_LOG`: whether the window holds a drawable mesh (a display list) in some section of the column `(cx, cz)`.
+    pub fn column_meshed(&self, cx: i32, cz: i32) -> bool {
+        if self.count_x <= 0 || self.slots.is_empty() || !self.in_window(cx, cz) {
+            return false;
+        }
+        let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
+        (0..16).any(|y| self.slots[((z * 16 + y) * self.count_x + x) as usize].lists != [0; 2])
     }
 
     fn atlas_bind(&self) {
@@ -760,6 +806,8 @@ mod tests {
             window_sorted: false,
             occ: HashMap::default(),
             opaque: None,
+            reset_recycled: false,
+            recycled: Vec::new(),
         };
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)
@@ -783,6 +831,29 @@ mod tests {
         assert!(!r.in_window(0, 0) && r.in_window(250, 0));
         r.reload(0);
         assert!(!r.window_known(), "a new window starts unsorted: nothing is pruned by it");
+    }
+
+    #[test]
+    fn a_recycled_slot_is_blank_in_a_live_world() {
+        // the window follows a teleport 3200 blocks east: the slot of column (200, 0) held column (-8, 0), it holds (200, 0) now
+        for live in [false, true] {
+            let mut r = headless(0);
+            r.set_reset_recycled(live);
+            r.sort_chunks(8, 70, 8);
+            // (the first sort moves slots from their first origins)
+            r.take_recycled();
+            r.sections.insert((200, 4, 0), Lists([0, 0]));
+            r.sort_chunks(3208, 70, 8);
+            let recycled = r.take_recycled();
+            if live {
+                assert!(recycled.contains(&(200, 4, 0)), "setOrigin: the slot starts over");
+                assert!(!r.sections.contains_key(&(200, 4, 0)), "... without the lists the port kept for that position");
+                assert_eq!(recycled.len(), 26 * 26 * 16, "every slot of the window moved");
+            } else {
+                assert!(recycled.is_empty());
+                assert!(r.sections.contains_key(&(200, 4, 0)), "a viewed scene keeps what it has");
+            }
+        }
     }
 
     #[test]

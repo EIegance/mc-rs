@@ -504,6 +504,52 @@ impl MeshQueue {
         self.cull_step = self.cull_step.wrapping_add(1);
     }
 
+    /// The columns whose sections have flags here but whose chunk `loaded` says is not there (the render chunks of a chunk that was unloaded).
+    pub fn columns_without(&self, loaded: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32)> {
+        self.state.keys().filter(|&&(x, z)| !loaded(x, z)).copied().collect()
+    }
+
+    /// `RenderChunk.setOrigin` for a slot that moved to this section: `reset()` (not visible, not compiled, layers empty), then
+    /// `markDirty()` when the section's chunk is loaded (an unloaded one would compile to nothing; its chunk marks it when it arrives).
+    pub fn recycle_section(&mut self, key: Key, loaded: bool) {
+        if loaded || self.state.contains_key(&(key.0, key.2)) {
+            self.state.entry((key.0, key.2)).or_default()[key.1 as usize] = State { visible: false, compiled: false, layers_empty: true };
+        }
+        if loaded {
+            self.add(key);
+        }
+    }
+
+    /// `RenderChunk.isEmpty` of a section (compiled, both layers empty): `cullChunks` never tests such a section again.
+    pub fn section_is_empty(&self, key: Key) -> bool {
+        self.state.get(&(key.0, key.2)).is_some_and(|c| c[key.1 as usize].is_empty())
+    }
+
+    /// `MC_MESH_ORDER_LOG`: the bits (per section y) of a column: dirty, held by the gate, compiled, compiled with both layers empty.
+    pub fn column_flags(&self, x: i32, z: i32) -> [u16; 4] {
+        let dirty = self.col_index.get(&(x, z)).map_or(0, |&i| self.cols[i as usize].mask);
+        let mut held = 0u16;
+        if let Some(g) = self.gate.as_ref() {
+            for y in 0..16 {
+                if g.held.contains_key(&(x, y, z)) {
+                    held |= 1 << y;
+                }
+            }
+        }
+        let (mut comp, mut empty) = (0u16, 0u16);
+        if let Some(st) = self.state.get(&(x, z)) {
+            for (y, s) in st.iter().enumerate() {
+                if s.compiled {
+                    comp |= 1 << y;
+                    if s.layers_empty {
+                        empty |= 1 << y;
+                    }
+                }
+            }
+        }
+        [dirty, held, comp, empty]
+    }
+
     /// A section was compiled: `RenderChunk.compile` sets `compiled` and the layers' emptiness.
     pub fn compiled(&mut self, key: Key, layers_empty: bool) {
         let st = &mut self.state.entry((key.0, key.2)).or_default()[key.1 as usize];
@@ -767,6 +813,44 @@ mod tests {
     fn sorted(mut v: Vec<Key>) -> Vec<Key> {
         v.sort();
         v
+    }
+
+    #[test]
+    fn a_recycled_slot_starts_over_like_set_origin() {
+        let mut m = q();
+        let key = (3, 4, 5);
+        m.compiled(key, false);
+        m.cull(std::iter::once(key), |_| true);
+        assert!(m.is_visible(key) && !m.section_is_empty(key));
+        // the chunk is loaded: reset() (not visible) and markDirty()
+        m.recycle_section(key, true);
+        assert!(!m.is_visible(key), "reset() clears the flag until the next cull");
+        assert_eq!(m.keys(), vec![key]);
+        assert_eq!(m.column_flags(3, 5)[2], 0, "not compiled");
+        // not loaded and never seen: nothing is made for it
+        m.recycle_section((9, 1, 9), false);
+        assert!(m.columns_without(|_, _| false).iter().all(|&c| c == (3, 5)));
+        assert_eq!(m.len(), 1);
+        // not loaded but flagged: the flags start over, no mark
+        m.compiled((4, 2, 4), true);
+        assert!(m.section_is_empty((4, 2, 4)));
+        m.recycle_section((4, 2, 4), false);
+        assert!(!m.section_is_empty((4, 2, 4)));
+        assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn the_columns_of_gone_chunks_keep_their_flags_for_the_cull() {
+        let mut m = q();
+        m.compiled((1, 0, 1), false);
+        m.compiled((2, 0, 2), false);
+        let gone = m.columns_without(|x, _| x == 1);
+        assert_eq!(gone, vec![(2, 2)]);
+        // such a column is culled with the rest: its flag follows the frustum
+        for _ in 0..16 {
+            m.cull(gone.iter().map(|&(x, z)| (x, 0, z)), |_| false);
+        }
+        assert!(!m.is_visible((2, 0, 2)));
     }
 
     #[test]
