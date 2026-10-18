@@ -876,6 +876,7 @@ impl App {
                 // a scene's `inventory=<mouseX>:<mouseY>`: the survival inventory over the world, the mouse pinned
                 if let (Some((mx, my)), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.inventory), self.game.as_ref()) {
                     let (items, tab) = self.scene.as_ref().map_or((Vec::new(), None), |s| (s.extra.inv_items.clone(), s.extra.creative_tab));
+                    let books = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_books.clone());
                     let effects = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_effects.clone());
                     {
                         // a fresh survival player (`creative=<tab>`: a creative one): nothing in the inventory but the scene's stacks
@@ -885,6 +886,17 @@ impl App {
                         p.effects = effects.iter().map(|&(id, amp)| (id, amp, 32767, true)).collect();
                         for (slot, id, count, damage) in items {
                             p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
+                        }
+                        // `invbook=`: the written book's tags (the title is the name, the author the gray line)
+                        for (slot, title, author) in books {
+                            let mut tag = mc_core::nbt::NbtCompound::new();
+                            tag.put("title", mc_core::nbt::Nbt::String(mc_jvm::JString::from(title.as_str())));
+                            if let Some(a) = author {
+                                tag.put("author", mc_core::nbt::Nbt::String(mc_jvm::JString::from(a.as_str())));
+                            }
+                            if let Some(st) = p.inv.items[slot].as_mut() {
+                                st.nbt = Some(tag);
+                            }
                         }
                     }
                     let screen: Box<dyn Screen> = match tab {
@@ -1962,6 +1974,14 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                     let slot = it.next().unwrap_or(0) as usize;
                     let id = it.next().unwrap_or(0);
                     (slot, id, it.next().unwrap_or(1), it.next().unwrap_or(0))
+                })
+                .collect()
+        }),
+        inv_books: keys.get("invbook").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .map(|s| {
+                    let f: Vec<&str> = s.trim().split(':').collect();
+                    (f[0].trim().parse().unwrap_or(0), f.get(1).unwrap_or(&"").trim().to_string(), f.get(2).map(|a| a.trim().to_string()))
                 })
                 .collect()
         }),

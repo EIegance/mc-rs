@@ -187,6 +187,31 @@ pub fn skull_owner_name(stack: &ItemStack, lang: &Lang) -> Option<String> {
     }
 }
 
+/// `WrittenBookItem.getName(stack)`: the book's `title` (a string tag); None for any other stack, or a book without a title
+/// (the table's name applies).
+pub fn written_book_title(stack: &ItemStack) -> Option<String> {
+    if stack.id != 387 {
+        return None;
+    }
+    match stack.nbt.as_ref().and_then(|t| t.get("title")) {
+        None => None,
+        Some(Nbt::String(t)) => Some(t.to_string()),
+        Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
+    }
+}
+
+/// `WrittenBookItem.addHoverText`: "by <author>" in gray (`Formatting.GRAY`) when the book has an `author` string.
+pub fn written_book_author_line(stack: &ItemStack, lang: &Lang) -> Option<String> {
+    if stack.id != 387 {
+        return None;
+    }
+    match stack.nbt.as_ref().and_then(|t| t.get("author")) {
+        None => None,
+        Some(Nbt::String(a)) => Some(format!("\u{a7}7{}", lang.translate_format("book.byAuthor", &[&a.to_string()]))),
+        Some(_) => panic!("ClassCastException: a written book whose author is not a string is not ported"),
+    }
+}
+
 /// `getHoverName()`.
 pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
     // a name set on an anvil (`display.Name`)
@@ -194,6 +219,9 @@ pub fn hover_name(stack: &ItemStack, lang: &Lang) -> String {
         return name;
     }
     if let Some(name) = skull_owner_name(stack, lang) {
+        return name;
+    }
+    if let Some(name) = written_book_title(stack) {
         return name;
     }
     gui(stack).map_or_else(|| format!("item.{}", stack.id), |g| resolve(g.tooltip[0], lang))
@@ -208,6 +236,13 @@ pub fn tooltip(stack: &ItemStack, advanced: bool, lang: &Lang) -> Vec<String> {
     // (the first line is `getHoverName()`: a player head with an owner is "<owner>'s Head")
     if let Some(name) = skull_owner_name(stack, lang) {
         lines[0] = name;
+    }
+    // (a written book is named after its title; its `addHoverText` line follows the name, before the enchantments)
+    if let Some(name) = written_book_title(stack) {
+        lines[0] = name;
+    }
+    if let Some(line) = written_book_author_line(stack, lang) {
+        lines.insert(1, line);
     }
     // the enchantments: after the item's own hover text (none for an enchantable item), before the attribute modifiers' blank line
     let ench = enchantment_lines(stack, lang);
@@ -1323,5 +1358,37 @@ mod tests {
         let mut named = owned(3);
         mc_core::anvil::set_name(&mut named, "Mine");
         assert_eq!(hover_name(&named, &lang), "Mine");
+    }
+
+    #[test]
+    fn a_written_book_is_named_after_its_title_and_tagged_with_its_author() {
+        let lang = Lang::load(b"item.writtenBook.name=Written Book\nbook.byAuthor=by %1$s\n");
+        let book = |tag: Option<(&str, &str)>| {
+            let mut s = ItemStack::new(387, 1, 0);
+            if let Some((k, v)) = tag {
+                let mut c = mc_core::nbt::NbtCompound::new();
+                c.put(k, Nbt::String(mc_jvm::JString::from(v)));
+                s.nbt = Some(c);
+            }
+            s
+        };
+        // no NBT: the table's name, no author line
+        assert_eq!(hover_name(&book(None), &lang), "Written Book");
+        assert_eq!(tooltip(&book(None), false, &lang), vec!["Written Book".to_string()]);
+        // the title is the name; the gray author line follows it
+        let mut s = book(Some(("title", "My Book")));
+        let mut c = s.nbt.take().unwrap();
+        c.put("author", Nbt::String(mc_jvm::JString::from("Steve")));
+        s.nbt = Some(c);
+        assert_eq!(hover_name(&s, &lang), "My Book");
+        assert_eq!(tooltip(&s, false, &lang), vec!["My Book".to_string(), "\u{a7}7by Steve".to_string()]);
+        // a title alone: no author line
+        assert_eq!(tooltip(&book(Some(("title", "Alone"))), false, &lang), vec!["Alone".to_string()]);
+        // an anvil name still wins over the title
+        let mut named = book(Some(("title", "My Book")));
+        mc_core::anvil::set_name(&mut named, "Mine");
+        assert_eq!(hover_name(&named, &lang), "Mine");
+        // the advanced tooltip appends the id to the title
+        assert_eq!(tooltip(&book(Some(("title", "My Book"))), true, &lang)[0], "My Book (#0387)");
     }
 }

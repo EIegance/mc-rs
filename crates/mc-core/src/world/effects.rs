@@ -194,7 +194,11 @@ impl LivingBase {
     /// `LivingEntity.setAbsorption` of a player (clamped at 0); a mob's does nothing.
     fn set_absorption(&mut self, player: bool, v: f32) {
         if player {
-            self.absorption = if v < 0.0f32 { 0.0f32 } else { v };
+            let v = if v < 0.0f32 { 0.0f32 } else { v };
+            if self.absorption != v {
+                self.absorption_version += 1;
+            }
+            self.absorption = v;
         }
     }
 

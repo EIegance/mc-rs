@@ -143,6 +143,46 @@ impl World {
         id
     }
 
+    /// What an entity that crosses over to another world still holds on to in this one (its targets, its mate, the golem it follows, the
+    /// player it flees from: the same Java objects, alive, in this world at their own coordinates): every player, and the mobs and bats
+    /// within 64 blocks of it.
+    pub fn foreign_refs_of(&self, e: &Entity) -> Vec<(u64, Entity)> {
+        let b = e.base();
+        let area = crate::entity::Aabb::new(b.x - 64.0, b.y - 64.0, b.z - 64.0, b.x + 64.0, b.y + 64.0, b.z + 64.0);
+        let mut ids = self.entities_in_box(None, &area);
+        ids.extend(self.entity_map.iter().filter(|(_, e)| matches!(e, Entity::Player(_))).map(|(id, _)| *id));
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| self.entity_map.get(&id).filter(|o| matches!(o, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))).map(|o| (id, o.clone())))
+            .collect()
+    }
+
+    /// The entities of another world, as the mobs that cross over see them (see [`World::foreign_refs_of`]): ghosts of this world. A player
+    /// that is in this world is the one this world has, not the source's copy.
+    pub fn adopt_foreign_players(&mut self, refs: Vec<(u64, Entity)>) {
+        for (id, e) in refs {
+            self.bury(id, &e);
+        }
+        let mine: Vec<(i32, Entity)> = self.entity_map.values().filter(|e| matches!(e, Entity::Player(_))).map(|e| (e.base().network_id, e.clone())).collect();
+        for (nid, e) in mine {
+            self.refresh_ghost_player(nid, &e);
+        }
+    }
+
+    /// A player whose `world` became this one without `World.addEntity` (leaving the End by a nether portal block:
+    /// `PlayerManager.changeDimension` skips the placing for a source dimension of 1): it is in this world's map so the handler
+    /// finds it, but in no list the world walks (no `entity_order`, no chunk section, no `players`, no event: no tracker
+    /// knows it).
+    pub fn add_limbo_player_entity(&mut self, mut e: Entity) -> u64 {
+        self.next_entity_id += 1;
+        e.base_mut().id = self.next_entity_id;
+        let id = e.base().id;
+        self.entity_map.insert(id, e);
+        self.limbo_player_ids.push(id);
+        id
+    }
+
     /// `World.tickEntity(entity, false)`: the entity is not ticked; only its chunk bookkeeping runs (it moves to the
     /// chunk section its position is in, if that chunk is loaded).
     pub fn tick_entity_unforced(&mut self, id: u64) {
@@ -210,6 +250,10 @@ impl World {
         }
         let to = if self.dimension == 1 { 0 } else { 1 };
         let mut e = e;
+        if let Some(fire) = self.move_fire_before.take() {
+            // (the copy is made in the middle of `Entity.move`, before its fire step)
+            e.base_mut().on_fire_timer = fire;
+        }
         e.base_mut().dimension = to;
         self.pending_transfers.push((e, to));
     }

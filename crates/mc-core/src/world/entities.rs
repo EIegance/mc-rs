@@ -1100,7 +1100,9 @@ impl World {
     /// rain (its fizz draws two floats).
     pub(super) fn move_tail(&mut self, e: &mut EntityBase, in_water: bool, fire_protection: i32) -> (Vec<crate::entity::HazardOp>, bool) {
         let (damage, contact, wet) = self.move_tail_collide(e, in_water);
+        let fire_before = e.on_fire_timer;
         let fizz = Self::move_tail_fire(e, contact, wet, fire_protection);
+        self.move_fire_before = damage.contains(&crate::entity::HazardOp::EndPortal).then_some(fire_before);
         (damage, fizz)
     }
 
@@ -1675,7 +1677,9 @@ impl World {
     /// as in [`World::collision_box`].
     pub fn collision_shape(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
         match id {
-            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 | 117 | 118 => {
+            // (the end portal block has no `getCollisionShape` of its own: the default's box from its bounds, which `updateShape` -
+            // reached by a ray trace - makes a plate 1/16 high; until then a full cube, so a world's `isFullCube` says yes)
+            85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 | 117 | 118 | 119 => {
                 let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }

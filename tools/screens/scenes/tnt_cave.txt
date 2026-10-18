@@ -1,0 +1,15 @@
+# Q26 leftover: primed TNT in a dark stone room lit only by a torch (19, 4, 15). e1 is 3 blocks from the torch (its block
+# takes getBrightness at its cell), e2 about 6; the white flash (1.0) is drawn on every second five ticks (e1 fuse 40 is on, e2 fuse 45 is off)
+world=tnt_cave
+seed=1
+x=16.5
+y=5.62
+z=11.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+partial=0.5
+wait=200
+e1=tnt 16.5 4.0 15.5 fuse=40 nid=31
+e2=tnt 14.5 4.0 18.5 fuse=45 nid=32

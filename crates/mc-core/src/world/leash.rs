@@ -242,9 +242,28 @@ impl World {
         true
     }
 
+    /// The leash holder when it is in this world (`holder.world == this.world`): a player who went to another dimension and came back has
+    /// another entity id here (its network id is the same), which the mob takes over; a holder in another dimension gives None.
+    fn leash_holder_here(&self, l: &mut LivingBase) -> Option<u64> {
+        let h = l.leash_holder?;
+        if self.entity_map.contains_key(&h) {
+            return Some(h);
+        }
+        if let Some(Entity::Player(g)) = self.ghosts.get(&h) {
+            let nid = g.base.network_id;
+            let back = self.entity_map.iter().find_map(|(id, e)| matches!(e, Entity::Player(p) if p.base.network_id == nid).then_some(*id));
+            if let Some(id) = back {
+                l.leash_holder = Some(id);
+                return Some(id);
+            }
+        }
+        None
+    }
+
     /// `entity.removed` of the holder, or true when it left the world.
     fn holder_gone(&self, id: u64) -> bool {
-        self.entity_map.get(&id).is_none_or(|e| e.base().removed)
+        // (a player that went on in another dimension is the same Java object, not removed: `entity_or_ghost`)
+        self.entity_or_ghost(id).is_none_or(|e| e.base().removed)
     }
 
     /// `MobEntity.readLeashNbt`: the holder of a loaded mob. A living holder is looked for by UUID among the living
@@ -323,9 +342,10 @@ impl World {
         if !is_path_finder_mob(c.kind) {
             return;
         }
-        let holder = c.living.leash_holder.filter(|_| c.living.leashed);
+        let holder = if c.living.leashed { self.leash_holder_here(&mut c.living) } else { None };
+        let holder_elsewhere = c.living.leashed && holder.is_none();
         if let Some(h) = holder {
-            // (the holder is in the world, in this one)
+            // (`holder.world == this.world`)
             let hb = self.entity_map.get(&h).expect("the holder of a leash").base();
             let (hx, hy, hz, hmin) = (hb.x, hb.y, hb.z, hb.shape.min_y);
             c.vil.home = (hx as i32, hy as i32, hz as i32);
@@ -363,7 +383,7 @@ impl World {
                 let (b, l) = (&c.base, &mut c.living);
                 self.detach_leash(b, l, true, true);
             }
-        } else if !c.living.leashed && c.living.leeched_navigation {
+        } else if !holder_elsewhere && !c.living.leashed && c.living.leeched_navigation {
             c.living.leeched_navigation = false;
             // GoalSelector.removeGoal(the leash goal): the active goal is stopped (its stop() does nothing), the rest shift
             if let Some(i) = c.goals.goals.iter().position(|(prio, g)| *prio == 2 && matches!(g, crate::entity::Goal::WanderThroughVillage { .. })) {

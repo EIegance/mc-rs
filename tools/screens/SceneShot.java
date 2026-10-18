@@ -352,6 +352,18 @@ public final class SceneShot extends Minecraft {
                 }
             }
         }
+        // invbook=<slot>:<title>[:<author>],... (Q27 leftover): a written book's NBT title and author on the stack in that slot
+        if (scene.getProperty("invbook") != null) {
+            for (String it : scene.getProperty("invbook").split(",")) {
+                String[] f = it.trim().split(":");
+                net.minecraft.nbt.NbtCompound tag = new net.minecraft.nbt.NbtCompound();
+                tag.putString("title", f[1]);
+                if (f.length > 2) {
+                    tag.putString("author", f[2]);
+                }
+                this.player.inventory.items[Integer.parseInt(f[0])].setNbt(tag);
+            }
+        }
         // (debug=1 keeps the real GameGui: the F3 lines are its own)
         if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
             this.gui = new NoHud(this);

@@ -371,7 +371,8 @@ impl World {
                 }
                 HazardOp::Portal => {
                     let (lx, lz) = (p.living.last_x, p.living.last_z);
-                    p.base.on_portal_collision(lx, lz);
+                    // PortalBlock.onEntityCollision: a rider and a mount do nothing
+                    p.base.on_portal_block_collision(lx, lz);
                 }
                 HazardOp::EndPortal => unreachable!("a player's touch of an end portal sets end_portal_hit"),
                 HazardOp::Fizz => {
