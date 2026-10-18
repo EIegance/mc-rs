@@ -206,7 +206,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
             assert_eq!(took as i32, r.v(1).i(), "tick {t}: the damage to the player");
         }
         // blocks and entities the probe made, in the order it made them
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "dset" | "dent" | "ptp" | "dnbt") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "dset" | "dent" | "ptp" | "dnbt" | "dmount") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             if r.op == "ptp" {
                 // the client is moved by the server (`networkHandler.teleport`): `ptp i:tick d:x d:y d:z f:yaw f:pitch`
                 let idx = run.idx;
@@ -228,6 +228,12 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
                 });
                 continue;
             }
+            if r.op == "dmount" {
+                // `rider.startRiding(vehicle)`: `dmount i:tick i:dim i:riderNid i:vehicleNid`
+                let (rider, vehicle) = (r.v(2).i(), r.v(3).i());
+                run.server.world_edit_in_at(dim, t, |w| w.mount_by_network_ids(rider, vehicle));
+                continue;
+            }
             if r.op == "dset" {
                 let (x, y, z, id, meta, flags, force) = (r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).i(), r.v(8).i() != 0);
                 run.server.world_edit_in_at(dim, t, |w| {
@@ -237,7 +243,15 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
                 });
             } else {
                 let (kind, x, y, z, v, extra) = (r.v(2).i(), r.v(3).d(), r.v(4).d(), r.v(5).d(), (r.v(6).d(), r.v(7).d(), r.v(8).d()), r.v(9).i());
-                run.server.world_edit_in_at(dim, t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
+                run.server.world_edit_in_at(dim, t, |w| {
+                    if kind == 190 {
+                        // a fishing bobber of the (first) player of that world, at rest
+                        let p = w.entity_map.values().find_map(|e| if let mc_core::entity::Entity::Player(p) = e { Some((**p).clone()) } else { None }).expect("a player in that world");
+                        add_player_bobber(w, &p, x, y, z, extra);
+                    } else {
+                        add_probe_entity(w, kind, x, y, z, v, extra);
+                    }
+                });
             }
         }
         before(&mut run, t);

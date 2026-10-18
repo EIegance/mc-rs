@@ -264,6 +264,9 @@ pub struct EntityBase {
     /// `Entity.baseTick`'s portal step found `changeDimension(dimension)` due (a mob or an item): the entity's tick ends there and
     /// the transfer follows ([`crate::world::World::pending_transfers`]).
     pub pending_dimension: Option<i32>,
+    /// The cells of `Entity.checkBlockCollisions` that come after the end portal block the entity touched: the loop goes on in the
+    /// destination (`changeDimension(1)` switched `Entity.world`), see [`crate::world::World::end_portal_tail`].
+    pub portal_rest: Vec<(i32, i32, i32)>,
     /// `isInLava()` is false (a magma cube's override): no lava damage, no lava movement.
     pub lava_blind: bool,
     pub removed: bool,
@@ -352,6 +355,7 @@ impl EntityBase {
             safe_on_fire_time: 1,
             immune_to_fire: false,
             pending_dimension: None,
+            portal_rest: Vec::new(),
             lava_blind: false,
             removed: false,
             ticks: 0,
@@ -801,6 +805,8 @@ pub struct BoatEntity {
     pub last_y: f64,
     pub last_z: f64,
     pub speed_boost: f64,
+    /// The speed (`var23`) the tick had before `Entity.move`, for the rest of the tick of an old boat in the destination of an end portal.
+    pub pre_move_speed: f64,
     /// `inWater` (`Entity.checkWaterCollisions`).
     pub in_water: bool,
     pub damaged_timer: i32,
@@ -833,6 +839,7 @@ impl BoatEntity {
             last_y: 0.0,
             last_z: 0.0,
             speed_boost: 0.07,
+            pre_move_speed: 0.0,
             in_water: false,
             damaged_timer: 0,
             swing_direction: 1,

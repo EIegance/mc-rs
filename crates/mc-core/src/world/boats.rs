@@ -208,10 +208,17 @@ impl World {
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
         b.base.in_water = b.in_water;
+        b.pre_move_speed = var23;
         let (ops, fizz) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
         if self.boat_move_after(b, ops, fizz) {
             return;
         }
+        self.boat_tick_rest(b, var23);
+    }
+
+    /// What `BoatEntity.tick()` does after `Entity.move` (`var23`: the speed before it): the drag, the crash, the angles, the push of the
+    /// boats around, the snow and lily pads. It also runs on the old boat in the destination of an end portal ([`World::end_portal_tail`]).
+    pub(super) fn boat_tick_rest(&mut self, b: &mut BoatEntity, var23: f64) {
         if !b.base.colliding_horizontally || var23 <= 0.2 {
             b.base.velocity_x *= 0.99f32 as f64;
             b.base.velocity_y *= 0.95f32 as f64;

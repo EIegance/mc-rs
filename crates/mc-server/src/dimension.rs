@@ -237,16 +237,22 @@ impl Net {
         // yaw; the entity stays in the End, so it is not unobservable only through the NBT copy made from it)
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
         Self::place_any(&mut old, ox * 8.0, oy, oz * 8.0, oyaw);
-        let nbt = mc_core::entity_nbt::write_entity(&old).expect("the entity is written (not removed)");
+        // (an entity with no registry key - a fishing bobber - has no copy: no surface height is read either)
+        let nbt = mc_core::entity_nbt::write_entity(&old);
         old.base_mut().removed = true;
         self.swap_to(world, 0);
-        let surface = world.get_surface_height(spawn.0, spawn.2);
-        let mut new = world.read_entity(&nbt).expect("the entity reads back");
-        new.base_mut().portal_cooldown = old.base().portal_cooldown;
-        new.base_mut().facing = old.base().facing;
-        let yaw = new.base().yaw;
-        Self::place_any(&mut new, spawn.0 as f64, surface as f64, spawn.2 as f64, yaw);
-        world.add_existing_entity(new);
+        if let Some(nbt) = nbt {
+            let surface = world.get_surface_height(spawn.0, spawn.2);
+            let mut new = world.read_entity(&nbt).expect("the entity reads back");
+            new.base_mut().portal_cooldown = old.base().portal_cooldown;
+            new.base_mut().facing = old.base().facing;
+            let yaw = new.base().yaw;
+            Self::place_any(&mut new, spawn.0 as f64, surface as f64, spawn.2 as f64, yaw);
+            world.add_existing_entity(new);
+        }
+        // the rest of the old object's move goes on in the overworld (`setWorld`), at the scaled position, where it is not listed
+        old.base_mut().id = u64::MAX;
+        world.end_portal_tail(&mut old);
         self.drain_entity_events(world);
         self.swap_to(world, 1);
     }
@@ -310,10 +316,15 @@ impl Net {
             world.add_existing_entity(new);
         }
         // the rest of the old object's tick runs in the End (`changeDimension` returns into the middle of its move); ported for
-        // the rocket (its launch sound at age 0)
+        // the rocket (its launch sound at age 0) and the mobs (the rest of the move, their pushes)
         if let Entity::Firework(f) = &mut old {
             world.firework_tail(f);
         }
+        if added.is_none() {
+            // (a dying mob is not listed in the End: it excludes nothing)
+            old.base_mut().id = u64::MAX;
+        }
+        world.end_portal_tail(&mut old);
         if let Some(id) = added {
             world.entity_map.insert(id, old);
         }

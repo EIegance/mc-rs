@@ -11,7 +11,8 @@
 //!
 //! A thrower in another dimension is read from [`ForeignThrower`] (the server's snapshot).
 //!
-//! Not ported (panics): a bobber touching an end portal block.
+//! A bobber that touches an end portal block changes dimension the same way (`Entity.changeDimension(1)`: no copy; the old object is
+//! added to the destination, placed there, and the rest of its tick runs there, see [`World::end_portal_tail`]).
 
 use super::*;
 use crate::entity::{Aabb, BobberEntity, Entity, ItemEntity, PlayerEntity, XpOrbEntity};
@@ -275,14 +276,17 @@ impl World {
             return;
         }
         let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
-        self.bobber_move(t, vx, vy, vz, lx, lz);
+        if self.bobber_move(t, vx, vy, vz, lx, lz) {
+            // the end portal block: the rest of the tick is the destination's
+            return;
+        }
         self.bobber_after_move(t, None);
     }
 
     /// The rest of `FishingBobberEntity.tick` after `move`: the angles, the five water slices, the bite roll with its splash, the
     /// drag. `particles`: a client's `addParticle` calls (the bubbles and the splash of a bite) are collected there; a server draws
     /// the same floats and shows nothing.
-    fn bobber_after_move(&mut self, t: &mut BobberEntity, mut particles: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
+    pub(super) fn bobber_after_move(&mut self, t: &mut BobberEntity, mut particles: Option<&mut Vec<super::client_ticks::ClientParticle>>) {
         let h = sqrt_d(t.base.velocity_x * t.base.velocity_x + t.base.velocity_z * t.base.velocity_z);
         let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
         t.base.yaw = (mc_jvm::strict_trig::atan2(t.base.velocity_x, t.base.velocity_z) * 180.0 / pi_f) as f32;
@@ -464,11 +468,12 @@ impl World {
     }
 
     /// `Entity.move(dx, dy, dz)` of a bobber (`makesSteps()` is true: the step distance, the swim sound in water, the
-    /// block's step sound), then block collisions and fire.
-    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64, lx: f64, lz: f64) {
+    /// block's step sound), then block collisions and fire. True when it touched an end portal block (the transfer is queued; the
+    /// bobber is removed and its tick ends).
+    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64, lx: f64, lz: f64) -> bool {
         if t.base.no_clip {
             Self::move_no_clip(&mut t.base, dx, dy, dz);
-            return;
+            return false;
         }
         let (x0, y0, z0) = (t.base.x, t.base.y, t.base.z);
         let m = self.move_collide(&mut t.base, dx, dy, dz);
@@ -514,7 +519,16 @@ impl World {
                 crate::entity::HazardOp::EndPortal if self.remote_mob_move => {}
                 // PortalBlock.onEntityCollision: Entity.onPortalCollision (the dimension changes in the next base tick)
                 crate::entity::HazardOp::Portal => t.base.on_portal_block_collision(lx, lz),
-                crate::entity::HazardOp::EndPortal => panic!("a fishing bobber touching an end portal block is not ported"),
+                crate::entity::HazardOp::EndPortal => {
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): `World.removeEntity(this)` calls `remove()` (the
+                    // thrower forgets its bobber), then the bobber as it is now goes over (no registry key: no copy); this object is removed
+                    if !t.base.removed {
+                        self.bobber_clear_thrower(t.thrower);
+                        self.queue_end_portal_change(Entity::Bobber(t.clone()));
+                    }
+                    t.base.removed = true;
+                    return true;
+                }
                 // takeDamage(CACTUS / FIRE, 1): Entity.takeDamage only marks it damaged
                 _ => t.base.damaged |= !t.base.invulnerable,
             }
@@ -523,6 +537,7 @@ impl World {
             let pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
             self.living_sound(&t.base, "random.fizz", 0.7f32, pitch);
         }
+        false
     }
 
     /// `new FishingBobberEntity(world, thrower)`: at the thrower's feet plus 1.62 (`thrower.y + 1.62 - thrower.eyeHeight`),

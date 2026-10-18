@@ -1725,52 +1725,70 @@ impl World {
         for x in x0..=x1 {
             for y in y0..=y1 {
                 for z in z0..=z1 {
-                    match self.get_block(x, y, z) {
-                        // onCobwebCollision
-                        30 => {
-                            if !e.ignores_cobweb {
-                                e.in_cobweb = true;
-                                e.fall_distance = 0.0;
-                            }
-                        }
-                        88 => {
-                            e.velocity_x *= 0.4;
-                            e.velocity_z *= 0.4;
-                        }
-                        // (plates, tripwire, wooden buttons and detector rails: `!world.isMultiplayer` - a client's copy of a mob presses nothing)
-                        id @ (70 | 72 | 147 | 148) if !self.remote_mob_move => self.plate_entity_collision(id, x, y, z),
-                        132 if !self.remote_mob_move => self.tripwire_entity_collision(x, y, z),
-                        143 if !self.remote_mob_move => self.button_entity_collision(143, x, y, z),
-                        // PortalBlock.onEntityCollision: onPortalCollision (nothing rides it, it rides nothing)
-                        90 => damage.push(crate::entity::HazardOp::Portal),
-                        // DetectorRailBlock.onEntityCollision
-                        28 if !self.remote_mob_move => {
-                            let m = self.get_block_metadata(x, y, z);
-                            if m & 8 == 0 {
-                                self.detector_update_output_state(x, y, z, m);
-                            }
-                        }
-                        // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
-                        119 => {
-                            if e.vehicle.is_none() && e.rider.is_none() {
-                                if e.portal_player {
-                                    self.end_portal_hit = true;
-                                } else {
-                                    damage.push(crate::entity::HazardOp::EndPortal);
+                    let ops = damage.len();
+                    self.block_collision_at(e, x, y, z, damage);
+                    if damage.len() > ops && damage.last() == Some(&crate::entity::HazardOp::EndPortal) {
+                        // `Entity.changeDimension(1)` switched the entity's world: the cells after this one are read, and collided with,
+                        // in the destination (the loop's bounds are the old ones)
+                        for rx in x..=x1 {
+                            for ry in (if rx == x { y } else { y0 })..=y1 {
+                                for rz in (if rx == x && ry == y { z + 1 } else { z0 })..=z1 {
+                                    e.portal_rest.push((rx, ry, rz));
                                 }
                             }
                         }
-                        77 => {} // stone button: only wooden ones (143) react
-                        81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
-                        _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)
+                        return;
                     }
                 }
             }
         }
     }
 
+    /// `block.onEntityCollision(world, x, y, z, entity)` of the block at (x, y, z) (`Entity.checkBlockCollisions`' loop body).
+    pub(super) fn block_collision_at(&mut self, e: &mut EntityBase, x: i32, y: i32, z: i32, damage: &mut Vec<crate::entity::HazardOp>) {
+        match self.get_block(x, y, z) {
+            // onCobwebCollision
+            30 => {
+                if !e.ignores_cobweb {
+                    e.in_cobweb = true;
+                    e.fall_distance = 0.0;
+                }
+            }
+            88 => {
+                e.velocity_x *= 0.4;
+                e.velocity_z *= 0.4;
+            }
+            // (plates, tripwire, wooden buttons and detector rails: `!world.isMultiplayer` - a client's copy of a mob presses nothing)
+            id @ (70 | 72 | 147 | 148) if !self.remote_mob_move => self.plate_entity_collision(id, x, y, z),
+            132 if !self.remote_mob_move => self.tripwire_entity_collision(x, y, z),
+            143 if !self.remote_mob_move => self.button_entity_collision(143, x, y, z),
+            // PortalBlock.onEntityCollision: onPortalCollision (nothing rides it, it rides nothing)
+            90 => damage.push(crate::entity::HazardOp::Portal),
+            // DetectorRailBlock.onEntityCollision
+            28 if !self.remote_mob_move => {
+                let m = self.get_block_metadata(x, y, z);
+                if m & 8 == 0 {
+                    self.detector_update_output_state(x, y, z, m);
+                }
+            }
+            // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
+            119 => {
+                if e.vehicle.is_none() && e.rider.is_none() {
+                    if e.portal_player {
+                        self.end_portal_hit = true;
+                    } else {
+                        damage.push(crate::entity::HazardOp::EndPortal);
+                    }
+                }
+            }
+            77 => {} // stone button: only wooden ones (143) react
+            81 => damage.push(crate::entity::HazardOp::Cactus), // CactusBlock: takeDamage(CACTUS, 1)
+            _ => {}  // Block.onEntityCollision (TNT reacts to burning arrows only)
+        }
+    }
+
     /// `World.containsFireSource(box)`: fire or lava in the blocks the box covers, if loaded.
-    fn contains_fire_source(&mut self, b: &Aabb) -> bool {
+    pub(super) fn contains_fire_source(&mut self, b: &Aabb) -> bool {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));

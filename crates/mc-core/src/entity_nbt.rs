@@ -248,6 +248,15 @@ pub fn write_entity(e: &Entity) -> Option<NbtCompound> {
     write_entity_with_rider(e)
 }
 
+/// `Entity.writeNbtIfNotMount(nbt)` of an entity of a chunk (`AnvilChunkStorage.saveChunk`): not an entity somebody rides, and the
+/// `Riding` compound of the vehicle it sits on, vehicle's vehicle and all.
+pub fn write_entity_for_chunk(world: &World, e: &Entity) -> Option<NbtCompound> {
+    if e.base().rider.is_some() {
+        return None;
+    }
+    write_entity_riding(world, e)
+}
+
 /// `Entity.writeNbt(nbt)` of an entity of the world, whole: the state and, last, the `Riding` compound of the vehicle it
 /// sits on (`writeNbtWithoutId`: the vehicle's own `writeNbt`, so its vehicle in turn; never a rider). None for an entity
 /// that is removed or has no saved form. The differential tests' per-tick entity record (`enbt`) is made from it.
@@ -772,7 +781,7 @@ impl World {
                 _ => {}
             }
         }
-        assert!(!n.contains("Riding"), "an entity riding another (the Riding compound) is not ported");
+        // (`Entity.readNbt` does not read the `Riding` compound: the chunk and the player files re-mount the vehicle themselves)
         let seed = self.entity_randoms;
         let mut last = [0.0f64; 3];
         let (entity, pitch_yaw) = match id.as_str() {

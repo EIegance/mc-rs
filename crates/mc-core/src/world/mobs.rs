@@ -399,6 +399,23 @@ impl World {
                 Self::living_take_damage(self, e, l, 2.0, true, true, roosting.as_deref_mut());
             }
             e.on_fire_timer = 0;
+            // `isRiding() && vehicle instanceof LivingEntity`: a rider with its head under water gets off a living mount
+            if let Some(v) = e.vehicle {
+                if let Some((vx, vmin, vheight, vz)) = self.entity_map.get(&v).filter(|ve| matches!(ve, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_))).map(|ve| {
+                    let b = ve.base();
+                    (b.x, b.shape.min_y, b.height as f64, b.z)
+                }) {
+                    // Entity.startRiding(null)
+                    e.riding_pitch_delta = 0.0;
+                    e.riding_yaw_delta = 0.0;
+                    let (yaw, pitch) = (e.yaw, l.pitch);
+                    Self::set_position_and_angles(e, l, vx, vmin + vheight, vz, yaw, pitch);
+                    if let Some(ve) = self.entity_map.get_mut(&v) {
+                        ve.base_mut().rider = None;
+                    }
+                    e.vehicle = None;
+                }
+            }
         } else {
             l.breath = 300;
         }
@@ -981,14 +998,16 @@ impl World {
             }
             self.living_travel(e, l, s, f, pt);
         }
-        if l.pushes {
+        // (a mob that touched an end portal block in its move is in the destination from there on: its pushes are made there,
+        // by `World::end_portal_tail`)
+        if l.pushes && e.pending_dimension.is_none() {
             self.push_away_colliding(e, l);
         }
     }
 
     /// `LivingEntity.pushAwayCollidingEntities`: every pushable entity in the box grown by 0.2 sideways is pushed
     /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
-    fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
+    pub(super) fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let g = 0.2f32 as f64;
         for id in self.entities_in_box(Some(e.id), &e.shape.grown(g, 0.0, g)) {
             let Some(other) = self.entity_map.get_mut(&id) else { continue };

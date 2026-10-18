@@ -42,6 +42,9 @@ impl Net {
         let tick = self.ticks;
         let old = self.players[idx].eid;
         let nid = self.players[idx].network_id;
+        // (the body is removed from its world below with `removeEntityNow` -> `PlayerEntity.remove()`: the player menu and the open window
+        // close, the cursor stack and the crafting grid fall as items where it lies. A player that left the End has no entity left to close.)
+        let drops_now = !alive && matches!(world.entity_map.get(&old), Some(Entity::Player(_)));
         // EntityMap.onPlayerRespawn: every tracked entity forgets the player (it is told to remove them)
         for k in self.entity_map.entities.key_list() {
             if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
@@ -54,7 +57,11 @@ impl Net {
         // EntityMap.onEntityRemoved(player): its own tracking ends (the others are told)
         self.on_entity_removed(world, old);
         self.chunk_map_remove_player(world, old);
-        // players.remove; world.removeEntityNow (removed; the world's player list)
+        // players.remove; world.removeEntityNow (removed; the world's player list): PlayerEntity.remove() first
+        if drops_now {
+            self.player_removed_menus(world, idx);
+            self.drain_entity_events(world);
+        }
         let mut sp = self.players.remove(idx);
         if let Some(k) = world.player_ids.iter().position(|&e| e == old) {
             world.players.remove(k);

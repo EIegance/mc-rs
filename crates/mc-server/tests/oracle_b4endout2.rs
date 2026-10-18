@@ -6,7 +6,6 @@ mod common;
 use common::dims::run_dims;
 
 #[test]
-#[ignore = "OPEN (B4): the old object's move goes on in the destination world and generates an unloaded chunk; see docs/decisions/pending/b4-portal-soak.md"]
 fn b4endout2_matches_oracle() {
     let seen = run_dims("worldb4endout2.golden", 70, &mut |_run, _t| {}, &mut |_run, _t| {});
     eprintln!("b4endout2: {seen:?}");
