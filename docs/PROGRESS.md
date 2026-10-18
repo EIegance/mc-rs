@@ -1,6 +1,6 @@
 # Progress (index - keep under 50 lines)
 
-Updated 2026-10-18 02:00 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
+Updated 2026-10-18 17:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
 
 ## Current goal
 Bug-for-bug Rust port of Minecraft 1.6.4, verified against the original jars; then mod loader, Vulkan renderer,
@@ -9,14 +9,17 @@ pixel-exact on 185 scenes; single-player runs the integrated server (vanilla's m
 the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 
 ## State
-- 2026-10-17 (one coordinator session, ~36 h incl. an unattended day): playtest 3 (Q1-Q27) fixed or explained; soaks B2 / B3 / B4
-  + mutation campaign found and fixed real bugs (100-TNT-cart stack overflow, fireball deflect crash, pigman tracking panic,
-  portal limbo, ...); C1 occlusion culling, C2 vanilla-like chunk fill, D1 simulation-distance option, K1 skins (WIP);
-  sandbox deleted (1.7). Report: `docs/reports/overview-2026-10-17.html`. Pushed at the QUEUE commit after beb6b57f.
+- 2026-10-17/18 (one coordinator session, ~42 h): playtests 3, 6, 7 handled; soaks B2-B4c + coverage audits G1 / G2 + slices
+  S1-S6, T1, H1 found and fixed ~40 real bugs (crashes: tagged stacks, crafting, map frames, water in the Nether, command
+  blocks, TNT carts, portals; Peaceful dead heal; looting ignored); features: C1 occlusion culling, C2 chunk order, Q19 +
+  P6 perf (Rust now faster than vanilla), A1 / A2 stats + achievements (per-world option), RP1 resource packs, K1 skins,
+  D1 simulation distance, sandbox deleted. Mod system DESIGNED (item 3, all user questions answered; next M1).
+  Builds are versioned (VERSION, docs/BUILDS.md): 0.6.0 = 879323cf, next 0.6.1. Reports: docs/reports/*.html.
 - Usage: `/pace` - weekly 90-93 % by the reset (Tue 03:00 UTC), ~13 % per 5-hour window, HARD CAP 15 % per window.
-  Agents lint with `remote.py clippy`, capture on GCP too, never `remote.py verify`. Clean both VMs' disks every hour.
-- The user is PLAYTESTING (since 2026-10-18 01:30 UTC): nothing on the PC; `land.py --no-screens`.
-- Next: QUEUE row R67 (resume K1, B4b, Q19 WIP branches), then the QUEUE top rows (2 renderer seam, 3 mod-loader seams).
+  Agents lint with `remote.py clippy`, capture on GCP too, never `remote.py verify`. Clean both VMs' disks hourly
+  (agent targets ~15-40 GB each). Measured coverage: 91 % lines (docs/COVERAGE_MEASURED.md, tools/scripts/coverage.py).
+- Next: QUEUE Playtest 7 rows (P7-1..P7-6), G2 slices T2-T7 (docs/COVERAGE_GAPS2.md), item 3 slice M1 (mod system),
+  the COVERAGE_MEASURED probe groups. Nothing is running; everything is landed.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |

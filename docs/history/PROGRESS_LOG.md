@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-10-18 02:00-17:30 UTC coordinator (user present / asleep)
+Landed: K1 skins, B4b, item-2 renderer spec (Vulkan parked), Q19 perf, A1/A2 stats + achievements, P6 playtest
+(perf: particle cap O(n) -> void / TNT freezes; portal / End vanilla; small client), P6-7 chunk ghosts, RP1 resource
+packs, A2b scenes, G1 audit, B4c, H1 Peaceful dead heal, S1 crash sweep, item 3 mod design (+ user answers), S3, S2,
+S6 command blocks, S5 looting / respiration, G2 audit, versioning (0.6.0), T1 tagged stacks, S0 coverage + W1, S4.
+
 ## 2026-10-17 00:00-08:10 UTC coordinator (unattended from 05:20)
 Landed: P6b (client placement precheck; vanilla server accepts own cells), P26 client orb tick, 1.2b packet queue, M2, P24,
 P11 book screen, P2+P3, P13 + P13b entity portals, item 8 client mob ticks, P27 client relight, 1.7 sandbox deleted,
