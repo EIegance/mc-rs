@@ -219,7 +219,7 @@ impl World {
                         }
                         // heal(points): setHealth(health + points) when alive
                         if m.living.health > 0.0 {
-                            m.living.health = (m.living.health + points as f32).clamp(0.0, m.living.max_health);
+                            m.living.set_health((m.living.health + points as f32).clamp(0.0, m.living.max_health));
                         }
                         if p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
                             p.inventory.items[sel] = None;

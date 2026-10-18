@@ -828,7 +828,7 @@ impl World {
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
         if rest != 0.0 {
             let h = l.health;
-            l.health = (h - rest).clamp(0.0, l.max_health);
+            l.set_health((h - rest).clamp(0.0, l.max_health));
             // getDamageTracker().recordDamage(source, health, damage)
             l.record_damage(ticks, attacker.map(|a| (a.id, a.player)), rest);
             l.absorption = (l.absorption - rest).max(0.0);

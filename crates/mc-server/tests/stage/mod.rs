@@ -12,13 +12,19 @@ pub mod wither;
 use crate::common::*;
 use mc_core::entity::{Entity, MobKind};
 
-fn player_mut(run: &mut Run) -> &mut mc_core::entity::PlayerEntity {
+pub fn player_mut(run: &mut Run) -> &mut mc_core::entity::PlayerEntity {
+    player_opt(run).expect("the player")
+}
+
+/// The first player's entity, or None while its dead body is out of the world (removed 20 ticks after the death).
+#[allow(dead_code)]
+pub fn player_opt(run: &mut Run) -> Option<&mut mc_core::entity::PlayerEntity> {
     // (a respawned player has a new entity: the connection's current one)
     let conn = run.conn;
     let eid = run.server.net().players.iter().find(|p| p.conn == conn).map_or(run.eid, |p| p.eid);
     match run.server.world.entity_map.get_mut(&eid) {
-        Some(Entity::Player(p)) => p,
-        _ => panic!("the player"),
+        Some(Entity::Player(p)) => Some(p),
+        _ => None,
     }
 }
 

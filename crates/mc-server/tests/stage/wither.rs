@@ -20,6 +20,7 @@ fn make_mob(w: &mut World, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> Entit
         54 => MobKind::Zombie,
         57 => MobKind::ZombiePigman,
         58 => MobKind::Enderman,
+        59 => MobKind::CaveSpider,
         66 => MobKind::Witch,
         90 => MobKind::Pig,
         91 => MobKind::Sheep,
