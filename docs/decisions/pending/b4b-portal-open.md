@@ -1,6 +1,6 @@
 ## D-pending: B4b - the open items of the extreme portal soak
 
-**Status.** Done: items 1-5 below, each with an oracle passing every tick. Left: item 6 (maps of two players in different dimensions), mutants of the new code, clippy.
+**Status.** Done: items 1-5 below, each with an oracle passing every tick; regression 695 passed 0 failed, CLIPPY OK, mutants run. Left: item 6 (maps of two players in different dimensions).
 
 **What / why (cause -> fix).**
 1. `b4mp2crowd` (pushes of the tenth arrival): `Entity.changeDimension(1)` returns into the middle of the entity's `move` (called from `checkBlockCollisions`)
@@ -26,3 +26,7 @@ entities, arrows, fireworks and falling blocks only get the loop's remaining cel
 a tail that meets fire / a burning wet entity / a cactus panics.
 
 **Alternatives.** Running the transfer inline in the middle of the tick (rejected: the tick runs on a clone with the world borrowed).
+
+**Mutants** (`tests/mutants/b4b_portal_open.py`, oracle VM, 6 tests): 14, 10 killed. Survivors: cart `last_yaw/last_pitch` reset (the 170-degree flip gate is never near),
+boat `last_x/y/z` reset (no boat crosses in the tests), the source's push skip `pending_dimension.is_none()` (no neighbour in the source world), the thrower
+clear of the bobber (the thrower's `fishHook` is not observed; its next bobber sets it anyway).
