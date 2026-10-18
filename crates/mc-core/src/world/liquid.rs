@@ -172,6 +172,7 @@ impl World {
                 }
             }
             26 => self.bed_neighbor_changed(x, y, z),
+            137 => self.command_block_neighbor_changed(x, y, z),
             other => panic!("neighborChanged of block {other} not ported yet"),
         }
     }
@@ -310,6 +311,7 @@ impl World {
             77 | 143 => self.button_tick(id, x, y, z),
             // DaylightDetectorBlock.tick: nothing
             151 => {}
+            137 => self.command_block_tick(x, y, z),
             // RedstoneLampBlock.tick: a lit lamp without a signal goes out (flags 2)
             124 => {
                 if !self.has_neighbor_signal(x, y, z) {

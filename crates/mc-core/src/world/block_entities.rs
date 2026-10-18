@@ -68,6 +68,38 @@ impl World {
         }
     }
 
+    /// `CommandBlock.neighborChanged`: on the server a rising edge of the neighbour signal sets metadata bit 0 (flags 4: no
+    /// client update) and schedules the block's tick (`getTickRate` 1); a falling edge clears the bit.
+    pub(super) fn command_block_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+        if !self.is_multiplayer {
+            let powered = self.has_neighbor_signal(x, y, z);
+            let meta = self.get_block_metadata(x, y, z);
+            let triggered = meta & 1 != 0;
+            if powered && !triggered {
+                self.set_block_metadata(x, y, z, meta | 1, 4);
+                self.schedule_tick(x, y, z, 137, 1, 0);
+            } else if !powered && triggered {
+                self.set_block_metadata(x, y, z, meta & -2, 4);
+            }
+        }
+    }
+
+    /// `CommandBlock.tick`: the block entity runs its command (`CommandBlockBlockEntity.run`: nothing on a client; the server
+    /// runs it when `enable-command-block` is on, see [`ServerHooks::command_block_run`]), the count it returns is kept and the
+    /// comparators around learn it.
+    pub(super) fn command_block_tick(&mut self, x: i32, y: i32, z: i32) {
+        if !matches!(self.get_block_entity(x, y, z), Some(BlockEntity::Command { .. })) {
+            return;
+        }
+        let count = if self.is_multiplayer { 0 } else { self.with_hooks(|h, w| h.command_block_run(w, x, y, z)).unwrap_or(0) };
+        // (the command may have replaced the block: the cast would then fail. A command that does so is not ported.)
+        match self.get_block_entity(x, y, z) {
+            Some(BlockEntity::Command { success_count, .. }) => *success_count = count,
+            other => panic!("a command that removes its own command block is not ported ({other:?})"),
+        }
+        self.update_neighbor_comparators(x, y, z, 137);
+    }
+
     /// `CommandBlockBlockEntity.setCommand(command)` on the block entity at (x, y, z) (`markDirty`: the neighbouring
     /// comparators), then `World.notifyBlockChanged` (the watchers get the block's update and its block entity packet), as
     /// `MC|AdvCdm` does; false (nothing happens) when there is no command block entity there.

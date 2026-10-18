@@ -1586,7 +1586,7 @@ impl Game {
             block::by_id(id).map(|b| b.class),
             Some(
                 "NoteBlock" | "RepeaterBlock" | "ComparatorBlock" | "CakeBlock" | "FlowerPotBlock" | "CauldronBlock" | "JukeboxBlock" | "DragonEggBlock" | "DoorBlock"
-                    | "TrapdoorBlock" | "FenceGateBlock" | "LeverBlock" | "StoneButtonBlock" | "WoodenButtonBlock"
+                    | "TrapdoorBlock" | "FenceGateBlock" | "LeverBlock" | "StoneButtonBlock" | "WoodenButtonBlock" | "CommandBlock"
             )
         )
     }

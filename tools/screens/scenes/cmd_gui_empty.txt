@@ -1,0 +1,12 @@
+# S6: the command block editor with an empty command (Done is grayed out), the cursor off (counter 6), the mouse over Done
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+cmdgui=6:213:178:
