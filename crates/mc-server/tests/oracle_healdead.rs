@@ -7,5 +7,5 @@ mod stage;
 
 #[test]
 fn healdead_matches_oracle() {
-    stage::run_stage("worldhealdead.golden", 370, "healdead", |_run, _t| {});
+    stage::run_stage("worldhealdead.golden", 390, "healdead", |_run, _t| {});
 }

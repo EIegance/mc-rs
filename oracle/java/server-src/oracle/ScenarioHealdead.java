@@ -7,7 +7,7 @@ import net.minecraft.util.math.MathHelper;
  * <ol>
  * <li>Two pigs under a splash potion of regeneration II, killed with a sword: the effect keeps ticking (in {@code baseTick}) through the
  *     20 ticks of the death animation and heals nothing.</li>
- * <li>Peaceful: the player is killed ({@code /kill}) and stays dead for 140 ticks; {@code PlayerEntity.mobTick}'s peaceful regeneration
+ * <li>Peaceful: the hurt player (8) regenerates, then is killed ({@code /kill}) and stays dead for 140 ticks; {@code PlayerEntity.mobTick}'s peaceful regeneration
  *     ({@code ticks % 20 * 12 == 0}) calls {@code heal(1)} on the dead body every 20 ticks; then it asks to respawn.</li>
  * <li>Easy, full food: the respawned player splashes itself with regeneration II, is killed, and stays dead for 90 ticks with the effect
  *     running and food 20 ({@code HungerManager.tick}: {@code needsHealing} is false for the dead); then it respawns.</li>
@@ -51,27 +51,24 @@ final class ScenarioHealdead extends CmdBase {
         if (i == 20) selectSlot(c, 0);
         if (i == 24 || i == 36) interact(c, pigA.networkId, 1);
         if (i == 30 || i == 43) interact(c, pigB.networkId, 1);
-        // ---- 2: peaceful, dead for 140 ticks
-        chat(c, 70, "/difficulty peaceful");
-        chat(c, 72, "/kill");
-        respawn(c, 212);
-        // ---- 2b: the respawned player, hurt, on Peaceful: it regenerates every 20 ticks
-        if (i == 214) {
-            // (c.p is the player that died: the live one is the respawned entity)
-            net.minecraft.entity.living.player.PlayerEntity pl = ScenarioDims.me(c);
-            pl.setHealth(8.0F);
+        // ---- 2: peaceful: the hurt player regenerates (ticks 80), is killed at 95 and stays dead for 140 ticks (ticks 100, 120, ...)
+        chat(c, 60, "/difficulty peaceful");
+        if (i == 62) {
+            c.p.setHealth(8.0F);
             c.lines.add("health i:" + i + " f:" + Integer.toHexString(Float.floatToRawIntBits(8.0F)));
         }
-        // ---- 3: easy, the player splashes itself and is killed (hurt, it regenerated on Peaceful for 36 ticks before)
-        chat(c, 250, "/difficulty easy");
-        chat(c, 251, "/give probe 373 2 16417");
-        if (i == 254) {
+        chat(c, 95, "/kill");
+        respawn(c, 235);
+        // ---- 3: easy, the (respawned: its chunks load first) player splashes itself and is killed
+        chat(c, 270, "/difficulty easy");
+        chat(c, 271, "/give probe 373 2 16417");
+        if (i == 274) {
             net.minecraft.entity.living.player.PlayerEntity p = ScenarioDims.me(c);
             PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, 90.0F, true));
         }
-        if (i == 256) throwHeld(c);
-        chat(c, 262, "/kill");
-        respawn(c, 352);
+        if (i == 276) throwHeld(c);
+        chat(c, 282, "/kill");
+        respawn(c, 372);
     }
 
     /** A right-click in the air with the held stack of the live player. */
