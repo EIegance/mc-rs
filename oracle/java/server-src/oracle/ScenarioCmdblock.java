@@ -38,7 +38,7 @@ class ScenarioCmdblock extends CmdBase {
         "kill",
         "effect @p 1 5 1",
         "gamemode 1 @a[m=0]",
-        "gamemode 0 @a",
+        "gamemode 0 @a[name=probe2]",
         "say @a",
         "say @r",
         "say @p[r=4]",
@@ -66,10 +66,10 @@ class ScenarioCmdblock extends CmdBase {
         "enchant @p 16 1",
         "playsound random.pop @a",
         "time add 20",
-        "weather clear",
+        "weather clear 100",
         "say ~ ~ ~ @p[name=!probe]",
         "tp probe2 @p",
-        "tp @a[name=probe2] 1 2 3",
+        "tp @a[name=probe2] ~1 ~ ~1",
     };
     static final int LAB_START = 50;
     static final int LAB_STEP = 6;
@@ -184,6 +184,7 @@ class ScenarioCmdblock extends CmdBase {
         console(c, 42, "op probe2");
         chat(c, 44, "/tp probe2 probe");
         chat(c, 47, "/tp probe2 ~8 ~ ~");
+        chat(c, 48, "/testfor probe");
         // ---- the lab
         for (int k = 0; k < LAB.length; k++) {
             int t = LAB_START + LAB_STEP * k;
