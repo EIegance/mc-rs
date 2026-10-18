@@ -26,8 +26,10 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
   7 push           git push origin main                                         (skipped by --no-push)
   clean-merged     remote.py clean_merged_agents on each VM (gcp, oracle): removes the snapshots / targets of agents whose
                    branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
-                   the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify). It only
-                   reports: an unreachable VM or a failed cleanup never fails the land
+                   the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify; after
+                   clean-worktrees, so landed agents have lost their worktree). An agent id with a local worktree is
+                   always kept (a running agent may be merged at its tip). It only reports: an unreachable VM or a
+                   failed cleanup never fails the land
 With no BRANCH it verifies / screens / pushes the current main.
 
 The last (and only) stdout line is `LANDED <sha>: <n> branch(es), verify OK, screens OK n/n [flaky: ...], pushed` or

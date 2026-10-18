@@ -508,12 +508,13 @@ def agent_dir_id(name):
     return m.group(1) if m else None
 
 
-def clean_merged_plan(names, merged, present, in_use=(), overlay=()):
+def clean_merged_plan(names, merged, present, in_use=(), overlay=(), live=()):
     """What clean_merged_agents does with the dirs `names` (basenames under ~/mcwt). `merged`: the agent ids whose branch
-    worktree-agent-<id> is merged into main; `present`: the ids of all local agent branches. A dir of agent <id> goes when
-    its branch is merged or no longer exists locally; it is kept when the branch exists and is not merged, when a process
-    uses it (`in_use`) or when its golden overlay still holds files (`overlay`: unpromoted captures). Dirs that belong to no
-    agent are not returned. Result: [(name, "remove" | "keep", reason)], in the order of `names`.
+    worktree-agent-<id> is merged into main; `present`: the ids of all local agent branches; `live`: the ids that still have
+    a local worktree (a running agent, merged or not). A dir of agent <id> goes only when its id has no local worktree and
+    its branch is merged or no longer exists locally; it is kept when it has a local worktree, when the branch exists and is
+    not merged, when a process uses it (`in_use`) or when its golden overlay still holds files (`overlay`: unpromoted
+    captures). Dirs that belong to no agent are not returned. Result: [(name, "remove" | "keep", reason)], in the order of `names`.
     >>> [a for _, a, _ in clean_merged_plan(["s-agent-a", "target-clippy", "s-agent-b"], {"a"}, {"a", "b"})]
     ['remove', 'keep']
     """
@@ -522,7 +523,9 @@ def clean_merged_plan(names, merged, present, in_use=(), overlay=()):
         i = agent_dir_id(n)
         if i is None:
             continue
-        if i not in merged and i in present:
+        if i in live:
+            out.append((n, "keep", f"agent {i} has a local worktree"))
+        elif i not in merged and i in present:
             out.append((n, "keep", f"branch {AGENT_BRANCH}{i} is not merged into main"))
         elif n in in_use:
             out.append((n, "keep", "a process uses it"))
@@ -544,6 +547,24 @@ def local_agent_branches(root):
             raise SystemExit(f"[remote] git branch {' '.join(args)} failed: {p.stderr[-500:]}")
         return {ln.strip()[len(AGENT_BRANCH):] for ln in p.stdout.splitlines() if ln.strip().startswith(AGENT_BRANCH)}
     return ids("--merged", "main"), ids()
+
+
+def local_agent_worktrees(root):
+    """The agent ids with a local worktree: `git worktree list --porcelain` names `.../agent-<id>`, or the directory
+    <root>/.claude/worktrees/agent-<id> exists (a running agent keeps its dir while its branch is unmerged or merged)."""
+    p = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"[remote] git worktree list failed: {p.stderr[-500:]}")
+    ids = set()
+    for ln in p.stdout.splitlines():
+        if ln.startswith("worktree "):
+            name = Path(ln[len("worktree "):].strip()).name
+            if name.startswith("agent-"):
+                ids.add(name[len("agent-"):])
+    wt_dir = Path(root) / ".claude" / "worktrees"
+    if wt_dir.is_dir():
+        ids |= {d.name[len("agent-"):] for d in wt_dir.iterdir() if d.name.startswith("agent-")}
+    return ids
 
 
 # one row per agent dir: `AGENT <name> <in use 0/1> <overlay holds files 0/1>` (run in ~/mcwt)
@@ -577,6 +598,7 @@ def clean_merged_agents(vm, root=ROOT):
     (clean_merged_plan; s-agent-* and target-s-agent-* on the VM only). A kept dir is reported with its reason. Returns
     (0, report lines) when the VM was cleaned; (255, one line) when it could not be reached (nothing is changed)."""
     merged, present = local_agent_branches(root)
+    live = local_agent_worktrees(root)
     rc, out, err = ssh(vm, "bash -s", stdin=MERGED_LIST_SH.encode(), check=False, retries=2)
     if rc == 255:
         return rc, [f"{vm}: unreachable, merged agents not cleaned"]
@@ -587,7 +609,7 @@ def clean_merged_agents(vm, root=ROOT):
     if not rows:
         return 0, [f"{vm}: no agent snapshots or targets"]
     plan = clean_merged_plan([r[0] for r in rows], merged, present,
-                             {r[0] for r in rows if r[1]}, {r[0] for r in rows if r[2]})
+                             {r[0] for r in rows if r[1]}, {r[0] for r in rows if r[2]}, live)
     lines = [f"{vm}: kept {n} ({why})" for n, act, why in plan if act == "keep"]
     gone = [n for n, act, _ in plan if act == "remove"]
     if gone:

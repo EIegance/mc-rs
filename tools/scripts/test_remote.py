@@ -213,8 +213,21 @@ class RerunDrop(unittest.TestCase):
 class MergedAgents(unittest.TestCase):
     """clean-merged (land.py start and end): which ~/mcwt dirs go, and which stay, from the lists of the VM and the PC."""
 
-    def plan(self, names, merged, present, in_use=(), overlay=()):
-        return {n: (a, why) for n, a, why in remote.clean_merged_plan(names, set(merged), set(present), set(in_use), set(overlay))}
+    def plan(self, names, merged, present, in_use=(), overlay=(), live=()):
+        return {n: (a, why) for n, a, why in
+                remote.clean_merged_plan(names, set(merged), set(present), set(in_use), set(overlay), set(live))}
+
+    def test_merged_but_worktree_present_is_kept(self):
+        # a running agent whose branch tip is a main commit: merged, yet its local worktree still exists
+        p = self.plan(["s-agent-r", "target-s-agent-r"], merged={"r"}, present={"r"}, live={"r"})
+        self.assertEqual(p["s-agent-r"], ("keep", "agent r has a local worktree"))
+        self.assertEqual(p["target-s-agent-r"][0], "keep")
+        # the same id once its worktree is gone (clean-worktrees after the merge) is removed
+        p = self.plan(["s-agent-r"], merged={"r"}, present={"r"}, live=set())
+        self.assertEqual(p["s-agent-r"][0], "remove")
+        # a gone branch with a worktree still present is kept too
+        p = self.plan(["s-agent-g"], merged=set(), present=set(), live={"g"})
+        self.assertEqual(p["s-agent-g"][0], "keep")
 
     def test_agent_dir_ids(self):
         self.assertEqual(remote.agent_dir_id("s-agent-afd6f8f6c50e1567e"), "afd6f8f6c50e1567e")
