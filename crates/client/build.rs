@@ -4,6 +4,12 @@
 //! thread gets 256 MiB (reserved address space, committed as it is used).
 
 fn main() {
+    // the build version (VERSION at the repo root, docs/BUILDS.md) for the start-up log line: MC_VERSION
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let version_file = manifest.join("..").join("..").join("VERSION");
+    let version = std::fs::read_to_string(&version_file).unwrap_or_else(|e| panic!("{}: {e}", version_file.display()));
+    println!("cargo:rustc-env=MC_VERSION={}", version.trim());
+    println!("cargo:rerun-if-changed={}", version_file.display());
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if os == "windows" {

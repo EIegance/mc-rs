@@ -2786,6 +2786,7 @@ fn fatal(msg: &str) -> ! {
 static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 
 fn main() {
+    eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));
     frame_log::init();
     bench::init();
     #[cfg(feature = "perf-probe")]
