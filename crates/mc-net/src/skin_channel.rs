@@ -165,6 +165,9 @@ mod tests {
 
     #[test]
     fn a_relay_with_a_bad_name_or_size_is_refused() {
+        // (the longest name still goes)
+        let longest = "n".repeat(MAX_NAME_BYTES);
+        assert_eq!(decode_relay(&encode_relay(&longest, &sheet(1)).unwrap()).unwrap().0, longest);
         assert_eq!(encode_relay("", &sheet(1)), Err(SkinError::Name));
         assert_eq!(encode_relay(&"a".repeat(MAX_NAME_BYTES + 1), &sheet(1)), Err(SkinError::Name));
         assert_eq!(encode_relay("a\nb", &sheet(1)), Err(SkinError::Name));
@@ -195,5 +198,10 @@ mod tests {
         assert!(!registers(b"xMCRS|Skin"));
         assert!(!registers(b""));
         assert!(!registers(&vec![b'a'; MAX_PAYLOAD + 1]));
+        let mut at_limit = b"MCRS|Skin\0".to_vec();
+        at_limit.resize(MAX_PAYLOAD, b'a');
+        assert!(registers(&at_limit), "a list of exactly the limit is looked at");
+        at_limit.push(b'a');
+        assert!(!registers(&at_limit));
     }
 }
