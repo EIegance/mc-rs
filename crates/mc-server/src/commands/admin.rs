@@ -169,7 +169,7 @@ impl BanEntry {
         if parts.len() <= 1 {
             return Some(e);
         }
-        match dates::parse(&jv::trim(parts[1])) {
+        match dates::parse(jv::trim(parts[1])) {
             Some(ms) => e.start_ms = ms,
             None => eprintln!("Could not read creation date format for ban entry '{}' (was: '{}')", e.user, parts[1]),
         }
@@ -182,7 +182,7 @@ impl BanEntry {
         }
         let x = jv::trim(parts[3]);
         if !x.eq_ignore_ascii_case("Forever") && !x.is_empty() {
-            match dates::parse(&x) {
+            match dates::parse(x) {
                 Some(ms) => e.expiry_ms = Some(ms),
                 None => eprintln!("Could not read expiry date format for ban entry '{}' (was: '{}')", e.user, parts[3]),
             }

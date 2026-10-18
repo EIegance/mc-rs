@@ -407,12 +407,8 @@ fn the_login_over_a_socket_matches_the_originals() {
                 _ => rp.read(6000),
             };
             last_act = false;
-            let mut want: Vec<Token> = r.tokens[1..].to_vec();
-            if let Some(Token::Word(k)) = want.first() {
-                // (the answer is compared without the label)
-                let _ = k;
-            }
-            assert_eq!(got, want.drain(..).collect::<Vec<_>>(), "case {label}, line {}", r.line);
+            // (the answer is compared without the label)
+            assert_eq!(got, r.tokens[1..].to_vec(), "case {label}, line {}", r.line);
             checked += 1;
         }
     }
