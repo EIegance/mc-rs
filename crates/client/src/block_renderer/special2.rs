@@ -624,7 +624,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                 return 0;
             }
             if var6 >= 149 {
-                panic!("a comparator as a repeater's side input is not ported");
+                // ComparatorBlock.getOutputSignal: its block entity's output signal
+                return self.world.comparator_output(x, y, z);
             }
             15
         } else {

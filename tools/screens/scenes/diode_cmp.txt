@@ -1,0 +1,10 @@
+world=diode
+seed=1
+x=18.5
+y=10.0
+z=8.5
+yaw=0
+pitch=90
+time=6000
+weather=clear
+wait=200

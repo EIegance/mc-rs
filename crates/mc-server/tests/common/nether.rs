@@ -107,7 +107,11 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
         for r in run.records.iter().filter(|r| r.op == "nheld" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.server.net().players[run.idx].eid;
             let (slot, id, count, dmg) = (r.v(1).i() as usize, r.v(2).i(), r.v(3).i(), r.v(4).i());
-            let stack = mc_core::item::ItemStack::new(id, count, dmg);
+            let mut stack = mc_core::item::ItemStack::new(id, count, dmg);
+            // (an optional enchantment: `nheld i:tick i:slot i:id i:count i:damage i:ench i:level`)
+            if r.tokens.len() > 6 {
+                mc_core::world::World::item_add_enchantment(&mut stack, r.v(5).i(), r.v(6).i());
+            }
             let done = match run.server.world.entity_map.get_mut(&eid) {
                 Some(Entity::Player(p)) => {
                     p.inventory.items[slot] = Some(stack.clone());
@@ -122,8 +126,20 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 });
             }
         }
+        // a stack the probe puts into a container of the Nether, and a dispenser's own Random pinned (S3: `cset i:tick i:x i:y i:z
+        // i:slot i:id i:count i:damage i:0`, `dpin i:tick i:x i:y i:z l:seed`)
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "cset" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            use mc_core::block_entity::BlockEntity as B;
+            let (x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
+            run.server.with_nether(|w| match w.get_block_entity(x, y, z) {
+                Some(B::Dispenser(d)) | Some(B::Dropper(d)) if r.op == "dpin" => d.random = Some(mc_jvm::JavaRandom::new(r.v(4).l())),
+                Some(B::Dispenser(d)) | Some(B::Dropper(d)) => d.inventory[r.v(4).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                Some(B::Chest(c)) => c.inventory[r.v(4).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                other => panic!("not a container of the Nether: {other:?}"),
+            });
+        }
         // the mobs the probe makes in the Nether
-        for r in run.records.iter().filter(|r| r.op == "nmob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| r.op == "nmob"&& r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init, size) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0, r.v(7).i());
             run.server.world_edit_in_at(-1, t, |w| make_mob(w, kind, x, y, z, yaw, init, size));
         }

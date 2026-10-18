@@ -104,9 +104,25 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
             let eid = run.server.net().players[run.idx].eid;
             let dim = run.server.net().players[run.idx].dim;
             let (slot, id, count, dmg) = (r.v(1).i() as usize, r.v(2).i(), r.v(3).i(), r.v(4).i());
+            let mut stack = mc_core::item::ItemStack::new(id, count, dmg);
+            // (an optional enchantment: `held i:tick i:slot i:id i:count i:damage i:ench i:level`)
+            if r.tokens.len() > 6 {
+                mc_core::world::World::item_add_enchantment(&mut stack, r.v(5).i(), r.v(6).i());
+            }
             run.server.with_net_in(dim, |_net, w| match w.entity_map.get_mut(&eid) {
-                Some(Entity::Player(p)) => p.inventory.items[slot] = Some(mc_core::item::ItemStack::new(id, count, dmg)),
+                Some(Entity::Player(p)) => p.inventory.items[slot] = Some(stack),
                 _ => panic!("the player is not in its dimension"),
+            });
+        }
+        // a stack the probe puts into a container of the End, and a dispenser's own Random pinned (S3: `cset i:tick i:x i:y i:z
+        // i:slot i:id i:count i:damage i:0`, `dpin i:tick i:x i:y i:z l:seed`)
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "cset" | "dpin") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            use mc_core::block_entity::BlockEntity as B;
+            let (x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
+            run.server.with_end(|w| match w.get_block_entity(x, y, z) {
+                Some(B::Dispenser(d)) | Some(B::Dropper(d)) if r.op == "dpin" => d.random = Some(mc_jvm::JavaRandom::new(r.v(4).l())),
+                Some(B::Dispenser(d)) | Some(B::Dropper(d)) => d.inventory[r.v(4).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(5).i(), r.v(6).i(), r.v(7).i())),
+                other => panic!("not a container of the End: {other:?}"),
             });
         }
         // an entity of another kind the probe made in the overworld (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
@@ -214,6 +230,37 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
         }
         check_world(&mut run, k);
         compare_estates(&run.records, &mut run.server.world, t);
+        // a debugging record: the End around the player, block for block (blocks, metadata: `xdump i:tick i:cx i:cz x:blocks x:metadata`)
+        let mut bad: Vec<(i32, i32, usize, usize)> = Vec::new();
+        for r in run.records.iter().filter(|r| r.op == "xdump" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (cx, cz) = (r.v(1).i(), r.v(2).i());
+            let (blocks, meta) = (r.bytes(3).to_vec(), r.bytes(4).to_vec());
+            run.server.with_end(|w| {
+                let (mut nb, mut nm) = (0, 0);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..128 {
+                            let i = (x * 16 + z) * 128 + y;
+                            let (wx, wz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                            let nib = |a: &Vec<u8>| if i % 2 == 0 { a[i / 2] >> 4 } else { a[i / 2] & 15 } as i32;
+                            let got = (w.get_block(wx, y as i32, wz), w.get_block_metadata(wx, y as i32, wz));
+                            let want = (blocks[i] as i32, nib(&meta));
+                            if got != want {
+                                if nb + nm < 4 {
+                                    eprintln!("End chunk {cx},{cz} at {wx},{y},{wz}: vanilla (block, meta) {want:?}, port {got:?}");
+                                }
+                                nb += (got.0 != want.0) as usize;
+                                nm += (got.1 != want.1) as usize;
+                            }
+                        }
+                    }
+                }
+                if nb + nm > 0 {
+                    bad.push((cx, cz, nb, nm));
+                }
+            });
+        }
+        assert!(bad.is_empty(), "tick {t}: End chunks differ (chunk x, z, blocks, metadata): {bad:?}");
         // the End: Random, scheduled ticks, randomTickLCG, entities
         if let Some(s) = run.records.iter().find(|r| r.op == "xtickstate" && r.v(0).i() == t).cloned() {
             run.server.with_end(|w| {

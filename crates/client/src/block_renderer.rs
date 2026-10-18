@@ -49,6 +49,8 @@ pub trait BlockView {
     /// `getBlock`: 0 outside the world's height and in chunks that are not there.
     fn get_block(&self, x: i32, y: i32, z: i32) -> i32;
     fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32;
+    /// `ComparatorBlockEntity.getOutputSignal()` of the comparator at a position: always 0 on the client.
+    fn comparator_output(&self, x: i32, y: i32, z: i32) -> i32;
     /// `getLightColor(x, y, z, blockLight)`: `skyLight << 20 | max(blockLight, light) << 4`.
     fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32;
     fn biome(&self, x: i32, z: i32) -> &'static Biome;
@@ -210,6 +212,12 @@ impl BlockView for ChunkMapView<'_> {
         }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
+    }
+
+    fn comparator_output(&self, _x: i32, _y: i32, _z: i32) -> i32 {
+        // (the client's comparator block entities are made by `Chunk.getBlockEntity` with output 0 and nothing sets it: the
+        // server sends no description packet and the client world runs no block updates)
+        0
     }
 
     fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32 {

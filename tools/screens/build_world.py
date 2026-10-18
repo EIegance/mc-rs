@@ -584,6 +584,20 @@ def world_blocks1():
     return w
 
 
+def world_diode():
+    """S3: repeaters with a (powered) comparator pointing at one of their sides (`RepeaterBlock.isLocked` reads the comparator's
+    block entity, which the client never receives: output 0, so the repeater is not locked), and comparators that do not."""
+    w = World()
+    # (comparator id, metadata, dx of the comparator, repeater id, repeater metadata)
+    groups = [(150, 1, -1, 93, 0), (149, 9, -1, 93, 0), (150, 3, 1, 94, 0), (150, 0, -1, 93, 0), (150, 1, -1, 94, 2), (149, 3, 1, 93, 0)]
+    for n, (cid, cm, dx, rid, rm) in enumerate(groups):
+        x = 10 + n * 3
+        w.set(x, 4, 8, rid, rm)
+        w.set(x + dx, 4, 8, cid, cm)
+    w.set(28, 4, 28, 1)
+    return w
+
+
 def world_ents():
     """The scene world of D170 (entities): open flat grass with a stone block in the far corner (so the chunks exist)."""
     w = World()
@@ -1117,6 +1131,7 @@ WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
+WORLDS["diode"] = (world_diode, (16, 4, 4))
 
 
 def main():

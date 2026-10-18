@@ -1098,10 +1098,11 @@ impl World {
                     0
                 }
             }
-            // JukeboxBlock: needs the record player entity
+            // JukeboxBlock: the record's id + 1 - Item.RECORD_13.id (2256)
             84 => match self.get_block_entity(x, y, z) {
                 Some(BlockEntity::RecordPlayer(None)) => 0,
-                other => panic!("jukebox analog signal not ported ({other:?})"),
+                Some(BlockEntity::RecordPlayer(Some(r))) => r.id + 1 - 2256,
+                other => panic!("NullPointerException: no record player ({other:?})"),
             },
             _ => return None,
         })
