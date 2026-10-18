@@ -1776,6 +1776,9 @@ mod tests {
         credits: bool,
         creditsat: Option<u32>,
         ticks: u32,
+        /// The renderer's dirty bookkeeping as `Game` keeps it: a new queue for a new world (the `Respawn` event), a chunk packet marks
+        /// its column (`Event::ChunkLoaded` / `ChunkUnloaded`).
+        mesh: crate::mesh_queue::MeshQueue,
     }
 
     impl MiniClient {
@@ -1785,9 +1788,11 @@ mod tests {
             loop {
                 for e in std::mem::take(&mut events) {
                     match e {
+                        Event::ChunkLoaded(x, z) | Event::ChunkUnloaded(x, z) => self.mesh.notify_chunk(x, z),
                         Event::Respawn { dimension, difficulty, .. } => {
                             if dimension != self.dimension {
                                 self.dimension = dimension;
+                                self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(4));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
                                 self.world = crate::game::remote::client_world(&info);
                             }
@@ -1834,9 +1839,15 @@ mod tests {
 
     /// The integrated server with the player logged in and its chunks around it, and the client of the above.
     fn live_game(tmp: &std::path::Path) -> (mc_server::integrated::IntegratedServer, MiniClient) {
+        live_game_mode(tmp, 0)
+    }
+
+    /// [`live_game`] for a world of the given game mode (the Create New World screen's choice: 1 is creative).
+    fn live_game_mode(tmp: &std::path::Path, game_mode: i32) -> (mc_server::integrated::IntegratedServer, MiniClient) {
         let pipe = mc_server::integrated::MemoryPipe::new();
         let mut cfg = host_config(tmp);
         cfg.view_distance = 3;
+        cfg.game_mode = game_mode;
         let mut server = mc_server::integrated::IntegratedServer::open(mc_server::integrated::IntegratedConfig::new(cfg, "McLocal"), pipe.clone()).expect("the world opens");
         server.step();
         let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
@@ -1850,7 +1861,7 @@ mod tests {
                 Err(f) => panic!("the login failed: {f:?}"),
             }
         };
-        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0 };
+        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(4)) };
         for _ in 0..30 {
             server.step();
             c.tick();
@@ -1951,6 +1962,91 @@ mod tests {
         run_lagging(&mut server, &mut c, 40);
         assert!(c.chunk_under_the_body(), "the saved Nether chunks landed in the Nether's world");
         assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
+    }
+
+    /// P6-9: a creative player (`PlayerEntity.getMaxNetherPortalTime` is 0) changes dimension on the first tick in the portal, in a world
+    /// made creative and in one switched to creative by `/gamemode`; a survivor waits the 80 ticks. (The server's side is the oracle's:
+    /// `oracle_portal::creative_nether_portal_matches_oracle`.)
+    #[test]
+    fn a_creative_player_goes_through_a_nether_portal_at_once() {
+        let go = |mode: i32, switch: bool| -> Option<u32> {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = live_game_mode(tmp.path(), if switch { 0 } else { mode });
+            if switch {
+                let t = server.host.server.net().ticks + 1;
+                server.host.server.set_game_mode_at(0, t, mode);
+                run(&mut server, &mut c, 5);
+            }
+            let feet_cell = feet(&mut server);
+            let (cx, py, cz) = light_portal(&mut server, feet_cell);
+            teleport_to(&mut server, cx as f64 + 1.0, py as f64, cz as f64 + 0.5);
+            let start = c.ticks;
+            for _ in 0..150 {
+                run(&mut server, &mut c, 1);
+                if c.dimension == -1 {
+                    return Some(c.ticks - start);
+                }
+            }
+            None
+        };
+        let creative_world = go(1, false).expect("the creative player reached the Nether");
+        let switched = go(1, true).expect("the switched player reached the Nether");
+        let survivor = go(0, false).expect("the survivor reached the Nether");
+        assert!(creative_world <= 6, "a world made creative: {creative_world} ticks in the portal");
+        assert!(switched <= 6, "/gamemode 1: {switched} ticks in the portal");
+        assert!(survivor >= 80, "a survivor waits 80 ticks: {survivor}");
+    }
+
+    /// P6-10: entering the End by its portal (a survivor), the render state after the world switch is a fresh join's: the End's world holds
+    /// the platform's chunk and the obsidian in it, the new dirty queue has the platform's column marked (nothing of the overworld's
+    /// marks stays), and a second visit after the exit lands the same.
+    #[test]
+    fn the_end_after_the_switch_has_the_platform_in_the_world_and_marked_for_meshing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let (px, py, pz) = feet(&mut server);
+        let overworld_marks = c.mesh.len();
+        assert!(overworld_marks > 0, "the overworld's chunks were marked");
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for x in px - 5..=px + 5 {
+                for z in pz - 5..=pz + 5 {
+                    for y in py - 3..=py - 1 {
+                        w.set_block_with_metadata(x, y, z, 1, 0, 2);
+                    }
+                    for y in py..=py + 4 {
+                        w.set_block_with_metadata(x, y, z, 0, 0, 2);
+                    }
+                }
+            }
+            for x in px + 1..=px + 2 {
+                for z in pz - 1..=pz + 1 {
+                    w.set_block_with_metadata(x, py, z, 119, 0, 2);
+                }
+            }
+        });
+        run(&mut server, &mut c, 3);
+        // the client walks half a block east in two packets: the second touches the portal
+        for _ in 0..2 {
+            c.eye.0 += 0.5;
+            run(&mut server, &mut c, 1);
+        }
+        for _ in 0..40 {
+            if c.dimension == 1 {
+                break;
+            }
+            run(&mut server, &mut c, 1);
+        }
+        assert_eq!(c.dimension, 1, "the player reached the End ({:?})", c.respawns);
+        run_lagging(&mut server, &mut c, 40);
+        assert_eq!(c.world.dimension, 1);
+        assert!(c.chunk_under_the_body(), "the End's chunk under the platform landed in the End's world");
+        assert_eq!(c.world.get_block(100, 48, 0), 49, "the obsidian under the platform is in the client's End world");
+        assert_eq!(c.world.get_block(100, 49, 0), 0);
+        // (the sections of the platform's column: marked, never compiled here, so still dirty; the old world's marks are gone)
+        let (cx, cz) = (100 >> 4, 0 >> 4);
+        assert!((0..16).any(|sy| c.mesh.is_dirty((cx, sy, cz))), "the platform's column is marked for meshing");
+        assert!(!(0..16).any(|sy| c.mesh.is_dirty((px >> 4, sy, pz >> 4))), "the overworld's column was dropped with the old world's queue");
     }
 
     /// An end portal under the player: the End (the chunks land in the End's world), then the exit portal there: the credits (game
