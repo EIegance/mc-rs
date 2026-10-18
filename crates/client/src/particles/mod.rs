@@ -26,6 +26,8 @@ mod emitter_tests;
 mod event_tests;
 #[cfg(test)]
 mod sound_tests;
+#[cfg(test)]
+mod void_tests;
 
 use crate::atlas::Atlas;
 use crate::render_world::Colormaps;
@@ -50,7 +52,7 @@ pub struct Settings {
 }
 
 pub struct ParticleManager {
-    layers: [Vec<Particle>; 4],
+    layers: [std::collections::VecDeque<Box<Particle>>; 4],
     /// `ParticleManager.random` (the block-mining chips).
     rnd: JavaRandom,
     /// The client world's Random (`world.random`: the option's `nextInt(3)`, witch magic's colour, the displays and the
@@ -98,7 +100,7 @@ pub struct ClientSound {
 impl ParticleManager {
     pub fn new(seed: i64) -> Self {
         Self {
-            layers: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            layers: Default::default(),
             rnd: JavaRandom::new(seed),
             wrnd: JavaRandom::new(seed ^ 0x7777_7777),
             math: JavaRandom::new(seed ^ 0x5DEE_CE66),
@@ -160,9 +162,9 @@ impl ParticleManager {
         }
         let l = kinds::atlas_type(&p.kind);
         if self.layers[l].len() >= MAX_PER_LAYER {
-            self.layers[l].remove(0);
+            self.layers[l].pop_front();
         }
-        self.layers[l].push(p);
+        self.layers[l].push_back(Box::new(p));
         (l, self.layers[l].len() - 1)
     }
 
@@ -176,7 +178,7 @@ impl ParticleManager {
 
     /// The particle at a place returned by [`ParticleManager::add`].
     pub fn at_mut(&mut self, place: (usize, usize)) -> Option<&mut Particle> {
-        self.layers[place.0].get_mut(place.1)
+        self.layers[place.0].get_mut(place.1).map(|b| &mut **b)
     }
 
     /// `ParticleManager.tick()`: every particle of each layer ticks in order; the particles a tick adds (`addParticle`
