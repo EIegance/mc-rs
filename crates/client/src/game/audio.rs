@@ -309,16 +309,26 @@ mod tests {
         assert!(heard_names(&mut w).is_empty());
     }
 
+    /// The client's body as the remote game ticks it: `item_in_use` and the timer are the use state's, the walk tick is
+    /// `PlayerEntity.tick` (a world that `isMultiplayer` never finishes the item).
+    fn use_body(item: mc_core::item::ItemStack, timer: i32) -> (mc_core::world::World, Box<mc_core::entity::PlayerEntity>, mc_core::world::WalkClient) {
+        let (mut w, mut b) = plateau_body();
+        w.is_multiplayer = true;
+        b.inventory.items[0] = Some(item);
+        b.selected_slot = 0;
+        b.item_in_use = Some(0);
+        b.item_use_timer = timer;
+        (w, b, mc_core::world::WalkClient::default())
+    }
+
     #[test]
     fn an_item_in_use_bites_every_fourth_tick_from_25_and_never_finishes_on_the_client() {
-        let (mut w, mut b) = plateau_body();
-        b.inventory.items[0] = Some(mc_core::item::ItemStack::new(322, 2, 0));
-        b.selected_slot = 0;
-        let mut timer = 32;
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(322, 2, 0), 32);
         let mut eats = Vec::new();
         for tick in 0..40 {
-            assert!(w.player_client_use_tick(&mut b, 0, &mut timer));
+            walk.tick(&mut w, &mut b, &Default::default());
             for s in heard_names(&mut w) {
+                // P7-3: one sound per bite (the use was ticked twice, the bites were heard twice, and the item finished locally)
                 assert_eq!(s.0, "random.eat");
                 assert!(s.1 == 0.5 || s.1 == 1.0, "0.5 + 0.5 * nextInt(2)");
                 assert!((0.8..1.2).contains(&s.2));
@@ -327,23 +337,24 @@ mod tests {
         }
         // timers 24, 20, ... 0, -4 (the timer runs on below zero until the server's status 9 ends it)
         assert_eq!(eats, vec![8, 12, 16, 20, 24, 28, 32, 36]);
+        assert_eq!(b.item_use_timer, 32 - 40);
+        assert!(b.item_in_use.is_some());
         assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(2), "the server eats it, not the client");
         // the last bites of the status: sixteen crumbs, one sound
         w.player_client_finish_using(&mut b, 0);
         assert_eq!(heard_names(&mut w).iter().map(|s| s.0).collect::<Vec<_>>(), vec!["random.eat"]);
         // another slot selected: the use is over
         b.selected_slot = 1;
-        assert!(!w.player_client_use_tick(&mut b, 0, &mut timer));
+        walk.tick(&mut w, &mut b, &Default::default());
+        assert!(b.item_in_use.is_none());
+        assert!(heard_names(&mut w).is_empty());
     }
 
     #[test]
     fn a_drink_makes_its_sound_on_every_bite_tick_and_the_hurt_sound_is_damage_hit() {
-        let (mut w, mut b) = plateau_body();
-        b.inventory.items[0] = Some(mc_core::item::ItemStack::new(335, 1, 0));
-        b.selected_slot = 0;
-        let mut timer = 24;
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(335, 1, 0), 24);
         for _ in 0..5 {
-            w.player_client_use_tick(&mut b, 0, &mut timer);
+            walk.tick(&mut w, &mut b, &Default::default());
         }
         let sounds = heard_names(&mut w);
         assert_eq!(sounds.len(), 2, "timers 24 and 20");

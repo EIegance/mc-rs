@@ -211,7 +211,8 @@ impl World {
                     self.player_on_consume(p, slot, 5);
                 }
                 p.item_use_timer -= 1;
-                if p.item_use_timer == 0 {
+                // (`--itemUseTimer == 0 && !world.isMultiplayer`: a client never finishes the item, the server's status 9 does)
+                if p.item_use_timer == 0 && !self.is_multiplayer {
                     self.player_finish_using(p);
                 }
             } else {

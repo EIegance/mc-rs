@@ -46,5 +46,18 @@ fn eat_matches_oracle() {
         }
         total += want_for(&run.records, t).len() + want_for_tag(&run.records, t, "sent2").len();
     }
+    // P7-3: `PlayerEntity.playSound` is `World.playSound(PlayerEntity, ...)`: the eater is not sent its own bites (its client plays
+    // them), the onlooker is; the burp is `World.playSound(Entity, ...)`: both are sent it. A sound packet's size tells the two names
+    // apart (`random.burp` is one char longer than `random.eat`: two bytes).
+    let (_, eid2) = second.expect("the second player");
+    let net = run.server.net();
+    let lens = |eid: u64| -> Vec<usize> {
+        net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("a player").sent.iter().filter(|s| s.id == 62).map(|s| s.len).collect()
+    };
+    let (eater, onlooker) = (lens(run.eid), lens(eid2));
+    let burp = *onlooker.iter().max().expect("sounds heard by the onlooker");
+    assert_eq!(eater, vec![burp], "the eater is sent the burp only, never its own bites");
+    assert!(onlooker.iter().filter(|&&l| l + 2 == burp).count() >= 3, "the onlooker hears the bites: {onlooker:?}");
+    assert_eq!(onlooker.iter().filter(|&&l| l == burp).count(), 1, "and the burp once: {onlooker:?}");
     eprintln!("eat: {total} packets in 100 ticks identical");
 }
