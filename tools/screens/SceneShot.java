@@ -321,7 +321,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("respacks") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -700,6 +700,24 @@ public final class SceneShot extends Minecraft {
                 Names.field(sc, "ticks").setInt(this.screen, Integer.parseInt(m[4].trim()));
             }
         }
+        String cgui = scene.getProperty("cmdgui");
+        if (cgui != null && ticksInWorld >= 100) {
+            // cmdgui=<ticks>:<mouseX>:<mouseY>:<command> (S6): the command block editor on a command block entity of its own (not in the
+            // world) holding that command, the text field's blink counter pinned after every tick, the mouse where the scene says
+            String[] m = cgui.split(":", 4);
+            if (!(this.screen instanceof PinnedCommand)) {
+                System.out.println("SceneShot: opening the command block editor at tick " + ticksInWorld);
+                net.minecraft.block.entity.CommandBlockBlockEntity be = new net.minecraft.block.entity.CommandBlockBlockEntity();
+                be.setCommand(m[3]);
+                allowScreen = true;
+                this.openScreen(new PinnedCommand(be, Integer.parseInt(m[1].trim()), Integer.parseInt(m[2].trim())));
+                allowScreen = false;
+            }
+            if (this.screen instanceof PinnedCommand) {
+                Object input = Names.field(net.minecraft.client.gui.screen.game.CommandBlockScreen.class, "input").get(this.screen);
+                Names.field(net.minecraft.client.gui.widget.TextFieldWidget.class, "focusedTicks").setInt(input, Integer.parseInt(m[0].trim()));
+            }
+        }
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -975,6 +993,22 @@ public final class SceneShot extends Minecraft {
 
         PinnedSign(net.minecraft.block.entity.SignBlockEntity sign, int x, int y) {
             super(sign);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The command block editor with the mouse where the scene says. */
+    private static final class PinnedCommand extends net.minecraft.client.gui.screen.game.CommandBlockScreen {
+        private final int pinX, pinY;
+
+        PinnedCommand(net.minecraft.block.entity.CommandBlockBlockEntity be, int x, int y) {
+            super(be);
             this.pinX = x;
             this.pinY = y;
         }

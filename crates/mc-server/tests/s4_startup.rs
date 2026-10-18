@@ -1,7 +1,7 @@
 //! `mc_serve` start-up with `server.properties` (S4): `online-mode=true` is refused (offline accounts only, hard rule 4), the keys that used
 //! to be refused (`spawn-npcs=false`, `texture-pack`, `force-gamemode`, `player-idle-timeout`, `allow-nether=false`, `max-build-height`,
 //! `hardcore=true`, `gamemode=-1`) start the server, the query listener and the remote console are accepted with a note, and the two things
-//! that are still not ported (`level-type=FLAT`, `enable-command-block=true`) stop the start with the line to change.
+//! that is still not ported (`level-type=FLAT`) stops the start with the line to change.
 
 use std::io::{BufRead, Write};
 use std::process::{Child, Command, Stdio};
@@ -94,12 +94,12 @@ fn online_mode_true_is_refused_with_a_message() {
 }
 
 #[test]
-fn a_command_block_server_and_a_flat_world_are_refused_with_the_lines_to_change() {
+fn a_flat_world_is_refused_with_the_line_to_change() {
     let tmp = dir("refused");
     let mut run = Run::start(&tmp, "online-mode=false\nlevel-type=FLAT\nenable-command-block=true\n");
     assert_eq!(run.exit(60), Some(1), "{}", run.text());
     let t = run.text();
-    assert!(t.contains("level-type=FLAT") && t.contains("enable-command-block=true"), "{t}");
+    assert!(t.contains("level-type=FLAT"), "{t}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

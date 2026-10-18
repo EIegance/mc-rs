@@ -1,0 +1,10 @@
+# Builds
+
+Version scheme `0.MINOR.PATCH`: MINOR is a milestone / playtest cycle, PATCH is each build handed to the user.
+`VERSION` (repo root) holds the version of the NEXT build. The packagers (`tools/scripts/package_personal.py`,
+`package_friend.py`) name the zip with it, append a row here and bump its PATCH (`--no-bump` for test builds).
+To start a new milestone, edit `VERSION` by hand to `0.N+1.0`.
+
+| version | date UTC | commit | type | highlights |
+|---|---|---|---|---|
+| 0.6.0 | 2026-10-18 | 879323cf | personal | playtest-6 fixes, crash sweep, stats + achievements, resource packs, command blocks |

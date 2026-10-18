@@ -333,7 +333,7 @@ impl World {
                             None => panic!("a throwable whose thrower is gone is not ported"),
                         },
                     };
-                    super::dragon::DragonDamage::Player(Attacker { id: tid, x, y, z, player: true, living: true })
+                    super::dragon::DragonDamage::Player(Attacker { id: tid, x, y, z, player: true, living: true, looting: 0 })
                 }
                 _ => super::dragon::DragonDamage::Other,
             };
@@ -346,11 +346,11 @@ impl World {
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
         let result;
         let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             // a thrower that died keeps its last position
             _ => match self.removed_positions.get(&tid) {
-                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false, living: true },
+                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false, living: true, looting: 0 },
                 None => panic!("a throwable whose thrower is gone is not ported"),
             },
         });
@@ -822,8 +822,8 @@ impl World {
         // (an arrow that hits its own shooter - a bounce off something it hit first - finds him taken out of the map: he is `t`)
         let own = if a.shooter == Some(hid) {
             match &t {
-                Entity::PathMob(m) => Some(Attacker { id: hid, x: m.base.x, y: m.base.y, z: m.base.z, player: false, living: true }),
-                Entity::Bat(b) => Some(Attacker { id: hid, x: b.base.x, y: b.base.y, z: b.base.z, player: false, living: true }),
+                Entity::PathMob(m) => Some(Attacker { id: hid, x: m.base.x, y: m.base.y, z: m.base.z, player: false, living: true, looting: 0 }),
+                Entity::Bat(b) => Some(Attacker { id: hid, x: b.base.x, y: b.base.y, z: b.base.z, player: false, living: true, looting: 0 }),
                 _ => None,
             }
         } else {
@@ -939,14 +939,14 @@ impl World {
     /// (`DamageSource.arrow(this, this)`: a dispenser's arrow; not a living entity, so `setAttacker` does not run for it).
     pub(super) fn arrow_attacker(&self, a: &crate::entity::ArrowEntity) -> Attacker {
         let Some(sid) = a.shooter else {
-            return Attacker { id: a.base.id, x: a.base.x, y: a.base.y, z: a.base.z, player: false, living: false };
+            return Attacker { id: a.base.id, x: a.base.x, y: a.base.y, z: a.base.z, player: false, living: false, looting: 0 };
         };
         match self.entity_map.get(&sid) {
-            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+            Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             Some(_) => panic!("an arrow whose shooter is neither a player nor a mob is not ported"),
             None => match self.removed_positions.get(&sid) {
-                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true },
+                Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true, looting: 0 },
                 None => panic!("an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported"),
             },
         }
@@ -992,7 +992,7 @@ impl World {
             }
             Some(Entity::PathMob(_)) => {
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&sid) else { unreachable!() };
-                let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player, living: true };
+                let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player, living: true, looting: 0 };
                 self.pathmob_take_damage_src(&mut m, Some(atk), d as f32, false);
                 self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
                 self.entity_map.insert(sid, Entity::PathMob(m));

@@ -18,14 +18,14 @@ use std::rc::Rc;
 pub enum SignOpen {
     /// The sign editor on this session.
     Sign(Shared),
-    /// A block entity whose editor is not ported (a command block's `CommandBlockScreen`).
-    Unported(&'static str),
+    /// The command block editor (`CommandBlockScreen`) on the block entity at `pos`, with the command it holds.
+    Command { pos: (i32, i32, i32), command: String },
 }
 
 /// What `getBlockEntity(x, y, z)` found.
 enum Found {
     Sign([JString; 4]),
-    Command,
+    Command(String),
     Other,
     Nothing,
 }
@@ -38,7 +38,7 @@ fn find(world: Option<&mut World>, view: &ChunkMap<Chunk>, x: i32, y: i32, z: i3
     };
     match be {
         Some(BlockEntity::Sign { lines, .. }) => Found::Sign(lines.clone()),
-        Some(BlockEntity::Command { .. }) => Found::Command,
+        Some(BlockEntity::Command { command, .. }) => Found::Command(command.to_string_lossy()),
         Some(_) => Found::Other,
         None => Found::Nothing,
     }
@@ -49,7 +49,7 @@ fn find(world: Option<&mut World>, view: &ChunkMap<Chunk>, x: i32, y: i32, z: i3
 pub(crate) fn open(world: Option<&mut World>, view: &ChunkMap<Chunk>, action: i32, x: i32, y: i32, z: i32) -> Option<SignOpen> {
     let session = match find(world, view, x, y, z) {
         Found::Sign(lines) => SignSession::new(x, y, z, lines, true),
-        Found::Command => return Some(SignOpen::Unported("The command block editor")),
+        Found::Command(command) => return Some(SignOpen::Command { pos: (x, y, z), command }),
         // (`openSignEditor` opens nothing for another kind of block entity)
         Found::Other => return None,
         Found::Nothing if action == 0 => SignSession::new(x, y, z, std::array::from_fn(|_| JString::new()), false),
@@ -179,7 +179,7 @@ mod tests {
     fn sign_of(open: Option<SignOpen>) -> Shared {
         match open {
             Some(SignOpen::Sign(s)) => s,
-            Some(SignOpen::Unported(w)) => panic!("not a sign: {w}"),
+            Some(SignOpen::Command { .. }) => panic!("not a sign"),
             None => panic!("nothing opened"),
         }
     }
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_opened_without_a_block_entity_unless_the_action_is_0_and_a_command_block_is_not_ported() {
+    fn nothing_is_opened_without_a_block_entity_unless_the_action_is_0_and_a_command_block_opens_its_editor() {
         let mut w = client();
         let view = ChunkMap::default();
         assert!(open(Some(&mut w), &view, 1, 5, 64, 5).is_none());
@@ -262,7 +262,18 @@ mod tests {
         set_block(&mut w, 6, 64, 6, 54, 2);
         assert!(open(Some(&mut w), &view, 0, 6, 64, 6).is_none());
         set_block(&mut w, 7, 64, 7, 137, 0);
-        assert!(matches!(open(Some(&mut w), &view, 0, 7, 64, 7), Some(SignOpen::Unported(_))));
+        match open(Some(&mut w), &view, 0, 7, 64, 7) {
+            Some(SignOpen::Command { pos, command }) => assert_eq!((pos, command.as_str()), ((7, 64, 7), "")),
+            _ => panic!("the command block editor"),
+        }
+        // (a command the block entity holds is the editor's text)
+        if let Some(BlockEntity::Command { command, .. }) = w.get_block_entity(7, 64, 7) {
+            *command = JString::from("say hi");
+        }
+        match open(Some(&mut w), &view, 1, 7, 64, 7) {
+            Some(SignOpen::Command { command, .. }) => assert_eq!(command, "say hi"),
+            _ => panic!("the command block editor"),
+        }
     }
 
     /// A viewed scene (no world, only chunks): the sign's own block entity from the chunks, the block and metadata read from them.

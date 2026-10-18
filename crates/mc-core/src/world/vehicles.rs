@@ -166,7 +166,7 @@ impl World {
             }
         }
         // ServerPlayerEntity.startRiding
-        let vehicle_nid = p.base.vehicle.and_then(|v| self.entity_map.get(&v)).map(|e| e.base().network_id);
+        let vehicle_nid = p.base.vehicle.and_then(|v| self.entity_map.get(&v).map(|e| e.base().network_id).or(self.vehicle_nid_hint.filter(|h| h.0 == v).map(|h| h.1)));
         self.entity_notify(EntityEvent::Attach { player: p.base.id, vehicle: vehicle_nid });
         let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
         Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
@@ -1065,7 +1065,7 @@ impl World {
         m.damage += amount * 10.0f32;
         if creative || m.damage > 40.0f32 {
             if let Some(r) = m.base.rider {
-                self.rider_remount(r, m.base.id, attacker.as_deref_mut());
+                self.rider_remount(r, m.base.id, m.base.network_id, attacker.as_deref_mut());
             }
             if creative && m.custom_name.is_none() {
                 self.minecart_remove(m);
@@ -1095,9 +1095,12 @@ impl World {
 
     /// `rider.startRiding(vehicle)` of the vehicle the rider is on already (a destroyed vehicle's rider is put back on it
     /// first: the attach packet and the teleport follow for a player).
-    pub(super) fn rider_remount(&mut self, rider: u64, vehicle: u64, attacker: Option<&mut PlayerEntity>) {
+    pub(super) fn rider_remount(&mut self, rider: u64, vehicle: u64, vehicle_nid: i32, attacker: Option<&mut PlayerEntity>) {
+        // (the vehicle is being ticked, out of the map: its network id goes in the attach packet all the same)
+        self.vehicle_nid_hint = Some((vehicle, vehicle_nid));
         if let Some(a) = attacker.filter(|a| a.base.id == rider) {
             self.player_start_riding(a, Some(vehicle));
+            self.vehicle_nid_hint = None;
             return;
         }
         match self.entity_map.remove(&rider) {
@@ -1113,6 +1116,7 @@ impl World {
             }
             None => {}
         }
+        self.vehicle_nid_hint = None;
     }
 
     /// `MinecartEntity.dropItems(source)`: removed, a minecart item dropped (named like the cart); then the kind's: the

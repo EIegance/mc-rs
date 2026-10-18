@@ -6,7 +6,11 @@ Unlike package_friend.py, it bundles the user's own 1.6.4 client.jar and sound a
 Minecraft install. That makes it personal use only: never share, upload or commit the zip (it contains Mojang files).
 The zip goes to dist/, which is gitignored.
 
-Usage: python -I tools/scripts/package_personal.py [--no-build]
+The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION at the repo root). After the zip is
+written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
+coordinator to commit); --no-bump skips both (test builds).
+
+Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"]
 """
 import argparse
 import shutil
@@ -16,6 +20,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import buildver  # noqa: E402
 REL = ROOT / "target" / "release"
 GAME = ROOT / "vendor-private" / "1.6.4"
 SYS32 = Path("C:/Windows/System32")
@@ -56,7 +62,10 @@ Saves and options go to the "game" folder next to play.bat.
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-bump", action="store_true", help="test build: no docs/BUILDS.md row, VERSION stays")
+    ap.add_argument("--highlights", default="", help="the docs/BUILDS.md highlights line for this build")
     a = ap.parse_args(argv)
+    version = buildver.read_version()
     if not a.no_build:
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
@@ -64,8 +73,8 @@ def main(argv):
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server",
                         "--features", "mc-server/perf-layer,client/perf-layer"],
                        cwd=ROOT, env=env, check=True)
-    rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    out = ROOT / "dist" / f"mc164-rust-personal-{rev}.zip"
+    rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe"):
@@ -88,9 +97,17 @@ def main(argv):
         z.writestr("MC-RS/run/launcher.json", '{"build": "Rust", "perf_layer": true}\n')
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))
         z.writestr("MC-RS/host-server.bat", HOST_BAT.replace("\n", "\r\n"))
-        z.writestr("MC-RS/README.txt", README.replace("\n", "\r\n"))
-        z.writestr("MC-RS/VERSION", rev + "\n")
+        title, rest = README.split("\n", 1)
+        readme = f"{title}\nBuild: mc164 Rust port v{version} (commit {rev})\n{rest}"
+        z.writestr("MC-RS/README.txt", readme.replace("\n", "\r\n"))
+        z.writestr("MC-RS/VERSION", f"version {version}\ncommit {rev}\n")
     print(f"[personal] {out} ({out.stat().st_size // (1 << 20)} MB) - personal use only, do not share")
+    if a.no_bump:
+        print(f"[personal] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
+    else:
+        nxt = buildver.record_build(version, rev, "personal", a.highlights)
+        print(f"[personal] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
+        print("[personal] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
     return 0
 
 

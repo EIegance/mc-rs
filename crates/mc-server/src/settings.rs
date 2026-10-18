@@ -210,14 +210,11 @@ impl DedicatedSettings {
         }
     }
 
-    /// The settings whose value this server cannot honour, each as a line for the start-up message. (`spawn-npcs`, `texture-pack`,
-    /// `force-gamemode`, `player-idle-timeout`, `allow-nether`, `max-build-height`, `hardcore` and `gamemode=-1` are all ported: S4.)
+    /// The settings whose value this server cannot honour, each as a line for the start-up message. (S4 ported the other keys, S6 the
+    /// command blocks.)
     pub fn unsupported(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |key: &str, why: &str| v.push(format!("{key}: {why}"));
-        if self.enable_command_block {
-            no("enable-command-block=true", "command blocks are not ported");
-        }
         if world_type_key(&self.level_type) == "flat" {
             no("level-type=FLAT", "the superflat generator is not ported");
         }
@@ -356,8 +353,8 @@ mod tests {
             assert_eq!(name, Some("world"));
             false
         });
-        // (S4 ported the rest: only the command blocks (S6) and the superflat generator are refused)
-        assert_eq!(s.unsupported().len(), 2, "{:?}", s.unsupported());
+        // (S4 ported the rest and S6 the command blocks: only the superflat generator is refused)
+        assert_eq!(s.unsupported().len(), 1, "{:?}", s.unsupported());
         // the query listener and the remote console are accepted, with a note
         assert_eq!(s.notices().len(), 2, "{:?}", s.notices());
         // hardcore only matters when the world is created

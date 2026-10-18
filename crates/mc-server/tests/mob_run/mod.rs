@@ -48,6 +48,9 @@ fn new_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) -> 
         60 => w.new_animal(MobKind::Silverfish, x, y, z),
         66 => w.new_animal(MobKind::Witch, x, y, z),
         98 => w.new_animal(MobKind::Ocelot, x, y, z),
+        94 => w.new_animal(MobKind::Squid, x, y, z),
+        56 => w.new_animal(MobKind::Ghast, x, y, z),
+        100 => w.new_animal(MobKind::Horse, x, y, z),
         99 => w.new_iron_golem(x, y, z),
         97 => w.new_snow_golem(x, y, z),
         k => panic!("placed entity {k} is not known"),
@@ -136,6 +139,10 @@ pub fn run(file: &str, opts: Opts) {
     if let Some(r) = run.records.iter().find(|r| r.op == "enchrandom") {
         run.server.world.enchant_random = Some(mc_jvm::JavaRandom::new(r.v(0).l()));
     }
+    // the static Random behind `Collections.shuffle(list)` (the villagers' offers), pinned by the probe (S5: trade2)
+    if let Some(r) = run.records.iter().find(|r| r.op == "shuffleseed") {
+        run.server.world.shuffle_random = mc_jvm::JavaRandom::new(r.v(0).l());
+    }
     // the identity hashes of the attribute instances of the entities the probe saw (the order of a HashSet of attributes): the
     // first record of an entity id counts
     {
@@ -150,6 +157,10 @@ pub fn run(file: &str, opts: Opts) {
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
+    // the identity hashes of the horses' jump strength attributes (D167)
+    for r in run.records.iter().filter(|r| r.op == "horsehash") {
+        run.server.net().jump_hashes.insert(r.v(0).i(), r.v(1).i());
+    }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, opts.ticks);
@@ -160,7 +171,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2", "ctnt", "citem", "putlate"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2", "ctnt", "citem", "putlate", "pbreath", "mspecial", "mdrop"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -340,8 +351,15 @@ pub fn run(file: &str, opts: Opts) {
                 }
                 "give" => {
                     let (slot, id, count, meta) = (r.v(1).i() as usize, r.v(2).i(), r.v(3).i(), r.v(4).i());
+                    let mut st = mc_core::item::ItemStack::new(id, count, meta);
+                    // StageBase.give / the S5 probes: `i:n (i:ench i:level){n}` after the damage
+                    if r.tokens.len() > 6 {
+                        for k in 0..r.v(5).i() as usize {
+                            mc_core::enchant::add_enchantment(&mut st, r.v(6 + 2 * k).i(), r.v(7 + 2 * k).i());
+                        }
+                    }
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
-                        p.inventory.items[slot] = Some(mc_core::item::ItemStack::new(id, count, meta));
+                        p.inventory.items[slot] = Some(st);
                     }
                 }
                 "effect" => {
@@ -354,12 +372,58 @@ pub fn run(file: &str, opts: Opts) {
                 }
                 // Q1b: a worn piece of the first player (`armor i:tick i:slot i:id i:n (i:ench i:level)*`)
                 "armor" => {
-                    let mut st = mc_core::item::ItemStack::new(r.v(2).i(), 1, 0);
-                    for k in 0..r.v(3).i() as usize {
-                        mc_core::enchant::add_enchantment(&mut st, r.v(4 + 2 * k).i(), r.v(5 + 2 * k).i());
-                    }
+                    // (item id 0: the piece taken off)
+                    let st = (r.v(2).i() != 0).then(|| {
+                        let mut st = mc_core::item::ItemStack::new(r.v(2).i(), 1, 0);
+                        for k in 0..r.v(3).i() as usize {
+                            mc_core::enchant::add_enchantment(&mut st, r.v(4 + 2 * k).i(), r.v(5 + 2 * k).i());
+                        }
+                        st
+                    });
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {
-                        p.inventory.armor[r.v(1).i() as usize] = Some(st);
+                        p.inventory.armor[r.v(1).i() as usize] = st;
+                    }
+                }
+                // S5: the first player's air set between ticks (`LivingEntity.setBreath`: the watcher entry 1 is dirty when it changed)
+                "pbreath" => {
+                    let air = r.v(1).i();
+                    let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) else { panic!("the player") };
+                    let changed = p.living.breath != air;
+                    let nid = p.base.network_id;
+                    p.living.breath = air;
+                    if changed {
+                        run.server.net().probe_mark_synced_dirty(nid, 1);
+                    }
+                }
+                // S5 (LootingBase): a wither skeleton (`mspecial i:tick i:nid i:1`: `setType(1)`), a slime of size 1 / 2 (codes 2 / 3) or a
+                // magma cube of size 2 / 4 (codes 4 / 5: `setSize(int)`), after the mob was added and before its first tick
+                "mspecial" => {
+                    let nid = r.v(1).i();
+                    let code = r.v(2).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the mob");
+                    run.server.world_edit_at(t, |w| {
+                        let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!("a mob") };
+                        match code {
+                            1 => mc_core::world::World::skeleton_set_type(&mut m, 1),
+                            2 => mc_core::world::World::slime_set_size(&mut m, 1),
+                            3 => mc_core::world::World::slime_set_size(&mut m, 2),
+                            4 => mc_core::world::World::slime_set_size(&mut m, 2),
+                            5 => mc_core::world::World::slime_set_size(&mut m, 4),
+                            other => panic!("mspecial {other} is not known"),
+                        }
+                        // (the attribute instance's `setBase` marks it dirty: the next flush sends the new maximum health)
+                        if code >= 2 {
+                            m.living.max_health_dirty = true;
+                        }
+                        w.entity_map.insert(id, Entity::PathMob(m));
+                    });
+                }
+                // S5: `MobEntity.inventoryDropChances[slot]` (`mdrop i:tick i:nid i:slot f:chance`)
+                "mdrop" => {
+                    let nid = r.v(1).i();
+                    let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the mob");
+                    if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
+                        m.living.drop_chances[r.v(2).i() as usize] = r.v(3).f();
                     }
                 }
                 "health" => set_player_health(&mut run, eid, r.v(1).f()),
@@ -427,7 +491,33 @@ pub fn run(file: &str, opts: Opts) {
         }
         set_identities(&mut run, k);
         run.server.tick();
+        // MinecraftServer.tick: every 900 ticks the worlds and players are saved (after the tick): the saved stacks' tags are renamed
+        // ("tag"), so the next tick's syncs see them as changed
+        if t % 900 == 0 {
+            run.server.world.touch_saved_tags();
+        }
         check_world(&mut run, k);
+        if std::env::var("MENU_DEBUG").is_ok() {
+            if let Some(Entity::Player(p)) = run.server.world.entity_map.get(&run.eid) {
+                let mut line = format!("dbgmenu {}", t + 1);
+                if let Some(m) = p.open_menu.as_ref() {
+                    for (k, s) in m.grid.iter().enumerate() {
+                        if let Some(s) = s {
+                            line += &format!(" {} {} {}", 1000 + k, s.id, s.size);
+                        }
+                    }
+                }
+                if let Some(s) = p.inventory.cursor.as_ref() {
+                    line += &format!(" 2000 {} {}", s.id, s.size);
+                }
+                for (k, s) in p.inventory.items.iter().enumerate() {
+                    if let Some(s) = s {
+                        line += &format!(" {} {} {}", 3000 + k, s.id, s.size);
+                    }
+                }
+                eprintln!("{line}");
+            }
+        }
         if opts.debug || std::env::var("GOLEM_DEBUG").is_ok() || opts.debug_mob.is_some_and(|d| t >= d.1 && t <= d.2) {
             for e in run.server.world.entities() {
                 if let Entity::PathMob(m) = e {

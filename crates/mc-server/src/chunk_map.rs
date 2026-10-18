@@ -369,6 +369,10 @@ impl ServerHooks for Net {
         self.chunk_map_tick_impl(world);
     }
 
+    fn command_block_run(&mut self, world: &mut World, x: i32, y: i32, z: i32) -> i32 {
+        self.command_block_run_impl(world, x, y, z)
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

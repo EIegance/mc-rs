@@ -1414,8 +1414,9 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     n.put("AbsorptionAmount", Nbt::Float(l.absorption));
     // the player's attributes in registration order: LivingEntity's three, then attackDamage (base 1)
     let attrs = vec![
-        ("generic.maxHealth", l.max_health as f64, Vec::new()),
-        ("generic.knockbackResistance", 0.0, Vec::new()),
+        // (a Health Boost effect is a modifier of the maximum health: the base stays what it was)
+        ("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64), l.health_mods.clone()),
+        ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
         // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.attackDamage", 1.0, p.attack_mods.clone()),

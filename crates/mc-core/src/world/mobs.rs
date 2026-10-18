@@ -79,12 +79,28 @@ pub struct Attacker {
     /// The attacker is a `LivingEntity` (`setAttacker` runs for it). False for an arrow that has no shooter:
     /// `DamageSource.arrow(arrow, null)` makes the arrow itself the attacker (a dispenser's arrow).
     pub living: bool,
+    /// `EnchantmentHelper.getLootingModifier(attacker)` when the attacker is a player: the Looting level of the stack it
+    /// holds (`getDisplayItemInHand`); 0 for anything else.
+    pub looting: i32,
 }
 use crate::math_helper::{cos, floor_d, sin, sqrt_d, sqrt_f, wrap_degrees_f};
 
 const PI_F: f64 = std::f32::consts::PI as f64;
 
 impl World {
+    /// The attacker with the Looting level of the player it names (the stack in its hand now), for an attacker that is a
+    /// reference to a player (`getAttacker()` of a TNT's igniter); a player who left the world counts as 0.
+    pub(super) fn attacker_with_looting(&self, a: Option<Attacker>) -> Option<Attacker> {
+        a.map(|mut a| {
+            if a.player {
+                if let Some(Entity::Player(sp)) = self.entity_or_ghost(a.id) {
+                    a.looting = super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21);
+                }
+            }
+            a
+        })
+    }
+
     /// `new BatEntity(world)` at a position (`setPosition`): the living constructor's three `Math.random()` (D73), the
     /// entity's Random seeded in construction order (D69).
     pub fn new_bat(&mut self, x: f64, y: f64, z: f64) -> BatEntity {
@@ -382,11 +398,11 @@ impl World {
             e.on_fire_timer = 0;
         }
         if l.is_alive(e) && self.is_submerged_in_water(e, l) {
-            // updateBreathUnderwater (no respiration): one less per tick; at -20 the air is
+            // updateBreathUnderwater: one less per tick unless Respiration (any of the five slots) saves it; at -20 the air is
             // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
             // (IronGolemEntity.updateBreathUnderwater returns the air unchanged)
             if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && !l.is_iron_golem {
-                l.breath -= 1;
+                l.breath = super::protection::update_breath_underwater(&l.equipment, l.breath, &l.random);
             }
             if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && l.breath == -20 {
                 l.breath = 0;
@@ -635,7 +651,7 @@ impl World {
     }
 
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
-    /// monster: the killEnemy achievement - not ported), the drops (looting 0) and, when a player hit it, the rare drop's
+    /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
     fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>, by_arrow: bool) {
         if l.is_villager {
@@ -667,11 +683,13 @@ impl World {
             }
         }
         l.dead = true;
+        // `source.getAttacker() instanceof PlayerEntity`: `EnchantmentHelper.getLootingModifier(player)`
+        let looting = attacker.filter(|a| a.player).map_or(0, |a| a.looting);
         if !l.baby && self.game_rules.get_bool("doMobLoot") {
-            self.living_drops(e, l, l.player_hit_timer > 0);
-            self.living_drop_equipment(e, l, l.player_hit_timer > 0);
+            self.living_drops(e, l, l.player_hit_timer > 0, looting);
+            self.living_drop_equipment(e, l, l.player_hit_timer > 0, looting);
             if l.player_hit_timer > 0 {
-                let r = l.random.next_int_bounded(200);
+                let r = l.random.next_int_bounded(200) - looting;
                 if r < 5 {
                     match l.loot {
                         // ZombieEntity.dropRareItem: an iron ingot, a carrot or a potato (dropItem(id, 1))
@@ -717,16 +735,16 @@ impl World {
         }
     }
 
-    /// `MobEntity.dropEquipment(hitByPlayer, lootingLevel 0)`: each piece of equipment, when a player hit the mob (no
-    /// drop chance above 1), with `nextFloat() - 0 < chance` (0.085 by default) is dropped (`dropItem(stack, 0.0F)`), a
+    /// `MobEntity.dropEquipment(hitByPlayer, lootingLevel)`: each piece of equipment, when a player hit the mob (no
+    /// drop chance above 1), with `nextFloat() - looting * 0.01F < chance` (0.085 by default) is dropped (`dropItem(stack, 0.0F)`), a
     /// damageable one worn down first: `maxDamage - nextInt(nextInt(max(maxDamage - 25, 1)) + 1)`, clamped to
     /// 1 .. maxDamage - 25.
-    fn living_drop_equipment(&mut self, e: &EntityBase, l: &mut LivingBase, hit_by_player: bool) {
+    fn living_drop_equipment(&mut self, e: &EntityBase, l: &mut LivingBase, hit_by_player: bool, looting: i32) {
         for slot in 0..5 {
             let Some(mut st) = l.equipment[slot].clone() else { continue };
             let chance = l.drop_chances[slot];
             let fixed = chance > 1.0f32;
-            if (hit_by_player || fixed) && l.random.next_float() - 0.0f32 < chance {
+            if (hit_by_player || fixed) && l.random.next_float() - looting as f32 * 0.01f32 < chance {
                 if !fixed && st.max_damage() > 0 {
                     let hi = (st.max_damage() - 25).max(1);
                     let mut d = st.max_damage() - l.random.next_int_bounded(l.random.next_int_bounded(hi) + 1);
@@ -828,7 +846,7 @@ impl World {
         l.absorption = (l.absorption - (damage - rest)).max(0.0);
         if rest != 0.0 {
             let h = l.health;
-            l.health = (h - rest).clamp(0.0, l.max_health);
+            l.set_health((h - rest).clamp(0.0, l.max_health));
             // getDamageTracker().recordDamage(source, health, damage)
             l.record_damage(ticks, attacker.map(|a| (a.id, a.player)), rest);
             l.absorption = (l.absorption - rest).max(0.0);
@@ -2695,34 +2713,37 @@ impl World {
         }
     }
 
-    /// `die` -> `dropItems(false, 0)` of the kind (burning: cooked meat).
-    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool) {
+    /// `die` -> `dropItems(hitByPlayer, looting)` of the kind (burning: cooked meat).
+    fn living_drops(&mut self, e: &EntityBase, l: &LivingBase, by_player: bool, looting: i32) {
         let r = &l.random;
         let burning = e.on_fire_timer > 0;
         let mut drops: Vec<crate::item::ItemStack> = Vec::new();
         match l.loot {
             Loot::None | Loot::EnderDragon | Loot::Silverfish => {}
             Loot::Witch => {
-                // WitchEntity.dropItems (looting 0): nextInt(3) + 1 rolls, each a count nextInt(3) and an item of the table
+                // WitchEntity.dropItems: nextInt(3) + 1 rolls, each a count nextInt(3) and an item of the table
                 const WITCH_LOOT: [i32; 8] = [348, 353, 331, 375, 374, 289, 280, 280];
                 let rolls = r.next_int_bounded(3) + 1;
                 for _ in 0..rolls {
-                    let count = r.next_int_bounded(3);
+                    let mut count = r.next_int_bounded(3);
                     let item = WITCH_LOOT[r.next_int_bounded(8) as usize];
+                    if looting > 0 {
+                        count += r.next_int_bounded(looting + 1);
+                    }
                     for _ in 0..count {
                         drops.push(crate::item::ItemStack::new(item, 1, 0));
                     }
                 }
             }
             Loot::Chicken => {
-                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(288, 1, 0));
                 }
                 drops.push(crate::item::ItemStack::new(if burning { 366 } else { 365 }, 1, 0));
             }
             Loot::Pig { saddled } => {
-                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1);
+                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(if burning { 320 } else { 319 }, 1, 0));
                 }
@@ -2731,11 +2752,11 @@ impl World {
                 }
             }
             Loot::Cow => {
-                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(334, 1, 0));
                 }
-                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1);
+                let n = r.next_int_bounded(3) + 1 + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(if burning { 364 } else { 363 }, 1, 0));
                 }
@@ -2746,98 +2767,113 @@ impl World {
                 }
             }
             Loot::Zombie => {
-                let n = r.next_int_bounded(3);
+                let mut n = r.next_int_bounded(3);
+                if looting > 0 {
+                    n += r.next_int_bounded(looting + 1);
+                }
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(367, 1, 0));
                 }
             }
             Loot::Pigman => {
-                // ZombiePigmanEntity.dropItems (looting 0): rotten flesh, then gold nuggets
-                let n = r.next_int_bounded(2);
+                // ZombiePigmanEntity.dropItems: rotten flesh, then gold nuggets
+                let n = r.next_int_bounded(2 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(367, 1, 0));
                 }
-                let n = r.next_int_bounded(2);
+                let n = r.next_int_bounded(2 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(371, 1, 0));
                 }
             }
             Loot::Skeleton => {
-                let n = r.next_int_bounded(3);
+                let n = r.next_int_bounded(3 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(262, 1, 0));
                 }
-                let n = r.next_int_bounded(3);
+                let n = r.next_int_bounded(3 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(352, 1, 0));
                 }
             }
             Loot::Creeper => {
-                let n = r.next_int_bounded(3);
+                let mut n = r.next_int_bounded(3);
+                if looting > 0 {
+                    n += r.next_int_bounded(looting + 1);
+                }
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(289, 1, 0));
                 }
             }
             Loot::Squid => {
-                let n = r.next_int_bounded(3) + 1;
+                let n = r.next_int_bounded(3 + looting) + 1;
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(351, 1, 0));
                 }
             }
             Loot::Spider => {
-                let n = r.next_int_bounded(3);
+                let mut n = r.next_int_bounded(3);
+                if looting > 0 {
+                    n += r.next_int_bounded(looting + 1);
+                }
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(287, 1, 0));
                 }
-                // SpiderEntity.dropItems: a player kill: a spider eye on 1 in 3 (looting 0: the second roll is nextInt(1) > 0)
-                if by_player && (r.next_int_bounded(3) == 0 || r.next_int_bounded(1) > 0) {
+                // SpiderEntity.dropItems: a player kill: a spider eye on 1 in 3, or the second roll nextInt(1 + looting) > 0
+                if by_player && (r.next_int_bounded(3) == 0 || r.next_int_bounded(1 + looting) > 0) {
                     drops.push(crate::item::ItemStack::new(375, 1, 0));
                 }
             }
             Loot::Slime { size: slime_size } => {
                 // getDropItem: slimeballs for a size 1 slime, else 0 (no draw)
                 if slime_size == 1 {
-                    let n = r.next_int_bounded(3);
+                    let mut n = r.next_int_bounded(3);
+                    if looting > 0 {
+                        n += r.next_int_bounded(looting + 1);
+                    }
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(341, 1, 0));
                     }
                 }
             }
             Loot::WitherSkeleton => {
-                // SkeletonEntity.dropItems of type 1 (looting 0): nextInt(3) - 1 coal, then nextInt(3) bones
-                let n = r.next_int_bounded(3) - 1;
+                // SkeletonEntity.dropItems of type 1: nextInt(3 + looting) - 1 coal, then nextInt(3 + looting) bones
+                let n = r.next_int_bounded(3 + looting) - 1;
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(263, 1, 0));
                 }
-                let n = r.next_int_bounded(3);
+                let n = r.next_int_bounded(3 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(352, 1, 0));
                 }
             }
             Loot::Ghast => {
-                // GhastEntity.dropItems (looting 0): nextInt(2) + nextInt(1) ghast tears, nextInt(3) + nextInt(1) gunpowder
-                let n = r.next_int_bounded(2) + r.next_int_bounded(1);
+                // GhastEntity.dropItems: nextInt(2) + nextInt(1 + looting) ghast tears, nextInt(3) + nextInt(1 + looting) gunpowder
+                let n = r.next_int_bounded(2) + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(370, 1, 0));
                 }
-                let n = r.next_int_bounded(3) + r.next_int_bounded(1);
+                let n = r.next_int_bounded(3) + r.next_int_bounded(1 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(289, 1, 0));
                 }
             }
             Loot::Blaze => {
-                // BlazeEntity.dropItems: only when a player hit it (looting 0): nextInt(2) blaze rods
+                // BlazeEntity.dropItems: only when a player hit it: nextInt(2 + looting) blaze rods
                 if by_player {
-                    let n = r.next_int_bounded(2);
+                    let n = r.next_int_bounded(2 + looting);
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(369, 1, 0));
                     }
                 }
             }
             Loot::MagmaCube { size } => {
-                // MagmaCubeEntity.dropItems (looting 0): nextInt(4) - 2 magma cream, only above size 1
+                // MagmaCubeEntity.dropItems: nextInt(4) - 2 (+ nextInt(looting + 1)) magma cream, only above size 1
                 if size > 1 {
-                    let n = r.next_int_bounded(4) - 2;
+                    let mut n = r.next_int_bounded(4) - 2;
+                    if looting > 0 {
+                        n += r.next_int_bounded(looting + 1);
+                    }
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(378, 1, 0));
                     }
@@ -2859,14 +2895,17 @@ impl World {
                     _ => 334,
                 };
                 if id > 0 {
-                    let n = r.next_int_bounded(3);
+                    let mut n = r.next_int_bounded(3);
+                    if looting > 0 {
+                        n += r.next_int_bounded(looting + 1);
+                    }
                     for _ in 0..n {
                         drops.push(crate::item::ItemStack::new(id, 1, 0));
                     }
                 }
             }
             Loot::Enderman => {
-                let n = r.next_int_bounded(2);
+                let n = r.next_int_bounded(2 + looting);
                 for _ in 0..n {
                     drops.push(crate::item::ItemStack::new(368, 1, 0));
                 }

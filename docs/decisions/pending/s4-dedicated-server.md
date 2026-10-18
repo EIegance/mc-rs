@@ -20,7 +20,7 @@ answers are replayed against `netio::Listener` (`oracle_loginnet`). Keys the 1.6
 | max-players, white-list, op-permission-level, view-distance | login "The server is full!" (before the duplicate check), list files, ping count; view radius 3 and 7 | `can_login` | loginnet (max 3), listload, lists, view3, view7 |
 | online-mode | **refused when true** (hard rule 4) | `mc_serve` | s4_startup |
 | enable-query / enable-rcon / snooper-enabled | listeners / usage report | accepted, a note is printed, no listener | s4_startup |
-| level-type=FLAT, enable-command-block | superflat generator / command blocks | still refused (S6 owns the second) | s4_startup |
+| level-type=FLAT | superflat generator | still refused (`enable-command-block` is supported since S6) | s4_startup |
 
 **Bugs the oracle found in the port** (all fixed): spawn protection ignored; `/whitelist add Alice` was lower-cased (vanilla keeps `Alice`, so
 alice never matches it); a blank line in `ops.txt` is an operator named "" (protection turns on); ops / white list saved sorted (vanilla: `HashSet`
@@ -48,5 +48,5 @@ Survivors, left: lily pad `isAir(y+1)` and `metadata == 0` (the ray only hits st
 crosses a block above the water); `portal_due(.., nether_allowed)` is redundant (portal_time never rises) ; login: an S2C-only packet id (C2S
 whitelist), the 1.5 s partial-ping timer, the 600-tick count (the replay counts every poll), packets 1 / 108 / 250 ignored in the login, the
 "Forever" case-insensitivity and 12 AM of the ban header, a lone CR in `read_lines`. Open: enable-query / enable-rcon listeners (QueryResponseHandler,
-RconServer / RconClient; the oracle needs runtime ports), snooper (never), FLAT, enable-command-block (S6), the 1200-tick `disconnect.timeout`, IPv6
+RconServer / RconClient; the oracle needs runtime ports), snooper (never), FLAT, the 1200-tick `disconnect.timeout`, IPv6
 `canLogin`, spawn protection outside the overworld, `view-distance=15` population.

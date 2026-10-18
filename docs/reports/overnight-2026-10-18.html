@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overnight report 2026-10-18</title>
+<style>
+:root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#5d5d57; --line:#d8d8d0; --head:#ecece4; --ok:#1d6b2e; --warn:#8a5a00; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+}
+body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; margin:0; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+h1 { font-size:24px; margin:0 0 4px; }
+h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+p.sub { color:var(--muted); margin:0 0 16px; }
+ul { margin:6px 0; padding-left:22px; }
+li { margin:2px 0; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:14px; }
+th, td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+th { background:var(--head); }
+code { font:13px ui-monospace,Consolas,monospace; }
+.fixed { color:var(--ok); font-weight:600; }
+.notbug { color:var(--muted); font-weight:600; }
+.open { color:var(--warn); font-weight:600; }
+.nums td:first-child { white-space:nowrap; width:1%; }
+.wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<main>
+<h1>Overnight report 2026-10-18</h1>
+<p class="sub">Minecraft 1.6.4 Rust port. Work from 05:00 UTC to about 15:40 UTC. Sources: git log, docs/QUEUE.md, docs/COVERAGE_GAPS.md and the pending decision notes. Previous report: overview-2026-10-17.html.</p>
+
+<h2>1. Summary</h2>
+<ul>
+  <li>Playtest 6 is sorted: seven items fixed, two not reproduced (they are vanilla), one (FPS) now has Rust ahead of the original in the fly and spin benchmarks.</li>
+  <li>Statistics and achievements work end to end: server packets (A1) and client screens, toasts and files (A2), with a per-world option and a per-profile total that leaves out creative mode.</li>
+  <li>Resource packs can be chosen in game (RP1), as 1.6.4 does it: one pack, live reload.</li>
+  <li>The coverage audit (G1) found places where we had never compared with the original. Slices S1, S2, S3, S5, S6 and H1 closed most of them. They fixed crashes and silent differences nobody had reported.</li>
+  <li>Command blocks now run, and the client has the command block editor (S6).</li>
+  <li>The mod system design (item 3) is finished and your answers are in. The next slice is M1.</li>
+  <li>Still running: the tagged-stack crash (T1), S4 (dedicated-server rules), S0 (coverage measurement), W1.</li>
+</ul>
+<div class="wrap">
+<table class="nums">
+<tr><td>Commits</td><td>65 since 05:00 UTC (49 without merges: 14 <code>fix:</code> / <code>feat:</code> / <code>perf:</code>, 20 <code>test:</code>, 15 <code>docs:</code>)</td></tr>
+<tr><td>Screen scenes</td><td>254/254 identical to the original client at the latest land, <code>f3667c3b</code></td></tr>
+<tr><td>Usage</td><td>Weekly limit 41 % at 05:00 UTC, 48 % at 15:20 UTC. The 5-hour windows used about 14 %, 13 % and (current) 2 %.</td></tr>
+<tr><td>Build</td><td>0.6.0 = <code>879323cf</code>; the next build is 0.6.1</td></tr>
+</table>
+</div>
+
+<h2>2. Playtest 6 items</h2>
+<p>Your notes from build 2d923d80, which was before the performance fixes.</p>
+<div class="wrap">
+<table>
+<tr><th>#</th><th>Status</th><th>What it was and what was done</th><th>Commit</th></tr>
+<tr><td>P6-1</td><td class="fixed">fixed</td><td>Minecart sound too loud. The whole chain matched the jar. The mixer's pan law was 3 dB too loud for every positioned sound, and a stereo sound was panned. Both fixed. Not verified by ear: there is no audio oracle.</td><td><code>cca6768f</code></td></tr>
+<tr><td>P6-2</td><td class="fixed">fixed</td><td>Freeze in a big TNT blast next to you. The particle list moved 296-byte values on every add. A 17,077-block blast took 2084 ms and now takes 4.4 ms; a 57,776-block blast took 4968 ms and now takes 10 ms.</td><td><code>4e9f7dc6</code></td></tr>
+<tr><td>P6-3</td><td class="fixed">fixed</td><td>FPS. Rechecked on the same world, original vs Rust, fly phase, view 10: 673 vs 814 (840 with the perf layer). View 15: 509 vs 610 (584). Rust is 15 to 20 % ahead. About one run in four (both builds) is slow for a driver or OS reason.</td><td><code>9b31f2da</code>, <code>895833f8</code></td></tr>
+<tr><td>P6-4</td><td class="fixed">fixed</td><td>Flame arrows showed no flame. The client now takes the burning flag from the data packet and stops rewriting it every tick.</td><td><code>cca6768f</code></td></tr>
+<tr><td>P6-5</td><td class="fixed">fixed</td><td>Falling primed TNT looked like 2 fps. The client had no TNT tick. Added gravity, drag, fuse and smoke; also fixed the shadow height.</td><td><code>cca6768f</code></td></tr>
+<tr><td>P6-6</td><td class="fixed">fixed</td><td>1 fps when falling into the void. Same root cause as P6-2 (see section 3). Void test: 1.6 fps before, 335 fps spin and 404 fps fly after.</td><td><code>4e9f7dc6</code></td></tr>
+<tr><td>P6-7</td><td class="fixed">fixed</td><td>Distant chunks drawn before near ones after dying and flying up. Two real differences found and fixed (section 3). The fill order itself already matched.</td><td><code>2fe2c5d3</code></td></tr>
+<tr><td>P6-8</td><td class="fixed">fixed</td><td>Ctrl-sprint while flying now works. Vanilla's double tap needs the ground, so this is the project's own extension; the double tap is unchanged.</td><td><code>cca6768f</code></td></tr>
+<tr><td>P6-9</td><td class="notbug">vanilla</td><td>Creative player not going through a Nether portal at once. Not reproduced: the new oracle <code>worldcreativenether</code> matches for 70 ticks and the player is in the Nether at tick 17. A portal cooldown or a fast flyer would feel like a delay and is vanilla too.</td><td><code>14ab6828</code></td></tr>
+<tr><td>P6-10</td><td class="notbug">not reproduced</td><td>End island not drawn. Not reproduced for a player who walks in (platform chunks, obsidian and sky are right). A creative walker does hit an original bug: the original also never sends the platform chunks again (oracle <code>worldendcreative2</code>, 200 ticks identical). Open: the single-player owner case is not proven against the original.</td><td><code>14ab6828</code></td></tr>
+</table>
+</div>
+
+<h2>3. Bugs found by testing that nobody reported</h2>
+<div class="wrap">
+<table>
+<tr><th>Bug</th><th>How found</th><th>Fixed in</th></tr>
+<tr><td>Dyed leather armour, firework rocket and star, map copy and map zoom in the crafting grid crashed the server (kick "Internal server error")</td><td>G1 audit by reading, then oracle <code>worldcraftspecial</code> (7776 packets, 260 ticks identical)</td><td>S1, <code>749399af</code></td></tr>
+<tr><td>A map in an item frame crashed when its chunk was read back</td><td>G1 audit, oracle <code>worldmapframe</code> (340 ticks)</td><td>S1, <code>77bbe5b4</code></td></tr>
+<tr><td>A player saved asleep crashed the server at the next load</td><td>G1 audit, oracles <code>worldsleepquit</code> and <code>worldsleepquit2</code></td><td>S1, <code>9c9f2732</code></td></tr>
+<tr><td>Exotic NBT on load crashed or differed: falling block data, minecart display block, knockback modifiers, more than 12 modifiers, unknown effect ids</td><td>G1 audit, oracle <code>worldexoticnbt</code> (13 entities saved again byte for byte)</td><td>S1, <code>e1a3ce8e</code></td></tr>
+<tr><td>A dead player on Peaceful was healed back to 1 health and never respawned</td><td>Seen while tracing P6-7; oracle <code>worldhealdead</code></td><td>H1, <code>be50cdbc</code></td></tr>
+<tr><td>Six differences around dead players and difficulty: Health Boost saved wrongly, a departed player dropped from trackers, event packet order, health not marked dirty, boat rider attach packet, player move not seeing itself</td><td>Dead-state soak and difficulty matrix (<code>dead0..3</code>, <code>diffmatrix</code>, <code>natdiff</code>); the rest of the matrix was identical</td><td>S2, <code>a4168d98</code>, <code>0462ac0f</code></td></tr>
+<tr><td>Water bucket in the Nether crashed the server; hopper into a brewing stand crashed; a beacon was not a hopper inventory; comparator on a jukebox crashed; ice in the Nether melted instead of vanishing; a comparator beside a repeater crashed the client</td><td>Dimension x action matrix and container oracles (<code>worldnetheract</code>, <code>worldcontainers</code>, <code>worldendact</code>)</td><td>S3, <code>940ddf21</code></td></tr>
+<tr><td>Looting and Respiration were silently ignored (wrong drops, wrong Random draws)</td><td>G1 audit; oracles <code>worldlooting0..3</code>, <code>worldrespiration</code>; trade tables of professions 1, 2, 4 checked and already right</td><td>S5, <code>8789ebd8</code>, <code>dd2edbbf</code></td></tr>
+<tr><td>Any block next to a command block crashed the tick, and command blocks never ran</td><td>G1 audit; oracle <code>worldcmdblock</code> (362 ticks, 48 commands)</td><td>S6, <code>349f1e9a</code></td></tr>
+<tr><td>Portal leftovers: items, orbs and TNT lost their move tail in the destination; maps lost their holder in another dimension; an anvil on a helmet did not wear it</td><td>Oracles <code>b4tail</code>, <code>b4tail2</code>, <code>b4cmap</code>, <code>anvilhelm</code></td><td>B4c, <code>a50c89e9</code></td></tr>
+<tr><td>P6-perf root cause: the particle layer was a <code>Vec</code> of 296-byte values, so each add at the 4000 cap and each removal moved up to 4000 of them. The void spawns 1000 particles a tick (58 ms a tick) and a big blast adds thousands</td><td>Profiling your void and TNT reports (unit tests and a live bench)</td><td><code>4e9f7dc6</code></td></tr>
+<tr><td>P6-7 ghosts: render chunks of unloaded chunks stayed visible (147 ghost columns for 9 s; vanilla clears them in 250 ms), and recycled slots kept stale meshes instead of starting blank</td><td>A probe in the original client and in ours that logs what is drawn each frame</td><td><code>2fe2c5d3</code></td></tr>
+</table>
+</div>
+<p>A probe that finds nothing is also a result. S2 found the whole difficulty matrix (starvation, regeneration, spawning, fire spread, conversion, hardcore) identical, and the villager trades needed no change.</p>
+
+<h2>4. Features</h2>
+<ul>
+  <li><b>Statistics and achievements (A1, A2).</b> Server: the missing stat sites were ported (on a rail, snipe skeleton, fly pig, carrot on a stick, crafting remainders) and checked by 7 oracle scenarios. Client: packet 200, local stats, toast, achievements map, statistics screen and the stats files, in vanilla's format with its checksum. Your extension: a launcher option "Stats and achievements per world / server" (default on; off gives vanilla's single record). A per-profile total sums the records outside creative mode, play time included, and shows on the Profiles tab. GPU scenes for toast, general, blocks and items statistics are 0.000 % different. The achievements map scene <code>ach_map</code> is 14.4 % different and stays open (sky band above the panel). Commits <code>8680abf9</code>, <code>947f3773</code>, <code>2839e04e</code>.</li>
+  <li><b>Resource packs (RP1).</b> Options > Resource Packs is the 1.6.4 screen: one list, a click selects, live reload of textures, sounds, fonts and language, <code>skin:</code> saved in options.txt. The brief asked for two lists; that is the 1.7 screen, so the oracle's way was kept. Scenes against the original: 0.000 %. Commit <code>9c93b3cc</code>.</li>
+  <li><b>Command blocks (S6).</b> They run on a rising redstone edge. The command block is a command source (selectors, <code>commandBlockOutput</code>, success count for comparators). The client opens the command block editor. 17 of 18 mutants killed (the survivor is equivalent). Scenes <code>cmd_gui</code> and <code>cmd_gui_empty</code> are 0.000 %. Commit <code>349f1e9a</code>.</li>
+  <li><b>Performance (Q19, P6).</b> Same world, same settings, median fps, original vs Rust (Rust with the perf layer in brackets):
+    <div class="wrap">
+    <table>
+    <tr><th>Benchmark</th><th>Original</th><th>Rust</th></tr>
+    <tr><td>Q19 spin, server view 10</td><td>610</td><td>800</td></tr>
+    <tr><td>Q19 fly, server view 10</td><td>492</td><td>638</td></tr>
+    <tr><td>P6-3 fly, view 10</td><td>673</td><td>814 (840)</td></tr>
+    <tr><td>P6-3 spin, view 10</td><td>692</td><td>998 (986)</td></tr>
+    <tr><td>P6-3 fly, view 15</td><td>509</td><td>610 (584)</td></tr>
+    <tr><td>Falling into the void</td><td>fast</td><td>1.6 fps before, 335 spin / 404 fly after</td></tr>
+    </table>
+    </div>
+    Main-thread CPU is 1.2 ms against 2.0 ms for the original. Q19 fixes: draw only visible sections, camera matrices on the CPU, lightmap upload only on change, per-slot list cache.</li>
+</ul>
+
+<h2>5. Mod system design</h2>
+<p>Design by the architect, file <code>docs/decisions/pending/item3-mod-system.md</code>. Nothing is built yet.</p>
+<ul>
+  <li>A mod is a Rust crate plus a <code>mod.toml</code> manifest, compiled into the game. The launcher builds the client and server from a generated assembly crate. The base binaries never contain a mod.</li>
+  <li>A mod does nothing until a session (world load, join or server start) activates it. Switching active mods needs no rebuild. A test must prove that "linked but inactive" equals vanilla byte for byte.</li>
+  <li>Everything a mod owns is namespaced (ids, NBT keys, channels, files). One rule then detects conflicts, strips a world for vanilla export and removes a mod from a world.</li>
+  <li>Join compatibility is worked out from what a mod registers, not from what its author claims. It uses two fields vanilla ignores (handshake host string, ping trailer) and one channel, <code>MCRS|Mod</code>.</li>
+  <li>Recommendation: option E, built as D first (static Rust mods, then data packs, build-scoped patches, WASM only if ever needed). Estimated first build 3 to 6 minutes, new set 20 to 60 seconds; to be measured in M3.</li>
+</ul>
+<p><b>Your answers (2026-10-18)</b></p>
+<ul>
+  <li>Client-side mods (rendering, HUD, culling, input, sounds, UI) stay on, on any server including vanilla. Only mods that need the server switch off.</li>
+  <li>Prebuilt mod sets are the way for the second PC: build once, pack into a single file, import in the launcher without a toolchain. The package format and the import flow are part of the plan.</li>
+  <li>A world that lacks a mod opens as a stripped copy. The original world is untouched and you are told exactly what was stripped.</li>
+  <li>An in-game mod manager is required, to change mod settings while playing (live where the mod allows, otherwise next session). Settings are declarative, so no mod code runs in the launcher.</li>
+  <li>Vanilla clients may join a modded server through masking when nothing in the mods is unrepresentable. New blocks, items, mobs, textures or sounds still block the join and list the required mods.</li>
+  <li>Permissions are informational: shown with warnings before install or enable, not enforced.</li>
+</ul>
+<p>Next slice: <b>M1</b> (<code>mc-modmeta</code> manifest and resolver, launcher Mods tab and mod sets). After it, M2 (mod API, server runtime, first example mod).</p>
+
+<h2>6. Open and next</h2>
+<p>The G1 audit is in <code>docs/COVERAGE_GAPS.md</code>. The second audit file (G2) was not in the repository when this report was written; its top gaps below come from the coordinator's brief.</p>
+<div class="wrap">
+<table>
+<tr><th>Item</th><th>State</th></tr>
+<tr><td>T1 tagged-stack crash</td><td class="open">in progress</td></tr>
+<tr><td>Actor-left-world crashes</td><td class="open">top gap of G2, to do</td></tr>
+<tr><td>Maps near unloaded chunks</td><td class="open">top gap of G2, to do</td></tr>
+<tr><td>S4 dedicated-server rules (spawn protection with ops, socket login paths, the 11 refused server.properties keys, <code>/publish</code>)</td><td class="open">in progress</td></tr>
+<tr><td>S0 code coverage of the oracle tests (llvm-cov on the VM)</td><td class="open">in progress</td></tr>
+<tr><td>W1</td><td class="open">in progress</td></tr>
+<tr><td>Left from slices</td><td>A falling block landing as a block with a block entity, the spawner minecart, the fire step in the End portal destination for mobs, carts, boats and bobbers (still panics), <code>ach_map</code> 14.4 %, a hotbar sky difference seen while bisecting, zombie door breaking and a few S2 corners, single-player owner case of P6-10</td></tr>
+<tr><td>Later (needs GPU)</td><td>Pixel scenes for the other GUIs (crafting, furnace, death, pause, options, title), biome matrix, mutation re-runs of weak files</td></tr>
+</table>
+</div>
+<p><b>Build versioning.</b> The current build is 0.6.0 = <code>879323cf</code>. The next build is 0.6.1.</p>
+</main>
+</body>
+</html>

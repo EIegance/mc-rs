@@ -614,17 +614,17 @@ impl World {
         let shot = f.shooter.is_some();
         let attacker = match f.shooter {
             Some(sid) => match self.entity_or_ghost(sid) {
-                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
-                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
-                Some(Entity::Bat(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+                Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+                Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
+                Some(Entity::Bat(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
                 _ => match self.removed_positions.get(&sid) {
-                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true },
+                    Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true, looting: 0 },
                     None => panic!("a fireball whose shooter was never in the world"),
                 },
             },
             // `DamageSource.fireball(fireball, null)` is `ProjectileDamageSource("onFire", fireball, fireball)`: the fireball itself is
             // the attacker (not a living one: no revenge target; the knockback away from it)
-            None => Attacker { id: f.base.id, x: f.base.x, y: f.base.y, z: f.base.z, player: false, living: false },
+            None => Attacker { id: f.base.id, x: f.base.x, y: f.base.y, z: f.base.z, player: false, living: false, looting: 0 },
         };
         // `EnderDragonPart.takeDamage` -> `EnderDragonEntity.takeDamage(part, source, amount)`: always true; only a source whose
         // attacker is a player (a fireball a player deflected) goes on to hurt the dragon

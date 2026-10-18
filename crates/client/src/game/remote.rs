@@ -1720,6 +1720,10 @@ impl Game {
                     _ => RightClick::default(),
                 };
                 air_sent = click.air;
+                // the client's own `CommandBlock.use`: `player.openSignEditor(blockEntity)` opens the command block editor
+                if block_uses && id == 137 {
+                    self.open_sign_editor(1, h.x, h.y, h.z);
+                }
                 // the client's own `Block.use` of a wooden door, a trap door or a fence gate plays its world event 1003 for the
                 // player (the server sends it to the others only)
                 if block_uses && matches!(id, 64 | 96 | 107) {

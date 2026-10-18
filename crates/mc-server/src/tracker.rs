@@ -552,6 +552,8 @@ pub struct Tracked {
     bat_version: u32,
     /// A player's `absorption` version the synced entry has seen.
     absorb_version: u32,
+    /// A living entity's `health` version the synced entry has seen.
+    health_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -1045,6 +1047,7 @@ impl Net {
             Entity::Player(p) => p.living.absorption_version,
             _ => 0,
         };
+        let health_version = living_of(e).map_or(0, |l| l.health_version);
         // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
         if let Entity::Firework(f) = e {
             synced.add(8, 5);
@@ -1114,6 +1117,7 @@ impl Net {
             ender_version,
             bat_version,
             absorb_version,
+            health_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1155,15 +1159,6 @@ impl Net {
                 if let Some(idx) = self.players.iter().position(|q| q.network_id == p) {
                     self.players[idx].removed_entities.push(nid);
                 }
-            }
-        }
-    }
-
-    /// Takes a player that left the server out of every viewer set, without a packet (see `lost_connection`).
-    pub(crate) fn tracker_forget_viewer(&mut self, player: i32) {
-        for k in self.entity_map.entities.key_list() {
-            if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
-                t.players.remove(&player);
             }
         }
     }
@@ -1521,6 +1516,13 @@ impl Net {
                     t.synced.mark_dirty(18);
                 }
             }
+            if let Some(l) = living_of(e) {
+                // setHealth: changed and changed back since the last look (a burn and a regeneration in one tick): the entry is dirty
+                if l.health_version != t.health_version {
+                    t.health_version = l.health_version;
+                    t.synced.mark_dirty(6);
+                }
+            }
             if let Entity::Player(p) = e {
                 // setAbsorptionAmount: changed and changed back since the last look (an effect added again): the entry is dirty
                 if p.living.absorption_version != t.absorb_version {
@@ -1594,8 +1596,8 @@ impl Net {
             let st = self.ticks;
             let t = self.tracked_mut(nid);
             eprintln!(
-                "tracker tick {}: nid {nid} ticks {} v=({}, {}, {}) tracked v=({}, {}, {}) y={} players={}",
-                st, ticks, b.velocity_x, b.velocity_y, b.velocity_z, t.vx, t.vy, t.vz, b.y, t.players.len()
+                "tracker tick {}: nid {nid} ticks {} v=({}, {}, {}) tracked v=({}, {}, {}) y={} players={:?}",
+                st, ticks, b.velocity_x, b.velocity_y, b.velocity_z, t.vx, t.vy, t.vz, b.y, t.players.key_list()
             );
         }
         let dirty = self.tracked_mut(nid).synced.is_dirty();

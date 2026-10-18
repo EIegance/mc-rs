@@ -15,6 +15,7 @@ mod profiles;
 mod profiles_tab;
 mod rustreport;
 mod tabs;
+mod version;
 mod worlds;
 
 use eframe::egui;
@@ -24,7 +25,7 @@ use profiles::ProfileStore;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Minecraft 1.6.4 Remake Launcher")
+            .with_title(format!("Minecraft 1.6.4 Remake Launcher - {}", version::label()))
             .with_inner_size([860.0, 640.0])
             .with_min_inner_size([520.0, 360.0]),
         ..Default::default()

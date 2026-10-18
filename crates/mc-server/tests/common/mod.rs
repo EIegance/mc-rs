@@ -71,7 +71,13 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
     // (`spawn-protection`: 16 unless the probe recorded another as `sprot i:radius ..`; the second player's spawn spread depends on it)
     let spawn_protection = records.iter().find(|r| r.op == "sprot").map_or(16, |r| r.v(0).i());
+    // (a hardcore world, `hardcore i:1` anywhere in the golden: difficulty 3 and the flag, before the login)
+    let hardcore = records.iter().any(|r| r.op == "hardcore");
+    if hardcore {
+        world.difficulty = 3;
+    }
     let mut server = Server::new(world, view, 20, spawn_protection);
+    server.net().hardcore = hardcore;
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
     // S4: the settings the probe's server.properties gave that the first login already shows (the scenario recorded them): the
     // resource pack offered at login (`tpack u:url`), the game mode of a new world (`gmprop i:id`), a hardcore world (`hcprop`)
@@ -165,9 +171,11 @@ pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &
     });
     if let Some(first) = first {
         let show = |v: &[Want]| {
+            // (MC_SHOW_ALL=1: the whole tick, not 12 packets from the first difference)
+            let all = std::env::var("MC_SHOW_ALL").is_ok();
             v.iter()
-                .skip(first.saturating_sub(2))
-                .take(12)
+                .skip(if all { 0 } else { first.saturating_sub(2) })
+                .take(if all { 400 } else { 12 })
                 .map(|(id, len, h, b)| format!("{id}/{len}/{h}{}", b.as_ref().map(|b| format!(" {}", mc_net::hex(b))).unwrap_or_default()))
                 .collect::<Vec<_>>()
                 .join("

@@ -11,7 +11,7 @@ import net.minecraft.entity.living.mob.monster.boss.WitherEntity;
  * id and added, not initialized), {@code wsummon i:tick d:x d:y d:z f:yaw i:summoned} (a wither; summoned: {@code onSummoned()} too),
  * {@code wmove i:tick i:networkId d:x d:y d:z f:yaw} (`setPositionAndAngles`), {@code whealth i:tick i:networkId f:health}.
  */
-abstract class WitherBase extends StageMode {
+abstract class WitherBase extends CmdBase {
     static String d(double v) {
         return Long.toHexString(Double.doubleToRawLongBits(v));
     }

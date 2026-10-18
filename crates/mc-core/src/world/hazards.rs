@@ -276,9 +276,9 @@ impl World {
         let invulnerable = p.abilities.invulnerable;
         if p.living.is_alive(&p.base) && self.is_submerged_in_water_eyes(&p.base, eyes) {
             if !invulnerable && !p.living.has_effect(super::effects::WATER_BREATHING) {
-                // updateBreathUnderwater (no respiration, no water breathing): one less per tick; at -20 the air is
+                // updateBreathUnderwater (no water breathing): one less per tick unless Respiration saves it; at -20 the air is
                 // reset, 8 bubbles' positions are drawn (3 float differences each) and DROWN 2 hurts
-                p.living.breath -= 1;
+                p.living.breath = super::protection::update_breath_underwater(&p.inventory.armor, p.living.breath, &p.living.random);
                 if p.living.breath == -20 {
                     p.living.breath = 0;
                     for _ in 0..8 {

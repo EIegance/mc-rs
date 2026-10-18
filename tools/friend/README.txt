@@ -5,7 +5,7 @@ This folder has three programs and no Minecraft files:
   mc-client.exe    the game client
   mc-launcher.exe  a small launcher (profiles / username, texture packs, worlds)
   mc_serve.exe     a server (only the host needs it)
-  VERSION          the build's commit; quote it when you report a problem
+  VERSION          the build's version (v0.N.P) and commit; quote it when you report a problem
 
 It is not made by or affiliated with Mojang or Microsoft. It contains none of their files: you need your
 own copy of Minecraft 1.6.4, obtained through your own Minecraft account.

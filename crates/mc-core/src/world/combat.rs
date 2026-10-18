@@ -90,7 +90,7 @@ impl World {
                 dmg *= 1.5f32;
             }
             let total = dmg + extra;
-            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true, looting: super::monsters::ench_level(held.as_ref(), 21) };
             // Fire Aspect: a target that is not burning (`isOnFire`: not fire-immune, and the timer or the synced flag) is set alight
             // for a second first, so that a blow that does not land can put it out again
             let mut fire_started = false;
@@ -556,7 +556,7 @@ impl World {
                     if let Some(d) = damage {
                         // the monster takes the damage through its own takeDamage (the pigman's anger, the zombie's reinforcements,
                         // the walk target); the thorns of the player's armour name the player as the attacker
-                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
+                        let atk = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true, looting: super::monsters::ench_level(p.inventory.items[p.selected_slot as usize].as_ref(), 21) };
                         self.monster_take_damage_parts(e, l, mp, kind, Some(atk), d as f32, false, None);
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }
@@ -585,7 +585,7 @@ impl World {
                 amount += super::monsters::ench_extra_damage(held, super::monsters::mob_type_of(Some(target_kind)));
                 let knockback = super::monsters::ench_level(held, 19);
                 let fire_aspect = super::monsters::ench_level(held, 20);
-                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
                 // ZombieEntity.onKill draws from the zombie's own Random while the victim dies: lend it to the world
                 if kind == MobKind::Zombie {
                     self.killer_random = Some(std::mem::replace(&mut l.random, mc_jvm::JavaRandom::new(0)));
@@ -619,7 +619,7 @@ impl World {
                     let (damage, worn) = self.thorns_roll(&equipment, &l.random);
                     if let Some(d) = damage {
                         // the monster takes the damage through its own takeDamage (the zombie's reinforcements, the walk target)
-                        let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false, living: true };
+                        let atk = Attacker { id: target, x: vpos.0, y: vpos.1, z: vpos.2, player: false, living: true, looting: 0 };
                         self.monster_take_damage_parts(e, l, mp, kind, Some(atk), d as f32, false, None);
                         self.living_sound(e, "damage.thorns", 0.5f32, 1.0f32);
                     }

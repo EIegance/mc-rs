@@ -583,7 +583,7 @@ impl World {
             b.base.damaged = true;
             if creative || b.damage > 40.0f32 {
                 if let Some(r) = b.base.rider {
-                    self.rider_remount(r, b.base.id, attacker);
+                    self.rider_remount(r, b.base.id, b.base.network_id, attacker);
                 }
                 if !creative {
                     let base = b.base.clone();

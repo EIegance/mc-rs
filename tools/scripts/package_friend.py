@@ -1,11 +1,13 @@
 """
 package_friend.py - a zip of the Rust port's binaries to give to a friend (docs/HOSTING.md).
 
-  python -I tools/scripts/package_friend.py [--no-build] [--target-dir DIR] [--out DIR]
+  python -I tools/scripts/package_friend.py [--no-build] [--no-bump] [--highlights "one line"] [--target-dir DIR] [--out DIR]
 
 Builds `cargo build --release -p client -p launcher -p mc-server` (skipped with --no-build), then writes
-dist/mc164-rust-<commit>.zip with one folder holding mc-launcher.exe, mc-client.exe, mc_serve.exe, README.txt (from
-tools/friend/README.txt) and VERSION (the git commit).
+dist/mc164-rust-v<version>-<commit8>.zip (version: VERSION at the repo root) with one folder holding mc-launcher.exe,
+mc-client.exe, mc_serve.exe, README.txt (from tools/friend/README.txt) and VERSION (the version and git commit).
+After the zip is written its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working
+tree for the coordinator to commit); --no-bump skips both (test builds).
 
 The zip never carries Mojang material: no vendor-private/, reference/, oracle/golden/, assets/, jars, class files,
 sounds, textures or screenshots. `forbidden_entries` checks every entry of the finished zip, and the packaging fails
@@ -20,6 +22,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import buildver  # noqa: E402
 EXE = ".exe" if os.name == "nt" else ""
 # (published name, cargo binary name)
 BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"))
@@ -90,11 +94,12 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def version_text():
+def version_text(version):
     commit = git("rev-parse", "HEAD")
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    return (f"commit {commit}{' (with uncommitted changes)' if dirty else ''}\n"
+    return (f"version {version}\n"
+            f"commit {commit}{' (with uncommitted changes)' if dirty else ''}\n"
             f"describe {git('describe', '--always', '--dirty')}\n"
             f"packaged {when}\n")
 
@@ -160,7 +165,10 @@ def main(argv=None):
     ap.add_argument("--no-build", action="store_true", help="package the existing release binaries")
     ap.add_argument("--target-dir", type=Path, help="cargo's target directory (default ROOT/target)")
     ap.add_argument("--out", type=Path, default=ROOT / "dist", help="output directory (default dist/)")
+    ap.add_argument("--no-bump", action="store_true", help="test build: no docs/BUILDS.md row, VERSION stays")
+    ap.add_argument("--highlights", default="", help="the docs/BUILDS.md highlights line for this build")
     a = ap.parse_args(argv)
+    version = buildver.read_version()
     if not a.no_build:
         build(a.target_dir)
     release = (a.target_dir or ROOT / "target") / "release"
@@ -170,13 +178,19 @@ def main(argv=None):
         if not p.is_file():
             raise SystemExit(f"[package] missing {p} - build it (drop --no-build)")
         binaries[published] = p
-    version = version_text()
-    short = git("rev-parse", "--short", "HEAD")
-    out = make_zip(a.out / f"{TOP}-{short}.zip", binaries, README.read_text(encoding="utf-8"), version)
+    short = git("rev-parse", "--short=8", "HEAD")
+    out = make_zip(a.out / buildver.zip_name("portable", version, short), binaries, README.read_text(encoding="utf-8"),
+                   version_text(version))
     with zipfile.ZipFile(out) as z:
         for info in z.infolist():
             print(f"  {info.file_size:>12,}  {info.filename}")
-    print(f"[package] OK {out} ({out.stat().st_size:,} bytes; {version.splitlines()[0]})")
+    print(f"[package] OK {out} ({out.stat().st_size:,} bytes; v{version})")
+    if a.no_bump:
+        print(f"[package] --no-bump: VERSION and docs/BUILDS.md unchanged (v{version})")
+    else:
+        nxt = buildver.record_build(version, short, "portable", a.highlights)
+        print(f"[package] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
+        print("[package] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
     return 0
 
 
