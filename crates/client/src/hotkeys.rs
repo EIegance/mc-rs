@@ -2,8 +2,7 @@
 //!
 //! F1 toggles `options.hideGui`; here it is the game's `hide_gui` (no HUD, hand or crosshair; the screens still
 //! draw). F2 (`handleScreenshotKey`) saves `screenshots/YYYY-MM-DD_HH.MM.SS.png` in the game directory, with `_N`
-//! suffixes when the name is taken, and tells the player `Saved screenshot as <name>` (the message line: the port
-//! has no chat yet).
+//! suffixes when the name is taken, and tells the player `Saved screenshot as <name>` in the chat.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,10 +40,10 @@ pub fn key_pressed(game: Option<&mut Game>, code: i32) {
 }
 
 /// `handleScreenshotKey` at the end of a frame: when F2 was pressed, reads the back buffer (`w` x `h`) into
-/// `<game_dir>/screenshots` and reports the result on the game's message line.
-pub fn take_screenshot(game_dir: &Path, game: Option<&mut Game>, w: i32, h: i32) {
+/// `<game_dir>/screenshots`; returns the line the result is reported with (`Minecraft.runTick` adds it to the chat, `addMessage`).
+pub fn take_screenshot(game_dir: &Path, w: i32, h: i32) -> Option<String> {
     if !SCREENSHOT_PENDING.swap(false, Ordering::Relaxed) {
-        return;
+        return None;
     }
     let dir = game_dir.join("screenshots");
     // `var4.mkdir()` (its failure is left to the file write below, which reports it)
@@ -54,10 +53,7 @@ pub fn take_screenshot(game_dir: &Path, game: Option<&mut Game>, w: i32, h: i32)
         Ok(()) => format!("Saved screenshot as {}", path.file_name().unwrap_or_default().to_string_lossy()),
         Err(e) => format!("Failed to save: {e}"),
     };
-    match game {
-        Some(g) => g.say(text),
-        None => eprintln!("[screenshot] {text}"),
-    }
+    Some(text)
 }
 
 /// `yyyy-MM-dd_HH.mm.ss` in local time (`Screenshot.DATE_FORMAT`).

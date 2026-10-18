@@ -236,8 +236,6 @@ pub struct Game {
     /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
     list_playing: bool,
     target: Option<Hit>,
-    /// The line shown above the hotbar: vanilla's own messages only (`say`); the port's diagnostics go to stderr (`report`).
-    message: message_line::MessageLine,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
@@ -458,7 +456,6 @@ impl Game {
             pickups: Vec::new(),
             list_playing: false,
             target: None,
-            message: message_line::MessageLine::default(),
             mesh,
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
@@ -584,14 +581,7 @@ impl Game {
         self.world.is_some()
     }
 
-    /// A vanilla message for the line above the hotbar (also to stderr, as the client's other lines).
-    pub fn say(&mut self, text: impl Into<String>) {
-        let t = text.into();
-        eprintln!("[client] {t}");
-        self.message.show(t);
-    }
-
-    /// A port diagnostic ("Not ported: ..."): stderr only, not the line above the hotbar nor the chat (Q23).
+    /// A port diagnostic ("Not ported: ..."): stderr only, not the overlay above the hotbar nor the chat (Q23).
     fn report(&self, text: &str) {
         message_line::diagnostic(text);
     }
@@ -1028,7 +1018,6 @@ impl Game {
             // the speed of the tick before - a sprint that starts in tick N shows in the FOV from tick N + 1)
             self.tick_fov(ctx);
             self.tick_hand();
-            self.message.tick();
             self.player.borrow_mut().gui_tick();
         }
         // PlayerEntity.mobTick -> PlayerInventory.tick -> ItemStack.tick: the pop animation of the hotbar's stacks counts down (a server
@@ -1079,7 +1068,7 @@ impl Game {
         self.body.as_ref().map_or(0, |b| b.score)
     }
 
-    /// The message of a death (`DamageTracker.getDeathMessage`, sent to the chat by the server) in the message line.
+    /// The message of a death (`DamageTracker.getDeathMessage`, sent to the chat by the server) in the chat.
     fn announce_death(&mut self, ctx: &Ctx) {
         let Some((key, attacker)) = self.world.as_mut().and_then(|w| w.last_player_death.take()) else { return };
         let name = self.body.as_ref().map_or("Player", |b| b.name.as_str()).to_string();
@@ -1087,7 +1076,8 @@ impl Game {
             Some(a) => ctx.lang.translate_format(key, &[&name, a]),
             None => ctx.lang.translate_format(key, &[&name]),
         };
-        self.say(text);
+        eprintln!("[client] {text}");
+        ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
     }
 
     /// `Respawn` of the death screen: `PlayerManager.respawn` makes a new player at the world's spawn point (the bed's when
@@ -3151,9 +3141,6 @@ impl Game {
             }
         }
         self.render_overlay_message(ctx, width, height, partial);
-        if let Some(m) = self.message.text() {
-            gui::draw_centered_string(ctx, m, width / 2, height - 62 - if survival { 14 } else { 0 }, 0xFF8080);
-        }
         self.render_chat(ctx, height);
         self.render_player_list(ctx, width);
         if self.debug {

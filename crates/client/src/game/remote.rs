@@ -102,6 +102,27 @@ fn trace_body() -> bool {
 
 /// The boxes of the entities that block building (`Entity.blocksBuilding`, not removed) on this client: the server's entities in the
 /// table and the player's own body (`LocalClientPlayerEntity` is in the client world's list in vanilla, and a `LivingEntity`).
+/// `FoodItem.startUsing`: `player.canEat(alwaysEdible)` (`(alwaysEdible || needsFood) && !abilities.invulnerable`, so never in
+/// creative) starts the use for 32 ticks (`setItemInUse`); else nothing starts.
+pub(super) fn food_use_timer(food_level: i32, invulnerable: bool, always_edible: bool) -> Option<i32> {
+    ((always_edible || food_level < 20) && !invulnerable).then_some(32)
+}
+
+/// `handleAttachEntity`'s mount hint: `GameGui.setOverlayMessage(text, false)`, white (the record's overlay is the tinted one).
+pub(super) const MOUNT_HINT_TINTED: bool = false;
+
+/// `handleAttachEntity`: the hint is due when the player was on no vehicle (`var2.vehicle == null`) and the vehicle is one the client
+/// has (`var3 != null`).
+pub(super) fn mount_hint_due(first_mount: bool, vehicle_known: bool) -> bool {
+    first_mount && vehicle_known
+}
+
+/// `Minecraft.rightClickMouse`: `onItemUsed` (the hand drops) only when `useItem` answers true, which needs `startUsing` to hand back
+/// another stack. `FoodItem.startUsing` hands back the same one, so eating does not drop the hand.
+pub(super) fn in_air_use_drops_hand(bump: bool, food: bool) -> bool {
+    bump && !food
+}
+
 pub(super) fn blocking_boxes(net: &Remote, own: Option<&mc_core::entity::PlayerEntity>) -> Vec<mc_core::entity::Aabb> {
     let mut out: Vec<mc_core::entity::Aabb> = net.entities.map.values().filter(|e| !e.entity.base().removed && e.entity.blocks_building()).map(|e| e.entity.base().shape).collect();
     if let Some(b) = own {
@@ -1639,11 +1660,13 @@ impl Game {
             Event::Attach { rider, vehicle } => {
                 if rider == r.info.entity_id {
                     if vehicle >= 0 {
-                        // handleAttachEntity: `startRiding`, and the hint of how to get off (the first time: `var2.vehicle == null`)
-                        if r.vehicle.is_none() {
+                        // handleAttachEntity: `startRiding`, and the hint of how to get off, `setOverlayMessage(text, false)` (white, the
+                        // record's overlay above the hotbar): only the first time (`var2.vehicle == null`) and for a vehicle the client
+                        // has (`var3 != null`); the key is the sneak key (`keyBindings[7]`, `GameOptions.getKeyName`)
+                        if mount_hint_due(r.vehicle.is_none(), r.net.entities.map.contains_key(&vehicle)) {
                             let key = crate::keys::name(ctx.options.keys[7].code);
                             let text = ctx.lang.translate_format("mount.onboard", &[key.as_str()]);
-                            self.say(text);
+                            self.player.borrow_mut().set_overlay_message(&text, MOUNT_HINT_TINTED);
                         }
                         r.vehicle = Some(vehicle);
                     } else if let Some(old) = r.vehicle.take() {
@@ -1743,13 +1766,13 @@ impl Game {
             }
         }
         if in_air && held.is_some() {
-            // (what `startUsing` would start on the client: the items that are used for a while)
-            let timed = held.as_ref().is_some_and(|s| {
-                mc_core::world::mining::food(s.id).is_some()
-                    || matches!(s.id, 261 | 267 | 268 | 272 | 276 | 283 | 335)
-                    || (s.id == 373 && !mc_core::potion::is_splash(s.metadata))
-            });
+            // (what `startUsing` would start on the client: the items that are used for a while, and only when they do start:
+            // `setItemInUse` is what `stopUsingHand` answers to, so a creative player's food is not in use)
             let start = held.as_ref().and_then(|s| self.start_using_timer(s));
+            let timed = start.is_some();
+            // `useItem` answers true (and the hand drops) only when `startUsing` hands back another stack: `FoodItem.startUsing`
+            // returns the same one, so eating never drops the hand
+            let food = held.as_ref().is_some_and(|s| mc_core::world::mining::food(s.id).is_some());
             if let Some(r) = self.remote.as_mut() {
                 if !air_sent {
                     r.inter.use_item(&mut r.net, slot, &held);
@@ -1761,7 +1784,7 @@ impl Game {
                 }
             }
             self.sync_use_to_body();
-            if bump {
+            if in_air_use_drops_hand(bump, food) {
                 self.hand.on_item_used();
             }
             // `Item.startUsing` of a book and quill / a written book: `openEditBookScreen`
@@ -1793,7 +1816,7 @@ impl Game {
         match s.id {
             id if mc_core::world::mining::food(id).is_some() => {
                 let always = mc_core::world::mining::food(id).is_some_and(|f| f.4);
-                ((always || b.food_level < 20) && !b.abilities.invulnerable).then_some(32)
+                food_use_timer(b.food_level, b.abilities.invulnerable, always)
             }
             335 => Some(32),
             373 if !mc_core::potion::is_splash(s.metadata) => Some(32),
@@ -2048,6 +2071,51 @@ mod tests {
         let t = totals(&b);
         assert_eq!(t.get(&JUMPS), Some(&1), "{t:?}");
         assert_eq!(t.get(&MINUTES_PLAYED), Some(&6));
+    }
+
+    /// `FoodItem.startUsing` -> `canEat(alwaysEdible)`: in creative (`invulnerable`, `GameMode.apply`) nothing starts, hungry or
+    /// not; in survival the food starts for 32 ticks when it is hungry, or when it is always edible.
+    #[test]
+    fn a_creative_player_starts_no_use_of_food() {
+        assert_eq!(food_use_timer(0, true, false), None, "creative, hungry");
+        assert_eq!(food_use_timer(0, true, true), None, "creative, always edible");
+        assert_eq!(food_use_timer(19, false, false), Some(32));
+        assert_eq!(food_use_timer(20, false, false), None, "full, not always edible");
+        assert_eq!(food_use_timer(20, false, true), Some(32), "a golden apple is eaten at any hunger");
+    }
+
+    /// `GameGui.setOverlayMessage(text, false)` for the mount hint: `Press LSHIFT to dismount` (`mount.onboard`, the sneak key's
+    /// name), white, 60 ticks, faded over the last 20 (the overlay's counter goes down a tick at a time).
+    #[test]
+    fn the_mount_hint_is_the_overlay_message_for_60_ticks() {
+        let lang = crate::lang::Lang::load(b"mount.onboard=Press %1$s to dismount\n");
+        let text = lang.translate_format("mount.onboard", &["LSHIFT"]);
+        assert_eq!(text, "Press LSHIFT to dismount");
+        let mut p = crate::player::SandboxPlayer::new();
+        p.set_overlay_message(&text, MOUNT_HINT_TINTED);
+        assert_eq!((p.overlay_message.as_str(), p.overlay_cooldown, p.overlay_tinted), (text.as_str(), 60, false));
+        for _ in 0..59 {
+            p.gui_tick();
+        }
+        assert_eq!(p.overlay_cooldown, 1, "still shown on the 59th tick");
+        p.gui_tick();
+        assert_eq!(p.overlay_cooldown, 0, "gone after 60 ticks");
+    }
+
+    /// The hint is due only for a first mount on a vehicle the client has.
+    #[test]
+    fn the_mount_hint_is_due_once_for_a_known_vehicle() {
+        assert!(mount_hint_due(true, true));
+        assert!(!mount_hint_due(false, true), "already riding");
+        assert!(!mount_hint_due(true, false), "a vehicle the client does not have");
+    }
+
+    /// The hand drops after an in-air use only when the use changed the stack, and never for food.
+    #[test]
+    fn eating_does_not_drop_the_hand() {
+        assert!(in_air_use_drops_hand(true, false), "a use that changed the stack");
+        assert!(!in_air_use_drops_hand(true, true), "food: `startUsing` gives the same stack");
+        assert!(!in_air_use_drops_hand(false, false), "no use");
     }
 
     #[test]

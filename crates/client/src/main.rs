@@ -1961,7 +1961,11 @@ impl App {
             }
         }
         // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
-        hotkeys::take_screenshot(&self.ctx.as_ref().unwrap().game_dir, self.game.as_mut(), dw, dh);
+        let ctx = self.ctx.as_ref().unwrap();
+        if let Some(text) = hotkeys::take_screenshot(&ctx.game_dir, dw, dh) {
+            eprintln!("[screenshot] {text}");
+            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
         frame_log::count("#gpu_us", gpu_timer::end());
         let g = self.gl.as_ref().unwrap();
         let swap_at = std::time::Instant::now();
