@@ -60,6 +60,9 @@ fn potion_color(id: i32) -> i32 {
 
 /// `StatusEffect.shouldApply(duration, amplifier)`.
 fn should_apply(id: i32, duration: i32, amplifier: i32) -> bool {
+    // StatusEffect.effects[id].isReady(..): an id with no effect (only a save file can hold one) is a NullPointerException
+    // (past the array, an ArrayIndexOutOfBoundsException) in the original's tick
+    assert!((1..=23).contains(&id), "vanilla crashes: NullPointerException, StatusEffect.effects[{id}] does not exist (a saved effect with an unknown id)");
     // Java masks the shift count to its low 5 bits
     let shift = |base: i32| base.wrapping_shr(amplifier as u32);
     match id {

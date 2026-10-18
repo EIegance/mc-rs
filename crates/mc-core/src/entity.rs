@@ -464,6 +464,8 @@ pub struct FallingBlockEntity {
     pub last_x: f64,
     pub last_y: f64,
     pub last_z: f64,
+    /// `FallingBlockEntity.nbt`: the block entity data (`TileEntityData`) a block that has a block entity gets when it lands.
+    pub nbt: Option<crate::nbt::NbtCompound>,
 }
 
 impl FallingBlockEntity {
@@ -487,6 +489,7 @@ impl FallingBlockEntity {
             last_x: x,
             last_y: y,
             last_z: z,
+            nbt: None,
         }
     }
 }
@@ -2064,17 +2067,30 @@ fn uuid_hash(id: (i64, i64)) -> i32 {
 /// a `HashSet` of its own. Buckets of a table of 16 by `AttributeModifier.hashCode()` (the UUID's), a bucket in insertion
 /// order; `mods` is the instance's insertion order (a modifier removed and added again is last).
 pub fn java_modifier_order(mods: &[AttrMod]) -> Vec<AttrMod> {
-    let bucket = |m: &AttrMod| {
-        let h = uuid_hash(m.id);
-        ((h ^ ((h as u32) >> 16) as i32) & 15) as usize
+    // A Java 8 HashSet: a table of 16 buckets that doubles when a 13th (25th ..) element goes in; a resize keeps the order of the
+    // elements that share a bucket. So the order is: by bucket of the final table, ties in the filling order.
+    let table = |n: usize| {
+        let mut cap = 16usize;
+        while n > cap * 3 / 4 {
+            cap *= 2;
+        }
+        cap
     };
-    assert!(mods.len() <= 12, "an attribute with more than 12 modifiers is not ported");
+    let bucket = |m: &AttrMod, cap: usize| {
+        let h = uuid_hash(m.id);
+        ((h ^ ((h as u32) >> 16) as i32) as usize) & (cap - 1)
+    };
+    // each operation's own set, iterated in its own table's order ...
     let mut v: Vec<&AttrMod> = Vec::new();
     for op in 0..3 {
-        v.extend(mods.iter().filter(|m| m.operation == op));
+        let mut set: Vec<&AttrMod> = mods.iter().filter(|m| m.operation == op).collect();
+        let cap = table(set.len());
+        set.sort_by_key(|m| bucket(m, cap));
+        v.extend(set);
     }
-    // the stable sort by bucket: ties stay in the filling order
-    v.sort_by_key(|m| bucket(m));
+    // ... poured into a new HashSet in that order (the stable sort by bucket: ties stay in the filling order)
+    let cap = table(v.len());
+    v.sort_by_key(|m| bucket(m, cap));
     v.into_iter().cloned().collect()
 }
 
@@ -2324,6 +2340,8 @@ pub struct LivingBase {
     pub pickup_loot: bool,
     /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus) and its modifiers.
     pub kb_resist: f64,
+    /// `generic.knockbackResistance`'s base value (0 unless a save file says otherwise).
+    pub kb_base: f64,
     pub kb_mods: Vec<AttrMod>,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
@@ -2626,6 +2644,7 @@ impl LivingBase {
             health_base: None,
             health_mods: Vec::new(),
             kb_resist: 0.0,
+            kb_base: 0.0,
             kb_mods: Vec::new(),
             reinforcements: 0.0,
             view_attack_target: None,
