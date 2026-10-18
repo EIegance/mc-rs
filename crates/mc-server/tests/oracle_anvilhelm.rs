@@ -44,5 +44,5 @@ fn anvilhelm_matches_oracle() {
         }),
         after: Box::new(|_, _| {}),
     };
-    d164::run_scenario("worldanvilhelm.golden", 80, "anvilhelm", hooks);
+    d164::run_scenario("worldanvilhelm.golden", 110, "anvilhelm", hooks);
 }

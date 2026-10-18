@@ -10,7 +10,7 @@ import net.minecraft.util.math.MathHelper;
  * then the blow is {@code amount * 0.75F}) wears the helmet before the invulnerability timer is looked at, so a second anvil whose damage
  * is ignored still wears it. Each mob stands in its own one-block shaft with a different helmet (new, worn out so it breaks, with
  * Unbreaking, a pumpkin that cannot be worn out); the player wears a damaged leather helmet with Unbreaking and has an anvil over its
- * head. Anvils at tick 10 (seven blocks up), 24 (five blocks up) on every shaft and over the player at 12 and 26.
+ * head. Anvils at tick 10 (seven blocks up), 24 (five blocks up) on every shaft and over the player at 70 and 86 (after its spawn protection).
  * Records: {@code mhelm i:tick i:networkId i:id i:damage i:enchId i:enchLvl}, {@code phelm} (the same for the player's helmet).
  */
 final class ScenarioAnvilhelm extends Scenario {
@@ -69,10 +69,11 @@ final class ScenarioAnvilhelm extends Scenario {
         if (c.i == 10) {
             for (int k = 0; k < MOBS.length; k++) PotionUtil.fill(c, sx(k), py + 7, sz(k), sx(k), py + 7, sz(k), 145, 0);
         }
-        if (c.i == 12) PotionUtil.fill(c, px, py + 7, pz, px, py + 7, pz, 145, 0);
+        // (the player is protected for the first 60 ticks after the login)
+        if (c.i == 70) PotionUtil.fill(c, px, py + 7, pz, px, py + 7, pz, 145, 0);
         if (c.i == 24) {
             for (int k = 0; k < MOBS.length; k++) PotionUtil.fill(c, sx(k), py + 5, sz(k), sx(k), py + 5, sz(k), 145, 0);
         }
-        if (c.i == 26) PotionUtil.fill(c, px, py + 5, pz, px, py + 5, pz, 145, 0);
+        if (c.i == 86) PotionUtil.fill(c, px, py + 5, pz, px, py + 5, pz, 145, 0);
     }
 }

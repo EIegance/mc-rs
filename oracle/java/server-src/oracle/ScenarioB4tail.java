@@ -25,6 +25,10 @@ final class ScenarioB4tail extends ScenarioB4mp2 {
     /** The probe's own kinds (above 400), made, added to the world of {@code dim} and recorded as {@code dent}. */
     static Entity tailEnt(Ctx c, int dim, int kind, double x, double y, double z, double vx, double vy, double vz, int extra) {
         net.minecraft.world.World w = worldOf(c, dim);
+        // (the entities are made 0.1 above the cell floor: an item must not start inside the slab under it, falling sand's position is its
+        // middle, so that its box rests 0.02 above the slab)
+        if (kind == 401) y += 0.2;
+        if (kind == 403) y += 0.41;
         Entity e;
         if (kind == 401) {
             e = Dimmake.make(w, 1, x, y, z, vx, vy, vz, 0);
