@@ -2256,6 +2256,13 @@ mod tests {
         };
         assert!(starts(fwd, &flying), "Ctrl starts the sprint while flying");
         assert!(!starts(fwd, &|b| b.base.on_ground = false), "in the air without flying (a jump, a fall): not");
+        assert!(
+            !starts(fwd, &|b| {
+                b.abilities.allow_flying = true;
+                b.base.on_ground = false;
+            }),
+            "a creative player who is jumping, not flying: not"
+        );
         assert!(!starts(WalkKeys { forward: true, ..WalkKeys::default() }, &flying), "no Ctrl: no sprint");
         assert!(!starts(WalkKeys { forward: true, sneak: true, sprint: true, ..WalkKeys::default() }, &flying), "sneaking");
         // and the double tap of forward in the air is the original's: nothing (it needs the ground)
