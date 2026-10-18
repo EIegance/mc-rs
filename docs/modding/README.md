@@ -121,6 +121,6 @@ Also run `crates/mc-game/tests/inactive.rs`: your mod linked but not enabled mus
 
 ## 10. Where things are in the core
 See `docs/modding/AGENTS.md` for the map of files, and the doc comments at each extension point (`//!` headers of
-`mc-core/src/block.rs`, `item.rs`, `entity.rs`, `world/tick.rs`, `world/random_ticks.rs`, `overworld.rs`,
-`mc-net/src/packets.rs`, `mc-net/src/skin_channel.rs`, `mc-server/src/handler.rs`, `client/src/block_renderer.rs`,
-`client/src/entity_render.rs`, `launcher/src/profiles.rs`).
+`mc-core/src/block.rs`, `item.rs`, `entity.rs`, `world/tick.rs`, `overworld.rs`, the `tick_block` dispatch in
+`world/liquid.rs`, `mc-net/src/skin_channel.rs`, `mc-server/src/handler.rs` and `Server::tick` in `lib.rs`,
+`client/src/block_renderer.rs`, `client/src/entity_render.rs`, `launcher/src/profiles.rs`).
