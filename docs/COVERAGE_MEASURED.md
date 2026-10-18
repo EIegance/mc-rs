@@ -117,9 +117,8 @@ cover it, e.g. a boat on a far-out world or `Math.atan2` inputs; low value).
 
 - Functions that were never instantiated or that the linker removed have no coverage record; the "never ran" count is of recorded ones.
 - Line runs of 9-10 lines at the end of the list are often a single `match` arm; they show which arm, not how to reach it - see "Reach".
-- `gradients_match_reference_bits` failed in the instrumented run (0.0 s, `assert_eq!` on `f64::to_bits`); the same test is part of the
-  normal regression run, where it passes if that run is green - the failure is the instrumentation changing a NaN payload, not a port bug.
-  (Checked against the regression result of this slice's report.)
+- `gradients_match_reference_bits` failed in the instrumented run (0.0 s, `assert_eq!` on `f64::to_bits`) but passes in the normal
+  release run (772 passed, 0 failed): instrumentation changes the NaN payload bits it compares; not a port bug. Its lines still count.
 - Overlapping tests inflate nothing; failing tests still contribute their coverage up to the failure.
 - Region coverage counts branch halves, so it is a stricter figure than lines; both are 91 %.
 
