@@ -1417,6 +1417,8 @@ impl World {
         // WorldChunk.load() hands them to the world
         let mut loaded = Vec::new();
         let mut foreign = Vec::new();
+        // (rider, vehicle) as indices of `loaded`
+        let mut mounts: Vec<(usize, usize)> = Vec::new();
         for n in self.saved_entities.get(&(cx, cz)).cloned().unwrap_or_default() {
             match self.read_entity(&n) {
                 Some(mut e) => {
@@ -1425,7 +1427,22 @@ impl World {
                         self.next_entity_id
                     };
                     e.base_mut().id = id;
+                    let mut rider = loaded.len();
                     loaded.push(e);
+                    // the vehicles it sits on (`Riding`, down the chain): made and added to the chunk after it, the rider mounted on each
+                    let mut tag = n.clone();
+                    while let Some(crate::nbt::Nbt::Compound(r)) = tag.get("Riding").cloned() {
+                        let Some(mut v) = self.read_entity(&r) else {
+                            // (a link that cannot be made ends the chain)
+                            break;
+                        };
+                        self.next_entity_id += 1;
+                        v.base_mut().id = self.next_entity_id;
+                        mounts.push((rider, loaded.len()));
+                        rider = loaded.len();
+                        loaded.push(v);
+                        tag = r;
+                    }
                 }
                 // an id the port cannot make (`read_entity` returns before it draws anything for those) or a damaged
                 // tag: kept as stored
@@ -1435,8 +1452,19 @@ impl World {
         if !foreign.is_empty() {
             self.foreign_entities.entry((cx, cz)).or_default().extend(foreign);
         }
+        let mut ids = Vec::with_capacity(loaded.len());
         for e in loaded {
             self.add_loaded_entity(e);
+            ids.push(self.next_entity_id);
+        }
+        // Entity.startRiding(vehicle), for each link of each chain
+        for (r, v) in mounts {
+            let (rid, vid) = (ids[r], ids[v]);
+            let rb = self.entity_map.get_mut(&rid).expect("the loaded rider").base_mut();
+            rb.riding_pitch_delta = 0.0;
+            rb.riding_yaw_delta = 0.0;
+            rb.vehicle = Some(vid);
+            self.entity_map.get_mut(&vid).expect("the loaded vehicle").base_mut().rider = Some(rid);
         }
         self.populate_neighbors(cx, cz);
     }

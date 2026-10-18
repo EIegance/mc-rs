@@ -275,6 +275,11 @@ impl World {
             damage.retain(|d| *d != crate::entity::HazardOp::EndPortal);
             assert!(damage.is_empty(), "an entity touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
         }
+        if let Entity::Bobber(b) = e {
+            // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination, then the angles, the water slices, the bite
+            self.end_portal_move_tail(&mut b.base, b.in_water);
+            return self.bobber_after_move(b, None);
+        }
         let (base, living) = match e {
             Entity::PathMob(m) => (&mut m.base, &mut m.living),
             Entity::Bat(b) => (&mut b.base, &mut b.living),
@@ -292,15 +297,21 @@ impl World {
             }
             _ => return,
         };
-        let wet = living.in_water
-            || self.is_raining_at(floor_d(base.x), floor_d(base.y), floor_d(base.z))
-            || self.is_raining_at(floor_d(base.x), floor_d(base.y + base.height as f64), floor_d(base.z));
-        let burning = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
-        assert!(!burning, "a mob touching fire in the rest of its move in the destination of an end portal is not ported");
-        assert!(!(wet && base.on_fire_timer > 0), "a burning mob wet in the destination of an end portal is not ported");
+        self.end_portal_move_tail(base, living.in_water);
         if living.pushes {
             self.push_away_colliding(base, living);
         }
+    }
+
+    /// The end of `Entity.move` after `checkBlockCollisions`, run in the destination of an end portal: `isInWaterOrRain` (which loads the
+    /// chunk the entity stands in when it rains there), the fire source check and the fizz of a burning entity.
+    fn end_portal_move_tail(&mut self, base: &mut crate::entity::EntityBase, in_water: bool) {
+        let wet = in_water
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y), floor_d(base.z))
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y + base.height as f64), floor_d(base.z));
+        let burning = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
+        assert!(!burning, "an entity touching fire in the rest of its move in the destination of an end portal is not ported");
+        assert!(!(wet && base.on_fire_timer > 0), "a burning entity wet in the destination of an end portal is not ported");
     }
 
     /// How many chunks are loaded (statistics for the tests).

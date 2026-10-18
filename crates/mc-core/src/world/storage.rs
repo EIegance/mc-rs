@@ -383,7 +383,7 @@ impl World {
                 for id in list {
                     if let Some(e) = self.entity_map.get(id) {
                         if !e.base().removed {
-                            if let Some(n) = crate::entity_nbt::write_entity(e) {
+                            if let Some(n) = crate::entity_nbt::write_entity_for_chunk(self, e) {
                                 out.push(n);
                             }
                         }

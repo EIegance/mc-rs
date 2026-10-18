@@ -1058,6 +1058,23 @@ impl World {
         true
     }
 
+    /// `rider.startRiding(vehicle)` of two entities that are not players, found by network id (the oracle probe mounts them): the deltas are
+    /// reset, the rider's old vehicle lets go, the pair is linked.
+    pub fn mount_by_network_ids(&mut self, rider: i32, vehicle: i32) {
+        let find = |w: &World, nid: i32| w.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| *id).expect("the entity to mount");
+        let (r, v) = (find(self, rider), find(self, vehicle));
+        let old = {
+            let rb = self.entity_map.get_mut(&r).expect("the rider").base_mut();
+            rb.riding_pitch_delta = 0.0;
+            rb.riding_yaw_delta = 0.0;
+            rb.vehicle.replace(v)
+        };
+        if let Some(o) = old.and_then(|o| self.entity_map.get_mut(&o)) {
+            o.base_mut().rider = None;
+        }
+        self.entity_map.get_mut(&v).expect("the vehicle").base_mut().rider = Some(r);
+    }
+
     /// `rider.startRiding(vehicle)` of the vehicle the rider is on already (a destroyed vehicle's rider is put back on it
     /// first: the attach packet and the teleport follow for a player).
     pub(super) fn rider_remount(&mut self, rider: u64, vehicle: u64, attacker: Option<&mut PlayerEntity>) {

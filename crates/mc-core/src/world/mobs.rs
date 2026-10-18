@@ -399,6 +399,23 @@ impl World {
                 Self::living_take_damage(self, e, l, 2.0, true, true, roosting.as_deref_mut());
             }
             e.on_fire_timer = 0;
+            // `isRiding() && vehicle instanceof LivingEntity`: a rider with its head under water gets off a living mount
+            if let Some(v) = e.vehicle {
+                if let Some((vx, vmin, vheight, vz)) = self.entity_map.get(&v).filter(|ve| matches!(ve, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_))).map(|ve| {
+                    let b = ve.base();
+                    (b.x, b.shape.min_y, b.height as f64, b.z)
+                }) {
+                    // Entity.startRiding(null)
+                    e.riding_pitch_delta = 0.0;
+                    e.riding_yaw_delta = 0.0;
+                    let (yaw, pitch) = (e.yaw, l.pitch);
+                    Self::set_position_and_angles(e, l, vx, vmin + vheight, vz, yaw, pitch);
+                    if let Some(ve) = self.entity_map.get_mut(&v) {
+                        ve.base_mut().rider = None;
+                    }
+                    e.vehicle = None;
+                }
+            }
         } else {
             l.breath = 300;
         }

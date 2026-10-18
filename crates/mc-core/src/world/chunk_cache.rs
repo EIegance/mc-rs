@@ -110,7 +110,7 @@ impl World {
         let mut saved = Vec::new();
         for id in &ids {
             if let Some(e) = self.entity_map.get(id) {
-                if let Some(n) = crate::entity_nbt::write_entity(e) {
+                if let Some(n) = crate::entity_nbt::write_entity_for_chunk(self, e) {
                     saved.push(n);
                 }
             }
