@@ -221,7 +221,15 @@ pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World,
     let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
     let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
-    assert_eq!(ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>(), "tick {t}: the entities");
+    {
+        let (h, w) = (ids(&have), want.iter().map(|r| r.v(1).i()).collect::<Vec<_>>());
+        if h != w {
+            // (a long list in full is unreadable: the ids on one side only, and whether the common ones are in the same order)
+            let only_h: Vec<_> = h.iter().filter(|i| !w.contains(i)).collect();
+            let only_w: Vec<_> = w.iter().filter(|i| !h.contains(i)).collect();
+            panic!("tick {t}: the entities ({} here, {} there): only here {only_h:?}, only there {only_w:?}", h.len(), w.len());
+        }
+    }
     if std::env::var("ESTATE_DEBUG").is_ok() {
         for e in &have {
             let b = e.base();

@@ -44,6 +44,11 @@ impl World {
         ]
     }
 
+    /// `ServerChunkCache.chunks`: every loaded chunk in the order it was added (differential tests compare it).
+    pub fn chunk_list_order(&self) -> &[(i32, i32)] {
+        &self.chunk_list
+    }
+
     /// `ServerChunkCache.unloadChunk(x, z)` for a dimension with a spawn point: chunks within 128 blocks of the spawn
     /// point (by their centre) stay.
     pub fn queue_chunk_unload(&mut self, cx: i32, cz: i32) {
