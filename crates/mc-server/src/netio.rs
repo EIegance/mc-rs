@@ -500,6 +500,23 @@ mod tests {
     use mc_net::{JString, Out, Packet};
 
     #[test]
+    fn strip_formatting_cuts_the_codes_the_regex_names() {
+        use super::strip_formatting as sf;
+        assert_eq!(sf("abc"), "abc");
+        assert_eq!(sf("a\u{a7}b"), "a");
+        assert_eq!(sf("a\u{a7}Fz"), "az");
+        assert_eq!(sf("a\u{a7}z"), "a\u{a7}z", "z is no code");
+        assert_eq!(sf("\u{a7}"), "\u{a7}", "nothing follows");
+        assert_eq!(sf("\u{a7}\u{a7}1"), "\u{a7}", "the second section sign and the 1 are a code");
+        for c in "0123456789abcdefklmnorABCDEFKLMNOR".chars() {
+            assert_eq!(sf(&format!("x\u{a7}{c}y")), "xy", "{c}");
+        }
+        for c in "ghijpqstuvwxyzGHIJPQSTUVWXYZ".chars() {
+            assert_eq!(sf(&format!("x\u{a7}{c}y")), format!("x\u{a7}{c}y"), "{c}");
+        }
+    }
+
+    #[test]
     fn the_ping_answer_is_the_originals_string() {
         assert_eq!(ping_reply(false, "A Minecraft Server", 2, 20), "\u{a7}1\u{0}78\u{0}1.6.4\u{0}A Minecraft Server\u{0}2\u{0}20");
         assert_eq!(ping_reply(true, "A Minecraft Server", 2, 20), "A Minecraft Server\u{a7}2\u{a7}20");

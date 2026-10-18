@@ -225,6 +225,11 @@ fn a_panic_in_one_players_packet_kicks_that_player_and_the_server_goes_on() {
     let at = bad.inbuf.windows(kick.len()).position(|w| w == kick.as_slice());
     assert!(at.is_some(), "the kick packet was sent to the bad player: {} bytes, {:02x?}", bad.inbuf.len(), &bad.inbuf[..bad.inbuf.len().min(80)]);
     assert_eq!(disconnect_reason(&kick).as_deref(), Some(text));
+    // (`RemoteConnection.close()`: the socket is closed two seconds after the kick, if the client has not closed it)
+    let t = Instant::now();
+    while !bad.closed && t.elapsed() < Duration::from_secs(4) {
+        pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
+    }
     assert!(bad.closed, "the connection closed");
     let names: Vec<String> = server.net().players.iter().map(|p| p.name.clone()).collect();
     assert_eq!(names, vec!["good".to_string()], "only the bad player left");

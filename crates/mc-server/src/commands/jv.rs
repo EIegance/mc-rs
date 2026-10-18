@@ -186,6 +186,17 @@ pub fn shuffle<T>(list: &mut [T], rnd: &JavaRandom) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_lines_is_buffered_reader_read_line() {
+        assert_eq!(super::read_lines(""), Vec::<String>::new());
+        assert_eq!(super::read_lines("a"), ["a"]);
+        assert_eq!(super::read_lines("a\n"), ["a"]);
+        assert_eq!(super::read_lines("a\n\n"), ["a", ""]);
+        assert_eq!(super::read_lines("a\r\nb\rc\nd"), ["a", "b", "c", "d"]);
+        assert_eq!(super::read_lines("\r\n\r\n"), ["", ""]);
+        assert_eq!(super::read_lines("\n"), [""]);
+    }
+
     use super::*;
 
     #[test]

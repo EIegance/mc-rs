@@ -737,3 +737,78 @@ impl Net {
         Err(CmdErr::usage("commands.whitelist.usage"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_format_and_parse_like_the_original() {
+        // 2020-02-29 23:59:58 UTC
+        let ms = 1_583_020_798_000;
+        assert_eq!(dates::format(ms), "2020-02-29 23:59:58 +0000");
+        assert_eq!(dates::at(ms), "2020-02-29 at 23:59:58 UTC");
+        assert_eq!(dates::short(ms), "2/29/20 11:59 PM");
+        assert_eq!(dates::short(1_583_020_798_000 - 12 * 3_600_000), "2/29/20 11:59 AM");
+        assert_eq!(dates::short(1_583_020_798_000 - 23 * 3_600_000 - 59 * 60_000), "2/29/20 12:00 AM");
+        assert_eq!(dates::parse("2020-02-29 23:59:58 +0000"), Some(ms));
+        // a zone: 01:59:58 on the next day at +0200 is the same instant
+        assert_eq!(dates::parse("2020-03-01 01:59:58 +0200"), Some(ms));
+        assert_eq!(dates::parse("2020-02-29 18:59:58 -0500"), Some(ms));
+        // lenient: month 13 is January of the next year, minute 61 rolls the hour
+        assert_eq!(dates::parse("2021-13-01 00:00:00 +0000"), dates::parse("2022-01-01 00:00:00 +0000"));
+        assert_eq!(dates::parse("2021-01-01 00:61:00 +0000"), dates::parse("2021-01-01 01:01:00 +0000"));
+        assert_eq!(dates::parse("garbage date"), None);
+        assert_eq!(dates::parse(""), None);
+        assert_eq!(dates::parse("2020-02-29 23:59:58"), None, "the zone is part of the pattern");
+    }
+
+    #[test]
+    fn a_ban_entry_round_trips_and_reads_the_short_forms() {
+        let mut e = BanEntry::new("Griefer");
+        e.start_ms = 1_583_020_798_000;
+        e.source = "Admin".into();
+        e.reason = "Griefing | a lot".into();
+        assert_eq!(e.serialize(), "Griefer|2020-02-29 23:59:58 +0000|Admin|Forever|Griefing | a lot");
+        let back = BanEntry::deserialize(&e.serialize()).expect("the entry");
+        assert_eq!((back.user.as_str(), back.start_ms, back.source.as_str(), back.expiry_ms, back.reason.as_str()), ("Griefer", e.start_ms, "Admin", None, "Griefing | a lot"));
+        // only a name, name and date, an expiry in any case of "Forever", a line too short
+        assert_eq!(BanEntry::deserialize(" ab ").unwrap().user, "ab");
+        assert!(BanEntry::deserialize("x").is_none());
+        assert!(BanEntry::deserialize("   ").is_none());
+        let d = BanEntry::deserialize("Bar|2021-03-04 05:06:07 +0000").unwrap();
+        assert_eq!((d.source.as_str(), d.reason.as_str(), d.expiry_ms), ("(Unknown)", "Banned by an operator.", None));
+        assert_eq!(BanEntry::deserialize("A|2021-03-04 05:06:07 +0000|S|fOrEvEr|r").unwrap().expiry_ms, None);
+        let x = BanEntry::deserialize("A|2021-03-04 05:06:07 +0000|S|2021-03-05 05:06:07 +0000|r").unwrap();
+        assert_eq!(x.expiry_ms, dates::parse("2021-03-05 05:06:07 +0000"));
+        assert!(x.has_expired(x.expiry_ms.unwrap() + 1) && !x.has_expired(x.expiry_ms.unwrap()));
+    }
+
+    #[test]
+    fn the_ban_list_keeps_insertion_order_and_drops_expired_bans() {
+        let mut l = BanList::default();
+        for n in ["zed", "Alpha", "mid"] {
+            l.add(BanEntry::new(n));
+        }
+        assert_eq!(l.names(), ["zed", "alpha", "mid"], "a LinkedHashMap with lower-cased keys");
+        let mut again = BanEntry::new("ALPHA");
+        again.reason = "again".into();
+        l.add(again);
+        assert_eq!(l.names(), ["zed", "alpha", "mid"], "a name that is put again keeps its place");
+        assert_eq!(l.get("alpha").unwrap().reason, "again");
+        let mut old = BanEntry::new("old");
+        old.expiry_ms = Some(1);
+        l.add(old);
+        assert!(!l.is_banned("old"), "an expired ban is gone at the first look");
+        assert_eq!(l.len(), 3);
+        l.unban("ZED");
+        assert_eq!(l.names(), ["alpha", "mid"]);
+        l.enabled = false;
+        assert!(!l.is_banned("alpha"));
+        let text = l.file_text();
+        assert!(text.starts_with("# Updated "), "{text}");
+        assert!(text.contains(" by Minecraft 1.6.4\n# victim name | ban date | banned by | banned until | reason\n\n"), "{text}");
+        // the entries keep the name as it was put last ("ALPHA"), in order
+        assert!(text.find("\nALPHA|").unwrap() < text.find("\nmid|").unwrap(), "{text}");
+    }
+}
