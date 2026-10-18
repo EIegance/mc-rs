@@ -454,8 +454,12 @@ impl World {
     /// particles' draws), `size--`, damage 0; the emptied stack stays in the slot.
     pub(super) fn thorns_wear_mob(&mut self, e: &EntityBase, l: &mut LivingBase, worn: Option<usize>, hurt: bool) {
         let Some(slot) = worn else { return };
+        self.mob_wear_piece(e, l, slot, if hurt { 3 } else { 1 });
+    }
+
+    /// `ItemStack.takeDamageAndBreak(amount, mob)` on the piece in equipment slot `slot` (see [`World::thorns_wear_mob`]).
+    pub(super) fn mob_wear_piece(&mut self, e: &EntityBase, l: &mut LivingBase, slot: usize, amount: i32) {
         let Some(mut st) = l.equipment[slot].take() else { return };
-        let amount = if hurt { 3 } else { 1 };
         let props = crate::item::by_id(st.id).expect("a registered item");
         if props.max_damage > 0 && !props.has_custom_data {
             let mut amount = amount;

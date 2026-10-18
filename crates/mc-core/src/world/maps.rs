@@ -379,15 +379,31 @@ impl World {
         }
     }
 
-    /// The player `pid` as `tickHolder` sees it: the player being ticked (`cur`, live) or the world's entity.
-    fn map_player<'a>(entity_map: &'a crate::pos_hash::PosMap<u64, Entity>, cur: Option<&'a PlayerEntity>, pid: u64) -> Option<&'a PlayerEntity> {
+    /// The player `pid` (network id `nid`) as `tickHolder` sees it: the player being ticked (`cur`, live), the world's entity, or - the maps
+    /// being the dimensions' common storage and a holder a Java object that lives wherever its player is - a player of another dimension
+    /// (`World::foreign_map_players`, kept by the server): its object is the same one, its state as of its last tick.
+    fn map_player<'a>(entity_map: &'a crate::pos_hash::PosMap<u64, Entity>, cur: Option<&'a PlayerEntity>, foreign: &'a [PlayerEntity], pid: u64, nid: i32) -> Option<&'a PlayerEntity> {
         if let Some(c) = cur {
-            if c.base.id == pid {
+            if c.base.id == pid && c.base.network_id == nid {
                 return Some(c);
             }
         }
+        // (the ids are each world's own: an entity of this world with that id is the player only when the network id says so)
         match entity_map.get(&pid) {
-            Some(Entity::Player(p)) => Some(p),
+            Some(Entity::Player(p)) if p.base.network_id == nid => Some(p),
+            _ => foreign.iter().find(|p| p.base.id == pid && p.base.network_id == nid),
+        }
+    }
+
+    /// The network id of the player of this world `pid` (the one being ticked or in the map).
+    fn map_nid_of(entity_map: &crate::pos_hash::PosMap<u64, Entity>, cur: Option<&PlayerEntity>, pid: u64) -> Option<i32> {
+        if let Some(c) = cur {
+            if c.base.id == pid {
+                return Some(c.base.network_id);
+            }
+        }
+        match entity_map.get(&pid) {
+            Some(Entity::Player(p)) => Some(p.base.network_id),
             _ => None,
         }
     }
@@ -395,9 +411,10 @@ impl World {
     /// `SavedMapData.tickHolder(player, item)`.
     fn map_tick_holder(&mut self, cur: Option<&PlayerEntity>, key: i32, player: u64, item: &ItemStack, frame: Option<MapFrame>) {
         let em = &self.entity_map;
+        let foreign = &self.foreign_map_players[..];
         let day_time = self.day_time;
         let data = self.maps.get_mut(&key).expect("map data");
-        let me = Self::map_player(em, cur, player).expect("the player of the holder");
+        let me = Self::map_player(em, cur, foreign, player, Self::map_nid_of(em, cur, player).expect("the player of the holder")).expect("the player of the holder");
         if data.holder_index(me.base.network_id).is_none() {
             data.holders.push(MapHolder::new(player, me.base.network_id));
         }
@@ -408,8 +425,8 @@ impl World {
         }
         let mut i = 0;
         while i < data.holders.len() {
-            let pid = data.holders[i].player;
-            let view = Self::map_player(em, cur, pid);
+            let (pid, pnid) = (data.holders[i].player, data.holders[i].nid);
+            let view = Self::map_player(em, cur, foreign, pid, pnid);
             let keep = match view {
                 Some(v) => !v.base.removed && (contains(v) || frame.is_some()),
                 None => false,

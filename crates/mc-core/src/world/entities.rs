@@ -808,23 +808,29 @@ impl World {
         let (vx, vy, vz) = (f.base.velocity_x, f.base.velocity_y, f.base.velocity_z);
         // (damage does nothing to a falling block but Entity.takeDamage's markDamaged)
         let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
-        if fizz {
-            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
-            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
-            let pitch = 1.6f32 + (f.random.next_float() - f.random.next_float()) * 0.4f32;
-            let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
-            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
+        if f.base.landed_fall > 0.0 {
+            let d = f.base.landed_fall;
+            self.falling_block_fall(f, d);
         }
+        self.falling_tick_rest(f, damage, fizz, lx, lz);
+    }
+
+    /// `FallingBlockEntity.tick` after its `move`'s fall damage: the fizz of a burning block put out, what the block collisions did, the drag, the
+    /// first tick's `removeBlock`, the landing. It also runs on the removed old block in the destination of an end portal
+    /// ([`World::end_portal_tail`]), where the block it removes and places is the destination's.
+    pub(super) fn falling_tick_rest(&mut self, f: &mut FallingBlockEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) {
         // (a falling block has no base tick: touching a nether portal sets `inPortal` and nothing follows)
         let mut hurt = false;
+        let mut crossed = false;
         for op in damage {
             match op {
                 crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
                 crate::entity::HazardOp::EndPortal => {
-                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
-                    self.queue_end_portal_change(Entity::FallingBlock(f.clone()));
-                    f.base.removed = true;
-                    return;
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1); the rest of the move (the fire step, so the fizz) and of the
+                    // tick run in the destination
+                    crossed = true;
+                    break;
                 }
                 _ => hurt = true,
             }
@@ -832,10 +838,17 @@ impl World {
         if hurt {
             f.base.damaged = true;
         }
-        // takeFallDamage (run by checkFallDamage inside move): an anvil hurts what it lands on
-        if f.base.landed_fall > 0.0 {
-            let d = f.base.landed_fall;
-            self.falling_block_fall(f, d);
+        if crossed {
+            self.queue_end_portal_change(Entity::FallingBlock(f.clone()));
+            f.base.removed = true;
+            return;
+        }
+        if fizz {
+            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
+            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
+            let pitch = 1.6f32 + (f.random.next_float() - f.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;

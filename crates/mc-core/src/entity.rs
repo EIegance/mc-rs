@@ -2133,16 +2133,19 @@ pub struct DamageFlags {
     pub projectile: bool,
     /// The source entity is an `ArrowEntity` (`WitherEntity.takeDamage` at half health).
     pub arrow: bool,
+    /// `DamageSource.ANVIL` / `FALLING_BLOCK` (`LivingEntity.takeDamage`: a worn helmet takes the wear and softens the blow).
+    pub block: bool,
 }
 
 impl DamageFlags {
-    pub const FIRE: DamageFlags = DamageFlags { out_of_world: false, fire: true, fall: false, explosive: false, projectile: false, arrow: false };
-    pub const FALL: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: true, explosive: false, projectile: false, arrow: false };
-    pub const EXPLOSIVE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: true, projectile: false, arrow: false };
-    pub const PROJECTILE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: false };
+    pub const BLOCK: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: false, arrow: false, block: true };
+    pub const FIRE: DamageFlags = DamageFlags { out_of_world: false, fire: true, fall: false, explosive: false, projectile: false, arrow: false, block: false };
+    pub const FALL: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: true, explosive: false, projectile: false, arrow: false, block: false };
+    pub const EXPLOSIVE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: true, projectile: false, arrow: false, block: false };
+    pub const PROJECTILE: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: false, block: false };
     /// `DamageSource.arrow(arrow, shooter)`: a projectile source whose entity is an arrow.
-    pub const ARROW: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: true };
-    pub const OUT_OF_WORLD: DamageFlags = DamageFlags { out_of_world: true, fire: false, fall: false, explosive: false, projectile: false, arrow: false };
+    pub const ARROW: DamageFlags = DamageFlags { out_of_world: false, fire: false, fall: false, explosive: false, projectile: true, arrow: true, block: false };
+    pub const OUT_OF_WORLD: DamageFlags = DamageFlags { out_of_world: true, fire: false, fall: false, explosive: false, projectile: false, arrow: false, block: false };
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.

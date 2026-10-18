@@ -130,6 +130,12 @@ impl World {
         if self.orb_move_after(o, damage, fizz, lx, lz) {
             return;
         }
+        self.orb_tick_rest(o);
+    }
+
+    /// `ExperienceOrbEntity.tick` after its `move`: the friction, the bounce, the ages. It also runs on the removed old orb in the
+    /// destination of an end portal ([`World::end_portal_tail`]).
+    pub(super) fn orb_tick_rest(&mut self, o: &mut XpOrbEntity) {
         let mut f = 0.98f32;
         if o.base.on_ground {
             f = 0.58800006f32;

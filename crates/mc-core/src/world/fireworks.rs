@@ -104,30 +104,41 @@ impl World {
         // `blocksWalkedOn`, which the horizontal flight of a rocket does not reach near a block)
         f.base.in_water = f.in_water;
         let (damage, fizz) = self.move_entity_ex(&mut f.base, vx, vy, vz, false, true);
-        if fizz {
-            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
-            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
-            let pitch = 1.6f32 + (f.random.next_float() - f.random.next_float()) * 0.4f32;
-            let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
-            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
-        }
+        self.firework_move_after(f, damage, fizz, lx, lz);
+    }
+
+    /// What `Entity.move` did to a rocket on the way (as `item_move_after`), then the rest of its tick. The rest also runs on the removed
+    /// old rocket in the destination of an end portal ([`World::end_portal_tail`]).
+    pub(super) fn firework_move_after(&mut self, f: &mut FireworkEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) {
         // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
         let mut hurt = false;
+        let mut crossed = false;
         for op in damage {
             match op {
                 // PortalBlock.onEntityCollision
                 crate::entity::HazardOp::Portal => f.base.on_portal_block_collision(lx, lz),
                 crate::entity::HazardOp::EndPortal => {
-                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1)
-                    self.queue_end_portal_change(Entity::Firework(f.clone()));
-                    f.base.removed = true;
-                    return;
+                    // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1); the rest of the tick runs in the destination
+                    crossed = true;
+                    break;
                 }
                 _ => hurt = true,
             }
         }
         if hurt {
             f.base.damaged = true;
+        }
+        if crossed {
+            self.queue_end_portal_change(Entity::Firework(f.clone()));
+            f.base.removed = true;
+            return;
+        }
+        if fizz {
+            // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
+            // its own Random, at its position less yOffset (as `orb_sound`); D203 follow-up, not yet oracle-checked
+            let pitch = 1.6f32 + (f.random.next_float() - f.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
         self.firework_tail(f);
     }

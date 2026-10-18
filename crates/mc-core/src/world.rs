@@ -677,6 +677,9 @@ pub struct World {
     /// The players that are in another dimension, as a fishing bobber sees its thrower (the server refreshes them whenever it puts
     /// a world in the slot, and before every tick).
     pub foreign_throwers: Vec<ForeignThrower>,
+    /// The players that are in other dimensions, as the maps' holders see them (`SavedMapData.Holder.player` is a Java object that lives where
+    /// its player is): kept by the server while a map exists.
+    pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
     /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
@@ -935,6 +938,7 @@ impl World {
             player_ids: Vec::new(),
             limbo_player_ids: Vec::new(),
             foreign_throwers: Vec::new(),
+            foreign_map_players: Vec::new(),
             foreign_hook_clears: Vec::new(),
             pickup_snapshots: Vec::new(),
             last_player_death: None,
