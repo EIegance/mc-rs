@@ -63,8 +63,9 @@ pub fn apply(run: &mut Run, t: i32) {
 }
 
 /// The loaded chunks after tick `t` against the `lchunks` record in force at the probe's iteration `t + 1`.
+#[allow(dead_code)]
 pub fn compare_chunks(run: &Run, t: i32) {
-    let Some(r) = run.records.iter().filter(|r| r.op == "lchunks" && r.v(0).i() <= t + 1).last() else { return };
+    let Some(r) = run.records.iter().rfind(|r| r.op == "lchunks" && r.v(0).i() <= t + 1) else { return };
     let n = r.v(1).i() as usize;
     let want: Vec<(i32, i32)> = (0..n).map(|k| (r.v(2 + 2 * k).i(), r.v(3 + 2 * k).i())).collect();
     let have = run.server.world.chunk_list_order();

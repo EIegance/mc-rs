@@ -56,3 +56,25 @@ fn viewdist6_matches_oracle() {
 fn viewdist8_matches_oracle() {
     run(8, 500);
 }
+
+/// A map carried into the Nether and used there (no sky: half the radius), at `view-distance` 3 (`loadmap`: ScenarioLoadmap).
+#[test]
+fn viewdist_nether_map_matches_oracle() {
+    use common::dims::run_dims;
+    let mut map_packets = 0;
+    let seen = run_dims("worldviewdistmap.golden", 200, &mut |_run, _t| {}, &mut |run, _t| {
+        map_packets = run.server.net().players[run.idx].sent.iter().filter(|s| s.id == 131).count();
+    });
+    assert!(seen.hops >= 2, "the player changed dimension {} times", seen.hops);
+    assert!(map_packets >= 10, "map packets: {map_packets}");
+    eprintln!("viewdistmap: {} packets in 200 ticks identical", seen.packets);
+}
+
+/// A map of the End and the way back, at `view-distance` 3 (`loadmap2`: ScenarioLoadmap2).
+#[test]
+fn viewdist_end_map_matches_oracle() {
+    use common::dims::run_dims;
+    let seen = run_dims("worldviewdistmap2.golden", 140, &mut |_run, _t| {}, &mut |_run, _t| {});
+    assert!(seen.hops >= 2, "the player changed dimension {} times", seen.hops);
+    eprintln!("viewdistmap2: {} packets in 140 ticks identical", seen.packets);
+}

@@ -179,6 +179,15 @@ final class ScenarioLoadedge extends CmdBase {
             mobOn(c, 95, mx + 85, mz - 24);
             mobOn(c, 92, mx + 100, mz);
             mobOn(c, 93, mx + 40, mz - 10);
+            // the other directions, 90 to 105 blocks out (the ring reaches 7 chunks = 112)
+            mobOn(c, 54, mx - 100, mz);
+            mobOn(c, 51, mx + 5, mz - 95);
+            mobOn(c, 52, mx - 8, mz + 100);
+            mobOn(c, 120, mx - 95, mz + 30);
+            mobOn(c, 95, mx + 30, mz + 104);
+            mobOn(c, 50, mx - 40, mz - 100);
+            mobOn(c, 90, mx + 3, mz + 105);
+            mobOn(c, 54, mx + 105, mz + 105);
         }
     }
 
