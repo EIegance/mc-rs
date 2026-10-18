@@ -94,3 +94,6 @@ prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE
 - `start_session` needs the user's own words; when the user is away, the coordinator keeps going in its session
   (hourly usage cron, morning report cron) and hands off when they return.
 
+- 2026-10-18: a branch merged by hand (conflict) and then `land.py` with no branch skips the VM cleanup of that agent: delete
+  `~/mcwt/s-agent-<id>` and `target-s-agent-<id>*` on both VMs yourself (GCP fell to 1.4 GB). Never amend a commit an agent
+  may already have merged (it conflicts at land).
