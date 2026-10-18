@@ -1,0 +1,14 @@
+# A2b: the same toast 1000 ms after it started: fully slid in (offset 0 from 125 ms to 2625 ms)
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+stats=5242880:1
+nametags=1
+toast=1:1000
+vignette=1

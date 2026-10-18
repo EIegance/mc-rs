@@ -1,0 +1,15 @@
+# A2b: the achievements map (AchievementsScreen, the scroll at the open-inventory square, the mouse off the map): taken openInventory,
+# mineWood, buildWorkBench, buildPickaxe (3 times); can be taken buildFurnace, buildBetterPickaxe, buildHoe, buildSword (parent taken);
+# locked diamonds, portal, enchantments (parent acquireIron not taken); the Random-drawn background tiles (seed 1234 + column)
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+screen=achievements
+stats=5242880:1,5242881:1,5242882:1,5242883:3
+vignette=1

@@ -35,3 +35,18 @@ the 100-tick cooldown kept). The aggregate in the same file as the record (a sec
 `game/remote.rs`; launcher flags and the profile view); the checksum of a file over the jar's real uuid map against an independent MD5 (Python);
 A1's oracle tests (`oracle_statcraft` ...) still identical with the tables in mc-core. Open: GPU scenes `ach_toast`, `ach_map`, `stats_general`,
 `stats_blocks` against the original (the PC was busy); LAN guest scope.
+
+**A2b (GPU scenes, against the original).** Scenes `ach_toast_mid` (toast 100 ms in, mid-slide), `ach_toast_full` (1000 ms, fully shown),
+`stats_general`, `stats_blocks`, `stats_items`: 0.000 %. `ach_map` (achievements map, some taken / can take / locked, scroll at the open-inventory
+square): 14.389 %, OPEN. The map tiles, icons, connector lines, panel, title and Done button are identical (sampled); the differing area is the
+sky band above the panel (original darker, up to ~9 levels of 255) and the hotbar strip at the bottom (original brighter). Ruled out: the vignette
+(`opt.fancyGraphics=false` leaves it), the chat (cleared), clouds (`opt.clouds=false`); the survival inventory over the sky matches (0 %). The
+same sky band does not occur over the ground (`screen=achievements` with pitch 75 differs only on one icon). Suspect GL state the original leaves
+behind in AchievementsScreen.render (it ends with LIGHTING on, COLOR_MATERIAL on, last glColor is the font's) that reaches the next frame's
+HUD / sky draws. Not reproduced; left. `stats_mobs` does not exist (1.6.4 has no mobs tab).
+Harness: `toast=<index>:<age>[:hint]` draws the toast with the clock pinned (`TOAST_NOW`, both sides); `screen=achievements|stats:<tab>`;
+`stats=<id>:<n>,...` PINS the shown statistics to those values at every tick (the original's startGame +1, login +1 and minutes-played ticks are
+overwritten: the Rust side starts from the values, the minutes row moves at most one tick between frames); `vignette=<any>` pins
+GameGui.vignetteBrightness to 0 at each frame start (it eases 1 % a frame, so the frame depends on the frame count); a screen scene clears the
+chat (commands' replies). Hotbar scenes over the forest world differ in the sky (`hotbar=` without a screen: the port's sky darker, original
+unchanged): a separate HUD / sky bug seen while bisecting, not fixed here (left).

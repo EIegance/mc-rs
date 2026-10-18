@@ -1,0 +1,13 @@
+# A2b: the statistics screen on the Items list (used, broken and crafted counts of the items; the default sort by item id)
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+screen=stats:items
+stats=16908545:124,16908548:88,16908564:37,16908585:9,16908652:15,16974081:3,16974100:1,16842810:1,16843009:2,16843028:4
+vignette=1

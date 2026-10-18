@@ -1,0 +1,13 @@
+# A2b: the statistics screen on the Blocks list (the blocks mined and used, merged as the original's MERGES table; sorted by id)
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+screen=stats:blocks
+stats=16777217:480,16777219:55,16777220:200,16777228:9,16777229:4,16777230:5,16777231:33,16777232:120,16777233:64,16777234:300,16777272:2,16908289:600,16908292:20,16908293:14,16908311:3
+vignette=1

@@ -537,6 +537,8 @@ pub struct StatsScreen {
     items: Option<ItemList>,
     blocks: Option<ItemList>,
     which: Which,
+    /// The list shown at `init` (`selectedStatsList = generalStats` unless a scene picks another one).
+    start: Which,
 }
 
 impl Default for StatsScreen {
@@ -547,7 +549,18 @@ impl Default for StatsScreen {
 
 impl StatsScreen {
     pub fn new() -> Self {
-        Self { base: Base::default(), title: "Select world".into(), general: ListWidget::new(0, 0, 0, 0, 10), items: None, blocks: None, which: Which::General }
+        Self { base: Base::default(), title: "Select world".into(), general: ListWidget::new(0, 0, 0, 0, 10), items: None, blocks: None, which: Which::General, start: Which::General }
+    }
+
+    /// The statistics screen that opens on the `general`, `blocks` or `items` list (a scene's `screen=stats:<tab>`).
+    pub fn with_tab(tab: &str) -> Self {
+        let mut s = Self::new();
+        s.start = match tab {
+            "blocks" => Which::Blocks,
+            "items" => Which::Items,
+            _ => Which::General,
+        };
+        s
     }
 
     /// `renderSlot(x, y, u, v)`: a square of the stats icons sheet.
@@ -702,7 +715,7 @@ impl Screen for StatsScreen {
         self.general = ListWidget::new(width, height, 32, height - 64, 10);
         self.items = Some(ItemList::build(stats, false, width, height));
         self.blocks = Some(ItemList::build(stats, true, width, height));
-        self.which = Which::General;
+        self.which = self.start;
         let t = |k: &str| ctx.lang.translate(k);
         self.base.buttons.push(Button::sized(0, width / 2 + 4, height - 28, 150, 20, &t("gui.done")));
         self.base.buttons.push(Button::sized(1, width / 2 - 154, height - 52, 100, 20, &t("stat.generalButton")));

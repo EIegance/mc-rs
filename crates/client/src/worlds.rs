@@ -207,6 +207,14 @@ pub struct SceneMoving {
 /// (checked, then the process exits).
 #[derive(Clone, Debug, Default)]
 pub struct SceneExtra {
+    /// `screen=achievements` | `screen=stats:<general|blocks|items>` (A2b): the GameMenu's statistics screen open over the world.
+    pub screen: Option<SceneScreen>,
+    /// `stats=<id>:<amount>,...` (A2b): `Minecraft.stats.increment` before the screen opens (the statistics it shows).
+    pub stats: Vec<(i32, i32)>,
+    /// `toast=<index>:<age>[:hint]` (A2b): the achievement toast of that index, `age` ms old, on the pinned clock.
+    pub toast: Option<(usize, i64, bool)>,
+    /// `vignette=<any>` (A2b): the vignette's brightness is 0 at the start of every frame (`GameGui.vignetteBrightness` eases per frame).
+    pub vignette_pin: bool,
     pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
@@ -254,6 +262,13 @@ pub struct SceneSign {
     pub row: i32,
     pub ticks: i32,
     pub mouse: (i32, i32),
+}
+
+/// A scene's statistics screen (see [`SceneExtra::screen`]): the achievements map, or the statistics list with that tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SceneScreen {
+    Achievements,
+    Stats(String),
 }
 
 /// A scene's open enchanting screen (see [`SceneExtra::ench`]).
