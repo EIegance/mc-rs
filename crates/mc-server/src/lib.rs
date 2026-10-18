@@ -228,6 +228,9 @@ pub struct OtherDimension {
     pub entity_map: tracker::EntityMap,
 }
 
+/// A transport's mid-tick flush of one player's outbox ([`Net::eager_flush`]).
+pub type EagerFlush = std::rc::Rc<dyn Fn(&mut Net, usize)>;
+
 /// The server's state (see the module comment).
 pub struct Net {
     /// `MinecraftServer.ticks`.
@@ -287,6 +290,11 @@ pub struct Net {
     pub track_connection_losses: bool,
     /// The integrated server's Open to LAN (`IntegratedServer.publish`): the listener and the pinger. Shared with the client's pipe handling.
     pub lan: Option<std::rc::Rc<std::cell::RefCell<lan::LanHost>>>,
+    /// Hands a player's outbox to the transport in the middle of a tick ([`Net::flush_now`]); set by the integrated server's pipe and the socket
+    /// listener, none in log mode. In vanilla a packet is on the connection's queue the moment `sendPacket` returns and the client's thread reads
+    /// it while the server thread goes on; here the outboxes are written once per tick, so a packet sent before something that takes long (the
+    /// dimension change: the portal search and the chunks it generates) would reach the client only after it.
+    pub eager_flush: Option<EagerFlush>,
     /// Commands (D208): `PlayerManager.ops` (lower-cased names), the permission level operators have
     /// (`op-permission-level`), whether this is a dedicated server (else an integrated one), `isSingleplayer()`, the world's
     /// `allowCommands` (cheats), the integrated server's user, `PlayerManager.allowCommands`.
@@ -414,6 +422,7 @@ impl Net {
             ping_update_time: 0,
             keep_bytes_up_to: 300,
             net_mode: false,
+            eager_flush: None,
             arbitrary_attr_hashes: false,
             departed: Vec::new(),
             log_tick: None,
@@ -599,6 +608,20 @@ impl Net {
         }
         let keep = o.buf.len() <= self.keep_bytes_up_to;
         p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+    }
+
+    /// What the packets sent so far to player `idx` are doing on the wire when the tick is not over: they go to the transport now (see
+    /// [`Net::eager_flush`]), with the compression of any deferred chunk packet before them finished first, so the outbox holds whole
+    /// packets only. Nothing with no transport set (log mode: the oracle tests; a test may set one to see when the call comes), or for a
+    /// player whose connection was closed (its outbox is cut at `closed_at`).
+    pub(crate) fn flush_now(&mut self, idx: usize) {
+        let Some(f) = self.eager_flush.clone() else { return };
+        if self.players[idx].closed_at.is_some() || self.players[idx].disconnected {
+            return;
+        }
+        #[cfg(feature = "perf-layer")]
+        self.resolve_deferred();
+        f(self, idx);
     }
 
     /// `ServerPlayNetworkHandler.sendPacket` of a chat packet: dropped when the player hides chat (2), and for a

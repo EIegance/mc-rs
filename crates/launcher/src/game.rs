@@ -204,6 +204,11 @@ impl Layout {
             if settings.ctrl_sprint {
                 cmd.arg("--ctrl-sprint");
             }
+            // instant dimension travel (not vanilla; ON unless the checkbox says vanilla): the variable always, the flag only when off
+            cmd.env("MC_INSTANT_TRAVEL", if settings.instant_dimension_travel { "1" } else { "0" });
+            if !settings.instant_dimension_travel {
+                cmd.arg("--vanilla-dimension-screen");
+            }
             // the entity render distance (not vanilla above 100 %): the flag and the variable, always set (100 % = vanilla)
             let factor = entity_distance_factor(settings.entity_distance_percent);
             cmd.args(["--entity-distance", &factor]).env("MC_ENTITY_DISTANCE", &factor);
@@ -404,6 +409,10 @@ pub struct Settings {
     /// The Rust client's Ctrl sprint (`--ctrl-sprint`, `MC_CTRL_SPRINT=1`): holding Left Ctrl while moving forward sprints, besides
     /// vanilla's double tap of forward. Not vanilla; off by default.
     pub ctrl_sprint: bool,
+    /// The Rust client's instant dimension travel (`MC_INSTANT_TRAVEL`, `--vanilla-dimension-screen` when off): no "Downloading terrain" screen
+    /// on a dimension change (the Nether, the End, the exit of the End); the new dimension is drawn at once as its chunks arrive. Not vanilla;
+    /// on by default. Off is vanilla's screen.
+    pub instant_dimension_travel: bool,
     /// The Rust client's entity render distance as a percentage of vanilla's (`--entity-distance`, `MC_ENTITY_DISTANCE`):
     /// 100 = vanilla (the default), up to 400. Not vanilla above 100. The original draws a dropped item only within 16
     /// blocks and a pig within 58; this stretches every such limit (and the block entities').
@@ -464,6 +473,7 @@ impl Default for Settings {
             perf_layer: true,
             uncapped_fps: false,
             ctrl_sprint: false,
+            instant_dimension_travel: true,
             entity_distance_percent: 100,
             occlusion_culling: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
@@ -673,6 +683,27 @@ mod tests {
         let s = Settings { share_skin: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.share_skin);
+    }
+
+    /// P7-1: instant dimension travel is on by default (also for a launcher.json from before the setting) and reaches the Rust client as the
+    /// variable (always set) and the flag `--vanilla-dimension-screen` (only when off); the Java builds know no such flag.
+    #[test]
+    fn instant_dimension_travel_is_on_by_default_and_reaches_the_rust_client() {
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.instant_dimension_travel && Settings::default().instant_dimension_travel);
+        let layout = scratch_layout("instant-travel");
+        for (on, want) in [(true, "1"), (false, "0")] {
+            let settings = Settings { instant_dimension_travel: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(env_of(&cmd, "MC_INSTANT_TRAVEL"), vec![Some(std::ffi::OsString::from(want))]);
+            assert_eq!(args_of(&cmd).iter().any(|a| a == "--vanilla-dimension-screen"), !on, "the flag only when off");
+            let java = layout.client_command(Build::Original, &settings, None, None).expect("java command");
+            assert!(!args_of(&java).iter().any(|a| a == "--vanilla-dimension-screen"));
+        }
+        let _ = std::fs::remove_dir_all(&layout.root);
+        let s = Settings { instant_dimension_travel: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.instant_dimension_travel);
     }
 
     #[test]

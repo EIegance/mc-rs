@@ -1,7 +1,7 @@
 //! The sockets: the handshake / key exchange / login of `ServerLoginNetworkHandler` and the framing and AES/CFB8 of
 //! `RemoteConnection`, so the original client can join this server. Non-blocking; polled once per server tick.
 
-use crate::Server;
+use crate::{Net, Server};
 use mc_net::packets::{ClientReply, Key, PingHost};
 use mc_net::packets_gen::{ClientStatus, Disconnect, Handshake};
 use mc_net::{In, JString, NetError, Out, Packet};
@@ -189,6 +189,14 @@ impl Listener {
         self.reap(server);
     }
 
+    /// Writes what the player on connection `conn` was sent so far (the mid-tick flush, [`Net::flush_now`]); the other connections and the
+    /// ones that ended wait for the tick's [`Listener::flush`].
+    pub fn flush_player(&mut self, net: &mut Net, conn: u32) {
+        for c in self.conns.iter_mut().filter(|c| c.player == Some(conn)) {
+            Self::write_out_net(c, net);
+        }
+    }
+
     /// The connections that ended: a player still in the game is let go of (`onDisconnect`).
     fn reap(&mut self, server: &mut Server) {
         let mut conns = std::mem::take(&mut self.conns);
@@ -314,8 +322,12 @@ impl Listener {
 
     /// The outbox of the connection's player (or, for one the server let go of, its last packets and the close) into the socket.
     fn write_out(c: &mut Conn, server: &mut Server) {
+        Self::write_out_net(c, server.net());
+    }
+
+    /// [`Listener::write_out`] on the server's state: the mid-tick flush of [`Net::flush_now`] has no `Server`, only the `Net`.
+    fn write_out_net(c: &mut Conn, net: &mut Net) {
         if let Some(eid) = c.player {
-            let net = server.net();
             let out = if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
                 std::mem::take(&mut p.outbox)
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {

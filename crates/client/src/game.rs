@@ -1049,9 +1049,12 @@ impl Game {
             }
             // (the integrated server's game behind a pausing screen: `ClientWorld.tick` - the connection, the entities - is
             // `if (!paused)`; the server thread does not tick either)
-            if !paused {
+            // (instant travel, not vanilla: a dimension change without the downloading screen waits for its first position packet the way the
+            // screen's tick would: the connection only)
+            let waiting = self.remote.as_ref().is_some_and(|r| crate::instant_travel::holds_body(crate::instant_travel::enabled(), r.travelling, r.started));
+            if !paused && !waiting {
                 self.tick_remote(ctx, playing, &keys);
-            } else if self.downloading_screen {
+            } else if self.downloading_screen || waiting {
                 self.tick_remote_network(ctx);
             }
             return;

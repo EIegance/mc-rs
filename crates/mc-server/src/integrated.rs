@@ -354,6 +354,24 @@ impl Link {
             net.players[idx].ip = Some("127.0.0.1".to_string());
             net.players[idx].memory = true;
             self.conn = Some(net.players[idx].conn);
+            // `LocalConnection.send` puts a packet on the client's queue at once: a packet sent early in a long tick (the dimension change)
+            // goes into the pipe at once (`Net::flush_now`); the LAN players' sockets get theirs the same way
+            let (pipe, owner) = (self.pipe.clone(), net.players[idx].conn);
+            net.eager_flush = Some(std::rc::Rc::new(move |net, i| {
+                let conn = net.players[i].conn;
+                if conn == owner {
+                    let out = std::mem::take(&mut net.players[i].outbox);
+                    if !out.is_empty() {
+                        pipe.push_to_client(out);
+                    }
+                } else if let Some(lan) = net.lan.clone() {
+                    if let Ok(mut l) = lan.try_borrow_mut() {
+                        if let Some(listener) = l.listener.as_mut() {
+                            listener.flush_player(net, conn);
+                        }
+                    }
+                }
+            }));
             self.buf.clear();
         }
         // `ListenThread.tick()` of a published game: the pending connections' login, the sockets' players' packets (queued for this tick)
@@ -1414,6 +1432,34 @@ mod tests {
         s.step();
         assert_eq!(slot_of(&mut s, eid), 1);
         assert!(s.host.server.net().players[0].incoming.is_empty(), "2501 packets are one tick's");
+    }
+
+    #[test]
+    fn a_mid_tick_flush_puts_the_owners_packets_in_the_pipe_at_once_and_the_tick_end_sends_the_rest() {
+        // P7-1: `LocalConnection.send` is on the client's queue the moment it returns; `Net::flush_now` (the dimension change, after the Respawn
+        // packet) hands the outbox to the pipe in the middle of the tick, the tick's end then flushes only what was sent after it
+        let tmp = Temp::new("mid-tick");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        s.step();
+        pipe.recv_all();
+        let net = s.host.server.net();
+        assert!(net.eager_flush.is_some(), "the owner's login installs the pipe as the transport");
+        let idx = net.players.iter().position(|p| p.name == "steve").expect("steve");
+        let tick = net.ticks;
+        net.send(idx, tick, &mc_net::packets_gen::SelectSlot { slot: 3 });
+        assert!(pipe.recv_all().is_empty(), "nothing in the pipe before the flush");
+        net.flush_now(idx);
+        assert!(net.players[idx].outbox.is_empty(), "the outbox was handed over");
+        let mut buf: Vec<u8> = pipe.recv_all().concat();
+        let ids: Vec<u8> = split_packets(&mut buf).expect("whole packets").iter().map(|p| p[0]).collect();
+        assert_eq!(ids, vec![16], "the packet sent before the flush is in the pipe");
+        net.send(idx, tick, &mc_net::packets_gen::SelectSlot { slot: 4 });
+        let IntegratedServer { host, link, .. } = &mut s;
+        link.flush(&mut host.server);
+        let mut buf: Vec<u8> = pipe.recv_all().concat();
+        assert_eq!(split_packets(&mut buf).expect("whole packets").len(), 1, "the tick's end sends what came after");
     }
 
     #[test]
