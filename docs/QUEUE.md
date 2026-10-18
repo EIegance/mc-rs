@@ -122,7 +122,7 @@ Build used is unknown: items marked (recheck) were fixed today before or during 
 | 1.4 | landed 6ed310f. M | Sonnet, Opus checks probe | spec 3.4 |
 | 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
 | 2 | PARKED (user 2026-10-18: stats / achievements and client perf first); spec docs/decisions/pending/item2-renderer-seam.md (slices S0-S6, V0-V4). Was: Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
-| 3 | Mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
+| 3 | Mod / extension system: DESIGN scheduled 2026-10-18 ~10:10 UTC (Opus architect, brief docs/decisions/pending/item3-mod-system-brief.md); was: mod-loader seams: named ids, height constant, entity extension point | L | Opus | REVIEW item 10 |
 | 5 | Item sprites from the atlas for GUI items, particles, vehicles, potions, fireballs | S | Sonnet | decisions pending/scene-pixels.md |
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
