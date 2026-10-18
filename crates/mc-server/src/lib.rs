@@ -1468,6 +1468,13 @@ impl Server {
         }
     }
 
+    /// `ServerPlayNetworkHandler.disconnect(reason)` for the player of connection number `conn` (a packet the game has no handler for).
+    pub fn disconnect_conn(&mut self, conn: u32, reason: &str) {
+        let Some(idx) = self.net().players.iter().position(|p| p.conn == conn) else { return };
+        let dim = self.net().players[idx].dim;
+        self.with_net_in(dim, |net, world| net.disconnect(world, idx, reason));
+    }
+
     /// `PlayerManager.onServerClosed`: every player is disconnected with `reason` (`ServerPlayNetworkHandler.disconnect`: the
     /// reason packet, the player leaves and is saved). The packets stay in the departed players' outboxes.
     pub fn close_connections(&mut self, reason: &str) {

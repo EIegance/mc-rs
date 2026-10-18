@@ -9,6 +9,7 @@ use rsa::pkcs8::EncodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
 use mc_net::cfb8::Cfb8;
@@ -39,6 +40,14 @@ struct Conn {
     /// The player's connection number once logged in.
     player: Option<u32>,
     unported_seen: std::collections::BTreeSet<u8>,
+    /// When bytes last arrived (`RemoteConnection`'s read timeout is 30 s; a ping packet that stops in the middle is given up after 1.5 s).
+    last_data: Instant,
+    /// The server tick whose login tick this connection has had (`ListenThread.tick` runs once per server tick; the sockets are polled
+    /// before and after it).
+    counted_tick: i32,
+    /// When a connection that was closed from our side (`RemoteConnection.close()`) is dropped for good: two seconds after the close,
+    /// unless the client has gone by then (what was queued is written meanwhile; the reader reads no more).
+    close_at: Option<Instant>,
 }
 
 pub struct Listener {
@@ -47,6 +56,8 @@ pub struct Listener {
     key: RsaPrivateKey,
     public_der: Vec<u8>,
     pub motd: String,
+    /// Count a login tick on every poll instead of once per server tick (a test that polls without ticking the server).
+    pub count_every_poll: bool,
 }
 
 fn frame(p: &dyn Packet) -> Vec<u8> {
@@ -71,6 +82,25 @@ pub fn is_queued(id: u8) -> bool {
     crate::handler::HANDLED_IDS.contains(&id)
 }
 
+/// The ids a client may send (`Packet.register(id, s2c, c2s, ..)` with `c2s`): any other id is "Bad packet id", an exception of the reader.
+const C2S: [u8; 30] = [0, 1, 2, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 106, 107, 108, 130, 202, 203, 204, 205, 250, 252, 254, 255];
+
+/// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
+pub fn strip_formatting(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\u{a7}' && i + 1 < chars.len() && matches!(chars[i + 1].to_ascii_lowercase(), '0'..='9' | 'a'..='f' | 'k'..='o' | 'r') {
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn who(c: &Conn) -> &str {
     c.name.as_deref().unwrap_or(&c.addr)
 }
@@ -81,7 +111,12 @@ impl Listener {
         listener.set_nonblocking(true)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
-        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string() })
+        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false })
+    }
+
+    /// The port the listener is bound to (the one the OS gave for port 0).
+    pub fn local_port(&self) -> u16 {
+        self.listener.local_addr().map_or(0, |a| a.port())
     }
 
     fn send(c: &mut Conn, p: &dyn Packet) {
@@ -130,6 +165,9 @@ impl Listener {
                 close_after_flush: false,
                 player: None,
                 unported_seen: Default::default(),
+                last_data: Instant::now(),
+                counted_tick: -1,
+                close_at: None,
             });
         }
         let mut conns = std::mem::take(&mut self.conns);
@@ -169,6 +207,13 @@ impl Listener {
         self.conns = conns;
     }
 
+    /// The reader of `RemoteConnection` met an exception (a bad packet id, a string too long, a read timeout ...): the connection is closed
+    /// at once, with no packet to the client.
+    fn fail(c: &mut Conn, why: &str) {
+        eprintln!("{} lost connection: Internal exception: {why}", who(c));
+        c.state = State::Closed;
+    }
+
     fn service(&self, c: &mut Conn, server: &mut Server, next_tick: i32) {
         let mut buf = [0u8; 8192];
         loop {
@@ -179,6 +224,7 @@ impl Listener {
                     return;
                 }
                 Ok(n) => {
+                    c.last_data = Instant::now();
                     let mut chunk = buf[..n].to_vec();
                     if let Some(d) = &mut c.dec {
                         d.decrypt(&mut chunk);
@@ -193,21 +239,31 @@ impl Listener {
                 }
             }
         }
+        // (`socket.setSoTimeout(30000)`: a connection that sends nothing for 30 s is dropped)
+        if c.last_data.elapsed() > Duration::from_secs(30) && !c.close_after_flush {
+            Self::fail(c, "java.net.SocketTimeoutException: Read timed out");
+            return;
+        }
         while !c.rbuf.is_empty() && !c.close_after_flush && c.state != State::Closed {
             let id = c.rbuf[0];
-            // (the original's reader blocks for the rest of a ping that arrived in pieces; it answers after the read timeout)
-            if id == 254 && c.ticks <= 600 && !ping_complete(&c.rbuf[1..]) {
+            // (the original's reader blocks for the rest of a ping that arrived in pieces, 1.5 s at most (`setSoTimeout(1500)`), then
+            // reads what it has: `PingHostPacket.read` swallows the failure)
+            if id == 254 && !ping_complete(&c.rbuf[1..]) && c.last_data.elapsed() < Duration::from_millis(1500) {
+                break;
+            }
+            if !C2S.contains(&id) {
+                Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
                 break;
             }
             let Some(mut p) = mc_net::create(id) else {
-                Self::disconnect(c, "Bad packet id");
+                Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
                 break;
             };
             let mut r = In::new(&c.rbuf[1..]);
             match p.read(&mut r) {
                 Err(NetError::Eof) => break,
-                Err(_) => {
-                    Self::disconnect(c, "Protocol error");
+                Err(e) => {
+                    Self::fail(c, &format!("{e:?}"));
                     break;
                 }
                 Ok(()) => {}
@@ -217,13 +273,26 @@ impl Listener {
             c.rbuf.drain(..used);
             self.handle(c, server, next_tick, id, &raw);
         }
-        if c.state == State::Login {
-            c.ticks += 1;
+        // (a handler that disconnected is off the listener's list: it is not ticked again)
+        if c.state == State::Login && !c.close_after_flush {
+            // (`ListenThread.tick`: once per server tick)
+            let tick_now = server.net().ticks;
+            let first = self.count_every_poll || tick_now != c.counted_tick;
+            c.counted_tick = tick_now;
+            if first {
+                c.ticks += 1;
+            }
             if c.accepted && !c.close_after_flush {
                 c.accepted = false;
-                let name = c.name.clone().unwrap_or_default();
                 let net = server.net();
                 let ip = c.addr.rsplit_once(':').map_or(c.addr.clone(), |(h, _)| h.to_string());
+                let Some(name) = c.name.clone() else {
+                    // a client status before any handshake: `canLogin(address, null)` throws, `ListenThread.tick` disconnects
+                    eprintln!("Failed to handle packet for {}: java.lang.NullPointerException", c.addr);
+                    Self::disconnect(c, "Internal server error");
+                    Self::write_out(c, server);
+                    return;
+                };
                 if let Some(reason) = net.can_login(&ip, &name) {
                     Self::disconnect(c, &reason);
                 } else {
@@ -236,7 +305,7 @@ impl Listener {
                     c.player = Some(server.net().players[idx].conn);
                     c.state = State::Play;
                 }
-            } else if c.ticks > 600 {
+            } else if c.ticks > 600 && first {
                 Self::disconnect(c, "Took too long to log in");
             }
         }
@@ -276,7 +345,13 @@ impl Listener {
             }
         }
         if c.close_after_flush && c.wbuf.is_empty() {
-            c.state = State::Closed;
+            // (`close()`: the writer sends the queue, and `disconnect("disconnect.closed")` follows 2 s later if the socket is still open)
+            let now = Instant::now();
+            match c.close_at {
+                None => c.close_at = Some(now + Duration::from_secs(2)),
+                Some(t) if now >= t => c.state = State::Closed,
+                Some(_) => {}
+            }
         }
     }
 
@@ -294,6 +369,14 @@ impl Listener {
                     eprintln!("{} left the game", who(c));
                     c.state = State::Closed;
                 }
+                // (`handlePlayerRespawn` does nothing)
+                9 => {}
+                // the packets of the login (and a ping) have no handler in the game: `handleUnknownPacket` kicks
+                1 | 2 | 252 | 254 => {
+                    if let Some(eid) = c.player {
+                        server.disconnect_conn(eid, "Protocol error, unexpected packet");
+                    }
+                }
                 other => {
                     if c.unported_seen.insert(other) {
                         eprintln!("(ignoring packet {other} from {}: handling it is not ported)", who(c));
@@ -308,7 +391,7 @@ impl Listener {
                     }
                     let name = h.username.to_string();
                     c.name = Some(name.clone());
-                    if name.contains('\u{a7}') {
+                    if name != strip_formatting(&name) {
                         return Self::disconnect(c, "Invalid username!");
                     }
                     if h.version != 78 {
@@ -321,23 +404,27 @@ impl Listener {
                 }
                 252 => {
                     let r: ClientReply = parse(raw);
-                    let secret = self.key.decrypt(Pkcs1v15Encrypt, &r.reply);
-                    let nonce = self.key.decrypt(Pkcs1v15Encrypt, &r.nonce);
-                    match (secret, nonce) {
-                        (Ok(s), Ok(n)) if s.len() == 16 => {
-                            if n != c.nonce {
-                                return Self::disconnect(c, "Invalid client reply");
-                            }
-                            // the empty reply goes out in the clear, then both directions are encrypted (what follows in
-                            // the read buffer was read in the clear: it is decrypted now)
-                            Self::send(c, &ClientReply::default());
-                            c.enc = Some(Cfb8::new(&s));
-                            let mut d = Cfb8::new(&s);
-                            d.decrypt(&mut c.rbuf);
-                            c.dec = Some(d);
-                        }
-                        _ => Self::disconnect(c, "Invalid client reply"),
+                    // (the reader thread decrypts the secret as the packet comes in: a block that is no RSA block, or a secret that is no
+                    // AES key, is an exception that closes the connection)
+                    let secret = match self.key.decrypt(Pkcs1v15Encrypt, &r.reply) {
+                        Ok(s) if s.len() == 16 => s,
+                        _ => return Self::fail(c, "javax.crypto.BadPaddingException"),
+                    };
+                    // (the handler then reads the nonce: an exception there is the listener's "Internal server error")
+                    let Ok(n) = self.key.decrypt(Pkcs1v15Encrypt, &r.nonce) else {
+                        eprintln!("Failed to handle packet for {}: javax.crypto.BadPaddingException", who(c));
+                        return Self::disconnect(c, "Internal server error");
+                    };
+                    if n != c.nonce {
+                        return Self::disconnect(c, "Invalid client reply");
                     }
+                    // the empty reply goes out in the clear, then both directions are encrypted (what follows in the read buffer was read
+                    // in the clear: it is decrypted now)
+                    Self::send(c, &ClientReply::default());
+                    c.enc = Some(Cfb8::new(&secret));
+                    let mut d = Cfb8::new(&secret);
+                    d.decrypt(&mut c.rbuf);
+                    c.dec = Some(d);
                 }
                 205 => {
                     let s: ClientStatus = parse(raw);
@@ -365,8 +452,9 @@ impl Listener {
                     Self::send(c, &Disconnect { reason: JString::from(reply.as_str()) });
                     c.close_after_flush = true;
                 }
-                // the client's settings and plugin messages before it is in the game
-                204 | 250 => {}
+                // `handleLogin` does nothing; so do the default `handleMenuClickButton` and `handleCustomPayload`
+                1 | 108 | 250 => {}
+                // everything else: `handleUnknownPacket`
                 _ => Self::disconnect(c, "Protocol error"),
             },
             State::Closed => {}
