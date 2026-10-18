@@ -77,6 +77,7 @@ options, a fix that changes the look, a default value):
   the default of the oracle, screens and tests. The coordinator flips the default of the personal builds once VK7 passes the look gate.
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
   fishing-rod fix (assumed on in Vulkan).
+- **Q3 answered (user 2026-10-18):** the client relight works with BOTH renderers (GL and Vulkan), as a launcher option (`client_relight`, default off: vanilla look; the GL scene gate runs with it off).
 - **Q3** (VK0): the client relight (Starlight concept) fixes dark patches by changing the light that is drawn. When you switch it on,
   should it also work with the GL renderer, or Vulkan only? (Working default: an option for both renderers, off; GL scenes are gated
   with it off.)
@@ -212,7 +213,7 @@ and falls back on baseline hardware.
 |---|---|---|---|
 | `renderer` | `gl`, `vulkan` | VK5 | - |
 | `particle_culling` | `on` (pixel-identical), `off` | VK1 | both |
-| `client_relight` | `off`, `on` | VK-L | Vulkan (GL too if Q3 says so) |
+| `client_relight` | `off`, `on` | VK-L | both renderers (Q3, user 2026-10-18) |
 | `rod_fix` | `off` in GL, `on` in Vulkan (Q2) | VK-R | both |
 | `fog_scale`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` | vanilla | VK-D | both |
 | `particle_amount_<kind>` (0..100 %), `potion_particles`, `far_block_particles` | 100, on, on | VK-P | both |
