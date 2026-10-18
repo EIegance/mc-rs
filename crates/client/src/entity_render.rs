@@ -6,6 +6,10 @@
 //!
 //! Differences from the original (no lightmap texture unit here): the light at the entity scales the vertex colour;
 //! "full bright" layers (spider and enderman eyes) switch the lighting off.
+//!
+//! Extending (mod system, planned, item 3): a mod entity registers its own renderer, drawn through `rd::` (item 2),
+//! with the same interpolation and lighting inputs the vanilla renderers here get. The vanilla renderers are not
+//! changed for mods.
 
 use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};

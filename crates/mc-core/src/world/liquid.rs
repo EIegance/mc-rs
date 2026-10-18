@@ -292,6 +292,10 @@ impl World {
 
     /// `Block.BY_ID[id].tick(world, x, y, z, random)`. `random` is the caller's `Random`, or `None` for
     /// `World.random` (immediate ticks).
+    ///
+    /// The `match` on the id stands for vanilla's virtual call. Mod blocks (planned, item 3) are dispatched in the last
+    /// arm, before the "not ported" panic, so the vanilla arms stay as they are; a mod block's default tick is
+    /// `Block.tick`, which does nothing.
     pub fn tick_block(&mut self, id: i32, x: i32, y: i32, z: i32, random: Option<&JavaRandom>) {
         match id {
             8 | 10 => self.flowing_liquid_tick(id, x, y, z, random),

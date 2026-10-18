@@ -7,6 +7,12 @@
 //!
 //! Float/double promotion follows the Java expressions exactly: `f32` where Java computes in `float`,
 //! widening to `f64` at the same point Java does.
+//!
+//! Extending (mod system, planned, item 3): a mod replaces or wraps the terrain of a dimension through the
+//! `core:worldgen.<dim>` slot. `generate` is a pure function of the seed, the generator type and the chunk position,
+//! which is what lets the perf layer run it ahead (`perf/terrain.rs`); a replacement that is pure too keeps that. It
+//! also has to say what it leaves in the generator `Random`, because population reads that state. Structure scans and
+//! population stay on the tick thread in vanilla order.
 
 // `!(x < a)` is kept as written: unlike `x >= a` it is true for NaN, as in the original.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

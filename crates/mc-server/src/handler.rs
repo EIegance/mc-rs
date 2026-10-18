@@ -1,5 +1,10 @@
 //! `ServerPlayNetworkHandler`: the packets a client sends, handled as the original does, and
 //! `ServerPlayerEntity.tickPlayer`.
+//!
+//! Extending (mod system, planned, item 3): mod events (chat, commands, block and entity interactions) hook in after
+//! vanilla's validation of a packet and before its effect, at the point the event's documentation names, so a refused
+//! packet is refused exactly as vanilla refuses it. Mod payloads arrive on the one `MCRS|Mod` channel (see
+//! `mc_net::skin_channel` for the pattern); any other unknown channel stays ignored, as `handleCustomPayload` ignores it.
 
 use crate::Net;
 use mc_core::entity::{Entity, PlayerEntity};

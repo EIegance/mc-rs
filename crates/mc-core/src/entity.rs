@@ -3,6 +3,11 @@
 //!
 //! Java's float and double fields are kept as such: `width` / `height` / `eyeHeight` are `f32` and enter the
 //! double positions through promotion exactly where vanilla's expressions promote them.
+//!
+//! Extending (mod system, planned, item 3): [`Entity`] is closed on purpose, because every variant is a ported vanilla
+//! class. Mods will get one variant holding a trait object, which vanilla code never builds. Data a mod attaches to a
+//! vanilla entity goes in an optional extension field that is `None` for every vanilla entity, so ticking, saving and
+//! tracking without mods stay as they are.
 
 // Box's tests are kept in vanilla's form: `!(a <= b)` is not `a > b` once a NaN gets in.
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::if_same_then_else)]
@@ -1066,6 +1071,10 @@ impl HangingEntity {
 }
 
 /// The entities the port ticks.
+///
+/// Each variant is a vanilla class or a family of them: the path-finding mobs share [`PathMob`], told apart by
+/// [`MobKind`], and `Thrown` / `Fireball` cover several projectile classes. The world ticks a clone and stores it back,
+/// so a variant's state must be `Clone`; a mod entity (planned) follows the same rule.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Entity {

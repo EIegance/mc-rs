@@ -11,6 +11,9 @@
 //! - client -> server `MCRS|Skin`: `[VERSION][RGBA 64x32]`, the sender's own skin.
 //! - server -> client `MCRS|Skin`: `[VERSION][name length][name UTF-8][RGBA 64x32]`, the skin of the named player, relayed to every
 //!   registered client and sent to a client at its registration for the players already there.
+//!
+//! This is the pattern the mod channel follows (planned, item 3): one channel, `MCRS|Mod`, announced with `REGISTER`
+//! and sent only to clients that announced it, with mod sub-channels multiplexed inside it. Vanilla peers never see it.
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).
 pub const CHANNEL: &str = "MCRS|Skin";

@@ -10,6 +10,11 @@
 //! Not modelled: mob spawning (the oracle turns it off), chunk unloading (nothing is queued), the player chunk map,
 //! portal cleanup. Block events (pistons) run at the end of the
 //! tick (`world::pistons`). Entities are not ticked here (vanilla ticks them separately).
+//!
+//! Extending (mod system, planned, item 3): mod tick events run at fixed points of this order, on the tick thread,
+//! after the vanilla step they follow; with no mod active they are a skipped branch. A mod must not draw from
+//! `World.random` here unless it means to change what vanilla draws next: every later random tick, weather roll and
+//! scheduled tick would shift.
 
 use super::*;
 use crate::entity::Entity;
