@@ -177,6 +177,9 @@ impl Layout {
             if let Some(p) = crate::profiles::asset_path(&run, &settings.username, crate::profiles::Asset::Cape) {
                 cmd.arg("--cape").arg(p);
             }
+            if !settings.share_skin {
+                cmd.arg("--no-share-skin");
+            }
             if let Some(name) = &settings.texture_pack {
                 let p = crate::packs::installed_path(&run, name);
                 if !p.exists() {
@@ -408,6 +411,9 @@ pub struct Settings {
     /// looking-direction-first like the original's (`DirtyChunkSorter`); true = "fastest": each section is meshed as its chunk arrives, which
     /// shows the server's square spiral as strips. Only matters with the performance layer on. The picture once filled is the same.
     pub fast_chunk_fill: bool,
+    /// K1: share the profile's skin with the other Rust players of a server (`MCRS|Skin`, an extension; 1.6.4 shows an offline name's skin to
+    /// nobody). On by default; off passes `--no-share-skin` to the Rust client. Only the skin of a profile that has one is ever sent.
+    pub share_skin: bool,
 }
 
 /// The accepted simulation distances, and vanilla's.
@@ -447,6 +453,7 @@ impl Default for Settings {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             fast_chunk_fill: false,
+            share_skin: true,
         }
     }
 }
@@ -630,6 +637,25 @@ mod tests {
             assert_eq!(args_of(&cmd).iter().any(|a| a == "--ctrl-sprint"), on, "the flag only when on");
         }
         let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    /// K1: the skin is shared with the other Rust players unless the launcher's toggle is off (`--no-share-skin`); the Java builds know no such flag.
+    #[test]
+    fn the_skin_is_shared_by_default_and_the_toggle_reaches_the_rust_client() {
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.share_skin && Settings::default().share_skin, "a launcher.json from before the setting shares");
+        let layout = scratch_layout("share-skin");
+        for (on, flag) in [(true, false), (false, true)] {
+            let settings = Settings { share_skin: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(args_of(&cmd).iter().any(|a| a == "--no-share-skin"), flag, "share_skin {on}");
+            let java = layout.client_command(Build::Original, &settings, None, None).expect("java command");
+            assert!(!args_of(&java).iter().any(|a| a == "--no-share-skin"));
+        }
+        let _ = std::fs::remove_dir_all(&layout.root);
+        let s = Settings { share_skin: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.share_skin);
     }
 
     #[test]

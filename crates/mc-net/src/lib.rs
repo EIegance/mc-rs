@@ -15,6 +15,7 @@ pub mod cfb8;
 pub mod packets;
 pub mod packets_gen;
 mod registry;
+pub mod skin_channel;
 
 pub use registry::create;
 

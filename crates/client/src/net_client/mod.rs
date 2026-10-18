@@ -42,6 +42,8 @@ pub struct Settings {
     pub chat_colors: bool,
     pub difficulty: i32,
     pub show_cape: bool,
+    /// The skin to share with the other Rust players (`MCRS|Skin`: the 64x32 RGBA sheet); None shares nothing.
+    pub skin: Option<Vec<u8>>,
 }
 
 /// How a connection ended, as `DisconnectedScreen` shows it.
@@ -154,6 +156,8 @@ pub enum Event {
     Attach { rider: i32, vehicle: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
+    /// The skin of another player, relayed by the server (`MCRS|Skin`, an extension): the name and the 64x32 RGBA sheet.
+    Skin { name: String, rgba: Vec<u8> },
     /// `handleCustomPayload` of `MC|TrList`: the trade offers of the window (`TradeOffers.deserialize`).
     Trades { window: i32, offers: Vec<mc_core::village::TradeOffer> },
     /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
@@ -247,6 +251,9 @@ pub struct Remote {
     world_switch: bool,
     /// `ClientNetworkHandler.random`: scatters the particles of packet 63.
     random: mc_jvm::JavaRandom,
+    /// The tests' vanilla client: it never announces the skin channel.
+    #[cfg(test)]
+    vanilla: bool,
 }
 
 /// `TradeOffers.deserialize` after the window id: a count, then per offer the payment, the result, an optional second payment
@@ -316,6 +323,8 @@ impl Remote {
             dimension: 0,
             world_switch: false,
             random: mc_jvm::JavaRandom::new(crate::clock_seed()),
+            #[cfg(test)]
+            vanilla: false,
         }
     }
 
@@ -424,6 +433,8 @@ impl Remote {
                         showCape: s.show_cape,
                     });
                     self.conn.send(&CustomPayload { channel: JString::from("MC|Brand"), size: 7, data: Some(b"vanilla".to_vec()) });
+                    // the Rust port's skin channel (extension): announce it, then share our skin; a vanilla server ignores both messages
+                    self.register_skin_channel(s.skin.as_deref());
                     self.conn.flush();
                     return Ok(Some(info));
                 }
@@ -439,6 +450,22 @@ impl Remote {
             return Err(Failure::from_closed(&r));
         }
         Ok(None)
+    }
+
+    /// `REGISTER` for `MCRS|Skin`, then the upload of our skin sheet when we share one.
+    fn register_skin_channel(&mut self, skin: Option<&[u8]>) {
+        // (the tests' vanilla-like client skips the announcement but still uploads: the server must drop that)
+        #[cfg(test)]
+        let announce = !self.vanilla;
+        #[cfg(not(test))]
+        let announce = true;
+        if announce {
+            let data = mc_net::skin_channel::register_payload();
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
+        }
+        if let Some(Ok(data)) = skin.map(mc_net::skin_channel::encode_upload) {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
     }
 
     fn keepalive(&mut self, raw: &Raw) {
@@ -839,6 +866,13 @@ impl Remote {
             250 => {
                 // handleCustomPayload: `MC|TrList` hands the trader screen its offers; `MC|Brand` is the server's name (not shown)
                 let p: mc_net::packets::CustomPayload = raw.parse();
+                if p.channel.to_string() == mc_net::skin_channel::CHANNEL {
+                    // a relayed skin (only sent to a client that registered the channel); anything malformed is dropped
+                    match p.data.as_deref().map(mc_net::skin_channel::decode_relay) {
+                        Some(Ok((name, rgba))) => ev.push(Event::Skin { name, rgba }),
+                        other => self.note(format!("{}: refused {:?}", mc_net::skin_channel::CHANNEL, other.map(|r| r.err()))),
+                    }
+                }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
                     match parse_offers(&mut mc_net::In::new(&data)) {
@@ -1234,7 +1268,7 @@ mod tests {
     // ---- the integrated server's local connection (`Remote::local`, `Connection::memory`)
 
     fn settings() -> Settings {
-        Settings { language: "en_US".into(), view_distance: 3, chat_visibility: 0, chat_colors: true, difficulty: 2, show_cape: true }
+        Settings { language: "en_US".into(), view_distance: 3, chat_visibility: 0, chat_colors: true, difficulty: 2, show_cape: true, skin: None }
     }
 
     fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
@@ -1317,6 +1351,85 @@ mod tests {
         }
         handle.join().expect("the server thread ends cleanly");
         assert!(tmp.path().join("world").join("players").join("McLocal.dat").exists(), "the player was saved as the server stopped");
+    }
+
+    /// K1: the skins of two Rust players cross a published game. The owner (memory pipe) uploads at its login; the guest (socket) joins
+    /// later and is sent the owner's skin when it registers; the owner then receives the guest's. A vanilla-like guest (it never sends
+    /// `REGISTER`) gets nothing, and what it uploads is dropped.
+    #[test]
+    fn a_published_game_relays_the_skins_to_the_rust_clients_that_registered() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        use std::time::{Duration, Instant};
+        let sheet = |first: u8| {
+            let mut s = vec![7u8; mc_net::skin_channel::SHEET_BYTES];
+            s[0] = first;
+            s
+        };
+        let with_skin = |first: u8| Settings { skin: Some(sheet(first)), ..settings() };
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut cfg = IntegratedConfig::new(host_config(tmp.path()), "McOwner");
+        cfg.lan_net = Some(mc_server::lan::LanNet { host: Some(std::net::Ipv4Addr::LOCALHOST) });
+        let mut server = IntegratedServer::open(cfg, pipe.clone()).expect("the world opens");
+        server.step();
+        let mut owner = Remote::local(pipe.clone(), "McOwner", with_skin(11));
+        let give_up = Instant::now() + Duration::from_secs(120);
+        loop {
+            server.step();
+            match owner.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(Instant::now() < give_up, "no login for the owner"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        // the owner's REGISTER and upload are handled in this tick
+        server.step();
+        server.step();
+        pipe.publish(1, false);
+        server.step();
+        let port: u16 = pipe.take_publish_result().expect("answered").expect("a port").parse().expect("a number");
+        let login = |name: &str, settings: Settings, vanilla: bool, server: &mut IntegratedServer| {
+            let conn = Remote::open("127.0.0.1", port).expect("the LAN game takes connections");
+            let mut guest = Remote::new(conn, "127.0.0.1", port as i32, name, settings);
+            guest.vanilla = vanilla;
+            loop {
+                server.step();
+                match guest.pump_login() {
+                    Ok(Some(_)) => return guest,
+                    Ok(None) => {
+                        assert!(Instant::now() < give_up, "no login for {name}: {:?}", guest.log);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(f) => panic!("{name}'s login failed: {f:?}"),
+                }
+            }
+        };
+        let mut guest = login("McGuest", with_skin(22), false, &mut server);
+        let mut vanilla = login("McVanilla", with_skin(33), true, &mut server);
+        let (mut world_o, mut world_g, mut world_v) = (live_client_world(), live_client_world(), live_client_world());
+        let (mut owner_got, mut guest_got, mut vanilla_got) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..60 {
+            server.step();
+            for (remote, world, got) in [(&mut owner, &mut world_o, &mut owner_got), (&mut guest, &mut world_g, &mut guest_got), (&mut vanilla, &mut world_v, &mut vanilla_got)] {
+                for e in remote.tick(world) {
+                    if let Event::Skin { name, rgba } = e {
+                        got.push((name, rgba[0], rgba.len()));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let len = mc_net::skin_channel::SHEET_BYTES;
+        assert_eq!(guest_got, vec![("McOwner".to_string(), 11, len)], "the late joiner got the owner's skin, and not its own");
+        assert_eq!(owner_got, vec![("McGuest".to_string(), 22, len)], "the owner got the guest's skin; the vanilla-like guest's was dropped");
+        assert!(vanilla_got.is_empty(), "a client that never registered gets no skin: {vanilla_got:?}");
+        assert!(server.host.server.net().players.iter().find(|p| p.name == "McVanilla").is_some_and(|p| p.skin.is_none() && !p.skin_channel));
+        guest.disconnect();
+        vanilla.disconnect();
+        owner.disconnect();
+        server.step();
+        server.step();
+        server.shutdown();
     }
 
     /// Save and Quit behind the game menu: the client's end is paused (`LocalConnection.setPaused`), then it leaves. The quit ends the pause

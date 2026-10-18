@@ -2,7 +2,12 @@
 //! `--cape <png>`, `--resourcepack <zip or folder>`. The skin and cape are read once and kept as resource overrides
 //! under the keys below; 1.6.4 has no skin for an offline player other than the one a skin server gives, so only the
 //! player with the profile's name (the local body, and other players with that name) wears them.
+//!
+//! The extension `MCRS|Skin` (`mc_net::skin_channel`) lets the other Rust clients of a server see the profile's skin: the client
+//! uploads the 64x32 sheet of its skin (unless `--no-share-skin`) and keeps the sheets it receives in [`RemoteSkins`], by player name,
+//! for the session. A vanilla server or client never takes part.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use render_gl::Image;
@@ -20,6 +25,8 @@ pub struct Setup {
     pub skin: Option<PathBuf>,
     pub cape: Option<PathBuf>,
     pub pack: Option<PathBuf>,
+    /// Share the skin with the other Rust players (`--no-share-skin` turns it off; the launcher's toggle).
+    pub share_skin: bool,
 }
 
 /// What the game needs to know about the local profile.
@@ -28,18 +35,31 @@ pub struct LocalProfile {
     pub name: String,
     pub skin: bool,
     pub cape: bool,
+    /// The 64x32 RGBA sheet of the skin to upload to the server (`MCRS|Skin`): set when there is a skin, sharing is on, and the file
+    /// decodes.
+    pub shared: Option<Vec<u8>>,
 }
 
 impl Setup {
+    /// The sheet to upload for the skin file's `bytes`: none when sharing is off (`--no-share-skin`) or the file cannot be shared.
+    pub fn sheet_to_share(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if self.share_skin {
+            shared_sheet(bytes)
+        } else {
+            None
+        }
+    }
+
     /// Reads the skin, cape and pack into the resources. Errors name the file; a skin or cape that cannot be read is
     /// an error (the launcher checked it, so this is a broken install), not a silent default.
     pub fn install(&self, res: &mut Resources) -> Result<LocalProfile, String> {
-        let mut local = LocalProfile { name: self.name.clone(), skin: false, cape: false };
+        let mut local = LocalProfile { name: self.name.clone(), skin: false, cape: false, shared: None };
         if let Some(pack) = &self.pack {
             res.use_pack(pack)?;
         }
         if let Some(path) = &self.skin {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            local.shared = self.sheet_to_share(&bytes);
             res.set_override(SKIN_KEY, bytes);
             local.skin = true;
         }
@@ -82,6 +102,70 @@ pub fn skin_sheet(img: Image) -> Image {
     Image { width: 64, height: 32, rgba }
 }
 
+/// The sheet to upload for a skin file: decoded and folded like the local body's ([`skin_sheet`]); None (with a note) when it is
+/// not a PNG the client can read or is not 64x32 / 64x64.
+pub fn shared_sheet(png: &[u8]) -> Option<Vec<u8>> {
+    match Image::decode_png(png) {
+        Ok(img) if matches!((img.width, img.height), (64, 32) | (64, 64)) => {
+            let sheet = skin_sheet(img);
+            (sheet.rgba.len() == mc_net::skin_channel::SHEET_BYTES).then_some(sheet.rgba)
+        }
+        Ok(img) => {
+            eprintln!("[skin] not shared: the skin is {}x{} (64x32 or 64x64 are shared)", img.width, img.height);
+            None
+        }
+        Err(e) => {
+            eprintln!("[skin] not shared: {e}");
+            None
+        }
+    }
+}
+
+/// The key of a remote player's skin texture.
+pub const REMOTE_PREFIX: &str = "remote/skin/";
+/// The skins of this many players are kept at most (a server could name many).
+pub const MAX_REMOTE_SKINS: usize = 256;
+
+/// The skins other players shared (`MCRS|Skin`), by player name, for the session. Each is a texture under the key
+/// `remote/skin/<name>`, a `&'static str` like the other skin keys: a key is made once per name (leaked, at most
+/// [`MAX_REMOTE_SKINS`] of them).
+#[derive(Default)]
+pub struct RemoteSkins {
+    by_name: HashMap<String, (&'static str, Image)>,
+}
+
+impl RemoteSkins {
+    /// Keeps `rgba` (the 64x32 sheet) as `name`'s skin; the key whose texture is now stale (None: refused - wrong size, too many
+    /// players).
+    pub fn insert(&mut self, name: &str, rgba: Vec<u8>) -> Option<&'static str> {
+        if rgba.len() != mc_net::skin_channel::SHEET_BYTES || !mc_net::skin_channel::valid_name(name) {
+            return None;
+        }
+        let image = Image { width: 64, height: 32, rgba };
+        if let Some(entry) = self.by_name.get_mut(name) {
+            entry.1 = image;
+            return Some(entry.0);
+        }
+        if self.by_name.len() >= MAX_REMOTE_SKINS {
+            return None;
+        }
+        let key: &'static str = Box::leak(format!("{REMOTE_PREFIX}{name}").into_boxed_str());
+        self.by_name.insert(name.to_string(), (key, image));
+        Some(key)
+    }
+
+    /// The texture key of `name`'s shared skin.
+    pub fn key(&self, name: &str) -> Option<&'static str> {
+        self.by_name.get(name).map(|e| e.0)
+    }
+
+    /// The sheet behind a key.
+    pub fn image(&self, key: &str) -> Option<&Image> {
+        let name = key.strip_prefix(REMOTE_PREFIX)?;
+        self.by_name.get(name).map(|e| &e.1)
+    }
+}
+
 /// The cape sheet the model's UVs index: 64x32. A 22x17 cape is the cape box's own UV area (the top-left corner of
 /// the sheet), so it is placed there; anything else is cut to the 64x32 corner.
 pub fn cape_sheet(img: Image) -> Image {
@@ -102,6 +186,109 @@ pub fn cape_sheet(img: Image) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sheet(first: u8) -> Vec<u8> {
+        let mut s = vec![0u8; mc_net::skin_channel::SHEET_BYTES];
+        s[0] = first;
+        s
+    }
+
+    #[test]
+    fn a_shared_skin_is_found_by_name_and_replaced_in_place() {
+        let mut r = RemoteSkins::default();
+        assert_eq!(r.key("Alex"), None);
+        let k = r.insert("Alex", sheet(1)).expect("kept");
+        assert_eq!(k, "remote/skin/Alex");
+        assert_eq!(r.key("Alex"), Some(k));
+        assert_eq!(r.image(k).unwrap().rgba[0], 1);
+        assert_eq!((r.image(k).unwrap().width, r.image(k).unwrap().height), (64, 32));
+        // a new skin keeps the key (the texture under it is stale)
+        assert_eq!(r.insert("Alex", sheet(2)), Some(k));
+        assert_eq!(r.image(k).unwrap().rgba[0], 2);
+        assert_eq!(r.key("alex"), None, "names are exact");
+        assert!(r.image("textures/entity/steve.png").is_none());
+    }
+
+    #[test]
+    fn a_bad_sheet_or_name_or_too_many_players_are_refused() {
+        let mut r = RemoteSkins::default();
+        assert_eq!(r.insert("Alex", vec![0; 10]), None);
+        assert_eq!(r.insert("", sheet(1)), None);
+        assert_eq!(r.insert("a\nb", sheet(1)), None);
+        for i in 0..MAX_REMOTE_SKINS {
+            assert!(r.insert(&format!("p{i}"), sheet(1)).is_some());
+        }
+        assert_eq!(r.insert("one_too_many", sheet(1)), None);
+        assert!(r.insert("p3", sheet(9)).is_some(), "a known player may still change its skin");
+    }
+
+    #[test]
+    fn the_profiles_skin_is_shared_as_a_64x32_sheet() {
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        rgba[(20 * 64 + 20) * 4..(20 * 64 + 20) * 4 + 4].copy_from_slice(&[10, 20, 30, 255]);
+        let png = encode_test_png(64, 64, &rgba);
+        let sheet = shared_sheet(&png).expect("a 64x64 skin is folded");
+        assert_eq!(sheet.len(), mc_net::skin_channel::SHEET_BYTES);
+        assert_eq!(&sheet[(20 * 64 + 20) * 4..(20 * 64 + 20) * 4 + 4], &[10, 20, 30, 255]);
+        assert!(shared_sheet(&encode_test_png(64, 32, &vec![5; 64 * 32 * 4])).is_some());
+        assert!(shared_sheet(&encode_test_png(32, 32, &vec![5; 32 * 32 * 4])).is_none(), "other sizes are not shared");
+        // the launcher's toggle: off (`--no-share-skin`) shares nothing
+        let png = encode_test_png(64, 32, &vec![5; 64 * 32 * 4]);
+        assert!(Setup { share_skin: true, ..Setup::default() }.sheet_to_share(&png).is_some());
+        assert!(Setup { share_skin: false, ..Setup::default() }.sheet_to_share(&png).is_none());
+        assert!(shared_sheet(b"not a png").is_none());
+        assert!(shared_sheet(&[]).is_none());
+    }
+
+    /// A stored (uncompressed) PNG of `rgba`.
+    fn encode_test_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        fn crc(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            let mut c = kind.to_vec();
+            c.extend_from_slice(body);
+            out.extend_from_slice(&c);
+            out.extend_from_slice(&crc(&c).to_be_bytes());
+        }
+        let mut raw = Vec::new();
+        for y in 0..h as usize {
+            raw.push(0);
+            raw.extend_from_slice(&rgba[y * w as usize * 4..(y + 1) * w as usize * 4]);
+        }
+        // zlib with stored blocks
+        let mut z = vec![0x78, 0x01];
+        let mut chunks = raw.chunks(65535).peekable();
+        while let Some(c) = chunks.next() {
+            z.push(u8::from(chunks.peek().is_none()));
+            z.extend_from_slice(&(c.len() as u16).to_le_bytes());
+            z.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
+            z.extend_from_slice(c);
+        }
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in &raw {
+            a = (a + x as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
 
     #[test]
     fn a_small_cape_sits_in_the_top_left_of_the_sheet() {

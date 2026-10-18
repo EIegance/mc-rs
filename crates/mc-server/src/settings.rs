@@ -75,6 +75,9 @@ pub struct DedicatedSettings {
     /// The extension `simulation-distance` (D1; not a vanilla property): None when absent, which is vanilla (7) and leaves the
     /// file as vanilla writes it; read (and written back) only when the file has it.
     pub simulation_distance: Option<i32>,
+    /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
+    /// read (and written back) only when the file has it, so the file stays what vanilla writes.
+    pub share_skins: bool,
     pub max_players: i32,
     pub white_list: bool,
     /// None when the command line named the world.
@@ -139,6 +142,7 @@ impl DedicatedSettings {
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
         let view_distance = p.get_int("view-distance", 10);
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
+        let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
         let level_name = if cl.world_given { None } else { Some(p.get_string("level-name", default_level_name)) };
@@ -177,6 +181,7 @@ impl DedicatedSettings {
             server_port,
             view_distance,
             simulation_distance,
+            share_skins,
             max_players,
             white_list,
             level_name,
@@ -328,6 +333,21 @@ mod tests {
         let mut p = ServerProperties::from_text(b"simulation-distance=many\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
         assert_eq!(s.simulation_distance, Some(7));
+    }
+
+    #[test]
+    fn the_share_skins_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins);
+        assert!(!p.contains("share-skins") && !p.store_text(0).contains("share-skins"));
+        for (text, want) in [(&b"share-skins=false
+"[..], false), (b"share-skins=true
+", true), (b"share-skins=maybe
+", false)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins, want, "{text:?}");
+        }
     }
 
     #[test]
