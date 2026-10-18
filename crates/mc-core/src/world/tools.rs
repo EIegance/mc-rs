@@ -79,6 +79,32 @@ impl World {
         true
     }
 
+    /// `ServerPlayerInteractionManager.useItem` for a lily pad (`LilyPadItem.startUsing`): a pad on the still water source the player
+    /// looks at (liquids count) when the block above it is air; the stack loses one outside creative mode. True when the stack changed
+    /// (the caller sends the menu again).
+    pub fn player_use_lily_pad(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let mut stack = p.inventory.items[sel].take().expect("the held lily pad");
+        let old_size = stack.size;
+        if let Some(h) = self.player_use_target(p, true).filter(|h| self.can_modify(h.x, h.z)) {
+            // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
+            if self.get_material(h.x, h.y, h.z) == Material::Water && self.get_block_metadata(h.x, h.y, h.z) == 0 && self.is_air(h.x, h.y + 1, h.z) {
+                self.set_block_with_metadata(h.x, h.y + 1, h.z, 111, 0, 3);
+                if !p.abilities.creative_mode {
+                    stack.size -= 1;
+                }
+            }
+        }
+        // useItem: the same stack with another size is stored (in creative mode it gets its old size back)
+        let changed = stack.size != old_size;
+        if p.abilities.creative_mode && changed {
+            let damage = stack.metadata;
+            creative_use_item_restore(&mut stack, old_size, damage);
+        }
+        p.inventory.items[sel] = if stack.size == 0 { None } else { Some(stack) };
+        changed
+    }
+
     /// `ServerPlayerInteractionManager.useItem` for a bucket (`BucketItem.startUsing`): the held empty bucket takes a
     /// source of water or lava it looks at, a filled one places its liquid against the face looked at. True when the
     /// stack changed (a new stack, another size): the caller sends the menu again.
@@ -94,8 +120,7 @@ impl World {
         let (old_size, old_damage) = (stack.size, stack.metadata);
         let mut replaced: Option<ItemStack> = None;
         let hit = self.player_use_target(p, liquid == 0);
-        if let Some(h) = hit {
-            // (canModify: no spawn protection without ops)
+        if let Some(h) = hit.filter(|h| self.can_modify(h.x, h.z)) {
             let (mut x, mut y, mut z) = (h.x, h.y, h.z);
             if liquid == 0 {
                 // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)

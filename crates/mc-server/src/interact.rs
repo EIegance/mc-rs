@@ -400,8 +400,12 @@ impl Net {
         let tick = self.ticks;
         match action {
             0 => {
-                // isSpawnProtected: there are no operators, nothing is protected
-                self.start_mining_block(world, idx, x, y, z, face);
+                if !self.is_spawn_protected(world, idx, x, z) {
+                    self.start_mining_block(world, idx, x, y, z, face);
+                } else {
+                    let pkt = block_update(world, x, y, z);
+                    self.send(idx, tick, &pkt);
+                }
             }
             2 => {
                 self.finish_mining_block(world, idx, x, y, z);
@@ -503,8 +507,36 @@ impl Net {
         }
     }
 
-    /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255).
+    /// `DedicatedServer.isSpawnProtected(world, x, y, z, player)`, without the block: the radius within which the player may not modify
+    /// the world (`None`: the player may, anywhere). The integrated server has no spawn protection; on a dedicated one only the overworld
+    /// has it, only while the operator list is not empty, not for an operator, and only for a positive `spawn-protection`.
+    pub(crate) fn spawn_protection_radius(&self, world: &World, idx: usize) -> Option<i32> {
+        if !self.dedicated || world.dimension != 0 || self.ops.is_empty() || self.is_op(&self.players[idx].name) || self.spawn_protection <= 0 {
+            return None;
+        }
+        Some(self.spawn_protection)
+    }
+
+    /// `isSpawnProtected(world, x, y, z, player)` for the player `idx`.
+    fn is_spawn_protected(&self, world: &World, idx: usize, x: i32, z: i32) -> bool {
+        match self.spawn_protection_radius(world, idx) {
+            Some(radius) => {
+                let (sx, _, sz) = world.spawn_point;
+                x.wrapping_sub(sx).wrapping_abs().max(z.wrapping_sub(sz).wrapping_abs()) <= radius
+            }
+            None => false,
+        }
+    }
+
+    /// `ServerPlayNetworkHandler.handlePlayerUse(packet)`: right-clicking a block (or the air: face 255). The items that ask
+    /// `World.canModify` (buckets, a glass bottle, a lily pad, a spawn egg) see the player's spawn protection.
     pub(crate) fn handle_player_use(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
+        world.spawn_prot = self.spawn_protection_radius(world, idx);
+        self.handle_player_use_inner(world, idx, pk);
+        world.spawn_prot = None;
+    }
+
+    fn handle_player_use_inner(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets::PlayerUse) {
         let eid = self.players[idx].eid;
         let tick = self.ticks;
         let (mut x, mut y, mut z, face) = (pk.x, pk.y, pk.z, pk.face);
@@ -575,6 +607,14 @@ impl Net {
                 if used {
                     self.send_player_menu(world, idx);
                 }
+            } else if id == 111 {
+                // LilyPadItem.startUsing (a block item that looks at the water), then useItem: a changed stack is stored and,
+                // with no item in use, the player's menu is sent again
+                let used = with_player(world, eid, |w, p| w.player_use_lily_pad(p));
+                self.drain_entity_events(world);
+                if used {
+                    self.send_player_menu(world, idx);
+                }
             } else if id == 398 {
                 // CarrotOnAStickItem.startUsing, then ServerPlayerInteractionManager.useItem
                 let used = with_player(world, eid, |w, p| w.player_use_carrot_stick(p));
@@ -639,7 +679,7 @@ impl Net {
         } else if y < 255 || face != 1 && y < 256 {
             let (px, py, pz) = Self::player_pos(world, eid);
             let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
-            if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 {
+            if self.players[idx].teleported && dx * dx + dy * dy + dz * dz < 64.0 && !self.is_spawn_protected(world, idx, x, z) {
                 // interactionManager.useBlock (not sneaking): the block's use(), then the item's useOn
                 use mc_core::world::mining::BlockUse;
                 // (not sneaking, or nothing in hand: the block's use() comes first)

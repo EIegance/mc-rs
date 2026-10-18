@@ -45,7 +45,7 @@ impl World {
         let sel = p.selected_slot as usize;
         let mut stack = p.inventory.items[sel].take().expect("the held spawn egg");
         let old_size = stack.size;
-        if let Some(h) = self.player_use_target(p, true) {
+        if let Some(h) = self.player_use_target(p, true).filter(|h| self.can_modify(h.x, h.z)) {
             // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
                 let name = egg_name(&stack);

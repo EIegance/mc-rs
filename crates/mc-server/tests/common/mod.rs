@@ -69,7 +69,9 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     world.spawn_animals = false;
     // (the server.properties' view-distance: 10, or what the probe recorded as `viewdist i:N`)
     let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
-    let mut server = Server::new(world, view, 20, 16);
+    // (`spawn-protection`: 16 unless the probe recorded another as `sprot i:radius ..`; the second player's spawn spread depends on it)
+    let spawn_protection = records.iter().find(|r| r.op == "sprot").map_or(16, |r| r.v(0).i());
+    let mut server = Server::new(world, view, 20, spawn_protection);
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
     // the identity hashes of the living entities' attribute instances, as the original run had them
     for r in records.iter().filter(|r| r.op == "attrhash") {
