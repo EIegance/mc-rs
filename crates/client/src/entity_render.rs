@@ -653,7 +653,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
         Entity::Item(it) => render_item(ctx, it, d, v, bright),
         Entity::XpOrb(o) => render_xp_orb(ctx, o, d, v, bright),
         Entity::Arrow(a) => render_arrow(ctx, a, d, v),
-        Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v, bright),
+        Entity::PrimedTnt(t) => render_tnt(ctx, t, d, v),
         Entity::Thrown(t) => render_thrown(ctx, t, d, v),
         Entity::Bobber(b) => render_bobber(ctx, b, d, v),
         Entity::FallingBlock(f) => render_falling_block(f, d, v),
@@ -2805,8 +2805,10 @@ fn render_falling_block(f: &mc_core::entity::FallingBlockEntity, d: (f64, f64, f
 
 /// `PrimedTntRenderer.render`.
 #[allow(clippy::manual_clamp)]
-fn render_tnt(ctx: &mut Ctx, tnt: &mc_core::entity::PrimedTntEntity, d: (f64, f64, f64), v: &View, bright: f32) {
+fn render_tnt(ctx: &mut Ctx, tnt: &mc_core::entity::PrimedTntEntity, d: (f64, f64, f64), v: &View) {
     let t = v.partial;
+    // `entity.getBrightness(tickDelta)` for the block; the white flash below is drawn at 1.0
+    let bright = (v.brightness)(&tnt.base);
     let fuse = tnt.fuse as f32;
     unsafe {
         gl::PushMatrix();

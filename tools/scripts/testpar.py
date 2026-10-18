@@ -27,6 +27,11 @@ Usage:
   --show-builds   print cargo's "Compiling <crate>" lines (mutate.py uses it to check that a mutant was rebuilt)
   --features F    cargo features for the build (repeatable, e.g. mc-core/perf-layer: the performance layer, PERF.md);
                   without --target-dir they build in <root>/target/features-<names> (no rebuild churn in target/)
+  --test-timeout S  hard wall-clock limit per test process in seconds (0 = none); overrides the defaults below
+
+Every test process has a hard limit (a hung live test once held a VM for 16 hours): TEST_TIMEOUT_S per profile, and
+LONG_TEST_TIMEOUT_S for the soaks by name. On expiry its whole process tree is killed (its own session and process
+group on POSIX, `taskkill /T /F` on Windows), the test fails as `FAIL (timeout)` and its log says so.
 
 Prints one line per finished test, failures with their output's tail, a summary, the slowest tests; exit status 0 when
 everything passed. Outputs of every test go to <target-dir>/testpar/<profile>/.
@@ -36,6 +41,7 @@ import concurrent.futures
 import ctypes
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -44,6 +50,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RESERVE_MB = 3000  # free physical memory kept before starting another test
+# hard wall-clock limit per test process, seconds (a test that runs past it is killed with its process tree)
+TEST_TIMEOUT_S = {"release": 600, "checked": 1200}
+# the long soaks by name (substring of "package/binary::test"): ~560 s checked, ~520 s release, when run alone
+LONG_TEST_TIMEOUT_S = [("soak", 2400)]
+
+
+def timeout_for(name, profile, override=None):
+    """Seconds one test may run, None for no limit. An explicit --test-timeout (0 = none) wins over everything;
+    otherwise the first LONG_TEST_TIMEOUT_S entry that the name contains, otherwise the profile's default."""
+    if override is not None:
+        return override or None
+    for sub, secs in LONG_TEST_TIMEOUT_S:
+        if sub in name:
+            return secs
+    return TEST_TIMEOUT_S.get(profile, 600)
 
 
 def cargo_env():
@@ -153,14 +174,57 @@ def free_mb():
     return m.ullAvailPhys // (1 << 20)
 
 
-def wait_peak(proc):
-    """Waits for proc; returns (exit code, peak memory in MB). POSIX: wait4's rusage (ru_maxrss, KB on Linux)."""
+def kill_tree(proc):
+    """Kills proc and what it started. POSIX: its process group (run_limited starts it in a session of its own; the
+    leader is not reaped yet, so the group id is still ours). Windows: taskkill /T /F."""
     if os.name == "nt":
-        rc = proc.wait()
-        return rc, peak_mb(proc)
-    _, status, ru = os.wait4(proc.pid, 0)
-    proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, ru.ru_maxrss // 1024
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass  # already gone
+
+
+def run_limited(cmd, cwd, env, log, timeout=None):
+    """Runs cmd with stdout and stderr in the open file `log`; returns (exit code, peak memory MB, timed out).
+    timeout: seconds, None for no limit. On expiry the process tree is killed and the log says so.
+    POSIX: wait4's rusage (ru_maxrss, KB on Linux). The timer kills under `lock` and only while `done` is unset; the
+    POSIX wait uses WNOWAIT so the leader stays unreaped (its group id is valid) until the timer is cancelled."""
+    posix = os.name != "nt"
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=posix)
+    state = {"done": False, "fired": False}
+    lock = threading.Lock()
+
+    def expire():
+        with lock:
+            if not state["done"]:
+                state["fired"] = True
+                kill_tree(proc)
+
+    timer = threading.Timer(timeout, expire) if timeout else None
+    if timer:
+        timer.daemon = True
+        timer.start()
+    try:
+        if not posix:
+            proc.wait()
+        elif timer:
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        with lock:
+            state["done"] = True
+        if timer:
+            timer.cancel()
+    if posix:
+        _, status, ru = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        peak = ru.ru_maxrss // 1024
+    else:
+        peak = peak_mb(proc)
+    if state["fired"]:
+        log.write(f"\n[testpar] TIMEOUT after {timeout:g} s: the test's process tree was killed\n")
+    return proc.returncode, peak, state["fired"]
 
 
 def peak_mb(proc):
@@ -234,6 +298,7 @@ def main(argv):
     ap.add_argument("--report")
     ap.add_argument("--features", action="append", default=[])
     ap.add_argument("--show-builds", action="store_true", help="print cargo's Compiling lines (mutate.py)")
+    ap.add_argument("--test-timeout", type=float, help="hard limit per test process, seconds (0 = none)")
     a = ap.parse_args(argv)
     if a.nice:
         lower_priority()
@@ -296,6 +361,7 @@ def main(argv):
                 break
             time.sleep(0.5)
         log = out_root / j["profile"] / (j["name"].replace("/", "_").replace("::", "__").replace(" ", "_") + ".log")
+        limit = timeout_for(j["name"], j["profile"], a.test_timeout)
         t0 = time.time()
         with open(log, "w", encoding="utf-8", errors="replace") as f:
             if j.get("doc"):
@@ -305,19 +371,21 @@ def main(argv):
                     cmd += ["--target-dir", a.target_dir]
                 if a.features:
                     cmd += ["--features", ",".join(a.features)]
-                proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=f, stderr=subprocess.STDOUT)
+                cwd = root
             else:
-                proc = subprocess.Popen([j["exe"]["exe"], "--exact", j["test"], "--test-threads", "1", "--nocapture"],
-                                        cwd=j["exe"]["dir"], env=env, stdout=f, stderr=subprocess.STDOUT)
-            rc, peak = wait_peak(proc)
+                cmd = [j["exe"]["exe"], "--exact", j["test"], "--test-threads", "1", "--nocapture"]
+                cwd = j["exe"]["dir"]
+            rc, peak, timed_out = run_limited(cmd, cwd, env, f, limit)
         secs = time.time() - t0
-        ok = rc == 0
-        r = {"profile": j["profile"], "name": j["name"], "ok": ok, "secs": round(secs, 2), "peak_mb": peak, "log": str(log)}
+        ok = rc == 0 and not timed_out
+        status = "ok" if ok else ("FAIL (timeout)" if timed_out else "FAIL")
+        r = {"profile": j["profile"], "name": j["name"], "ok": ok, "secs": round(secs, 2), "peak_mb": peak,
+             "log": str(log), "timeout": timed_out, "limit_s": limit}
         with lock:
             if not ok and a.fail_fast:
                 stop.append(r)
             results.append(r)
-            print(f"[testpar] {'ok  ' if ok else 'FAIL'} {secs:7.1f}s {peak:6d}MB  {j['profile']:8} {j['name']}", flush=True)
+            print(f"[testpar] {status:<14} {secs:7.1f}s {peak:6d}MB  {j['profile']:8} {j['name']}", flush=True)
         return r
 
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
@@ -336,7 +404,10 @@ def main(argv):
     report = {"profiles": profiles, "passed": len(results) - len(failed), "failed": len(failed),
               "build_secs": round(t_built - t_start), "test_secs": round(t_end - t_built),
               "cpu_secs": round(sum(r["secs"] for r in results)), "failures": [r["name"] for r in failed],
+              "timeouts": [r["name"] for r in results if r["timeout"]],
               "results": sorted(results, key=lambda r: -r["secs"])}
+    if report["timeouts"]:
+        print(f"[testpar] {len(report['timeouts'])} killed at their time limit: {', '.join(report['timeouts'])}")
     rp = Path(a.report) if a.report else out_root / "report.json"
     rp.write_text(json.dumps(report, indent=1))
     print("\n[testpar] slowest:")

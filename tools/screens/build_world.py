@@ -692,6 +692,16 @@ def world_ents_torch():
     return w
 
 
+def world_tnt_cave():
+    """Q26 leftover: a stone room (x 10..20, z 10..20, floor y 4, roof y 8: no sky light) whose only light is a standing torch
+    at (19, 4, 15). Primed TNT in it: the block takes the entity's getBrightness (the torch's light at its cell)."""
+    w = World()
+    w.fill(9, 4, 9, 21, 8, 21, 1)
+    w.fill(10, 4, 10, 20, 7, 20, 0)
+    w.set(19, 4, 15, 50, 5)
+    return w
+
+
 def world_anim():
     """D202: the animated sprites (still and flowing water, lava, fire, a nether portal) in a row at z 8-10, and enchanting tables
     (z 24, one near the player's spot, one far)."""
@@ -1093,6 +1103,7 @@ WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal,
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
+WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 
 
 def main():
