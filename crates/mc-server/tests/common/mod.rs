@@ -69,7 +69,13 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     world.spawn_animals = false;
     // (the server.properties' view-distance: 10, or what the probe recorded as `viewdist i:N`)
     let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
+    // (a hardcore world, `hardcore i:1` anywhere in the golden: difficulty 3 and the flag, before the login)
+    let hardcore = records.iter().any(|r| r.op == "hardcore");
+    if hardcore {
+        world.difficulty = 3;
+    }
     let mut server = Server::new(world, view, 20, 16);
+    server.net().hardcore = hardcore;
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
     // the identity hashes of the living entities' attribute instances, as the original run had them
     for r in records.iter().filter(|r| r.op == "attrhash") {

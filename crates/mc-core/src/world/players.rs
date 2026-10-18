@@ -288,6 +288,13 @@ impl World {
         // PlayerEntity.makesSteps: a flying player makes no steps
         p.living.makes_steps = !p.abilities.flying;
         let travel = Self::walk_travel(p);
+        // (as in `player_move`: the packet handler holds the player outside the entity map, in the original it is a world entity all the
+        // while, and the plates and the string its own movement touches find it in the chunks' lists: S2, a dead body that is on a plate
+        // when its removal falls due presses it here)
+        let stand_in = !self.entity_map.contains_key(&p.base.id);
+        if stand_in {
+            self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
+        }
         let (arm_swinging, arm_ticks) = (&mut p.arm_swinging, &mut p.arm_swinging_ticks);
         self.living_mob_tick_pt(&mut p.base, &mut p.living, Some(travel), |_w, e, l| {
             // PlayerEntity.aiTick: LivingEntity.aiTick (farFromPlayerTicks++), then updateArmSwing (duration 6)
@@ -311,6 +318,9 @@ impl World {
             l.attack_animation_progress = *arm_ticks as f32 / duration as f32;
             l.head_yaw = e.yaw;
         });
+        if stand_in {
+            self.entity_map.remove(&p.base.id);
+        }
         (x0, y0, z0)
     }
 

@@ -16,6 +16,16 @@ import net.minecraft.util.math.MathHelper;
 abstract class ScenarioDead extends CmdBase {
     abstract int difficulty();
 
+    /** The player rides a boat when it is killed. */
+    boolean ride() {
+        return false;
+    }
+
+    /** A hardcore world (suite property): the respawn request ends the game (ban and kick), nothing follows. */
+    boolean hardcore() {
+        return false;
+    }
+
     /** The dead client sends no packets at all (default: it keeps sending its position, as the real client does). */
     boolean quiet() {
         return false;
@@ -58,6 +68,8 @@ abstract class ScenarioDead extends CmdBase {
     /** The start every scenario shares, but the dead client stands silent. */
     void begin(Ctx c) throws Exception {
         int i = c.i;
+        if (i == 1 && hardcore()) c.lines.add("hardcore i:1");
+        if (hardcore() && i > R1) return;
         boolean silent = quiet() && ((i > D && i < R1 + 1) || (i > D2 && i < R2 + 1));
         if (!silent) {
             if (i > 1 && confirm != null && i == confirmAt) {
@@ -101,6 +113,27 @@ abstract class ScenarioDead extends CmdBase {
         return "tp probe " + x + " " + y + " " + z;
     }
 
+    /** The arena and its hazard row (lava, cactus on sand, a pressure plate with wire and a lamp, a fire), a chest. */
+    void stage(Ctx c) {
+        fill(c, px - 8, py - 1, pz - 4, px + 8, py + 10, pz + 10, 1);
+        fill(c, px - 7, py, pz - 3, px + 7, py + 9, pz + 9, 0);
+        // the hazard row at pz + 8: lava (x - 4), cactus on sand (x - 2), a pressure plate with wire and a lamp (x, x + 1, x + 2), a fire on netherrack (x + 4)
+        put(c, px - 2, py - 2, pz + 8, 1, 0);
+        put(c, px - 5, py, pz + 8, 1, 0);
+        put(c, px - 3, py, pz + 8, 1, 0);
+        put(c, px - 4, py, pz + 7, 1, 0);
+        put(c, px - 4, py, pz + 9, 1, 0);
+        put(c, px - 4, py, pz + 8, 11, 0);
+        put(c, px - 2, py - 1, pz + 8, 12, 0);
+        put(c, px - 2, py, pz + 8, 81, 0);
+        put(c, px, py, pz + 8, 70, 0);
+        put(c, px + 1, py, pz + 8, 55, 0);
+        put(c, px + 2, py, pz + 8, 123, 0);
+        put(c, px + 4, py - 1, pz + 8, 87, 0);
+        put(c, px + 4, py, pz + 8, 51, 0);
+        put(c, px + 2, py, pz + 1, 54, 2);
+    }
+
     void before(Ctx c) throws Exception {
         begin(c);
         int i = c.i;
@@ -108,23 +141,7 @@ abstract class ScenarioDead extends CmdBase {
             px = MathHelper.floor(c.p.x);
             py = MathHelper.floor(c.p.y);
             pz = MathHelper.floor(c.p.z);
-            fill(c, px - 8, py - 1, pz - 4, px + 8, py + 10, pz + 10, 1);
-            fill(c, px - 7, py, pz - 3, px + 7, py + 9, pz + 9, 0);
-            // the hazard row at pz + 8: lava (x - 4), cactus on sand (x - 2), a pressure plate with wire and a lamp (x, x + 1, x + 2), a fire on netherrack (x + 4)
-            put(c, px - 2, py - 2, pz + 8, 1, 0);
-            put(c, px - 5, py, pz + 8, 1, 0);
-            put(c, px - 3, py, pz + 8, 1, 0);
-            put(c, px - 4, py, pz + 7, 1, 0);
-            put(c, px - 4, py, pz + 9, 1, 0);
-            put(c, px - 4, py, pz + 8, 11, 0);
-            put(c, px - 2, py - 1, pz + 8, 12, 0);
-            put(c, px - 2, py, pz + 8, 81, 0);
-            put(c, px, py, pz + 8, 70, 0);
-            put(c, px + 1, py, pz + 8, 55, 0);
-            put(c, px + 2, py, pz + 8, 123, 0);
-            put(c, px + 4, py - 1, pz + 8, 87, 0);
-            put(c, px + 4, py, pz + 8, 51, 0);
-            put(c, px + 2, py, pz + 1, 54, 2);
+            stage(c);
             give(c, 0, 276, 1, 0);
             give(c, 1, 261, 1, 0);
             give(c, 2, 1, 20, 0);
@@ -142,6 +159,17 @@ abstract class ScenarioDead extends CmdBase {
         if (i == 20) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(px + 2, py, pz + 1, 1, -1, 0, 0, 0.5F, 0.5F, 0.5F));
         if (i == 30) selectSlot(c, 1);
         if (i == 32) PlayerProbe.queue(c.conn, c.lines, i, PlayerProbe.use(-1, -1, -1, 255, 261, 1, 0, 0.5F, 0.5F, 0.5F));
+        if (ride() && i == 38) {
+            c.world.addEntity(new net.minecraft.entity.vehicle.BoatEntity(c.world, px + 0.5, py, pz + 1.5));
+            c.lines.add("eboat i:" + i + " d:" + d(px + 0.5) + " d:" + d((double) py) + " d:" + d(pz + 1.5));
+        }
+        if (ride() && i == 40) {
+            int id = -1;
+            for (Object o : c.world.entities) {
+                if (o instanceof net.minecraft.entity.vehicle.BoatEntity && !((net.minecraft.entity.Entity) o).removed) id = ((net.minecraft.entity.Entity) o).networkId;
+            }
+            interact(c, id, 0);
+        }
         chat(c, D, "/kill");
         soak1(c);
         // the respawn (the second request is a live player's)
@@ -149,6 +177,7 @@ abstract class ScenarioDead extends CmdBase {
             respawnPacket(c, 1);
             respawnPacket(c, 1);
         }
+        if (hardcore()) return;
         // ---- life 2 (keepInventory)
         console(c, 190, "gamerule keepInventory true");
         console(c, 192, "give probe 276 1");
@@ -299,6 +328,26 @@ final class ScenarioDead2s extends ScenarioDead {
     }
 
     boolean quiet() {
+        return true;
+    }
+}
+
+final class ScenarioDeadhc extends ScenarioDead {
+    int difficulty() {
+        return 0;
+    }
+
+    boolean hardcore() {
+        return true;
+    }
+}
+
+final class ScenarioDeadride2 extends ScenarioDead {
+    int difficulty() {
+        return 2;
+    }
+
+    boolean ride() {
         return true;
     }
 }

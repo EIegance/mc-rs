@@ -57,3 +57,16 @@ fn dead3_matches_oracle() {
 fn dead2s_matches_oracle() {
     run("worlddead2s.golden", "dead2s");
 }
+
+/// A hardcore world (dedicated server): difficulty 3 whatever `/difficulty 0` says, the respawn request is the end of the game (the player is
+/// banned and kicked: "Death in Hardcore").
+#[test]
+fn deadhc_matches_oracle() {
+    stage::run_stage("worlddeadhc.golden", 200, "deadhc", |_run, _t| {});
+}
+
+/// Difficulty 2, the player rides a boat when it is killed (the dead rider, the boat, the body's removal).
+#[test]
+fn deadride2_matches_oracle() {
+    run("worlddeadride2.golden", "deadride2");
+}

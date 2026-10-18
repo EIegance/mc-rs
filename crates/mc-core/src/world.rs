@@ -484,6 +484,9 @@ pub struct World {
     /// The network ids of the entities removed during this tick's entity pass: a rider that boarded a vehicle which was removed
     /// before the rider's turn still names it (vanilla keeps the reference) when the tracker looks at the rider.
     pub removed_network_ids: HashMap<u64, i32>,
+    /// The vehicle a destroyed vehicle's rider is put back on (`rider.startRiding(this)`) while the vehicle is being ticked and is not in the map:
+    /// its world id and network id, for the attach packet.
+    pub vehicle_nid_hint: Option<(u64, i32)>,
     /// The server's side of the entities that need one (players: their connection): see [`ServerHooks`].
     pub hooks: Option<Box<dyn ServerHooks>>,
     /// `Entity.nextNetworkId` (the static counter): the next constructed entity's network id.
@@ -842,6 +845,7 @@ impl World {
             entity_add_log: Vec::new(),
             removed_entities: HashMap::new(),
             removed_network_ids: HashMap::new(),
+            vehicle_nid_hint: None,
             hooks: None,
             next_network_id: 0,
             leader_uuids: HashMap::new(),
