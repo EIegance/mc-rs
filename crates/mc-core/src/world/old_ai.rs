@@ -183,7 +183,7 @@ impl World {
         if kind == MobKind::Silverfish {
             // SilverfishEntity.targetInSight: within 1.2 and overlapping vertically
             let Some((_, _, _, _, t_min_y, _)) = self.target_body(target) else { return };
-            let t_max_y = self.entity_map[&target].base().shape.max_y;
+            let t_max_y = self.entity_or_ghost(target).expect("a target body").base().shape.max_y;
             if l.attack_timer <= 0 && distance < 1.2f32 && t_max_y > e.shape.min_y && t_min_y < e.shape.max_y {
                 l.attack_timer = 20;
                 self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts { mob: &mut *m, ender: Some(&mut *ender), pigman: Some(&mut *pigman), silverfish_delay: Some(&mut *silverfish_delay) }, kind, target);
@@ -211,7 +211,7 @@ impl World {
         }
         // MonsterEntity.targetInSight
         let Some((_, _, _, _, t_min_y, _)) = self.target_body(target) else { return };
-        let t_max_y = self.entity_map[&target].base().shape.max_y;
+        let t_max_y = self.entity_or_ghost(target).expect("a target body").base().shape.max_y;
         if l.attack_timer <= 0 && distance < 2.0f32 && t_max_y > e.shape.min_y && t_min_y < e.shape.max_y {
             l.attack_timer = 20;
             self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts { mob: &mut *m, ender: Some(&mut *ender), pigman: Some(&mut *pigman), silverfish_delay: Some(&mut *silverfish_delay) }, kind, target);

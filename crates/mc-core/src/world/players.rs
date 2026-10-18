@@ -314,6 +314,24 @@ impl World {
         (x0, y0, z0)
     }
 
+    /// The tail of `LivingEntity.travel`'s water branch for a player that changed dimension in the middle of the move (an end portal block
+    /// touched with the body in water: the branch was chosen before): the drag of 0.8, the sinking of 0.02 and, when the move ended
+    /// against a wall (`collidedHorizontally`, from the move in the old world), the climb out of the water if the box, offset as the
+    /// original computes it (`y0`: the old world's y before the move), is free in THIS world.
+    pub fn player_end_portal_water_tail(&mut self, p: &mut PlayerEntity, y0: f64) {
+        let e = &mut p.base;
+        e.velocity_x *= 0.8f32 as f64;
+        e.velocity_y *= 0.8f32 as f64;
+        e.velocity_z *= 0.8f32 as f64;
+        e.velocity_y -= 0.02;
+        if e.colliding_horizontally {
+            let dy = e.velocity_y + 0.6f32 as f64 - e.y + y0;
+            if self.can_move(e, e.velocity_x, dy, e.velocity_z) {
+                e.velocity_y = 0.3f32 as f64;
+            }
+        }
+    }
+
     /// The rest of [`World::player_tick_player`] after the movement (see [`World::player_tick_first`]).
     pub fn player_tick_rest(&mut self, p: &mut PlayerEntity, start: (f64, f64, f64), input: Option<&super::WalkInput>) {
         let (x0, y0, z0) = start;

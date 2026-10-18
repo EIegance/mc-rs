@@ -18,7 +18,8 @@ impl Net {
     /// Whether the player's base tick would call `changeDimension` this tick (see `World::portal_step`).
     pub(crate) fn portal_due(p: &PlayerEntity) -> bool {
         let max = if p.abilities.invulnerable { 0 } else { 80 };
-        p.base.in_portal && p.base.portal_time >= max
+        // (`vehicle == null && portalTime++ >= max`: a rider does not count up)
+        p.base.in_portal && p.base.vehicle.is_none() && p.base.portal_time >= max
     }
 
     /// The portal step of `Entity.baseTick` when it changes the player's dimension: the counters, then the transfer; the
@@ -30,8 +31,7 @@ impl Net {
         {
             let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
             assert!(p.living.health > 0.0, "a dead player changing dimension is not ported");
-            assert!(p.item_in_use.is_none() && !p.living.sleeping && p.sleeping_time == 0, "a player eating or sleeping in a portal is not ported");
-            assert!(p.open_menu.is_none(), "a player with a menu open changing dimension is not ported");
+            assert!(!p.living.sleeping && p.sleeping_time == 0, "a player sleeping in a portal is not ported");
         }
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let change = with_player(world, eid, |_w, p| {
@@ -55,10 +55,8 @@ impl Net {
         }
         {
             let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
-            assert!(world.dimension == 0, "entering the End from the Nether is not ported");
             assert!(p.living.health > 0.0, "a dead player changing dimension is not ported");
-            assert!(p.item_in_use.is_none() && !p.living.sleeping && p.sleeping_time == 0, "a player eating or sleeping in an end portal is not ported");
-            assert!(p.open_menu.is_none(), "a player with a menu open changing dimension is not ported");
+            assert!(!p.living.sleeping && p.sleeping_time == 0, "a player sleeping in an end portal is not ported");
         }
         assert!(self.has_dimension(world, 1), "the End is not enabled: a portal was used");
         self.change_dimension(world, idx, 1);
@@ -87,11 +85,11 @@ impl Net {
     pub(crate) fn change_dimension(&mut self, world: &mut World, idx: usize, to: i32) {
         let tick = self.ticks;
         let from = world.dimension;
-        assert!(matches!((from, to), (0, -1) | (-1, 0) | (0, 1)), "changing dimension from {from} to {to} is not ported");
+        assert!(matches!((from, to), (0, -1) | (-1, 0) | (0, 1) | (1, -1) | (-1, 1)), "changing dimension from {from} to {to} is not ported");
         let old = self.players[idx].eid;
         let nid = self.players[idx].network_id;
         self.drain_entity_events(world);
-        if to == 1 {
+        if from == 0 && to == 1 {
             // incrementStat(Achievements.ENTER_THE_END), then the client is moved to the End's forced spawn point (100, 50, 0)
             // before the respawn packet: networkHandler.teleport(x, y, z, 0, 0)
             self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 22, value: 1 });
@@ -100,6 +98,10 @@ impl Net {
             // incrementStat(Achievements.ENTER_THE_NETHER): also for the way back (vanilla's else branch)
             self.send(idx, tick, &mc_net::packets_gen::Stat { statId: 5242880 + 18, value: 1 });
         }
+        // an open window stays open (its container is in the world the player left)
+        if self.players[idx].open_id != 0 && self.players[idx].menu_dim.is_none_or(|(id, _)| id != self.players[idx].open_id) {
+            self.players[idx].menu_dim = Some((self.players[idx].open_id, from));
+        }
         // PlayerManager.changeDimension(player, dimension)
         let game_mode = match &world.entity_map[&old] {
             Entity::Player(p) => p.game_mode,
@@ -107,8 +109,10 @@ impl Net {
         };
         // (the difficulty is the old world's; the height `getHeight()` is 256 in every dimension)
         self.send(idx, tick, &PlayerRespawn { dimension: to, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(game_mode)), generatorType: Some(self.generator_type()) });
-        // removeEntityNow(player) in the old world (the trackers forget it, the others are told), and onChangedDimension's
-        // first half: the old chunk map lets go of the player
+        // removeEntityNow(player) in the old world: `PlayerEntity.remove()` closes the player's menu and the open window (the cursor and the
+        // crafting grid are dropped there, a chest's viewer count goes down: the window stays open as far as the player knows)
+        self.player_removed_menus(world, idx);
+        // (the trackers forget it, the others are told), and onChangedDimension's first half: the old chunk map lets go of the player
         self.carry_tracking = true;
         self.on_entity_removed(world, old);
         self.carry_tracking = false;
@@ -143,21 +147,34 @@ impl Net {
         self.swap_to(world, to);
         p.base.dimension = to;
         let (px, py, pz) = (p.base.x, p.base.y, p.base.z);
-        let new_eid = world.add_player_entity(Entity::Player(p));
-        world.players.push((px, py, pz));
-        world.player_ids.push(new_eid);
-        world.update_players_sleeping_status(None);
-        self.players[idx].eid = new_eid;
-        self.players[idx].dim = to;
-        // (notifyEntityAdded: the destination's tracker takes the player on, at the unclamped position)
-        self.drain_entity_events(world);
-        with_player(world, new_eid, |_w, p| {
-            let (y, yaw, pitch) = (p.base.y, p.base.yaw, p.living.pitch);
-            World::set_position_and_angles(&mut p.base, &mut p.living, cx, y, cz, yaw, pitch);
-        });
-        world.tick_entity_unforced(new_eid);
-        with_player(world, new_eid, |w, p| w.portal_on_dimension_changed(p, ox, oy, oz, oyaw));
-        self.drain_entity_events(world);
+        let new_eid;
+        if from == 1 {
+            // `PlayerManager.changeDimension(entity, dimension, ..)` is given the OLD dimension: `dimension != 1` is false for a
+            // player leaving the End by a nether portal block, so the placing (`toWorld.addEntity`, the forcer) is skipped and
+            // only `entity.setWorld(toWorld)` follows: the player is in no entity list of the Nether, no tracker knows it, and
+            // `World.playerEntities` lacks it, yet its world is the Nether (the chunk map takes it, its handler ticks it)
+            new_eid = world.add_limbo_player_entity(Entity::Player(p));
+            self.players[idx].eid = new_eid;
+            self.players[idx].dim = to;
+            world.map_player_moved(old, new_eid);
+        } else {
+            new_eid = world.add_player_entity(Entity::Player(p));
+            world.players.push((px, py, pz));
+            world.player_ids.push(new_eid);
+            world.update_players_sleeping_status(None);
+            self.players[idx].eid = new_eid;
+            self.players[idx].dim = to;
+            world.map_player_moved(old, new_eid);
+            // (notifyEntityAdded: the destination's tracker takes the player on, at the unclamped position)
+            self.drain_entity_events(world);
+            with_player(world, new_eid, |_w, p| {
+                let (y, yaw, pitch) = (p.base.y, p.base.yaw, p.living.pitch);
+                World::set_position_and_angles(&mut p.base, &mut p.living, cx, y, cz, yaw, pitch);
+            });
+            world.tick_entity_unforced(new_eid);
+            with_player(world, new_eid, |w, p| w.portal_on_dimension_changed(p, ox, oy, oz, oyaw));
+            self.drain_entity_events(world);
+        }
         // onChangedDimension's second half: the new chunk map takes the player, the chunk it stands in is loaded
         let (x, y, z, yaw, pitch) = match &world.entity_map[&new_eid] {
             Entity::Player(p) => (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch),
@@ -173,7 +190,8 @@ impl Net {
         // networkHandler.teleport, sendWorldInfo, sendPlayerInfo, the status effects
         self.handler_teleport(world, idx, x, y, z, yaw, pitch);
         self.send_world_info(world, idx, tick);
-        self.send_menu_contents(world, idx);
+        // (sendPlayerInfo: `setMenu(playerMenu)` - the PLAYER menu's contents, window 0, whatever window the player has open)
+        self.send_player_menu_contents(world, idx);
         let slot = match &world.entity_map[&new_eid] {
             Entity::Player(p) => p.selected_slot,
             _ => unreachable!(),
@@ -304,8 +322,8 @@ impl Net {
     }
 
     fn transfer_entity(&mut self, world: &mut World, mut old: Entity, to: i32) {
-        if world.dimension == 1 {
-            assert_eq!(to, 0, "an entity leaving the End goes to the overworld");
+        if world.dimension == 1 && to == 0 {
+            // (an end portal block in the End: `Entity.changeDimension(1)` with `dimension == 1` goes to the overworld)
             return self.transfer_from_end(world, old);
         }
         if to == 1 {
@@ -313,19 +331,23 @@ impl Net {
         }
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let from = world.dimension;
-        assert!(matches!((from, to), (0, -1) | (-1, 0)), "changing dimension from {from} to {to} is not ported");
+        assert!(matches!((from, to), (0, -1) | (-1, 0) | (1, -1)), "changing dimension from {from} to {to} is not ported");
         assert!(!old.base().removed, "a dead entity changing dimension is not ported");
         // (`PlayerManager.changeDimension` ticks, adds and places only an entity that `isAlive()`: a mob dying, health 0 with
-        // `deathTime` running, is carried over by the NBT copy alone, at the scaled position)
-        let alive = Self::entity_alive(&old);
+        // `deathTime` running, is carried over by the NBT copy alone, at the scaled position; and it is given the OLD dimension:
+        // for 1 (a nether portal block in the End) `dimension != 1` is false and the placing is skipped the same way)
+        let alive = from != 1 && Self::entity_alive(&old);
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
+        // (what the mob holds on to in this world: the same Java objects in the destination)
+        let players = world.foreign_refs_of(&old);
         // PlayerManager.changeDimension: x and z divided by 8 (into the Nether) or multiplied; the old world's tickEntity(entity,
         // false) only files the entity into a chunk list of the world it is leaving
         let (nx, nz) = if to == -1 { (ox / 8.0, oz / 8.0) } else { (ox * 8.0, oz * 8.0) };
         Self::place_entity(&mut old, nx, oy, nz, oyaw);
         let cx = (nx as i32).clamp(-29999872, 29999872) as f64;
         let cz = (nz as i32).clamp(-29999872, 29999872) as f64;
-        self.swap_world(world);
+        self.swap_to(world, to);
+        world.adopt_foreign_players(players);
         // toWorld.addEntity(entity): where its chunk is loaded; the trackers see it at the scaled position
         let added = if alive { world.add_existing_entity(old.clone()) } else { None };
         self.drain_entity_events(world);
@@ -377,7 +399,7 @@ impl Net {
             world.entity_map.insert(id, old);
         }
         self.drain_entity_events(world);
-        self.swap_world(world);
+        self.swap_to(world, from);
     }
 
     /// `Entity.isAlive()`: a living entity is alive while it is not removed and has health left (a mob in its death throes,

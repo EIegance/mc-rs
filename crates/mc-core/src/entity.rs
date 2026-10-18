@@ -2177,6 +2177,9 @@ pub struct LivingBase {
     /// Counts the changes of `ender_angry`: `setAngry(true)` then `setAngry(false)` in one tick leaves the entry dirty,
     /// so the tracker sends it although it is back at its value.
     pub ender_angry_version: u32,
+    /// Counts the changes of a player's `absorption` (synced data 17, `setAbsorptionAmount`): an absorption effect that is added again
+    /// takes its modifier off (4 -> 0) and puts it on (0 -> 4) in one go, which leaves the entry dirty although it is back at its value.
+    pub absorption_version: u32,
     /// A villager.
     pub is_villager: bool,
     /// An iron golem (its collisions with monsters pick an attack target; kept in `push_attack_target`).
@@ -2528,6 +2531,7 @@ impl LivingBase {
             bat_woken: false,
             ender_angry: false,
             ender_angry_version: 0,
+            absorption_version: 0,
             is_villager: false,
             is_iron_golem: false,
             push_attack_target: None,

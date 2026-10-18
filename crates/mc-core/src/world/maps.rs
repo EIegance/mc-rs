@@ -2,8 +2,8 @@
 //! `FilledMapItem` (`getSavedMapData`, `update`, the inventory tick, `getUpdatePacket`), `SavedMapData` (the colours, the
 //! holders, the decorations, the update data of the map packet 131), bug-for-bug.
 //!
-//! Not ported (panics): maps outside the Overworld (the Nether map's noise and the time-of-day rotation), the files
-//! `data/map_N.dat` / `idcounts.dat` read back, a map over an unloaded chunk, maps in creative mode.
+//! Not ported (panics): the files `data/map_N.dat` / `idcounts.dat` read back, a map over an unloaded chunk, maps in creative mode.
+//! The maps (and the id counter) are shared by the dimensions (`mapStorage`): `Net::swap_to` carries them to the world in the slot.
 
 use super::*;
 use crate::entity::{Entity, PlayerEntity};
@@ -25,7 +25,12 @@ pub struct MapDecoration {
 /// `SavedMapData.Holder`: what the map remembers of a player that holds (or sees) it.
 #[derive(Clone, Debug)]
 pub struct MapHolder {
+    /// The entity id (the world's) of the player object the holder refers to (`Holder.player`: an object that was removed makes the holder
+    /// go in `tickHolder`).
     pub player: u64,
+    /// The player's network id: `holdersByPlayer` is a `HashMap<PlayerEntity, Holder>` and `Entity.equals` / `hashCode` are the entity id, so a
+    /// respawned player (a new object with the old one's id) finds the old player's holder.
+    pub nid: i32,
     pub dirty_min_y: [i32; 128],
     pub dirty_max_y: [i32; 128],
     next_dirty_pixel: i32,
@@ -36,8 +41,8 @@ pub struct MapHolder {
 }
 
 impl MapHolder {
-    fn new(player: u64) -> Self {
-        Self { player, dirty_min_y: [0; 128], dirty_max_y: [127; 128], next_dirty_pixel: 0, cooldown: 0, decorations: None, step: 0, dirty: false }
+    fn new(player: u64, nid: i32) -> Self {
+        Self { player, nid, dirty_min_y: [0; 128], dirty_max_y: [127; 128], next_dirty_pixel: 0, cooldown: 0, decorations: None, step: 0, dirty: false }
     }
 
     /// `Holder.getUpdateData(item)`: the scale first, then (every 5th call) the decorations when they changed, else one
@@ -108,16 +113,16 @@ impl MapData {
         Self { center_x: 0, center_z: 0, dimension: 0, scale: 0, colors: vec![0; 16384], holders: Vec::new(), decorations: Vec::new(), dirty: false }
     }
 
-    fn holder_index(&self, player: u64) -> Option<usize> {
-        self.holders.iter().position(|h| h.player == player)
+    fn holder_index(&self, nid: i32) -> Option<usize> {
+        self.holders.iter().position(|h| h.nid == nid)
     }
 
     /// `addHolder(player)`: the holder, made if there is none yet.
-    fn add_holder(&mut self, player: u64) -> usize {
-        match self.holder_index(player) {
+    fn add_holder(&mut self, player: u64, nid: i32) -> usize {
+        match self.holder_index(nid) {
             Some(i) => i,
             None => {
-                self.holders.push(MapHolder::new(player));
+                self.holders.push(MapHolder::new(player, nid));
                 self.holders.len() - 1
             }
         }
@@ -138,7 +143,7 @@ impl MapData {
 
     /// `addDecoration(type, world, id, x, z, rotation)` of an Overworld map.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    fn add_decoration(&mut self, kind: i32, id: &str, x: f64, z: f64, rotation: f64) {
+    fn add_decoration(&mut self, kind: i32, id: &str, x: f64, z: f64, rotation: f64, day_time: i64) {
         let mut kind = kind;
         let var10 = 1i32 << self.scale;
         let var11 = (x - self.center_x as f64) as f32 / var10 as f32;
@@ -146,12 +151,16 @@ impl MapData {
         let mut var13 = ((var11 * 2.0f32) as f64 + 0.5) as i32 as i8;
         let mut var14 = ((var12 * 2.0f32) as f64 + 0.5) as i32 as i8;
         let var16 = 63i32;
-        let var15: i8;
+        let mut var15: i8;
         if var11 >= -(var16 as f32) && var12 >= -(var16 as f32) && var11 <= var16 as f32 && var12 <= var16 as f32 {
             let mut rotation = rotation;
             rotation += if rotation < 0.0 { -8.0 } else { 8.0 };
             var15 = (rotation * 16.0 / 360.0) as i32 as i8;
-            assert!(self.dimension >= 0, "a map of the Nether is not ported");
+            if self.dimension < 0 {
+                // a map of the Nether turns with the time of day (`world.getData().getTimeOfDay()` of the holder's world)
+                let t = (day_time / 10) as i32;
+                var15 = (t.wrapping_mul(t).wrapping_mul(34187121).wrapping_add(t.wrapping_mul(121)) >> 15 & 15) as i8;
+            }
         } else {
             if !(var11.abs() < 320.0f32) || !(var12.abs() < 320.0f32) {
                 self.decorations.retain(|(k, _)| k != id);
@@ -245,7 +254,6 @@ impl World {
         if self.maps.contains_key(&stack.metadata) {
             return stack.metadata;
         }
-        assert!(self.dimension == 0, "a map without data outside the Overworld is not ported");
         let n = self.saved_data_count_map();
         stack.metadata = n.max(0);
         let mut d = MapData::new();
@@ -264,7 +272,6 @@ impl World {
     /// `EmptyMapItem.startUsing(stack, world, player)`: a new map around the player, the empty map(s) used up; the stack
     /// that results (the filled map when the last empty one was used) or `stack` itself.
     pub fn player_use_empty_map(&mut self, p: &mut PlayerEntity) -> bool {
-        assert!(self.dimension == 0, "a map made outside the Overworld is not ported");
         let sel = p.selected_slot as usize;
         let n = self.saved_data_count_map();
         let filled = ItemStack::new(FILLED_MAP, 1, n);
@@ -325,7 +332,7 @@ impl World {
         let key = self.map_saved_data(&mut stack);
         p.inventory.items[slot].as_mut().expect("the stack").metadata = stack.metadata;
         let data = self.maps.get_mut(&key).expect("map data");
-        let i = data.holder_index(p.base.id)?;
+        let i = data.holder_index(p.base.network_id)?;
         let mut holder = data.holders[i].clone();
         let out = holder.update_data(data.scale, &data.decorations, false, &data.colors);
         data.holders[i] = holder;
@@ -343,8 +350,12 @@ impl World {
                 let key = self.map_saved_data(stack);
                 for &pid in players {
                     self.map_tick_holder(None, key, pid, stack, Some(info));
+                    let nid = match self.entity_map.get(&pid) {
+                        Some(Entity::Player(p)) => p.base.network_id,
+                        _ => continue,
+                    };
                     let data = self.maps.get_mut(&key).expect("map data");
-                    if let Some(i) = data.holder_index(pid) {
+                    if let Some(i) = data.holder_index(nid) {
                         let mut holder = data.holders[i].clone();
                         if let Some(d) = holder.update_data(data.scale, &data.decorations, true, &data.colors) {
                             out.push((pid, stack.metadata as i16, d));
@@ -384,11 +395,12 @@ impl World {
     /// `SavedMapData.tickHolder(player, item)`.
     fn map_tick_holder(&mut self, cur: Option<&PlayerEntity>, key: i32, player: u64, item: &ItemStack, frame: Option<MapFrame>) {
         let em = &self.entity_map;
+        let day_time = self.day_time;
         let data = self.maps.get_mut(&key).expect("map data");
-        if data.holder_index(player).is_none() {
-            data.holders.push(MapHolder::new(player));
-        }
         let me = Self::map_player(em, cur, player).expect("the player of the holder");
+        if data.holder_index(me.base.network_id).is_none() {
+            data.holders.push(MapHolder::new(player, me.base.network_id));
+        }
         let contains = |p: &PlayerEntity| p.inventory.armor.iter().flatten().chain(p.inventory.items.iter().flatten()).any(|s| s.id == item.id && s.metadata == item.metadata);
         if !contains(me) {
             let name = me.name.to_string();
@@ -406,7 +418,7 @@ impl World {
                 let v = view.expect("a holder's player");
                 if frame.is_none() && v.base.dimension == data.dimension as i32 {
                     let name = v.name.to_string();
-                    data.add_decoration(0, &name, v.base.x, v.base.z, v.base.yaw as f64);
+                    data.add_decoration(0, &name, v.base.x, v.base.z, v.base.yaw as f64, day_time);
                 }
             } else {
                 data.holders.remove(i);
@@ -415,7 +427,19 @@ impl World {
             i += 1;
         }
         if let Some(f) = frame {
-            data.add_decoration(1, &format!("frame-{}", f.network_id), f.block_x as f64, f.block_z as f64, (f.dir * 90) as f64);
+            data.add_decoration(1, &format!("frame-{}", f.network_id), f.block_x as f64, f.block_z as f64, (f.dir * 90) as f64, day_time);
+        }
+    }
+
+    /// A player's entity id changed with its dimension (`PlayerManager.changeDimension` moves the same object): the holders of the maps
+    /// it holds follow it.
+    pub fn map_player_moved(&mut self, old: u64, new: u64) {
+        for d in self.maps.values_mut() {
+            for h in d.holders.iter_mut() {
+                if h.player == old {
+                    h.player = new;
+                }
+            }
         }
     }
 
@@ -431,7 +455,7 @@ impl World {
 
     #[allow(clippy::if_same_then_else)]
     fn map_paint(&mut self, data: &mut MapData, p: &PlayerEntity) {
-        assert!(self.dimension == 0 && self.has_sky_light, "a map outside the Overworld is not ported");
+        let no_sky = !self.has_sky_light;
         let var4 = 128i32;
         let var5 = 128i32;
         let var6 = 1i32 << data.scale;
@@ -439,8 +463,11 @@ impl World {
         let var8 = data.center_z;
         let var9 = floor_d(p.base.x - var7 as f64) / var6 + var4 / 2;
         let var10 = floor_d(p.base.z - var8 as f64) / var6 + var5 / 2;
-        let var11 = 128 / var6;
-        let hi = data.add_holder(p.base.id);
+        let mut var11 = 128 / var6;
+        if no_sky {
+            var11 /= 2;
+        }
+        let hi = data.add_holder(p.base.id, p.base.network_id);
         data.holders[hi].step += 1;
         let step = data.holders[hi].step;
         let block_color = |id: i32| -> i32 { crate::block::by_id(id).expect("a registered block").material.props().map_color };
@@ -466,7 +493,18 @@ impl World {
                     let var27 = var23 & 15;
                     let mut var28 = 0i32;
                     let mut var29 = 0.0f64;
-                    for var41 in 0..var6 {
+                    if no_sky {
+                        // a world without sky: dirt or stone by a hash of the position, at a height of 100
+                        let mut var31 = var22.wrapping_add(var23.wrapping_mul(231871));
+                        var31 = var31.wrapping_mul(var31).wrapping_mul(31287121).wrapping_add(var31.wrapping_mul(11));
+                        if (var31 >> 20 & 1) == 0 {
+                            var24[3] += 10;
+                        } else {
+                            var24[1] += 10;
+                        }
+                        var29 = 100.0;
+                    }
+                    for var41 in 0..(if no_sky { 0 } else { var6 }) {
                         for var32 in 0..var6 {
                             let chunk = self.chunk_at(cx, cz);
                             let mut var33 = chunk.get_height(var41 + var26, var32 + var27) + 1;
