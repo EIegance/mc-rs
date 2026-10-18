@@ -55,16 +55,23 @@ final class ScenarioHealdead extends CmdBase {
         chat(c, 70, "/difficulty peaceful");
         chat(c, 72, "/kill");
         respawn(c, 212);
-        // ---- 3: easy, the player splashes itself and is killed
-        chat(c, 220, "/difficulty easy");
-        chat(c, 221, "/give probe 373 2 16417");
-        if (i == 224) {
+        // ---- 2b: the respawned player, hurt, on Peaceful: it regenerates every 20 ticks
+        if (i == 214) {
+            // (c.p is the player that died: the live one is the respawned entity)
+            net.minecraft.entity.living.player.PlayerEntity pl = ScenarioDims.me(c);
+            pl.setHealth(8.0F);
+            c.lines.add("health i:" + i + " f:" + Integer.toHexString(Float.floatToRawIntBits(8.0F)));
+        }
+        // ---- 3: easy, the player splashes itself and is killed (hurt, it regenerated on Peaceful for 36 ticks before)
+        chat(c, 250, "/difficulty easy");
+        chat(c, 251, "/give probe 373 2 16417");
+        if (i == 254) {
             net.minecraft.entity.living.player.PlayerEntity p = ScenarioDims.me(c);
             PlayerProbe.queue(c.conn, c.lines, i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(p.x, p.y, p.y + 1.62, p.z, p.yaw, 90.0F, true));
         }
-        if (i == 226) throwHeld(c);
-        chat(c, 232, "/kill");
-        respawn(c, 322);
+        if (i == 256) throwHeld(c);
+        chat(c, 262, "/kill");
+        respawn(c, 352);
     }
 
     /** A right-click in the air with the held stack of the live player. */
