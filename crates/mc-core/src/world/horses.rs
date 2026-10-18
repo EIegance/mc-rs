@@ -322,7 +322,7 @@ impl World {
                     self.entity_notify(EntityEvent::Status { entity: nid, status: 18 });
                 }
                 if m.living.health < m.living.max_health && heal > 0.0 {
-                    m.living.health = (m.living.health + heal).clamp(0.0, m.living.max_health);
+                    Self::living_heal(&mut m.living, heal);
                     done = true;
                 }
                 if m.age < 0 && grow > 0 {

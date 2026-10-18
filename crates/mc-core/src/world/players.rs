@@ -275,8 +275,7 @@ impl World {
             p.pressed_jump_twice_timer -= 1;
         }
         if self.difficulty == 0 && p.living.health < p.living.max_health && self.game_rules.get_bool("naturalRegeneration") && p.base.ticks % 20 * 12 == 0 {
-            // heal(1)
-            p.living.health = (p.living.health + 1.0f32).clamp(0.0, p.living.max_health);
+            Self::living_heal(&mut p.living, 1.0f32);
         }
         // PlayerInventory.tick(): ItemStack.tick of each main slot (a filled map)
         for slot in 0..p.inventory.items.len() {
