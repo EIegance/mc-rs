@@ -151,6 +151,7 @@ impl World {
             bob: 0.0,
             last_bob: 0.0,
             minecart_travel_start: None,
+            local_stats: None,
             arm_swinging: false,
             arm_swinging_ticks: 0,
             cape: [0.0; 6],
@@ -338,6 +339,7 @@ impl World {
         self.player_drain_hazards(p);
         // PlayerEntity.jump: the fatigue (the jump cooldown was set to 10 by it)
         if p.living.jumping_cooldown == 10 && p.living.jumping {
+            p.local_stat(crate::stats::JUMPS, 1);
             let amount = if p.base.sprinting { 0.8f32 } else { 0.2f32 };
             if !p.abilities.invulnerable {
                 p.exhaustion = (p.exhaustion + amount).min(40.0f32);
@@ -378,7 +380,8 @@ impl World {
         }
         let (x, y, z) = (p.base.x, p.base.y, p.base.z);
         p.cape_tick(x, y, z);
-        // (the minutes-played statistic is local) `if (vehicle == null) minecartTravelStartPos = null`
+        p.local_stat(crate::stats::MINUTES_PLAYED, 1);
+        // `if (vehicle == null) minecartTravelStartPos = null`
         if p.base.vehicle.is_none() {
             p.minecart_travel_start = None;
         }
@@ -466,9 +469,10 @@ impl World {
         }
     }
 
-    /// `PlayerEntity.tickNonRidingMovementRelatedStats(x, y, z)`: the statistics are local (not sent); the fatigue they
-    /// add is what matters (`addFatigue`: not when invulnerable).
+    /// `PlayerEntity.tickNonRidingMovementRelatedStats(x, y, z)`: the distance statistics (local: counted by the client's body) and the
+    /// fatigue they add (`addFatigue`: not when invulnerable).
     pub fn player_movement_stats(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
+        use crate::stats::{CM_CLIMB, CM_DIVEN, CM_FLOWN, CM_SWUM, CM_WALKED};
         // (riding: tickRidingRelatedStats instead)
         if p.base.vehicle.is_some() {
             return;
@@ -484,23 +488,34 @@ impl World {
         if self.player_submerged_in_water(p) {
             let n = round(sqrt3 * 100.0f32);
             if n > 0 {
+                p.local_stat(CM_DIVEN, n);
                 fatigue(p, 0.015f32 * n as f32 * 0.01f32);
             }
         } else if p.living.in_water {
             let n = round(sqrt2 * 100.0f32);
             if n > 0 {
+                p.local_stat(CM_SWUM, n);
                 fatigue(p, 0.015f32 * n as f32 * 0.01f32);
             }
         } else if self.is_climbing(&p.base, &p.living) {
-            // the climbed distance is a statistic only
+            if y > 0.0 {
+                // (int) Math.round(y * 100.0)
+                p.local_stat(CM_CLIMB, (y * 100.0 + 0.5).floor() as i64 as i32);
+            }
         } else if p.base.on_ground {
             let n = round(sqrt2 * 100.0f32);
             if n > 0 {
+                p.local_stat(CM_WALKED, n);
                 if p.base.sprinting {
                     fatigue(p, 0.099999994f32 * n as f32 * 0.01f32);
                 } else {
                     fatigue(p, 0.01f32 * n as f32 * 0.01f32);
                 }
+            }
+        } else {
+            let n = round(sqrt2 * 100.0f32);
+            if n > 25 {
+                p.local_stat(CM_FLOWN, n);
             }
         }
     }

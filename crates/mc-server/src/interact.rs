@@ -27,57 +27,7 @@ impl Default for Interaction {
     }
 }
 
-/// The blocks that `disableStats()` (in `Block`'s table or their constructors: crops).
-const NO_STATS: [i32; 23] = [7, 8, 9, 10, 11, 26, 51, 52, 55, 59, 63, 64, 68, 71, 83, 92, 93, 94, 96, 141, 142, 149, 150];
-
-/// `Stats.mergeBlockStats(stats)`'s pairs, in order.
-pub(crate) const MERGES: [(usize, usize); 12] = [(9, 8), (11, 11), (91, 86), (62, 61), (74, 73), (94, 93), (76, 75), (40, 39), (43, 44), (125, 126), (2, 3), (60, 3)];
-
-/// `Stats.BLOCKS_MINED[id].id` (none: the block has no stat).
-pub fn mined_stat(id: i32) -> Option<i32> {
-    static TABLE: std::sync::OnceLock<[Option<i32>; 256]> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t = [None; 256];
-        for (i, e) in t.iter_mut().enumerate() {
-            let b = i as i32;
-            if mc_core::block::by_id(b).is_some() && !NO_STATS.contains(&b) {
-                *e = Some(16777216 + b);
-            }
-        }
-        for (a, b) in MERGES {
-            // mergeBlockStats(stats, a, b)
-            if t[a].is_some() && t[b].is_none() {
-                t[b] = t[a];
-            } else {
-                t[a] = t[b];
-            }
-        }
-        t
-    });
-    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
-}
-
-/// `Stats.ITEMS_USED[id].id`: every registered item has one, then `mergeBlockStats` (none: no stat).
-pub fn used_stat(id: i32) -> Option<i32> {
-    static TABLE: std::sync::OnceLock<Vec<Option<i32>>> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t: Vec<Option<i32>> = (0..32000).map(|i| mc_core::item::by_id(i).map(|_| 16908288 + i)).collect();
-        for (a, b) in MERGES {
-            if t[a].is_some() && t[b].is_none() {
-                t[b] = t[a];
-            } else {
-                t[a] = t[b];
-            }
-        }
-        t
-    });
-    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
-}
-
-/// `Stats.ITEMS_BROKEN[id].id`: the damageable items (16973824 + id), after `mergeBlockStats`.
-pub fn broken_stat(id: i32) -> Option<i32> {
-    mc_core::item::by_id(id).filter(|p| p.max_damage > 0 && !p.has_custom_data).map(|_| 16973824 + id)
-}
+pub use mc_core::stats::{broken_stat, mined_stat, used_stat};
 
 /// `BlockUpdatePacket(x, y, z, world)`.
 pub(crate) fn block_update(world: &mut World, x: i32, y: i32, z: i32) -> BlockUpdate {

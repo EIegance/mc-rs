@@ -434,6 +434,10 @@ fn render_selection(ctx: &mut Ctx, mut x1: i32, mut y1: i32, mut x2: i32, mut y2
     }
 }
 
+/// `renderHeader(x, y)` and `renderDecorations(mouseX, mouseY)` of a list.
+pub type HeaderFn<'a> = &'a mut dyn FnMut(&mut Ctx, i32, i32);
+pub type DecorationsFn<'a> = &'a mut dyn FnMut(&mut Ctx);
+
 /// `ListWidget`: a scrolling list between `min_y` and `max_y`. Split into [`ListWidget::input`] (the click and drag
 /// handling at the start of `render`) and [`ListWidget::draw`], so the owner can react to a click in between, as
 /// vanilla's `entryClicked` callback does.
@@ -449,6 +453,10 @@ pub struct ListWidget {
     pos: i32,
     time: i64,
     pub scrollbar_x: Option<i32>,
+    /// `setHeader(true, headerHeight)`: the height of the header row (0: none); the stats lists have one.
+    pub header_height: i32,
+    /// `headerClicked(x, y)`: set by [`ListWidget::input`] when a press landed in the header row (x from the list's left edge).
+    pub header_click: Option<(i32, i32)>,
 }
 
 impl ListWidget {
@@ -465,6 +473,8 @@ impl ListWidget {
             pos: -1,
             time: 0,
             scrollbar_x: None,
+            header_height: 0,
+            header_click: None,
         }
     }
 
@@ -512,7 +522,7 @@ impl ListWidget {
                 if mouse_y >= self.min_y && mouse_y <= self.max_y {
                     let left = self.width / 2 - 110;
                     let right = self.width / 2 + 110;
-                    let rel = mouse_y - self.min_y + self.scroll_amount as i32 - 4;
+                    let rel = mouse_y - self.min_y - self.header_height + self.scroll_amount as i32 - 4;
                     let idx = rel / self.entry_height;
                     let mut drag = true;
                     if mouse_x >= left && mouse_x <= right && idx >= 0 && rel >= 0 && idx < size {
@@ -521,7 +531,9 @@ impl ListWidget {
                         self.pos = idx;
                         self.time = ctx.time_ms();
                     } else if mouse_x >= left && mouse_x <= right && rel < 0 {
-                        drag = false; // headerClicked (no list here has a header)
+                        // headerClicked(mouseX - left, mouseY - minY + (int) scrollAmount - 4)
+                        self.header_click = Some((mouse_x - left, mouse_y - self.min_y + self.scroll_amount as i32 - 4));
+                        drag = false;
                     }
                     if mouse_x >= sb && mouse_x <= sb + 6 {
                         self.scroll_speed = -1.0;
@@ -571,6 +583,22 @@ impl ListWidget {
         selected: Option<usize>,
         render_entry: &mut dyn FnMut(&mut Ctx, usize, i32, i32, i32),
     ) {
+        self.draw_ext(ctx, size, content_height, selected, None, render_entry, None);
+    }
+
+    /// [`ListWidget::draw`] with a header row (`renderHeader(x, y)`, called before the entries) and decorations
+    /// (`renderDecorations(mouseX, mouseY)`, called after the scrollbar).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_ext(
+        &mut self,
+        ctx: &mut Ctx,
+        size: usize,
+        content_height: i32,
+        selected: Option<usize>,
+        render_header: Option<HeaderFn>,
+        render_entry: &mut dyn FnMut(&mut Ctx, usize, i32, i32, i32),
+        decorations: Option<DecorationsFn>,
+    ) {
         let sb = self.scrollbar();
         let sb2 = sb + 6;
         unsafe {
@@ -594,8 +622,13 @@ impl ListWidget {
         }
         let x = self.width / 2 - 92 - 16;
         let y0 = self.min_y + 4 - sa;
+        if self.header_height > 0 {
+            if let Some(h) = render_header {
+                h(ctx, x, y0);
+            }
+        }
         for i in 0..size {
-            let y = y0 + i as i32 * self.entry_height;
+            let y = y0 + i as i32 * self.entry_height + self.header_height;
             let h = self.entry_height - 4;
             if y <= self.max_y && y + h >= self.min_y {
                 if selected == Some(i) {
@@ -690,12 +723,23 @@ impl ListWidget {
             t.vertex_uv(a, by, 0.0, 0.0, 0.0);
             t.end();
         }
+        if let Some(d) = decorations {
+            d(ctx);
+        }
         unsafe {
             gl::Enable(gl::TEXTURE_2D);
             gl::ShadeModel(gl::FLAT);
             gl::Enable(gl::ALPHA_TEST);
             gl::Disable(gl::BLEND);
         }
+    }
+
+    /// `getEntryAt(x, y)`: the entry under the point (the header row has none).
+    pub fn entry_at(&self, x: i32, y: i32, size: usize) -> Option<usize> {
+        let (l, r) = (self.width / 2 - 110, self.width / 2 + 110);
+        let rel = y - self.min_y - self.header_height + self.scroll_amount as i32 - 4;
+        let idx = rel / self.entry_height;
+        (x >= l && x <= r && idx >= 0 && rel >= 0 && (idx as usize) < size).then_some(idx as usize)
     }
 
     /// `renderHoleBackground(top, bottom, 255, 255)`.

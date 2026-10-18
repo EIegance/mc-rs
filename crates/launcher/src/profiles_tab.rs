@@ -38,6 +38,8 @@ pub struct ProfilesTab {
     /// The installed packs (read when the tab opens and after each change).
     packs: Option<Vec<Result<PackInfo, String>>>,
     icons: HashMap<String, TextureHandle>,
+    /// The profile's combined statistics, read when asked (and the profile they are for).
+    stats: Option<(String, Result<crate::profile_stats::View, String>)>,
 }
 
 impl ProfilesTab {
@@ -200,7 +202,63 @@ impl ProfilesTab {
         });
 
         ui.separator();
+        self.show_stats(ui, run, &current.name);
+        ui.separator();
         self.show_packs(ui, run, settings);
+    }
+
+    /// The profile's statistics over every world and server, creative mode left out.
+    fn show_stats(&mut self, ui: &mut egui::Ui, run: &Path, profile: &str) {
+        ui.heading("Statistics");
+        ui.label(
+            "What this profile did in the Rust client across all worlds and servers, play time included, with everything done in creative \
+             mode left out. (The game's own Statistics screen shows the world or server you are in, as in vanilla.)",
+        );
+        let shown = self.stats.as_ref().is_some_and(|(p, _)| p == profile);
+        if ui.button(if shown { "Refresh" } else { "Show statistics" }).clicked() {
+            let layout = crate::game::Layout { root: run.parent().unwrap_or(run).to_path_buf() };
+            self.stats = Some((profile.to_string(), crate::profile_stats::load(&layout, profile)));
+        }
+        let Some((p, view)) = &self.stats else { return };
+        if p != profile {
+            return;
+        }
+        match view {
+            Err(e) => {
+                ui.colored_label(WARN, e);
+            }
+            Ok(v) => {
+                if v.files == 0 {
+                    ui.weak("Nothing recorded yet: play the Rust client with this profile.");
+                }
+                egui::CollapsingHeader::new("General").default_open(true).show(ui, |ui| {
+                    egui::Grid::new("profile-stats-general").striped(true).show(ui, |ui| {
+                        for r in &v.general {
+                            ui.label(&r.label);
+                            ui.label(&r.value);
+                            ui.end_row();
+                        }
+                    });
+                });
+                let taken = v.achievements.iter().filter(|a| a.1).count();
+                egui::CollapsingHeader::new(format!("Achievements ({taken} of {})", v.achievements.len())).show(ui, |ui| {
+                    for (name, got) in &v.achievements {
+                        ui.label(if *got { RichText::new(format!("\u{2714} {name}")).color(OK) } else { RichText::new(format!("   {name}")).weak() });
+                    }
+                });
+                for (title, rows) in [("Blocks mined", &v.blocks), ("Items used", &v.items)] {
+                    egui::CollapsingHeader::new(format!("{title} ({})", rows.len())).show(ui, |ui| {
+                        egui::Grid::new(title).striped(true).show(ui, |ui| {
+                            for r in rows.iter().take(40) {
+                                ui.label(&r.label);
+                                ui.label(&r.value);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+            }
+        }
     }
 
     fn show_packs(&mut self, ui: &mut egui::Ui, run: &Path, settings: &mut Settings) {

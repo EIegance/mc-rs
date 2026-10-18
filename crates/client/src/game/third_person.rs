@@ -141,6 +141,8 @@ pub fn pose_before(b: &mut PlayerEntity) {
 /// (the model in the third person views, the fishing line, the camera) is so the seat of the last tick and of this one. `counted`:
 /// `World.tickEntity`'s tick counter is this function's (a server game's body) and not the world's.
 pub fn ride_tick(b: &mut PlayerEntity, counted: bool) {
+    // (`PlayerEntity.tick` ends with the local minutes-played statistic)
+    b.local_stat(mc_core::stats::MINUTES_PLAYED, 1);
     let ticks = b.base.ticks;
     {
         let (e, l) = (&mut b.base, &mut b.living);

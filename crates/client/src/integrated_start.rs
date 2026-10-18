@@ -117,6 +117,13 @@ impl App {
             return;
         };
         let owner = ctx.local.name.clone();
+        {
+            // `startGame`: the world's own record (the extension), and `stats.increment(Stats.GAMES_STARTED, 1)`
+            let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut st = ctx.stats.borrow_mut();
+            st.store.enter(&mc_core::stats_store::world_scope(&folder));
+            st.increment(mc_core::stats::GAMES_STARTED, 1);
+        }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
         let cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level), &owner);
         let title = ctx.lang.translate("menu.loadingLevel");
@@ -213,6 +220,10 @@ impl App {
     pub(crate) fn stop_integrated(&mut self) {
         if let Some(i) = self.integrated.take() {
             i.stop();
+            // (a world that did not start leaves the statistics of its record too)
+            if let Some(c) = self.ctx.as_ref() {
+                c.stats.borrow_mut().store.leave();
+            }
         }
     }
 

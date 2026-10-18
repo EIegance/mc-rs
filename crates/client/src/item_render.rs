@@ -790,7 +790,7 @@ pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) 
         BlockGui { id: 40, meta: 0, render_type: 1, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [Some("mushroom_red"); 6], sprites: [Some("mushroom_red"); 6] },
     ];
     if let Some(m) = MUSHROOMS.iter().find(|m| m.id == id) {
-        render_as_item(ctx, m, brightness);
+        render_as_item(ctx, m, brightness, true);
         return true;
     }
     // `FurnaceBlock.getSprite(face, metadata)` of the LIT furnace, which a furnace minecart shows with metadata 2 (the item table only
@@ -799,18 +799,18 @@ pub fn render_block_as_item(ctx: &mut Ctx, id: i32, meta: i32, brightness: f32) 
         let sprite = |face: i32| Some(if face < 2 { "furnace_top" } else if face == meta { "furnace_front_on" } else { "furnace_side" });
         let sprites = [sprite(0), sprite(1), sprite(2), sprite(3), sprite(4), sprite(5)];
         let b = BlockGui { id, meta, render_type: 0, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: sprites, sprites };
-        render_as_item(ctx, &b, brightness);
+        render_as_item(ctx, &b, brightness, true);
         return true;
     }
     // the hopper is drawn as an item by `renderHopper(block, 0, 0, 0, 0, true)` (render type 38; the inventory shows its flat sprite)
     if id == 154 {
         let b = BlockGui { id, meta, render_type: 38, color: 0xFFFFFF, bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], sprites_meta: [None; 6], sprites: [None; 6] };
-        render_as_item(ctx, &b, brightness);
+        render_as_item(ctx, &b, brightness, true);
         return true;
     }
     match block_gui(id, meta) {
         Some(b) => {
-            render_as_item(ctx, b, brightness);
+            render_as_item(ctx, b, brightness, true);
             true
         }
         None => false,
@@ -874,10 +874,13 @@ fn translate(x: f32, y: f32, z: f32) {
 }
 
 /// `BlockRenderer.renderAsItem(block, metadata, brightness)` with `applyColorTint` (the GUI path).
-fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
+fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
     let grass = b.id == 2;
     let base = color_of(if grass { 16777215 } else { b.color }, brightness);
-    unsafe { gl::Color4f(base[0], base[1], base[2], 1.0) };
+    // (`BlockRenderer.applyColorTint` off: the colour the caller set stays)
+    if tint {
+        unsafe { gl::Color4f(base[0], base[1], base[2], 1.0) };
+    }
     let mut s = Shape::default();
     let t = b.render_type;
     // the boxes of the multi-part shapes (prepare(...) before each part)
@@ -914,13 +917,13 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32) {
             translate(-0.5, -0.5, -0.5);
             s.bind(ctx, b.sprites_meta[0]);
             s.bottom();
-            if grass {
+            if grass && tint {
                 let c = color_of(b.color, brightness);
                 unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
             }
             s.bind(ctx, b.sprites_meta[1]);
             s.top();
-            if grass {
+            if grass && tint {
                 unsafe { gl::Color4f(brightness, brightness, brightness, 1.0) };
             }
             for face in 2..6 {
@@ -1085,10 +1088,16 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
     }
 }
 
-/// An `ItemRenderer` instance (`zOffset`; `applyColorTint` is always true in the GUI).
-#[derive(Default)]
+/// An `ItemRenderer` instance (`zOffset`, `applyColorTint`: off only for the locked achievements).
 pub struct ItemRenderer {
     pub z_offset: f32,
+    pub apply_color_tint: bool,
+}
+
+impl Default for ItemRenderer {
+    fn default() -> Self {
+        Self { z_offset: 0.0, apply_color_tint: true }
+    }
 }
 
 impl ItemRenderer {
@@ -1129,11 +1138,13 @@ impl ItemRenderer {
                 gl::Scalef(1.0, 1.0, -1.0);
                 gl::Rotatef(210.0, 1.0, 0.0, 0.0);
                 gl::Rotatef(45.0, 0.0, 1.0, 0.0);
-                let c = color_of(tint(0), 1.0);
-                gl::Color4f(c[0], c[1], c[2], 1.0);
+                if self.apply_color_tint {
+                    let c = color_of(tint(0), 1.0);
+                    gl::Color4f(c[0], c[1], c[2], 1.0);
+                }
                 gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
             }
-            render_as_item(ctx, b, 1.0);
+            render_as_item(ctx, b, 1.0, self.apply_color_tint);
             unsafe {
                 gl::PopMatrix();
                 gl::Normal3f(normal[0], normal[1], normal[2]);
@@ -1143,16 +1154,20 @@ impl ItemRenderer {
             unsafe { gl::Disable(gl::LIGHTING) };
             for pass in 0..=1 {
                 let uv = ctx.bind_atlas_sprite(1, g.sprite[pass]);
-                let c = color_of(g.tint[pass], 1.0);
-                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                if self.apply_color_tint {
+                    let c = color_of(g.tint[pass], 1.0);
+                    unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+                }
                 self.draw_texture(x, y, 16, 16, uv);
             }
             unsafe { gl::Enable(gl::LIGHTING) };
         } else {
             unsafe { gl::Disable(gl::LIGHTING) };
             let uv = ctx.bind_atlas_sprite(g.map_or(1, |g| g.atlas), g.and_then(|g| g.sprite[0]));
-            let c = color_of(tint(0), 1.0);
-            unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+            if self.apply_color_tint {
+                let c = color_of(tint(0), 1.0);
+                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
+            }
             self.draw_texture(x, y, 16, 16, uv);
             unsafe { gl::Enable(gl::LIGHTING) };
         }

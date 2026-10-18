@@ -12,30 +12,7 @@ use mc_net::packets::{InventoryMenuContent, OpenInventoryMenu};
 use mc_net::packets_gen::{CloseInventoryMenu, InventoryMenuConfirm, InventoryMenuSlotContent, Stat};
 use mc_net::NetItem;
 
-/// `Stats.ITEMS_CRAFTED[id].id`: the items that are a recipe's or a smelting result (16842752 + id), after
-/// `mergeBlockStats` (none for the rest).
-pub fn crafted_stat(id: i32) -> Option<i32> {
-    static TABLE: std::sync::OnceLock<Vec<Option<i32>>> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t: Vec<Option<i32>> = vec![None; 32000];
-        let results = mc_core::recipe_table::RECIPES.iter().filter(|r| r.result.1 > 0).map(|r| r.result.0);
-        let smelted = (0..4096).filter_map(|i| mc_core::world::World::smelting_result_of(i).map(|s| s.id));
-        for id in results.chain(smelted) {
-            if mc_core::item::by_id(id).is_some() {
-                t[id as usize] = Some(16842752 + id);
-            }
-        }
-        for (a, b) in crate::interact::MERGES {
-            if t[a].is_some() && t[b].is_none() {
-                t[b] = t[a];
-            } else {
-                t[a] = t[b];
-            }
-        }
-        t
-    });
-    usize::try_from(id).ok().and_then(|i| t.get(i).copied().flatten())
-}
+pub use mc_core::stats::crafted_stat;
 
 /// `Achievement.id` of the crafting achievements (5242880 + their index).
 fn achievement_id(name: &str) -> i32 {
