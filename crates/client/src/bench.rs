@@ -1,0 +1,131 @@
+//! `MC_BENCH_SPEC=<file>` (not vanilla, perf tests; slice Q19): a scripted camera path for like-for-like frame timing against the original
+//! client (`tools/perf/PerfBench.java` reads the same spec file and flies the same path). Off unless the variable is set.
+//!
+//! The spec is `key=value` lines: `x y z` (the start: the player's eye), `warm` (ticks standing still while the terrain fills), `spin`
+//! (ticks of a 360 degree look-around with a pitch swing), `fly` (ticks of flight at `speed` blocks per tick along `flyyaw`, the view
+//! swinging), the rest is the original's side (seed, save, view, width, height). The player flies without collision, pinned to the path
+//! at the start of every tick; the frame log (`MC_FRAME_LOG`) gets the bench tick of each frame (`#bt`). When the path is over the
+//! client exits.
+
+use std::sync::Mutex;
+
+struct State {
+    sx: f64,
+    sy: f64,
+    sz: f64,
+    warm: i32,
+    spin: i32,
+    fly: i32,
+    speed: f64,
+    fly_yaw: f64,
+    /// Ticks the player has stood in the world.
+    ticks: i32,
+    done: bool,
+    synced: bool,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// Where the path puts the camera (the eye) in one tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// The ticks counted before the path's tick 0 (the original's `PerfBench` counts the same).
+const SETTLE: i32 = 40;
+
+fn parse(text: &str) -> State {
+    let get = |k: &str, d: f64| -> f64 {
+        text.lines().filter_map(|l| l.split_once('=')).find(|(a, _)| a.trim() == k).and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(d)
+    };
+    State {
+        sx: get("x", 0.5),
+        sy: get("y", 100.0),
+        sz: get("z", 0.5),
+        warm: get("warm", 1200.0) as i32,
+        spin: get("spin", 200.0) as i32,
+        fly: get("fly", 400.0) as i32,
+        speed: get("speed", 0.5),
+        fly_yaw: get("flyyaw", -90.0),
+        ticks: 0,
+        done: false,
+        synced: false,
+    }
+}
+
+/// Reads `MC_BENCH_SPEC` (once, at start).
+pub fn init() {
+    let Some(path) = std::env::var_os("MC_BENCH_SPEC") else { return };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("MC_BENCH_SPEC {}: {e}", path.to_string_lossy()));
+    *STATE.lock().unwrap() = Some(parse(&text));
+    eprintln!("[bench] path from {}", path.to_string_lossy());
+}
+
+fn pose_at(s: &State, bt: i32) -> Pose {
+    let (mut x, y, mut z) = (s.sx, s.sy, s.sz);
+    let (mut yaw, mut pitch) = (0.0f32, 0.0f32);
+    if bt >= s.warm && bt < s.warm + s.spin {
+        let a = (bt - s.warm) as f64 / s.spin as f64;
+        yaw = (360.0 * a) as f32;
+        pitch = (20.0 * (2.0 * std::f64::consts::PI * a).sin()) as f32;
+    } else if bt >= s.warm + s.spin && bt < s.warm + s.spin + s.fly {
+        let k = (bt - s.warm - s.spin) as f64;
+        let rad = s.fly_yaw.to_radians();
+        x = s.sx + (-rad.sin()) * s.speed * k;
+        z = s.sz + rad.cos() * s.speed * k;
+        yaw = (s.fly_yaw + 25.0 * (2.0 * std::f64::consts::PI * k / 200.0).sin()) as f32;
+        pitch = (5.0 + 8.0 * (2.0 * std::f64::consts::PI * k / 130.0).sin()) as f32;
+    }
+    Pose { x, y, z, yaw, pitch }
+}
+
+/// One tick with the player in the world: the pose to pin, or None without a bench. The first call also says (second value) that the
+/// flight must be announced to the server.
+pub fn next_pose() -> Option<(Pose, bool)> {
+    let mut g = STATE.lock().unwrap();
+    let s = g.as_mut()?;
+    s.ticks += 1;
+    let bt = s.ticks - SETTLE;
+    if bt >= s.warm + s.spin + s.fly + 2 {
+        s.done = true;
+    }
+    let first = !s.synced;
+    s.synced = true;
+    Some((pose_at(s, bt.max(0)), first))
+}
+
+/// The path's tick of this frame (0 before the path starts); counted in the frame log.
+pub fn tick_index() -> u64 {
+    STATE.lock().unwrap().as_ref().map_or(0, |s| (s.ticks - SETTLE).max(0) as u64)
+}
+
+/// The path is over: the client leaves.
+pub fn finished() -> bool {
+    STATE.lock().unwrap().as_ref().is_some_and(|s| s.done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> State {
+        parse("x=10\ny=100\nz=-4\nwarm=10\nspin=100\nfly=400\nspeed=0.5\nflyyaw=-90\n")
+    }
+
+    #[test]
+    fn it_stands_then_turns_then_flies_east() {
+        let s = spec();
+        assert_eq!(pose_at(&s, 0), Pose { x: 10.0, y: 100.0, z: -4.0, yaw: 0.0, pitch: 0.0 });
+        let half = pose_at(&s, 10 + 50);
+        assert!((half.yaw - 180.0).abs() < 1e-3 && half.x == 10.0);
+        let f = pose_at(&s, 10 + 100 + 40);
+        assert!((f.x - 30.0).abs() < 1e-9 && (f.z + 4.0).abs() < 1e-9, "{f:?}");
+        let end = pose_at(&s, 10 + 100 + 400);
+        assert_eq!((end.x, end.yaw), (10.0, 0.0), "the path ends at the start");
+    }
+}

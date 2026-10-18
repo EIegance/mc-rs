@@ -134,15 +134,13 @@ impl Game {
             (None, Some((timer, time, dir))) => hurt_cam_of(timer, time, dir, 20.0, 0, partial),
             (None, None) => return,
         };
-        unsafe {
-            if let Some(roll) = cam.death_roll {
-                gl::Rotatef(roll, 0.0, 0.0, 1.0);
-            }
-            if let Some((dir, tilt)) = cam.tilt {
-                gl::Rotatef(-dir, 0.0, 1.0, 0.0);
-                gl::Rotatef(tilt, 0.0, 0.0, 1.0);
-                gl::Rotatef(dir, 0.0, 1.0, 0.0);
-            }
+        if let Some(roll) = cam.death_roll {
+            crate::cam_matrix::rotatef(roll, 0.0, 0.0, 1.0);
+        }
+        if let Some((dir, tilt)) = cam.tilt {
+            crate::cam_matrix::rotatef(-dir, 0.0, 1.0, 0.0);
+            crate::cam_matrix::rotatef(tilt, 0.0, 0.0, 1.0);
+            crate::cam_matrix::rotatef(dir, 0.0, 1.0, 0.0);
         }
     }
 
@@ -156,33 +154,31 @@ impl Game {
         let lerp_pitch = self.last_pitch + (self.pitch - self.last_pitch) * partial;
         // (a scene's sleeper has the eyes 0.2 up, as `trySleep` leaves it)
         let mut var3 = if sleeping { self.body.as_ref().map_or(0.2, |b| b.base.eye_height) - 1.62 } else { 0.0 };
-        unsafe {
-            if sleeping {
-                var3 += 1.0;
-                gl::Translatef(0.0, 0.3, 0.0);
-                let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
-                if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| (0..256).contains(&y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
-                    gl::Rotatef((meta & 3) as f32 * 90.0, 0.0, 1.0, 0.0);
-                }
-                gl::Rotatef(lerp_yaw + 180.0, 0.0, -1.0, 0.0);
-                gl::Rotatef(lerp_pitch, -1.0, 0.0, 0.0);
-            } else if let Some(dist) = third_person {
-                // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
-                let pitch = self.pitch;
-                let var33 = if self.perspective == 2 { pitch + 180.0 } else { pitch };
-                if self.perspective == 2 {
-                    gl::Rotatef(180.0, 0.0, 1.0, 0.0);
-                }
-                gl::Rotatef(pitch - var33, 1.0, 0.0, 0.0);
-                gl::Translatef(0.0, 0.0, (-dist) as f32);
-                gl::Rotatef(var33 - pitch, 1.0, 0.0, 0.0);
-            } else {
-                gl::Translatef(0.0, 0.0, -0.1);
+        if sleeping {
+            var3 += 1.0;
+            crate::cam_matrix::translatef(0.0, 0.3, 0.0);
+            let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+            if let Some((26, meta)) = self.chunk_at(x >> 4, z >> 4).filter(|_| (0..256).contains(&y)).map(|c| (c.get_block(x & 15, y, z & 15), c.get_metadata(x & 15, y, z & 15))) {
+                crate::cam_matrix::rotatef((meta & 3) as f32 * 90.0, 0.0, 1.0, 0.0);
             }
-            gl::Rotatef(lerp_pitch, 1.0, 0.0, 0.0);
-            gl::Rotatef(lerp_yaw + 180.0, 0.0, 1.0, 0.0);
-            gl::Translatef(0.0, var3, 0.0);
+            crate::cam_matrix::rotatef(lerp_yaw + 180.0, 0.0, -1.0, 0.0);
+            crate::cam_matrix::rotatef(lerp_pitch, -1.0, 0.0, 0.0);
+        } else if let Some(dist) = third_person {
+            // options.perspective > 0: back by thirdPersonDistance (the walls cut it); 2 looks back at the player
+            let pitch = self.pitch;
+            let var33 = if self.perspective == 2 { pitch + 180.0 } else { pitch };
+            if self.perspective == 2 {
+                crate::cam_matrix::rotatef(180.0, 0.0, 1.0, 0.0);
+            }
+            crate::cam_matrix::rotatef(pitch - var33, 1.0, 0.0, 0.0);
+            crate::cam_matrix::translatef(0.0, 0.0, (-dist) as f32);
+            crate::cam_matrix::rotatef(var33 - pitch, 1.0, 0.0, 0.0);
+        } else {
+            crate::cam_matrix::translatef(0.0, 0.0, -0.1);
         }
+        crate::cam_matrix::rotatef(lerp_pitch, 1.0, 0.0, 0.0);
+        crate::cam_matrix::rotatef(lerp_yaw + 180.0, 0.0, 1.0, 0.0);
+        crate::cam_matrix::translatef(0.0, var3, 0.0);
     }
 
     /// `GameRenderer.renderItemInHand(tickDelta)`: the depth cleared, the hand's own projection, the hurt tilt and the bobbing,

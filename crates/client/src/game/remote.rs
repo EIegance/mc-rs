@@ -1054,6 +1054,22 @@ impl Game {
         let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) else { return };
         // (`LocalClientPlayerEntity.tick` asks `world.isChunkLoaded(x, 0, z)`, which is `ClientChunkCache.hasChunk`: always true.
         // The body ticks - and falls - before the first position packet and before its chunk arrives)
+        // `MC_BENCH_SPEC` (perf tests, not vanilla): the scripted camera path pins the flying body at the start of every tick
+        if r.started {
+            if let Some((p, first)) = crate::bench::next_pose() {
+                if first {
+                    self.walk.ability_syncs.push(true);
+                }
+                b.abilities.flying = true;
+                b.base.no_clip = true;
+                b.base.velocity_x = 0.0;
+                b.base.velocity_y = 0.0;
+                b.base.velocity_z = 0.0;
+                b.base.set_position(p.x, p.y, p.z);
+                self.yaw = p.yaw;
+                self.pitch = p.pitch;
+            }
+        }
         b.base.yaw = self.yaw;
         b.living.pitch = self.pitch;
         // riding (`startRiding`): the rider is where the vehicle puts it (`updateRiderPosition`: its mounted offset of -0.3 plus the
