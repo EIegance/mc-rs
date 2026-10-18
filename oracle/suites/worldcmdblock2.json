@@ -1,0 +1,3 @@
+{"worldcmdblock2": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 42 cmdblock2", "boot": true,
+                "spawn-animals": "true", "spawn-monsters": "false", "enable-command-block": "false",
+                "op-permission-level": "2"}}

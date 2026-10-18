@@ -63,6 +63,11 @@ impl TextField {
         self.focused_ticks += 1;
     }
 
+    /// A scene sets `focusedTicks` (the cursor's blink) as the oracle does after every tick.
+    pub fn set_focused_ticks(&mut self, n: i32) {
+        self.focused_ticks = n;
+    }
+
     pub fn text(&self) -> String {
         self.text.iter().collect()
     }

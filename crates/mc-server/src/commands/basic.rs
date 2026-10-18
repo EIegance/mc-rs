@@ -32,7 +32,7 @@ impl Net {
     }
 
     /// The overworld's rules (`MinecraftServer.getWorld(0).getGameRules()`).
-    fn overworld_rules<'a>(&'a self, world: &'a World) -> &'a mc_core::game_rules::GameRules {
+    pub(crate) fn overworld_rules<'a>(&'a self, world: &'a World) -> &'a mc_core::game_rules::GameRules {
         if world.dimension == 0 {
             &world.game_rules
         } else {
@@ -319,6 +319,10 @@ impl Net {
                     // (every world's rules are the overworld's: `DerivedWorldData`)
                     world.game_rules.set(name, value);
                     world.apply_game_rule(name);
+                    // (a command block's next `sendSuccess` reads the rule as it is now)
+                    if let Some(b) = self.block_source.as_mut() {
+                        b.output = world.game_rules.get_bool("commandBlockOutput");
+                    }
                     for o in self.others.iter_mut() {
                         o.world.game_rules.set(name, value);
                         o.world.apply_game_rule(name);
@@ -352,8 +356,10 @@ impl Net {
             return Err(CmdErr::usage("commands.testfor.usage"));
         }
         // (only a command block may test: `source instanceof CommandBlockBlockEntity`)
-        let _ = (world, src);
-        Err(CmdErr::cmd("commands.testfor.failed", Vec::new()))
+        if *src != Source::Block {
+            return Err(CmdErr::cmd("commands.testfor.failed", Vec::new()));
+        }
+        self.parse_player(world, src, &args[0]).map(|_| ())
     }
 }
 

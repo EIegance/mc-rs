@@ -235,9 +235,6 @@ impl DedicatedSettings {
         if !self.allow_nether {
             no("allow-nether=false", "a world without portals to the Nether is not ported");
         }
-        if self.enable_command_block {
-            no("enable-command-block=true", "command blocks are not ported");
-        }
         if self.max_build_height != 256 {
             no("max-build-height", &format!("{} is not ported (only 256)", self.max_build_height));
         }
@@ -373,7 +370,7 @@ mod tests {
             assert_eq!(name, Some("world"));
             false
         });
-        assert_eq!(s.unsupported().len(), 12, "{:?}", s.unsupported());
+        assert_eq!(s.unsupported().len(), 11, "{:?}", s.unsupported());
         // hardcore only matters when the world is created
         let mut p = ServerProperties::from_text(b"hardcore=true\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true);

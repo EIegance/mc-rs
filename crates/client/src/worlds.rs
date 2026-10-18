@@ -253,11 +253,23 @@ pub struct SceneExtra {
     /// `signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>` (Q6): the sign editor open on the sign block entity at that place, with its
     /// `row` and `ticks` and the mouse pinned (the oracle pins the screen's fields after every tick).
     pub sign: Option<SceneSign>,
+    /// `cmdgui=<ticks>:<mouseX>:<mouseY>:<command>` (S6): the command block editor open over the world with that command in its text
+    /// field, the field's blink counter and the mouse pinned (the oracle makes a command block entity of its own and sets the field's counter
+    /// after every tick).
+    pub cmd: Option<SceneCmd>,
     /// `respacks=<mouseX>:<mouseY>` (RP1): the Resource Packs screen open over the world, the mouse pinned there.
     pub respacks: Option<(i32, i32)>,
     /// `respackselect=<N>` (RP1, not in the oracle's scenes: the original starts with the pack its options name): the running game clicks
     /// entry N of the Resource Packs screen (0 is Default) before the frame is taken.
     pub respack_select: Option<usize>,
+}
+
+/// A scene's open command block editor (see [`SceneExtra::cmd`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneCmd {
+    pub ticks: i32,
+    pub mouse: (i32, i32),
+    pub command: String,
 }
 
 /// A scene's open sign editor (see [`SceneExtra::sign`]).

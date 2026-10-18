@@ -1,0 +1,13 @@
+# S6: the command block editor over the world with a command in the text field (cursor on, the mouse off the buttons). The command block entity is made by the
+# scene (not in the world); the field's blink counter and the mouse are pinned by the oracle after every tick.
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+cmdgui=0:10:10:say Hello @p, tp @a ~ ~1 ~

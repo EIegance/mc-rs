@@ -83,6 +83,7 @@ mod screen;
 mod skins;
 mod book_screen;
 mod sign_screen;
+mod command_block_screen;
 mod sleep_screen;
 mod sound;
 mod sound_mixer;
@@ -1078,6 +1079,14 @@ impl App {
                         fatal("signgui: no sign there");
                     }
                 }
+                // a scene's `cmdgui=`: the command block editor over the world
+                if let (Some(c), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.cmd.clone()), self.game.as_ref()) {
+                    let mut screen = command_block_screen::CommandBlockScreen::new(g.player.clone(), (0, 0, 0), c.command);
+                    screen.pin_ticks(c.ticks);
+                    self.pinned_mouse = Some(c.mouse);
+                    self.set_grab(false);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                }
                 // --gui chat[:TEXT]: the chat screen, with TEXT typed in
                 let chat = self.gui.as_deref().and_then(|g| g.strip_prefix("chat")).map(|t| t.trim_start_matches(':').to_string());
                 if let Some(initial) = chat {
@@ -1139,15 +1148,15 @@ impl App {
         self.handle(Action::Open(screen), event_loop);
     }
 
-    /// `InputClientPlayerEntity.openSignEditor(blockEntity)`: the sign editor (the command block's editor is not ported).
+    /// `InputClientPlayerEntity.openSignEditor(blockEntity)`: the sign editor, or a command block's.
     fn open_sign_editor_screen(&mut self, open: game::sign::SignOpen, event_loop: &ActiveEventLoop) {
-        let (Some(g), Some(ctx)) = (self.game.as_ref(), self.ctx.as_ref()) else { return };
+        let Some(g) = self.game.as_ref() else { return };
         let screen: Box<dyn Screen> = match open {
             game::sign::SignOpen::Sign(s) => {
                 eprintln!("[client] sign editor at {},{},{}", s.borrow().x, s.borrow().y, s.borrow().z);
                 Box::new(sign_screen::SignEditScreen::new(s, g.player.clone()))
             }
-            game::sign::SignOpen::Unported(what) => Box::new(screen::MessageScreen::not_ported(ctx, "tile.commandBlock.name", what)),
+            game::sign::SignOpen::Command { pos, command } => Box::new(command_block_screen::CommandBlockScreen::new(g.player.clone(), pos, command)),
         };
         self.set_grab(false);
         self.handle(Action::Open(screen), event_loop);
@@ -2265,6 +2274,14 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             crack: keys.get("crack").and_then(|v| {
                 let n: Vec<i32> = v.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect();
                 (n.len() == 4).then(|| ((n[0], n[1], n[2]), n[3]))
+            }),
+            cmd: keys.get("cmdgui").map(|v| {
+                let n: Vec<&str> = v.splitn(4, ':').collect();
+                if n.len() != 4 {
+                    fatal("cmdgui=<ticks>:<mouseX>:<mouseY>:<command>");
+                }
+                let num = |s: &str| s.trim().parse::<i32>().unwrap_or_else(|_| fatal(&format!("cmdgui: bad number {s}")));
+                worlds::SceneCmd { ticks: num(n[0]), mouse: (num(n[1]), num(n[2])), command: n[3].to_string() }
             }),
             sign: keys.get("signgui").map(|v| {
                 let n: Vec<i32> = v.split(':').map(|n| n.trim().parse().unwrap_or_else(|_| fatal(&format!("signgui: bad number {n}")))).collect();

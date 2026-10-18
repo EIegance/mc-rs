@@ -291,6 +291,8 @@ pub struct Net {
     pub allow_commands: bool,
     /// `MinecraftServer.areCommandBlocksEnabled()` (`enable-command-block`): the `MC|AdvCdm` editor works only with it.
     pub command_blocks: bool,
+    /// The command block whose command runs now (`CommandBlockBlockEntity` as the `CommandSource`): [`commands::Source::Block`].
+    pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
@@ -413,6 +415,7 @@ impl Net {
             single_user: String::new(),
             allow_commands: false,
             command_blocks: false,
+            block_source: None,
             share_skins: true,
             registry: None,
             lang: commands::Lang::default(),

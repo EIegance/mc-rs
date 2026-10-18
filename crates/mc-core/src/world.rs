@@ -323,6 +323,9 @@ pub trait ServerHooks: std::any::Any {
     fn player_tick(&mut self, world: &mut World, p: &mut crate::entity::PlayerEntity);
     /// `ServerWorld.tick()`'s `chunkMap.tick()`.
     fn chunk_map_tick(&mut self, world: &mut World);
+    /// `CommandBlockBlockEntity.run(world)` of the command block at (x, y, z) on the server: `CommandHandler.run(blockEntity, command)`
+    /// when command blocks are enabled, else 0. Returns the number of times the command ran (the block's success count).
+    fn command_block_run(&mut self, world: &mut World, x: i32, y: i32, z: i32) -> i32;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 

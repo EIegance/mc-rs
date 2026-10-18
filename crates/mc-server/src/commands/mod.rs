@@ -23,6 +23,18 @@ pub use text::{Lang, Tx};
 pub enum Source {
     Console,
     Player(u32),
+    /// A command block (`CommandBlockBlockEntity`): the one in [`Net::block_source`].
+    Block,
+}
+
+/// The command block that runs a command: its dimension, position and name (`getCommandSourceName()`, "@" or the custom name).
+#[derive(Clone, Debug)]
+pub struct BlockSource {
+    pub dim: i32,
+    pub pos: (i32, i32, i32),
+    pub name: String,
+    /// The game rule `commandBlockOutput` as it is now.
+    pub output: bool,
 }
 
 /// What went wrong in a command.
@@ -181,13 +193,14 @@ impl Net {
         match src {
             Source::Console => "Server".to_string(),
             Source::Player(conn) => self.players.iter().find(|p| p.conn == *conn).map(|p| p.name.clone()).unwrap_or_default(),
+            Source::Block => self.block_source.as_ref().expect("a command block runs").name.clone(),
         }
     }
 
     /// The index of the player a source is (None for the console).
     pub fn source_index(&self, src: &Source) -> Option<usize> {
         match src {
-            Source::Console => None,
+            Source::Console | Source::Block => None,
             Source::Player(conn) => self.players.iter().position(|p| p.conn == *conn),
         }
     }
@@ -205,6 +218,8 @@ impl Net {
         match src {
             // MinecraftServer.canUseCommand
             Source::Console => true,
+            // CommandBlockBlockEntity.canUseCommand: `permissionLevel <= 2`, whatever the command
+            Source::Block => level <= 2,
             Source::Player(conn) => {
                 let Some(p) = self.players.iter().find(|p| p.conn == *conn) else { return false };
                 // ServerPlayerEntity.canUseCommand
@@ -231,6 +246,7 @@ impl Net {
     /// `getCommandSourceBlockPos()`: the console is at the origin; a player at its feet block (the eye side: `y + 0.5`).
     pub(crate) fn source_block_pos(&self, world: &World, src: &Source) -> (i32, i32, i32) {
         match self.source_index(src) {
+            None if *src == Source::Block => self.block_source.as_ref().expect("a command block runs").pos,
             None => (0, 0, 0),
             Some(i) => self.player_block_pos(world, i),
         }
@@ -245,6 +261,7 @@ impl Net {
     /// `getCommandSourceWorld()`'s dimension.
     pub(crate) fn source_dimension(&self, src: &Source) -> i32 {
         match self.source_index(src) {
+            None if *src == Source::Block => self.block_source.as_ref().expect("a command block runs").dim,
             None => 0,
             Some(i) => self.players[i].dim,
         }
@@ -284,6 +301,8 @@ impl Net {
     pub fn source_message(&mut self, src: &Source, t: &Tx) {
         match src {
             Source::Console => self.console_log(t),
+            // CommandBlockBlockEntity.sendMessage: nothing
+            Source::Block => {}
             Source::Player(_) => {
                 if let Some(i) = self.source_index(src) {
                     self.player_message(i, t);
@@ -321,8 +340,10 @@ impl Net {
         let feedback = Tx::tr(key, args);
         let admin = Tx::tr("chat.type.admin", vec![Tx::lit(self.source_name(src)), feedback.clone()]).color("gray").italic();
         let me = self.source_index(src);
+        // (a command block tells the operators only with the game rule commandBlockOutput: `output`, kept current by /gamerule)
+        let tell_ops = *src != Source::Block || self.block_source.as_ref().is_some_and(|b| b.output);
         for i in 0..self.players.len() {
-            if Some(i) != me && self.is_op(&self.players[i].name.clone()) {
+            if tell_ops && Some(i) != me && self.is_op(&self.players[i].name.clone()) {
                 self.player_message(i, &admin);
             }
         }
@@ -394,6 +415,25 @@ impl Net {
                 }
             }
         }
+        ran
+    }
+
+    /// `CommandBlockBlockEntity.run(world)` on the server (the block's tick): with command blocks enabled
+    /// (`areCommandBlocksEnabled`) `CommandHandler.run(this, command)`, else 0. The world is the block's own (the dimension in
+    /// the slot). What the command made the world say goes out at once, as in vanilla (the entity events are drained).
+    pub(crate) fn command_block_run_impl(&mut self, world: &mut World, x: i32, y: i32, z: i32) -> i32 {
+        if !self.command_blocks {
+            return 0;
+        }
+        let (command, name) = match world.get_block_entity(x, y, z) {
+            Some(mc_core::block_entity::BlockEntity::Command { command, name, .. }) => (command.to_string_lossy(), name.to_string_lossy()),
+            other => panic!("ClassCastException: not a command block ({other:?})"),
+        };
+        let output = self.overworld_rules(world).get_bool("commandBlockOutput");
+        let outer = self.block_source.replace(BlockSource { dim: world.dimension, pos: (x, y, z), name, output });
+        let ran = self.run_command(world, &Source::Block, &command);
+        self.block_source = outer;
+        self.drain_entity_events(world);
         ran
     }
 
