@@ -204,7 +204,6 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/vehicles.rs:177` - dismounting from a vehicle that is not in the world is not ported
 - `crates/mc-core/src/world/vehicles.rs:240` - a mob riding that entity is not ported
 - `crates/mc-core/src/world/vehicles.rs:320` - riding that entity is not ported
-- `crates/mc-core/src/world/vehicles.rs:388` - the minecart kilometre achievement is not ported
 - `crates/mc-core/src/world/vehicles.rs:494` - a ridden minecart landing from a fall is not ported
 - `crates/mc-core/src/world/vehicles.rs:501` - a minecart meeting {other:?} is not ported
 - `crates/mc-core/src/world/vehicles.rs:701` - a minecart changing dimension is not ported

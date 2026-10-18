@@ -23,6 +23,20 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## Playtest 6 (2026-10-18; user, portable build 2d923d80 = before the Q19 perf fixes; `.gib/Playtest 6 ....md`)
+| # | Item | Size | Model | Notes |
+|---|---|---|---|---|
+| P6-1 | Minecart rolling sound much louder than vanilla (client `MinecartSoundInstance` volume from speed) | S | Sonnet | |
+| P6-2 | Large TNT explosions: a big client FREEZE when YOU are close enough to be knocked back (not when others are) - packet 60 handling (client `Explosion.doExplosionB(true)`: particles per affected block, block removals) | S-M | Sonnet | PC for measurement |
+| P6-3 | FPS: Rust ~300 vs vanilla ~500 avg on the same world / settings (culling + perf layer on) - RECHECK on c8787ff4 (Q19: 800 vs 610 on its spin bench); then profile what remains (meshing, entities, clouds) | M | Sonnet | PC |
+| P6-4 | Burning arrows (flame bow) show no flame (`Render.renderEntityOnFire` for any burning entity, the arrow's fire flag) | S | Sonnet | |
+| P6-5 | Primed TNT falling stutters (looks ~2 fps): client does not tick / interpolate primed TNT (`EntityTNTPrimed.onUpdate` on the client: gravity, fuse, smoke) | S | Sonnet | |
+| P6-6 | **Falling into the void: FPS drops from y ~5-7 down to ~1 fps far below bedrock, GPU ~0 %, CPU flat** - a client loop growing with depth (void fog particles `doVoidFogParticles`, sky / light lookups below y 0, chunk section search) | S-M | Sonnet | PC |
+| P6-7 | Chunk gaps: distant cached chunks show before nearer ones are refreshed (seen after dying and flying up) - C2 fill gate vs already-compiled sections | S-M | Sonnet | PC |
+| P6-8 | Ctrl-sprint does not work while flying (Q21 kept the on-ground condition; vanilla double-tap sprint works while flying) | S | Haiku | |
+| P6-9 | Nether portal in creative does not transport instantly (vanilla `EntityPlayer.getMaxInPortalTime`: `capabilities.disableDamage ? 0 : 80`) | S | Sonnet | |
+| P6-10 | Entering the End on the Rust client: island and platform not rendered until rejoin (client world switch / chunk arrival, Q2 area) | S-M | Sonnet | |
+
 ## Playtest 3 (2026-10-17; user + a tester; `.gib/Playtest 3 notes/`: "mc-rs Playtest 5 server ....md", "10-16-26.md")
 Build used is unknown: items marked (recheck) were fixed today before or during the playtest.
 | # | Item | Size | Model | Notes |
