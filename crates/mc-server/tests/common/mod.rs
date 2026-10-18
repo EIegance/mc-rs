@@ -8,6 +8,8 @@ use mc_server::Server;
 pub mod nether;
 #[allow(dead_code)]
 pub mod end;
+#[allow(dead_code)]
+pub mod dims;
 
 pub const TICK_LCG: i32 = 0x5DEECE6;
 pub const TICK_SOUND_COOLDOWN: i32 = 300;
@@ -484,6 +486,15 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
             }
             c
         }
+        // 320: a saddled pig
+        320 => {
+            let mut m = make_mob(w, 90, x, y, z, 90.0);
+            match &mut m {
+                Entity::PathMob(p) => p.living.loot = mc_core::entity::Loot::Pig { saddled: true },
+                _ => unreachable!(),
+            }
+            m
+        }
         // the mobs `Entities.create(kind, world)` makes (not initialized, facing 90), a bat included
         50..=52 | 54..=62 | 65 | 66 | 90..=100 | 120 => {
             let mut m = make_mob(w, kind, x, y, z, 90.0);
@@ -498,7 +509,7 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
         }
         other => panic!("the probe made an entity of kind {other}"),
     };
-    if !matches!(kind, 1 | 2 | 20 | 43..=46 | 50..=66 | 90..=100 | 120) {
+    if !matches!(kind, 1 | 2 | 20 | 43..=46 | 50..=66 | 90..=100 | 120 | 320) {
         let b = e.base_mut();
         (b.velocity_x, b.velocity_y, b.velocity_z) = v;
     }

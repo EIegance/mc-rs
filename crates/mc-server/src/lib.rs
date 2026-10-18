@@ -141,6 +141,9 @@ pub struct ServerPlayer {
     pub transactions: Vec<(i32, i16)>,
     pub menu_counter: i32,
     pub open_id: i32,
+    /// The dimension an open window's container is in when it is not the player's (the player changed dimension with the window open:
+    /// `(window id, dimension)`); the chest's viewer count is still that world's to take back when the window closes.
+    pub menu_dim: Option<(i32, i32)>,
     pub open_tracked: Vec<Option<mc_core::item::ItemStack>>,
     /// An open furnace menu's last sent properties (cook, fuel, total fuel time).
     pub furnace_props: [i32; 3],
@@ -397,6 +400,9 @@ impl Net {
         let k = self.others.iter().position(|o| o.world.dimension == dim).unwrap_or_else(|| panic!("dimension {dim} exists"));
         let mut o = self.others.remove(k);
         o.world.put_statics(world.take_statics());
+        // the maps are the dimensions' common storage: the world in the slot has them
+        o.world.maps = std::mem::take(&mut world.maps);
+        o.world.map_count = world.map_count;
         if world.dimension == 0 {
             self.overworld_time = (world.time, world.day_time);
         }
@@ -610,6 +616,7 @@ impl Net {
             transactions: Vec::new(),
             menu_counter: 0,
             open_id: 0,
+            menu_dim: None,
             open_tracked: Vec::new(),
             furnace_props: [0; 3],
         });
@@ -727,6 +734,8 @@ impl Net {
         if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
             p.base.removed = true;
         }
+        // PlayerEntity.remove(): the menus close (the cursor and the crafting grid are dropped, a chest's viewer count goes down)
+        self.player_removed_menus(world, idx);
         if let Some(k) = world.player_ids.iter().position(|&e| e == eid) {
             world.players.remove(k);
             world.player_ids.remove(k);

@@ -80,7 +80,7 @@ impl World {
 
     /// `Entity.squaredDistanceTo(entity)` of an entity in the world.
     fn sq_dist_to_id(&self, e: &EntityBase, id: u64) -> f64 {
-        match self.entity_map.get(&id) {
+        match self.entity_or_ghost(id) {
             Some(o) => {
                 let o = o.base();
                 sq_dist(e, o.x, o.y, o.z)
