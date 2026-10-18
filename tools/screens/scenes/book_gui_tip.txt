@@ -1,0 +1,18 @@
+# Q27 leftover: the survival inventory with the mouse over a written book (hotbar slot 3: title "My Book", author "Steve"):
+# its tooltip is the title (not "Written Book") and then the gray "by Steve"; slot 2 is a book with no NBT ("Written Book", no author)
+# The two book slots glint on the wall clock (Minecraft.getTime % 3000, ItemRenderer.renderGlint), which cannot match pixel for
+# pixel: the mask leaves that box (slots 2 and 3, x 336..406) out; the tooltip (x 407 on) and the rest of the frame are compared.
+mask=336,358,406,389
+world=ents_survival
+seed=1
+time=18000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+inventory=195:187
+invitems=2:387:1:0,3:387:1:0
+invbook=3:My Book:Steve

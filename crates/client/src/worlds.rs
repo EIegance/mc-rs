@@ -230,6 +230,8 @@ pub struct SceneExtra {
     pub inventory: Option<(i32, i32)>,
     /// `invitems=<slot>:<id>:<count>:<damage>,...` (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part).
     pub inv_items: Vec<(usize, i32, i32, i32)>,
+    /// `invbook=<slot>:<title>[:<author>],...` (Q27 leftover): a written book's `title` (and `author`) tags on the stack in that slot.
+    pub inv_books: Vec<(usize, String, Option<String>)>,
     /// `inveffects=<id>:<amplifier>,...` (E1, with `inventory=`): permanent status effects of the player (the list shows `**:**`).
     pub inv_effects: Vec<(i32, i32)>,
     /// `creative=<tab>` (D22x, with `inventory=`): the creative screen at that tab instead of the survival inventory.
