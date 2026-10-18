@@ -25,9 +25,9 @@ final class ScenarioB4tail extends ScenarioB4mp2 {
     /** The probe's own kinds (above 400), made, added to the world of {@code dim} and recorded as {@code dent}. */
     static Entity tailEnt(Ctx c, int dim, int kind, double x, double y, double z, double vx, double vy, double vz, int extra) {
         net.minecraft.world.World w = worldOf(c, dim);
-        // (the entities are made 0.1 above the cell floor: an item must not start inside the slab under it, falling sand's position is its
+        // (the entities are made 0.1 above the cell floor: an item must start in the cell above the portal block, since one inside it is pushed out of it (the portal block counts as a full cube to `pushAwayFrom`) and falls into the block in its first tick, falling sand's position is its
         // middle, so that its box rests 0.02 above the slab)
-        if (kind == 401) y += 0.2;
+        if (kind == 401) y += 1.045;
         if (kind == 403) y += 0.41;
         Entity e;
         if (kind == 401) {
