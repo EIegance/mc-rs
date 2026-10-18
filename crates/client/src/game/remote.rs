@@ -1338,6 +1338,13 @@ impl Game {
                     }
                 }
             }
+            Event::Skin { name, rgba } => {
+                let mut inbox = ctx.skin_inbox.borrow_mut();
+                // (a server could send without end; the inbox is emptied by every texture bind)
+                if inbox.len() < 64 {
+                    inbox.push((name, rgba));
+                }
+            }
             Event::Trades { window, offers } => {
                 // the trader screen is showing that window: `getTrader().setOffers(offers)`
                 let mut guard = self.player.borrow_mut();
@@ -2320,7 +2327,7 @@ mod tests {
             let conn = Connection::open("127.0.0.1", port).unwrap();
             let (peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-            let settings = Settings { language: "en_US".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, difficulty: 1, show_cape: true };
+            let settings = Settings { language: "en_US".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, difficulty: 1, show_cape: true, skin: None };
             (Remote::new(conn, "127.0.0.1", port as i32, "tester", settings), peer)
         }
 

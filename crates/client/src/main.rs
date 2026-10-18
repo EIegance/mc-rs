@@ -7,7 +7,8 @@
 //!
 //! Usage: `mc-client --jar <client.jar> [--gameDir DIR] [--username NAME] [--width 854] [--height 480]
 //! [--skin PNG] [--cape PNG] [--resourcepack ZIP|DIR]`. The skin and cape go to the player named `--username`
-//! (the local body and other players with that name); the resource pack is looked in before the jar.
+//! (the local body and other players with that name); the resource pack is looked in before the jar. The skin is also shared with the
+//! other Rust players of a server (`MCRS|Skin`, an extension) unless `--no-share-skin` is given.
 
 mod animal_models;
 mod atlas;
@@ -158,6 +159,10 @@ pub struct Ctx {
     pub pending: Option<Action>,
     /// The local profile (`--username`, skin and cape flags).
     pub local: skins::LocalProfile,
+    /// The skins other Rust players shared with this client (`MCRS|Skin`), by name, for the session.
+    pub remote_skins: skins::RemoteSkins,
+    /// Skins that arrived (`Event::Skin`) and wait for the next `bind` (the network tick only has a shared `Ctx`).
+    pub skin_inbox: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
     /// The player being drawn, while its entity renders (`entity_render`).
     pub look: Option<entity_render::PlayerLook>,
     /// `minecraft.gui.getChat()`: the lines of the chat and what the chat screen hands the game.
@@ -214,11 +219,34 @@ impl Ctx {
         }
     }
 
+    /// A skin another Rust player shared (`MCRS|Skin`): kept by name; a texture already made from the player's earlier skin is dropped
+    /// so the next frame uploads the new one. Our own name is ignored (the profile's skin is the local body's).
+    pub fn set_remote_skin(&mut self, name: &str, rgba: Vec<u8>) {
+        if self.local.skin && name == self.local.name {
+            return;
+        }
+        if let Some(key) = self.remote_skins.insert(name, rgba) {
+            self.textures.remove(key);
+        }
+    }
+
     /// `TextureManager.bind(Identifier)`: loaded on first use; a missing texture becomes the magenta and black
     /// "missing" checkerboard.
     pub fn bind(&mut self, path: &str) {
+        if !self.skin_inbox.get_mut().is_empty() {
+            for (name, rgba) in std::mem::take(self.skin_inbox.get_mut()) {
+                self.set_remote_skin(&name, rgba);
+            }
+        }
         if let Some(t) = self.textures.get(path) {
             t.bind();
+            return;
+        }
+        if let Some(img) = self.remote_skins.image(path) {
+            // a skin another Rust player shared: the 64x32 sheet as received
+            let t = Texture::upload(img);
+            t.bind();
+            self.textures.insert(path.to_string(), t);
             return;
         }
         let tex = match self.res.get(path).and_then(|b| Image::decode_png(&b)) {
@@ -2313,6 +2341,8 @@ impl ApplicationHandler for App {
             block_frames: HashMap::new(),
             pinned_block_anim: None,
             local,
+            remote_skins: Default::default(),
+            skin_inbox: Default::default(),
             look: None,
             tess: Tesselator::new(),
             font,
@@ -2546,6 +2576,8 @@ fn main() {
         skin: arg("--skin").map(PathBuf::from),
         cape: arg("--cape").map(PathBuf::from),
         pack: arg("--resourcepack").map(PathBuf::from),
+        // the launcher's "Share my skin with other Rust players" (default on)
+        share_skin: !args.iter().any(|a| a == "--no-share-skin"),
     };
     let mut app = App {
         jar: jar.into(),

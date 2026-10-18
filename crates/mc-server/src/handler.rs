@@ -559,6 +559,13 @@ impl Net {
                 if ch == "MC|AdvCdm" {
                     return self.command_block_payload(world, idx, p.data.as_deref());
                 }
+                // the Rust port's own skin channel (extension; any other channel is ignored, as `handleCustomPayload` does)
+                if ch == mc_net::skin_channel::REGISTER {
+                    return self.skin_register(idx, p.data.as_deref());
+                }
+                if ch == mc_net::skin_channel::CHANNEL {
+                    return self.skin_upload(idx, p.data.as_deref());
+                }
                 return;
             }
             3 => {

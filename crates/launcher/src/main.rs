@@ -287,6 +287,8 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.ctrl_sprint, "Ctrl to sprint (not vanilla)")
                     .on_hover_text("Not vanilla: holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward (--ctrl-sprint, MC_CTRL_SPRINT=1). Takes effect at the next start.");
+                ui.checkbox(&mut self.settings.share_skin, "Share my skin with other Rust players")
+                    .on_hover_text("Not vanilla: 1.6.4 shows your skin to nobody on a server (it downloads skins by name from Mojang's skin server). With this on, the Rust client sends your profile's skin to the server, which hands it to the other Rust players; vanilla clients never see it. Off sends nothing (--no-share-skin). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.uncapped_fps, "Uncapped frame rate (perf testing)")
                     .on_hover_text("Not vanilla: no vsync and no frame limit for the Rust client (MC_UNCAPPED_FPS=1). The game's own settings are unchanged. Takes effect at the next start.");
                 ui.horizontal(|ui| {

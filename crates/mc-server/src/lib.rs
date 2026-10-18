@@ -36,6 +36,7 @@ pub use mc_core::item_display_names as item_names;
 pub mod menu_net;
 pub mod respawn;
 pub mod singleplayer;
+pub mod skin_share;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -144,6 +145,68 @@ pub struct ServerPlayer {
     pub open_tracked: Vec<Option<mc_core::item::ItemStack>>,
     /// An open furnace menu's last sent properties (cook, fuel, total fuel time).
     pub furnace_props: [i32; 3],
+    /// `MCRS|Skin` (extension, `skin_share`): the client registered the channel, the skin it uploaded (the 64x32 RGBA sheet) and how
+    /// many uploads it made.
+    pub skin_channel: bool,
+    pub skin: Option<Vec<u8>>,
+    pub skin_uploads: u8,
+}
+
+impl ServerPlayer {
+    /// A player record for a new connection (nothing sent, nothing received yet).
+    pub(crate) fn new(conn: u32, network_id: i32, name: String, dim: i32) -> Self {
+        Self {
+            conn,
+            eid: 0,
+            network_id,
+            name,
+            ip: None,
+            pending_chunks: Vec::new(),
+            #[cfg(feature = "perf-layer")]
+            deferred: Vec::new(),
+            tracked_x: 0.0,
+            tracked_z: 0.0,
+            ping: 0,
+            handler_ticks: 0,
+            last_keepalive: 0,
+            removed_entities: Vec::new(),
+            sent: Vec::new(),
+            outbox: Vec::new(),
+            teleported: true,
+            teleport_target: (0.0, 0.0, 0.0),
+            moved: false,
+            floating_time: 0,
+            dim,
+            leaving_the_end: false,
+            leaving_stash: None,
+            last_health: -1.0E8f32,
+            last_hunger: -99999999,
+            was_hungry: true,
+            last_sent_xp: -99999999,
+            complete_health: f32::from_bits(1),
+            incoming: Vec::new(),
+            close_requested: false,
+            memory: false,
+            disconnected: false,
+            closed_at: None,
+            interaction: Default::default(),
+            menu_tracked: vec![None; 45],
+            message_cooldown: 0,
+            drop_item_cooldown: 0,
+            chat_visibility: 0,
+            keepalive_sent: None,
+            menu_synced: true,
+            own_synced: true,
+            transactions: Vec::new(),
+            menu_counter: 0,
+            open_id: 0,
+            open_tracked: Vec::new(),
+            furnace_props: [0; 3],
+            skin_channel: false,
+            skin: None,
+            skin_uploads: 0,
+        }
+    }
 }
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
@@ -224,6 +287,8 @@ pub struct Net {
     pub allow_commands: bool,
     /// `MinecraftServer.areCommandBlocksEnabled()` (`enable-command-block`): the `MC|AdvCdm` editor works only with it.
     pub command_blocks: bool,
+    /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
+    pub share_skins: bool,
     /// The command registry (built on first use), and the English text of the server's language (the console log).
     pub(crate) registry: Option<Box<commands::Registry>>,
     pub lang: commands::Lang,
@@ -344,6 +409,7 @@ impl Net {
             single_user: String::new(),
             allow_commands: false,
             command_blocks: false,
+            share_skins: true,
             registry: None,
             lang: commands::Lang::default(),
             console_lines: Vec::new(),
@@ -565,54 +631,7 @@ impl Net {
         let network_id = world.next_network_id;
         let conn = self.next_conn;
         self.next_conn += 1;
-        self.players.push(ServerPlayer {
-            conn,
-            eid: 0,
-            network_id,
-            name: name.clone(),
-            ip: None,
-            pending_chunks: Vec::new(),
-            #[cfg(feature = "perf-layer")]
-            deferred: Vec::new(),
-            tracked_x: 0.0,
-            tracked_z: 0.0,
-            ping: 0,
-            handler_ticks: 0,
-            last_keepalive: 0,
-            removed_entities: Vec::new(),
-            sent: Vec::new(),
-            outbox: Vec::new(),
-            teleported: true,
-            teleport_target: (0.0, 0.0, 0.0),
-            moved: false,
-            floating_time: 0,
-            dim: world.dimension,
-            leaving_the_end: false,
-            leaving_stash: None,
-            last_health: -1.0E8f32,
-            last_hunger: -99999999,
-            was_hungry: true,
-            last_sent_xp: -99999999,
-            complete_health: f32::from_bits(1),
-            incoming: Vec::new(),
-            close_requested: false,
-            memory: false,
-            disconnected: false,
-            closed_at: None,
-            interaction: Default::default(),
-            menu_tracked: vec![None; 45],
-            message_cooldown: 0,
-            drop_item_cooldown: 0,
-            chat_visibility: 0,
-            keepalive_sent: None,
-            menu_synced: true,
-            own_synced: true,
-            transactions: Vec::new(),
-            menu_counter: 0,
-            open_id: 0,
-            open_tracked: Vec::new(),
-            furnace_props: [0; 3],
-        });
+        self.players.push(ServerPlayer::new(conn, network_id, name.clone(), world.dimension));
         let login = Login {
             gameVersion: network_id,
             generatorType: Some(self.generator_type()),

@@ -267,10 +267,13 @@ pub fn set_camera_entity(on: bool) {
     CAMERA_ENTITY.with(|c| c.set(on));
 }
 
-/// The texture of a player: the profile's skin for the player with the profile's name, Steve for everyone else.
+/// The texture of a player: the profile's skin for the player with the profile's name, the skin another Rust player shared
+/// (`MCRS|Skin`) for that player, Steve for everyone else.
 fn player_skin(ctx: &Ctx, name: &str) -> &'static str {
     if ctx.local.skin && name == ctx.local.name {
         skins::SKIN_KEY
+    } else if let Some(shared) = ctx.remote_skins.key(name) {
+        shared
     } else {
         "textures/entity/steve.png"
     }
