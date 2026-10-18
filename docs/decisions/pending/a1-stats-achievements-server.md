@@ -13,10 +13,9 @@ because the cake needs it: crafting recipe remainders (`menu.rs`: the water, lav
 emptied cell, else dropped).
 
 **Bug-for-bug facts the oracle showed.** A shift-click on a crafting / furnace result sends the crafted stat and the achievement twice
-(`onQuickMoved` and `onItemRemoved` both call `checkAchievements`; the second crafted stat has amount 0). `PlayerEntity.tick` runs only
-while the client's position packet matches the server's last teleport (`teleported`), so a player that does not answer a dismount's
-teleport keeps its minecart start position. `mergeBlockStats` removes lava's statistic from `Stats.ALL` but the arrays keep it, and
-it is sent (used lava, 16908299): the table test compares the arrays plus `ALL`.
+(`onQuickMoved` and `onItemRemoved` both call `checkAchievements`; the second crafted amount is 0). `PlayerEntity.tick` runs only
+while the client's move packets match the last teleport, so a player that never answers a dismount keeps its minecart start position.
+`mergeBlockStats` removes lava's statistic from `Stats.ALL` but the arrays keep it and it is sent (used lava, 16908299): the table test compares arrays plus `ALL`.
 
 **Call sites (vanilla -> port -> oracle).** `Block.afterMinedByPlayer` + 6 overrides -> `interact.rs mine` / `mining.rs player_after_mined`
 -> statmine. `ItemStack.useOn / mineBlock / attack` (used) -> `interact.rs`, `combat.rs:213` -> statmine, statkill, statbreak.
@@ -29,12 +28,13 @@ statcreative. `PlayerEntity.attack` (overkill, damage dealt) -> `combat.rs`, `dr
 statbreak (a TNT death). Skeleton / pig / ghast / fishing / dimension achievements -> `mobs.rs`, `nether_mobs.rs`, `fishing.rs`,
 `dimension.rs` -> statkill, statride, worldportal*, worldfishing. onARail -> statcart. The whole statistic table (`Stats.ALL`
 non-local ids and the four per-id arrays after `mergeBlockStats`) is compared with the port's in statcraft at tick 1.
-
 **Not done / for part 2 (the client).** `handleStat` -> `LocalClientPlayerEntity.incrementRemoteStat(Stats.byKey(id), value)` (unknown
 id: nothing; local stats ignored); `InputClientPlayerEntity.incrementStat` (achievement: parent null or unlocked, toast if new, then
 `stats.increment`); the client's own local stats (walk / jump / drop / minutes, `openInventory`) come from the client's player code, not
 the network; the id tables (`interact.rs mined_stat / used_stat / broken_stat`, `menu_net.rs crafted_stat`) could move to mc-core for the
 client. Not ported (panics, unchanged): a falling anvil on a helmeted entity (`takeDamageAndBreak`, `anvil.rs`). A 1000-block ride is not
 driven for real (2500 ticks): the probe sets the private start position; the real distance arithmetic is exercised by the cart's movement.
-
-**Evidence.** statcraft 320 ticks, statkill 170, statride 700, statcart 120, statmine 1000, statbreak 260, statcreative 150: identical.
+**Evidence.** statcraft 320 ticks, statkill 170, statride 700, statcart 120, statmine 1000, statbreak 260, statcreative 150: identical
+(captures byte-identical on the GCP and Oracle VMs). 33 mutants (tests/mutants/A1_stats_server*.py): 29 killed; 4 left: flyPig at
+`distance >= 5` (the fall's float sum is not exactly 5.0), the snipe's player-attacker filter (every arrow in the probe is a player's;
+a dispenser's would be needed), `(60, 2)` for `(60, 3)` (equivalent: the grass merge ran first) and `max_damage > 1` (equivalent).
