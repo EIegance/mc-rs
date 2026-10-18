@@ -53,6 +53,6 @@ fn diffmatrix_matches_oracle() {
     assert_eq!(rounds[0][6], 0.0, "no poison on easy");
     assert!(rounds[1][6] > 0.0 && rounds[3][6] > 0.0, "poison on normal and hard");
     assert_eq!(rounds[2][1], 0.0, "no monster on peaceful");
-    assert!(rounds[0][4] > 9.0 && rounds[1][4] < rounds[0][4], "starvation: easy stops at 10, normal goes on: {rounds:?}");
+    assert!(rounds[0][4] > 9.0 && rounds[1][4] == 1.0, "starvation: easy stops at 10, normal at 1: {rounds:?}");
     assert_eq!(rounds[3][4], 0.0, "starved to death on hard");
 }

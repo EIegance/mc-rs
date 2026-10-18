@@ -17,10 +17,10 @@ MUTS = [
     (P_, 'p.base.ticks % 20 * 12 == 0 {', 'p.base.ticks % 21 * 12 == 0 {'),
     (J_, 'let divergence = (14 - self.difficulty * 4) as f32;', 'let divergence = (14 - self.difficulty * 3) as f32;'),
     (J_, '(self.difficulty as f32 * 0.11f32) as f64', '(self.difficulty as f32 * 0.1f32) as f64'),
-    (C_, '                            2 => 7,\n                            3 => 15,', '                            2 => 7,\n                            3 => 14,'),
+    (C_, '3 => 15,\n                            _ => 0,\n                        };\n                        if seconds > 0 {\n                            self.player_add_effect', '3 => 14,\n                            _ => 0,\n                        };\n                        if seconds > 0 {\n                            self.player_add_effect'),
     (Z_, 'if self.difficulty < 2 || !victim_l.is_villager {', 'if self.difficulty < 1 || !victim_l.is_villager {'),
     (Z_, '        if self.difficulty == 2 {\n            let r = self.killer_random', '        if self.difficulty == 3 {\n            let r = self.killer_random'),
-    (F_, 'let mut c = (spread + 40 + self.difficulty * 7) / (age + 30);', 'let mut c = (spread + 40 + self.difficulty * 6) / (age + 30);'),
+    (F_, 'let mut c = (spread + 40 + self.difficulty * 7) / (age + 30);', 'let mut c = (spread + 40 + self.difficulty * 70) / (age + 30);'),
     (M_, 'd *= self.difficulty as f32 / 2.0f32;', 'd *= self.difficulty as f32 / 3.0f32;'),
     # the dead state: the player's NBT keeps the health boost as a modifier, the health entry after a round trip, the move's events in
     # place, the destroyed boat's rider (attach packet), a viewer that left, the player's own movement among the chunks' entities

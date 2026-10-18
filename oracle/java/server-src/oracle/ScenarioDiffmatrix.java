@@ -14,7 +14,7 @@ import net.minecraft.util.math.MathHelper;
  *     on easy, full on normal, a half more on hard; the cave spider's poison: 7 seconds on normal, 15 on hard, none on easy; the
  *     creeper's blast; the skeleton's arrows: spread {@code 14 - 4 * difficulty} and the damage's bonus); on peaceful every monster is
  *     removed in its first tick.</li>
- * <li>100: the mobs go, health 10.5 (1.5 in the last round) and food 0: the starvation every 80 ticks (it stops at 10 on easy, at 1 on
+ * <li>100: the mobs go, health 10.5 (3 on normal, 1.5 on hard) and food 0: the starvation every 80 ticks (it stops at 10 on easy, at 1 on
  *     normal, kills on hard); 280: health 6 and food 20 (the natural regeneration every 80 ticks; on peaceful every 20 ticks and food
  *     comes back; in the second round with {@code naturalRegeneration} off).</li>
  * </ol>
@@ -101,7 +101,10 @@ final class ScenarioDiffmatrix extends WitherBase {
             add(c, 54, px + 0.5, py, pz + 2.5, 180.0F);
             add(c, 59, px - 2.5, py, pz + 0.5, 270.0F);
             add(c, 50, px + 3.5, py, pz + 1.5, 90.0F);
-            add(c, 51, px + 0.5, py, pz + 7.5, 180.0F);
+        }
+        if (t == 6) {
+            // (with a bow in hand: a skeleton that was not initialized fights with its arms, and the arrows are the point)
+            alive.add(D197.mob(c, 51, px + 0.5, py, pz + 7.5, 180.0F, D197.piece(0, 261, 0)));
         }
         if (t == 60 || t == 85) health(c, 20.0F);
         if (t == 100) {
@@ -115,7 +118,8 @@ final class ScenarioDiffmatrix extends WitherBase {
                     it.remove();
                 }
             }
-            health(c, s == LEVELS.length - 1 ? 1.5F : 10.5F);
+            // (easy: 10.5 stops at 9.5; normal: 3 stops at 1; hard: 1.5 dies)
+            health(c, LEVELS[s] == 3 ? 1.5F : LEVELS[s] == 2 ? 3.0F : 10.5F);
             setFood(c, 0);
         }
         if (t == 280 && s < LEVELS.length - 1) {
