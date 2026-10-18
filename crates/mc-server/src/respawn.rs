@@ -91,6 +91,8 @@ impl Net {
         if alive {
             // copyFrom(player, true): the inventory, health, hunger manager, experience, score and facing
             p.inventory = old_player.inventory.clone();
+            // (`PlayerInventory.copy` copies the selected slot too)
+            p.selected_slot = old_player.selected_slot;
             p.living.health = old_player.living.health;
             p.food_level = old_player.food_level;
             p.saturation = old_player.saturation;

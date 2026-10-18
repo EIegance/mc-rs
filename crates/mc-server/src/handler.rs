@@ -93,7 +93,7 @@ impl Net {
         let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
         let hit = world.end_portal_hit;
         // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
-        let arrived = hit && world.dimension == 0;
+        let arrived = hit && world.dimension != 1;
         if hit {
             world.end_portal_hit = false;
             self.end_portal_travel(world, idx);
@@ -101,11 +101,27 @@ impl Net {
         let eid = self.players[idx].eid;
         if arrived {
             // (the platform stopped the player's motion in the middle of the move; the travel step's gravity and drag follow it)
-            with_player(world, eid, |_w, p| {
-                assert!(!p.living.in_water, "an end portal entered from water is not ported");
-                p.base.velocity_y -= 0.08;
-                p.base.velocity_y *= 0.98f32 as f64;
+            with_player(world, eid, |w, p| {
+                if p.living.in_water {
+                    // (`LivingEntity.travel` chose its water branch before the move)
+                    w.player_end_portal_water_tail(p, start.1);
+                } else {
+                    p.base.velocity_y -= 0.08;
+                    p.base.velocity_y *= 0.98f32 as f64;
+                }
             });
+        }
+        // PlayerEntity.tick: after `super.tick()` (which may have changed the player's dimension) an open menu that is no longer valid is
+        // closed: the chest the player had open is in the old world, and the player's coordinates are the new world's
+        let invalid = match &world.entity_map[&eid] {
+            Entity::Player(p) if p.open_menu.is_some() => {
+                let p = (**p).clone();
+                !self.check_open_menu(world, &p)
+            }
+            _ => false,
+        };
+        if invalid {
+            self.close_menu(world, idx);
         }
         with_player(world, eid, |w, p| w.player_tick_rest(p, start, None));
         assert!(!world.portal_change_pending, "a player changing dimension outside the server's tick is not ported");

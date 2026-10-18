@@ -83,13 +83,18 @@ impl Net {
 
     /// Runs `f` on the player's current menu and acts on what it asked for, in order.
     fn with_menu<R>(&mut self, world: &mut World, idx: usize, f: impl FnOnce(&mut Menu) -> R) -> R {
+        self.with_menu_of(world, idx, false, f)
+    }
+
+    /// [`Net::with_menu`] on the player's own inventory menu (`own`) instead of the open one.
+    fn with_menu_of<R>(&mut self, world: &mut World, idx: usize, own: bool, f: impl FnOnce(&mut Menu) -> R) -> R {
         let eid = self.players[idx].eid;
         let mut was_horse = false;
         let (r, events) = with_player(world, eid, |w, p| {
             let creative = p.abilities.creative_mode;
             let menu = match p.open_menu.as_mut() {
-                Some(m) => m,
-                None => &mut p.menu,
+                Some(m) if !own => m,
+                _ => &mut p.menu,
             };
             // a chest or furnace menu works on the container's slots: read them, put them back after the click
             let chest = if let MenuKind::Chest(inv) = &menu.kind { Some(inv.parts.clone()) } else { None };
@@ -282,6 +287,21 @@ impl Net {
         self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: cursor });
     }
 
+    /// `PlayerManager.sendPlayerInfo`: `setMenu(player.playerMenu)` - the contents of the inventory menu (window 0) and the cursor stack,
+    /// whichever window the player has open.
+    pub(crate) fn send_player_menu_contents(&mut self, world: &World, idx: usize) {
+        let tick = self.ticks;
+        let (items, cursor) = match &world.entity_map[&self.players[idx].eid] {
+            Entity::Player(p) => (
+                (0..p.menu.slots()).map(|s| mc_core::menu::slot_of(&p.inventory, &p.menu, s).map(crate::tracker::net_item)).collect::<Vec<_>>(),
+                p.inventory.cursor.as_ref().map(crate::tracker::net_item),
+            ),
+            _ => unreachable!(),
+        };
+        self.send(idx, tick, &InventoryMenuContent { menuId: 0, items: Some(items) });
+        self.send(idx, tick, &InventoryMenuSlotContent { menuId: -1, slot: -1, item: cursor });
+    }
+
     /// `handleCreativeMenuSlot(packet)`: a creative player sets a slot of its own menu (1 to 44), or throws a stack (slot < 0, at most
     /// one every 20 ticks within a budget of 200: the dropped item lives 1200 ticks, `resetAge`).
     pub(crate) fn handle_creative_slot(&mut self, world: &mut World, idx: usize, pk: &mc_net::packets_gen::CreativeMenuSlot) {
@@ -376,6 +396,26 @@ impl Net {
     /// `ServerPlayerEntity.doCloseMenu()`: the current menu closes (cursor and grid dropped) and the player's own one is
     /// current again (`handleCloseInventoryMenu` does this whatever id the client names).
     pub(crate) fn handle_menu_close(&mut self, world: &mut World, idx: usize) {
+        self.menu_close_effects(world, idx);
+        self.players[idx].menu_dim = None;
+        self.leave_open_menu(world, idx);
+    }
+
+    /// `PlayerEntity.remove()`'s part of `World.removeEntity(player)` / `removeEntityNow(player)` (a player who logs out or changes
+    /// dimension): `playerMenu.close(this)` - the cursor and the crafting grid are dropped - and `menu.close(this)` of the open window
+    /// (a chest's viewer count goes down), WITHOUT the player's `menu` going back to `playerMenu`: a window that stays open closes
+    /// again later (changing dimension keeps the player, whose next tick finds the window invalid).
+    pub(crate) fn player_removed_menus(&mut self, world: &mut World, idx: usize) {
+        self.with_menu_of(world, idx, true, |m| m.close());
+        let eid = self.players[idx].eid;
+        if matches!(&world.entity_map[&eid], Entity::Player(p) if p.open_menu.is_some()) {
+            self.menu_close_effects(world, idx);
+        }
+    }
+
+    /// `menu.close(player)` of the open (or the own) menu: the cursor and the grid dropped, a villager let go, a chest's or an ender
+    /// chest's viewer count and its block event, in the container's world.
+    fn menu_close_effects(&mut self, world: &mut World, idx: usize) {
         self.with_menu(world, idx, |m| m.close());
         // ChestMenu.close: the chests' onClose
         let eid = self.players[idx].eid;
@@ -386,8 +426,13 @@ impl Net {
             },
             _ => None,
         };
+        // (the container's world: the one the window was opened in, when the player has changed dimension since)
+        let home = self.players[idx].menu_dim.filter(|&(id, d)| id == self.players[idx].open_id && d != world.dimension).map(|(_, d)| d);
         if let Some(parts) = parts {
-            world.chest_viewer(&parts, false);
+            match home {
+                Some(d) => self.with_dimension(world, d, |w| w.chest_viewer(&parts, false)),
+                None => world.chest_viewer(&parts, false),
+            }
         }
         // EnderChestInventory.onClose: the block entity's viewer count (-1) and its block event
         let ender = match &world.entity_map[&eid] {
@@ -398,9 +443,11 @@ impl Net {
             _ => None,
         };
         if let Some((x, y, z)) = ender {
-            world.ender_chest_viewer(x, y, z, false);
+            match home {
+                Some(d) => self.with_dimension(world, d, |w| w.ender_chest_viewer(x, y, z, false)),
+                None => world.ender_chest_viewer(x, y, z, false),
+            }
         }
-        self.leave_open_menu(world, idx);
     }
 
     /// Brings a chest or furnace menu's copy of the container's slots up to date (before its listener compares them).

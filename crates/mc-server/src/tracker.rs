@@ -549,6 +549,8 @@ pub struct Tracked {
     ender_version: u32,
     /// A bat's `roosting` version the synced entry has seen.
     bat_version: u32,
+    /// A player's `absorption` version the synced entry has seen.
+    absorb_version: u32,
     /// The attributes changed since the last packet (name, base): `getTracked()`.
     tracked_attrs: Vec<(&'static str, f64)>,
 }
@@ -1038,6 +1040,10 @@ impl Net {
             Entity::Bat(b) => b.roost_version,
             _ => 0,
         };
+        let absorb_version = match e {
+            Entity::Player(p) => p.living.absorption_version,
+            _ => 0,
+        };
         // FireworksEntity.registerSyncedData: add(8, 5) (the item); the constructor updates it when the stack has a tag
         if let Entity::Firework(f) = e {
             synced.add(8, 5);
@@ -1106,6 +1112,7 @@ impl Net {
             beg_version,
             ender_version,
             bat_version,
+            absorb_version,
             tracked_attrs,
         };
         self.entity_map.entities.insert(nid, Some(t));
@@ -1511,6 +1518,13 @@ impl Net {
                 if m.living.ender_angry_version != t.ender_version {
                     t.ender_version = m.living.ender_angry_version;
                     t.synced.mark_dirty(18);
+                }
+            }
+            if let Entity::Player(p) = e {
+                // setAbsorptionAmount: changed and changed back since the last look (an effect added again): the entry is dirty
+                if p.living.absorption_version != t.absorb_version {
+                    t.absorb_version = p.living.absorption_version;
+                    t.synced.mark_dirty(17);
                 }
             }
             if let Entity::Bat(b) = e {

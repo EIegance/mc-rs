@@ -18,7 +18,26 @@ use crate::math_helper::floor_d;
 
 /// `Monster.FILTER`: the mobs that implement `Monster`.
 pub(super) fn is_monster_kind(k: MobKind) -> bool {
-    matches!(k, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Witch | MobKind::Slime | MobKind::MagmaCube | MobKind::Enderman | MobKind::Ghast | MobKind::Blaze | MobKind::Wither)
+    // (a zombie pigman is a `ZombieEntity`, the dragon `implements Monster`: P13's open item "the golem draws one more Random value once a
+    // pigman is in range" was these two missing from the list)
+    matches!(
+        k,
+        MobKind::Zombie
+            | MobKind::ZombiePigman
+            | MobKind::Skeleton
+            | MobKind::Creeper
+            | MobKind::Spider
+            | MobKind::CaveSpider
+            | MobKind::Silverfish
+            | MobKind::Witch
+            | MobKind::Slime
+            | MobKind::MagmaCube
+            | MobKind::Enderman
+            | MobKind::Ghast
+            | MobKind::Blaze
+            | MobKind::EnderDragon
+            | MobKind::Wither
+    )
 }
 
 impl World {

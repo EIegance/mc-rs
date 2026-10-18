@@ -1316,6 +1316,10 @@ impl World {
         }
         for op in damage {
             if op == crate::entity::HazardOp::EndPortal {
+                // (`Entity.changeDimension` does nothing for an entity that is removed already: the old object of a transfer, in the rest of its tick)
+                if e.removed {
+                    continue;
+                }
                 // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): the mob's tick ends in `animal_tick`
                 e.pending_dimension = Some(if self.dimension == 1 { 0 } else { 1 });
                 self.end_portal_snapshot = Some((e.clone(), l.clone()));
@@ -1351,7 +1355,7 @@ impl World {
             return;
         }
         let (x, y, z) = (e.x, e.y - e.eye_height as f64, e.z);
-        let except = self.player_ids.contains(&e.id).then_some(e.network_id);
+        let except = (self.player_ids.contains(&e.id) || self.limbo_player_ids.contains(&e.id)).then_some(e.network_id);
         self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except });
     }
 
@@ -1392,7 +1396,7 @@ impl World {
     }
 
     /// `Entity.canMove(dx, dy, dz)`: the box moved is free of collisions and liquid.
-    fn can_move(&mut self, e: &EntityBase, dx: f64, dy: f64, dz: f64) -> bool {
+    pub(super) fn can_move(&mut self, e: &EntityBase, dx: f64, dy: f64, dz: f64) -> bool {
         let b = e.shape.moved(dx, dy, dz);
         self.get_collisions(&b).is_empty() && !self.contains_liquid(&b)
     }
@@ -2324,6 +2328,22 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        self.animal_tick_inner(c);
+        if let Some(to) = c.base.pending_dimension.take() {
+            // Entity.changeDimension(1) from the end portal block it touched in its move (any kind: the monsters, golems, squids,
+            // ghasts and slimes return early from the tick): the mob as it is now goes over
+            let mut old = c.clone();
+            if let Some((b, l)) = self.end_portal_snapshot.take() {
+                (old.base, old.living) = (b, l);
+            }
+            old.base.dimension = to;
+            old.base.pending_dimension = None;
+            self.pending_transfers.push((Entity::PathMob(old), to));
+            c.base.removed = true;
+        }
+    }
+
+    fn animal_tick_inner(&mut self, c: &mut PathMob) {
         let slime_was_on_ground = c.base.on_ground;
         if matches!(c.kind, MobKind::Slime | MobKind::MagmaCube) {
             Self::slime_stretch_pre(&mut c.slime);
@@ -2630,17 +2650,6 @@ impl World {
         }
         if c.kind == MobKind::Horse {
             Self::horse_tick_tail(&mut c.living, false);
-        }
-        if let Some(to) = c.base.pending_dimension.take() {
-            // Entity.changeDimension(1) from the end portal block it touched in its move: the mob as it is now goes over
-            let mut old = c.clone();
-            if let Some((b, l)) = self.end_portal_snapshot.take() {
-                (old.base, old.living) = (b, l);
-            }
-            old.base.dimension = to;
-            old.base.pending_dimension = None;
-            self.pending_transfers.push((Entity::PathMob(old), to));
-            c.base.removed = true;
         }
     }
 

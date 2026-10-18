@@ -600,6 +600,9 @@ pub struct World {
     /// A mob's body and living state at the moment its move touched an end portal block (`Entity.changeDimension(1)` copies the
     /// entity there, in the middle of the move; the port carries it over when the mob's tick ends).
     pub end_portal_snapshot: Option<(crate::entity::EntityBase, crate::entity::LivingBase)>,
+    /// The fire timer an entity had when its move touched an end portal block (`Entity.move`: the block collisions come before the fire
+    /// step, so the copy `changeDimension(1)` makes has the timer from before it); set by `move_tail`, taken by the transfer.
+    pub move_fire_before: Option<i32>,
     /// `EndPortalBlock.forcePlace` (static): set while the dragon's death makes the exit portal.
     pub end_portal_force_place: bool,
     /// A player's `Entity.move` touched an end portal block: `changeDimension(1)` is due (the server carries it out right after
@@ -657,6 +660,9 @@ pub struct World {
     pub players: Vec<(f64, f64, f64)>,
     /// The players' entity ids, in the same order (`World.players`: `getNearestPlayer`).
     pub player_ids: Vec<u64>,
+    /// Players whose `world` is this one but that no entity list holds (they left the End by a nether portal block: B4); the entity
+    /// is in `entity_map` only. They are players for what their own entity does (a sound excludes them), but not `playerEntities`.
+    pub limbo_player_ids: Vec<u64>,
     /// The players that are in another dimension, as a fishing bobber sees its thrower (the server refreshes them whenever it puts
     /// a world in the slot, and before every tick).
     pub foreign_throwers: Vec<ForeignThrower>,
@@ -879,6 +885,7 @@ impl World {
             pending_transfers: Vec::new(),
             portal_resume: false,
             end_portal_snapshot: None,
+            move_fire_before: None,
             end_portal_force_place: false,
             end_portal_hit: false,
             projectile_entity_hits: 0,
@@ -914,6 +921,7 @@ impl World {
             xp_dropped: 0,
             players: Vec::new(),
             player_ids: Vec::new(),
+            limbo_player_ids: Vec::new(),
             foreign_throwers: Vec::new(),
             foreign_hook_clears: Vec::new(),
             pickup_snapshots: Vec::new(),
