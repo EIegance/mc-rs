@@ -11,6 +11,8 @@
 
 mod animal_models;
 mod atlas;
+mod bench;
+mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
 mod entity_cull;
@@ -1638,6 +1640,7 @@ impl App {
         let partial = ctx.timer.partial_tick;
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
+        gpu_timer::begin();
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1743,13 +1746,21 @@ impl App {
         }
         // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
         hotkeys::take_screenshot(&self.ctx.as_ref().unwrap().game_dir, self.game.as_mut(), dw, dh);
+        frame_log::count("#gpu_us", gpu_timer::end());
         let g = self.gl.as_ref().unwrap();
+        let swap_at = std::time::Instant::now();
         frame_log::span("swap", || {
             let _ = g.surface.swap_buffers(&g.context);
         });
+        frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
         self.sync_frame_rate(pace);
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
         self.update_paused();
+        frame_log::count("#bt", bench::tick_index());
+        frame_log::count("#in_frame_us", frame_start.elapsed().as_micros() as u64);
+        if bench::finished() {
+            event_loop.exit();
+        }
         frame_log::end_frame();
     }
 
@@ -2496,6 +2507,7 @@ static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
 
 fn main() {
     frame_log::init();
+    bench::init();
     #[cfg(feature = "perf-probe")]
     profile::start();
     let args: Vec<String> = std::env::args().collect();

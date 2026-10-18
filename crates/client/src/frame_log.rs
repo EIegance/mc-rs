@@ -15,6 +15,10 @@ struct Log {
     rows: Vec<(Vec<u64>, f64)>,
     frame_start_wall: std::time::Instant,
     depth: usize,
+    /// The cycle count at the previous [`lap`] (or the frame's start).
+    lap_at: u64,
+    /// The cycle count at the previous [`end_frame`]: the frame's whole CPU time is `cpu_total`.
+    cpu_at: u64,
 }
 
 thread_local! {
@@ -81,6 +85,8 @@ pub fn init() {
             rows: Vec::new(),
             frame_start_wall: std::time::Instant::now(),
             depth: 0,
+            lap_at: 0,
+            cpu_at: 0,
         })
     });
 }
@@ -123,6 +129,29 @@ pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Adds the thread's CPU time since the previous `lap` (or the start of the frame) to span `name`: a sequence of laps splits a
+/// stretch of code without wrapping it in closures (Q19). Nothing when the log is off.
+pub fn lap(name: &'static str) {
+    LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            let now = cycles();
+            let dc = if log.lap_at == 0 { 0 } else { now - log.lap_at };
+            log.lap_at = now;
+            let i = match log.names.iter().position(|x| *x == name) {
+                Some(i) => i,
+                None => {
+                    log.names.push(name);
+                    log.names.len() - 1
+                }
+            };
+            if log.frame.len() <= i {
+                log.frame.resize(i + 1, 0);
+            }
+            log.frame[i] += dc;
+        }
+    });
+}
+
 /// Adds `n` to the counter `name` of the current frame (a name starting with `#`: reported as a count, not as time).
 pub fn count(name: &'static str, n: u64) {
     LOG.with(|l| {
@@ -145,11 +174,27 @@ pub fn count(name: &'static str, n: u64) {
 /// Closes the frame's row (its wall time is from the previous call).
 pub fn end_frame() {
     crate::mesh_order_log::frame();
+    lap("cpu_other");
     LOG.with(|l| {
         if let Some(log) = l.borrow_mut().as_mut() {
+            let now = cycles();
+            let dc = if log.cpu_at == 0 { 0 } else { now - log.cpu_at };
+            log.cpu_at = now;
+            let i = match log.names.iter().position(|x| *x == "cpu_total") {
+                Some(i) => i,
+                None => {
+                    log.names.push("cpu_total");
+                    log.names.len() - 1
+                }
+            };
+            if log.frame.len() <= i {
+                log.frame.resize(i + 1, 0);
+            }
+            log.frame[i] += dc;
             let row = std::mem::take(&mut log.frame);
             let wall = log.frame_start_wall.elapsed().as_secs_f64();
             log.frame_start_wall = std::time::Instant::now();
+            log.lap_at = cycles();
             log.rows.push((row, wall));
         }
     });
