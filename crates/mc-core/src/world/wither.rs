@@ -432,7 +432,7 @@ impl World {
                 None => (super::dragon::DragonDamage::Other, 5.0f32),
                 Some(sid) => match self.entity_map.get(&sid) {
                     Some(Entity::Player(sp)) => {
-                        (super::dragon::DragonDamage::Player(Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true }), 8.0f32)
+                        (super::dragon::DragonDamage::Player(Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: 0 }), 8.0f32)
                     }
                     Some(Entity::PathMob(_)) => (super::dragon::DragonDamage::Other, 8.0f32),
                     other => panic!("a wither skull whose shooter is {other:?} hitting an ender dragon part is not ported"),
@@ -445,7 +445,7 @@ impl World {
                 // was removed is removed itself in `ProjectileEntity.tick`, so the shooter is in the world here)
                 Some(sid) => {
                     let attacker = match self.entity_map.get(&sid) {
-                        Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+                        Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
                         other => panic!("a wither skull whose shooter is {other:?} is not ported"),
                     };
                     if self.mob_deal_damage(attacker, hid, 8.0f32) && !self.entity_alive(hid) {

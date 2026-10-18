@@ -118,11 +118,11 @@ impl World {
         // (the thrower is a Java reference: one that left the world - a witch killed while its potion flew, a player who quit - is
         // still the object `getThrower()` returns, with its last position)
         let attacker = thrower.map(|tid| match self.entity_or_ghost(tid) {
-            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true },
-            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
-            Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true },
+            Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
+            Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
+            Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             _ => match self.removed_positions.get(&tid) {
-                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&tid), living: true },
+                Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&tid), living: true, looting: 0 },
                 None => panic!("a potion whose thrower was never in the world is not ported"),
             },
         });

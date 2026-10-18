@@ -154,7 +154,7 @@ impl World {
             }
             // anything else a wolf may bite (a mob, a bat, a minecart ...): `target.takeDamage(DamageSource.mob(this), amount)`
             Some(_) => {
-                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true };
+                let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
                 self.mob_deal_damage(attacker, target, amount)
             }
             None => false,

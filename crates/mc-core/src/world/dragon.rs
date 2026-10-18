@@ -235,13 +235,13 @@ impl World {
                 Some(Entity::PathMob(_)) => {
                     // (the dragon itself is not in the list; its parts take nothing here)
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
-                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false, living: true };
+                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false, living: true, looting: 0 };
                     self.pathmob_take_damage_src(&mut m, Some(by), 10.0f32, false);
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
                 Some(Entity::Bat(_)) => {
                     let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
-                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false, living: true };
+                    let by = Attacker { id: c.base.id, x: c.base.x, y: c.base.y, z: c.base.z, player: false, living: true, looting: 0 };
                     Self::living_take_damage_from(self, &mut b.base, &mut b.living, 10.0f32, false, false, Some(&mut b.roosting), Some(by));
                     self.entity_map.insert(id, Entity::Bat(b));
                 }
@@ -633,7 +633,7 @@ impl World {
             knockback += 1;
         }
         if dmg > 0.0 {
-            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true };
+            let attacker = Attacker { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, player: true, living: true, looting: 0 };
             // (the player is out of the map while its packet is handled; the dragon must find it there)
             self.entity_map.insert(p.base.id, Entity::Player(Box::new(p.clone())));
             let hit = self.dragon_part_take_damage(id, part, DragonDamage::Player(attacker), dmg);
