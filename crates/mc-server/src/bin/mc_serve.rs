@@ -88,7 +88,12 @@ fn main() {
         std::process::exit(1);
     }
     if s.online_mode {
-        eprintln!("**** online-mode=true is not supported: mc_serve has offline accounts only (a username is not authenticated). Running offline.");
+        eprintln!("**** online-mode=true is not supported: mc_serve has offline accounts only (it never contacts the Mojang or Microsoft session servers).");
+        eprintln!("Set online-mode=false in server.properties and start again.");
+        std::process::exit(1);
+    }
+    for n in s.notices() {
+        eprintln!("(note) {n}");
     }
     let port: u16 = port_arg.unwrap_or_else(|| {
         let p = s.server_port.unwrap_or(25565);
@@ -143,14 +148,16 @@ fn main() {
         max_players: max,
         spawn_protection,
         allow_flight,
+        spawn_npcs: s.spawn_npcs,
+        allow_nether: s.allow_nether,
+        hardcore: s.hardcore.unwrap_or(false),
         files: files.clone(),
     };
     // the commands: the operators / ban lists / white list files, the level's default game mode, the English text of the console
     let mut host = Host::open(cfg, |net, level| {
         net.files_dir = Some(files.clone());
-        net.load_ops();
-        net.load_bans();
-        net.load_whitelist();
+        // (`DedicatedPlayerManager.<init>`: the ban lists loaded and saved, the operators and the white list loaded, the operators saved)
+        net.init_lists();
         for o in &ops {
             net.ops.insert(mc_jvm::JString::from(o.to_lowercase().as_str()), ());
         }
@@ -158,6 +165,13 @@ fn main() {
         net.default_game_mode = level.game_type;
         net.hardcore = level.hardcore;
         net.op_level = s.op_permission_level;
+        // `force-gamemode` (a returning player is put in the `gamemode` property's mode), `player-idle-timeout` (minutes), `texture-pack`
+        // (offered at login), `max-build-height`
+        net.force_game_mode = s.force_gamemode;
+        net.property_game_mode = s.game_mode_id();
+        net.idle_timeout = s.player_idle_timeout;
+        net.texture_pack = s.texture_pack.clone();
+        net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file

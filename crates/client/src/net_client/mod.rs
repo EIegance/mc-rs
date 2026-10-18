@@ -1295,6 +1295,9 @@ mod tests {
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,
+            spawn_npcs: true,
+            allow_nether: true,
+            hardcore: false,
             files: dir.to_path_buf(),
         }
     }

@@ -52,8 +52,10 @@ impl Net {
             self.delete_world_requested = true;
             self.stop_requested = true;
         } else {
-            self.bans.add(BanEntry { user: name, source: "(Unknown)".into(), reason: "Death in Hardcore".into() });
-            self.save_bans();
+            let mut e = BanEntry::new(name);
+            e.reason = "Death in Hardcore".into();
+            self.bans.add(e);
+            self.save_ban_list(false);
             self.disconnect(world, idx, "You have died. Game over, man, it's game over!");
         }
     }
@@ -90,7 +92,7 @@ mod tests {
 
     #[test]
     fn can_login_refuses_the_owners_name_in_any_case_only_in_single_player() {
-        let n = net(true, "Steve");
+        let mut n = net(true, "Steve");
         assert_eq!(n.can_login("127.0.0.1", "steve").as_deref(), Some("That name is already taken."));
         assert_eq!(n.can_login("127.0.0.1", "STEVE").as_deref(), Some("That name is already taken."));
         assert_eq!(n.can_login("127.0.0.1", "Alex"), None);

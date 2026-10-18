@@ -23,7 +23,7 @@ impl World {
             b.last_z = b.base.z;
             b.last_pitch = b.pitch;
             b.last_yaw = b.base.yaw;
-            if !self.empty_for_missing && Self::portal_step(&mut b.base, false) {
+            if !self.empty_for_missing && Self::portal_step(&mut b.base, false, self.nether_allowed) {
                 return true;
             }
         }

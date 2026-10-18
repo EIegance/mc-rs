@@ -167,8 +167,7 @@ impl World {
         let mut stack = p.inventory.items[sel].clone().expect("the held glass bottle");
         let (old_size, old_damage) = (stack.size, stack.metadata);
         let mut replaced: Option<ItemStack> = None;
-        if let Some(h) = self.player_use_target(p, true) {
-            // (canModify: no spawn protection without ops)
+        if let Some(h) = self.player_use_target(p, true).filter(|h| self.can_modify(h.x, h.z)) {
             // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
             if self.get_material(h.x, h.y, h.z) == crate::block_table::Material::Water {
                 stack.size -= 1;

@@ -86,6 +86,8 @@ impl Net {
         let spawn = world.spawn_point;
         let name = sp.name.clone();
         let mut p = world.new_server_player(&name, spawn, self.spawn_protection, 0);
+        // (`lastActionTime` belongs to the entity: a new one has done nothing)
+        sp.last_action_ms = 0;
         // copyFrom(player, false): keepInventory is off (the ender chest only); lastSentXp, lastHealth, lastHungerLevel
         // reset; the removed-entity list carries over (it is the connection's here)
         p.ender_items = ender_items;

@@ -69,14 +69,29 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     world.spawn_animals = false;
     // (the server.properties' view-distance: 10, or what the probe recorded as `viewdist i:N`)
     let view = records.iter().find(|r| r.op == "viewdist").map_or(10, |r| r.v(0).i());
+    // (`spawn-protection`: 16 unless the probe recorded another as `sprot i:radius ..`; the second player's spawn spread depends on it)
+    let spawn_protection = records.iter().find(|r| r.op == "sprot").map_or(16, |r| r.v(0).i());
     // (a hardcore world, `hardcore i:1` anywhere in the golden: difficulty 3 and the flag, before the login)
     let hardcore = records.iter().any(|r| r.op == "hardcore");
     if hardcore {
         world.difficulty = 3;
     }
-    let mut server = Server::new(world, view, 20, 16);
+    let mut server = Server::new(world, view, 20, spawn_protection);
     server.net().hardcore = hardcore;
     server.net().keepalive_random = mc_jvm::JavaRandom::new(KEEPALIVE_SEED);
+    // S4: the settings the probe's server.properties gave that the first login already shows (the scenario recorded them): the
+    // resource pack offered at login (`tpack u:url`), the game mode of a new world (`gmprop i:id`), a hardcore world (`hcprop`)
+    if let Some(r) = records.iter().find(|r| r.op == "tpack") {
+        server.net().texture_pack = String::from_utf16(r.units(0)).expect("a url");
+    }
+    if let Some(r) = records.iter().find(|r| r.op == "gmprop") {
+        server.net().default_game_mode = r.v(0).i();
+    }
+    if records.iter().any(|r| r.op == "hcprop") {
+        server.net().hardcore = true;
+        server.world.difficulty = 3;
+        server.world.set_allowed_mob_spawns(true, true);
+    }
     // the identity hashes of the living entities' attribute instances, as the original run had them
     for r in records.iter().filter(|r| r.op == "attrhash") {
         server.net().attr_hashes.insert(r.v(0).i(), (r.v(1).i(), r.v(2).i()));
@@ -563,4 +578,41 @@ pub fn add_player_bobber(w: &mut mc_core::world::World, p: &mc_core::entity::Pla
     (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (0.0, 0.0, 0.0);
     b.base.in_portal = extra == 1;
     assert!(w.add_entity(mc_core::entity::Entity::Bobber(b)));
+}
+
+/// The text of a server file with the wall-clock dates masked as the probe's `SProbe.fileRecord` does: every `yyyy-MM-dd HH:mm:ss +ZZZZ`
+/// becomes `DATE`, and a ban list header's `# Updated ... by Minecraft` date too. Line ends are `\n`.
+#[allow(dead_code)]
+pub fn mask_dates(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let b = text.as_bytes();
+    let pat = b"dddd-dd-dd dd:dd:dd Sdddd";
+    let matches_at = |i: usize| -> bool {
+        i + pat.len() <= b.len()
+            && pat.iter().enumerate().all(|(k, &p)| match p {
+                b'd' => b[i + k].is_ascii_digit(),
+                b'S' => b[i + k] == b'+' || b[i + k] == b'-',
+                c => b[i + k] == c,
+            })
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if matches_at(i) {
+            out.push_str("DATE");
+            i += pat.len();
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    // the header: `# Updated <date> by Minecraft 1.6.4`
+    out.split('\n')
+        .map(|l| match (l.starts_with("# Updated "), l.find(" by Minecraft")) {
+            (true, Some(k)) => format!("# Updated DATE{}", &l[k..]),
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

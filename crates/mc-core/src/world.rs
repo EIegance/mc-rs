@@ -496,6 +496,15 @@ pub struct World {
     pub next_network_id: i32,
     /// `WorldData`'s spawn point (x, y, z).
     pub spawn_point: (i32, i32, i32),
+    /// S4: `DedicatedServer.isSpawnProtected` for the player whose packet is being handled: `Some(radius)` when that player may not modify
+    /// the blocks within `radius` (Chebyshev distance) of [`World::spawn_point`] (a non-operator on a server with operators, in the
+    /// overworld, with a positive `spawn-protection`); set by the packet handler around the item uses that ask `World.canModify`.
+    pub spawn_prot: Option<i32>,
+    /// `server.properties` `spawn-npcs` (`MinecraftServer.shouldSpawnNpcs`): when false, `ServerWorld.tickEntity` removes villagers.
+    pub spawn_npcs: bool,
+    /// `server.properties` `allow-nether` (`MinecraftServer.isNetherAllowed`): when false, `Entity.baseTick` never takes an entity
+    /// through a portal (`inPortal` stays set) and the server ticks only the overworld.
+    pub nether_allowed: bool,
     /// Whether the chunk population makes its animals real entities (they are only logged otherwise).
     pub populate_entities: bool,
     /// The UUID of a leader zombie's "Leader zombie bonus" max health modifier (`UUID.randomUUID`, sent in packet 44),
@@ -853,6 +862,9 @@ impl World {
             next_network_id: 0,
             leader_uuids: HashMap::new(),
             spawn_point: (0, 64, 0),
+            spawn_prot: None,
+            spawn_npcs: true,
+            nether_allowed: true,
             populate_entities: false,
             horse_group: None,
             spawn_animals: true,
@@ -1032,6 +1044,18 @@ impl World {
     }
 
     /// `isAir(x, y, z)`.
+    /// `ServerWorld.canModify(player, x, y, z)` = `!server.isSpawnProtected(world, x, y, z, player)` (the player is the one
+    /// [`World::spawn_prot`] was set for).
+    pub fn can_modify(&self, x: i32, z: i32) -> bool {
+        match self.spawn_prot {
+            Some(radius) => {
+                let (sx, _, sz) = self.spawn_point;
+                (x.wrapping_sub(sx)).wrapping_abs().max((z.wrapping_sub(sz)).wrapping_abs()) > radius
+            }
+            None => true,
+        }
+    }
+
     pub fn is_air(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.get_block(x, y, z) == 0
     }

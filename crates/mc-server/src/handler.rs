@@ -86,7 +86,7 @@ impl Net {
         // Entity.baseTick's portal step may change the player's dimension: the rest of the tick runs in the new world
         // (`world` is the destination from here on, and the player has a new entity id)
         let due = match &world.entity_map[&eid] {
-            Entity::Player(p) => Self::portal_due(p),
+            Entity::Player(p) => Self::portal_due(p, world.nether_allowed),
             _ => unreachable!(),
         };
         if due {
@@ -459,6 +459,7 @@ impl Net {
             14 => {
                 let mut p = mc_net::packets_gen::PlayerHandAction::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_hand_action(world, idx, p.action, p.x, p.y, p.z, p.face);
             }
             0 => {
@@ -472,6 +473,7 @@ impl Net {
                 p.read(&mut r).expect("a well-formed packet");
                 // handleSelectSlot: a hotbar slot (else a warning in the log)
                 if (0..9).contains(&p.slot) {
+                    self.touch(idx);
                     let eid = self.players[idx].eid;
                     with_player(world, eid, |_w, pl| pl.selected_slot = p.slot);
                 }
@@ -499,6 +501,7 @@ impl Net {
             19 => {
                 let mut p = mc_net::packets_gen::PlayerMovementAction::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 let eid = self.players[idx].eid;
                 match p.action {
                     1 | 2 => with_player(world, eid, |_w, pl| World::player_set_sneaking(pl, p.action == 1)),
@@ -594,6 +597,9 @@ impl Net {
             3 => {
                 let mut p = mc_net::packets_gen::ChatMessage::default();
                 p.read(&mut r).expect("a well-formed packet");
+                if self.players[idx].chat_visibility != 2 {
+                    self.touch(idx);
+                }
                 return self.handle_chat(world, idx, &p.message);
             }
             203 => {
@@ -605,11 +611,13 @@ impl Net {
             205 => {
                 let mut p = mc_net::packets_gen::ClientStatus::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_client_status(world, idx, p.status);
             }
             102 => {
                 let mut p = mc_net::packets_gen::InventoryMenuClickSlot::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_menu_click(world, idx, &p);
             }
             107 => {
@@ -620,6 +628,7 @@ impl Net {
             108 => {
                 let mut p = mc_net::packets_gen::MenuClickButton::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_menu_click_button(world, idx, &p);
             }
             106 => {
@@ -635,16 +644,19 @@ impl Net {
             130 => {
                 let mut p = mc_net::packets::SignUpdate::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_sign_update(world, idx, &p);
             }
             18 => {
                 let mut p = mc_net::packets_gen::EntityAnimation::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_animation(world, idx, p.action);
             }
             7 => {
                 let mut p = mc_net::packets_gen::PlayerInteractEntity::default();
                 p.read(&mut r).expect("a well-formed packet");
+                self.touch(idx);
                 return self.handle_interact_entity(world, idx, p.targetId, p.action);
             }
             other => panic!("handling packet {other} is not ported"),
