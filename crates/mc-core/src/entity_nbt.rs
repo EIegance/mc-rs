@@ -134,7 +134,7 @@ fn without_held(mods: &[AttrMod], held: impl Iterator<Item = i32>) -> Vec<AttrMo
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
     let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
         ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).or(l.health_base).unwrap_or(l.max_health as f64), l.health_mods.clone()),
-        ("generic.knockbackResistance", 0.0, l.kb_mods.clone()),
+        ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
     ];
@@ -366,6 +366,9 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             put_bool(&mut n, "HurtEntities", f.hurting_entities);
             n.put("FallHurtAmount", Nbt::Float(f.fall_hurt_amount));
             n.put("FallHurtMax", Nbt::Int(f.max_fall_hurt));
+            if let Some(d) = &f.nbt {
+                n.put("TileEntityData", Nbt::Compound(d.clone()));
+            }
         }
         Entity::PrimedTnt(t) => n.put("Fuse", Nbt::Byte(t.fuse as i8)),
         Entity::Firework(f) => {
@@ -537,7 +540,13 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
         }
         Entity::Player(_) => unreachable!(),
         Entity::Minecart(m) => {
-            // MinecartEntity.writeCustomNbt: the custom display block is not ported; the custom name
+            // MinecartEntity.writeCustomNbt: the custom display block, the custom name
+            if m.custom_display {
+                put_bool(&mut n, "CustomDisplayTile", true);
+                n.put("DisplayTile", Nbt::Int(m.display_block().unwrap_or(0)));
+                n.put("DisplayData", Nbt::Int(m.display_block_meta()));
+                n.put("DisplayOffset", Nbt::Int(m.display_block_offset()));
+            }
             if let Some(name) = m.custom_name.as_ref().filter(|n| !n.is_empty()) {
                 n.put("CustomName", Nbt::String(js(name)));
             }
@@ -661,12 +670,15 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             if c.contains("Modifiers") {
                 for m in &get_list(c, "Modifiers").ok()?.elements {
                     let Nbt::Compound(mc) = m else { return None };
-                    mods.push(AttrMod {
+                    let m = AttrMod {
                         name: get_string(mc, "Name").ok()?,
                         amount: get_double(mc, "Amount").ok()?,
                         operation: get_int(mc, "Operation").ok()?,
                         id: (get_long(mc, "UUIDMost").ok()?, get_long(mc, "UUIDLeast").ok()?),
-                    });
+                    };
+                    // (SharedMonsterAttributes.loadAttributes: a modifier with the id of one already on the attribute replaces it)
+                    mods.retain(|x: &AttrMod| x.id != m.id);
+                    mods.push(m);
                 }
             }
             match name.as_str() {
@@ -682,9 +694,9 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     }
                 }
                 "generic.knockbackResistance" => {
-                    assert!(base == 0.0, "a knockback resistance is not ported");
-                    l.kb_resist = mods.iter().filter(|m| m.operation == 0).map(|m| m.amount).sum::<f64>().clamp(0.0, 1.0);
-                    assert!(mods.iter().all(|m| m.operation == 0), "a knockback resistance modifier of operation 1 or 2 is not ported");
+                    // RangedAttribute(0.0, 0.0, 1.0): the value is clamped to 0 .. 1 (the base is kept as it is)
+                    l.kb_base = base;
+                    l.kb_resist = crate::entity::attribute_value(base, &mods).min(1.0);
                     l.kb_mods = mods;
                 }
                 "generic.movementSpeed" => {
@@ -721,7 +733,6 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             let amplifier = get_byte(c, "Amplifier").ok()? as i32;
             let duration = get_int(c, "Duration").ok()?;
             let ambient = get_boolean(c, "Ambient").ok()?;
-            assert!((1..=23).contains(&id), "a status effect with id {id} is not ported");
             l.effects.insert(id, crate::entity::EffectInstance { id, duration, amplifier, ambient, permanent: false });
         }
     }
@@ -824,7 +835,13 @@ impl World {
                 if n.contains("DropItem") {
                     f.dropping = get_boolean(n, "DropItem").ok()?;
                 }
-                assert!(!n.contains("TileEntityData"), "a falling block with block entity data is not ported");
+                if n.contains("TileEntityData") {
+                    f.nbt = Some(get_compound(n, "TileEntityData").ok()?);
+                }
+                // (a block 0 is sand)
+                if f.block == 0 {
+                    f.block = 12;
+                }
                 (Entity::FallingBlock(f), py)
             }
             "XPOrb" => {
@@ -1189,7 +1206,18 @@ impl World {
                 let mut m = crate::entity::MinecartEntity::bare(variant, seed);
                 let py = read_base(&mut m.base, &mut last, n)?;
                 // MinecartEntity.readCustomNbt
-                assert!(!get_boolean(n, "CustomDisplayTile").unwrap_or(false), "a minecart with a custom display block is not ported");
+                if get_boolean(n, "CustomDisplayTile").unwrap_or(false) {
+                    // setDisplayBlock(DisplayTile): the metadata half stays what the cart shows by default (a furnace cart's 2) ...
+                    let gi = |k: &str| if n.contains(k) { get_int(n, k).ok() } else { Some(0) };
+                    let meta = m.display_block_meta();
+                    m.display_data = gi("DisplayTile")? & 65535 | meta.wrapping_shl(16);
+                    m.custom_display = true;
+                    // ... setDisplayBlockMetadata(DisplayData): the block (none when it does not exist) and the new metadata ...
+                    let block = m.display_block().unwrap_or(0);
+                    m.display_data = block & 65535 | gi("DisplayData")?.wrapping_shl(16);
+                    // ... setDisplayBlockOffset(DisplayOffset)
+                    m.display_offset = gi("DisplayOffset")?;
+                }
                 if n.contains("CustomName") && !get_string(n, "CustomName").ok()?.to_string().is_empty() {
                     m.custom_name = Some(get_string(n, "CustomName").ok()?.to_string());
                 }
@@ -1248,7 +1276,6 @@ impl World {
                     let item = if n.contains("Item") { get_compound(n, "Item").ok()? } else { NbtCompound::new() };
                     if !item.is_empty() {
                         let stack = read_item_stack_pub(&item).ok()?.expect("NullPointerException: an item frame holding an unknown item");
-                        assert!(stack.id != 358, "a map in an item frame is not ported");
                         h.set_display_item(&stack);
                         if let HangingKind::ItemFrame { rotation, drop_chance, .. } = &mut h.kind {
                             *rotation = (get_byte(n, "ItemRotation").ok()? as i32) % 4;
@@ -1489,9 +1516,8 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.selected_slot = get_int(n, "SelectedItemSlot").ok()?;
     let sleeping = get_boolean(n, "Sleeping").ok()?;
     p.sleeping_time = get_short(n, "SleepTimer").ok()? as i32;
-    if sleeping {
-        panic!("a sleeping player's data is not ported");
-    }
+    // (a sleeper is woken by `World::player_read_asleep` as soon as the data is read: it needs the world)
+    p.living.sleeping = sleeping;
     p.xp_progress = get_float(n, "XpP").ok()?;
     p.xp_level = get_int(n, "XpLevel").ok()?;
     p.xp = get_int(n, "XpTotal").ok()?;

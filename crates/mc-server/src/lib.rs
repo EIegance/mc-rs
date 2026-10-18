@@ -1277,6 +1277,7 @@ impl Server {
             let level_data = if net.is_owner(name) { net.sp_player_data.clone() } else { None };
             if let Some(c) = level_data {
                 mc_core::entity_nbt::read_player(&mut p, &c).expect("the player data of level.dat reads");
+                world.player_read_asleep(&mut p);
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
                 }
@@ -1286,6 +1287,7 @@ impl Server {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
                             mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
+                            world.player_read_asleep(&mut p);
                             if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
                                 riding = Some(c.clone());
                             }

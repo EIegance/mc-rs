@@ -1,5 +1,7 @@
 # What still panics as "not ported"
 
+**S1 crash sweep (2026-10-18):** closed: dyed leather armour / firework rocket, star and fade / map copy / map zoom crafting (and the zoom's onResult), a map in an item frame read back from its chunk, a player saved asleep, a falling block with TileEntityData (stored and saved; its landing as a block with a block entity is still `falling block {} landing not ported`), a minecart with a custom display block, a knockback resistance with any base or modifier operation, an attribute with more than 12 modifiers, a status effect with an unknown id (loads; ticking one is the original's NullPointerException, kept as a panic). Left: a spawner minecart (variant 4), a villager's offers with an unregistered item (the original crashes when it saves one).
+
 Updated after D196 and D197 (2026-10-14): 19 rows closed (beacon jump boost, farmland, beds outside the overworld, scattered stacks with tags, skull owners, nested double chests, named spawn eggs, fire protection, thorns on a mob victim and from arrows, a nether star in a blast, a named stack in a mob's hand, a renamed weapon), five rows were added for the new guards, two stale rows were dropped (a player attacking a player, D183; sleeping while riding, D196), and the line numbers of the older rows below were left as listed; the total is now **282 rows** (mc-core 224, mc-server 43, client 15). The earlier refresh of 2026-10-14 (298 sites) was a grep over `crates/mc-core/src`, `crates/mc-server/src` and `crates/client/src` (test code and comment lines skipped), after D183 to D194 (PvP, dye, leads, explosions, block use, mining, enchanted tools, placement, creative mode, helmets). Total: **298 sites** whose message says not ported, not yet or not implemented: mc-core 240, mc-server 43, client 15. The 2026-10-13 header said 338 by a broader count (it also counted `expect` messages and multi-line panics), so the totals are not directly comparable. Per row: 272 old rows kept (line numbers refreshed where the code moved), 66 deleted (site gone), 26 added.
 
 **D228 update (play-test 2, Q1/Q2):** closed (the panics below that name them are gone): a menu opened over an open menu (beacon, brewing stand, dispenser/hopper, enchanting table, anvil; the trader menu likewise), `MC|BEdit` / `MC|BSign` and using a book and quill / written book, renaming an item to its own default name (`anvil.rs:304`: `default_hover_name`), an anvil / falling block / the ender dragon hurting any mob kind (a bat, a vehicle, the generic `takeDamage` chain), a throwable / arrow / orb / boat / minecart / firework touching a nether portal (and changing dimension), any entity touching an end portal block (to the End and back), an end portal block placed outside the overworld (it removes itself). Still not ported: `MC|AdvCdm` (command block GUI), a player hit by a shooterless arrow is ported by main (D228 merged), an anvil on a helmeted mob, the remainder of a mob's / item's tick after an end portal change (thrown away), the iron golem inside a one-block shaft (suffocation draws differ: see D228).
@@ -211,19 +213,11 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/vehicles.rs:840` - a mob rider of a destroyed vehicle is not ported
 - `crates/mc-core/src/world/vehicles.rs:953` - a minecart variant outside the known set (message text says a mob boarding; not traced) **[FALLBACK]**
 
-### Entities and NBT (18)
+### Entities and NBT (10)
 
-- `crates/mc-core/src/entity.rs:1781` - an attribute with more than 12 modifiers is not ported
 - `crates/mc-core/src/entity_nbt.rs:91` - minecart variant {v} is not ported (D230: only the spawner minecart, variant 4, is left; so are the vehicles.rs `minecart variant {other}` and `the minecart item {other}` arms for it)
-- `crates/mc-core/src/entity_nbt.rs:584` - a knockback resistance is not ported
-- `crates/mc-core/src/entity_nbt.rs:586` - a knockback resistance modifier of operation 1 or 2 is not ported
-- `crates/mc-core/src/entity_nbt.rs:623` - a status effect with id {id} is not ported
 - `crates/mc-core/src/entity_nbt.rs:674` - an entity riding another (a Riding compound written by the original jar) is not ported **[REACHABLE]**
-- `crates/mc-core/src/entity_nbt.rs:714` - a falling block with block entity data is not ported **[FALLBACK]**
 - `crates/mc-core/src/entity_nbt.rs:924` - a villager's offers with an unregistered item are not ported
-- `crates/mc-core/src/entity_nbt.rs:1064` - a minecart with a custom display block (a command-set tile) is not ported **[FALLBACK]**
-- `crates/mc-core/src/entity_nbt.rs:1105` - a map in an item frame is not ported
-- `crates/mc-core/src/entity_nbt.rs:1340` - a sleeping player's data is not ported
 - `crates/mc-core/src/world/entities.rs:575` - an entity but an item or an experience orb touching an end portal block is not ported
 - `crates/mc-core/src/world/entities.rs:602` - a falling block landing in a moving piston block is not ported
 - `crates/mc-core/src/world/entities.rs:604` - falling block {} landing not ported
@@ -267,12 +261,11 @@ D225 closed the "X that left the world" rows (a goal / village / fireball holdin
 - `crates/mc-core/src/world/spawn_eggs.rs:81` - spawning entity {id} from an egg is not ported
 - `crates/mc-core/src/world/trade.rs:300` - a trader that left the world is not ported
 
-### Menus, crafting and inventory (7)
+### Menus, crafting and inventory (6)
 
 - `crates/mc-core/src/block_logic.rs:93` - canSurvive of block {other} not ported yet
 - `crates/mc-core/src/block_logic.rs:144` - canBePlaced of block {other} not ported yet
 - `crates/mc-core/src/inventory.rs:31` - comparing item tags is not ported
-- `crates/mc-core/src/menu.rs:303` - crafting {}: not ported
 - `crates/mc-core/src/menu.rs:605` - a button click in a menu that is not the enchanting table is not ported
 - `crates/mc-core/src/menu.rs:795` - recipe remainders are not ported
 

@@ -4,7 +4,7 @@
 //! port keeps values and repeats the original's effects (an in-place size change of a grid stack does not refresh the
 //! result, as `markDirty` does nothing there). What the server must do (stats, drops) comes back as ordered events.
 
-use crate::crafting::{self, Grid};
+use crate::crafting;
 use crate::inventory::PlayerInventory;
 use crate::item::ItemStack;
 
@@ -264,6 +264,8 @@ pub struct Menu<'a> {
     pub menu: &'a mut PlayerMenu,
     pub creative: bool,
     pub events: Vec<MenuEvent>,
+    /// The world the menu works in, for the recipes that read its saved map data (`None` on the client: no map data).
+    pub world: Option<&'a mut crate::world::World>,
 }
 
 impl Menu<'_> {
@@ -307,11 +309,8 @@ impl Menu<'_> {
     /// `PlayerMenu.onContentsChanged`: the result follows the grid.
     pub fn update_result(&mut self) {
         let w = self.menu.width();
-        let g = Grid { width: w, height: w, items: &self.menu.grid };
-        self.menu.result = match crafting::result(&g) {
-            Ok(r) => r,
-            Err(e) => panic!("crafting {}: not ported", e.0),
-        };
+        let maps = self.world.as_deref_mut().map(|w| w as &mut dyn crafting::MapAccess);
+        self.menu.result = crafting::result_in(w, w, &mut self.menu.grid, maps);
     }
 
     /// `menu.setItem(slot, item)` (`InventoryMenu.setItem`: the slot's `setItem`).
@@ -765,17 +764,28 @@ impl Menu<'_> {
     }
 
     /// `CraftingResultSlot.checkAchievements(item)`.
-    fn check_achievements(&mut self, id: i32) {
-        // item.onResult: the crafted stat, then Item.onResult (maps and the like are not crafted in a 2x2 grid)
+    /// Returns the item's new damage when `FilledMapItem.onResult` changed it (a scaled map takes a new data id).
+    fn check_achievements(&mut self, item: &ItemStack) -> Option<i32> {
+        let id = item.id;
+        // item.onResult: the crafted stat, then Item.onResult (FilledMapItem: the scaled map's new data)
         self.events.push(MenuEvent::Crafted { item: id, amount: self.menu.remove_amount });
         self.menu.remove_amount = 0;
+        let mut new_meta = None;
+        if id == crate::world::FILLED_MAP && item.nbt.as_ref().is_some_and(|n| matches!(n.get("map_is_scaling"), Some(crate::nbt::Nbt::Byte(b)) if *b != 0)) {
+            if let Some(w) = self.world.as_deref_mut() {
+                new_meta = Some(w.map_on_result(item));
+            }
+        }
         if let Some(a) = achievement(id) {
             self.events.push(MenuEvent::Achievement(a));
         }
+        new_meta
     }
 
-    /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item.
-    fn on_item_removed(&mut self, slot: usize, item_id: i32, item_meta: i32) {
+    /// `slot.onItemRemoved(player, item)`: for the result, the craft takes one of each grid item. Returns the item's new
+    /// damage when the result slot's `onResult` changed it.
+    fn on_item_removed(&mut self, slot: usize, item: &ItemStack) -> Option<i32> {
+        let (item_id, item_meta) = (item.id, item.metadata);
         if self.is_potion_slot(slot) && item_id == 373 && item_meta > 0 {
             // BrewingStandMenu.PotionSlot.onItemRemoved: the "potion" achievement (the super's markDirty follows)
             self.events.push(MenuEvent::Achievement("potion"));
@@ -783,7 +793,7 @@ impl Menu<'_> {
         if self.is_anvil_result(slot) {
             // (the anonymous slot does not call the super's markDirty)
             self.anvil_result_removed();
-            return;
+            return None;
         }
         if self.is_trade_slot(slot) {
             if slot == 2 {
@@ -792,18 +802,18 @@ impl Menu<'_> {
                 // InventorySlot.onItemRemoved: markDirty
                 self.trade_update_offer();
             }
-            return;
+            return None;
         }
         // InventorySlot.onItemRemoved -> markDirty
         self.mark_dirty_slot(slot);
         if self.menu.is_furnace_result(slot) {
             self.furnace_check_achievements(item_id);
-            return;
+            return None;
         }
         if !self.is_result(slot) {
-            return;
+            return None;
         }
-        self.check_achievements(item_id);
+        let new_meta = self.check_achievements(item);
         for i in 0..self.menu.grid.len() {
             if let Some(s) = &self.menu.grid[i] {
                 let id = s.id;
@@ -823,10 +833,11 @@ impl Menu<'_> {
                 }
             }
         }
+        new_meta
     }
 
     /// `slot.onQuickMoved(old, new)`.
-    fn on_quick_moved(&mut self, slot: usize, old: &ItemStack, new: &ItemStack) {
+    fn on_quick_moved(&mut self, slot: usize, old: &mut ItemStack, new: &ItemStack) {
         if self.is_trade_slot(slot) && slot == 2 {
             if old.id == new.id && new.size - old.size > 0 {
                 // TradeResultSlot.onQuickMoved(item, amount): removeAmount += amount, then checkAchievements
@@ -850,7 +861,9 @@ impl Menu<'_> {
             if n > 0 {
                 // CraftingResultSlot.onQuickMoved(item, amount)
                 self.menu.remove_amount += n;
-                self.check_achievements(old.id);
+                if let Some(m) = self.check_achievements(old) {
+                    old.metadata = m;
+                }
             }
         }
     }
@@ -918,7 +931,7 @@ impl Menu<'_> {
             if slot == 2 {
                 let r = self.move_item_from_slot(slot, &mut st, 3, 39, true);
                 if r {
-                    self.on_quick_moved(slot, &st, &orig);
+                    self.on_quick_moved(slot, &mut st, &orig);
                 }
                 r
             } else if slot != 1 && slot != 0 {
@@ -954,7 +967,7 @@ impl Menu<'_> {
             } else {
                 let r = self.move_item_from_slot(slot, &mut st, 4, 40, true);
                 if r {
-                    self.on_quick_moved(slot, &st, &orig);
+                    self.on_quick_moved(slot, &mut st, &orig);
                 }
                 r
             }
@@ -992,7 +1005,7 @@ impl Menu<'_> {
             if slot == 2 {
                 let r = self.move_item_from_slot(slot, &mut st, 3, 39, true);
                 if r {
-                    self.on_quick_moved(slot, &st, &orig);
+                    self.on_quick_moved(slot, &mut st, &orig);
                 }
                 r
             } else if slot != 0 && slot != 1 {
@@ -1053,7 +1066,7 @@ impl Menu<'_> {
             if slot == 0 {
                 let r = self.move_item_from_slot(slot, &mut st, 10, 46, true);
                 if r {
-                    self.on_quick_moved(slot, &st, &orig);
+                    self.on_quick_moved(slot, &mut st, &orig);
                 }
                 r
             } else if (10..37).contains(&slot) {
@@ -1066,7 +1079,7 @@ impl Menu<'_> {
         } else if slot == 0 {
             let r = self.move_item_from_slot(slot, &mut st, 9, 45, true);
             if r {
-                self.on_quick_moved(slot, &st, &orig);
+                self.on_quick_moved(slot, &mut st, &orig);
             }
             r
         } else if (1..5).contains(&slot) || (5..9).contains(&slot) {
@@ -1092,7 +1105,7 @@ impl Menu<'_> {
         if st.size == orig.size && !matches!(self.menu.kind, MenuKind::Hopper(..) | MenuKind::Cart(_, true)) {
             return None;
         }
-        self.on_item_removed(slot, st.id, st.metadata);
+        self.on_item_removed(slot, &st);
         Some(orig)
     }
 
@@ -1273,9 +1286,12 @@ impl Menu<'_> {
                         self.inv.cursor = taken;
                         // `if (slotStack.size == 0) slot.setItem(null)`: a split left the rest behind
                         let _ = whole;
-                        let id = self.inv.cursor.as_ref().map(|c| c.id).unwrap_or(h.id);
-                        let meta = self.inv.cursor.as_ref().map_or(h.metadata, |c| c.metadata);
-                        self.on_item_removed(slot, id, meta);
+                        let item = self.inv.cursor.clone().unwrap_or_else(|| h.clone());
+                        if let Some(m) = self.on_item_removed(slot, &item) {
+                            if let Some(c) = self.inv.cursor.as_mut() {
+                                c.metadata = m;
+                            }
+                        }
                     }
                     (Some(h), Some(cur)) => {
                         if self.allowed(slot, &cur) {
@@ -1310,7 +1326,12 @@ impl Menu<'_> {
                                 if rest.is_some_and(|r| r.size == 0) {
                                     self.set(slot, None);
                                 }
-                                self.on_item_removed(slot, h.id, h.metadata);
+                                let item = self.inv.cursor.clone().unwrap_or_else(|| h.clone());
+                                if let Some(m) = self.on_item_removed(slot, &item) {
+                                    if let Some(c) = self.inv.cursor.as_mut() {
+                                        c.metadata = m;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1344,12 +1365,12 @@ impl Menu<'_> {
                         self.inv.add_item(&mut h, self.creative);
                         self.remove(slot, st.size);
                         self.set(slot, None);
-                        self.on_item_removed(slot, st.id, st.metadata);
+                        self.on_item_removed(slot, &st);
                     }
                 } else {
                     self.remove(slot, st.size);
                     self.set(slot, hot_item);
-                    self.on_item_removed(slot, st.id, st.metadata);
+                    self.on_item_removed(slot, &st);
                 }
             } else if self.get(slot).is_none() && hot_item.as_ref().is_some_and(|h| self.allowed(slot, h)) {
                 self.inv.items[hot] = None;
@@ -1365,8 +1386,11 @@ impl Menu<'_> {
             let slot = id as usize;
             if let Some(s) = self.get(slot).cloned().filter(|_| self.can_pick_up(slot)) {
                 let n = if click_data == 0 { 1 } else { s.size };
-                let taken = self.remove(slot, n);
-                self.on_item_removed(slot, s.id, s.metadata);
+                let mut taken = self.remove(slot, n);
+                let m = self.on_item_removed(slot, taken.as_ref().unwrap_or(&s));
+                if let (Some(m), Some(t)) = (m, taken.as_mut()) {
+                    t.metadata = m;
+                }
                 if let Some(t) = taken {
                     self.events.push(MenuEvent::Drop(t));
                 }
@@ -1396,7 +1420,7 @@ impl Menu<'_> {
                             if taken.size <= 0 {
                                 self.set(s, None);
                             }
-                            self.on_item_removed(s, taken.id, taken.metadata);
+                            self.on_item_removed(s, &taken);
                         }
                         i += step;
                     }

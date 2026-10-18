@@ -2,9 +2,28 @@
 //! mirrored, perturbed, bigger stacks, tool repairs, random grids from the ingredient pool) gives the original's result
 //! (oracle/golden/recipes.golden); the recipe table is the original's sorted list.
 
-use mc_core::crafting::{result, Grid};
+use mc_core::crafting::{result_in, MapAccess};
 use mc_core::item::ItemStack;
 use mc_golden::{load, Token};
+
+/// The probe's world: no map exists at first; `getSavedMapData` makes `map_<damage>` (scale 3) and takes the next id.
+#[derive(Default)]
+struct Maps {
+    count: Option<i16>,
+    have: std::collections::BTreeSet<i32>,
+}
+
+impl MapAccess for Maps {
+    fn saved_map_scale(&mut self, s: &mut ItemStack) -> Option<i8> {
+        if !self.have.contains(&s.metadata) {
+            let n = self.count.map_or(0, |c| c.wrapping_add(1));
+            self.count = Some(n);
+            s.metadata = i32::from(n).max(0);
+            self.have.insert(s.metadata);
+        }
+        Some(3)
+    }
+}
 
 fn word(t: &Token) -> String {
     match t {
@@ -60,29 +79,22 @@ fn recipes_match_oracle() {
     let records = load("recipes.golden");
     let n = records.iter().filter(|r| r.op == "recipe").count();
     assert_eq!(n, mc_core::recipe_table::RECIPES.len(), "the recipe count");
-    let (mut checked, mut not_ported, mut bad) = (0, 0, Vec::new());
+    let (mut checked, mut bad) = (0, Vec::new());
+    let mut maps = Maps::default();
     for r in records.iter().filter(|r| r.op == "craft") {
         let (w, h) = (r.v(0).i() as usize, r.v(1).i() as usize);
         let items: Vec<Option<ItemStack>> = (0..w * h).map(|i| stack(&word(&r.tokens[2 + i]))).collect();
         let want = stack(&word(&r.tokens[2 + w * h]));
-        match result(&Grid { width: w, height: h, items: &items }) {
-            Ok(have) => {
-                checked += 1;
-                let key = |s: &Option<ItemStack>| s.as_ref().map(|s| (s.id, s.size, s.metadata));
-                if key(&have) != key(&want) {
-                    bad.push(format!("{:?}: want {:?} have {:?}", items.iter().map(|s| s.as_ref().map(|s| (s.id, s.metadata))).collect::<Vec<_>>(), key(&want), key(&have)));
-                }
-            }
-            Err(e) => {
-                not_ported += 1;
-                assert!(want.is_some(), "{e:?} reported for a grid with no result");
-            }
+        let have = result_in(w, h, &mut items.clone(), Some(&mut maps));
+        checked += 1;
+        let key = |s: &Option<ItemStack>| s.as_ref().map(|s| (s.id, s.size, s.metadata));
+        if key(&have) != key(&want) {
+            bad.push(format!("{:?}: want {:?} have {:?}", items.iter().map(|s| s.as_ref().map(|s| (s.id, s.metadata))).collect::<Vec<_>>(), key(&want), key(&have)));
         }
     }
-    eprintln!("recipes: {checked} grids identical, {not_ported} not ported (map upscaling / special recipes)");
+    eprintln!("recipes: {checked} grids identical");
     for b in bad.iter().take(10) {
         eprintln!("{b}");
     }
     assert!(bad.is_empty(), "{} grids differ", bad.len());
-    assert!(not_ported <= 80, "too many grids not ported: {not_ported}");
 }

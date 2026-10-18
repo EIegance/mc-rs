@@ -269,6 +269,7 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         Entity::Minecart(m) => {
             v.push((1, Short(300)));
             v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
+            v.extend([(20, Int(m.display_data)), (21, Int(m.display_offset)), (22, Byte(m.custom_display as i8))]);
             if m.variant == 2 {
                 v.push((16, Byte(m.lit as i8)));
             }

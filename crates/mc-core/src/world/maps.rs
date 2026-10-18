@@ -269,6 +269,28 @@ impl World {
         stack.metadata
     }
 
+    /// `FilledMapItem.onResult(stack, world, player)` of a map the zoom recipe made (`map_is_scaling`): the data of the map
+    /// the stack names (made when it has none), then a new map one scale up around the same centre, under the next id
+    /// (`stack.setDamage`). Returns the stack's new damage.
+    pub fn map_on_result(&mut self, stack: &ItemStack) -> i32 {
+        let mut st = stack.clone();
+        let key = self.map_saved_data(&mut st);
+        let (scale, center_x, center_z, dimension) = {
+            let d = &self.maps[&key];
+            (d.scale, d.center_x, d.center_z, d.dimension)
+        };
+        let n = self.saved_data_count_map();
+        st.metadata = n.max(0);
+        let mut d = MapData::new();
+        d.scale = (scale + 1).min(4);
+        d.center_x = center_x;
+        d.center_z = center_z;
+        d.dimension = dimension;
+        d.dirty = true;
+        self.maps.insert(st.metadata, d);
+        st.metadata
+    }
+
     /// `EmptyMapItem.startUsing(stack, world, player)`: a new map around the player, the empty map(s) used up; the stack
     /// that results (the filled map when the last empty one was used) or `stack` itself.
     pub fn player_use_empty_map(&mut self, p: &mut PlayerEntity) -> bool {
@@ -616,5 +638,12 @@ impl World {
                 data.mark_dirty_column(var13 as usize, var14, var15);
             }
         }
+    }
+}
+
+impl crate::crafting::MapAccess for World {
+    fn saved_map_scale(&mut self, stack: &mut ItemStack) -> Option<i8> {
+        let key = self.map_saved_data(stack);
+        Some(self.maps[&key].scale)
     }
 }

@@ -3404,7 +3404,7 @@ impl World {
             let mine = 15 - color(&l.loot);
             let theirs = 15 - color(&mate.living.loot);
             let grid = [Some(crate::item::ItemStack::new(351, 1, mine)), Some(crate::item::ItemStack::new(351, 1, theirs))];
-            let mixed = crate::crafting::result(&crate::crafting::Grid { width: 2, height: 1, items: &grid }).expect("a dye mix");
+            let mixed = crate::crafting::result(&crate::crafting::Grid { width: 2, height: 1, items: &grid });
             let dye = match mixed {
                 Some(r) if r.id == 351 => r.metadata,
                 _ => {
