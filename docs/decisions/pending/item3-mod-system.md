@@ -639,5 +639,8 @@ Scope: stay within the brief.
    allows, otherwise on the next session). Mod code in the launcher itself: still open - the coordinator's reading is
    that declarative settings (a schema the launcher and the in-game manager both render) are enough; no mod code
    needs to run inside the launcher.
-5. Still open (not answered yet): masking mod content for vanilla clients on a modded server; whether `permissions`
-   are informational or enforced.
+5. **Masking for vanilla clients: YES**, when the server's mods contain nothing a vanilla client cannot handle once
+   masked (e.g. server-only logic, worldgen); content a vanilla client cannot represent (new blocks / mobs / items
+   with new ids, textures, sounds) still blocks the join with the list of required mods.
+6. Still open: whether `permissions` are informational or enforced (explained to the user 2026-10-18; coordinator
+   recommendation: informational, since compiled-in Rust mods cannot be sandboxed).
