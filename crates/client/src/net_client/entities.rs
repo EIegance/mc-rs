@@ -777,6 +777,15 @@ impl Entities {
     /// else sees the puff. A mob led by this player lets go of the lead instead (`MobEntity.interact`; the server's packet does the same).
     pub fn client_interact(&mut self, target: i32, held: Option<&ItemStack>) {
         const SHEARS: i32 = 359;
+        const COAL: i32 = 263;
+        // FurnaceMinecartEntity.interact on the client: coal (charcoal too) in hand adds 3600 ticks of fuel to the client's copy (the
+        // stack is the server's to take away). Its push (`pushX = x - player.x`) is only read by the physics that a client skips.
+        if let Some(Entity::Minecart(m)) = self.map.get_mut(&target).map(|r| &mut r.entity) {
+            if m.variant == 2 && held.is_some_and(|s| s.id == COAL) {
+                m.fuel += 3600;
+            }
+            return;
+        }
         let Some(r) = self.map.get(&target) else { return };
         let Entity::PathMob(m) = &r.entity else { return };
         if m.living.leashed && Some(m.living.leash_holder_nid) == self.own_id {
@@ -1413,6 +1422,24 @@ impl Entities {
                 let b = r.entity.base_mut();
                 let (x, y, z) = (b.x, b.y, b.z);
                 b.set_position(x, y, z);
+            }
+            // FurnaceMinecartEntity.tick (after MinecartEntity.tick), on a client too: the fuel is the client's own copy (the coal this
+            // player put in, `client_interact`; it is never synced), `setLit(fuel > 0)` writes the synced flag, and `isLit()` reads it
+            // back, so a lit cart draws `nextInt(4)` and puffs `largesmoke` at (x, y + 0.8, z) when that is 0
+            if let Entity::Minecart(m) = &mut r.entity {
+                if m.variant == 2 {
+                    if m.fuel > 0 {
+                        m.fuel -= 1;
+                    }
+                    if m.fuel <= 0 {
+                        m.push_x = 0.0;
+                        m.push_z = 0.0;
+                    }
+                    m.lit = m.fuel > 0;
+                    if m.lit && m.random.next_int_bounded(4) == 0 {
+                        particles.push(ClientParticle { name: "largesmoke".into(), pos: (m.base.x, m.base.y + 0.8, m.base.z), vel: (0.0, 0.0, 0.0) });
+                    }
+                }
             }
             // TntMinecartEntity.tick (after MinecartEntity.tick): the fuse burns down with a puff of smoke; at 0 `explode` is the
             // server's (`!isMultiplayer`)
@@ -2581,6 +2608,59 @@ mod tests {
             e.tick(&mut w);
         }
         assert!(sound_names(&mut e).is_empty(), "the crackle is the 6-argument `World.playSound`: silent on a client");
+    }
+
+    /// `FurnaceMinecartEntity.tick` on a client: an unfuelled cart draws nothing and puffs nothing; the coal the player clicks in
+    /// (`interact`, `client_interact`) fuels the client's copy for 3600 ticks, and a lit cart draws `nextInt(4)` each tick and puffs
+    /// `largesmoke` at (x, y + 0.8, z) on the draws that are 0 (the draws mirrored here with a Random of the same seed).
+    #[test]
+    fn a_fuelled_furnace_cart_puffs_largesmoke_at_the_rate_of_its_random() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 2));
+        if let Entity::Minecart(m) = &mut e.map.get_mut(&8).expect("the cart").entity {
+            m.random = mc_jvm::JavaRandom::new(7);
+        }
+        let y = e.map[&8].entity.base().y;
+        // unfuelled: nothing, and the Random is not drawn (`isLit()` is false, so `&&` never reaches `nextInt`)
+        let mut smoke = 0;
+        for _ in 0..10 {
+            smoke += e.tick(&mut w).iter().filter(|p| p.name == "largesmoke").count();
+        }
+        assert_eq!(smoke, 0, "no fuel, no smoke");
+        // a stick is not fuel (the coal test below is the one that would take any item)
+        e.client_interact(8, Some(&ItemStack::new(280, 1, 0)));
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert_eq!(m.fuel, 0, "only coal fuels a cart");
+        // coal in hand: 3600 ticks of fuel, and each lit tick draws once
+        e.client_interact(8, Some(&ItemStack::new(263, 1, 0)));
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert_eq!(m.fuel, 3600);
+        // the whole burn: after tick k the fuel is 3600 - k, lit (one draw) until it is 0 at tick 3600
+        let mirror = mc_jvm::JavaRandom::new(7);
+        let mut expected = Vec::new();
+        for k in 1..=3600 {
+            if 3600 - k > 0 && mirror.next_int_bounded(4) == 0 {
+                expected.push(k);
+            }
+        }
+        let mut seen = Vec::new();
+        for k in 1..=3600 {
+            let ps: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "largesmoke").collect();
+            assert!(ps.len() <= 1, "tick {k}: at most one puff");
+            for p in ps {
+                assert!((p.pos.1 - (y + 0.8)).abs() < 1e-9 && p.vel == (0.0, 0.0, 0.0), "tick {k}: {:?}", p.pos);
+                seen.push(k);
+            }
+        }
+        assert!(expected.len() > 500, "about a quarter of the lit ticks puff ({})", expected.len());
+        assert_eq!(seen, expected, "the puffs fall on the draws that are 0, for the whole burn");
+        // the fuel is gone: unlit, no more draws, no more puffs
+        let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
+        assert_eq!(m.fuel, 0);
+        let tail: usize = (0..20).map(|_| e.tick(&mut w).iter().filter(|p| p.name == "largesmoke").count()).sum();
+        assert_eq!(tail, 0, "the fuel is gone: no smoke");
     }
 
     /// `WolfEntity.doEvent(8)` and `tick`: the shake starts at the status, plays its sound, sprays after 0.4, ends at 2.0; a begging wolf
