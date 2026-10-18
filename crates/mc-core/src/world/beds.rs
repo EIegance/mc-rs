@@ -297,6 +297,27 @@ impl World {
         if p.living.sleeping {
             self.entity_notify(EntityEvent::Animation { entity: p.base.network_id, action: 3 });
         }
+        self.player_wake_up_core(p, reset_timer, update_all, set_spawn);
+        // networkHandler.teleport(x, y, z, yaw, pitch)
+        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
+        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
+        self.sync_player_pos(p.base.id, (px, py, pz));
+        self.entity_notify(EntityEvent::Teleport { player: p.base.id, x: px, y: py, z: pz, yaw: p.base.yaw, pitch: p.living.pitch });
+    }
+
+    /// `PlayerEntity.readCustomNbt`'s end of a sleeper: `sleepingPos` is the block of the saved position, then
+    /// `wakeUp(true, true, false)`. The player is only being read (no tracker entry, no network handler): there is nobody to tell,
+    /// so only `PlayerEntity.wakeUp` runs - in the world the player object was made in (the overworld).
+    pub fn player_read_asleep(&mut self, p: &mut PlayerEntity) {
+        if !p.living.sleeping {
+            return;
+        }
+        p.sleeping_pos = Some((p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
+        self.player_wake_up_core(p, true, true, false);
+    }
+
+    /// `PlayerEntity.wakeUp(resetSleepTimer, updateAllPlayersSleeping, setSpawnPoint)`.
+    fn player_wake_up_core(&mut self, p: &mut PlayerEntity, reset_timer: bool, update_all: bool, set_spawn: bool) {
         // PlayerEntity.wakeUp: back to 0.6 x 1.8 (growing moves the box back by the width gained, after the first tick)
         let old = p.base.width;
         p.base.set_size(0.6f32, 1.8f32);
@@ -324,10 +345,5 @@ impl World {
             p.spawn_point = p.sleeping_pos;
             p.respawn_forced = false;
         }
-        // networkHandler.teleport(x, y, z, yaw, pitch)
-        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
-        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
-        self.sync_player_pos(p.base.id, (px, py, pz));
-        self.entity_notify(EntityEvent::Teleport { player: p.base.id, x: px, y: py, z: pz, yaw: p.base.yaw, pitch: p.living.pitch });
     }
 }

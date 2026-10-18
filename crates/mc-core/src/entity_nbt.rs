@@ -1488,9 +1488,8 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.selected_slot = get_int(n, "SelectedItemSlot").ok()?;
     let sleeping = get_boolean(n, "Sleeping").ok()?;
     p.sleeping_time = get_short(n, "SleepTimer").ok()? as i32;
-    if sleeping {
-        panic!("a sleeping player's data is not ported");
-    }
+    // (a sleeper is woken by `World::player_read_asleep` as soon as the data is read: it needs the world)
+    p.living.sleeping = sleeping;
     p.xp_progress = get_float(n, "XpP").ok()?;
     p.xp_level = get_int(n, "XpLevel").ok()?;
     p.xp = get_int(n, "XpTotal").ok()?;
