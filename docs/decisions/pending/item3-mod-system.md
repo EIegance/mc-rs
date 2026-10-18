@@ -624,3 +624,20 @@ Scope: stay within the brief.
   code-level launcher extensions (custom tabs) needed? They would need the launcher to rebuild and restart itself.
 - **Q5.** Should `permissions` stay informational, or should mods that declare none be built with
   `-F unsafe_code` and a lint against `std::net` / `std::process` (a build check, not a sandbox)?
+
+## User answers (2026-10-18)
+1. **Client-side mods on a vanilla server stay ON.** The "a modded Rust client on a vanilla server switches its mods
+   off" rule applies only to mods that need the server (content / protocol). Purely client-side mods (rendering, HUD,
+   culling, input, sounds, UI) keep running on any server, vanilla included.
+2. **Toolchain / second PC: prebuilt mod sets are perfect** - as long as a mod (set) can be built once, packaged into a
+   single file and imported into another PC's launcher easily (no toolchain needed there). Design the package format
+   and the launcher "Import mod" flow for that (M-slice to add if not already planned).
+3. **Worlds missing a mod: open a STRIPPED COPY** (never keep inert mod data; the original world untouched; tell the
+   user exactly what was stripped, as for vanilla export).
+4. **In-game mod manager is required**, at least to change mod settings while playing (the launcher manages
+   install / enable / profiles; the in-game manager edits each active mod's settings, applied live where the mod
+   allows, otherwise on the next session). Mod code in the launcher itself: still open - the coordinator's reading is
+   that declarative settings (a schema the launcher and the in-game manager both render) are enough; no mod code
+   needs to run inside the launcher.
+5. Still open (not answered yet): masking mod content for vanilla clients on a modded server; whether `permissions`
+   are informational or enforced.
