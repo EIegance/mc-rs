@@ -7,6 +7,7 @@ mod boatfall;
 mod carts;
 mod combat;
 mod edge;
+pub mod loadedge;
 pub mod wither;
 
 use crate::common::*;
@@ -387,6 +388,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         combat::apply(&mut run, t);
         boatfall::apply(&mut run, t);
         edge::apply(&mut run, t);
+        loadedge::apply(&mut run, t);
         wither::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)

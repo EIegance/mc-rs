@@ -2027,8 +2027,8 @@ impl World {
         }
         // (ChickenEntity, GolemEntity and MagmaCubeEntity.takeFallDamage do nothing)
         living.fall_damage = !matches!(kind, MobKind::Chicken | MobKind::IronGolem | MobKind::SnowGolem | MobKind::MagmaCube | MobKind::Ghast | MobKind::Blaze | MobKind::Wither);
-        // AnimalEntity.canDespawn() is false, so are a villager's and a golem's
-        living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
+        // AnimalEntity.canDespawn() is false (a horse is an AnimalEntity too), so are a villager's and a golem's
+        living.can_despawn = !matches!(kind, MobKind::Chicken | MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::MushroomCow | MobKind::Horse | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
         if kind == MobKind::Horse {
             living.horse = Some(crate::entity::HorseState::default());
             living.ambient_interval = 400;
