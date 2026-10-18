@@ -69,7 +69,10 @@ impl World {
         } else {
             t.in_water = false;
         }
-        if t.base.on_fire_timer > 0 {
+        if self.remote_mob_move {
+            // `Entity.baseTick` on a multiplayer client: `onFireTimer = 0` (whether it burns is the synced flag, data 0 bit 0)
+            t.base.on_fire_timer = 0;
+        } else if t.base.on_fire_timer > 0 {
             if t.base.on_fire_timer % 20 == 0 {
                 // takeDamage(ON_FIRE, 1): Entity.takeDamage only marks it damaged (a velocity packet follows)
                 t.base.damaged |= !t.base.invulnerable;
@@ -96,7 +99,10 @@ impl World {
         if t.base.y < -64.0 {
             t.base.removed = true;
         }
-        t.base.set_fire_flag(t.base.on_fire_timer > 0);
+        if !self.remote_mob_move {
+            // (`!isMultiplayer`: a client's flag is what the server's data packets set)
+            t.base.set_fire_flag(t.base.on_fire_timer > 0);
+        }
         t.base.first_tick = false;
         false
     }

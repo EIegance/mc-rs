@@ -726,8 +726,8 @@ pub(crate) fn shadow_of(e: &Entity) -> (f32, f32) {
 /// `Entity.getShadowHeightOffset()`: half the height (0 for another player on the client: `RemoteClientPlayerEntity`).
 fn shadow_height_offset(e: &Entity) -> f32 {
     match e {
-        // (an ender crystal, a falling block, a minecart and a boat override it with 0)
-        Entity::Player(_) | Entity::Crystal(_) | Entity::FallingBlock(_) | Entity::Minecart(_) | Entity::Boat(_) => 0.0,
+        // (an ender crystal, a falling block, a minecart, a boat and a primed TNT override it with 0)
+        Entity::Player(_) | Entity::Crystal(_) | Entity::FallingBlock(_) | Entity::Minecart(_) | Entity::Boat(_) | Entity::PrimedTnt(_) => 0.0,
         _ => e.base().height / 2.0,
     }
 }
@@ -797,7 +797,7 @@ pub fn boss_bar_tick() -> Option<f32> {
 }
 
 /// `Entity.isOnFire()` (a blaze's is its fire flag, a magma cube's is false).
-fn is_on_fire(e: &Entity) -> bool {
+pub(crate) fn is_on_fire(e: &Entity) -> bool {
     match e {
         Entity::PathMob(m) if m.kind == MobKind::Blaze => m.blaze.fire_active,
         Entity::PathMob(m) if m.kind == MobKind::MagmaCube => false,

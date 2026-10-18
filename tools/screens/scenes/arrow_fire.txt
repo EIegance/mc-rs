@@ -1,0 +1,18 @@
+# P6-4 / P6-5: a flame bow's arrows (the fire overlay on a non-living entity: EntityRenderer.postRender -> renderOnFire for isOnFire) and primed TNT at
+# two points of its fuse (the flash and the swell of TntRenderer follow fuseTimer), drawn between two ticks (partial 0.35)
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=10
+time=6000
+weather=clear
+wait=200
+partial=0.35
+e1=arrow 14.0 5.5 6.0 yaw=250 lyaw=255 pitch=-20 lpitch=-14 px=14.5 py=5.7 pz=5.6 onfire=100
+e2=arrow 16.5 5.0 5.0 yaw=100 lyaw=95 pitch=10 lpitch=14 px=16.0 py=5.1 pz=4.7 onfire=100
+e3=arrow 19.0 5.5 6.0 yaw=250 lyaw=255 pitch=-20 lpitch=-14 px=19.4 py=5.7 pz=5.6
+e4=tnt 21.0 5.0 6.0 fuse=40 px=21.0 py=5.3 pz=6.0
+e5=tnt 23.0 5.0 6.0 fuse=75 px=23.0 py=5.3 pz=6.0

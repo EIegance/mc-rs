@@ -2248,6 +2248,36 @@ mod tests {
             b.living.client_add_effect(false, mc_core::entity::EffectInstance::new(15, 100, 0));
         }), "blind");
 
+        // P6-8: a creative flier is never on the ground; Ctrl sprints there too (the original's double tap needs `onGround` and does not)
+        let flying = |b: &mut PlayerEntity| {
+            b.abilities.allow_flying = true;
+            b.abilities.flying = true;
+            b.base.on_ground = false;
+        };
+        assert!(starts(fwd, &flying), "Ctrl starts the sprint while flying");
+        assert!(!starts(fwd, &|b| b.base.on_ground = false), "in the air without flying (a jump, a fall): not");
+        assert!(
+            !starts(fwd, &|b| {
+                b.abilities.allow_flying = true;
+                b.base.on_ground = false;
+            }),
+            "a creative player who is jumping, not flying: not"
+        );
+        assert!(!starts(WalkKeys { forward: true, ..WalkKeys::default() }, &flying), "no Ctrl: no sprint");
+        assert!(!starts(WalkKeys { forward: true, sneak: true, sprint: true, ..WalkKeys::default() }, &flying), "sneaking");
+        // and the double tap of forward in the air is the original's: nothing (it needs the ground)
+        {
+            let (mut w, mut b) = flat_client_world();
+            flying(&mut b);
+            let mut walk = mc_core::world::WalkClient::default();
+            let tap = WalkKeys { forward: true, ..WalkKeys::default() };
+            for keys in [tap, WalkKeys::default(), tap] {
+                walk.tick(&mut w, &mut b, &keys);
+                flying(&mut b);
+            }
+            assert!(!b.base.sprinting, "the double tap does not sprint in the air");
+        }
+
         // the start goes out with the movement, as packet 19 action 4 (`sendMovement`'s sprint action)
         let (mut net, mut peer) = remote();
         let (mut w, mut b) = flat_client_world();
