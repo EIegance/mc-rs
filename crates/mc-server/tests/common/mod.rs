@@ -461,6 +461,9 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
             401 => {
                 let mut i = ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, 3, 0));
                 i.base.ticks = extra;
+                // (the probe set it at rest; the constructor's random direction is drawn all the same)
+                i.velocity_set = true;
+                (i.base.velocity_x, i.base.velocity_y, i.base.velocity_z) = (0.0, 0.0, 0.0);
                 Entity::Item(i)
             }
             402 => {

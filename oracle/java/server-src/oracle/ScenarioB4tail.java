@@ -33,6 +33,10 @@ final class ScenarioB4tail extends ScenarioB4mp2 {
         if (kind == 401) {
             e = Dimmake.make(w, 1, x, y, z, vx, vy, vz, 0);
             e.ticks = extra;
+            // (at rest: a sideways drift would take it out of the portal block's column)
+            e.velocityX = 0.0;
+            e.velocityY = 0.0;
+            e.velocityZ = 0.0;
         } else if (kind == 402) {
             e = Dimmake.make(w, 20, x, y, z, vx, vy, vz, 0);
             ((net.minecraft.entity.PrimedTntEntity) e).fuseTimer = extra;
