@@ -1798,7 +1798,7 @@ mod tests {
                         Event::Respawn { dimension, difficulty, .. } => {
                             if dimension != self.dimension {
                                 self.dimension = dimension;
-                                self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(4));
+                                self.mesh = crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3));
                                 let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension, difficulty, max_players: 8, generator: String::new() };
                                 self.world = crate::game::remote::client_world(&info);
                             }
@@ -1867,7 +1867,7 @@ mod tests {
                 Err(f) => panic!("the login failed: {f:?}"),
             }
         };
-        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(4)) };
+        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3)) };
         for _ in 0..30 {
             server.step();
             c.tick();
