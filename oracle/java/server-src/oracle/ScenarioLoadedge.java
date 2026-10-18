@@ -119,7 +119,7 @@ final class ScenarioLoadedge extends CmdBase {
 
     void before(Ctx c) throws Exception {
         int i = c.i;
-        boolean walk = (i >= 285 && i <= 345) || (i >= 360 && i <= 440);
+        boolean walk = (i >= 285 && i <= 345) || (i >= 360 && i <= 470);
         if (walk) {
             if (i % 5 == 0 && i <= 345) PotionUtil.setHealth(c, 20.0F);
             walkEast(c);
@@ -182,13 +182,14 @@ final class ScenarioLoadedge extends CmdBase {
         }
     }
 
-    // ---- (c) a flat plot in the chunk 7 east of the player (the ring's edge): saplings, fire, lava, water, sand, TNT, leaves, a piston,
-    // a hopper; the player walks east along a strip; (e) rain and a lightning bolt at the plot's border
+    // ---- (c) two flat plots in the chunks 7 east of the player (the ring's edge): one all saplings, one with fire, lava, water, sand, TNT,
+    // leaves, a piston and a hopper; the player walks east along a strip; (e) rain and bolts at the plots' border
     void plotEdge(Ctx c) throws Exception {
         int i = c.i;
         int cx = ox + 1600, cz = oz + 1600;
         int plotX = ((cx >> 4) + 7) << 4;
         int plotZ = (cz >> 4) << 4;
+        int sz = plotZ + 16;
         if (i == 349) {
             // the strip the player walks on: 3 wide, 53 long, y 149 stone, air above
             for (int x = cx - 2; x <= cx + 50; x++) {
@@ -201,7 +202,7 @@ final class ScenarioLoadedge extends CmdBase {
         }
         if (i == 353) {
             for (int dx = 0; dx < 16; dx++) {
-                for (int dz = 0; dz < 16; dz++) {
+                for (int dz = 0; dz < 32; dz++) {
                     int x = plotX + dx, z = plotZ + dz;
                     putAt(c, x, 149, z, 1, 0);
                     putAt(c, x, 150, z, 3, 0);
@@ -211,48 +212,57 @@ final class ScenarioLoadedge extends CmdBase {
         }
         if (i == 354) {
             for (int dx = 0; dx < 16; dx++) {
-                for (int dz = 0; dz < 7; dz++) putAt(c, plotX + dx, 151, plotZ + dz, 6, 0);
+                for (int dz = 0; dz < 16; dz++) putAt(c, plotX + dx, 151, plotZ + dz, 6, 0);
             }
         }
         if (i == 356) {
-            // flags 3: the blocks tell their neighbours (fluids and sand schedule their ticks)
-            put3(c, plotX + 15, 151, plotZ + 7, 11);
-            put3(c, plotX + 8, 151, plotZ + 7, 11);
-            put3(c, plotX + 15, 151, plotZ + 8, 9);
-            put3(c, plotX + 3, 151, plotZ + 8, 9);
-            put3(c, plotX + 15, 153, plotZ + 9, 12);
-            put3(c, plotX + 14, 153, plotZ + 9, 12);
-            put3(c, plotX + 13, 153, plotZ + 9, 13);
-            put3(c, plotX + 15, 150, plotZ + 10, 87);
-            put3(c, plotX + 14, 150, plotZ + 10, 87);
-            put3(c, plotX + 13, 151, plotZ + 10, 5);
-            put3(c, plotX + 15, 151, plotZ + 10, 51);
-            put3(c, plotX + 14, 151, plotZ + 10, 51);
-            put3(c, plotX + 13, 152, plotZ + 10, 51);
-            for (int k = 13; k <= 15; k++) put3(c, plotX + k, 151, plotZ + 11, 46);
-            put3(c, plotX + 12, 151, plotZ + 11, 51);
-            put3(c, plotX + 15, 151, plotZ + 12, 18);
-            put3(c, plotX + 15, 152, plotZ + 12, 18);
-            put3(c, plotX + 14, 151, plotZ + 12, 18);
-            for (int k = 13; k <= 15; k++) put3(c, plotX + k, 151, plotZ + 13, 1);
-            c.world.setBlockWithMetadata(plotX + 12, 151, plotZ + 13, 33, 5, 3);
-            c.lines.add("putlate i:356 i:" + (plotX + 12) + " i:151 i:" + (plotZ + 13) + " i:33 i:5 i:3");
-            c.world.setBlockWithMetadata(plotX + 15, 151, plotZ + 15, 154, 5, 3);
-            c.lines.add("putlate i:356 i:" + (plotX + 15) + " i:151 i:" + (plotZ + 15) + " i:154 i:5 i:3");
+            put3(c, plotX + 15, 150, sz + 10, 87);
+            put3(c, plotX + 14, 150, sz + 10, 87);
+            put3(c, plotX + 13, 151, sz + 10, 5);
+            put3(c, plotX + 15, 151, sz + 10, 51);
+            put3(c, plotX + 14, 151, sz + 10, 51);
+            put3(c, plotX + 13, 152, sz + 10, 51);
+            for (int k = 13; k <= 15; k++) put3(c, plotX + k, 151, sz + 11, 46);
+            put3(c, plotX + 12, 151, sz + 11, 51);
+            put3(c, plotX + 15, 151, sz + 12, 18);
+            put3(c, plotX + 15, 152, sz + 12, 18);
+            put3(c, plotX + 14, 151, sz + 12, 18);
+            for (int k = 13; k <= 15; k++) put3(c, plotX + k, 151, sz + 13, 1);
+            c.world.setBlockWithMetadata(plotX + 12, 151, sz + 13, 33, 5, 3);
+            c.lines.add("putlate i:356 i:" + (plotX + 12) + " i:151 i:" + (sz + 13) + " i:33 i:5 i:3");
+            c.world.setBlockWithMetadata(plotX + 15, 151, sz + 15, 154, 5, 3);
+            c.lines.add("putlate i:356 i:" + (plotX + 15) + " i:151 i:" + (sz + 15) + " i:154 i:5 i:3");
             net.minecraft.item.ItemStack s = new net.minecraft.item.ItemStack(4, 32, 0);
-            ((net.minecraft.inventory.Inventory) c.world.getBlockEntity(plotX + 15, 151, plotZ + 15)).setItem(0, s);
-            c.lines.add("cset i:356 i:" + (plotX + 15) + " i:151 i:" + (plotZ + 15) + " i:0 i:4 i:32 i:0 i:0");
+            ((net.minecraft.inventory.Inventory) c.world.getBlockEntity(plotX + 15, 151, sz + 15)).setItem(0, s);
+            c.lines.add("cset i:356 i:" + (plotX + 15) + " i:151 i:" + (sz + 15) + " i:0 i:4 i:32 i:0 i:0");
         }
-        // the piston is powered
-        if (i == 362) put3(c, plotX + 12, 151, plotZ + 14, 152);
-        // (e) rain, and bolts at the plot's border
+        // the blocks that move (flags 3: they schedule their ticks, which are dropped while the area round them is not loaded) are put
+        // again every 20 ticks as the player comes closer
+        if (i >= 356 && i <= 436 && (i - 356) % 20 == 0) {
+            int a = i == 356 ? -1 : 0;
+            if (a == 0) {
+                dyn(c, plotX, sz, 0);
+                // (the next tick: the blocks, so that the change is real)
+            }
+        }
+        if (i >= 357 && i <= 437 && (i - 357) % 20 == 0) dyn(c, plotX, sz, 1);
+        // the piston is powered, released and powered again
+        if (i == 362 || i == 402) put3(c, plotX + 12, 151, sz + 14, 152);
+        if (i == 382) put3(c, plotX + 12, 151, sz + 14, 0);
+        // (e) rain, and bolts at the plots' border
         if (i == 395) {
             c.world.getData().setRaining(true);
             c.world.getData().setRainTime(100000);
             c.lines.add("wweather i:395 i:1 i:100000");
         }
-        if (i == 400) bolt(c, plotX + 15.5, 151.0, plotZ + 15.5);
-        if (i == 410) bolt(c, plotX + 15.5, 151.0, plotZ + 4.5);
-        if (i == 441) chat(c, i, "/tp probe " + (cx + 3000) + " 200 " + cz);
+        if (i == 420) bolt(c, plotX + 15.5, 151.0, sz + 15.5);
+        if (i == 430) bolt(c, plotX + 15.5, 151.0, plotZ + 4.5);
+        if (i == 471) chat(c, i, "/tp probe " + (cx + 3000) + " 200 " + cz);
+    }
+
+    /** The moving blocks of the second plot: removed (mode 0) or put (mode 1). */
+    void dyn(Ctx c, int plotX, int sz, int mode) {
+        int[][] spots = {{15, 151, 7, 10}, {8, 151, 7, 10}, {15, 151, 8, 8}, {3, 151, 8, 8}, {15, 153, 9, 12}, {14, 153, 9, 12}, {13, 153, 9, 13}};
+        for (int[] s : spots) put3(c, plotX + s[0], s[1], sz + s[2], mode == 1 ? s[3] : 0);
     }
 }
