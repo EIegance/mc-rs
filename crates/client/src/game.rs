@@ -916,16 +916,10 @@ impl Game {
         let var5 = b.last_bob + (b.bob - b.last_bob) * partial;
         let var6 = b.living.last_tilt + (b.living.tilt - b.living.last_tilt) * partial;
         let pi = std::f32::consts::PI;
-        unsafe {
-            gl::Translatef(
-                math_helper::sin(var4 * pi) * var5 * 0.5,
-                -(math_helper::cos(var4 * pi) * var5).abs(),
-                0.0,
-            );
-            gl::Rotatef(math_helper::sin(var4 * pi) * var5 * 3.0, 0.0, 0.0, 1.0);
-            gl::Rotatef((math_helper::cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
-            gl::Rotatef(var6, 1.0, 0.0, 0.0);
-        }
+        crate::cam_matrix::translatef(math_helper::sin(var4 * pi) * var5 * 0.5, -(math_helper::cos(var4 * pi) * var5).abs(), 0.0);
+        crate::cam_matrix::rotatef(math_helper::sin(var4 * pi) * var5 * 3.0, 0.0, 0.0, 1.0);
+        crate::cam_matrix::rotatef((math_helper::cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
+        crate::cam_matrix::rotatef(var6, 1.0, 0.0, 0.0);
     }
 
     /// What the items atlas's compass and clock read each tick (`Minecraft.world`, `Minecraft.player`): none outside a world.
@@ -1125,7 +1119,7 @@ impl Game {
 
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
     fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
-        let frustum = Frustum::from_gl();
+        let frustum = Frustum::current();
         let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)
@@ -1643,6 +1637,7 @@ impl Game {
     /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
+        crate::frame_log::lap("l_pre");
         if let Some(anim) = self.pin_block_anim {
             ctx.pin_block_sprites(&self.atlas, anim);
         }
@@ -1676,7 +1671,9 @@ impl Game {
         let hand_fov = self.camera_fov(ctx, cam, partial, false);
         // the lightmap: recomputed once per tick (`lightMapDirty`) with that frame's partial tick for the night vision pulse; a scene
         // pins the torch flicker to 0
+        crate::frame_log::lap("l_pre2");
         let env = self.sky_env(partial);
+        crate::frame_log::lap("l_env");
         // (a viewed scene does not tick: a wither seen in the last frame has darkened the sky for good - the original's 200 ticks of waiting)
         if self.world.is_none() && crate::entity_render::take_boss_sky() {
             self.sky_darkness = 1.0;
@@ -1691,7 +1688,9 @@ impl Game {
             self.lightmap_key = key;
             self.lightmap_dirty = false;
         }
+        crate::frame_log::lap("l_lmcalc");
         self.lightmap.upload(&self.lightmap_pixels);
+        crate::frame_log::lap("l_lightmap");
         if self.world.is_none() {
             // a viewed world does not tick: the smoothed fog brightness sits at its limit
             let b = self.fog_brightness_target(ctx);
@@ -1704,6 +1703,7 @@ impl Game {
             gl::Viewport(0, 0, ctx.display_width, ctx.display_height);
         }
         self.setup_clear_color(ctx, &env, cam, partial);
+        crate::frame_log::lap("l_clear");
         if std::env::var_os("MC_NORMAL_TEST").is_some() { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
         unsafe {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1711,9 +1711,10 @@ impl Game {
             // setupCamera
             gl::MatrixMode(gl::PROJECTION);
             gl::LoadIdentity();
-            glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
+            let projection = glu_perspective(fov, ctx.display_width as f32 / ctx.display_height.max(1) as f32, 0.05, far as f32 * 2.0);
             gl::MatrixMode(gl::MODELVIEW);
             gl::LoadIdentity();
+            crate::cam_matrix::begin(projection);
             // transformCamera (first person): view bobbing, the eye 0.1 in front of the player's position, then the rotations
         }
         // `GameRenderer.setupCamera`: the tilt of a hit, the bobbing, the swirl in a portal, then `transformCamera`
@@ -1725,19 +1726,20 @@ impl Game {
         if portal > 0.0 {
             let nausea = self.body.as_ref().is_some_and(|b| b.living.has_effect(mc_core::world::effects::NAUSEA));
             let (t, scale) = portal_wobble(portal, self.render_ticks as f32, partial, nausea);
-            unsafe {
-                gl::Rotatef(t, 0.0, 1.0, 1.0);
-                gl::Scalef(scale, 1.0, 1.0);
-                gl::Rotatef(-t, 0.0, 1.0, 1.0);
-            }
+            crate::cam_matrix::rotatef(t, 0.0, 1.0, 1.0);
+            crate::cam_matrix::scalef(scale, 1.0, 1.0);
+            crate::cam_matrix::rotatef(-t, 0.0, 1.0, 1.0);
         }
         let third = (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam));
         self.transform_camera(third, partial);
+        crate::cam_matrix::end();
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
+        crate::frame_log::lap("l_camera");
         if ctx.options.view_distance < 2 {
             self.setup_fog(ctx, -1, cam);
             self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
         }
+        crate::frame_log::lap("l_sky");
         unsafe { gl::Enable(gl::FOG) };
         self.setup_fog(ctx, 1, cam);
         if ctx.options.ambient_occlusion != 0 {
@@ -1745,11 +1747,15 @@ impl Game {
         }
         // "culling": `Frustum.getInstance()` and `WorldRenderer.cullChunks` (the compile order reads the flags)
         let frustum = crate::frame_log::span("cull", || self.cull_chunks(cam));
+        crate::frame_log::lap("l_cull");
         self.count_render(cam, &frustum);
+        crate::frame_log::lap("l_count");
         self.update_chunks(ctx.options.fps_limit, cam, &frustum);
+        crate::frame_log::lap("l_update");
         if cam.1 < 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
+        crate::frame_log::lap("l_clouds");
         // prepareterrain
         self.setup_fog(ctx, 0, cam);
         unsafe {
@@ -1759,13 +1765,16 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0));
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0, &|k| self.mesh.is_visible(k)));
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
+        crate::frame_log::lap("l_terrain");
         crate::frame_log::span("entities", || self.render_entities(ctx, cam, partial));
+        crate::frame_log::lap("l_entities");
         // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
         crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
+        crate::frame_log::lap("l_particles");
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             if let Some(w) = self.world.as_mut() {
@@ -1805,6 +1814,7 @@ impl Game {
             );
             crate::entity_render::end();
         }
+        crate::frame_log::lap("l_blockent");
         lighting::turn_off();
         self.setup_fog(ctx, 0, cam);
         render_gl::LightMapTexture::disable();
@@ -1827,18 +1837,18 @@ impl Game {
             }
             unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
             self.lightmap.enable();
-            let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
+            let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
+                self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
-            self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1);
+            self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
             render_gl::LightMapTexture::disable();
         }
         unsafe {
@@ -1846,6 +1856,7 @@ impl Game {
             gl::Enable(gl::CULL_FACE);
             gl::Disable(gl::BLEND);
         }
+        crate::frame_log::lap("l_water");
         if let Some(h) = self.target.filter(|_| !self.hide_gui || self.scene_outline) {
             // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
             if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
@@ -1858,6 +1869,7 @@ impl Game {
                 self.render_mining_progress(cam, pos, stage);
             }
         }
+        crate::frame_log::lap("l_outline");
         {
             // GameRenderer.renderSnowAndRain (the fog is still on)
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
@@ -1874,6 +1886,7 @@ impl Game {
             };
             crate::weather::render_snow_and_rain(ctx, &self.lightmap, &wx);
         }
+        crate::frame_log::lap("l_weather");
         unsafe {
             gl::Disable(gl::FOG);
             gl::ClearColor(0.0, 0.0, 0.0, 1.0);
@@ -1882,7 +1895,9 @@ impl Game {
         if cam.1 >= 128.0 {
             self.render_clouds(ctx, cam, partial);
         }
+        crate::frame_log::lap("l_clouds2");
         self.render_item_in_hand(ctx, partial, hand_fov, far as f32);
+        crate::frame_log::lap("l_hand");
         self.last_world_render = Some(std::time::Instant::now());
     }
 
@@ -2434,8 +2449,8 @@ impl Game {
             perspective: self.perspective,
             thrower: &thrower,
         };
-        // `culler`: the planes of the camera's matrices as they stand
-        let frustum = Frustum::from_gl();
+        // `culler`: the planes of the camera's matrices as they stand (the CPU copy of the world camera: no read-back)
+        let frustum = Frustum::current();
         // the occlusion culling (not vanilla, invisible: `occlusion`): what the terrain pass drew in front of an entity hides it
         let occlusion = self.occlusion_query(ctx, cam, &frustum);
         let draw = |ctx: &mut Ctx, e: &Entity| {

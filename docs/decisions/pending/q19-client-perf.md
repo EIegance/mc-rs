@@ -1,8 +1,10 @@
 ## D-pending: Q19 part 1 - why the Rust client is slower than vanilla (WIP: harness, measurements, unscreened fixes)
 
-**Status.** Stopped early at the coordinator's request (the user starts playtesting). Committed: the like-for-like harness and the
-measurements. NOT committed as code: the three render-path fixes below (they never ran `screens.py`); they are saved as
-`docs/decisions/pending/q19-unscreened-render.patch` (git apply; touches game.rs, render_world.rs, render-gl lib.rs, frustum.rs).
+**Status (resumed 2026-10-18).** Done: harness, the four fixes of PERF.md 16.2 (visible-only drawing, CPU copy of the camera matrices instead of two
+`glGetFloat` stalls per frame, lightmap upload only when changed, per-slot list cache). Proof: screens 235/235 at 0.000 % default and perf layer,
+164 client tests + clippy on the VM. Same-round medians (original / Rust): spin 610 / 800 fps, fly 492 / 638 fps. The model-view copy is NOT
+bit-exact against the driver (<= 1.2e-7 per entry; only boxes within ~1e-5 blocks of a plane could change flag): `MC_GL_FRUSTUM=1` restores the read-back,
+`MC_FRUSTUM_CHECK=1` measures the difference. Open: view 8 / 15 tables, meshing / entities / clouds, exact driver rounding.
 
 **Harness (committed).** `tools/perf/PerfBench.java` (the original client, a Minecraft subclass: scripted flight pinned after every tick, frame
 hook = toast render, CSV per frame with wall ms and main-thread CPU ms), `crates/client/src/bench.rs` (`MC_BENCH_SPEC`: the same path in the

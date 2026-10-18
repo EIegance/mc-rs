@@ -265,6 +265,10 @@ fn make_list(key: (i32, i32, i32), buf: &TessBuffer) -> u32 {
 /// One slot of the render chunk window (`WorldRenderer.chunks`).
 struct Slot {
     origin: (i32, i32, i32),
+    /// The display lists (layer 0, layer 1) of the section whose origin this is, 0 for none: a copy of `WorldRenderer.sections`' entry,
+    /// kept in step by `refresh_slot` so that the per-frame walks (`render_pass`, `chunk_counts`) read an array instead of hashing
+    /// every slot (10 816 of them at "Far"; Q19).
+    lists: [u32; 2],
 }
 
 /// `WorldRenderer`: the compiled sections and the camera-centred window over them.
@@ -333,11 +337,20 @@ impl WorldRenderer {
             let x = i % self.count_x;
             let y = i / self.count_x % 16;
             let z = i / (self.count_x * 16);
-            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16) });
+            self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2] });
+        }
+        for i in 0..self.slots.len() {
+            self.refresh_slot(i);
         }
         self.sorted = (0..n).collect();
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
+    }
+
+    /// The slot's copy of its section's lists (see `Slot::lists`).
+    fn refresh_slot(&mut self, i: usize) {
+        let o = self.slots[i].origin;
+        self.slots[i].lists = self.sections.get(&(o.0 >> 4, o.1 >> 4, o.2 >> 4)).map_or([0; 2], |l| l.0);
     }
 
     /// `WorldRenderer.reload()` for the current view distance: the window and the sort start over.
@@ -446,6 +459,15 @@ impl WorldRenderer {
             }
             self.sections.insert(key, Lists(lists));
         }
+        // (the slot that holds this section now, if the window holds its column)
+        if self.count_x > 0 && (0..16).contains(&key.1) {
+            let i = ((key.2.rem_euclid(self.count_z) * 16 + key.1) * self.count_x + key.0.rem_euclid(self.count_x)) as usize;
+            if let Some(slot) = self.slots.get(i) {
+                if slot.origin == (key.0 << 4, key.1 << 4, key.2 << 4) {
+                    self.refresh_slot(i);
+                }
+            }
+        }
     }
 
     /// The GL name of the atlas (entities are drawn from it).
@@ -474,7 +496,11 @@ impl WorldRenderer {
             for z in 0..self.count_z {
                 let oz = wrap(z, z0);
                 for y in 0..16 {
-                    self.slots[((z * 16 + y) * self.count_x + x) as usize].origin = (ox, y * 16, oz);
+                    let i = ((z * 16 + y) * self.count_x + x) as usize;
+                    if self.slots[i].origin != (ox, y * 16, oz) {
+                        self.slots[i].origin = (ox, y * 16, oz);
+                        self.refresh_slot(i);
+                    }
                 }
             }
         }
@@ -533,7 +559,7 @@ impl WorldRenderer {
     /// with the GL state the caller set up; returns how many render chunks had something in that layer.
     /// `WorldRenderer.render` / `renderChunks`: `cam` is the camera drawn at (`prevX + (x - prevX) * tickDelta`), `pos` where it is
     /// (`camera.x`: the re-sort of the chunks, when it has moved 4 blocks, and their distance order use that one).
-    pub fn render_pass(&mut self, cam: (f64, f64, f64), pos: (f64, f64, f64), view_distance: i32, pass: usize) -> i32 {
+    pub fn render_pass(&mut self, cam: (f64, f64, f64), pos: (f64, f64, f64), view_distance: i32, pass: usize, visible: &dyn Fn((i32, i32, i32)) -> bool) -> i32 {
         if view_distance != self.view_distance {
             self.reload(view_distance);
         }
@@ -547,17 +573,21 @@ impl WorldRenderer {
         let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();
         let mut count = 0;
         for &s in &self.sorted {
-            let o = self.slots[s].origin;
-            let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-            let Some(l) = self.sections.get(&key) else { continue };
-            if l.0[pass] == 0 {
+            let slot = &self.slots[s];
+            let list = slot.lists[pass];
+            if list == 0 {
+                continue;
+            }
+            let o = slot.origin;
+            // (`renderChunks`: `!layerEmpty[layer] && visible`; the flag is `cullChunks`')
+            if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                 continue;
             }
             count += 1;
             let rx = (o.0 - (o.0 & 1023), o.2 - (o.2 & 1023));
             match groups.iter_mut().find(|g| g.0 == rx) {
-                Some(g) => g.1.push(l.0[pass]),
-                None => groups.push((rx, vec![l.0[pass]])),
+                Some(g) => g.1.push(list),
+                None => groups.push((rx, vec![list])),
             }
         }
         self.atlas_bind();
@@ -579,9 +609,10 @@ impl WorldRenderer {
     pub fn chunk_counts(&self, visible: impl Fn((i32, i32, i32)) -> bool) -> crate::debug_info::RenderCounts {
         let mut c = crate::debug_info::RenderCounts { chunks: self.sorted.len() as i32, ..Default::default() };
         for &s in &self.sorted {
-            let o = self.slots[s].origin;
+            let slot = &self.slots[s];
+            let o = slot.origin;
             let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-            let drawn = self.sections.get(&key).is_some_and(|l| l.0[0] != 0);
+            let drawn = slot.lists[0] != 0;
             if !drawn {
                 c.empty += 1;
             } else if !visible(key) {

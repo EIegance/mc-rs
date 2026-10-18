@@ -12,6 +12,7 @@
 mod animal_models;
 mod atlas;
 mod bench;
+mod cam_matrix;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;

@@ -1,8 +1,6 @@
 //! `Frustum` + `FrustumData.contains` + `FrustumCuller`: the six clip planes from the GL projection and model-view matrices
 //! (as the original reads them back from the pipeline), and the box test, with the original's `float` arithmetic.
 
-use render_gl::gl;
-
 /// `Frustum.getInstance()`'s planes.
 #[derive(Clone, Copy, Debug)]
 pub struct Frustum {
@@ -71,13 +69,16 @@ impl Frustum {
         self.contains([min[0] - offset.0, min[1] - offset.1, min[2] - offset.2], [max[0] - offset.0, max[1] - offset.1, max[2] - offset.2])
     }
 
-    /// Reads the current GL matrices (`glGetFloat(GL_PROJECTION_MATRIX / GL_MODELVIEW_MATRIX)`).
+    /// Reads the current GL matrices (`glGetFloat(GL_PROJECTION_MATRIX / GL_MODELVIEW_MATRIX)`); waits for every queued command.
     pub fn from_gl() -> Self {
-        let (mut p, mut m) = ([0f32; 16], [0f32; 16]);
-        unsafe {
-            gl::GetFloatv(gl::PROJECTION_MATRIX, p.as_mut_ptr());
-            gl::GetFloatv(gl::MODELVIEW_MATRIX, m.as_mut_ptr());
-        }
+        let (p, m) = crate::cam_matrix::read_gl();
+        Self::from_matrices(&p, &m)
+    }
+
+    /// `Frustum.getInstance()` of the world camera: the matrices the camera's set-up made, kept on the CPU (`cam_matrix`; no read-back);
+    /// the pipeline's when no world camera has been set up.
+    pub fn current() -> Self {
+        let (p, m) = crate::cam_matrix::matrices();
         Self::from_matrices(&p, &m)
     }
 }

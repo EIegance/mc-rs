@@ -277,14 +277,18 @@ impl TessBuffer {
 
 /// The lightmap texture (`GameRenderer.lightmapTexture`, a 16 x 16 `DynamicTexture`): block light along x, sky
 /// light along y, sampled through texture unit 1.
-pub struct LightMapTexture(pub Texture);
+pub struct LightMapTexture(pub Texture, std::cell::RefCell<Option<Box<[u32; 256]>>>);
 
 impl LightMapTexture {
     pub fn new() -> Self {
-        Self(Texture::blank(16, 16))
+        Self(Texture::blank(16, 16), std::cell::RefCell::new(None))
     }
 
     /// `DynamicTexture.upload()`: the ARGB pixels as `GL_BGRA` / `GL_UNSIGNED_INT_8_8_8_8_REV`.
+    ///
+    /// The state calls are made every time; the pixels go to the GPU only when they differ from the ones the texture holds (the
+    /// original uploads when the map is dirty, once per tick; a `TexSubImage2D` of unchanged data costs the driver about 0.3 ms
+    /// a frame - Q19 - and changes nothing).
     pub fn upload(&self, pixels: &[u32; 256]) {
         unsafe {
             gl::BindTexture(gl::TEXTURE_2D, self.0 .0);
@@ -292,6 +296,11 @@ impl LightMapTexture {
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as i32);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as i32);
+            let mut held = self.1.borrow_mut();
+            if held.as_deref() == Some(pixels) {
+                return;
+            }
+            *held = Some(Box::new(*pixels));
             gl::TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 16, 16, gl::BGRA, gl::UNSIGNED_INT_8_8_8_8_REV, pixels.as_ptr() as *const _);
         }
     }
@@ -358,13 +367,13 @@ pub fn has_nv_fog_distance() -> bool {
 pub const FOG_DISTANCE_MODE_NV: u32 = 0x855A;
 pub const EYE_RADIAL_NV: u32 = 0x855B;
 
-/// LWJGL `Project.gluPerspective(fovy, aspect, zNear, zFar)`: multiplies the current matrix.
-pub fn glu_perspective(fovy: f32, aspect: f32, z_near: f32, z_far: f32) {
+/// LWJGL `Project.gluPerspective(fovy, aspect, zNear, zFar)`: multiplies the current matrix; returns the matrix it multiplied with.
+pub fn glu_perspective(fovy: f32, aspect: f32, z_near: f32, z_far: f32) -> [f32; 16] {
     let radians = fovy / 2.0 * std::f32::consts::PI / 180.0;
     let delta_z = z_far - z_near;
     let sine = (radians as f64).sin() as f32;
     if delta_z == 0.0 || sine == 0.0 || aspect == 0.0 {
-        return;
+        return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     }
     let cotangent = (radians as f64).cos() as f32 / sine;
     let mut m = [0f32; 16];
@@ -375,6 +384,7 @@ pub fn glu_perspective(fovy: f32, aspect: f32, z_near: f32, z_far: f32) {
     m[14] = -2.0 * z_near * z_far / delta_z;
     m[15] = 0.0;
     unsafe { gl::MultMatrixf(m.as_ptr()) };
+    m
 }
 
 /// A decoded RGBA image (rows top to bottom).
