@@ -125,6 +125,7 @@ impl Net {
         // copyGameMode: setGameMode(the old mode), then setGameModeIfNotSet(the level's): each syncs the abilities
         p.game_mode = game_mode;
         sp.eid = 0;
+        self.former_eids.insert(old, sp.conn);
         self.players.push(sp);
         let i = self.players.len() - 1;
         apply_game_mode(&mut p);
@@ -185,7 +186,7 @@ impl Net {
         }
         mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch);
         // (the handler's `player` is still the old object when the teleport is made: it is the one moved)
-        self.with_dimension(world, old_dim, |w| w.set_ghost_position(old, (x, y, z)));
+        self.with_dimension(world, old_dim, |w| w.set_ghost_pose(old, (x, y, z), yaw, pitch));
         self.send(i, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(i, tick, &SpawnPoint { x: spawn.0, y: spawn.1, z: spawn.2 });
         self.send(i, tick, &PlayerXp { levelProgress: p.xp_progress, xp: p.xp, level: p.xp_level });

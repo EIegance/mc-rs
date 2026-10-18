@@ -456,7 +456,7 @@ impl World {
             p.tracker.next_fall_location = Some("water");
         }
         // (a player attacker: its display name; the acting attacker of a blow is out of the entity map, it carries its name)
-        let attacker = source.attacker().map(|id| match (source, self.entity_map.get(&id)) {
+        let attacker = source.attacker().map(|id| match (source, self.entity_or_ghost(id)) {
             (PlayerDamage::Player { name, .. }, _) => (intern_name(&self.player_display_name(name)), true, true),
             // an arrow with no shooter is its own attacker: `Entity.getDisplayName()` of an arrow, not in combat with a mob
             (PlayerDamage::Arrow { living: false, .. }, _) => ("arrow", false, false),

@@ -82,6 +82,12 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
             run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
         }
+        // `Entity.remove()` between ticks (T2: `mkill i:tick i:networkId`): flagged removed; the world's pass drops it
+        for r in run.records.iter().filter(|r| r.op == "mkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let nid = r.v(1).i();
+            let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).expect("the entity to remove").0;
+            run.server.world.entity_map.get_mut(&id).expect("the entity").base_mut().removed = true;
+        }
         // horses the probe set up (D167): type, variant, tame, the attribute bases (negative: kept), the health
         for r in run.records.iter().filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let nid = r.v(1).i();

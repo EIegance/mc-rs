@@ -747,9 +747,10 @@ impl Net {
                 }
             }
             EntityEvent::GameEventTo { player, event } => {
-                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                // (`shooter.networkHandler.sendPacket`: the handler of the player object, wherever that object is now)
+                if let Some(conn) = self.conn_for_eid(player) {
                     let tick = self.ticks;
-                    self.send(i, tick, &GameEvent { event, data: 0 });
+                    self.send_conn(conn, tick, &GameEvent { event, data: 0 });
                 }
             }
             EntityEvent::SelfStatus { player, status } => {
@@ -819,6 +820,20 @@ impl Net {
                 let idx = self.player_index(player);
                 self.open_horse_menu(world, idx, horse);
             }
+            EntityEvent::GhostTeleport { ghost, x, y, z, yaw, pitch } => {
+                // `!networkHandler.disconnected`: the connection of the player object that threw it
+                let conn = self.conn_for_eid(ghost).expect("the connection of a thrower that was never in the world");
+                if let Some(idx) = self.players.iter().position(|p| p.conn == conn) {
+                    // `ServerPlayNetworkHandler.teleport`: the player the handler serves now is moved (the old object's angles)
+                    let eid = self.players[idx].eid;
+                    match world.entity_map.get_mut(&eid) {
+                        Some(Entity::Player(p)) => mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch),
+                        _ => panic!("an ender pearl landing in a world its thrower's handler does not serve is not ported"),
+                    }
+                    world.sync_player_pos(eid, (x, y, z));
+                    self.teleport_net(idx, x, y, z, yaw, pitch);
+                }
+            }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
                 let idx = self.player_index(player);
                 self.teleport_net(idx, x, y, z, yaw, pitch);
@@ -871,9 +886,10 @@ impl Net {
                 }
             }
             EntityEvent::Stat { player, stat, amount } => {
-                if let Some(i) = self.players.iter().position(|p| p.eid == player) {
+                // (`player.incrementStat`: the handler of the player object, wherever that object is now)
+                if let Some(conn) = self.conn_for_eid(player) {
                     let tick = self.ticks;
-                    self.send(i, tick, &Stat { statId: stat, value: amount });
+                    self.send_conn(conn, tick, &Stat { statId: stat, value: amount });
                 }
             }
             EntityEvent::DeathMessage { key, player, attacker, item } => {

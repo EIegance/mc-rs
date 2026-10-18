@@ -489,8 +489,20 @@ impl World {
         }
         let Some(tid) = thrower else { return };
         let mut p = match self.entity_map.get(&tid) {
-            Some(Entity::Player(p)) => p.clone(),
-            _ => panic!("an ender pearl whose thrower is gone is not ported"),
+            Some(Entity::Player(p)) if !p.base.removed => p.clone(),
+            // (a removed body that stays in the map: a dead player waiting to respawn, or one that quit)
+            gone => match gone.or_else(|| self.ghosts.get(&tid)) {
+                // (`getThrower()` is the player object the pearl was made with, out of the world: `!networkHandler.disconnected &&
+                // player.world == world` - the handler moves the player it serves now; the old object is dead or the connection is
+                // closed, so its own fall damage changes nothing)
+                Some(Entity::Player(g)) => {
+                    let (yaw, pitch) = (g.base.yaw, g.living.pitch);
+                    let (x, y, z) = (t.base.x, t.base.y, t.base.z);
+                    self.entity_notify(EntityEvent::GhostTeleport { ghost: tid, x, y, z, yaw, pitch });
+                    return;
+                }
+                _ => panic!("an ender pearl whose thrower is gone is not ported"),
+            },
         };
         // ServerPlayerEntity.teleport(x, y, z) -> networkHandler.teleport(x, y, z, yaw, pitch)
         let (x, y, z) = (t.base.x, t.base.y, t.base.z);
@@ -618,7 +630,7 @@ impl World {
             if let Some(Entity::Player(p)) = self.entity_map.get(&hid) {
                 // (`this.shooter instanceof PlayerEntity && !shooter.canAttack(target)`: ServerPlayerEntity.canAttack is
                 // false without pvp, and the shooter's team decides about its own members)
-                let shooter_name = a.shooter.and_then(|s| match self.entity_map.get(&s) {
+                let shooter_name = a.shooter.and_then(|s| match self.entity_or_ghost(s) {
                     Some(Entity::Player(sp)) => Some(sp.name.clone()),
                     _ => None,
                 });
@@ -638,7 +650,7 @@ impl World {
             if self.arrow_damage_entity(a, hid, dmg as f32) {
                 // (stuck arrows, the shooter's thorns check: done) the shooter's hit-a-player packet
                 if let (Some(s), Some(Entity::Player(_))) = (a.shooter, self.entity_map.get(&hid)) {
-                    if s != hid && matches!(self.entity_map.get(&s), Some(Entity::Player(_))) {
+                    if s != hid && matches!(self.entity_or_ghost(s), Some(Entity::Player(_))) {
                         self.entity_notify(EntityEvent::GameEventTo { player: s, event: 6 });
                     }
                 }

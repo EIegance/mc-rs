@@ -236,7 +236,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "wweather" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "wweather" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit" | "p2give") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -299,6 +299,12 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
                 "p2quit" => {
                     let idx = run.server.net().players.iter().position(|p| Some(p.conn) == second_conn).expect("the second player");
                     run.server.lost_connection(idx, t);
+                }
+                // T2: a stack put in the second player's inventory (`p2give i:tick i:slot i:id i:count i:damage`)
+                "p2give" => {
+                    if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&second.expect("the second player")) {
+                        p.inventory.items[r.v(1).i() as usize] = Some(mc_core::item::ItemStack::new(r.v(2).i(), r.v(3).i(), r.v(4).i()));
+                    }
                 }
                 // D226: the second player's health (`p2health i:tick f:health`)
                 "p2health" => {

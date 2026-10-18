@@ -177,6 +177,15 @@ impl World {
         }
     }
 
+    /// [`World::set_ghost_position`] with the angles (`updatePositionAndAngles` on the object).
+    pub fn set_ghost_pose(&mut self, id: u64, pos: (f64, f64, f64), yaw: f32, pitch: f32) {
+        self.set_ghost_position(id, pos);
+        if let Some(Entity::Player(g)) = self.ghosts.get_mut(&id) {
+            g.base.yaw = yaw;
+            g.living.pitch = pitch;
+        }
+    }
+
     /// A player that changed dimension is the same Java object, alive, now at its coordinates in the other world: that is what
     /// the mobs of this world that still hold it see (its later moves in the other world are not followed).
     pub fn ghost_changed_dimension(&mut self, id: u64, pos: (f64, f64, f64)) {
@@ -462,7 +471,7 @@ impl World {
         }
         let gone = self.entity_map.remove(&id);
         if let Some(g) = &gone {
-            self.remember_removed(id, (g.base().x, g.base().y, g.base().z));
+            self.note_removed(id, g);
             self.bury(id, g);
         }
         gone
