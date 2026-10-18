@@ -78,6 +78,11 @@ options, a fix that changes the look, a default value):
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
   fishing-rod fix (assumed on in Vulkan).
 - **Q3 answered (user 2026-10-18):** the client relight works with BOTH renderers (GL and Vulkan), as a launcher option (`client_relight`, default off: vanilla look; the GL scene gate runs with it off).
+- **Server-side light (user 2026-10-18):** if the dark patches come from the SERVER's light (wrong values computed at world
+  generation and sent in chunk packets), the real fix is a server-side extension: a Starlight-style light engine as a mod
+  (item 3 mod system; off by default; it changes mob spawning / grass / snow, so never in core). VK-L stays client-side so it
+  also works on vanilla servers. VK-L's first step: an oracle probe proving where the dark values originate (the original
+  server's chunk-packet light vs a full relight of the same chunks), recorded in its note; then a QUEUE row for the server mod.
 - **Q3** (VK0): the client relight (Starlight concept) fixes dark patches by changing the light that is drawn. When you switch it on,
   should it also work with the GL renderer, or Vulkan only? (Working default: an option for both renderers, off; GL scenes are gated
   with it off.)
