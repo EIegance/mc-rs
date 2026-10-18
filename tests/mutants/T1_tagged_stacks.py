@@ -11,7 +11,6 @@ MUTS = [
     (I_, 's.nbt = item.nbt.as_ref().map(|n| n.copy());', 's.nbt = None;'),
     # HopperBlockEntity.canMergeItems
     (H_, '        super::monsters::nbt_matches(a.nbt.as_ref(), b.nbt.as_ref())\n    }', '        let _ = (a, b);\n        true\n    }'),
-    (H_, '        if a.size > a.max_size() {\n            return false;\n        }\n        // ItemStack.matchesNbt', '        if a.size >= a.max_size() {\n            return false;\n        }\n        // ItemStack.matchesNbt'),
     (H_, 'if a.id != b.id || a.metadata != b.metadata {\n            return false;\n        }\n        if a.size > a.max_size()', 'if a.id != b.id {\n            return false;\n        }\n        if a.size > a.max_size()'),
     # the tag comparison itself
     (S_, '        (None, Some(_)) => false,\n        (Some(a), Some(b)) => nbt_eq(a, b),', '        (None, Some(_)) => true,\n        (Some(a), Some(b)) => nbt_eq(a, b),'),

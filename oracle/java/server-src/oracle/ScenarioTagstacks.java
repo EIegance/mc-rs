@@ -216,7 +216,7 @@ final class ScenarioTagstacks extends Scenario {
 
     // ---- the lanes ----
 
-    static final int LANES = 8;
+    static final int LANES = 9;
 
     int lx(int k) {
         return px + 2 + 3 * k;
@@ -228,7 +228,7 @@ final class ScenarioTagstacks extends Scenario {
             int x = lx(k);
             put(c, x, py, z, 54, 2);
             put(c, x, py + 1, z, 154, 0);
-            if (k < 6) put(c, x, py + 2, z, 54, 2);
+            if (k < 6 || k == 8) put(c, x, py + 2, z, 54, 2);
             else if (k == 6) put(c, x, py + 2, z, 158, 0);
         }
     }
@@ -258,6 +258,9 @@ final class ScenarioTagstacks extends Scenario {
         pin(c, lx(6), py + 2, z, 4242);
         // 7: a hopper that sucks up item entities
         cset(c, lx(7), py + 1, z, 0, cobble(10, "N"));
+        // 8: the same tag on another damage value (wool of two colours): not the same stack
+        cset(c, lx(8), py, z, 0, named(35, 1, 5, "N"));
+        cset(c, lx(8), py + 2, z, 0, named(35, 2, 3, "N"));
     }
 
     int[][] breaks() {
@@ -265,7 +268,7 @@ final class ScenarioTagstacks extends Scenario {
         List<int[]> l = new ArrayList<int[]>();
         for (int k = 0; k < LANES; k++) {
             l.add(new int[]{lx(k), py + 1, z});
-            if (k <= 6) l.add(new int[]{lx(k), py + 2, z});
+            if (k <= 6 || k == 8) l.add(new int[]{lx(k), py + 2, z});
             l.add(new int[]{lx(k), py, z});
         }
         return l.toArray(new int[0][]);
@@ -278,8 +281,8 @@ final class ScenarioTagstacks extends Scenario {
             px = MathHelper.floor(c.p.x);
             py = MathHelper.floor(c.p.y);
             pz = MathHelper.floor(c.p.z);
-            fill(c, px - 8, py, pz - 2, px + 26, py + 10, pz + 7, 0, 0, 2);
-            fill(c, px - 8, py - 3, pz - 2, px + 26, py - 1, pz + 7, 1, 0, 2);
+            fill(c, px - 8, py, pz - 2, px + 30, py + 10, pz + 7, 0, 0, 2);
+            fill(c, px - 8, py - 3, pz - 2, px + 30, py - 1, pz + 7, 1, 0, 2);
             // water in the floor two blocks ahead (the egg row looks down at it)
             fill(c, px, py - 1, pz + 2, px, py - 1, pz + 2, 9, 0, 2);
             // the dispenser that throws eggs, facing -x
@@ -379,6 +382,10 @@ final class ScenarioTagstacks extends Scenario {
         if (i == 362) click(c, 0, 0, 6);
         if (i == 364) click(c, 4, 0, 0);
         if (i == 366) PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.CloseInventoryMenuPacket(menuId));
+        // an egg with a name: the bat carries it
+        if (i == 316) give(c, 5, named(383, 65, 2, "Bruce"));
+        if (i == 326) selectSlot(c, 5);
+        if (i == 328) PlayerProbe.queue(c.conn, c.lines, c.i, use(px + 3, py - 1, pz + 1, 1, held(c)));
         for (int j = 0; j < 2; j++) {
             if (i == 330 + 12 * j) fill(c, px - 3, py + 1, pz, px - 3, py + 1, pz, 152, 0, 3);
             if (i == 336 + 12 * j) fill(c, px - 3, py + 1, pz, px - 3, py + 1, pz, 0, 0, 3);
