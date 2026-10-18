@@ -1,11 +1,28 @@
 //! The client's statistics and achievements (`Minecraft.stats` and `Minecraft.toast`): the records (`mc_core::stats_store`), the
 //! player's `incrementStat` rules (`LocalClientPlayerEntity` / `InputClientPlayerEntity`) and the achievement toast (`ToastGui`).
 
+use crate::lang::Lang;
+use crate::options::GameOptions;
 use crate::Ctx;
 use mc_core::stats::{self, Achievement, ACHIEVEMENTS};
 use mc_core::stats_store::{StatsConfig, StatsStore};
 use render_gl::gl;
 use std::sync::Arc;
+
+/// `keyBindings[9]`: the inventory key (`options.inventoryKey`), as `container.rs` reads it.
+const INVENTORY_KEY: usize = 9;
+
+/// `AchievementStat.getDescription()`. Only `Achievements.OPEN_INVENTORY` has a formatter (`Minecraft.java` sets
+/// `StatStringFormatKeyInv`): its description is `String.format(description, GameOptions.getKeyName(options.inventoryKey.keyCode))`,
+/// read at each use, so a rebound key shows at once. Every other achievement's description is the plain translation.
+pub fn achievement_description(a: &Achievement, lang: &Lang, options: &GameOptions) -> String {
+    if a.name == "openInventory" {
+        let key = GameOptions::key_name(options.keys[INVENTORY_KEY].code, lang);
+        lang.translate_format(&a.description_key(), &[&key])
+    } else {
+        lang.translate(&a.description_key())
+    }
+}
 
 /// `ToastGui`: the achievement slid into the top right corner of the window, or the "Press E" hint.
 #[derive(Default)]
@@ -195,7 +212,7 @@ pub fn render_toast(ctx: &mut Ctx, sw: i32, sh: i32) {
     unsafe { gl::Disable(gl::LIGHTING) };
     crate::gui::draw_texture(&mut ctx.tess, 0.0, x, y, 96, 202, 160, 32);
     if tutorial {
-        let text = ctx.lang.translate(&ach.description_key());
+        let text = achievement_description(ach, &ctx.lang, &ctx.options);
         ctx.font.split_and_draw(&mut ctx.res, &mut ctx.tess, &text, x + 30, y + 7, 120, -1);
     } else {
         let title = ctx.lang.translate("achievement.get");
@@ -377,5 +394,44 @@ mod tests {
         s.tick_tutorial(2000);
         assert!(!s.toast.is_showing(), "taken: no hint");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_inventory_description_names_the_bound_inventory_key_as_vanilla_formats_it() {
+        // `achievement.openInventory.desc` and `key.mouseButton` as in 1.6.4's en_US.lang (only the lines these tests read)
+        let lang = Lang::load(b"achievement.openInventory.desc=Press '%1$s' to open your inventory.\nkey.mouseButton=Button %d\nachievement.mineWood.desc=Mine %1$s\n");
+        let dir = temp("inv-key");
+        let mut options = GameOptions::new(&dir);
+        let inventory = &ACHIEVEMENTS[0];
+        assert_eq!(inventory.name, "openInventory");
+        // the default: `key.inventory` is E (keyCode 18)
+        assert_eq!(options.keys[INVENTORY_KEY].code, 18);
+        assert_eq!(achievement_description(inventory, &lang, &options), "Press 'E' to open your inventory.");
+        // rebound on the Controls screen: the next description shows the new key (F = 33)
+        options.keys[INVENTORY_KEY].code = 33;
+        assert_eq!(achievement_description(inventory, &lang, &options), "Press 'F' to open your inventory.");
+        // a mouse button: `getKeyName` is `key.mouseButton` with keyCode + 101 (-100 is button 1)
+        options.keys[INVENTORY_KEY].code = -100;
+        assert_eq!(achievement_description(inventory, &lang, &options), "Press 'Button 1' to open your inventory.");
+        // no other achievement has a formatter: its text is the plain translation, placeholders and all
+        assert_eq!(achievement_description(&ACHIEVEMENTS[1], &lang, &options), "Mine %1$s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same on the jar's own lang file (skipped without the jar): the default key shows as E in the original text too.
+    #[test]
+    fn the_jars_inventory_description_formats_the_default_key() {
+        let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor-private/1.6.4/client.jar");
+        let Ok(mut res) = crate::resources::Resources::open(&jar) else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let lang = Lang::load_many(&res.get_all("lang/en_US.lang"));
+        let dir = temp("inv-jar");
+        let options = GameOptions::new(&dir);
+        let text = achievement_description(&ACHIEVEMENTS[0], &lang, &options);
+        assert!(text.starts_with("Press 'E'"), "the jar's description formats to {text:?}");
+        assert!(!text.contains('%'), "the jar's description keeps a placeholder: {text:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
