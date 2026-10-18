@@ -4,8 +4,8 @@
 `PlayerEntity.getMaxNetherPortalTime()` is `abilities.invulnerable ? 0 : 80` and `Entity.baseTick`'s `portalTime++ >= max` makes the first
 tick in the portal block change the dimension. New oracle `worldcreativenether` (`ScenarioCreativenether` extends `ScenarioPortal`: creative
 from tick 3, no pigman; `ScenarioPortal` gained `dumpNetherAt98`, default true, so its goldens are unchanged): the player is in the Nether at
-tick 17 (walk-in at 8), walks out and back, goes home and returns at 125; `oracle_portal::creative_nether_portal_matches_oracle`: 200 ticks, every
-packet and both worlds identical, with no port change. Live: `tools/scripts/check_p6_portal.py` (the Rust client on its integrated server and on
+tick 17 (walk-in at 8, a survivor's 100) and walks out; `oracle_portal::creative_nether_portal_matches_oracle`: 70 ticks, every packet and both
+worlds identical, with no port change. Live: `tools/scripts/check_p6_portal.py` (the Rust client on its integrated server and on
 `mc_serve`, creative by `gamemode 1`): the client's world is the Nether's 4-5 state lines after the walk, a survivor's after 31 lines (80 ticks).
 Client test `a_creative_player_goes_through_a_nether_portal_at_once` (world made creative, `/gamemode 1`, survivor 80). The client only
 shows the overlay / nausea (`portal_tick`, Q8); nothing on it delays a change. Open: what the player saw; a cooldown (10 ticks, renewed while
@@ -29,6 +29,8 @@ Side find: the earlier Q2 / B4 client test teleports the player into the End por
 overworld coordinates in the End (a stale teleport target), and `chunk_under_the_body` passes on the chunk around THOSE coordinates. The new
 walking test is the one that pins the platform.
 
-**Captures.** `-j 8` makes `worldcreativenether` non-deterministic (a tick-73 divergence of the overworld's random and a chunk packet, three
-attempts); `-j 1` is deterministic. Goldens (`worldcreativenether`, `worldendcreative2`) on GCP.
+**Captures.** The return home (tick 71, the walk back into the portal) makes `worldcreativenether` non-deterministic at the tick after it, on both
+VMs and at any `-j` (two outcomes: other identity hashes of the ticking chunks, one chunk packet 1 byte longer), also when the return is delayed
+by 60 ticks; the run therefore stops at tick 70. With 70 ticks it is deterministic on GCP and Oracle (same sha). Goldens (`worldcreativenether`,
+`worldendcreative2`) on GCP, `worldcreativenether` also on Oracle. Not investigated: why a creative player's return differs from the survivor's.
 **Mutants** `tests/mutants/p6_creative_portal.py` (11 of the portal timer / creative abilities).

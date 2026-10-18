@@ -1,2 +1,2 @@
-{"worldcreativenether": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 200 creativenether", "boot": true,
+{"worldcreativenether": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 70 creativenether", "boot": true,
                          "spawn-animals": "true", "spawn-monsters": "false"}}

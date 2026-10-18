@@ -249,5 +249,5 @@ fn portal_selectors_across_dimensions_match_oracle() {
 /// P6-9: a creative player (`getMaxNetherPortalTime` 0) changes dimension on the first tick in the portal block, not after 80.
 #[test]
 fn creative_nether_portal_matches_oracle() {
-    run_portal("worldcreativenether.golden", 200, &["built", "found", "cached"], false);
+    run_portal("worldcreativenether.golden", 70, &["built", "found"], false);
 }
