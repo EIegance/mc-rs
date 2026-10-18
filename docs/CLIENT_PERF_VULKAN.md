@@ -77,6 +77,9 @@ options, a fix that changes the look, a default value):
   the default of the oracle, screens and tests. The coordinator flips the default of the personal builds once VK7 passes the look gate.
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
   fishing-rod fix (assumed on in Vulkan).
+- **What "relight" means (user 2026-10-18: it must not change the vanilla look):** the same vanilla light model, levels and
+  shading; only light values vanilla left stale (dark patches it failed to update) become what vanilla itself shows after a
+  block update fixes them. No new lighting style.
 - **Q3 answered (user 2026-10-18):** the client relight works with BOTH renderers (GL and Vulkan), as a launcher option (`client_relight`, default off: vanilla look; the GL scene gate runs with it off).
 - **Server-side light (user 2026-10-18):** if the dark patches come from the SERVER's light (wrong values computed at world
   generation and sent in chunk packets), the real fix is a server-side extension: a Starlight-style light engine as a mod
@@ -204,13 +207,11 @@ and falls back on baseline hardware.
 | M2 | GPU-driven culling, step 2: **two-phase Hi-Z occlusion** for sections and N1 instances. Phase 1 draws last frame's visible set and builds the depth pyramid; phase 2 tests the rest and draws the newly visible. Nothing pops | hidden caves / rooms cost nothing | M (after VK11) | VK11 frustum-only |
 | M3 | Async compute + transfer queues, timeline semaphores (core 1.2) | culling overlaps the raster; chunk uploads from the meshing workers without frame stalls (1 % lows); the relight's big refills on the GPU | M | one queue, serialised |
 | M4 | Mesh / task shaders (`VK_EXT_mesh_shader`) for terrain meshlets: per-meshlet culling and LOD choice on the GPU | mainly at far LOD distances; little at view 16 | L (2 M, with LOD) | VK10 / VK11 indirect path over the same arenas |
-| M5 | FSR 1 (MIT, one spatial shader pair) | GPU-bound cases (RT on, 4K) | S | native resolution |
-| M6 | Temporal upscaler: FSR 2/3 (MIT, C++ SDK by FFI), DLSS (NVIDIA NGX, proprietary SDK, C API by FFI, RTX only), XeSS (Intel, proprietary, all vendors). Needs F4's motion vectors and N1 (no motion vectors while emulated). SDK binaries go in `vendor-private/` | as M5, sharper | M each | M5 / native |
-| M7 | Variable rate shading (`VK_KHR_fragment_shading_rate`) | small: this game's fragments are cheap; pixel-art edges suffer | S | off |
-| M8 | Hardware ray tracing (acceleration structures + ray queries): a BLAS per section from the native meshes (cut-outs by any-hit alpha), entities after N1. Effects: M8b sun / moon shadows, M8c AO, M8d water reflections | the look the user asks for; costs GPU time | L (M8a structures, then one M per effect) | hidden |
 
-- **Proposed order:** M0, M1 (feeds N1), M2, M3, M5, M8a-d, M4 (with LOD), M6, M7.
-- **Off by default, a crossroads screenshot each** (section 4), because they change the look: M5, M6, M7, every M8 effect.
+- **Proposed order:** M0, M1 (feeds N1), M2, M3, M4 (with LOD).
+- **Not wanted (user 2026-10-18: "none of that is what I'm looking for, at least not for a long time"):** FSR / temporal
+  upscalers (DLSS, XeSS), variable rate shading, ray tracing (shadows, AO, reflections). Removed from the plan; do not
+  propose them. "Modern hardware" means performance with the SAME look: M0-M4 only. Research kept in vk0-research.md.
 
 ### 6.2 Settings (all launcher-only for now; default = vanilla look unless the slice proves no pixel changes)
 
@@ -226,7 +227,7 @@ and falls back on baseline hardware.
 | `gpu_culling` | `on`, `off`; `gpu_occlusion` `on` (M2, two-phase: nothing pops) | VK11, M2 | Vulkan |
 | `vk_tier` | `auto`, `baseline`, `modern` | M0 | Vulkan |
 | `native_<subsystem>` (entities, gui, items, block_entities, sky, hand) | `on`, `emulated` (debug / A-B) | N1-N6 | Vulkan |
-| `mesh_shaders`; `upscaler` + `render_scale`; `vrs`; `rt_shadows`, `rt_ao`, `rt_reflections` | `auto`; `off`, 100 %; `off`; `off` | M4-M8 | Vulkan modern |
+| `mesh_shaders` | `auto` | M4 | Vulkan modern |
 | `chunk_fade` + `chunk_fade_ms` | `none`, `fade`, `slide`; 400 | F1 | Vulkan |
 | `aa` | `off`, `msaa2/4/8`, `fxaa`, `smaa`, `taa` | F2-F4 | Vulkan |
 | `mipmaps` + `anisotropy` | `0` (vanilla), 1-4; `off`, 2-16 | F5 | Vulkan |
@@ -305,7 +306,6 @@ That is the room LOD needs.
   - `vk-aa`, `vk-taa`: blur of the pixel-art textures.
   - `vk-mipmaps`: distant textures soften.
   - `vk-dynlight-falloff`: stepped like block light, or smooth.
-  - `vk-upscaler`, `vk-vrs`, `vk-rt-shadows`, `vk-rt-ao`, `vk-rt-reflections` (6.1b): each modern look effect.
   - `rod-fix`: the look of the fixed line.
 
 ### 6.5 Briefs for wave 1
