@@ -27,3 +27,4 @@
 blocks), the spawner minecart (variant 4), the zoom on the client menu, a Nether trip map in a frame (the brief's second frame).
 **Evidence.** `craftspecial: 7776 packets in 260 ticks identical`, 13 maps; `recipes` 5500 grids; `mapframe` 340 ticks; `sleepquit`,
 `sleepquit2` 100 ticks; `exoticnbt` 90 ticks, 13 entities read and saved again byte for byte.
+**Mutants.** 56 generated (tests/mutants/S1_*.py), run on the Oracle VM: 51 killed; survivors are equivalent or outside the scenario: the unreachable default leather colour, the tool-repair return (the `recipes` golden covers it), `dirty` of a scaled map (no save in the scenario), `kb_resist.min(1.0)` (a draw below 1 either way), a missing-key default of a minecart display tag, the per-operation sort of `java_modifier_order` (redundant: the combined stable sort decides), the old `player_wake_up` wrapper lines (beds oracles).
