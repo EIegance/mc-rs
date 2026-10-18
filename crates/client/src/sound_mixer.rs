@@ -73,7 +73,9 @@ pub fn pan_gains(rel: [f32; 3], at: [f32; 3], up: [f32; 3]) -> (f32, f32) {
     let len = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
     let p = if len > 1.0e-4 { ((rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2]) / len).clamp(-1.0, 1.0) } else { 0.0 };
     let a = (p + 1.0) * std::f32::consts::FRAC_PI_4;
-    (a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2)
+    // OpenAL Soft pans a mono source with a constant-power law: straight ahead each side gets 1/sqrt(2), a source at the side
+    // of the head gets 1 on that side and 0 on the other (a sqrt(2) on top made every positioned sound 3 dB too loud)
+    (a.cos(), a.sin())
 }
 
 fn kind_index(k: Kind) -> usize {
@@ -118,15 +120,19 @@ impl Mixer {
                     let rel = [p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]];
                     let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
                     let a = attenuation(d, range) * v.gain;
-                    let (pl, pr) = pan_gains(rel, l.at, l.up);
-                    (a * pl, a * pr)
+                    // OpenAL does not position a stereo buffer: it plays as it is, with the source's gain
+                    if v.data.channels >= 2 {
+                        (a, a)
+                    } else {
+                        let (pl, pr) = pan_gains(rel, l.at, l.up);
+                        (a * pl, a * pr)
+                    }
                 }
                 None => (v.gain, v.gain),
             };
             let ch = v.data.channels;
             let frames = v.data.data.len() / ch;
             let step = v.pitch as f64 * v.data.rate as f64 / dev;
-            let spatial = v.spatial.is_some();
             #[allow(clippy::chunks_exact_to_as_chunks)]
             for f in out.chunks_exact_mut(2) {
                 if v.key.is_some() && frames > 1 && v.pos >= (frames - 1) as f64 {
@@ -145,14 +151,8 @@ impl Mixer {
                     let r1 = at(i + 1, 1);
                     (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
                 };
-                if spatial {
-                    let m = (sl + sr) * 0.5;
-                    f[0] += m * gl;
-                    f[1] += m * gr;
-                } else {
-                    f[0] += sl * gl;
-                    f[1] += sr * gr;
-                }
+                f[0] += sl * gl;
+                f[1] += sr * gr;
                 v.pos += step;
             }
             true
@@ -374,6 +374,29 @@ mod tests {
         assert!(r > l);
         let (l, r) = pan_gains([0.0, 0.0, -5.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
         assert!((l - r).abs() < 1.0e-5);
+        // constant power: straight ahead 1/sqrt(2) a side, hard right 1 on the right only
+        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-5, "{l}");
+        let (l, r) = pan_gains([5.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        assert!(l.abs() < 1.0e-5 && (r - 1.0).abs() < 1.0e-5, "{l} {r}");
+    }
+
+    /// A positioned mono source in front of the listener is -3 dB a side (OpenAL Soft's pan law); a stereo buffer is not positioned.
+    #[test]
+    fn a_positioned_source_is_panned_by_a_constant_power_law_and_stereo_is_left_alone() {
+        let m = Mixer::new(1000);
+        m.state.lock().unwrap().listener = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        let mono = Arc::new(Decoded { rate: 1000, channels: 1, data: vec![16384; 100] });
+        m.add(Kind::Sfx, mono, 1.0, 1.0, Some(([0.0, 0.0, -8.0], 16.0)));
+        let mut out = vec![0.0f32; 2 * 10];
+        m.fill(&mut out);
+        let want = 0.5 * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((out[0] - want).abs() < 1.0e-3 && (out[1] - want).abs() < 1.0e-3, "{} {} vs {want}", out[0], out[1]);
+        let stereo = Arc::new(Decoded { rate: 1000, channels: 2, data: (0..200).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
+        m.state.lock().unwrap().voices.clear();
+        m.add(Kind::Sfx, stereo, 1.0, 1.0, Some(([8.0, 0.0, 0.0], 16.0)));
+        let mut out = vec![0.0f32; 2 * 10];
+        m.fill(&mut out);
+        assert!((out[0] - 0.25).abs() < 1.0e-3 && out[1].abs() < 1.0e-6, "left only, at half gain: {} {}", out[0], out[1]);
     }
 
     #[test]

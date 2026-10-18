@@ -660,6 +660,8 @@ impl Entities {
             if let Entity::Arrow(a) = &mut r.entity {
                 a.critical = crit;
             }
+            // `Entity.isOnFire` reads data 0 bit 0 on a client (a flame arrow's flame, a burning thrown potion's): the timer is 0 there
+            r.entity.base_mut().fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
             // WitherSkullEntity.isCharged: synced data 10
             let charged = byte(&r.data, 10).unwrap_or(0) != 0;
             if let Entity::Fireball(f) = &mut r.entity {
@@ -722,6 +724,11 @@ impl Entities {
                 true
             }
             (Entity::Hanging(_), _) => true,
+            // PrimedTntEntity: only the burning flag is synced; a rebuild from a scene line would reset its fuse
+            (Entity::PrimedTnt(t), _) => {
+                t.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
+                true
+            }
             // MinecartEntity / BoatEntity: the shake of a hit vehicle is synced data 17 (the timer), 18 (the direction) and 19 (the damage);
             // a rebuild from a scene line would lose the rest (the rider, the place the packets eased to)
             (Entity::Minecart(m), _) => {
@@ -914,6 +921,16 @@ impl Entities {
             // FireballEntity(world, x, y, z, ax, ay, az): the acceleration is the direction scaled to 0.1
             let len = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt() as f32 as f64;
             f.accel = (v.0 / len * 0.1, v.1 / len * 0.1, v.2 / len * 0.1);
+        }
+        if let Entity::PrimedTnt(t) = &mut e {
+            // new PrimedTntEntity(world, x, y, z, null): its own Random, the fuse 80 and the sideways push from `Math.random` (the client's
+            // own draw; the server's velocity packet sets it right)
+            t.random = mc_jvm::JavaRandom::new(self.scratch.entity_randoms);
+            self.scratch.entity_randoms += 1;
+            t.fuse = 80;
+            let a = (self.scratch.math_random.next_double() * std::f32::consts::PI as f64 * 2.0) as f32;
+            t.base.velocity_x = (-(mc_jvm::java_math::sin(a as f64) as f32) * 0.02f32) as f64;
+            t.base.velocity_z = (-(mc_jvm::java_math::cos(a as f64) as f32) * 0.02f32) as f64;
         }
         let data = if matches!(type_id, 63 | 64 | 66 | 73 | 75 | 70 | 71 | 77 | 90) { 0 } else { data };
         if let Entity::Fireball(f) = &mut e {
@@ -1239,6 +1256,7 @@ impl Entities {
             let gone = |e: &Entity| match e {
                 Entity::Bobber(b) => b.base.removed,
                 Entity::XpOrb(o) => o.base.removed,
+                Entity::PrimedTnt(t) => t.base.removed,
                 Entity::PathMob(m) => m.base.removed,
                 Entity::Bat(b) => b.base.removed,
                 Entity::Player(p) => p.base.removed,
@@ -1345,6 +1363,11 @@ impl Entities {
         if let Entity::Crystal(c) = &mut r.entity {
             // EnderCrystalEntity.tick
             world.crystal_client_tick(c);
+            return;
+        }
+        if let Entity::PrimedTnt(t) = &mut r.entity {
+            // PrimedTntEntity.tick: gravity, the move, the friction and the fuse's smoke
+            world.client_tnt_tick(t, particles);
             return;
         }
         if let Entity::XpOrb(o) = &mut r.entity {
@@ -1697,6 +1720,29 @@ mod tests {
         assert_eq!(timer(&e), 0, "the flag ending ends the use");
     }
 
+    /// A flame bow's arrow burns on a client by the synced flag alone (`Entity.isOnFire`: `onFireTimer > 0 || getFlag(0)`; the client's
+    /// `Entity.baseTick` zeroes the timer and does not touch the flag), so the flame is drawn for the whole flight and until the flag drops.
+    #[test]
+    fn a_flame_arrow_burns_by_the_synced_flag_all_through_its_flight() {
+        use mc_net::packets::SyncedEntry;
+        let mut w = world();
+        let mut e = Entities::new();
+        assert!(e.add_object(11, 60, (8 * 32, 20 * 32, 8 * 32), 0, 0, (4000, 800, 0), 1));
+        assert!(!crate::entity_render::is_on_fire(&e.map[&11].entity), "no flag yet");
+        let flag = |v: i8| Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(v)), dirty: true })]);
+        e.data(11, &flag(1));
+        for _ in 0..6 {
+            e.tick(&mut w);
+            let b = e.map[&11].entity.base();
+            assert!(b.fire_flag && b.on_fire_timer == 0, "the tick keeps the flag and the timer is 0");
+            assert!(crate::entity_render::is_on_fire(&e.map[&11].entity));
+        }
+        // (the arrow flew on)
+        assert!(e.map[&11].entity.base().x > 8.0);
+        e.data(11, &flag(0));
+        assert!(!crate::entity_render::is_on_fire(&e.map[&11].entity), "the server put it out");
+    }
+
     /// S2b: an item's bob offset (`EntityItem.hoverStart`) is drawn once when the client makes the item, and a data packet that rebuilds
     /// it keeps that value (the rebuild used to draw a new one, so a dropped item bobbed from a different height after each packet).
     #[test]
@@ -1990,6 +2036,62 @@ mod tests {
             e.tick(&mut w);
         }
         assert!(e.map[&9].entity.base().x > 8.0);
+    }
+
+    /// `PrimedTntEntity.tick` on a client: it falls on its gravity between the server's packets (0.04, drag 0.98) instead of waiting
+    /// for them (the stutter of a falling primed TNT), puffs one `smoke` a tick 0.5 above itself while the fuse (80) burns, keeps
+    /// the fuse and the velocity a data packet found, and is gone at the end of the fuse (the explosion is the server's).
+    #[test]
+    fn a_primed_tnt_falls_and_smokes_on_the_client_tick() {
+        use mc_net::packets::SyncedEntry;
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_object(21, 50, (8 * 32, 20 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        assert_eq!(e.map[&21].entity.base().x, 8.0);
+        match &e.map[&21].entity {
+            Entity::PrimedTnt(t) => assert_eq!(t.fuse, 80, "the client's own TNT starts at 80"),
+            _ => panic!("a primed TNT"),
+        }
+        // (the server's velocity packet at the spawn)
+        e.velocity(21, (0, 0, 0));
+        let g = 0.04f32 as f64;
+        let d = 0.98f32 as f64;
+        let mut vy = 0.0f64;
+        let mut y = 20.0f64;
+        for n in 1..=6 {
+            let puffs = e.tick(&mut w);
+            vy -= g;
+            y += vy;
+            vy *= d;
+            let b = e.map[&21].entity.base();
+            assert!((b.y - y).abs() < 1.0e-9, "tick {n}: y {} vs {y}", b.y);
+            let smoke: Vec<_> = puffs.iter().filter(|p| p.name == "smoke").collect();
+            assert_eq!(smoke.len(), 1, "one puff a tick");
+            assert!((smoke[0].pos.1 - (b.y + 0.5)).abs() < 1.0e-9 && smoke[0].vel == (0.0, 0.0, 0.0));
+        }
+        // a flag packet does not reset the fuse (or put the TNT back)
+        let y_now = e.map[&21].entity.base().y;
+        e.data(21, &Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(1)), dirty: true })]));
+        match &e.map[&21].entity {
+            Entity::PrimedTnt(t) => assert!(t.fuse == 74 && t.base.fire_flag && t.base.y == y_now, "fuse {}", t.fuse),
+            _ => panic!("a primed TNT"),
+        }
+        // it lands on the floor, bounces (-0.5) and loses its sideways speed (0.7), and the fuse ends it
+        for _ in 0..60 {
+            e.tick(&mut w);
+        }
+        assert!(e.map[&21].entity.base().y > 3.9 && e.map[&21].entity.base().y < 6.0, "it rests on the floor: {}", e.map[&21].entity.base().y);
+        let mut last = 0;
+        for _ in 0..30 {
+            e.tick(&mut w);
+            last += 1;
+            if !e.map.contains_key(&21) {
+                break;
+            }
+        }
+        assert!(!e.map.contains_key(&21), "the fuse ran out (81 ticks in all)");
+        assert_eq!(66 + last, 81, "removed on the 81st tick");
     }
 
     /// A falling block of a server falls on the client's gravity and stays where it stops (the landing is the server's).

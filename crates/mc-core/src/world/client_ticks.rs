@@ -65,6 +65,39 @@ impl World {
         out
     }
 
+    /// `PrimedTntEntity.tick` on a client (the server's TNT is told by the add packet and moves on the client's own tick between its
+    /// position packets, which put it right): gravity 0.04, the move, drag 0.98 and, on the ground, 0.7 on x / z and -0.5 on y, then the
+    /// fuse: `fuseTimer-- <= 0` removes it (the explosion is the server's, `!isMultiplayer`), else one `smoke` puff 0.5 above it. The
+    /// fizz of a burning TNT in water draws its Random but is silent (the server's packet is what is heard); a portal or a lava touch
+    /// is the server's. `lastX` is the caller's (`tick_entity`).
+    pub fn client_tnt_tick(&mut self, t: &mut crate::entity::PrimedTntEntity, out: &mut Vec<ClientParticle>) {
+        let remote = self.remote_mob_move;
+        self.remote_mob_move = true;
+        t.base.velocity_y -= 0.04f32 as f64;
+        let (vx, vy, vz) = (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z);
+        let (_damage, fizz) = self.move_entity_ex(&mut t.base, vx, vy, vz, false, false);
+        if fizz {
+            let _pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+        }
+        t.base.velocity_x *= 0.98f32 as f64;
+        t.base.velocity_y *= 0.98f32 as f64;
+        t.base.velocity_z *= 0.98f32 as f64;
+        if t.base.on_ground {
+            t.base.velocity_x *= 0.7f32 as f64;
+            t.base.velocity_z *= 0.7f32 as f64;
+            t.base.velocity_y *= -0.5;
+        }
+        let fuse = t.fuse;
+        t.fuse -= 1;
+        if fuse <= 0 {
+            t.base.removed = true;
+        } else {
+            out.push(part("smoke", (t.base.x, t.base.y + 0.5, t.base.z), (0.0, 0.0, 0.0)));
+        }
+        self.remote_sounds.clear();
+        self.remote_mob_move = remote;
+    }
+
     /// `FallingBlockEntity.tick` with `isMultiplayer`: it falls on its gravity and the velocity the server told it (its landing is the
     /// server's: the entity stays where it stopped until the remove packet).
     fn falling_block_client_tick(&mut self, f: &mut crate::entity::FallingBlockEntity) {

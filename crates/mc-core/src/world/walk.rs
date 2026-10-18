@@ -218,9 +218,11 @@ impl WalkClient {
             }
         }
         // (the Rust client's Ctrl sprint, not vanilla: the same `setSprinting(true)` as the double tap, under the same conditions - on the
-        // ground, moving forward, not sneaking, not pushed into a wall, food or creative, no item in use, not blind)
+        // ground, moving forward, not sneaking, not pushed into a wall, food or creative, no item in use, not blind - except that it also
+        // works while flying: the original's double tap needs `onGround`, so it cannot start a sprint in the air, but a flier is never on
+        // the ground and Ctrl is the way to sprint-fly)
         if keys.sprint
-            && p.base.on_ground
+            && (p.base.on_ground || p.abilities.flying)
             && forward >= 0.8f32
             && !sneaking
             && !p.base.colliding_horizontally
