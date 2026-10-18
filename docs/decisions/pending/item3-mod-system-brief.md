@@ -52,7 +52,17 @@ simpler, clever design where fewer things can break, unless a requirement truly 
 7. A staged implementation plan (slices with sizes), the first two slices as ready briefs (.claude/skills/slice/brief.md).
 8. Risks and open questions for the user.
 
+### Also, if usage allows (user, 2026-10-18): documentation and comments for mod authors
+After the design doc: (a) a modder guide draft `docs/modding/README.md` (+ `docs/modding/AGENTS.md`, a short primer
+for AI agents writing mods: where things live, the rules, how to test a mod against the oracles) written from the
+design, marked "planned API" where not built yet; (b) doc comments (`//!` module docs and `///` on the key types /
+functions) at the places mods will hook into: registries / ids, block / item / entity definitions, the entity and
+world tick, world generation, packets / custom payloads, the client renderers, launcher profiles - explaining what
+each system does, its vanilla invariants and how it is meant to be extended. Comments only: no behaviour change
+(the commit must pass `remote.py clippy --vm gcp` and the coordinator lands it with a full verify). Keep them
+accurate and short; match the surrounding comment style.
+
 ### Rules
 Design only; prototypes only if a tiny compile check settles a question (`remote.py test|clippy --vm gcp`; never
-`remote.py verify`). Nothing on the PC if the user is playtesting (check docs/PROGRESS.md / memory). One commit
-`docs(decisions): item 3 mod system design`. Report <= 250 words to the coordinator.
+`remote.py verify`). Nothing on the PC if the user is playtesting (check docs/PROGRESS.md / memory). Commits: `docs(decisions): item 3 mod system design`, then (optional) `docs(modding): guide drafts` and
+`docs(core): mod-author doc comments at the extension points`. Report <= 250 words to the coordinator.
