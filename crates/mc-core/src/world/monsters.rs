@@ -399,6 +399,7 @@ impl World {
                         for s in m.living.equipment.iter_mut() {
                             rename(s);
                         }
+                        Self::rename_offer_tags(m);
                     }
                     Some(Entity::Item(it)) if !it.base.removed => {
                         if let Some(n) = it.stack.nbt.as_mut() {
@@ -417,6 +418,24 @@ impl World {
         }
     }
 
+    /// `VillagerEntity.writeCustomNbt`: every offer's `toNbt` writes its stacks (`ItemStack.writeNbt`), which renames their tags to "tag".
+    fn rename_offer_tags(m: &mut crate::entity::PathMob) {
+        if let Some(offers) = m.vil.offers.as_mut() {
+            Self::rename_offer_list(offers);
+        }
+    }
+
+    /// The tags of the stacks of a list of offers renamed to "tag" (see [`rename_offer_tags`](Self::rename_offer_tags)).
+    fn rename_offer_list(offers: &mut [crate::village::TradeOffer]) {
+        for o in offers.iter_mut() {
+            for s in std::iter::once(&mut o.primary).chain(o.secondary.as_mut()).chain(std::iter::once(&mut o.result)) {
+                if let Some(n) = s.nbt.as_mut() {
+                    n.name = mc_jvm::JString::from("tag");
+                }
+            }
+        }
+    }
+
     /// [`touch_saved_tags`](Self::touch_saved_tags) for what the oracle probe's per-tick `Entity.writeNbt` of every
     /// entity but the players (`enbt`) leaves behind: the equipment of every mob and bat, the stack of every item entity.
     pub fn touch_listed_tags(&mut self) {
@@ -427,8 +446,17 @@ impl World {
         };
         for id in self.entity_order.clone() {
             match self.entity_map.get_mut(&id) {
-                Some(Entity::PathMob(m)) if !m.base.removed => m.living.equipment.iter_mut().for_each(rename),
+                Some(Entity::PathMob(m)) if !m.base.removed => {
+                    m.living.equipment.iter_mut().for_each(rename);
+                    Self::rename_offer_tags(m);
+                }
                 Some(Entity::Bat(m)) if !m.base.removed => m.living.equipment.iter_mut().for_each(rename),
+                // the offers an open trade menu keeps are the villager's own list in the original
+                Some(Entity::Player(p)) => {
+                    if let Some(crate::menu::PlayerMenu { kind: crate::menu::MenuKind::Trade(ctx), .. }) = p.open_menu.as_mut() {
+                        Self::rename_offer_list(&mut ctx.offers);
+                    }
+                }
                 Some(Entity::Item(it)) if !it.base.removed => {
                     if let Some(n) = it.stack.nbt.as_mut() {
                         n.name = mc_jvm::JString::from("tag");

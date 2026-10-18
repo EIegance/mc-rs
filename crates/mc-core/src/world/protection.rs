@@ -34,6 +34,17 @@ pub(super) fn highest_level(equipment: &[Option<ItemStack>], id: i32) -> i32 {
     equipment.iter().map(|s| super::monsters::ench_level(s.as_ref(), id)).fold(0, i32::max)
 }
 
+/// `LivingEntity.updateBreathUnderwater(breath)`: with Respiration (5) on any worn piece, `nextInt(level + 1) > 0` (a draw only
+/// then) keeps the air, else one is breathed.
+pub(super) fn update_breath_underwater(equipment: &[Option<ItemStack>], breath: i32, random: &mc_jvm::JavaRandom) -> i32 {
+    let level = highest_level(equipment, 5);
+    if level > 0 && random.next_int_bounded(level + 1) > 0 {
+        breath
+    } else {
+        breath - 1
+    }
+}
+
 /// `ProtectionEnchantment.modifyOnFireTimer(entity, ticks)` for a living entity's equipment.
 pub(super) fn modify_on_fire_timer(equipment: &[Option<ItemStack>], ticks: i32) -> i32 {
     on_fire_ticks(highest_level(equipment, 1), ticks)

@@ -18,8 +18,8 @@ use mc_jvm::JavaHashMap;
 /// `DamageSource.explosion(explosion).getAttacker()`: the player who lit the TNT, else the creeper (a living source).
 fn explosion_attacker(source: Option<(u64, f64, f64)>, igniter: Option<(u64, f64, f64)>) -> Option<Attacker> {
     match igniter {
-        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true, living: true }),
-        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false, living: true }),
+        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true, living: true, looting: 0 }),
+        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false, living: true, looting: 0 }),
     }
 }
 
@@ -419,14 +419,14 @@ impl World {
                 // any other mob: its `takeDamage` chain with the explosion's attacker (`Explosion.getSource()`: a creeper, or
                 // the player who lit a TNT; none for a TNT lit by a dispenser or fire)
                 Entity::PathMob(_) => {
-                    let who = explosion_attacker(attacker, igniter_pos);
+                    let who = self.attacker_with_looting(explosion_attacker(attacker, igniter_pos));
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
                     m.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     self.pathmob_take_damage_src(&mut m, who, damage as f32, false);
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
                 Entity::Bat(_) => {
-                    let who = explosion_attacker(attacker, igniter_pos);
+                    let who = self.attacker_with_looting(explosion_attacker(attacker, igniter_pos));
                     let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
                     b.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     Self::living_take_damage_from(self, &mut b.base, &mut b.living, damage as f32, false, false, Some(&mut b.roosting), who);
