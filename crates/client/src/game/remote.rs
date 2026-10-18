@@ -218,7 +218,19 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
     let on_horse = e.kind == "horse";
     // `vehicle.updateRiderPositon()` of the vehicle it is (a boat sits aside, a pig's back is higher than a cart's floor)
     let seat = w.vehicle_rider_position(&e.entity, &b.base, true, false);
+    let before = (b.base.x, b.base.y, b.base.z);
     super::third_person::seat_rider(b, seat, yaw, pitch);
+    // `PlayerEntity.tickRidingRelatedStats(x - x0, y - y0, z - z0)`: the distance ridden (local statistics; the kilometre achievement is the server's)
+    let (dx, dy, dz) = (b.base.x - before.0, b.base.y - before.1, b.base.z - before.2);
+    let cm = (mc_core::math_helper::sqrt_d(dx * dx + dy * dy + dz * dz) * 100.0f32 + 0.5f32).floor() as i32;
+    if cm > 0 {
+        match e.kind.as_str() {
+            "minecart" => b.local_stat(mc_core::stats::CM_MINECART, cm),
+            "boat" => b.local_stat(mc_core::stats::CM_SAILED, cm),
+            "pig" => b.local_stat(mc_core::stats::CM_PIG, cm),
+            _ => {}
+        }
+    }
     super::third_person::rider_body_on(b, &e.entity);
     b.base.velocity_x = 0.0;
     b.base.velocity_y = 0.0;
@@ -374,7 +386,19 @@ impl Game {
         self.prev = self.pos;
         self.yaw = 0.0;
         self.pitch = 0.0;
+        // (the body counts its local statistics for `Minecraft.stats`)
+        b.local_stats = Some(Vec::new());
         self.body = Some(b);
+    }
+
+    /// `LocalClientPlayerEntity.incrementStat` for what the tick counted: the body's local statistics (minutes played, distances, jumps),
+    /// the drops of the menus (`player.dropItem(stack)`: the statistic is counted by the client too), and `InputClientPlayerEntity.tick`'s
+    /// hint while the inventory was never opened.
+    fn tick_client_stats(&mut self, ctx: &Ctx) {
+        let creative = self.player.borrow().creative;
+        let drops = std::mem::take(&mut self.player.borrow_mut().stat_drops);
+        let local: Vec<(i32, i32)> = self.body.as_mut().and_then(|b| b.local_stats.as_mut()).map(std::mem::take).unwrap_or_default();
+        ctx.stats.borrow_mut().tick_player(creative, local, drops, ctx.time_ms());
     }
 
     /// `ClientNetworkHandler.handleLogin` for the game: the connection is the game's from now on.
@@ -801,6 +825,7 @@ impl Game {
     /// What `ClientNetworkHandler` does in a client tick, then the player's own update (`LocalClientPlayerEntity.tick`).
     pub(super) fn tick_remote(&mut self, ctx: &Ctx, playing: bool, keys: &WalkKeys) {
         let Some(mut r) = self.remote.take() else { return };
+        ctx.stats.borrow_mut().creative = self.player.borrow().creative;
         ctx.chat.borrow_mut().ticks = self.player.borrow().gui_ticks;
         // the chat line sent and the Tab requests
         let (lines, tabs) = {
@@ -942,6 +967,7 @@ impl Game {
         let keys = WalkKeys { sneak: keys.sneak || r.script_sneak, ..keys };
         self.sneaking = keys.sneak;
         self.tick_remote_body(&mut r, &keys);
+        self.tick_client_stats(ctx);
         // the target, and what the buttons do with it
         self.target = self.raycast();
         if self.use_key_cooldown > 0 {
@@ -1228,6 +1254,12 @@ impl Game {
                 }
             }
             Event::Xp { progress, total, level } => apply_xp(self.body.as_deref_mut(), &self.player, progress, total, level),
+            Event::Stat { id, value } => {
+                let creative = self.player.borrow().creative;
+                let mut st = ctx.stats.borrow_mut();
+                st.creative = creative;
+                st.increment_remote(id, value, ctx.time_ms());
+            }
             Event::Slot { window, slot, item } => {
                 let mut guard = self.player.borrow_mut();
                 let p = &mut *guard;
@@ -1980,6 +2012,107 @@ mod tests {
         (w, b)
     }
 
+
+    fn totals(b: &PlayerEntity) -> std::collections::HashMap<i32, i32> {
+        let mut m = std::collections::HashMap::new();
+        for (stat, n) in b.local_stats.as_ref().expect("a counting body") {
+            *m.entry(*stat).or_insert(0) += n;
+        }
+        m
+    }
+
+    #[test]
+    fn the_client_body_counts_its_local_statistics() {
+        use mc_core::stats::*;
+        let (mut w, mut b) = flat_client_world();
+        b.local_stats = Some(Vec::new());
+        // twenty ticks of walking: 20 "minutes played" (ticks) and centimetres walked; nothing else
+        for _ in 0..20 {
+            w.player_travel_input(&mut b, 1.0, 0.0, false, false, false);
+        }
+        let t = totals(&b);
+        assert_eq!(t.get(&MINUTES_PLAYED), Some(&20));
+        let walked = t.get(&CM_WALKED).copied().unwrap_or(0);
+        // 0.2158 m per tick at the start, up to ~0.21 m: about 4 m in 20 ticks
+        assert!((300..500).contains(&walked), "walked {walked} cm: {t:?}");
+        assert!(!t.contains_key(&JUMPS) && !t.contains_key(&CM_FLOWN) && !t.contains_key(&CM_FALLEN), "{t:?}");
+        // a jump: one JUMPS for the leap (the cooldown keeps the next one 10 ticks away)
+        b.local_stats = Some(Vec::new());
+        for _ in 0..6 {
+            w.player_travel_input(&mut b, 0.0, 0.0, true, false, false);
+        }
+        let t = totals(&b);
+        assert_eq!(t.get(&JUMPS), Some(&1), "{t:?}");
+        assert_eq!(t.get(&MINUTES_PLAYED), Some(&6));
+    }
+
+    #[test]
+    fn a_fall_of_two_blocks_or_more_counts_the_centimetres_fallen() {
+        use mc_core::stats::*;
+        let (mut w, mut b) = flat_client_world();
+        b.local_stats = Some(Vec::new());
+        b.base.set_position(8.5, 74.0, 8.5);
+        for _ in 0..40 {
+            let y0 = b.base.y;
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            let (dy, ground) = (b.base.y - y0, b.base.on_ground);
+            w.player_client_check_fall(&mut b, dy, ground);
+        }
+        let t = totals(&b);
+        let fallen = t.get(&CM_FALLEN).copied().unwrap_or(0);
+        // (from y 74 to the standing height of 65.62: about 8 blocks, the landing step itself not counted)
+        assert!((700..900).contains(&fallen), "fell about 8 blocks: {t:?}");
+        // a short drop (about a block and a half) counts nothing: the statistic starts at 2 blocks
+        b.local_stats = Some(Vec::new());
+        b.base.set_position(8.5, 67.3, 8.5);
+        for _ in 0..20 {
+            let y0 = b.base.y;
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            let (dy, ground) = (b.base.y - y0, b.base.on_ground);
+            w.player_client_check_fall(&mut b, dy, ground);
+        }
+        assert!(!totals(&b).contains_key(&CM_FALLEN));
+        // a body that may fly (creative) counts nothing, however far it falls
+        b.abilities.allow_flying = true;
+        b.local_stats = Some(Vec::new());
+        b.base.set_position(8.5, 90.0, 8.5);
+        for _ in 0..60 {
+            let y0 = b.base.y;
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            let (dy, ground) = (b.base.y - y0, b.base.on_ground);
+            w.player_client_check_fall(&mut b, dy, ground);
+        }
+        assert!(!totals(&b).contains_key(&CM_FALLEN));
+    }
+
+    #[test]
+    fn a_fast_body_in_the_air_counts_the_centimetres_flown() {
+        use mc_core::stats::*;
+        let (mut w, mut b) = flat_client_world();
+        // 0.5 blocks a tick sideways while it falls (over 25 cm a tick is counted)
+        b.local_stats = Some(Vec::new());
+        b.base.set_position(8.5, 100.0, 8.5);
+        b.base.velocity_x = 0.5;
+        w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        let t = totals(&b);
+        let flown = t.get(&CM_FLOWN).copied().unwrap_or(0);
+        assert!((40..60).contains(&flown), "{t:?}");
+        // 0.2 blocks a tick is not
+        b.local_stats = Some(Vec::new());
+        b.base.set_position(8.5, 100.0, 8.5);
+        b.base.velocity_x = 0.2;
+        b.base.velocity_z = 0.0;
+        w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+        assert!(!totals(&b).contains_key(&CM_FLOWN), "{:?}", totals(&b));
+    }
+
+    #[test]
+    fn a_body_without_a_list_counts_nothing() {
+        let (mut w, mut b) = flat_client_world();
+        assert!(b.local_stats.is_none(), "make_body leaves the server's players alone");
+        w.player_travel_input(&mut b, 1.0, 0.0, true, false, false);
+        assert!(b.local_stats.is_none());
+    }
 
     /// The client's mini-simulation of a body let go on flat stone (`LivingEntity.tickMovement`'s 0.005 cut-off, then `moveRelative` with no
     /// input: the friction `0.54600006F` on the ground, `0.91F` in the air, gravity `0.08` and `0.98F` on the vertical, `Entity.move`
@@ -2756,6 +2889,38 @@ mod tests {
             r.vehicle = Some(99);
             assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
             assert_eq!(b.base.vehicle, None);
+        }
+
+        #[test]
+        fn riding_counts_the_distance_of_the_vehicle_it_is_on() {
+            use mc_core::stats::*;
+            let (mut r, _peer, mut w, mut b) = game();
+            assert!(r.net.entities.add_object(9, 1, (20 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+            assert!(r.net.entities.add_mob(6, 90, (24 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None));
+            let keys = WalkKeys::default();
+            for (id, stat) in [(8, CM_MINECART), (9, CM_SAILED), (6, CM_PIG)] {
+                b.local_stats = Some(Vec::new());
+                r.vehicle = Some(id);
+                assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+                let seated = totals(&b);
+                assert_eq!(seated.get(&MINUTES_PLAYED), Some(&1), "the riding tick is a tick");
+                // the vehicle moves half a block: 50 cm of that vehicle's statistic
+                b.local_stats = Some(Vec::new());
+                r.net.entities.map.get_mut(&id).unwrap().entity.base_mut().x += 0.5;
+                assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+                let t = totals(&b);
+                let cm = t.get(&stat).copied().unwrap_or(0);
+                assert!((49..=51).contains(&cm), "vehicle {id}: {t:?}");
+                assert_eq!(t.len(), 2, "only minutes and {stat}: {t:?}");
+            }
+            // a horse has no distance statistic
+            b.local_stats = Some(Vec::new());
+            r.vehicle = Some(5);
+            tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+            r.net.entities.map.get_mut(&5).unwrap().entity.base_mut().x += 0.5;
+            b.local_stats = Some(Vec::new());
+            tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0);
+            assert_eq!(totals(&b).len(), 1, "{:?}", totals(&b));
         }
 
         #[test]

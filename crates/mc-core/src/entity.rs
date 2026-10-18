@@ -1899,6 +1899,10 @@ pub struct PlayerEntity {
     pub last_bob: f32,
     /// `minecartTravelStartPos`.
     pub minecart_travel_start: Option<(i32, i32, i32)>,
+    /// The client's body: the local statistics (`Stat.local`: minutes played, the distances, jumps) its ticks count, (statistic id, amount)
+    /// in order, for the client to hand to `PlayerStats` (`LocalClientPlayerEntity.incrementStat` keeps only the local ones; the server's
+    /// players have no list: it sends the others as packets and counts none of these).
+    pub local_stats: Option<Vec<(i32, i32)>>,
     /// `armSwinging`, `armSwingingTicks`.
     pub arm_swinging: bool,
     pub arm_swinging_ticks: i32,
@@ -1943,6 +1947,13 @@ pub struct PlayerEntity {
 }
 
 impl PlayerEntity {
+    /// `incrementStat(stat, amount)` of a local statistic: counted by the client's body only.
+    pub fn local_stat(&mut self, stat: i32, amount: i32) {
+        if let Some(list) = &mut self.local_stats {
+            list.push((stat, amount));
+        }
+    }
+
     /// `PlayerEntity.getEquipment(slot)`: 0 the selected hotbar item, 1-4 the armour.
     pub fn equipment(&self, slot: usize) -> Option<&crate::item::ItemStack> {
         if slot == 0 {

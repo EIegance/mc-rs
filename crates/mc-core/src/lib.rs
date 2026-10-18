@@ -43,6 +43,8 @@ pub mod potion;
 pub mod region;
 pub mod scoreboard;
 pub mod server;
+pub mod stats;
+pub mod stats_store;
 pub mod structure;
 pub mod tree;
 pub mod view_order;

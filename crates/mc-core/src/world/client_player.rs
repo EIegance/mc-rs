@@ -63,6 +63,10 @@ impl World {
         if p.abilities.allow_flying {
             return;
         }
+        if distance >= 2.0f32 {
+            // incrementStat(CM_FALLEN, (int) Math.round(distance * 100.0)): local
+            p.local_stat(crate::stats::CM_FALLEN, (distance as f64 * 100.0 + 0.5).floor() as i64 as i32);
+        }
         let boost = p.living.effect_amplifier(super::effects::JUMP_BOOST).map_or(0.0f32, |a| (a + 1) as f32);
         let d = ceil_f(distance - 3.0f32 - boost);
         if d > 0 {

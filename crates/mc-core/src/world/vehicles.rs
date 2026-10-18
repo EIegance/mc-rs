@@ -387,7 +387,21 @@ impl World {
         if p.base.vehicle.is_some() {
             let n = crate::math_helper::sqrt_d(x * x + y * y + z * z);
             let cm = (n * 100.0f32 + 0.5f32).floor() as i32;
-            if cm > 0 && matches!(p.base.vehicle.and_then(|v| self.entity_map.get(&v)), Some(Entity::Minecart(_))) {
+            // 0 minecart, 1 boat, 2 pig
+            let kind = match p.base.vehicle.and_then(|v| self.entity_map.get(&v)) {
+                Some(Entity::Minecart(_)) => Some(0),
+                Some(Entity::Boat(_)) => Some(1),
+                Some(Entity::PathMob(m)) if m.kind == crate::entity::MobKind::Pig => Some(2),
+                _ => None,
+            };
+            if cm > 0 && kind == Some(1) {
+                p.local_stat(crate::stats::CM_SAILED, cm);
+            }
+            if cm > 0 && kind == Some(2) {
+                p.local_stat(crate::stats::CM_PIG, cm);
+            }
+            if cm > 0 && kind == Some(0) {
+                p.local_stat(crate::stats::CM_MINECART, cm);
                 let (fx, fy, fz) = (floor_d(p.base.x), floor_d(p.base.y), floor_d(p.base.z));
                 match p.minecart_travel_start {
                     None => p.minecart_travel_start = Some((fx, fy, fz)),

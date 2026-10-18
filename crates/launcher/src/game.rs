@@ -85,6 +85,11 @@ impl Layout {
         self.root.join("vendor-private").join("1.6.4")
     }
 
+    /// The user's own `client.jar` (the Rust client's resources; the profile statistics read the achievement map and the names from it).
+    pub fn client_jar(&self) -> PathBuf {
+        self.game().join("client.jar")
+    }
+
     pub fn java(&self) -> PathBuf {
         self.root.join("tools").join("jdk").join("zulu8").join("bin").join("java.exe")
     }
@@ -206,6 +211,12 @@ impl Layout {
             // never leaks into an instance
             let occlusion = if settings.occlusion_culling { "on" } else { "off" };
             cmd.args(["--occlusion-culling", occlusion]).env("MC_OCCLUSION_CULLING", if settings.occlusion_culling { "1" } else { "0" });
+            // the statistics (A2, an extension): the profile's folder, and whether each world / server has its own record (default on); always
+            // set, so the launcher's own environment never leaks into an instance. Off is vanilla's one record per user in the game folder
+            let stats_dir = crate::profiles::profile_dir(&run, &settings.username).join("stats");
+            cmd.arg("--stats-dir").arg(&stats_dir);
+            cmd.args(["--stats-per-world", if settings.stats_per_world { "on" } else { "off" }]);
+            cmd.env("MC_STATS_PER_WORLD", if settings.stats_per_world { "1" } else { "0" });
             // the integrated server's simulation and view distance (D1): always set (7 and 10 are vanilla), so the launcher's own
             // environment never leaks into an instance
             let sim = settings.simulation_distance.clamp(*SIMULATION_DISTANCE_RANGE.start(), *SIMULATION_DISTANCE_RANGE.end());
@@ -414,6 +425,11 @@ pub struct Settings {
     /// K1: share the profile's skin with the other Rust players of a server (`MCRS|Skin`, an extension; 1.6.4 shows an offline name's skin to
     /// nobody). On by default; off passes `--no-share-skin` to the Rust client. Only the skin of a profile that has one is ever sent.
     pub share_skin: bool,
+    /// A2: statistics and achievements per world / server (an extension; `--stats-per-world on|off`, `MC_STATS_PER_WORLD`): each
+    /// single-player world and each server has its own record, achievements map and statistics screen, kept in the profile's folder
+    /// (`profiles/<profile>/stats/<scope>.dat`), and the profile's combined view leaves creative mode out. On by default; off is vanilla
+    /// 1.6.4's one record per user in the game folder (`stats/stats_<user>_unsent.dat`).
+    pub stats_per_world: bool,
 }
 
 /// The accepted simulation distances, and vanilla's.
@@ -454,6 +470,7 @@ impl Default for Settings {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             fast_chunk_fill: false,
             share_skin: true,
+            stats_per_world: true,
         }
     }
 }
@@ -725,6 +742,32 @@ mod tests {
         let s = Settings { occlusion_culling: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.occlusion_culling);
+    }
+
+    #[test]
+    fn stats_per_world_is_on_by_default_and_the_rust_client_gets_the_profile_folder() {
+        // a launcher.json from before the setting loads with it on
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.stats_per_world && Settings::default().stats_per_world);
+        let layout = scratch_layout("statsperworld");
+        for (on, flag, var) in [(true, "on", "1"), (false, "off", "0")] {
+            let settings = Settings { stats_per_world: on, username: "Steve".into(), ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--stats-per-world").expect("flag");
+            assert_eq!(args[at + 1], flag);
+            assert_eq!(env_of(&cmd, "MC_STATS_PER_WORLD"), vec![Some(std::ffi::OsString::from(var))]);
+            let dir = args.iter().position(|a| a == "--stats-dir").expect("the profile's folder");
+            let want = layout.root.join("run").join("profiles").join("Steve").join("stats");
+            assert_eq!(std::path::PathBuf::from(&args[dir + 1]), want);
+        }
+        // the Java builds know no such flag
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--stats-per-world" || a == "--stats-dir"));
+        let _ = std::fs::remove_dir_all(&layout.root);
+        let s = Settings { stats_per_world: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.stats_per_world);
     }
 
     #[test]

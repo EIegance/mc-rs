@@ -24,6 +24,8 @@ mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
 mod chat;
+mod client_stats;
+mod stats_screens;
 mod clipboard;
 mod connect;
 mod container;
@@ -178,6 +180,8 @@ pub struct Ctx {
     pub lan_published: bool,
     /// The F3 frame / tick / chunk-update counters and the F6 overlay (`debug_info`).
     pub perf: debug_info::Perf,
+    /// `Minecraft.stats` and `Minecraft.toast`: the statistics and achievements of the open record, and the achievement toast.
+    pub stats: std::rc::Rc<std::cell::RefCell<client_stats::ClientStats>>,
 }
 
 impl Ctx {
@@ -464,6 +468,10 @@ struct App {
     /// The profile's name, skin, cape and the texture pack (`--username`, `--skin`, `--cape`, `--resourcepack`).
     setup: skins::Setup,
     game_dir: PathBuf,
+    /// `--stats-dir`: the launcher profile's statistics folder (`profiles/<profile>/stats`), and whether each world / server has its own
+    /// record there (`--stats-per-world on`, `MC_STATS_PER_WORLD=1`; an extension, off = vanilla's one record per user).
+    stats_dir: Option<PathBuf>,
+    stats_per_scope: bool,
     size: (u32, u32),
     gl: Option<Gl>,
     ctx: Option<Ctx>,
@@ -621,6 +629,12 @@ impl App {
     }
 
     fn handle(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        // `Minecraft.openScreen`: `stats.save()`
+        if !matches!(action, Action::None | Action::Reinit | Action::Confirm(..)) {
+            if let Some(c) = self.ctx.as_ref() {
+                c.stats.borrow_mut().store.save();
+            }
+        }
         match action {
             Action::None => {}
             Action::Open(s) => {
@@ -662,6 +676,12 @@ impl App {
                 let ctx = self.ctx.as_mut().unwrap();
                 match what {
                     worlds::WorldStart::Load { folder, name } => {
+                        {
+                            // `SelectWorldScreen`: `stats.increment(Stats.WORLDS_LOADED, 1)` (in the world's own record with the option)
+                            let mut st = ctx.stats.borrow_mut();
+                            st.store.enter(&mc_core::stats_store::world_scope(&folder));
+                            st.increment(mc_core::stats::WORLDS_LOADED, 1);
+                        }
                         let dir = worlds::saves_dir(ctx).join(folder);
                         self.start_integrated(dir, name, event_loop);
                     }
@@ -669,6 +689,12 @@ impl App {
                         // `startGame(folder, name, settings)` for a new world: the folder is generated and saved first (the spawn area,
                         // `level.dat` with the settings), then the integrated server opens it like any save
                         // (vanilla shows `menu.loadingLevel` for a new world as well: `menu.generatingLevel` is never used)
+                        {
+                            // `CreateWorldScreen`: `stats.increment(Stats.WORLDS_CREATED, 1)`
+                            let mut st = ctx.stats.borrow_mut();
+                            st.store.enter(&mc_core::stats_store::world_scope(&settings.folder));
+                            st.increment(mc_core::stats::WORLDS_CREATED, 1);
+                        }
                         let title = ctx.lang.translate("menu.loadingLevel");
                         let saves = worlds::saves_dir(ctx);
                         self.integrated_create = Some((saves.join(&settings.folder), settings.name.clone()));
@@ -725,6 +751,9 @@ impl App {
             }
             Action::QuitWorld => {
                 sound::world_changed();
+                if let Some(c) = self.ctx.as_ref() {
+                    c.stats.borrow_mut().store.leave();
+                }
                 // `GameMenuScreen`'s button: the quit packet (the game's connection drops), then `setWorld(null)`: the server stops
                 self.game = None;
                 self.stop_integrated();
@@ -758,6 +787,14 @@ impl App {
             .clone();
         let atlas = self.atlas.get_or_insert_with(|| std::sync::Arc::new(atlas::Atlas::stitch(&mut ctx.res, 16384))).clone();
         let world = game::remote::loaded_world(&info, atlas, colors, ctx.options.ambient_occlusion, ctx.options.fancy_graphics);
+        {
+            // `handleLogin`: `stats.increment(Stats.MULTIPLAYER_GAMES_JOINED, 1)` (the integrated server's login too); a server has a record of its own
+            let mut st = ctx.stats.borrow_mut();
+            if self.integrated.is_none() {
+                st.store.enter(&mc_core::stats_store::server_scope(&remote.host, remote.port.clamp(0, 65535) as u16));
+            }
+            st.increment(mc_core::stats::MULTIPLAYER_GAMES_JOINED, 1);
+        }
         ctx.in_world = true;
         ctx.world_hardcore = info.hardcore;
         // (the integrated server's game is a single-player one: "Save and Quit to Title", "Open to LAN")
@@ -780,6 +817,9 @@ impl App {
     /// `minecraft.setWorld(null)` for a game that ended by itself.
     fn leave_world(&mut self) {
         sound::world_changed();
+        if let Some(c) = self.ctx.as_ref() {
+            c.stats.borrow_mut().store.leave();
+        }
         self.game = None;
         self.stop_integrated();
         if let Some(ctx) = self.ctx.as_mut() {
@@ -975,6 +1015,11 @@ impl App {
             return;
         }
         let Some(g) = self.game.as_ref() else { return };
+        // `SurvivalInventoryScreen` / `CreativeInventoryScreen`: `player.incrementStat(Achievements.OPEN_INVENTORY, 1)`
+        if let Some(ctx) = self.ctx.as_ref() {
+            let now = ctx.time_ms();
+            ctx.stats.borrow_mut().increment_local(mc_core::stats::ACHIEVEMENT_BASE, 1, now);
+        }
         let player = g.player.clone();
         let creative = player.borrow().creative;
         let screen: Box<dyn Screen> = if creative {
@@ -1069,6 +1114,10 @@ impl App {
             let ctx = self.ctx.as_ref().unwrap();
             (ctx.display_width, ctx.display_height)
         };
+        // `Minecraft.tick`: `stats.tick()` first
+        if let Some(c) = self.ctx.as_ref() {
+            c.stats.borrow_mut().store.tick();
+        }
         for input in std::mem::take(&mut self.inputs) {
             if let Input::Key { code, .. } = input {
                 hotkeys::key_pressed(self.game.as_mut(), code);
@@ -1724,6 +1773,8 @@ impl App {
                 s.render(ctx, mouse_x, mouse_y, partial);
             }
         });
+        // `Minecraft.runGameLoop`: `toast.render()` after the screen
+        client_stats::render_toast(ctx, sw, sh);
         if !item_render::lighting::LEFT_ON.swap(false, std::sync::atomic::Ordering::Relaxed) {
             // the port's HUD leaves lights on where vanilla's turns them off: only an open screen's lights go on into the next frame
             item_render::lighting::turn_off();
@@ -2366,6 +2417,15 @@ impl ApplicationHandler for App {
         let _ = surface.set_swap_interval(&context, interval);
         let language = options.language.clone();
         let special = special_sprites::SpecialSprites::load(&mut res);
+        // `new PlayerStats(session, gameDir)`: the statistics files, checked against `achievement/map.txt`
+        let uuids = std::sync::Arc::new(mc_core::stats::UuidMap::parse(&String::from_utf8_lossy(&res.root("achievement/map.txt").unwrap_or_default())));
+        let stats_cfg = mc_core::stats_store::StatsConfig {
+            game_dir: self.game_dir.clone(),
+            user: self.setup.name.clone(),
+            profile_dir: self.stats_dir.clone(),
+            per_scope: self.stats_per_scope && self.stats_dir.is_some(),
+        };
+        let stats = std::rc::Rc::new(std::cell::RefCell::new(client_stats::ClientStats::new(stats_cfg, uuids)));
         let mut ctx = Ctx {
             res,
             special,
@@ -2403,6 +2463,7 @@ impl ApplicationHandler for App {
             multiplayer: false,
             integrated: false,
             lan_published: false,
+            stats,
         };
         ctx.set_language(&language);
         if self.screenshot.is_none() || std::env::var_os("MC_SOUND").is_some() {
@@ -2616,6 +2677,12 @@ fn main() {
         jar: jar.into(),
         setup,
         game_dir,
+        stats_dir: arg("--stats-dir").map(PathBuf::from),
+        stats_per_scope: match arg("--stats-per-world").as_deref() {
+            Some("on") => true,
+            Some(_) => false,
+            None => std::env::var("MC_STATS_PER_WORLD").is_ok_and(|v| v == "1"),
+        },
         size: (width, height),
         gl: None,
         ctx: None,

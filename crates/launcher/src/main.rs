@@ -10,6 +10,7 @@
 
 mod game;
 mod packs;
+mod profile_stats;
 mod profiles;
 mod profiles_tab;
 mod rustreport;
@@ -287,6 +288,8 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.ctrl_sprint, "Ctrl to sprint (not vanilla)")
                     .on_hover_text("Not vanilla: holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward (--ctrl-sprint, MC_CTRL_SPRINT=1). Takes effect at the next start.");
+                ui.checkbox(&mut self.settings.stats_per_world, "Stats and achievements per world / server")
+                    .on_hover_text("Not vanilla: each single-player world and each server keeps its own achievements map and statistics screen, stored in the profile's folder (run/profiles/<profile>/stats). The Profiles tab adds them up, leaving creative mode out. Off is vanilla 1.6.4: one record per user for every world (--stats-per-world on|off, MC_STATS_PER_WORLD). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.share_skin, "Share my skin with other Rust players")
                     .on_hover_text("Not vanilla: 1.6.4 shows your skin to nobody on a server (it downloads skins by name from Mojang's skin server). With this on, the Rust client sends your profile's skin to the server, which hands it to the other Rust players; vanilla clients never see it. Off sends nothing (--no-share-skin). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.uncapped_fps, "Uncapped frame rate (perf testing)")

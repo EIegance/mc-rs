@@ -77,6 +77,8 @@ pub struct SandboxPlayer {
     pub creative: bool,
     /// Stacks `player.dropItem` was called with, in order.
     pub drops: Vec<ItemStack>,
+    /// How many times `player.dropItem(stack)` ran since the game last looked: each one counts the local "items dropped" statistic.
+    pub stat_drops: i32,
     /// Failures of the ported menu logic (shown by the game).
     pub errors: Vec<String>,
     /// `GameGui.ticks`.
@@ -125,6 +127,7 @@ impl SandboxPlayer {
             selected: 0,
             creative: true,
             drops: Vec::new(),
+            stat_drops: 0,
             errors: Vec::new(),
             gui_ticks: 0,
             item_selected_timer: 0,
@@ -297,7 +300,10 @@ impl SandboxPlayer {
         let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new() };
         m.close();
         let events = m.events;
+        // (the client's `closeMenu` does not run `Menu.close`: what the close drops is the server's, and no drop statistic is counted here)
+        let counted = self.stat_drops;
         self.take_events(events);
+        self.stat_drops = counted;
     }
 
     /// `openMenu.onClickSlot(id, clickData, action, player)` of the open container menu (a no-op without one).
@@ -337,7 +343,10 @@ impl SandboxPlayer {
         let events = m.events;
         open.closing = true;
         open.dirty = true;
+        // (see `close_menu`: no drop statistic)
+        let counted = self.stat_drops;
         self.take_events(events);
+        self.stat_drops = counted;
     }
 
     /// The stack in slot `slot` of the open container menu.
@@ -464,7 +473,10 @@ impl SandboxPlayer {
     fn take_events(&mut self, events: Vec<MenuEvent>) {
         for e in events {
             match e {
-                MenuEvent::Drop(s) => self.drops.push(s),
+                MenuEvent::Drop(s) => {
+                    self.stat_drops += 1;
+                    self.drops.push(s);
+                }
                 MenuEvent::TradeUpdate { .. } | MenuEvent::Trade { .. } | MenuEvent::TradeClosed { .. } => self.trade_events.push(e),
                 MenuEvent::AnvilUsed { x, y, z } => self.anvil_used.push((x, y, z)),
                 MenuEvent::AddLevels(n) => {
@@ -592,6 +604,35 @@ mod tests {
         assert!(p.errors.is_empty(), "{:?}", p.errors);
     }
 
+    /// `player.dropItem(stack)` of a click outside the menu runs on the client too: the "items dropped" statistic counts it.
+    #[test]
+    fn a_click_outside_the_menu_counts_a_drop() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.inv.items[0] = Some(ItemStack::new(5, 4, 0));
+        p.open = Some(OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting"));
+        p.click_open_menu(37, 0, 0);
+        assert_eq!(p.stat_drops, 0);
+        // a left click outside the window (-999) throws the whole cursor stack
+        p.click_open_menu(-999, 0, 0);
+        assert_eq!(p.stat_drops, 1);
+        assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);
+    }
+
+    /// The player's own menu closed with a stack on the cursor: nothing is counted (the client's `closeMenu` runs no `Menu.close`).
+    #[test]
+    fn closing_the_inventory_with_a_cursor_stack_counts_no_drop() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.inv.items[0] = Some(ItemStack::new(5, 4, 0));
+        // the first hotbar slot of the player's menu is slot 36: pick the stack up
+        p.click_player_menu(36, 0, 0);
+        assert!(p.inv.cursor.is_some());
+        p.close_menu();
+        assert_eq!(p.stat_drops, 0);
+        assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4, "the close still drops it for the sandbox's own accounting");
+    }
+
     /// A crafting table menu: clicks move stacks between the hotbar and the 3x3 grid (the table menu's slot ids), the
     /// result follows the grid, and closing drops the cursor stack and what is left in the grid.
     #[test]
@@ -613,6 +654,8 @@ mod tests {
         p.close_open_menu();
         // the cursor's 2 planks and the grid's 2 are dropped
         assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);
+        // (the client's closeMenu runs no Menu.close: the drops of the close are not counted in the "items dropped" statistic)
+        assert_eq!(p.stat_drops, 0);
         assert!(p.open.as_ref().unwrap().closing);
         assert!(p.errors.is_empty(), "{:?}", p.errors);
     }

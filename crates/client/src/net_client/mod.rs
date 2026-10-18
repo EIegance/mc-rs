@@ -133,6 +133,8 @@ pub enum Event {
     Teleport { x: f64, eye_y: f64, feet_y: f64, z: f64, yaw: f32, pitch: f32 },
     Health { health: f32, food: i32, saturation: f32 },
     Xp { progress: f32, total: i32, level: i32 },
+    /// `handleStat` (200): `incrementRemoteStat(Stats.byKey(id), value)`.
+    Stat { id: i32, value: i32 },
     /// `window == 0`: the player's inventory (slot 36..44 the hotbar).
     Slot { window: i32, slot: i32, item: Option<ItemStack> },
     Items { window: i32, items: Vec<Option<ItemStack>> },
@@ -858,6 +860,10 @@ impl Remote {
                         o.ping = p.ping;
                     }
                 }
+            }
+            200 => {
+                let p: mc_net::packets_gen::Stat = raw.parse();
+                ev.push(Event::Stat { id: p.statId, value: p.value });
             }
             202 => {
                 let p: PlayerAbilities = raw.parse();

@@ -3342,11 +3342,13 @@ impl Screen for GameMenuScreen {
                 0 => return Action::Open(Box::new(OptionsScreen::new())),
                 1 => {
                     self.base.button(1).active = false;
+                    // `stats.increment(Stats.GAMES_LEFT, 1)` before the world goes
+                    ctx.stats.borrow_mut().increment(mc_core::stats::GAMES_LEFT, 1);
                     return Action::QuitWorld;
                 }
                 4 => return Action::ResumeGame,
-                5 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.achievements", "Achievements"))),
-                6 => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "gui.stats", "Statistics"))),
+                5 => return Action::Open(Box::new(crate::stats_screens::AchievementsScreen::new())),
+                6 => return Action::Open(Box::new(crate::stats_screens::StatsScreen::new())),
                 7 => return self.open_to_lan(ctx),
                 _ => {}
             }
