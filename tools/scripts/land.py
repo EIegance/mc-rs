@@ -24,6 +24,10 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
   7 push           git push origin main                                         (skipped by --no-push)
+  clean-merged     remote.py clean_merged_agents on each VM (gcp, oracle): removes the snapshots / targets of agents whose
+                   branch is merged into main or gone. Runs at the START of every land (after the preconditions, before
+                   the merges, so verify has the disk) and at the END (also when a step fails, e.g. verify). It only
+                   reports: an unreachable VM or a failed cleanup never fails the land
 With no BRANCH it verifies / screens / pushes the current main.
 
 The last (and only) stdout line is `LANDED <sha>: <n> branch(es), verify OK, screens OK n/n [flaky: ...], pushed` or
@@ -72,6 +76,8 @@ class Ctx:
         self.promoted = 0  # golden overlay files promoted (PC + VMs)
         self.promote_dirs = []  # directory names of the merged branches' worktrees (-> VM snapshot names)
         self.promote_warn = []  # VMs / snapshots whose overlay was not promoted (kept there)
+        self.clean_phase = None  # "start" / "end" while the clean-merged step runs
+        self.cleaned_start = False  # the start clean-merged ran, so the end one is owed (also after a failure)
         self._log =open(self.log_path, "w", encoding="utf-8", errors="replace")
 
     def say(self, text=""):
@@ -236,6 +242,20 @@ def goldens_note(c):
 
 def step_clean_worktrees(c):
     c.run([sys.executable, "-I", SCRIPTS / "clean_worktrees.py"], check="clean-worktrees")
+
+
+def step_clean_merged(c):
+    """remote.py clean_merged_agents on each VM, at the start and the end of a land (c.clean_phase says which). Report only:
+    an unreachable VM, a failed cleanup or an exception is written to the log and the land goes on."""
+    import remote
+    for vm in remote.VMS:
+        try:
+            rc, lines = remote.clean_merged_agents(vm, root=c.root)
+        except (Exception, SystemExit) as e:  # remote.py exits on a git / ssh error: reported, never a failure of the land
+            rc, lines = 1, [f"{vm}: merged agents not cleaned ({e})"]
+        c.say(f"[land] clean-merged {c.clean_phase} (rc {rc})")
+        for ln in lines:
+            c.say(f"[land] {ln}")
 
 
 def live_agent_ids(c):
@@ -403,6 +423,7 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
             names = ["merge " + b for b in args.branches] + [n for n, _, _ in STEPS if _enabled(c, n)]
             c.say("dry run, would: " + "; ".join(names))
             return f"LAND DRY-RUN: {len(args.branches)} branch(es); would run: {', '.join(names) or 'nothing'} (log {c.log_path})", 0
+        clean_merged(c, "start")
         c.hooks.get("merge", step_merge)(c)
         for name, fn, on in STEPS:
             if on(c):
@@ -413,7 +434,17 @@ def run(argv, root=ROOT, report_dir=None, hooks=None):
         c.say(f"FAILED {e}")
         return final_line(c, False, e), 1
     finally:
+        if c.cleaned_start:  # the end clean-merged also runs when a step failed (verify), never on a dry run
+            clean_merged(c, "end")
         c.close()
+
+
+def clean_merged(c, phase):
+    """The clean-merged step (hook name "clean-merged"), tagged with its phase for the log."""
+    c.clean_phase = phase
+    if phase == "start":
+        c.cleaned_start = True
+    c.hooks.get("clean-merged", step_clean_merged)(c)
 
 
 def _enabled(c, name):

@@ -210,6 +210,51 @@ class RerunDrop(unittest.TestCase):
                 oracle.WORLDS.pop("worlddiff", None)
 
 
+class MergedAgents(unittest.TestCase):
+    """clean-merged (land.py start and end): which ~/mcwt dirs go, and which stay, from the lists of the VM and the PC."""
+
+    def plan(self, names, merged, present, in_use=(), overlay=()):
+        return {n: (a, why) for n, a, why in remote.clean_merged_plan(names, set(merged), set(present), set(in_use), set(overlay))}
+
+    def test_agent_dir_ids(self):
+        self.assertEqual(remote.agent_dir_id("s-agent-afd6f8f6c50e1567e"), "afd6f8f6c50e1567e")
+        self.assertEqual(remote.agent_dir_id("target-s-agent-ab12"), "ab12")
+        self.assertEqual(remote.agent_dir_id("target-s-agent-ab12-clippy-perf"), "ab12")
+        for other in ("target-verify", "target-clippy", "target-verify-perf", "target-clippy-perf", "target8", "w12", "s-agent-"):
+            self.assertIsNone(remote.agent_dir_id(other), other)
+
+    def test_merged_and_gone_are_removed(self):
+        p = self.plan(["s-agent-a", "target-s-agent-a", "s-agent-g", "target-s-agent-g"], merged={"a"}, present={"a"})
+        self.assertEqual({n: a for n, (a, _) in p.items()},
+                         {"s-agent-a": "remove", "target-s-agent-a": "remove", "s-agent-g": "remove", "target-s-agent-g": "remove"})
+        self.assertIn("merged into main", p["s-agent-a"][1])
+        self.assertIn("no longer exists", p["s-agent-g"][1])
+
+    def test_unmerged_branch_is_kept_even_when_idle(self):
+        p = self.plan(["s-agent-u", "target-s-agent-u"], merged=set(), present={"u"})
+        self.assertEqual({a for a, _ in p.values()}, {"keep"})
+        self.assertIn("not merged", p["s-agent-u"][1])
+
+    def test_merged_but_in_use_is_kept(self):
+        p = self.plan(["s-agent-a", "target-s-agent-a"], merged={"a"}, present={"a"}, in_use={"target-s-agent-a"})
+        self.assertEqual(p["s-agent-a"][0], "remove")
+        self.assertEqual(p["target-s-agent-a"], ("keep", "a process uses it"))
+
+    def test_gone_but_overlay_holds_files_is_kept(self):
+        p = self.plan(["s-agent-g"], merged=set(), present=set(), overlay={"s-agent-g"})
+        self.assertEqual(p["s-agent-g"], ("keep", "unpromoted golden overlay"))
+
+    def test_unmerged_wins_over_everything_and_other_dirs_are_never_listed(self):
+        names = ["target-verify", "target-clippy", "target-verify-perf", "target-clippy-perf", "s-agent-x", "target8"]
+        p = self.plan(names, merged=set(), present={"x"}, in_use={"s-agent-x"})
+        self.assertEqual(p, {"s-agent-x": ("keep", "branch worktree-agent-x is not merged into main")})
+        self.assertEqual(remote.clean_merged_plan(["target-verify"], set(), set()), [])
+
+    def test_order_follows_the_listing(self):
+        out = remote.clean_merged_plan(["target-s-agent-b", "s-agent-b", "s-agent-a"], {"a", "b"}, {"a", "b"})
+        self.assertEqual([n for n, _, _ in out], ["target-s-agent-b", "s-agent-b", "s-agent-a"])
+
+
 def load_tests(loader, tests, ignore):
     tests.addTests(doctest.DocTestSuite(remote))
     return tests

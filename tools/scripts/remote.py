@@ -24,6 +24,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
   remote.py attach JOBID [--vm]                     re-attach to the output of a job that is still running
   remote.py promote NAME... [--vm]                  promote the golden overlays of worktrees NAME (agent-<id>) into the VM's
                                                     shared dir (land.py does this after a merge; this is the retry)
+  remote.py clean-merged [--vm]                     remove the snapshots / targets (s-agent-*, target-s-agent-*) of agents
+                                                    whose branch is merged into main or gone (land.py runs it at start and end)
 
 Jobs run detached on the VM (setsid nohup), so a dropped ssh connection or ctrl-C does not kill them; `attach` picks
 the output up again. Heavy runs take the D189 slots on the VM (/tmp/mcwt-locks, MCR_HEAVY_SLOTS), so they queue
@@ -492,6 +494,111 @@ def promote_overlays(vm, snaps):
     return rc, [ln for ln in text.splitlines() if ln.strip()]
 
 
+# ---------------------------------------------------------------- merged agents: snapshots / targets of landed branches
+AGENT_BRANCH = "worktree-agent-"  # the PC branch of agent <id>
+AGENT_DIR = re.compile(r"(?:target-)?s-agent-([A-Za-z0-9_]+)(?:-.*)?")  # s-agent-<id>, target-s-agent-<id>[-suffix]
+
+
+def agent_dir_id(name):
+    """The agent id of a snapshot / target dir name (~/mcwt), or None for any other dir (target-verify, target-clippy, ...).
+    >>> agent_dir_id("s-agent-afd6f8f6c50e1567e"), agent_dir_id("target-s-agent-ab12-clippy"), agent_dir_id("target-clippy")
+    ('afd6f8f6c50e1567e', 'ab12', None)
+    """
+    m = AGENT_DIR.fullmatch(name)
+    return m.group(1) if m else None
+
+
+def clean_merged_plan(names, merged, present, in_use=(), overlay=()):
+    """What clean_merged_agents does with the dirs `names` (basenames under ~/mcwt). `merged`: the agent ids whose branch
+    worktree-agent-<id> is merged into main; `present`: the ids of all local agent branches. A dir of agent <id> goes when
+    its branch is merged or no longer exists locally; it is kept when the branch exists and is not merged, when a process
+    uses it (`in_use`) or when its golden overlay still holds files (`overlay`: unpromoted captures). Dirs that belong to no
+    agent are not returned. Result: [(name, "remove" | "keep", reason)], in the order of `names`.
+    >>> [a for _, a, _ in clean_merged_plan(["s-agent-a", "target-clippy", "s-agent-b"], {"a"}, {"a", "b"})]
+    ['remove', 'keep']
+    """
+    out = []
+    for n in names:
+        i = agent_dir_id(n)
+        if i is None:
+            continue
+        if i not in merged and i in present:
+            out.append((n, "keep", f"branch {AGENT_BRANCH}{i} is not merged into main"))
+        elif n in in_use:
+            out.append((n, "keep", "a process uses it"))
+        elif n in overlay:
+            out.append((n, "keep", "unpromoted golden overlay"))
+        elif i in merged:
+            out.append((n, "remove", f"branch {AGENT_BRANCH}{i} is merged into main"))
+        else:
+            out.append((n, "remove", f"branch {AGENT_BRANCH}{i} no longer exists"))
+    return out
+
+
+def local_agent_branches(root):
+    """(merged, present): the agent ids of the local branches worktree-agent-<id> merged into main, and of all of them."""
+    def ids(*args):
+        p = subprocess.run(["git", "-C", str(root), "branch", *args, "--list", f"{AGENT_BRANCH}*", "--format=%(refname:short)"],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            raise SystemExit(f"[remote] git branch {' '.join(args)} failed: {p.stderr[-500:]}")
+        return {ln.strip()[len(AGENT_BRANCH):] for ln in p.stdout.splitlines() if ln.strip().startswith(AGENT_BRANCH)}
+    return ids("--merged", "main"), ids()
+
+
+# one row per agent dir: `AGENT <name> <in use 0/1> <overlay holds files 0/1>` (run in ~/mcwt)
+MERGED_LIST_SH = IN_USE_SH + r"""
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+for d in s-agent-* target-s-agent-*; do
+  [ -e "$d" ] || continue
+  if in_use "$d"; then u=1; else u=0; fi
+  o=0; ov="$d/oracle/golden-overlay"
+  if [ -d "$ov" ] && [ ! -L "$ov" ] && [ -n "$(ls -A "$ov" 2>/dev/null)" ]; then o=1; fi
+  echo "AGENT $d $u $o"
+done
+"""
+# the removal (NAMES first on stdin, checked again here: a process may have started since the listing)
+MERGED_REMOVE_SH = IN_USE_SH + r"""
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+for d in $NAMES; do
+  [ -e "$d" ] || continue
+  if in_use "$d"; then echo "kept $d (a process uses it)"; continue; fi
+  ov="$d/oracle/golden-overlay"
+  if [ -d "$ov" ] && [ ! -L "$ov" ] && [ -n "$(ls -A "$ov" 2>/dev/null)" ]; then echo "kept $d (unpromoted golden overlay)"; continue; fi
+  if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$HOME/mcwt/$d" 2>/dev/null || rm -rf "$d"; else rm -rf "$d"; fi
+  echo "removed $d"
+done
+git -C "$HOME/mc-rs" worktree prune
+"""
+
+
+def clean_merged_agents(vm, root=ROOT):
+    """Removes the snapshot and target dirs of agents whose branch is merged into main or gone from the PC's `root`
+    (clean_merged_plan; s-agent-* and target-s-agent-* on the VM only). A kept dir is reported with its reason. Returns
+    (0, report lines) when the VM was cleaned; (255, one line) when it could not be reached (nothing is changed)."""
+    merged, present = local_agent_branches(root)
+    rc, out, err = ssh(vm, "bash -s", stdin=MERGED_LIST_SH.encode(), check=False, retries=2)
+    if rc == 255:
+        return rc, [f"{vm}: unreachable, merged agents not cleaned"]
+    if rc != 0:
+        return rc, [f"{vm}: listing failed ({rc}): {err.decode(errors='replace')[-300:].strip()}"]
+    rows = [f.split() for f in out.decode(errors="replace").splitlines() if f.startswith("AGENT ")]
+    rows = [(r[1], r[2] == "1", r[3] == "1") for r in rows if len(r) == 4]
+    if not rows:
+        return 0, [f"{vm}: no agent snapshots or targets"]
+    plan = clean_merged_plan([r[0] for r in rows], merged, present,
+                             {r[0] for r in rows if r[1]}, {r[0] for r in rows if r[2]})
+    lines = [f"{vm}: kept {n} ({why})" for n, act, why in plan if act == "keep"]
+    gone = [n for n, act, _ in plan if act == "remove"]
+    if gone:
+        rc, out, err = ssh(vm, "bash -s", stdin=(f"NAMES={shlex.quote(' '.join(gone))}\n" + MERGED_REMOVE_SH).encode(),
+                           check=False, retries=2)
+        if rc != 0:
+            return rc, lines + [f"{vm}: removal failed ({rc}): {err.decode(errors='replace')[-300:].strip()}"]
+        lines += [f"{vm}: {ln.strip()}" for ln in out.decode(errors="replace").splitlines() if ln.strip()]
+    return 0, lines or [f"{vm}: nothing to remove"]
+
+
 # ---------------------------------------------------------------- commands
 def cmd_sync(a):
     sha = worktree.rev_parse(a.rev) if a.rev else snapshot_commit()
@@ -677,6 +784,13 @@ def cmd_promote(a):
     return 1 if rc != 0 or any("FAILED" in ln or ln.startswith("SKIPPED") for ln in lines) else 0
 
 
+def cmd_clean_merged(a):
+    """Removes the snapshots / targets of the merged (or gone) agent branches on the VM (land.py runs this itself)."""
+    rc, lines = clean_merged_agents(a.vm)
+    print("\n".join(lines))
+    return 0 if rc == 0 else 1
+
+
 def main(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -712,6 +826,7 @@ def main(argv):
     p = sub.add_parser("attach"); vm_arg(p); p.add_argument("job"); p.set_defaults(f=cmd_attach)
     p = sub.add_parser("promote"); vm_arg(p); p.add_argument("names", nargs="+", help="worktree directory names (agent-<id>)")
     p.set_defaults(f=cmd_promote)
+    p = sub.add_parser("clean-merged"); vm_arg(p); p.set_defaults(f=cmd_clean_merged)
     a = ap.parse_args(argv)
     a.args = tail
     if a.cmd == "mutate" and tail:

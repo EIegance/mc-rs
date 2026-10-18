@@ -42,11 +42,12 @@ class Repo(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", "base")
         git(self.root, "push", "-q", "origin", "main")
         self.calls = []
-        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "verify", "screens")}
+        self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "verify", "screens", "clean-merged")}
 
     def stub(self, name):
         def f(c):
-            self.calls.append(name)
+            if name != "clean-merged":  # the start / end cleanup of the VMs is not part of the sequence assertions
+                self.calls.append(name)
             if name == "verify":
                 c.verify_note = "verify OK"
             if name == "screens":
@@ -406,6 +407,57 @@ class StepTests(Repo):
             self.assertIn("9 GB", e.exception.reason)
         finally:
             remote.ssh, remote.cmd_clean = real_ssh, real_clean
+
+
+class CleanMergedTests(Repo):
+    """clean-merged runs at the start (before the merges) and at the end, also after a failed verify; a VM that cannot be
+    cleaned never fails the land (remote.clean_merged_agents is replaced here: no ssh)."""
+
+    def test_start_and_end_around_a_failed_verify(self):
+        seen = []
+        def bad_verify(c):
+            seen.append("verify")
+            raise land.Fail("verify", "VERIFY FAILED abcd")
+        hooks = {**self.hooks, "clean-merged": lambda c: seen.append(f"clean:{c.clean_phase}"), "verify": bad_verify}
+        self.branch("worktree-agent-abc", {"b.txt": "b\n"})
+        line, rc = self.land("worktree-agent-abc", hooks=hooks)
+        self.assertEqual(rc, 1)
+        self.assertIn("LAND FAILED at verify", line)
+        self.assertEqual(seen, ["clean:start", "verify", "clean:end"])
+
+    def test_no_branch_land_cleans_at_start_and_end(self):
+        seen = []
+        hooks = {**self.hooks, "clean-merged": lambda c: seen.append(c.clean_phase)}
+        line, rc = self.land("--no-push", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(seen, ["start", "end"])
+
+    def test_dry_run_touches_no_vm(self):
+        seen = []
+        hooks = {**self.hooks, "clean-merged": lambda c: seen.append(c.clean_phase)}
+        line, rc = self.land("--dry-run", hooks=hooks)
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(seen, [])
+
+    def test_unreachable_vm_is_reported_not_fatal(self):
+        import remote
+        real = remote.clean_merged_agents
+        remote.clean_merged_agents = lambda vm, root=None: (255, [f"{vm}: unreachable, merged agents not cleaned"])
+        try:
+            c = land.Ctx(land.parse_args([]), self.root, self.reports)
+            self.addCleanup(c.close)
+            c.clean_phase = "start"
+            land.step_clean_merged(c)  # no raise
+            log = (c.log_path).read_text(encoding="utf-8")
+            self.assertIn("gcp: unreachable", log)
+            self.assertIn("oracle: unreachable", log)
+            def died(vm, root=None):
+                raise SystemExit("[remote] ssh died")
+            remote.clean_merged_agents = died
+            land.step_clean_merged(c)  # an exit from remote.py is reported too
+            self.assertIn("merged agents not cleaned ([remote] ssh died)", c.log_path.read_text(encoding="utf-8"))
+        finally:
+            remote.clean_merged_agents = real
 
 
 class HelperTests(unittest.TestCase):
