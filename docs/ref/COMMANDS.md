@@ -25,7 +25,7 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58b): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`
 - Rust server the original client can join: `cargo build --release -p mc-server` → `target/release/mc_serve.exe [--world DIR] [--port P] [--seed N]` (loopback by default; `--host 0.0.0.0` for LAN; console: `save-all`, `stop`); join with `python -I tools/scripts/run_reference.py client --variant original --username NAME --server localhost:25565`
 - Vanilla-export check of mc_serve's saved world (the original server loads and re-saves it): `python -I tools/scripts/check_world_export.py`
-- Zip for a friend (launcher, client, mc_serve, README, VERSION; refuses any Mojang material): `python -I tools/scripts/package_friend.py [--no-build]` → `dist/mc164-rust-<commit>.zip`; tests `python -I tools/scripts/test_package_friend.py`; hosting guide `docs/HOSTING.md`
+- Zip for a friend (launcher, client, mc_serve, README, VERSION; refuses any Mojang material): `python -I tools/scripts/package_friend.py [--no-build] [--no-bump] [--highlights "..."]` → `dist/mc164-rust-v<version>-<commit8>.zip` (version scheme and build log: `docs/BUILDS.md`, `VERSION`; the packager bumps VERSION's PATCH and appends the row, uncommitted); tests `python -I tools/scripts/test_package_friend.py`; hosting guide `docs/HOSTING.md`
 - Build the Rust client: `cargo build --release -p client` → `target/release/mc-client.exe` (`--jar vendor-private/1.6.4/client.jar`; `--screenshot out.png --frames N` saves a frame and exits); the launcher's "Rust port" build starts it
 
 ## Tooling notes
