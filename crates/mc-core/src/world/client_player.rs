@@ -9,22 +9,6 @@ use crate::entity::PlayerEntity;
 use crate::math_helper::{ceil_f, floor_d};
 
 impl World {
-    /// `PlayerEntity.tick`'s item part on the client: while the selected stack is still the one in use, every fourth tick from 25 on
-    /// is an `onConsumeItem(stack, 5)` (food: the crumbs and the eating sound, a drink: its sound); the timer counts down and never
-    /// finishes the item here (`--itemUseTimer == 0 && !world.isMultiplayer`). False when the stack is no longer the one in use
-    /// (`clearItemInUse`).
-    pub fn player_client_use_tick(&mut self, p: &mut PlayerEntity, slot: usize, timer: &mut i32) -> bool {
-        let same = p.selected_slot as usize == slot && p.inventory.items[slot].is_some();
-        if !same {
-            return false;
-        }
-        if *timer <= 25 && *timer % 4 == 0 {
-            self.player_on_consume(p, slot, 5);
-        }
-        *timer -= 1;
-        true
-    }
-
     /// Status 9 for the player (`PlayerEntity.doEvent` -> `finishUsingItem`): the last bites, `onConsumeItem(stack, 16)`.
     pub fn player_client_finish_using(&mut self, p: &mut PlayerEntity, slot: usize) {
         if p.inventory.items[slot].is_some() {

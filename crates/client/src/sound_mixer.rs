@@ -38,7 +38,23 @@ struct Voice {
     pitch: f32,
     gain: f32,
     spatial: Option<([f32; 3], f32)>,
+    /// The gain per side that was last mixed (see [`RAMP_SECONDS`]); a voice starts at its target (`fresh`).
+    cur: (f32, f32),
+    fresh: bool,
+    /// Stopped: the gain falls to 0 over the ramp, then the voice goes (a cut mid-waveform is a click).
+    stopping: bool,
 }
+
+impl Voice {
+    fn new(key: Option<i32>, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> Self {
+        Self { key, kind, data, pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false }
+    }
+}
+
+/// The time a voice's gain takes to move over its whole range (0 to 1): a gain that jumps (a stop, the minecart's volume from one
+/// tick to the next, a source moving) is a step in the output, which is a click (P7-2). OpenAL's sources do not step; this is the
+/// smoothing of its mixer.
+pub const RAMP_SECONDS: f32 = 0.02;
 
 struct State {
     voices: Vec<Voice>,
@@ -94,13 +110,16 @@ impl Mixer {
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         let mut s = self.state.lock().unwrap();
         s.pending[kind_index(kind)] = false;
-        s.voices.push(Voice { key: None, kind, data, pos: 0.0, pitch, gain, spatial });
+        s.voices.push(Voice::new(None, kind, data, pitch, gain, spatial));
     }
 
     fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         let mut s = self.state.lock().unwrap();
-        s.voices.retain(|v| v.key != Some(key));
-        s.voices.push(Voice { key: Some(key), kind: Kind::Sfx, data, pos: 0.0, pitch, gain, spatial });
+        // (the loop it replaces fades out beside it)
+        for v in s.voices.iter_mut().filter(|v| v.key == Some(key)) {
+            v.stopping = true;
+        }
+        s.voices.push(Voice::new(Some(key), Kind::Sfx, data, pitch, gain, spatial));
     }
 
     /// Mixes `frames` stereo frames into `out` (interleaved L R).
@@ -111,6 +130,7 @@ impl Mixer {
         let l = st.listener;
         let dev = self.rate as f64;
         let loops_paused = st.loops_paused;
+        let max_move = 1.0 / (RAMP_SECONDS * self.rate as f32).max(1.0);
         st.voices.retain_mut(|v| {
             if v.key.is_some() && loops_paused {
                 return true;
@@ -130,11 +150,22 @@ impl Mixer {
                 }
                 None => (v.gain, v.gain),
             };
+            let (gl, gr) = if v.stopping { (0.0, 0.0) } else { (gl, gr) };
+            if v.fresh {
+                v.cur = (gl, gr);
+                v.fresh = false;
+            }
             let ch = v.data.channels;
             let frames = v.data.data.len() / ch;
             let step = v.pitch as f64 * v.data.rate as f64 / dev;
             #[allow(clippy::chunks_exact_to_as_chunks)]
             for f in out.chunks_exact_mut(2) {
+                // the gains move toward their targets by at most 1 / ramp frames a frame
+                v.cur.0 += (gl - v.cur.0).clamp(-max_move, max_move);
+                v.cur.1 += (gr - v.cur.1).clamp(-max_move, max_move);
+                if v.stopping && v.cur == (0.0, 0.0) {
+                    return false;
+                }
                 if v.key.is_some() && frames > 1 && v.pos >= (frames - 1) as f64 {
                     v.pos -= (frames - 1) as f64;
                 }
@@ -151,8 +182,8 @@ impl Mixer {
                     let r1 = at(i + 1, 1);
                     (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
                 };
-                f[0] += sl * gl;
-                f[1] += sr * gr;
+                f[0] += sl * v.cur.0;
+                f[1] += sr * v.cur.1;
                 v.pos += step;
             }
             true
@@ -305,17 +336,19 @@ impl Output for MixerOutput {
 
     fn playing(&self, kind: Kind) -> bool {
         let s = self.mixer.state.lock().unwrap();
-        s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind)
+        s.pending[kind_index(kind)] || s.voices.iter().any(|v| v.kind == kind && !v.stopping)
     }
 
     fn stop(&mut self, kind: Kind) {
         let mut s = self.mixer.state.lock().unwrap();
-        s.voices.retain(|v| v.kind != kind);
+        for v in s.voices.iter_mut().filter(|v| v.kind == kind) {
+            v.stopping = true;
+        }
         s.pending[kind_index(kind)] = false;
     }
 
     fn set_gain(&mut self, kind: Kind, gain: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.kind == kind) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.kind == kind && !v.stopping) {
             v.gain = gain;
         }
     }
@@ -325,7 +358,7 @@ impl Output for MixerOutput {
     }
 
     fn sfx_voices(&self) -> usize {
-        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none()).count()
+        self.mixer.state.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
     }
 
     fn play_loop(&mut self, key: i32, v: NewVoice) {
@@ -348,27 +381,29 @@ impl Output for MixerOutput {
     }
 
     fn loop_playing(&self, key: i32) -> bool {
-        self.mixer.state.lock().unwrap().voices.iter().any(|v| v.key == Some(key))
+        self.mixer.state.lock().unwrap().voices.iter().any(|v| v.key == Some(key) && !v.stopping)
     }
 
     fn stop_loop(&mut self, key: i32) {
-        self.mixer.state.lock().unwrap().voices.retain(|v| v.key != Some(key));
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+            v.stopping = true;
+        }
     }
 
     fn set_loop_gain(&mut self, key: i32, gain: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.gain = gain;
         }
     }
 
     fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.pitch = pitch;
         }
     }
 
     fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
-        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key)) {
+        for v in self.mixer.state.lock().unwrap().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             if let Some((p, _)) = v.spatial.as_mut() {
                 *p = pos;
             }
@@ -456,6 +491,120 @@ mod tests {
         m.fill(&mut out);
         assert_eq!(m.state.lock().unwrap().voices[0].pos, pos);
         assert_eq!(out[0], 0.0);
+    }
+
+    /// A mixer behind the `Output` trait without a device, at 48 kHz.
+    fn output() -> MixerOutput {
+        MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), cache: HashMap::new() }
+    }
+
+    fn sine(amplitude: i16) -> Arc<Decoded> {
+        let data = (0..48000).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48000.0).sin() * amplitude as f32) as i16).collect();
+        Arc::new(Decoded { rate: 48000, channels: 1, data })
+    }
+
+    fn mix(o: &MixerOutput, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; 2 * frames];
+        o.mixer.fill(&mut out);
+        out.iter().step_by(2).copied().collect()
+    }
+
+    /// P7-2: the largest step between two neighbouring output samples.
+    fn biggest_step(v: &[f32]) -> f32 {
+        v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// P7-2: a minecart's rolling loop that stops (it left the track) fades out instead of being cut mid-waveform: the output goes
+    /// to 0 without a step, and the voice goes once it is silent.
+    #[test]
+    fn a_stopped_loop_fades_out_without_a_click() {
+        let mut o = output();
+        o.mixer.add_loop(3, sine(16384), 1.0, 1.0, None);
+        let before = mix(&o, 1000);
+        assert!(before.iter().any(|s| s.abs() > 0.4), "sounding");
+        let natural = biggest_step(&before);
+        assert!(o.loop_playing(3));
+        o.stop_loop(3);
+        assert!(!o.loop_playing(3), "a stopped loop is not playing, though it is still fading");
+        let after = mix(&o, 2000);
+        let mut all = before.clone();
+        all.extend(&after);
+        assert!(biggest_step(&all) <= natural * 1.01 + 1.0e-4, "no step at the stop: {} vs the waveform's own {natural}", biggest_step(&all));
+        assert_eq!(*after.last().unwrap(), 0.0);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "removed once silent");
+        // a constant level falls monotonically to 0 (the fade is linear: 20 ms)
+        let mut o = output();
+        o.mixer.add_loop(4, Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] }), 1.0, 1.0, None);
+        mix(&o, 100);
+        o.stop_loop(4);
+        let tail = mix(&o, 1500);
+        assert!(tail.windows(2).all(|w| w[1] <= w[0] + 1.0e-6), "monotone");
+        assert!(tail.windows(2).all(|w| (w[1] - w[0]).abs() < 0.001), "small steps");
+        assert_eq!(*tail.last().unwrap(), 0.0);
+        assert!(tail[0] > 0.49 && tail[0] < 0.5 + 1.0e-6, "starts where it was: {}", tail[0]);
+    }
+
+    /// P7-2: the loop's volume the game sets each tick (the cart's speed) is not a step either: 0.7 to 0 takes the ramp.
+    #[test]
+    fn a_volume_set_each_tick_is_ramped() {
+        let mut o = output();
+        o.mixer.add_loop(5, Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] }), 1.0, 0.7, None);
+        mix(&o, 10);
+        o.set_loop_gain(5, 0.0);
+        let down = mix(&o, 1500);
+        assert!(biggest_step(&down) < 0.001 && *down.last().unwrap() == 0.0, "{}", biggest_step(&down));
+        o.set_loop_gain(5, 0.7);
+        let up = mix(&o, 1500);
+        assert!(biggest_step(&up) < 0.001 && (up.last().unwrap() - 0.35).abs() < 1.0e-4);
+        // a fresh voice starts at its gain (no fade-in swallowing a short sound's attack)
+        let o = output();
+        o.mixer.add(Kind::Sfx, Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] }), 1.0, 1.0, None);
+        assert!((mix(&o, 1)[0] - 0.5).abs() < 1.0e-6);
+    }
+
+    /// P7-2: a loop started under a key that plays already fades the old one out beside it; setting a loop's gain or position
+    /// touches that loop only, and the sound effects counted are the one-shot ones.
+    #[test]
+    fn loops_are_addressed_by_their_key() {
+        let dc = || Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] });
+        let mut o = output();
+        o.mixer.add_loop(1, dc(), 1.0, 1.0, Some(([1.0, 0.0, 0.0], 16.0)));
+        o.mixer.add_loop(2, dc(), 1.0, 1.0, Some(([2.0, 0.0, 0.0], 16.0)));
+        o.mixer.add(Kind::Sfx, dc(), 1.0, 1.0, None);
+        o.mixer.add(Kind::Sfx, dc(), 1.0, 1.0, None);
+        o.mixer.add(Kind::Music, dc(), 1.0, 1.0, None);
+        assert_eq!(o.sfx_voices(), 2);
+        mix(&o, 10);
+        o.set_loop_position(1, [5.0, 0.0, 0.0]);
+        let at = |o: &MixerOutput, key: i32| o.mixer.state.lock().unwrap().voices.iter().find(|v| v.key == Some(key)).and_then(|v| v.spatial).unwrap().0;
+        assert_eq!((at(&o, 1), at(&o, 2)), ([5.0, 0.0, 0.0], [2.0, 0.0, 0.0]));
+        o.set_loop_gain(1, 0.0);
+        o.set_loop_pitch(1, 2.0);
+        let pitches: Vec<f32> = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key.is_some()).map(|v| v.pitch).collect();
+        assert_eq!(pitches, vec![2.0, 1.0]);
+        let gains: Vec<f32> = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key.is_some()).map(|v| v.gain).collect();
+        assert_eq!(gains, vec![0.0, 1.0]);
+        // the same key again: the old voice is stopping, the new one plays
+        o.mixer.add_loop(2, dc(), 1.0, 1.0, None);
+        assert!(o.loop_playing(2) && o.loop_playing(1));
+        let n = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key == Some(2) && v.stopping).count();
+        assert_eq!(n, 1, "the loop it replaces fades out");
+        mix(&o, 2000);
+        assert_eq!(o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key == Some(2)).count(), 1);
+    }
+
+    /// P7-2: the music / record streams stop quietly too (`stop(kind)`), and a sound effect that is stopped is not counted any more.
+    #[test]
+    fn stopping_a_kind_fades_it() {
+        let mut o = output();
+        o.mixer.add(Kind::Record, Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] }), 1.0, 1.0, None);
+        mix(&o, 10);
+        assert!(o.playing(Kind::Record));
+        o.stop(Kind::Record);
+        assert!(!o.playing(Kind::Record));
+        let tail = mix(&o, 1500);
+        assert!(biggest_step(&tail) < 0.001 && *tail.last().unwrap() == 0.0);
+        assert!(o.mixer.state.lock().unwrap().voices.is_empty());
     }
 
     /// The user's own click sound decodes (skipped without the game assets).

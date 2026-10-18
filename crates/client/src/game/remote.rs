@@ -1117,10 +1117,12 @@ impl Game {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
             walk.tick(w, b, &keys);
-            // the sounds of the client's own player (D213): the item it uses, and a landing (`Entity.checkFallDamage`)
-            if let Some((slot, mut timer)) = r.use_state {
-                r.use_state = if w.player_client_use_tick(b, slot, &mut timer) { Some((slot, timer)) } else { None };
+            // the item in use: `PlayerEntity.tick` (in the walk tick above) counted its timer down and made the bites' sounds
+            // (a world that `isMultiplayer` never finishes it); the use state follows the body (P7-3: this was ticked twice)
+            if let Some((slot, _)) = r.use_state {
+                r.use_state = b.item_in_use.map(|_| (slot, b.item_use_timer));
             }
+            // the sounds of the client's own player (D213): a landing (`Entity.checkFallDamage`)
             if b.living.health > 0.0 {
                 w.player_client_check_fall(b, b.base.y - y0, b.base.on_ground);
             }
