@@ -31,5 +31,10 @@ arguments scoreboard commands above level 2 (kick deop stop) me help seed ...) a
 connections, entity states and the saved chunks' block entities (`Command`, `SuccessCount`, `CustomName`) identical. Scenes `cmd_gui`, `cmd_gui_empty`
 (`cmdgui=<ticks>:<mouseX>:<mouseY>:<command>`, SceneShot `PinnedCommand`): 0.000 % pixel mismatch against the original client.
 
+Mutants (`tests/mutants/S6_cmdblock.py`, oracle VM): 17 of 18 killed; the survivor (the final `drain_entity_events` of a run) is equivalent: every command
+drains its own entity events. Both goldens captured on GCP and the Oracle VM with the same sha256. Probe pitfalls found: `/weather` without a duration and a
+`/tp` far away (chunk population with unseeded entity Randoms) make a capture non-deterministic; `/gamemode 0 @a` takes the operator out of creative mode, after which
+`MC|AdvCdm` is refused and the block keeps running its old command.
+
 **Open.** A command that replaces its own command block (none exists in 1.6.4) panics ("not ported"); command blocks in the Nether / End slot and a redstone
 clock were not probed (the code path is the same slot-agnostic one).
