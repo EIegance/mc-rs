@@ -38,10 +38,14 @@ final class ScenarioNonether extends StageMode {
             cool.setAccessible(true);
             cool.setInt(nw, ServerProbe.TICK_SOUND_COOLDOWN);
             PotionUtil.pinItemRandom(c, 301);
-            // a chunk of the Nether is loaded (its generation schedules ticks and draws from the pinned Random): a Nether that was ticked
-            // would run them
-            nw.getChunkAt(0, 0);
-            c.lines.add("nload i:0 i:0");
+            // nine chunks of the Nether are loaded (their generation draws from the pinned Random and the scheduled ticks of a lava source in
+            // the middle one have their 17 x 17 area loaded): a Nether that was ticked would run them
+            for (int cx = -1; cx <= 1; cx++) {
+                for (int cz = -1; cz <= 1; cz++) {
+                    nw.getChunkAt(cx, cz);
+                    c.lines.add("nload i:" + cx + " i:" + cz);
+                }
+            }
             // and a lava source set in the air there: its tick is scheduled, a ticked Nether would let it flow
             nw.setBlockWithMetadata(8, 70, 8, 11, 0, 2);
             c.lines.add("nfill i:1 i:8 i:70 i:8 i:8 i:70 i:8 i:11");
