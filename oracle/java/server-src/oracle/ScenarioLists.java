@@ -54,6 +54,8 @@ final class ScenarioLists extends CmdBase {
         files(c, 47);
         console(c, 48, "deop probe2");
         console(c, 49, "ban probe2 leaving");
+        // a dedicated server has no /publish (CommandManager registers it for an integrated one only)
+        chat(c, 51, "/publish");
         files(c, 55);
     }
 }

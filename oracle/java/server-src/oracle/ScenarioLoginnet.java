@@ -91,7 +91,7 @@ final class ScenarioLoginnet extends Scenario {
             b.expectEof(3000);
             b.s.close();
         }
-        for (String n : new String[]{"a§b", "a§z", "§", "A§Fb", "abcdefghijklmnop", "Zoë", "a b"}) visit(c, "name-" + LoginBot.hexu(n).substring(2), n, base);
+        for (String n : new String[]{"a§b", "a§z", "§", "A§Fb", "a§R", "a§k", "a§O", "a§G", "a§0", "a§p", "abcdefghijklmnop", "Zoë", "a b"}) visit(c, "name-" + LoginBot.hexu(n).substring(2), n, base);
         // an empty name: the key comes (nothing checks it); then the bot leaves
         b = bot(c, "n07");
         b.handshake(78, "", "localhost", 25565);
