@@ -966,6 +966,7 @@ impl App {
                     g.perspective = s.extra.view;
                     g.set_scene_ride(s.extra.ride_me, s.extra.horse_jump);
                     g.set_scene_particles(s.particles.clone());
+                    g.scene_vignette_pin = s.extra.vignette_pin;
                 }
                 sound::world_changed();
                 self.game = Some(g);
@@ -1005,6 +1006,29 @@ impl App {
                     };
                     self.pinned_mouse = Some((mx, my));
                     self.handle(Action::Open(screen), event_loop);
+                }
+                // a scene's `stats=` / `toast=` / `screen=` (A2b): the statistics, the toast on the pinned clock, the statistics screen
+                // over the world with the mouse off it (SceneShot's PinnedAchievements / PinnedStats: the mouse at -1,-1)
+                if let Some(sc) = self.scene.as_ref().map(|s| s.extra.clone()) {
+                    if let Some(hub) = self.ctx.as_ref().map(|c| c.stats.clone()) {
+                        let mut st = hub.borrow_mut();
+                        for &(id, amount) in &sc.stats {
+                            st.increment(id, amount);
+                        }
+                        if let Some((index, age, hint)) = sc.toast {
+                            // ToastGui: the toast started `age` ms before the pinned clock (the hint: the tutorial one, drawn at any age)
+                            st.toast_clock = Some(client_stats::TOAST_NOW);
+                            st.toast.set_at(index, client_stats::TOAST_NOW - age, hint);
+                        }
+                    }
+                    if let Some(screen) = sc.screen.as_ref() {
+                        let screen: Box<dyn Screen> = match screen {
+                            worlds::SceneScreen::Achievements => Box::new(stats_screens::AchievementsScreen::new()),
+                            worlds::SceneScreen::Stats(tab) => Box::new(stats_screens::StatsScreen::with_tab(tab)),
+                        };
+                        self.pinned_mouse = Some((-1, -1));
+                        self.handle(Action::Open(screen), event_loop);
+                    }
                 }
                 // a scene's `enchgui=<mouseX>:<mouseY>`: the enchanting table's screen over the world, the mouse pinned
                 if let (Some(e), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.ench.clone()), self.game.as_mut()) {
@@ -2117,6 +2141,28 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         outline: keys.contains_key("outline"),
         extra: Box::new(worlds::SceneExtra {
         view: num("view", 0.0) as i32,
+        vignette_pin: keys.contains_key("vignette"),
+        screen: keys.get("screen").map(|v| {
+            let v = v.trim();
+            if v.starts_with("achievements") {
+                worlds::SceneScreen::Achievements
+            } else {
+                let tab = v.split_once(':').map_or("general", |(_, t)| t.trim());
+                worlds::SceneScreen::Stats(tab.to_string())
+            }
+        }),
+        stats: keys.get("stats").map_or_else(Vec::new, |v| {
+            v.split(',')
+                .map(|s| {
+                    let mut it = s.trim().split(':').map(|n| n.trim().parse::<i32>().unwrap_or(0));
+                    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+                })
+                .collect()
+        }),
+        toast: keys.get("toast").and_then(|v| {
+            let f: Vec<&str> = v.split(':').map(str::trim).collect();
+            Some((f.first()?.parse().ok()?, f.get(1)?.parse().ok()?, f.get(2) == Some(&"hint")))
+        }),
         inventory: keys.get("inventory").and_then(|v| {
             let (a, b) = v.split_once(':')?;
             Some((a.trim().parse().ok()?, b.trim().parse().ok()?))

@@ -1,0 +1,14 @@
+# A2b: the achievement toast 100 ms after it started (ToastGui slides it: offset -10 of 36 px, still sliding in): "Achievement get!" / "Get Wood" over the HUD (the openInventory achievement is taken: no hint)
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+stats=5242880:1
+nametags=1
+toast=1:100
+vignette=1

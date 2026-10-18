@@ -206,6 +206,8 @@ pub struct Game {
     pub scene_crack: Option<((i32, i32, i32), i32)>,
     /// A scene with the HUD drawn (`hotbar=...`, D209).
     pub scene_hud: bool,
+    /// `vignette=` (A2b): the vignette's brightness starts every frame at 0 (SceneShot pins `GameGui.vignetteBrightness` the same way).
+    pub scene_vignette_pin: bool,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
     /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
     lightmap_dirty: bool,
@@ -440,6 +442,7 @@ impl Game {
             scene_outline: false,
             scene_crack: None,
             scene_hud: false,
+            scene_vignette_pin: false,
             lightmap_dirty: true,
             lightmap_pixels: [0; 256],
             lightmap_key: (0, 0),
@@ -2993,6 +2996,9 @@ impl Game {
     /// pumpkin overlay, the hotbar and its items, the crosshair, the status bars and the experience bar in survival,
     /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
+        if self.scene_vignette_pin {
+            self.vignette_brightness.set(0.0);
+        }
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
         let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));

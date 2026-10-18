@@ -24,6 +24,13 @@ impl Toast {
         self.tutorial = false;
     }
 
+    /// A scene's toast (`toast=`): shown from `start_time` on, as `set` / `setTutorial` leave it (the pinned clock is `TOAST_NOW`).
+    pub fn set_at(&mut self, achievement: usize, start_time: i64, tutorial: bool) {
+        self.achievement = Some(achievement);
+        self.start_time = start_time;
+        self.tutorial = tutorial;
+    }
+
     /// `setTutorial(achievement)`: the hint, started 2.5 s in (fully slid in).
     pub fn set_tutorial(&mut self, achievement: usize, now: i64) {
         self.achievement = Some(achievement);
@@ -60,6 +67,9 @@ impl Toast {
     }
 }
 
+/// The `Minecraft.getTime()` a scene's toast is drawn at (SceneShot's `TOAST_NOW`: the same number, 100 s in).
+pub const TOAST_NOW: i64 = 100_000;
+
 /// The y offset of the toast at `d` (0 to 1 of its three seconds): it slides down in the first sixth and up in the last.
 pub fn toast_offset(d: f64) -> i32 {
     let mut v = d * 2.0;
@@ -82,11 +92,13 @@ pub struct ClientStats {
     pub toast: Toast,
     /// The player is in creative mode (the aggregate leaves out what it does): set by the game each tick.
     pub creative: bool,
+    /// A scene's pinned `Minecraft.getTime()` for the toast (`toast=` in a scene; `None` in the game).
+    pub toast_clock: Option<i64>,
 }
 
 impl ClientStats {
     pub fn new(cfg: StatsConfig, uuids: Arc<stats::UuidMap>) -> Self {
-        Self { store: StatsStore::new(cfg, uuids), toast: Toast::default(), creative: false }
+        Self { store: StatsStore::new(cfg, uuids), toast: Toast::default(), creative: false, toast_clock: None }
     }
 
     /// `InputClientPlayerEntity.incrementStat(stat, amount)`.
@@ -147,10 +159,10 @@ impl ClientStats {
 
 /// `ToastGui.render()` after the whole frame: `sw` x `sh` is the scaled window.
 pub fn render_toast(ctx: &mut Ctx, sw: i32, sh: i32) {
-    let now = ctx.time_ms();
     let hub = ctx.stats.clone();
     let (a, d, tutorial) = {
         let mut h = hub.borrow_mut();
+        let now = h.toast_clock.unwrap_or_else(|| ctx.time_ms());
         let Some((a, d)) = h.toast.progress(now) else { return };
         (a, d, h.toast.is_tutorial())
     };

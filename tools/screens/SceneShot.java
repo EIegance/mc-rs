@@ -22,6 +22,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Session;
 import net.minecraft.client.gui.ToastGui;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.menu.StatsScreen;
 import net.minecraft.client.gui.screen.menu.TitleScreen;
 import net.minecraft.client.render.GameRenderer;
 import net.minecraft.client.render.texture.TextureAtlas;
@@ -102,6 +103,14 @@ public final class SceneShot extends Minecraft {
     /** inventory=&lt;mouseX&gt;:&lt;mouseY&gt; (D214): the survival inventory opens at tick 100 with the mouse pinned there (GUI units). */
     private boolean allowScreen;
     private boolean inventoryOpened;
+    /** screen=achievements | screen=stats:general|blocks|items (A2b): the statistics screens open at tick 100, the mouse pinned off the lists. */
+    private boolean screenOpened;
+    /** toast=<index>:<age>[:hint] (A2b): the achievement toast drawn on the captured frame with the clock pinned to TOAST_NOW. */
+    private int toastIndex = -1;
+    private long toastAge;
+    private boolean toastHint;
+    /** The pinned Minecraft.getTime() of the toast (ms): the toast starts at TOAST_NOW - age. */
+    static final long TOAST_NOW = 100000L;
     /** The scene's particles (D178): made once the world is up, frozen as constructed after every client tick. */
     private SceneParticles particles;
     /**
@@ -300,6 +309,12 @@ public final class SceneShot extends Minecraft {
     }
 
     private void pin() throws Exception {
+        if (scene.getProperty("toast") != null) {
+            String[] t = scene.getProperty("toast").trim().split(":");
+            toastIndex = Integer.parseInt(t[0].trim());
+            toastAge = Long.parseLong(t[1].trim());
+            toastHint = t.length > 2 && t[2].trim().equals("hint");
+        }
         // nametags=1: the GUI counts as displayed (name tags, `Minecraft.isDisplayGui()`) but nothing of the HUD is drawn
         boolean nameTags = scene.getProperty("nametags") != null && !scene.getProperty("nametags").equals("0");
         // hand=...: the GUI counts as displayed (the hand is drawn: `GameRenderer.renderItemInHand`) but nothing of the HUD is
@@ -311,6 +326,11 @@ public final class SceneShot extends Minecraft {
         this.options.debugEnabled = debug;
         if (debug) {
             // the server's replies to the scene's commands ("Set the time to 6000") are not part of the frame
+            this.gui.getChat().clear();
+        }
+        // a screen scene draws the GameGui too (GameRenderer: `!hideGui || screen != null`): the chat then shows the replies to the
+        // commands, which the Rust side never gets (cleared every tick)
+        if (scene.getProperty("screen") != null) {
             this.gui.getChat().clear();
         }
         // outline=<x>:<y>:<z> (D209): the block outline is drawn (it needs hideGui off) around the block the camera looks at; that block
@@ -577,6 +597,37 @@ public final class SceneShot extends Minecraft {
                 this.openScreen(new PinnedCreative(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
             } else {
                 this.openScreen(new PinnedInventory(this.player, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            }
+            allowScreen = false;
+        }
+        // stats=<id>:<amount>,... (A2b): the statistics of the screens are pinned to these values at every tick (PlayerStats.stats, the
+        // map the screens read). The original's own counts (startGame's games started, the integrated login, the minutes played of
+        // the ticks since the join) are overwritten: the Rust side starts from the values as they are. Minutes played moves at most one
+        // tick between two frames (0.0008 min: the same two decimals)
+        if (scene.getProperty("stats") != null) {
+            @SuppressWarnings("unchecked")
+            java.util.Map<Integer, net.minecraft.stat.Stat> byId = (java.util.Map<Integer, net.minecraft.stat.Stat>) Names.field(net.minecraft.stat.Stats.class, "BY_ID").get(null);
+            @SuppressWarnings("unchecked")
+            java.util.Map<net.minecraft.stat.Stat, Integer> shown = (java.util.Map<net.minecraft.stat.Stat, Integer>) Names.field(net.minecraft.stat.PlayerStats.class, "stats").get(this.stats);
+            for (String it : scene.getProperty("stats").split(",")) {
+                String[] f = it.trim().split(":");
+                shown.put(byId.get(Integer.parseInt(f[0].trim())), Integer.parseInt(f[1].trim()));
+            }
+        }
+        String scr = scene.getProperty("screen");
+        if (scr != null && ticksInWorld >= 100 && (!screenOpened || this.screen == null)) {
+            // screen=achievements | screen=stats:<general|blocks|items> (A2b): the GameMenu's screens over the world
+            screenOpened = true;
+            allowScreen = true;
+            if (scr.startsWith("achievements")) {
+                this.openScreen(new PinnedAchievements(this.stats));
+            } else {
+                String tab = scr.contains(":") ? scr.substring(scr.indexOf(':') + 1).trim() : "general";
+                PinnedStats ps = new PinnedStats(this.stats);
+                this.openScreen(ps);
+                // the lists are private: the tab button's click (StatsScreen.buttonClicked) selects the list
+                String field = tab.equals("blocks") ? "blockStats" : tab.equals("items") ? "itemStats" : "generalStats";
+                Names.field(StatsScreen.class, "selectedStatsList").set(ps, Names.field(StatsScreen.class, field).get(ps));
             }
             allowScreen = false;
         }
@@ -847,6 +898,30 @@ public final class SceneShot extends Minecraft {
     }
 
     /** The player's inventory screen with the mouse where the scene says (the screen reads it for the model turned towards it). */
+    /** AchievementsScreen with the mouse off the map (the hover check only reads the mouse position it is given). */
+    private static final class PinnedAchievements extends net.minecraft.client.gui.screen.menu.AchievementsScreen {
+        PinnedAchievements(net.minecraft.stat.PlayerStats stats) {
+            super(stats);
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(-1, -1, delta);
+        }
+    }
+
+    /** StatsScreen with the mouse off the lists. */
+    private static final class PinnedStats extends net.minecraft.client.gui.screen.menu.StatsScreen {
+        PinnedStats(net.minecraft.stat.PlayerStats stats) {
+            super(null, stats);
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(-1, -1, delta);
+        }
+    }
+
     private static final class PinnedInventory extends net.minecraft.client.gui.screen.game.inventory.SurvivalInventoryScreen {
         private final int pinX, pinY;
 
@@ -955,6 +1030,68 @@ public final class SceneShot extends Minecraft {
         }
     }
 
+    /**
+     * ToastGui.render with Minecraft.getTime() replaced by TOAST_NOW (the scene's toast=<index>:<age>[:hint]): the body is the
+     * original's, only the clock is pinned (the toast slides with the wall clock otherwise).
+     */
+    private void drawPinnedToast() throws Exception {
+        net.minecraft.stat.achievement.AchievementStat a = (net.minecraft.stat.achievement.AchievementStat) net.minecraft.stat.achievement.Achievements.ALL.get(toastIndex);
+        Object toast = this.toast;
+        Class<?> tc = ToastGui.class;
+        Names.field(tc, "achievement").set(toast, a);
+        Names.field(tc, "tutorial").setBoolean(toast, toastHint);
+        Names.field(tc, "startTime").setLong(toast, TOAST_NOW - toastAge);
+        if (toastHint) {
+            Names.field(tc, "title").set(toast, net.minecraft.client.resource.language.I18n.translate(a.getKey()));
+            Names.field(tc, "description").set(toast, a.getDescription());
+        } else {
+            Names.field(tc, "title").set(toast, net.minecraft.client.resource.language.I18n.translate("achievement.get"));
+            Names.field(tc, "description").set(toast, net.minecraft.client.resource.language.I18n.translate(a.getKey()));
+        }
+        Names.method(tc, "setupToastsState").invoke(toast);
+        int width = Names.field(tc, "width").getInt(toast);
+        double var1 = (TOAST_NOW - (TOAST_NOW - toastAge)) / 3000.0;
+        if (!(toastHint || !(var1 < 0.0) && !(var1 > 1.0))) {
+            return;
+        }
+        GL11.glDisable(2929);
+        GL11.glDepthMask(false);
+        double var3 = var1 * 2.0;
+        if (var3 > 1.0) {
+            var3 = 2.0 - var3;
+        }
+        var3 *= 4.0;
+        double var8 = 1.0 - var3;
+        if (var8 < 0.0) {
+            var8 = 0.0;
+        }
+        var3 = var8 * var8;
+        var3 *= var3;
+        int var5 = width - 160;
+        int var6 = 0 - (int) (var3 * 36.0);
+        GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+        GL11.glEnable(3553);
+        this.getTextureManager().bind(new net.minecraft.client.resource.Identifier("textures/gui/achievement/achievement_background.png"));
+        GL11.glDisable(2896);
+        ((net.minecraft.client.gui.GuiElement) toast).drawTexture(var5, var6, 96, 202, 160, 32);
+        if (toastHint) {
+            this.textRenderer.splitAndDraw(Names.field(tc, "description").get(toast).toString(), var5 + 30, var6 + 7, 120, -1);
+        } else {
+            this.textRenderer.draw(Names.field(tc, "title").get(toast).toString(), var5 + 30, var6 + 7, -256);
+            this.textRenderer.draw(Names.field(tc, "description").get(toast).toString(), var5 + 30, var6 + 18, -1);
+        }
+        net.minecraft.client.render.platform.Lighting.turnOnGui();
+        GL11.glDisable(2896);
+        GL11.glEnable(32826);
+        GL11.glEnable(2903);
+        GL11.glEnable(2896);
+        net.minecraft.client.render.entity.ItemRenderer ir = (net.minecraft.client.render.entity.ItemRenderer) Names.field(tc, "itemRenderer").get(toast);
+        ir.renderGuiItemWithEnchantmentGlint(this.textRenderer, this.getTextureManager(), a.icon, var5 + 8, var6 + 8);
+        GL11.glDisable(2896);
+        GL11.glDepthMask(true);
+        GL11.glEnable(2929);
+    }
+
     /** Per frame, right after GameRenderer.render: reads the frame once the scene is ready. */
     private final class Hook extends ToastGui {
         Hook(Minecraft mc) {
@@ -984,6 +1121,11 @@ public final class SceneShot extends Minecraft {
                     throw new RuntimeException(e);
                 }
             }
+            // vignette=<any> (A2b): GameGui.vignetteBrightness eases toward the light at the eyes 1% a frame (GameGui.renderVignette), so
+            // the frame depends on how many frames ran: pinned to 0 at the start of every frame (the Rust side does the same)
+            if (scene.getProperty("vignette") != null) {
+                SceneShot.this.gui.vignetteBrightness = 0.0F;
+            }
             boolean pinned = pinnedThisFrame;
             pinnedThisFrame = false;
             if (done || !pinned || quietTicks < 1) {
@@ -992,6 +1134,9 @@ public final class SceneShot extends Minecraft {
             done = true;
             System.out.println("SceneShot: capturing with screen " + SceneShot.this.screen);
             try {
+                if (toastIndex >= 0) {
+                    drawPinnedToast();
+                }
                 capture();
             } catch (Exception e) {
                 throw new RuntimeException(e);
