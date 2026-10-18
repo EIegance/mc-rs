@@ -70,6 +70,10 @@ pub trait Output: Send {
     fn cache_bytes(&self) -> usize {
         0
     }
+    /// `SoundEngine.reload(resourceManager)`: `close()` (everything playing ends) and a new sound system; the files are
+    /// then read through the resource packs `packs` (the topmost first: `assets/minecraft/<file>` of each, then the assets
+    /// folder), so a pack's sound replaces the default one.
+    fn reload(&mut self, _packs: Vec<PathBuf>) {}
 }
 
 /// An output that plays nothing (no device, or a test): music counts as playing until stopped.
@@ -83,6 +87,10 @@ pub struct NullOutput {
 }
 
 impl Output for NullOutput {
+    fn reload(&mut self, _packs: Vec<PathBuf>) {
+        self.playing_kinds.clear();
+        self.loops.clear();
+    }
     fn play(&mut self, v: NewVoice) {
         if v.kind != Kind::Sfx && !self.playing_kinds.contains(&v.kind) {
             self.playing_kinds.push(v.kind);
@@ -435,6 +443,13 @@ impl SoundEngine {
         }
     }
 
+    /// `SoundEngine.reload(resourceManager)`: `stop()`, `close()`, `start()`: the sounds stop, the lists of sound names stay (the
+    /// folder is scanned once, in the constructor), and the files are read through `packs` from now on.
+    pub fn reload(&mut self, packs: Vec<PathBuf>) {
+        self.stop_loops();
+        self.out.reload(packs);
+    }
+
     /// `SoundEngine.stop()`: every looping source ends (a world is left).
     pub fn stop_loops(&mut self) {
         for key in std::mem::take(&mut self.moving) {
@@ -705,6 +720,11 @@ pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) 
 /// Runs `f` on the engine, if there is one.
 pub fn with<R>(f: impl FnOnce(&mut SoundEngine) -> R) -> Option<R> {
     ENGINE.lock().unwrap().as_mut().map(f)
+}
+
+/// `SoundEngine.reload` after a resource reload: the packs the files are read through (the topmost first).
+pub fn reload(packs: Vec<PathBuf>) {
+    with(|e| e.reload(packs));
 }
 
 /// The GUI click of a button (`soundEngine.play("random.click", 1.0F, 1.0F)`).

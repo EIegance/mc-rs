@@ -877,6 +877,22 @@ impl Game {
         self.fancy = o.fancy_graphics;
         self.ao = o.ambient_occlusion;
         self.advanced_opengl = o.advanced_opengl;
+        self.rebuild_chunks(ctx);
+    }
+
+    /// `Minecraft.reloadResources` for the open world: the blocks atlas and the colour maps are the new packs' (`TextureManager`
+    /// stitched the atlas again, its animations start over; the grass and foliage reloaders set the colour maps), and
+    /// `worldRenderer.reload()` makes every chunk renderer dirty so the sections are compiled again with them.
+    pub fn reload_resources(&mut self, ctx: &Ctx, atlas: Arc<Atlas>, colors: Arc<Colormaps>) {
+        self.atlas = atlas;
+        self.colors = colors;
+        self.renderer.replace_atlas(&self.atlas);
+        self.atlas_anim = crate::atlas::AtlasAnimator::new(&self.atlas);
+        self.rebuild_chunks(ctx);
+    }
+
+    /// `WorldRenderer.reload()`: the window and the sort start over and every section is compiled again.
+    fn rebuild_chunks(&mut self, ctx: &Ctx) {
         self.renderer.reset_window();
         self.mesh.reload(render_world::chunk_count(ctx.options.view_distance));
         #[cfg(feature = "perf-layer")]

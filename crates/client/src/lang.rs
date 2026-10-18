@@ -20,6 +20,16 @@ impl Lang {
         Self { map }
     }
 
+    /// `Locale.loadFromResources(resourceManager.getResources(...))`: the copies of one language file, the default pack's first; a
+    /// later copy's line replaces an earlier one's (`translations.put`).
+    pub fn load_many(files: &[Vec<u8>]) -> Self {
+        let mut lang = Self { map: HashMap::new() };
+        for f in files {
+            lang.overlay(f);
+        }
+        lang
+    }
+
     /// `I18n.translate(key)`.
     pub fn translate(&self, key: &str) -> String {
         self.map.get(key).cloned().unwrap_or_else(|| key.to_string())

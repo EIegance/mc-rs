@@ -14,6 +14,10 @@ outline comparison did not cover every block of the original's outline.txt or fo
 Scenes are tools/screens/scenes/<name>.txt (key=value): seed, x y z (the player position = the eye), yaw, pitch,
 time, weather (clear|rain|thunder), wait (ticks before the capture), anim (the pinned animation counter), and
 opt.<key>=<value> lines for options.txt (vanilla's own option names; both clients read the same file).
+RP1 (resource packs): packs=alpha,beta,gamma writes those fixture packs (tools/screens/scene_packs.py) into the game dir's resourcepacks/
+for both clients (opt.skin=alpha.zip selects one at the start); respacks=<mouseX>:<mouseY> opens the Resource Packs screen over the
+world, the mouse pinned; respackselect=<N> (Rust only) clicks entry N of that screen in the running game (0 = Default) instead of
+starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself).
 Also: partial (the pinned partial tick, default 0), lastx lasty lastz lastyaw lastpitch (the camera at the last tick; the
 frame is drawn between it and x y z yaw pitch at `partial`, default = the camera: no interpolation), width / height (the window),nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
 no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
@@ -59,6 +63,9 @@ import oracle as o  # noqa: E402
 import screendiff  # noqa: E402
 import setup_reference as s  # noqa: E402
 import testpar  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "screens"))
+import scene_packs  # noqa: E402
 
 SRC = s.ROOT / "tools" / "screens"
 SCENES = SRC / "scenes"
@@ -130,10 +137,15 @@ _WORLDS_BUILT = set()
 
 def capture(cp, name):
     path, keys, opts = load_scene(name)
+    if "golden" in keys:
+        print(f"{name}: compared with the capture of {keys['golden']}, nothing to capture")
+        return
     game = s.ROOT / "run" / "screens-vanilla" / name
     if game.exists():
         shutil.rmtree(game)
     write_options(game, opts)
+    if "packs" in keys:
+        scene_packs.build(game, keys["packs"].split(","))
     if "world" in keys:
         # a synthetic world (tools/screens/build_world.py): the original server loads this save instead of generating
         built = RUN / "worlds" / keys["world"]
@@ -167,7 +179,9 @@ def capture(cp, name):
 
 
 def gold_dir(name):
-    """The scene's golden dir: the own (overlay) copy when there is one, else the shared one."""
+    """The scene's golden dir: the own (overlay) copy when there is one, else the shared one. A `golden=<scene>` scene reads that
+    scene's capture."""
+    name = load_scene(name)[1].get("golden", name)
     own = GOLD / name
     return own if own.exists() or GOLD_SHARED == GOLD else GOLD_SHARED / name
 
@@ -181,6 +195,8 @@ def render_rust(name, exe):
     if game.exists():
         shutil.rmtree(game)
     write_options(game, opts)
+    if "packs" in keys:
+        scene_packs.build(game, keys["packs"].split(","))
     shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
     if (gold / "particles.txt").exists():  # the seeds of the particles' own Randoms (D178)

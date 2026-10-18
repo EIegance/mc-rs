@@ -410,6 +410,14 @@ impl WorldRenderer {
         self.atlas_anim = i32::MIN;
     }
 
+    /// A resource reload (`TextureManager.reload` makes the blocks atlas again from the packs): the new stitch is uploaded as a
+    /// fresh start, and the opaque-pixel map the occlusion test reads is made from it. The compiled sections stay until they are
+    /// compiled again (`WorldRenderer.reload()`: the caller marks them all).
+    pub fn replace_atlas(&mut self, atlas: &Atlas) {
+        self.reset_atlas_first_frames(atlas);
+        self.opaque = crate::occlusion::enabled().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas));
+    }
+
     /// The atlas texture (the animation uploads sprite frames into it).
     pub fn atlas_texture(&self) -> Texture {
         self.atlas

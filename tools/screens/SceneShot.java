@@ -306,7 +306,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("respacks") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -619,6 +619,15 @@ public final class SceneShot extends Minecraft {
                 Names.field(sc, "itemToEnchant").set(this.screen, em.getSlot(0).getItem());
             }
         }
+        String rp = scene.getProperty("respacks");
+        if (rp != null && ticksInWorld >= 100 && !(this.screen instanceof PinnedPacks)) {
+            // respacks=<mouseX>:<mouseY> (RP1): the Resource Packs screen over the world, the mouse where the scene says
+            System.out.println("SceneShot: opening the resource packs screen at tick " + ticksInWorld);
+            String[] m = rp.split(":");
+            allowScreen = true;
+            this.openScreen(new PinnedPacks(this.options, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
+            allowScreen = false;
+        }
         String sgui = scene.getProperty("signgui");
         if (sgui != null && ticksInWorld >= 100) {
             // signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY> (Q6): the sign editor on the client world's sign block entity there, its row and
@@ -859,6 +868,22 @@ public final class SceneShot extends Minecraft {
 
         PinnedEnchant(net.minecraft.entity.living.player.PlayerEntity p, net.minecraft.world.World w, int x, int y) {
             super(p.inventory, w, 0, 0, 0, null);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The resource packs screen with the mouse where the scene says. */
+    private static final class PinnedPacks extends net.minecraft.client.gui.screen.menu.resourcepacks.ResourcePacksScreen {
+        private final int pinX, pinY;
+
+        PinnedPacks(net.minecraft.client.options.GameOptions options, int x, int y) {
+            super(null, options);
             this.pinX = x;
             this.pinY = y;
         }

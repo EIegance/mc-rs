@@ -29,12 +29,23 @@ struct Needle {
 
 impl Needle {
     fn load(res: &mut crate::resources::Resources, name: &str) -> Needle {
-        let img = res.get(&format!("textures/items/{name}.png")).ok().and_then(|b| render_gl::Image::decode_png(&b).ok());
-        let Some(img) = img else { return Needle { size: 16, frames: Vec::new(), active: 0, angle: 0.0, angle_delta: 0.0 } };
-        let size = img.width as i32;
-        let n = (img.height / img.width).max(1) as usize;
-        let frames = (0..n).map(|i| img.rgba[i * (size * size * 4) as usize..(i + 1) * (size * size * 4) as usize].to_vec()).collect();
-        Needle { size, frames, active: 0, angle: 0.0, angle_delta: 0.0 }
+        let mut n = Needle { size: 16, frames: Vec::new(), active: 0, angle: 0.0, angle_delta: 0.0 };
+        n.load_frames(res, name);
+        n
+    }
+
+    /// `TextureAtlasSprite.load` (`clear()` first: the first frame shows again); a sprite that cannot be loaded has no frames.
+    /// The angle the sprite points at (`currentAngle`, `angleDelta`) is the object's own and stays.
+    fn load_frames(&mut self, res: &mut crate::resources::Resources, name: &str) {
+        self.active = 0;
+        self.frames.clear();
+        let Some(l) = crate::atlas::load_sprite(res, "items", name) else { return };
+        self.size = l.width;
+        self.frames = l
+            .frames
+            .iter()
+            .map(|f| f.iter().flat_map(|&c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]).collect())
+            .collect();
     }
 
     /// `(int) x % n`, then `while (v < 0) v = (v + n) % n`.
@@ -58,6 +69,12 @@ pub struct SpecialSprites {
 impl SpecialSprites {
     pub fn load(res: &mut crate::resources::Resources) -> Self {
         Self { compass: Needle::load(res, "compass"), clock: Needle::load(res, "clock"), random: mc_jvm::JavaRandom::new(crate::clock_seed()) }
+    }
+
+    /// A resource reload (`TextureAtlas.load` of the items atlas): the sprites read their files again.
+    pub fn reload(&mut self, res: &mut crate::resources::Resources) {
+        self.compass.load_frames(res, "compass");
+        self.clock.load_frames(res, "clock");
     }
 
     /// The frame a sprite shows now (its texture is made from it).
