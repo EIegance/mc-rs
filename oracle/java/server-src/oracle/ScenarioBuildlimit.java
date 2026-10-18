@@ -11,13 +11,10 @@ import net.minecraft.util.math.MathHelper;
  * <p>The player is teleported (recorded as {@code ptp}) to the top of a stone platform at {@code height - 2} (it answers with its position
  * the next tick; the platform's size and the height as {@code wheight i:height}), and with stone in hand clicks the platform's top (a stone
  * at {@code height - 1}), that stone's top (too high), its side (allowed), a block at {@code height} on the top and on a side face (too high),
- * and digs the stone (allowed) and the air at {@code height} (ignored: start, finish and cancel).
+ * and digs the stone (allowed) and the air at {@code height} (ignored: start, finish and cancel) while the second player (joined at 40)
+ * stands below and sees the dig progress.
  */
 final class ScenarioBuildlimit extends StageMode {
-    boolean secondPlayer() {
-        return false;
-    }
-
     void ptp(Ctx c, double x, double y, double z) {
         c.p.networkHandler.teleport(x, y, z, c.p.yaw, c.p.pitch);
         c.lines.add("ptp i:" + c.i + " d:" + Long.toHexString(Double.doubleToRawLongBits(x)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(y)) + " d:"
@@ -49,13 +46,14 @@ final class ScenarioBuildlimit extends StageMode {
             click(18, px + 2, py + 1, pz, 3);
             click(19, px + 3, py + 1, pz, 5);
             click(20, px + 1, py - 1, pz, 5);
-            at(22, 0, px + 1, py, pz);
-            at(25, 2, px + 1, py, pz);
-            at(27, 0, px + 1, py + 1, pz);
-            at(29, 2, px + 1, py + 1, pz);
-            at(31, 1, px + 1, py + 1, pz);
-            at(33, 0, px, py + 1, pz + 1);
-            at(35, 1, px, py + 1, pz + 1);
+            // (the second player joins at 40: the progress packets of a dig start go to it)
+            at(45, 0, px + 1, py, pz);
+            at(48, 2, px + 1, py, pz);
+            at(50, 0, px + 1, py + 1, pz);
+            at(52, 2, px + 1, py + 1, pz);
+            at(54, 1, px + 1, py + 1, pz);
+            at(56, 0, px, py + 1, pz + 1);
+            at(58, 1, px, py + 1, pz + 1);
         }
         if (i == 3) ptp(c, px + 0.5, py, pz + 0.5);
         runPlan(c);

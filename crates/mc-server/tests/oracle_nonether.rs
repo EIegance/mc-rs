@@ -18,6 +18,10 @@ fn nonether_matches_oracle() {
             run.server.net().nether_allowed = false;
             run.server.world.nether_allowed = false;
             run.server.with_nether(|w| w.nether_allowed = false);
+            // the chunk the probe loaded in the Nether (`nload i:cx i:cz`)
+            for r in run.records.iter().filter(|r| r.op == "nload").cloned().collect::<Vec<_>>() {
+                run.server.with_nether(|w| w.load_chunk(r.v(0).i(), r.v(1).i()));
+            }
         },
         |run, t| {
             // the Nether as the probe saw it before the next tick

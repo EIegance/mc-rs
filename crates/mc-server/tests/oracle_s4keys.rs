@@ -101,7 +101,33 @@ fn the_build_limit_is_rounded_to_sixteen() {
 /// `hardcore=true` on a new world: the flag and difficulty 3 at login; a dead player is banned and kicked instead of respawned.
 #[test]
 fn hardcore_death_bans_and_kicks() {
-    stage::run_stage("worldhardcore.golden", 130, "hardcore", |_run, _t| {});
+    let dir = std::env::temp_dir().join(format!("mc-s4-hardcore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (setup_dir, check_dir) = (dir.clone(), dir.clone());
+    let mut compared = 0;
+    stage::run_stage_with(
+        "worldhardcore.golden",
+        130,
+        "hardcore",
+        move |run| {
+            run.server.net().files_dir = Some(setup_dir);
+            run.server.net().init_lists();
+        },
+        |run, t| {
+            // the ban list as the probe saw it before tick `t + 1` (`file i:tick u:name x:bytes`, dates masked)
+            let recs: Vec<_> = run.records.iter().filter(|r| r.op == "file" && r.v(0).i() == t + 1).cloned().collect();
+            for r in recs {
+                let name = String::from_utf16(r.units(1)).unwrap();
+                let have = std::fs::read(check_dir.join(&name)).map(|b| b.iter().map(|&c| c as char).collect::<String>()).unwrap_or("<missing>".to_string());
+                let want: String = r.bytes(2).iter().map(|&c| c as char).collect();
+                assert_eq!(common::mask_dates(&have), common::mask_dates(&want), "{name} after tick {t}");
+                compared += 1;
+            }
+        },
+    );
+    assert_eq!(compared, 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn gmprop(golden: &str, name: &str) {
@@ -128,4 +154,15 @@ fn the_gamemode_property_is_the_mode_players_join_in_creative() {
 #[test]
 fn the_gamemode_property_is_the_mode_players_join_in_adventure() {
     gmprop("worldgm2.golden", "gm2");
+}
+
+/// `view-distance` 3 / 7 (the golden's `viewdist` record; 15 generates and populates chunks Rust has not matched: see the S4 note): the chunks the login and a walking player are sent.
+#[test]
+fn view_distance_three() {
+    stage::run_stage("worldview3.golden", 120, "view3", |_run, _t| {});
+}
+
+#[test]
+fn view_distance_seven() {
+    stage::run_stage("worldview7.golden", 120, "view7", |_run, _t| {});
 }

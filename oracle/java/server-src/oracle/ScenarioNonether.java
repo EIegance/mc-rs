@@ -38,6 +38,10 @@ final class ScenarioNonether extends StageMode {
             cool.setAccessible(true);
             cool.setInt(nw, ServerProbe.TICK_SOUND_COOLDOWN);
             PotionUtil.pinItemRandom(c, 301);
+            // a chunk of the Nether is loaded (its generation schedules ticks and draws from the pinned Random): a Nether that was ticked
+            // would run them
+            nw.getChunkAt(0, 0);
+            c.lines.add("nload i:0 i:0");
         }
         if (i >= 8 && i < 20) {
             // the client walks along z toward the portal
