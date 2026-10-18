@@ -36,5 +36,17 @@ login's screen is unchanged. Tests: `instant_travel::tests` (the decision functi
 screen frames). Alternatives: keep the old world drawn until the arrival (needs a second renderer / mesh queue; the dimension's fog colour is shown
 for the ~0.8 s instead), hold the Respawn event client-side (needs look-ahead in the packet reader).
 
+**Status (user, 2026-10-18 21:10 UTC: "forget the nether portal thing for now, all that matters is no downloading terrain message").** The
+instant dimension travel option is the deliverable (user-requested extension, not vanilla, default ON). The side-by-side portal timing work is
+an OPEN ITEM, stopped on request: the table above is the one measurement pass (the tools stay: `measure_p7_portal.py`, `PortalWalk.java`,
+`MC_PHASE_LOG`); not done: a second run on `mc_serve` vs the original dedicated server, pictures of the original's frames, keeping the old
+world drawn during the ~0.8 s wait (the new dimension's fog colour is drawn now). The Respawn flush fix is kept: its tests pass (12 portal
+oracles identical, the 2 new tests, full mc-server / mc-core / client / launcher run 1472 passed, 0 failed over two VMs).
+**Mutants** (`tests/mutants/p7-1.py`, the option only, 9): 3 killed (`parse`, `holds_body`, the launcher's flag). 6 survive, all glue that
+needs a window and a server: `game.rs` `!paused && !waiting` (the tick's choice), `remote.rs` `travelling = false`, `main.rs` pushing the
+screen / the mouse grab in `poll_remote` and the `parse(...)` call at start. The decision functions they call are tested; the glue is proven live:
+`measure_p7_portal.py` `rust` vs `rust-vanilla` (MC_INSTANT_TRAVEL=0): 0 vs 81 "Downloading terrain" frames after the portal, and the picture of
+the wait (the Nether's fog colour with the HUD, no dirt screen).
+
 **Also seen (not touched):** the first-run tutorial toast reads "Press '%1$s' to open your inventory" (key name not substituted) in the Rust client.
 Other long server ticks after a Respawn (`respawn.rs`: the End -> overworld) could use `flush_now` too; the portal and End-portal entries are covered.
