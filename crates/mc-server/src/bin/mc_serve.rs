@@ -187,7 +187,17 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     });
-    let mut listener = Listener::bind(&bind_ip, port, &motd).expect("the port is free");
+    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    // a packet sent early in a long tick (the dimension change) goes out at once (`Net::flush_now`), as vanilla's connection queue has it
+    {
+        let l = listener.clone();
+        host.server.net().eager_flush = Some(std::rc::Rc::new(move |net, idx| {
+            let conn = net.players[idx].conn;
+            if let Ok(mut l) = l.try_borrow_mut() {
+                l.flush_player(net, conn);
+            }
+        }));
+    }
     eprintln!("Done. Listening on {bind_ip}:{port} (type op NAME, then use commands in chat; stop to quit)");
     // the console
     let (tx, rx) = mpsc::channel::<String>();
@@ -211,7 +221,7 @@ fn main() {
                 }
             }
             // (`Listener::poll` before and after the tick: login and 255 between ticks)
-            let stop = host.tick(|server| listener.poll(server));
+            let stop = host.tick(|server| listener.borrow_mut().poll(server));
             if mc_core::memstat::enabled() && host.server.net().ticks % 600 == 0 {
                 let t = host.server.net().ticks;
                 mc_core::memstat::report(&format!("server t={t}"), &host.server.mem_counts());

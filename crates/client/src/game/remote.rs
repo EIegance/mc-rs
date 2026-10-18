@@ -29,6 +29,8 @@ pub(super) struct RemoteGame {
     pub entered: bool,
     /// A dimension change: the downloading screen again.
     pub downloading_again: bool,
+    /// Instant travel (`instant_travel`, not vanilla): a dimension change showed no screen and its first position packet has not come.
+    pub travelling: bool,
     /// `handleGameEvent` 4: the credits screen opens (the player left the End).
     pub credits: bool,
     /// `LocalClientPlayerEntity.healthInitialized`.
@@ -74,6 +76,7 @@ impl RemoteGame {
                 started: false,
                 entered: false,
                 downloading_again: false,
+                travelling: false,
                 credits: false,
                 health_initialized: false,
                 vitals: (20.0, 20, 5.0),
@@ -517,6 +520,26 @@ impl Game {
             self.player.borrow().creative,
             hot.join(" "),
             self.player.borrow().selected
+        )
+    }
+
+    /// `MC_PHASE_LOG` (P7-1): `dim chunks dirty compiled total portal started age x y z` of this frame - the client world's dimension and
+    /// loaded columns, the sections still to mesh, the sections drawn (F3 `C:` numerator) and in the window, the portal time, whether the
+    /// first position packet came, the game's age in ticks and the player's feet.
+    pub fn phase_state(&self) -> String {
+        let (dim, chunks) = self.world.as_ref().map_or((i32::MIN, 0), |w| (w.dimension, w.chunk_map().len()));
+        let started = self.remote.as_ref().is_some_and(|r| r.started);
+        format!(
+            "{dim} {chunks} {} {} {} {:.3} {} {} {:.2} {:.2} {:.2}",
+            self.mesh.len(),
+            self.render_counts.compiled,
+            self.render_counts.chunks,
+            self.walk.portal_time,
+            started as i32,
+            self.age,
+            self.pos.0,
+            self.pos.1 - 1.62,
+            self.pos.2
         )
     }
 
@@ -1246,6 +1269,7 @@ impl Game {
                 self.prev = self.pos;
                 if !r.started {
                     r.started = true;
+                    r.travelling = false;
                     r.entered = true;
                     eprintln!("[client] spawned at {:.2} {:.2} {:.2}", self.pos.0, self.pos.1, self.pos.2);
                 }
@@ -1495,6 +1519,7 @@ impl Game {
                     self.renderer.clear_world();
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
+                    r.travelling = !crate::instant_travel::shows_screen(crate::instant_travel::enabled());
                 }
                 // minecraft.respawnPlayer: `world.resetSpawnPoint()`, a new player (the server then puts it somewhere)
                 if let Some(w) = self.world.as_mut() {

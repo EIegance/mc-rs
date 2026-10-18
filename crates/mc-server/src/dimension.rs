@@ -109,6 +109,9 @@ impl Net {
         };
         // (the difficulty is the old world's; the height `getHeight()` is 256 in every dimension)
         self.send(idx, tick, &PlayerRespawn { dimension: to, difficulty: world.difficulty, worldHeight: 256, gameMode: Some(GameMode::by_id(game_mode)), generatorType: Some(self.generator_type()) });
+        // (the packet is on the connection's queue now, and the client reads it while this tick goes on with the portal search and the chunks it
+        // generates: it switches worlds and shows the downloading screen at once, not when the whole tick is done - P7-1)
+        self.flush_now(idx);
         // removeEntityNow(player) in the old world: `PlayerEntity.remove()` closes the player's menu and the open window (the cursor and the
         // crafting grid are dropped there, a chest's viewer count goes down: the window stays open as far as the player knows)
         self.player_removed_menus(world, idx);

@@ -289,6 +289,8 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.ctrl_sprint, "Ctrl to sprint (not vanilla)")
                     .on_hover_text("Not vanilla: holding Left Ctrl while moving forward starts the sprint, besides the double tap of forward (--ctrl-sprint, MC_CTRL_SPRINT=1). Takes effect at the next start.");
+                ui.checkbox(&mut self.settings.instant_dimension_travel, "Instant dimension travel (not vanilla)")
+                    .on_hover_text("Not vanilla: no \"Downloading terrain\" screen when you change dimension (the Nether, the End, the way out of the End); the new dimension is drawn at once and fills in as its chunks arrive. Off is vanilla's screen (--vanilla-dimension-screen, MC_INSTANT_TRAVEL=0). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.stats_per_world, "Stats and achievements per world / server")
                     .on_hover_text("Not vanilla: each single-player world and each server keeps its own achievements map and statistics screen, stored in the profile's folder (run/profiles/<profile>/stats). The Profiles tab adds them up, leaving creative mode out. Off is vanilla 1.6.4: one record per user for every world (--stats-per-world on|off, MC_STATS_PER_WORLD). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.share_skin, "Share my skin with other Rust players")

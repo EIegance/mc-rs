@@ -18,6 +18,7 @@ mod cam_matrix;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
+mod instant_travel;
 mod entity_cull;
 mod uncapped;
 mod debug_info;
@@ -40,6 +41,7 @@ mod entity_render;
 mod font;
 mod fill_gate;
 mod frame_log;
+mod phase_log;
 #[cfg(feature = "perf-probe")]
 mod profile;
 mod frustum;
@@ -1396,10 +1398,15 @@ impl App {
             return;
         }
         if again {
+            // `openScreen(new DownloadingTerrainScreen)` closes whatever screen is open; with instant travel (not vanilla) no screen follows
             self.clear_stack();
-            self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
-            self.init_top();
-            self.set_grab(false);
+            if instant_travel::shows_screen(instant_travel::enabled()) {
+                self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
+                self.init_top();
+                self.set_grab(false);
+            } else {
+                self.set_grab(true);
+            }
         }
         if entered {
             self.resume();
@@ -1959,6 +1966,11 @@ impl App {
             } else {
                 eprintln!("[client] screenshot saved: {}", path.display());
             }
+        }
+        if phase_log::enabled() {
+            let screen = self.stack.last().map_or("game", |s| if s.is_downloading_terrain() { "download" } else { "screen" });
+            let state = self.game.as_ref().map_or_else(|| "nogame".to_string(), |g| g.phase_state());
+            phase_log::row(u64::from(self.frames), screen, &state);
         }
         // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
         let ctx = self.ctx.as_ref().unwrap();
@@ -2827,6 +2839,12 @@ fn main() {
     occlusion::set_enabled(occlusion);
     if occlusion {
         eprintln!("[client] occlusion culling on (invisible; --occlusion-culling off / MC_OCCLUSION_CULLING=0 turns it off)");
+    }
+    // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
+    let instant = instant_travel::parse(args.iter().any(|a| a == "--vanilla-dimension-screen"), std::env::var("MC_INSTANT_TRAVEL").ok().as_deref());
+    instant_travel::set(instant);
+    if !instant {
+        eprintln!("[client] dimension changes show the downloading screen (vanilla; --vanilla-dimension-screen / MC_INSTANT_TRAVEL=0)");
     }
     // `--ctrl-sprint` / `MC_CTRL_SPRINT=1` (not vanilla; off by default): holding Left Ctrl while moving forward sprints
     let ctrl_sprint = ctrl_sprint::parse(args.iter().any(|a| a == "--ctrl-sprint"), std::env::var("MC_CTRL_SPRINT").ok().as_deref());

@@ -20,8 +20,24 @@ fn player_of(run: &mut Run) -> mc_core::entity::PlayerEntity {
     })
 }
 
+/// What the transport saw at a mid-tick flush (`Net::eager_flush`): the tick, the id of the packet sent last, how many packets the
+/// player had been sent that tick by then.
+type Flushes = std::rc::Rc<std::cell::RefCell<Vec<(i32, u8, usize)>>>;
+
 fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_player: bool) {
+    run_portal_with(golden, expect_ticks, expect_log, second_player, None);
+}
+
+fn run_portal_with(golden: &str, expect_ticks: usize, expect_log: &[&str], second_player: bool, flushes: Option<Flushes>) {
     let mut run = start(golden);
+    if let Some(f) = flushes {
+        run.server.net().eager_flush = Some(std::rc::Rc::new(move |net, i| {
+            let p = &net.players[i];
+            let tick = net.ticks;
+            let this_tick = p.sent.iter().filter(|s| s.tick == tick).count();
+            f.borrow_mut().push((tick, p.sent.last().expect("a packet was sent").id, this_tick));
+        }));
+    }
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;
@@ -250,4 +266,18 @@ fn portal_selectors_across_dimensions_match_oracle() {
 #[test]
 fn creative_nether_portal_matches_oracle() {
     run_portal("worldcreativenether.golden", 70, &["built", "found"], false);
+}
+
+/// P7-1: the Respawn packet of a dimension change reaches the transport in the middle of the tick (vanilla's connection queue has it the
+/// moment it is sent; the client switches to the Nether while the server still searches for the portal and generates chunks), once, and
+/// the packets that follow it (the teleport, the world info, ...) are sent after the flush.
+#[test]
+fn the_respawn_packet_is_flushed_before_the_rest_of_the_dimension_change() {
+    let flushes: Flushes = Default::default();
+    run_portal_with("worldcreativenether.golden", 70, &["built", "found"], false, Some(flushes.clone()));
+    let seen = flushes.borrow().clone();
+    assert_eq!(seen.len(), 1, "one dimension change, one mid-tick flush: {seen:?}");
+    let (tick, last, so_far) = seen[0];
+    assert_eq!(last, 9, "the last packet sent when the transport was handed the stream is the Respawn (id 9)");
+    assert!(tick > 8 && so_far >= 1, "the flush came in the tick of the change ({tick}), with the Respawn among the packets of the tick ({so_far})");
 }

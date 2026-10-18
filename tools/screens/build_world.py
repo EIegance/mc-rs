@@ -982,6 +982,15 @@ def world_d210_portal():
     return world_d210(portal=True)
 
 
+def world_p7portal():
+    """P7-1 (tools/scripts/measure_p7_portal.py): `d210portal` with the portal already lit (blocks 90, metadata 1 = the x-y plane: x 263..264,
+    y 70..72, z 236) and a creative level (game type 1, commands allowed), so the original and the Rust client start from the same save."""
+    w = world_d210(portal=True)
+    w.game_type = 1
+    w.fill(263, 70, 236, 264, 72, 236, 90, 1)
+    return w
+
+
 def world_occl():
     """C1 (occlusion culling that changes no pixel): walls with windows and things behind them. Wall A (stone, x 4..43, z 10..13, 5 high) has a
     1 x 2 window at x 20 and a 1 x 1 window at x 30; behind it (z 15) chests, a standing sign and skulls; a barrier row at z 32 of
@@ -1132,6 +1141,7 @@ WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
+WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
 
 
 def main():
