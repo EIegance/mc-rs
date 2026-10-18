@@ -22,6 +22,10 @@ fn nonether_matches_oracle() {
             for r in run.records.iter().filter(|r| r.op == "nload").cloned().collect::<Vec<_>>() {
                 run.server.with_nether(|w| w.load_chunk(r.v(0).i(), r.v(1).i()));
             }
+            // the block the probe set there (`nfill i:tick x0 y0 z0 x1 y1 z1 id`, flags 2)
+            for r in run.records.iter().filter(|r| r.op == "nfill").cloned().collect::<Vec<_>>() {
+                run.server.with_nether(|w| w.set_block_with_metadata(r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(7).i(), 0, 2));
+            }
         },
         |run, t| {
             // the Nether as the probe saw it before the next tick

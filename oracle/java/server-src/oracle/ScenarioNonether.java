@@ -42,6 +42,9 @@ final class ScenarioNonether extends StageMode {
             // would run them
             nw.getChunkAt(0, 0);
             c.lines.add("nload i:0 i:0");
+            // and a lava source set in the air there: its tick is scheduled, a ticked Nether would let it flow
+            nw.setBlockWithMetadata(8, 70, 8, 11, 0, 2);
+            c.lines.add("nfill i:1 i:8 i:70 i:8 i:8 i:70 i:8 i:11");
         }
         if (i >= 8 && i < 20) {
             // the client walks along z toward the portal
