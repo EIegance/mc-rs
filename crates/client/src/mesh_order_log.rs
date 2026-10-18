@@ -96,3 +96,49 @@ pub fn queue(dirty: usize, held: usize) {
         line(format!("q {dirty} {held}"));
     }
 }
+
+/// Radius (chunks) of the `D` map.
+pub const MAP_RADIUS: i32 = 12;
+
+/// Whether the log is on.
+pub fn enabled() -> bool {
+    sink().is_some()
+}
+
+/// One frame's picture: the columns round the camera's chunk that hold a mesh, and the ones that are loaded, as hex bitmaps
+/// (row-major, z from -R, x from -R; four cells a digit, first cell the high bit): `D <tick> <cx> <cz> <R> <meshed> <loaded> <drawn>` (drawn: some section of the column flagged visible).
+pub fn map(tick: i32, cam: (f64, f64, f64), meshed: impl Fn(i32, i32) -> bool, loaded: impl Fn(i32, i32) -> bool, drawn: impl Fn(i32, i32) -> bool) {
+    if sink().is_none() {
+        return;
+    }
+    let (cx, cz) = ((cam.0.floor() as i32) >> 4, (cam.2.floor() as i32) >> 4);
+    let r = MAP_RADIUS;
+    let hex = |f: &dyn Fn(i32, i32) -> bool| -> String {
+        let mut out = String::new();
+        let mut acc = 0u32;
+        let mut n = 0;
+        for z in cz - r..=cz + r {
+            for x in cx - r..=cx + r {
+                acc = acc << 1 | f(x, z) as u32;
+                n += 1;
+                if n == 4 {
+                    out.push(char::from_digit(acc, 16).unwrap());
+                    acc = 0;
+                    n = 0;
+                }
+            }
+        }
+        if n > 0 {
+            out.push(char::from_digit(acc << (4 - n), 16).unwrap());
+        }
+        out
+    };
+    line(format!("D {tick} {cx} {cz} {r} {} {} {}", hex(&meshed), hex(&loaded), hex(&drawn)));
+}
+
+/// A loaded, visible column without a mesh (every 100th tick): `X <x> <z> <dirty> <held> <compiled> <empty> <in window>` (section bit masks, hex).
+pub fn hole(x: i32, z: i32, f: [u16; 4], in_window: bool) {
+    if sink().is_some() {
+        line(format!("X {x} {z} {:04x} {:04x} {:04x} {:04x} {}", f[0], f[1], f[2], f[3], in_window as u8));
+    }
+}

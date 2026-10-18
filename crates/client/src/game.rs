@@ -1081,6 +1081,20 @@ impl Game {
 
     // ---- the world
 
+    /// `RenderChunk.setOrigin` of the slots `sortChunks` just gave another position: their sections start over (`reset()`) and the ones of
+    /// loaded chunks are dirty (`markDirty()`). Without this a far respawn or teleport kept showing the old meshes of the positions the
+    /// window moved onto, while the nearer ones waited to be compiled (slice P6-7).
+    fn reset_recycled_sections(&mut self) {
+        let recycled = self.renderer.take_recycled();
+        if recycled.is_empty() {
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        for key in recycled {
+            self.mesh.recycle_section(key, w.chunk(key.0, key.2).is_some());
+        }
+    }
+
     /// `WorldRenderer.notifyBlockChanged` / `notifyLightChanged` for what the world logged in the tick. The sections are
     /// compiled per frame, in `render_world` (`update_chunks`), as vanilla's `GameRenderer.renderWorld` does.
     fn remesh(&mut self) {
@@ -1126,7 +1140,14 @@ impl Game {
         };
         // a viewed scene culls its own chunks (the F3 counts need the flags)
         match self.world.as_ref() {
-            Some(w) => self.mesh.cull(w.chunk_map().keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
+            Some(w) => {
+                // `cullChunks` walks every slot of the window: the sections of chunks that are gone too (their flags are tested, so a
+                // mesh that is still there is drawn only where the frustum sees it, and sorts by the true flag in `DirtyChunkSorter`)
+                let chunks = w.chunk_map();
+                let mut cols: Vec<(i32, i32)> = chunks.keys().copied().collect();
+                cols.extend(self.mesh.columns_without(|x, z| chunks.contains_key(&(x, z))));
+                self.mesh.cull(cols.into_iter().flat_map(|(x, z)| (0..16).map(move |sy| (x, sy, z))), visible)
+            }
             None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
         }
         frustum
@@ -1765,7 +1786,26 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
+        // (a live world: the slots `sortChunks` recycles start over, as `RenderChunk.setOrigin` does)
+        self.renderer.set_reset_recycled(self.remote.is_some());
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0, &|k| self.mesh.is_visible(k)));
+        self.reset_recycled_sections();
+        if crate::mesh_order_log::enabled() {
+            if let Some(w) = self.world.as_ref() {
+                let r = &self.renderer;
+                crate::mesh_order_log::map(self.age, self.pos, |x, z| r.column_meshed(x, z), |x, z| w.chunk(x, z).is_some(), |x, z| r.column_drawn(x, z, &|k| self.mesh.is_visible(k) && !self.mesh.section_is_empty(k)));
+                if self.age % 100 == 0 {
+                    let (cx, cz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+                    for z in cz - 12..=cz + 12 {
+                        for x in cx - 12..=cx + 12 {
+                            if w.chunk(x, z).is_some() && !r.column_meshed(x, z) && r.column_drawn(x, z, &|k| self.mesh.is_visible(k) && !self.mesh.section_is_empty(k)) {
+                                crate::mesh_order_log::hole(x, z, self.mesh.column_flags(x, z), r.in_window(x, z));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         render_gl::LightMapTexture::disable();
         unsafe { gl::ShadeModel(gl::FLAT) };
         self.lightmap.enable();
