@@ -13,7 +13,9 @@
 //! Chest and hopper minecarts are inventories too (`EntityFilter.INVENTORY`): found by `getInventoryAt` when no block
 //! entity there is one, and the hopper minecart's own transfer (`HopperMinecartEntity.transferItems`) is here.
 //!
-//! Not ported (panics): brewing stands as hopper targets or sources, hopper facings 6 and 7 (vanilla's `Directions`
+//! Brewing stands (`SidedInventory`) and beacons (one payment slot) are inventories as well.
+//!
+//! Not ported (panics): hopper facings 6 and 7 (vanilla's `Directions`
 //! arrays have 6 entries).
 
 use super::*;
@@ -45,6 +47,8 @@ enum Kind {
     Dispenser,
     Furnace,
     Hopper,
+    Brewing,
+    Beacon,
 }
 
 impl World {
@@ -179,11 +183,13 @@ impl World {
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) => Kind::Dispenser,
             Some(BlockEntity::Furnace(_)) => Kind::Furnace,
             Some(BlockEntity::Hopper(_)) => Kind::Hopper,
-            Some(BlockEntity::BrewingStand(_)) => panic!("a brewing stand as a hopper's inventory is not ported"),
+            Some(BlockEntity::BrewingStand(_)) => Kind::Brewing,
+            Some(BlockEntity::Beacon { .. }) => Kind::Beacon,
             other => panic!("not an inventory: {other:?}"),
         }
     }
 
+    /// The slots of an inventory block entity / minecart (a beacon's single payment slot is no `Vec`: see `slot_mut`).
     fn slots_mut(&mut self, p: (i32, i32, i32)) -> &mut Vec<Option<ItemStack>> {
         if p.0 == CART_MARK {
             let id = ((p.1 as u32 as u64) << 32) | p.2 as u32 as u64;
@@ -197,14 +203,35 @@ impl World {
             Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => &mut d.inventory,
             Some(BlockEntity::Furnace(f)) => &mut f.inventory,
             Some(BlockEntity::Hopper(h)) => &mut h.inventory,
+            Some(BlockEntity::BrewingStand(b)) => &mut b.inventory,
             other => panic!("not an inventory: {other:?}"),
         }
+    }
+
+    /// `getSize()` of one container.
+    fn slot_count(&mut self, p: (i32, i32, i32)) -> usize {
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. })) {
+            return 1;
+        }
+        self.slots_mut(p).len()
+    }
+
+    /// One slot of one container (`getItem` / `setItem` storage).
+    fn slot_mut(&mut self, p: (i32, i32, i32), s: usize) -> &mut Option<ItemStack> {
+        if p.0 != CART_MARK && matches!(self.get_block_entity(p.0, p.1, p.2), Some(BlockEntity::Beacon { .. })) {
+            assert!(s == 0, "a beacon has one slot");
+            return match self.get_block_entity(p.0, p.1, p.2) {
+                Some(BlockEntity::Beacon { inventory, .. }) => inventory,
+                _ => unreachable!("checked above"),
+            };
+        }
+        &mut self.slots_mut(p)[s]
     }
 
     fn inv_size(&mut self, inv: &Inv) -> usize {
         let mut n = 0;
         for &p in inv {
-            n += self.slots_mut(p).len();
+            n += self.slot_count(p);
         }
         n
     }
@@ -213,7 +240,7 @@ impl World {
     fn inv_locate(&mut self, inv: &Inv, slot: usize) -> ((i32, i32, i32), usize) {
         let mut s = slot;
         for (i, &p) in inv.iter().enumerate() {
-            let n = self.slots_mut(p).len();
+            let n = self.slot_count(p);
             if s < n || i == inv.len() - 1 {
                 return (p, s);
             }
@@ -224,7 +251,7 @@ impl World {
 
     fn inv_get(&mut self, inv: &Inv, slot: usize) -> Option<ItemStack> {
         let (p, s) = self.inv_locate(inv, slot);
-        self.slots_mut(p)[s].clone()
+        self.slot_mut(p, s).clone()
     }
 
     /// `BlockEntity.markDirty` of each half (`DoubleInventory.markDirty`: first, then second): the comparators around.
@@ -246,12 +273,15 @@ impl World {
         let (p, s) = self.inv_locate(inv, slot);
         let kind = self.inv_kind(p);
         let mut item = item;
-        if let Some(i) = &mut item {
-            if i.size > 64 {
-                i.size = 64;
+        // (chests, dispensers, furnaces and hoppers cut the size to their max stack size; a brewing stand and a beacon do not)
+        if !matches!(kind, Kind::Brewing | Kind::Beacon) {
+            if let Some(i) = &mut item {
+                if i.size > 64 {
+                    i.size = 64;
+                }
             }
         }
-        self.slots_mut(p)[s] = item;
+        *self.slot_mut(p, s) = item;
         if matches!(kind, Kind::Chest | Kind::Dispenser) {
             self.inv_mark_dirty(&vec![p]);
         }
@@ -261,16 +291,23 @@ impl World {
     fn inv_remove(&mut self, inv: &Inv, slot: usize, amount: i32) -> Option<ItemStack> {
         let (p, s) = self.inv_locate(inv, slot);
         let kind = self.inv_kind(p);
-        let slots = self.slots_mut(p);
-        let out = match &mut slots[s] {
+        let slot = self.slot_mut(p, s);
+        let out = match slot {
             None => return None,
-            Some(st) if st.size <= amount => slots[s].take(),
+            // BrewingStandBlockEntity.removeItem: the whole stack, whatever the amount
+            Some(_) if kind == Kind::Brewing => slot.take(),
+            Some(st) if st.size <= amount => slot.take(),
             Some(st) => {
-                let mut part = st.copy();
+                let mut part = if kind == Kind::Beacon {
+                    // BeaconBlockEntity.removeItem: new ItemStack(id, amount, metadata)
+                    ItemStack::new(st.id, amount, st.metadata)
+                } else {
+                    st.copy()
+                };
                 part.size = amount;
                 st.size -= amount;
                 if st.size == 0 {
-                    slots[s] = None;
+                    *slot = None;
                 }
                 Some(part)
             }
@@ -281,9 +318,19 @@ impl World {
         out
     }
 
-    /// `instanceof SidedInventory`: a furnace (brewing stands are refused).
+    /// `instanceof SidedInventory`: a furnace or a brewing stand.
     fn inv_sided(&mut self, inv: &Inv) -> bool {
-        inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Furnace
+        inv.len() == 1 && matches!(self.inv_kind(inv[0]), Kind::Furnace | Kind::Brewing)
+    }
+
+    /// `SidedInventory.getSlots(side)` of a sided inventory.
+    fn sided_slots(&mut self, inv: &Inv, side: i32) -> Vec<usize> {
+        if self.inv_kind(inv[0]) == Kind::Brewing {
+            // BrewingStandBlockEntity.getSlots: the ingredient slot from above, else the three potion slots
+            if side == 1 { vec![3] } else { vec![0, 1, 2] }
+        } else {
+            Self::furnace_slots(side)
+        }
     }
 
     /// `FurnaceBlockEntity.getSlots(side)`.
@@ -297,6 +344,14 @@ impl World {
 
     /// `isItemAllowed(slot, item)`: a furnace takes nothing into its output and only fuel into slot 1.
     fn inv_item_allowed(&mut self, inv: &Inv, slot: usize, item: &ItemStack) -> bool {
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Brewing {
+            // BrewingStandBlockEntity.isItemAllowed
+            return if slot == 3 { crate::potion::is_potion_ingredient(item.id) } else { item.id == 373 || item.id == 374 };
+        }
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Beacon {
+            // BeaconBlockEntity.isItemAllowed: emerald, diamond, gold ingot, iron ingot
+            return matches!(item.id, 388 | 264 | 266 | 265);
+        }
         if self.inv_sided(inv) {
             match slot {
                 2 => false,
@@ -316,7 +371,7 @@ impl World {
 
     /// `HopperBlockEntity.canPullItem`: from a furnace's bottom, the fuel slot only gives up empty buckets.
     fn can_pull(&mut self, inv: &Inv, item: &ItemStack, slot: usize, face: i32) -> bool {
-        if self.inv_sided(inv) { face != 0 || slot != 1 || item.id == 325 } else { true }
+        if inv.len() == 1 && self.inv_kind(inv[0]) == Kind::Furnace { face != 0 || slot != 1 || item.id == 325 } else { true }
     }
 
     /// `HopperBlockEntity.canMergeItems`.
@@ -355,7 +410,7 @@ impl World {
                 let n = item.size.min(space);
                 item.size -= n;
                 let (p, s) = self.inv_locate(inv, slot);
-                if let Some(st) = &mut self.slots_mut(p)[s] {
+                if let Some(st) = self.slot_mut(p, s) {
                     st.size += n;
                 }
                 moved = n > 0;
@@ -381,7 +436,7 @@ impl World {
     fn push_into(&mut self, inv: &Inv, item: Option<ItemStack>, side: i32) -> Option<ItemStack> {
         let mut item = item;
         let slots: Vec<usize> =
-            if self.inv_sided(inv) && side > -1 { Self::furnace_slots(side) } else { (0..self.inv_size(inv)).collect() };
+            if self.inv_sided(inv) && side > -1 { self.sided_slots(inv, side) } else { (0..self.inv_size(inv)).collect() };
         for s in slots {
             match &item {
                 Some(i) if i.size > 0 => {}
@@ -408,7 +463,7 @@ impl World {
         let kind = match self.get_block_entity(bx, by, bz) {
             Some(BlockEntity::Chest(_)) => 1,
             Some(BlockEntity::Dispenser(_)) | Some(BlockEntity::Dropper(_)) | Some(BlockEntity::Furnace(_)) | Some(BlockEntity::Hopper(_)) => 2,
-            Some(BlockEntity::BrewingStand(_)) => panic!("a brewing stand as a hopper's inventory is not ported"),
+            Some(BlockEntity::BrewingStand(_)) | Some(BlockEntity::Beacon { .. }) => 2,
             _ => 0,
         };
         let found = match kind {
@@ -736,7 +791,7 @@ impl World {
     /// `HopperBlockEntity.pullItem(hopper)` for the hopper whose inventory is `me` at the (double) position.
     fn hopper_pull_at(&mut self, me: &Inv, x: f64, y: f64, z: f64) -> bool {
         if let Some(src) = self.inventory_at_d(x, y + 1.0, z) {
-            let slots: Vec<usize> = if self.inv_sided(&src) { Self::furnace_slots(0) } else { (0..self.inv_size(&src)).collect() };
+            let slots: Vec<usize> = if self.inv_sided(&src) { self.sided_slots(&src, 0) } else { (0..self.inv_size(&src)).collect() };
             for s in slots {
                 if self.hopper_pull_slot(me, &src, s) {
                     return true;

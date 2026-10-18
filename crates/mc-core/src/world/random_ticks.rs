@@ -126,6 +126,11 @@ impl World {
             79 => {
                 // IceBlock.tick: melts in block light above 11 - opacity (3)
                 if self.get_light(LightType::Block, x, y, z) > 11 - block::opacity(79) {
+                    // the Nether: the ice just goes (World.removeBlock: no drops, no water)
+                    if self.yeets_water {
+                        self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        return true;
+                    }
                     let m = self.get_block_metadata(x, y, z);
                     self.drop_items(x, y, z, 79, m);
                     self.set_block_with_metadata(x, y, z, WATER, 0, 3);

@@ -508,6 +508,10 @@ impl World {
     /// scaled by the cosine of the sun angle eased a fifth of the way towards noon / midnight, rounded, 0..15, stored
     /// as the metadata (flags 3) when it changes.
     fn daylight_update_output_state(&mut self, x: i32, y: i32, z: i32) {
+        // (`if (!world.dimension.noSky)`: the Nether and the End leave the metadata as it is)
+        if !self.has_sky_light {
+            return;
+        }
         let m = self.get_block_metadata(x, y, z);
         let light = self.get_light(LightType::Sky, x, y, z) - self.ambient_darkness;
         let mut a = self.time_of_day(1.0) * PI_F * 2.0;
