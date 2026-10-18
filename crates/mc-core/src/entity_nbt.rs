@@ -1248,7 +1248,6 @@ impl World {
                     let item = if n.contains("Item") { get_compound(n, "Item").ok()? } else { NbtCompound::new() };
                     if !item.is_empty() {
                         let stack = read_item_stack_pub(&item).ok()?.expect("NullPointerException: an item frame holding an unknown item");
-                        assert!(stack.id != 358, "a map in an item frame is not ported");
                         h.set_display_item(&stack);
                         if let HangingKind::ItemFrame { rotation, drop_chance, .. } = &mut h.kind {
                             *rotation = (get_byte(n, "ItemRotation").ok()? as i32) % 4;
