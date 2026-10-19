@@ -125,9 +125,9 @@ impl Opt {
         }
     }
 
-    /// A slider: the float options, and the render distance when the Vulkan renderer runs (VK-RD: any number of chunks, not the four presets).
+    /// A slider: the float options, and the render distance (VK-UI: any number of chunks, 2 to 16 with OpenGL and 2 to 32 with Vulkan, not the four presets).
     pub fn is_float(self) -> bool {
-        self.info().1 || (self == Opt::RenderDistance && crate::gfx_options::render_distance_is_slider())
+        self.info().1 || self == Opt::RenderDistance
     }
 }
 
@@ -445,6 +445,8 @@ impl GameOptions {
         if let Err(e) = std::fs::write(&self.file, cp1252_encode(&s)) {
             eprintln!("[client] Failed to save options: {e}");
         }
+        // (VK-UI: the Rust graphics file when the in-game screens or the render distance slider changed it)
+        crate::gfx_options::save_if_dirty();
     }
 
     /// `set(option, float)` (sound and chat side effects are not ported).
@@ -460,9 +462,11 @@ impl GameOptions {
             Opt::ChatHeightUnfocused => self.chat_height_unfocused = v,
             Opt::ChatWidth => self.chat_width = v,
             Opt::ChatScale => self.chat_scale = v,
-            Opt::RenderDistance if crate::gfx_options::render_distance_is_slider() => {
-                let (lo, hi) = crate::gfx_options::RENDER_DISTANCE_RANGE;
-                crate::gfx_options::set_render_distance(lo + (v.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32);
+            Opt::RenderDistance => {
+                let (lo, hi) = crate::gfx_options::render_distance_range();
+                let chunks = crate::gfx_options::set_render_distance(lo + (v.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32);
+                // (options.txt keeps the nearest preset, so a vanilla game reads a sensible `viewDistance`; the exact value is in rust-graphics.txt)
+                self.view_distance = crate::gfx_options::nearest_preset(chunks);
             }
             _ => {}
         }
@@ -511,9 +515,9 @@ impl GameOptions {
             Opt::ChatHeightUnfocused => self.chat_height_unfocused,
             Opt::ChatScale => self.chat_scale,
             Opt::ChatWidth => self.chat_width,
-            Opt::RenderDistance if crate::gfx_options::render_distance_is_slider() => {
-                let (lo, hi) = crate::gfx_options::RENDER_DISTANCE_RANGE;
-                (self.render_distance_value() - lo) as f32 / (hi - lo) as f32
+            Opt::RenderDistance => {
+                let (lo, hi) = crate::gfx_options::render_distance_range();
+                (self.render_distance_value().clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
             }
             _ => 0.0,
         }

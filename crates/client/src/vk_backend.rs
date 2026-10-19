@@ -79,6 +79,18 @@ mod real {
         FOG_CURVE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The in-game fog curve editor changed the curve: the shaders read the new points from the next frame on (VK-UI). Without a running
+    /// Vulkan renderer there is nothing to tell.
+    pub fn apply_fog_curve(points: &[(f32, f32)]) {
+        if !fog_curve_active() {
+            return;
+        }
+        match render_vk::fog_curve::Curve::new(points) {
+            Some(c) => render_vk::fog_curve::set(Some(c)),
+            None => eprintln!("[client] the fog curve {points:?} is not a valid curve, the shaders keep the old one"),
+        }
+    }
+
     /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
@@ -268,7 +280,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -291,6 +303,9 @@ mod none {
     pub fn fog_curve_active() -> bool {
         false
     }
+
+    /// No Vulkan in this build: no custom fog curve to update.
+    pub fn apply_fog_curve(_points: &[(f32, f32)]) {}
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
@@ -334,7 +349,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
