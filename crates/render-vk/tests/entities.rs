@@ -10,14 +10,22 @@
 use std::sync::{Arc, Mutex};
 
 use render_gl::gl::{self, GlApi};
+use render_vk::caps::BINDLESS_IMAGES;
 use render_vk::emu::{Emu, EmuOptions};
 use render_vk::entities::MeshBuilder;
 use render_vk::instance::Counters;
-use render_vk::{PresentWant, Renderer, RendererOptions, VkError};
+use render_vk::{PresentWant, Renderer, RendererOptions, TierRequest, VkError};
 
 fn vulkan_required() -> bool {
     std::env::var("MC_VK_REQUIRE").is_ok_and(|v| v == "1")
         || ["/usr/share/vulkan/icd.d/lvp_icd.json", "/etc/vulkan/icd.d/lvp_icd.json"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
+/// One way of running the entity path: the tier asked for, and whether a bindless batch is drawn by one indirect call (else one direct draw per run).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mode {
+    tier: TierRequest,
+    indirect: bool,
 }
 
 struct Rig {
@@ -29,7 +37,8 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(w: u32, h: u32) -> Option<Rig> {
+    /// A rig whose emulator runs the baseline tier or (where the device has descriptor indexing) the modern one.
+    fn new(mode: Mode, w: u32, h: u32) -> Option<Rig> {
         let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
         let r = match Renderer::new_offscreen(w, h, &opts) {
             Ok(r) => r,
@@ -42,7 +51,7 @@ impl Rig {
         };
         let counters = r.device().instance().counters();
         let r = Arc::new(Mutex::new(r));
-        let emu = Arc::new(Emu::with_options(&r, EmuOptions::default()).expect("the emulator"));
+        let emu = Arc::new(Emu::with_options(&r, EmuOptions { tier: mode.tier, entity_indirect: mode.indirect, ..EmuOptions::default() }).expect("the emulator"));
         r.lock().unwrap().set_client(emu.clone());
         Some(Rig { r, emu, counters, w: w as usize, h: h as usize })
     }
@@ -232,9 +241,8 @@ fn max_diff(a: &[u8], b: &[u8]) -> (u8, usize) {
     (worst, differing)
 }
 
-#[test]
-fn instanced_parts_give_the_emulated_lists_picture() {
-    let Some(rig) = Rig::new(96, 96) else { return };
+fn instanced_parts_give_the_emulated_lists_picture_on(tier: Mode) {
+    let Some(rig) = Rig::new(tier, 96, 96) else { return };
     let e = &rig.emu;
     rig.begin();
     setup_scene(&rig);
@@ -270,9 +278,8 @@ fn instanced_parts_give_the_emulated_lists_picture() {
     rig.finish();
 }
 
-#[test]
-fn a_state_change_ends_a_batch_and_other_draws_keep_their_place() {
-    let Some(rig) = Rig::new(64, 64) else { return };
+fn a_state_change_ends_a_batch_and_other_draws_keep_their_place_on(tier: Mode) {
+    let Some(rig) = Rig::new(tier, 64, 64) else { return };
     let e = &rig.emu;
     rig.begin();
     setup_scene(&rig);
@@ -352,14 +359,15 @@ fn a_state_change_ends_a_batch_and_other_draws_keep_their_place() {
     assert_eq!(at(20, 32), [0, 255, 0, 255], "the bar is drawn over the first part");
     assert_eq!(at(44, 32), [0, 255, 0, 255], "the bar is drawn over the second part");
     // part 1 | texture off: part 2 | the bar ends the batch; the part after it | a new texture matrix: the last part
-    assert_eq!(batches, 4, "a texture change, a plain draw and a texture matrix change each end a batch");
+    // (the modern tier keeps parts with other textures in one batch: no texture change ends one there)
+    let want = if rig.emu.bindless_active() { 3 } else { 4 };
+    assert_eq!(batches, want, "a texture change (baseline tier only), a plain draw and a texture matrix change each end a batch");
     rig.end();
     rig.finish();
 }
 
-#[test]
-fn parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames() {
-    let Some(rig) = Rig::new(48, 48) else { return };
+fn parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames_on(tier: Mode) {
+    let Some(rig) = Rig::new(tier, 48, 48) else { return };
     let e = &rig.emu;
     let mesh = register_mesh(e, &part_quads());
     // no frame in progress: nothing is drawn, nothing breaks
@@ -381,9 +389,8 @@ fn parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames() {
     rig.finish();
 }
 
-#[test]
-fn a_texture_write_between_two_parts_is_seen_by_the_later_part_only() {
-    let Some(rig) = Rig::new(64, 64) else { return };
+fn a_texture_write_between_two_parts_is_seen_by_the_later_part_only_on(tier: Mode) {
+    let Some(rig) = Rig::new(tier, 64, 64) else { return };
     let e = &rig.emu;
     rig.begin();
     setup_scene(&rig);
@@ -453,10 +460,9 @@ fn modelview(e: &Emu) -> [f32; 16] {
     m
 }
 
-#[test]
-fn a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls() {
+fn a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls_on(tier: Mode) {
     use render_vk::entities::mstack::PartMatrices;
-    let Some(rig) = Rig::new(96, 96) else { return };
+    let Some(rig) = Rig::new(tier, 96, 96) else { return };
     let e = &rig.emu;
     rig.begin();
     setup_scene(&rig);
@@ -533,9 +539,8 @@ fn a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls() {
     rig.finish();
 }
 
-#[test]
-fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
-    let Some(rig) = Rig::new(32, 32) else { return };
+fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews_on(tier: Mode) {
+    let Some(rig) = Rig::new(tier, 32, 32) else { return };
     let e = &rig.emu;
     rig.begin();
     assert!(e.entity_region_begin(6).is_some());
@@ -550,4 +555,244 @@ fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
     assert!(e.entity_region_begin(6).is_some());
     rig.end();
     rig.finish();
+}
+
+/// Every test below runs on the baseline tier and on the modern one (where the device has descriptor indexing; else the baseline again), the
+/// modern one with direct draws and with the indirect call.
+const TIERS: [Mode; 3] = [
+    Mode { tier: TierRequest::Baseline, indirect: false },
+    Mode { tier: TierRequest::Auto, indirect: false },
+    Mode { tier: TierRequest::Auto, indirect: true },
+];
+
+#[test]
+fn instanced_parts_give_the_emulated_lists_picture() {
+    for tier in TIERS {
+        instanced_parts_give_the_emulated_lists_picture_on(tier);
+    }
+}
+
+#[test]
+fn a_state_change_ends_a_batch_and_other_draws_keep_their_place() {
+    for tier in TIERS {
+        a_state_change_ends_a_batch_and_other_draws_keep_their_place_on(tier);
+    }
+}
+
+#[test]
+fn parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames() {
+    for tier in TIERS {
+        parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames_on(tier);
+    }
+}
+
+#[test]
+fn a_texture_write_between_two_parts_is_seen_by_the_later_part_only() {
+    for tier in TIERS {
+        a_texture_write_between_two_parts_is_seen_by_the_later_part_only_on(tier);
+    }
+}
+
+#[test]
+fn a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls() {
+    for tier in TIERS {
+        a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls_on(tier);
+    }
+}
+
+#[test]
+fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
+    for tier in TIERS {
+        no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews_on(tier);
+    }
+}
+
+/// What one run of a textured scene on a tier gave.
+struct Run {
+    picture: Vec<u8>,
+    bindless: bool,
+    batches: u64,
+    draws: u64,
+    indirect_calls: u64,
+}
+
+/// `parts` parts of one mesh, part `i` under texture `texs[i % texs.len()]`, at its own place, colour and lightmap coordinate: once as
+/// display lists, once natively.
+fn textured_scene(tier: Mode, w: u32, texs: &dyn Fn(&Emu) -> Vec<u32>, parts: usize, place: &dyn Fn(usize) -> (f32, f32)) -> Option<Run> {
+    let rig = Rig::new(tier, w, w)?;
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let quads = part_quads();
+    compile_list(e, 11, &quads);
+    let mesh = register_mesh(e, &quads);
+    let texs = texs(e);
+    let scene = |native: bool| unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        for i in 0..parts {
+            let f = i as f32;
+            e.BindTexture(gl::TEXTURE_2D, texs[i % texs.len()]);
+            e.PushMatrix();
+            let (x, y) = place(i);
+            e.Translatef(x, y, 0.0);
+            e.Rotatef(10.0 + (i % 7) as f32 * 9.0, 0.3, 1.0, 0.1);
+            e.Color4f(1.0 - 0.01 * (i % 20) as f32, 0.7 + 0.01 * (i % 9) as f32, 0.9, 1.0);
+            e.MultiTexCoord2f(gl::TEXTURE1, 16.0 + f % 13.0 * 14.0, 200.0 - f % 11.0 * 17.0);
+            if native {
+                e.entity_draw(mesh, 6);
+            } else {
+                e.CallList(11);
+            }
+            e.PopMatrix();
+        }
+    };
+    scene(false);
+    let emulated = rig.read();
+    let (b0, d0, c0) = (rig.stat(|t| t.entity_batches), rig.stat(|t| t.entity_draws), rig.stat(|t| t.entity_indirect_calls));
+    scene(true);
+    let native = rig.read();
+    let run = Run {
+        bindless: e.bindless_active(),
+        batches: rig.stat(|t| t.entity_batches) - b0,
+        draws: rig.stat(|t| t.entity_draws) - d0,
+        indirect_calls: rig.stat(|t| t.entity_indirect_calls) - c0,
+        picture: native.clone(),
+    };
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "{tier:?}: the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+    rig.end();
+    rig.finish();
+    Some(run)
+}
+
+/// Four 4 x 4 textures with other pictures; the third is filtered linearly and repeats.
+fn four_textures(e: &Emu) -> Vec<u32> {
+    let names: Vec<u32> = (0..4u32)
+        .map(|k| {
+            let px: Vec<u8> = (0..16u32).flat_map(|i| [(40 * k + i * 6) as u8, (250 - 50 * k) as u8, (i * 15) as u8, 255]).collect();
+            texture(e, 4, 4, &px)
+        })
+        .collect();
+    unsafe {
+        e.BindTexture(gl::TEXTURE_2D, names[2]);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as i32);
+    }
+    names
+}
+
+#[test]
+fn a_bindless_batch_spans_textures_and_gives_the_baselines_picture() {
+    let place = |i: usize| (-6.0 + (i % 4) as f32 * 4.0, 4.0 - (i / 4) as f32 * 8.0);
+    let mut runs = Vec::new();
+    for tier in TIERS {
+        let Some(run) = textured_scene(tier, 96, &four_textures, 8, &place) else { return };
+        runs.push(run);
+    }
+    let (base, direct, indirect) = (&runs[0], &runs[1], &runs[2]);
+    assert!(!base.bindless);
+    // (lavapipe, which the test machine has, supports descriptor indexing: the modern tier must be what ran)
+    assert!(direct.bindless || !vulkan_required(), "the modern tier did not start on a device that is expected to support it");
+    let lit = base.picture.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 1500, "the scene must show the parts ({lit} pixels)");
+    // the baseline tier: the texture changes before every part, so every part is a batch
+    assert_eq!((base.batches, base.draws, base.indirect_calls), (8, 8, 0));
+    if direct.bindless {
+        // one batch; the eight parts of one mesh in a row are one run, drawn by one direct draw or one indirect call
+        assert_eq!((direct.batches, direct.draws, direct.indirect_calls), (1, 1, 0));
+        assert_eq!((indirect.batches, indirect.draws, indirect.indirect_calls), (1, 1, 1));
+    } else {
+        assert_eq!((direct.batches, direct.indirect_calls, indirect.batches, indirect.indirect_calls), (8, 0, 8, 0));
+    }
+    // the same picture, bit for bit
+    assert_eq!(max_diff(&base.picture, &direct.picture), (0, 0));
+    assert_eq!(max_diff(&base.picture, &indirect.picture), (0, 0));
+}
+
+#[test]
+fn a_table_that_is_full_falls_back_to_a_batch_per_texture() {
+    // a few more textures than the table has places
+    const TEXTURES: usize = BINDLESS_IMAGES as usize + 6;
+    // 33 columns of cells of 2 x 2 units on a 136 x 136 view (two pixels to the unit)
+    let place = |i: usize| (-32.0 + (i % 33) as f32 * 2.0, -31.0 + (i / 33) as f32 * 2.0);
+    let many = |e: &Emu| -> Vec<u32> {
+        unsafe {
+            e.MatrixMode(gl::PROJECTION);
+            e.LoadIdentity();
+            e.Ortho(-34.0, 34.0, -34.0, 34.0, -20.0, 20.0);
+            e.MatrixMode(gl::MODELVIEW);
+        }
+        (0..TEXTURES as u32).map(|i| texture(e, 1, 1, &[(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 255])).collect()
+    };
+    for tier in TIERS {
+        let Some(run) = textured_scene(tier, 136, &many, TEXTURES, &place) else { return };
+        let lit = run.picture.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+        assert!(lit > 2000, "the scene must show the parts ({lit} pixels)");
+        if run.bindless {
+            // the first textures that fit the table share a batch; each later one is a batch of its own, on the baseline path
+            assert_eq!((run.batches, run.indirect_calls), (1 + (TEXTURES as u64 - u64::from(BINDLESS_IMAGES)), u64::from(tier.indirect)), "{tier:?}");
+        } else {
+            assert_eq!((run.batches, run.indirect_calls), (TEXTURES as u64, 0), "{tier:?}");
+        }
+    }
+}
+
+#[test]
+fn an_image_that_is_replaced_is_a_new_table_entry_not_a_stale_one() {
+    // part 1 under a 2 x 2 red texture; the same name then gets a 4 x 4 green image (another size: another image); part 2
+    for tier in TIERS {
+        let Some(rig) = Rig::new(tier, 64, 64) else { return };
+        let e = &rig.emu;
+        rig.begin();
+        setup_scene(&rig);
+        unsafe {
+            e.Disable(gl::LIGHTING);
+            e.ActiveTexture(gl::TEXTURE1);
+            e.Disable(gl::TEXTURE_2D);
+            e.ActiveTexture(gl::TEXTURE0);
+            e.Color4f(1.0, 1.0, 1.0, 1.0);
+        }
+        let name = texture(e, 2, 2, &[255, 0, 0, 255].repeat(4));
+        let quads = part_quads();
+        compile_list(e, 12, &quads);
+        let mesh = register_mesh(e, &quads);
+        let green = [0u8, 255, 0, 255].repeat(16);
+        let red = [255u8, 0, 0, 255].repeat(4);
+        let scene = |native: bool| {
+            let part = || {
+                if native {
+                    e.entity_draw(mesh, 6);
+                } else {
+                    unsafe { e.CallList(12) };
+                }
+            };
+            unsafe {
+                e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+                e.BindTexture(gl::TEXTURE_2D, name);
+                e.PushMatrix();
+                e.Translatef(-4.0, 0.0, 0.0);
+                part();
+                e.PopMatrix();
+                e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, 4, 4, 0, gl::RGBA, gl::UNSIGNED_BYTE, green.as_ptr() as *const _);
+                e.PushMatrix();
+                e.Translatef(4.0, 0.0, 0.0);
+                part();
+                e.PopMatrix();
+            }
+        };
+        scene(false);
+        let emulated = rig.read();
+        unsafe { e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, 2, 2, 0, gl::RGBA, gl::UNSIGNED_BYTE, red.as_ptr() as *const _) };
+        scene(true);
+        let native = rig.read();
+        let (worst, differing) = max_diff(&emulated, &native);
+        assert!(worst <= 1, "{tier:?}: the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+        let at = |x: usize, y: usize| &native[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+        let (l, r) = (at(16, 32), at(48, 32));
+        assert!(l[0] > 200 && l[1] < 40, "{tier:?}: left {l:?}");
+        assert!(r[1] > 200 && r[0] < 40, "{tier:?}: right {r:?}");
+        rig.end();
+        rig.finish();
+    }
 }

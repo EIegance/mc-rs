@@ -54,6 +54,17 @@ pub struct Totals {
     pub entity_batches: u64,
     pub entity_instances: u64,
     pub entity_draws: u64,
+    /// Bindless batches (N1c) are drawn by `vkCmdDrawIndexedIndirect`: the calls (a batch is one unless its meshes sit in several arena chunks).
+    pub entity_indirect_calls: u64,
+    /// Why batches ended (only counted while profiling): a part under another [`crate::entities::batch::Prep`] (by the part of it that differs;
+    /// several can differ at once), and the rest (the emulator recorded something else: another draw, a clear, an upload).
+    pub entity_end_prep: [u64; 6],
+    pub entity_end_state: u64,
+    /// CPU time (ns, only counted while profiling) of the native entity path: `entity_draw` calls (including the batches they end and the
+    /// preps below), the state of a new batch (`Prep` and the texture's table entries), and recording the batches.
+    pub entity_draw_ns: u64,
+    pub entity_prep_ns: u64,
+    pub entity_flush_ns: u64,
 }
 
 pub struct Profile {
@@ -181,11 +192,32 @@ impl Profile {
         );
         if t.entity_batches > 0 {
             s.push_str(&format!(
-                "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws
+                "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws, {:.1} indirect calls/frame
 ",
                 t.entity_batches as f64 / n,
                 t.entity_instances as f64 / n,
-                t.entity_draws as f64 / n
+                t.entity_draws as f64 / n,
+                t.entity_indirect_calls as f64 / n
+            ));
+        }
+        if t.entity_batches > 0 && t.entity_end_state > 0 {
+            let why: Vec<String> =
+                crate::entities::batch::PREP_FIELDS.iter().zip(t.entity_end_prep).filter(|(_, c)| *c > 0).map(|(f, c)| format!("{f} {:.1}", c as f64 / n)).collect();
+            s.push_str(&format!(
+                "[emu-profile]   native entity batches ended by a part under another state: {:.1}/frame ({}); by another command: {:.1}/frame
+",
+                t.entity_end_state as f64 / n,
+                why.join(", "),
+                t.entity_batches.saturating_sub(t.entity_end_state) as f64 / n
+            ));
+        }
+        if t.entity_batches > 0 && t.entity_draw_ns > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   native entities CPU: {:.3} ms/frame in draw calls (of which {:.3} building the state of a new part, {:.3} recording batches)
+",
+                t.entity_draw_ns as f64 / 1e6 / n,
+                t.entity_prep_ns as f64 / 1e6 / n,
+                t.entity_flush_ns as f64 / 1e6 / n
             ));
         }
         if t.native_passes > 0 {

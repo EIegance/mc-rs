@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 use std::ffi::CStr;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ash::vk;
 use serde::Serialize;
@@ -96,6 +97,8 @@ pub struct FragmentShadingRate {
 pub struct Features {
     pub multi_draw_indirect: bool,
     pub draw_indirect_first_instance: bool,
+    /// `shaderSampledImageArrayDynamicIndexing` (core feature): a shader indexes an array of sampled images or samplers with a value it computes.
+    pub shader_sampled_image_array_dynamic_indexing: bool,
     pub draw_indirect_count: bool,
     pub dynamic_rendering: bool,
     pub extended_dynamic_state: bool,
@@ -178,6 +181,70 @@ pub enum Tier {
     Modern,
 }
 
+/// What the `vk_tier` option asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum TierRequest {
+    /// The modern tier wherever the device has what it uses, else the baseline (the default).
+    #[default]
+    Auto,
+    /// Never use the modern paths (A/B and debugging).
+    Baseline,
+    /// The modern tier; a device that lacks what it needs falls back to the baseline and says so.
+    Modern,
+}
+
+impl TierRequest {
+    pub fn parse(v: &str) -> Option<TierRequest> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(TierRequest::Auto),
+            "baseline" => Some(TierRequest::Baseline),
+            "modern" => Some(TierRequest::Modern),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TierRequest::Auto => "auto",
+            TierRequest::Baseline => "baseline",
+            TierRequest::Modern => "modern",
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            TierRequest::Auto => 0,
+            TierRequest::Baseline => 1,
+            TierRequest::Modern => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> TierRequest {
+        match v {
+            1 => TierRequest::Baseline,
+            2 => TierRequest::Modern,
+            _ => TierRequest::Auto,
+        }
+    }
+}
+
+/// The request the client read from its options (`vk_tier`), for the renderer that is made next. `MC_VK_TIER` (benchmark tools) wins over it.
+static REQUEST: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_tier_request(r: TierRequest) {
+    REQUEST.store(r.to_u8(), Ordering::Relaxed);
+}
+
+/// The tier asked for: `MC_VK_TIER` if it is set and valid, else the client's option.
+pub fn tier_request() -> TierRequest {
+    std::env::var("MC_VK_TIER").ok().and_then(|v| TierRequest::parse(&v)).unwrap_or_else(|| TierRequest::from_u8(REQUEST.load(Ordering::Relaxed)))
+}
+
+/// Entries of the bindless image table (one descriptor set per frame in flight; `crate::bindless`). A frame draws entities with well under a
+/// hundred textures; a part whose texture does not fit is drawn in a batch of its own (the baseline path). A table of 1024 cost 0.014 ms more
+/// CPU per frame than one of 256 in `n1_zoo2` (RTX 4060 Ti; within the noise of 64).
+pub const BINDLESS_IMAGES: u32 = 256;
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Caps {
     pub device_name: String,
@@ -237,6 +304,34 @@ impl Caps {
             Tier::Modern
         } else {
             Tier::Baseline
+        }
+    }
+
+    /// Whether the device has what the bindless entity textures use (M1): the minimum, descriptor indexing with update-after-bind
+    /// partially bound sampled-image arrays and non-uniform indexing, dynamic indexing of sampled-image / sampler arrays, room for
+    /// [`BINDLESS_IMAGES`] images in a set, and indirect multi-draws with a first instance. Buffer device address is not used.
+    pub fn bindless_ready(&self) -> bool {
+        let f = &self.features;
+        self.minimum_met()
+            && f.descriptor_indexing.bindless_ready()
+            && f.shader_sampled_image_array_dynamic_indexing
+            && f.descriptor_indexing.max_update_after_bind_sampled_images >= BINDLESS_IMAGES
+            && f.multi_draw_indirect
+            && f.draw_indirect_first_instance
+    }
+
+    /// The tier a request gives on this device: the baseline when asked for, or when the device cannot do the modern paths
+    /// ([`Caps::bindless_ready`]); otherwise modern.
+    pub fn resolve_tier(&self, request: TierRequest) -> Tier {
+        match request {
+            TierRequest::Baseline => Tier::Baseline,
+            TierRequest::Auto | TierRequest::Modern => {
+                if self.bindless_ready() {
+                    Tier::Modern
+                } else {
+                    Tier::Baseline
+                }
+            }
         }
     }
 
@@ -408,6 +503,7 @@ impl Caps {
         let features = Features {
             multi_draw_indirect: b(core.multi_draw_indirect),
             draw_indirect_first_instance: b(core.draw_indirect_first_instance),
+            shader_sampled_image_array_dynamic_indexing: b(core.shader_sampled_image_array_dynamic_indexing),
             draw_indirect_count: (v12 && b(f12.draw_indirect_count)) || has("VK_KHR_draw_indirect_count"),
             dynamic_rendering: if v13 { b(f13.dynamic_rendering) } else { dyn_ext && b(dyn_render.dynamic_rendering) },
             // core in 1.3 (every 1.3 device supports it); otherwise the extension's feature bit
@@ -606,6 +702,72 @@ mod tests {
         let mut c = modern();
         c.features.descriptor_indexing.non_uniform_sampled_image_indexing = false;
         assert_eq!(c.tier(), Tier::Baseline);
+    }
+
+    /// `modern()` plus what the bindless entity path also needs.
+    fn bindless() -> Caps {
+        let mut c = modern();
+        c.features.shader_sampled_image_array_dynamic_indexing = true;
+        c.features.multi_draw_indirect = true;
+        c.features.draw_indirect_first_instance = true;
+        c
+    }
+
+    #[test]
+    fn the_tier_request_parses_and_round_trips() {
+        for (text, want) in [("auto", TierRequest::Auto), ("Baseline", TierRequest::Baseline), (" MODERN ", TierRequest::Modern)] {
+            assert_eq!(TierRequest::parse(text), Some(want), "{text}");
+            assert_eq!(TierRequest::parse(want.key()), Some(want));
+            assert_eq!(TierRequest::from_u8(want.to_u8()), want);
+        }
+        assert_eq!(TierRequest::parse("fast"), None);
+        assert_eq!(TierRequest::parse(""), None);
+        assert_eq!(TierRequest::default(), TierRequest::Auto);
+        assert_eq!(TierRequest::from_u8(200), TierRequest::Auto);
+    }
+
+    #[test]
+    fn auto_and_modern_use_the_modern_tier_only_where_the_device_can() {
+        let c = bindless();
+        assert!(c.bindless_ready());
+        assert_eq!(c.resolve_tier(TierRequest::Auto), Tier::Modern);
+        assert_eq!(c.resolve_tier(TierRequest::Modern), Tier::Modern);
+        // asked for the baseline: never modern
+        assert_eq!(c.resolve_tier(TierRequest::Baseline), Tier::Baseline);
+        assert_eq!(Caps::default().resolve_tier(TierRequest::Modern), Tier::Baseline);
+    }
+
+    #[test]
+    fn each_bindless_requirement_counts_and_buffer_device_address_is_not_one() {
+        let cases: [Case; 9] = [
+            ("minimum", |c| c.features.dynamic_rendering = false),
+            ("runtime array", |c| c.features.descriptor_indexing.runtime_array = false),
+            ("partially bound", |c| c.features.descriptor_indexing.partially_bound = false),
+            ("update after bind", |c| c.features.descriptor_indexing.sampled_image_update_after_bind = false),
+            ("non uniform", |c| c.features.descriptor_indexing.non_uniform_sampled_image_indexing = false),
+            ("dynamic indexing", |c| c.features.shader_sampled_image_array_dynamic_indexing = false),
+            ("room", |c| c.features.descriptor_indexing.max_update_after_bind_sampled_images = BINDLESS_IMAGES - 1),
+            ("multi draw", |c| c.features.multi_draw_indirect = false),
+            ("first instance", |c| c.features.draw_indirect_first_instance = false),
+        ];
+        for (what, f) in cases {
+            let mut c = bindless();
+            f(&mut c);
+            assert!(!c.bindless_ready(), "{what}");
+            assert_eq!(c.resolve_tier(TierRequest::Auto), Tier::Baseline, "{what}");
+        }
+        // the entity path does not use buffer device address, nor Vulkan 1.3's synchronization2 / maintenance4 / timeline semaphores
+        let mut c = bindless();
+        c.features.buffer_device_address = false;
+        c.features.synchronization2 = false;
+        c.features.timeline_semaphore = false;
+        c.api_version = ApiVersion { major: 1, minor: 2, patch: 0 };
+        assert!(c.bindless_ready());
+        assert_eq!(c.resolve_tier(TierRequest::Auto), Tier::Modern);
+        // exactly the room it needs is enough
+        let mut c = bindless();
+        c.features.descriptor_indexing.max_update_after_bind_sampled_images = BINDLESS_IMAGES;
+        assert!(c.bindless_ready());
     }
 
     #[test]

@@ -15,6 +15,13 @@
 //!   that starts from the emulator's modelview (read once per region) and gives each part its modelview ([`Emu::entity_draw_at`]), so those
 //!   calls never reach the emulator.
 //!
+//! - **Bindless textures** (N1c, modern tier, `vk_tier`): the texture of a part is not part of the batch's state. Each part's instance carries an
+//!   image index and a sampler index into the frame's tables (`crate::bindless`, set 4), so the parts of entities with other textures join the
+//!   batch (`PipelineKey::bindless`: the entry points of the `emu_bindless` module). Only a state that really differs (blend, depth function,
+//!   texture matrix, the lightmap ...) or another command ends a batch, as before, so the order of everything drawn is the game's. A table
+//!   that is full, or the baseline tier, gives the per-texture batches of N1. A bindless batch is drawn by one `vkCmdDrawIndexed` per run of one
+//!   mesh, or (`EmuOptions::entity_indirect`) by one `vkCmdDrawIndexedIndirect`.
+//!
 //! The batch's state is tracked by the emulator's epoch: [`crate::emu::Emu::run`] counts every command that may change what a draw looks like;
 //! the pure ones (colour, normal, texture coordinates, vertices, modelview transforms and queries: `run_pure`) do not. A part under an unchanged
 //! epoch joins the batch without looking at the state; under a new epoch its [`batch::Prep`] is compared with the batch's and only a difference
@@ -31,7 +38,7 @@ use std::time::Instant;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use self::batch::{batchable, runs_into, Prep, Run, PART_INPUTS};
+use self::batch::{batchable, calls_into, indirect_command, runs_into, Call, Prep, Run, INDIRECT_STRIDE, PART_INPUTS};
 use self::instance::{is_affine, Instance, INSTANCE_SIZE};
 use self::mesh::ArenaPlan;
 use crate::emu::glenum as g;
@@ -68,6 +75,9 @@ struct Cur {
     epoch: u64,
     /// The profile tag in force when the first part was drawn.
     tag: usize,
+    /// A bindless batch (`prep.key.bindless`): the texture of the part drawn now, as its entries in the frame's tables (zero otherwise).
+    /// The batch's `prep` has the texture of unit 0 left out.
+    tx: [u32; 2],
 }
 
 /// What the emulator keeps for the native entity path.
@@ -82,8 +92,14 @@ pub struct EntityState {
     /// The runs of the batch being recorded (kept between batches: a batch is recorded every few parts, and allocating its runs each time
     /// cost more than the rest of the recording's CPU work).
     run_buf: Vec<Run>,
+    /// The same for the calls of a bindless batch's indirect commands.
+    call_buf: Vec<Call>,
+    /// Why batches ended, in words, with counts (only while profiling; printed at shutdown).
+    pub(crate) why: std::collections::HashMap<String, u64>,
     /// `MC_EMU_ENTITY_BATCH=0`: every part is recorded at once (debugging: the pictures of the batched and the unbatched path must be the same).
     unbatched: bool,
+    /// A bindless batch is drawn by one `vkCmdDrawIndexedIndirect` (`EmuOptions::entity_indirect`) instead of one `vkCmdDrawIndexed` per run.
+    pub(crate) indirect: bool,
 }
 
 impl Default for EntityState {
@@ -94,7 +110,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -177,24 +193,60 @@ impl Inner {
         }
         let epoch = self.epoch;
         if self.ent.cur.as_ref().is_none_or(|c| c.epoch != epoch) {
-            let (Some(gpu), Some(frame)) = (self.gpu.as_ref(), self.frame.as_ref()) else { return };
-            let prep = Prep::of(&self.st, frame.ctx.color_format, gpu.dyn_blend);
+            let t_prep = self.prof.enabled.then(Instant::now);
+            let (Some(gpu), Some(frame)) = (self.gpu.as_mut(), self.frame.as_ref()) else { return };
+            let mut prep = Prep::of(&self.st, frame.ctx.color_format, gpu.dyn_blend);
+            // modern tier: the texture is the instance's (an index in the frame's table), so parts with other textures stay in the batch
+            let tx = gpu.bindless_texture(prep.tex[0], frame.ctx.slot, frame.ctx.serial);
+            if tx.is_some() {
+                prep.tex[0] = 0;
+                prep.key = prep.key.bindless();
+            }
+            let tx = tx.unwrap_or([0; 2]);
+            if let Some(t) = t_prep {
+                self.prof.totals_mut().entity_prep_ns += t.elapsed().as_nanos() as u64;
+            }
             match self.ent.cur.as_mut() {
-                Some(c) if c.prep == prep => c.epoch = epoch,
+                Some(c) if c.prep == prep => {
+                    c.epoch = epoch;
+                    c.tx = tx;
+                }
                 _ => {
+                    if self.prof.enabled {
+                        if let Some(c) = self.ent.cur.as_ref() {
+                            let why = c.prep.differing(&prep);
+                            *self.ent.why.entry(c.prep.describe_difference(&prep)).or_default() += 1;
+                            let t = self.prof.totals_mut();
+                            t.entity_end_state += 1;
+                            for (n, d) in t.entity_end_prep.iter_mut().zip(why) {
+                                *n += u64::from(d);
+                            }
+                        }
+                    }
                     self.flush_entities();
-                    self.ent.cur = Some(Cur { prep, epoch, tag: self.tag });
+                    self.ent.cur = Some(Cur { prep, epoch, tag: self.tag, tx });
                 }
             }
         }
+        let tx = self.ent.cur.as_ref().map_or([0; 2], |c| c.tx);
         let st = &self.st;
-        let inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
+        let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
+        inst.tex = tx;
         self.ent.bytes.extend_from_slice(&inst.to_bytes());
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
         self.leave_state(m);
         if self.ent.unbatched {
             self.flush_entities();
+        }
+    }
+
+    /// [`Inner::entity_draw`], timed when the profile is on.
+    fn timed_entity_draw(&mut self, mesh: u32, at: Option<&Mat4>) {
+        let t0 = self.prof.enabled.then(Instant::now);
+        self.entity_draw(mesh, at);
+        if let Some(t0) = t0 {
+            self.prof.totals_mut().entity_draw_ns += t0.elapsed().as_nanos() as u64;
         }
     }
 
@@ -229,6 +281,7 @@ impl Inner {
         self.ent.ids.clear();
         self.ent.bytes.clear();
         if let Some(t0) = t0 {
+            self.prof.totals_mut().entity_flush_ns += t0.elapsed().as_nanos() as u64;
             self.prof.carve_to(cur.tag, t0.elapsed().as_nanos() as u64);
         }
     }
@@ -276,7 +329,18 @@ impl Inner {
         }
         frame.apply_dyn(&dev, &cur.prep.dynst, gpu.dyn_blend);
         frame.bind_uniform(gpu, prof, &cur.prep.ub)?;
-        frame.bind_textures(gpu, prof, cur.prep.tex)?;
+        let bindless = cur.prep.key.bindless;
+        if bindless {
+            // (unit 0 is the instance's: the lightmap is the only texture the batch binds)
+            frame.bind_texture_unit(gpu, prof, 1, cur.prep.tex[1])?;
+            let table = gpu.bindless.as_ref().ok_or(VkError::Missing("the bindless table"))?.set(slot);
+            if frame.bound.bindless != table {
+                unsafe { raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 4, &[table], &[]) };
+                frame.bound.bindless = table;
+            }
+        } else {
+            frame.bind_textures(gpu, prof, cur.prep.tex)?;
+        }
         frame.bind_push(gpu, cur.prep.push.to_bytes());
         if frame.bound.inst != set {
             unsafe { raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 3, &[set], &[]) };
@@ -286,15 +350,45 @@ impl Inner {
             unsafe { raw.cmd_bind_index_buffer(cmd, gpu.quad_ib.buffer, 0, vk::IndexType::UINT32) };
             frame.bound.ibuf = gpu.quad_ib.buffer;
         }
-        for r in &runs {
-            let m = &ent.meshes[r.mesh as usize];
-            let Some(buffer) = ent.chunks.get(m.chunk).and_then(|c| c.as_ref()).map(|b| b.buffer) else { continue };
-            if frame.bound.vbuf != buffer {
-                unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[buffer], &[0]) };
-                frame.bound.vbuf = buffer;
+        if bindless && ent.indirect {
+            // one indirect call for the runs that read one arena chunk (in general all of them): the commands are written to the slot's ring
+            let n = runs.len();
+            let ring = gpu.slots[slot].indirect.alloc(&dev, n as u64 * u64::from(INDIRECT_STRIDE), 16)?;
+            if ring.ptr.is_null() {
+                ent.run_buf = runs;
+                return Err(VkError::Alloc("the indirect ring is not mapped".into()));
             }
-            unsafe { raw.cmd_draw_indexed(cmd, m.vertices / 4 * 6, r.count, 0, (m.offset / VERTEX_STRIDE as u64) as i32, base + r.first_instance) };
-            prof.draw(cur.tag, u64::from(m.vertices) * u64::from(r.count));
+            let cmds = ring.ptr.cast::<vk::DrawIndexedIndirectCommand>();
+            for (i, r) in runs.iter().enumerate() {
+                let m = &ent.meshes[r.mesh as usize];
+                let c = indirect_command(m.vertices, (m.offset / VERTEX_STRIDE as u64) as i32, r, base);
+                // SAFETY: the ring slice holds `n` commands (20 bytes each, 16-aligned start: a multiple of 4)
+                unsafe { cmds.add(i).write(c) };
+                prof.draw(cur.tag, u64::from(m.vertices) * u64::from(r.count));
+            }
+            let mut calls = std::mem::take(&mut ent.call_buf);
+            calls_into(runs.iter().map(|r| ent.meshes[r.mesh as usize].chunk), &mut calls);
+            for call in &calls {
+                let Some(buffer) = ent.chunks.get(call.chunk).and_then(|c| c.as_ref()).map(|b| b.buffer) else { continue };
+                if frame.bound.vbuf != buffer {
+                    unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[buffer], &[0]) };
+                    frame.bound.vbuf = buffer;
+                }
+                unsafe { raw.cmd_draw_indexed_indirect(cmd, ring.buffer, ring.offset + u64::from(call.first) * u64::from(INDIRECT_STRIDE), call.count, INDIRECT_STRIDE) };
+            }
+            ent.call_buf = calls;
+            prof.totals_mut().entity_indirect_calls += 1;
+        } else {
+            for r in &runs {
+                let m = &ent.meshes[r.mesh as usize];
+                let Some(buffer) = ent.chunks.get(m.chunk).and_then(|c| c.as_ref()).map(|b| b.buffer) else { continue };
+                if frame.bound.vbuf != buffer {
+                    unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[buffer], &[0]) };
+                    frame.bound.vbuf = buffer;
+                }
+                unsafe { raw.cmd_draw_indexed(cmd, m.vertices / 4 * 6, r.count, 0, (m.offset / VERTEX_STRIDE as u64) as i32, base + r.first_instance) };
+                prof.draw(cur.tag, u64::from(m.vertices) * u64::from(r.count));
+            }
         }
         let t = prof.totals_mut();
         t.entity_batches += 1;
@@ -357,12 +451,12 @@ impl Emu {
 
     /// Draws a registered mesh under the current GL state. `tag` is the profile tag of the subsystem drawing (`render_gl::emu_tag`).
     pub fn entity_draw(&self, mesh: u32, tag: usize) {
-        self.run_pure(|| tag, |i| i.entity_draw(mesh, None));
+        self.run_pure(|| tag, |i| i.timed_entity_draw(mesh, None));
     }
 
     /// [`Emu::entity_draw`] under the modelview `at` (a part of a native matrix region: the emulator's own modelview is not the part's).
     pub fn entity_draw_at(&self, mesh: u32, tag: usize, at: &Mat4) {
-        self.run_pure(|| tag, |i| i.entity_draw(mesh, Some(at)));
+        self.run_pure(|| tag, |i| i.timed_entity_draw(mesh, Some(at)));
     }
 
     /// Opens a native matrix region: the modelview matrix as the emulator holds it now (the top of the modelview stack), or `None` when the

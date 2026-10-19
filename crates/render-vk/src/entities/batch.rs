@@ -31,7 +31,64 @@ pub fn batchable(st: &GlState) -> bool {
     !(st.cap(g::COLOR_LOGIC_OP) && st.logic_op != g::COPY)
 }
 
+/// The parts of a [`Prep`], in the order [`Prep::differing`] reports them.
+pub const PREP_FIELDS: [&str; 6] = ["dynamic state", "pipeline", "uniform block", "push constants", "textures", "viewport"];
+
 impl Prep {
+    /// Which parts of this state differ from `o`'s (in the order of [`PREP_FIELDS`]): why a part could not join the batch (the profile counts them).
+    pub fn differing(&self, o: &Prep) -> [bool; 6] {
+        [self.dynst != o.dynst, self.key != o.key, self.ub != o.ub, self.push != o.push, self.tex != o.tex, self.viewport != o.viewport]
+    }
+
+    /// The differences in words, for the profile: which dynamic-state members and which push-constant flag bits differ from `o`'s.
+    pub fn describe_difference(&self, o: &Prep) -> String {
+        let mut out = Vec::new();
+        let (a, b) = (&self.dynst, &o.dynst);
+        if a.cull != b.cull {
+            out.push(format!("cull {:?}->{:?}", a.cull, b.cull));
+        }
+        if a.depth_test != b.depth_test {
+            out.push(format!("depth test {}->{}", a.depth_test, b.depth_test));
+        }
+        if a.depth_write != b.depth_write {
+            out.push(format!("depth write {}->{}", a.depth_write, b.depth_write));
+        }
+        if a.depth_op != b.depth_op {
+            out.push(format!("depth op {:?}->{:?}", a.depth_op, b.depth_op));
+        }
+        if a.blend != b.blend {
+            out.push(format!("blend {:?}->{:?}", a.blend, b.blend));
+        }
+        if a.write_mask != b.write_mask {
+            out.push(format!("write mask {}->{}", a.write_mask, b.write_mask));
+        }
+        if a.bias != b.bias {
+            out.push("polygon offset".to_string());
+        }
+        if self.push.flags != o.push.flags {
+            out.push(format!("flags {:#x}->{:#x}", self.push.flags, o.push.flags));
+        }
+        if self.push.alpha_ref != o.push.alpha_ref {
+            out.push(format!("alpha ref {}->{}", self.push.alpha_ref, o.push.alpha_ref));
+        }
+        if self.push.color != o.push.color || self.push.normal != o.push.normal || self.push.uv0 != o.push.uv0 || self.push.uv1 != o.push.uv1 {
+            out.push("push attributes".to_string());
+        }
+        if self.ub != o.ub {
+            out.push("uniform block".to_string());
+        }
+        if self.tex != o.tex {
+            out.push(format!("textures {:?}->{:?}", self.tex, o.tex));
+        }
+        if self.viewport != o.viewport {
+            out.push("viewport".to_string());
+        }
+        if self.key != o.key {
+            out.push("pipeline key".to_string());
+        }
+        out.join("; ")
+    }
+
     /// The batch state of `st`; `color_format` is the frame's target, `dyn_blend` whether the device has the dynamic blend state.
     pub fn of(st: &GlState, color_format: vk::Format, dyn_blend: bool) -> Prep {
         let blend = BlendKey::of(st);
@@ -85,6 +142,45 @@ pub fn runs_into(meshes: &[u32], out: &mut Vec<Run>) {
         match out.last_mut() {
             Some(r) if r.mesh == m => r.count += 1,
             _ => out.push(Run { mesh: m, first_instance: i as u32, count: 1 }),
+        }
+    }
+}
+
+/// The indirect command of a run of a bindless batch (N1c): the mesh's indices, `run.count` instances starting at the batch's first instance
+/// record plus the run's. `vertices`: the mesh's vertices (four to a quad, six indices); `vertex_offset`: its first vertex in the buffer.
+pub fn indirect_command(vertices: u32, vertex_offset: i32, run: &Run, base: u32) -> vk::DrawIndexedIndirectCommand {
+    vk::DrawIndexedIndirectCommand {
+        index_count: vertices / 4 * 6,
+        instance_count: run.count,
+        first_index: 0,
+        vertex_offset,
+        first_instance: base + run.first_instance,
+    }
+}
+
+/// Bytes of one indirect command.
+pub const INDIRECT_STRIDE: u32 = std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
+
+/// The most commands one `vkCmdDrawIndexedIndirect` is given (the limit `maxDrawIndirectCount` is at least this where multi-draw is
+/// supported).
+pub const MAX_CALL_COMMANDS: u32 = 65535;
+
+/// One `vkCmdDrawIndexedIndirect`: commands `first .. first + count`, all reading the vertex buffer of arena chunk `chunk`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub chunk: usize,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// The calls that draw commands whose vertex buffers (arena chunks) are `chunks`, in order: a call ends where the chunk changes (the vertex
+/// buffer is bound between calls) or at [`MAX_CALL_COMMANDS`]. Into a buffer kept by the caller (cleared first).
+pub fn calls_into(chunks: impl IntoIterator<Item = usize>, out: &mut Vec<Call>) {
+    out.clear();
+    for (i, c) in chunks.into_iter().enumerate() {
+        match out.last_mut() {
+            Some(l) if l.chunk == c && l.count < MAX_CALL_COMMANDS => l.count += 1,
+            _ => out.push(Call { chunk: c, first: i as u32, count: 1 }),
         }
     }
 }
@@ -197,6 +293,53 @@ mod tests {
     }
 
     #[test]
+    fn the_bindless_key_is_its_own_pipeline_and_leaves_the_texture_to_the_instance() {
+        let s = entity_state();
+        let plain = prep(&s);
+        let key = plain.key.bindless();
+        assert!(key.instanced && key.bindless);
+        assert_ne!(key, plain.key);
+        assert!(!plain.key.bindless);
+        // a bindless batch is told apart from a per-texture one by its key; its parts' textures are not in the prep (the entity path zeroes unit 0)
+        let mut a = prep(&s);
+        a.key = a.key.bindless();
+        a.tex[0] = 0;
+        let mut other = s.clone();
+        other.bound[0] = 99;
+        let mut b = prep(&other);
+        assert_ne!(b, a, "another texture is another prep until the entity path leaves it out");
+        b.key = b.key.bindless();
+        b.tex[0] = 0;
+        assert_eq!(a, b);
+        // the lightmap (unit 1) is still the batch's
+        let mut lm = s.clone();
+        lm.set_active_unit(g::TEXTURE1);
+        lm.set_cap(g::TEXTURE_2D, true);
+        lm.bound[1] = 3;
+        let mut c = prep(&lm);
+        c.key = c.key.bindless();
+        c.tex[0] = 0;
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn the_differing_parts_are_named_in_the_order_of_the_list() {
+        let s = entity_state();
+        let a = prep(&s);
+        assert_eq!(a.differing(&a), [false; 6]);
+        let mut t = s.clone();
+        t.bound[0] = 9;
+        assert_eq!(a.differing(&prep(&t)), [false, false, false, false, true, false]);
+        let mut t = s.clone();
+        t.viewport = Some([0, 0, 5, 5]);
+        assert_eq!(a.differing(&prep(&t)), [false, false, false, false, false, true]);
+        let mut t = s.clone();
+        t.projection.mult(&Mat4::scale(2.0, 2.0, 1.0));
+        assert_eq!(a.differing(&prep(&t)), [false, false, true, false, false, false]);
+        assert_eq!(PREP_FIELDS.len(), 6);
+    }
+
+    #[test]
     fn runs_join_consecutive_instances_of_one_mesh_and_keep_the_order() {
         assert_eq!(runs(&[]), vec![]);
         assert_eq!(runs(&[4]), vec![Run { mesh: 4, first_instance: 0, count: 1 }]);
@@ -213,6 +356,47 @@ mod tests {
         let meshes = [5, 5, 6, 5, 5, 5, 7, 7];
         let total: u32 = runs(&meshes).iter().map(|r| r.count).sum();
         assert_eq!(total as usize, meshes.len());
+    }
+
+    #[test]
+    fn a_runs_indirect_command_has_its_meshs_indices_and_its_instances() {
+        // a mesh of 3 quads (12 vertices, 18 indices) drawn 5 times, its instances 4 records into the batch, the batch 100 records into the chunk
+        let c = indirect_command(12, -96, &Run { mesh: 2, first_instance: 4, count: 5 }, 100);
+        assert_eq!((c.index_count, c.instance_count, c.first_index, c.vertex_offset, c.first_instance), (18, 5, 0, -96, 104));
+        assert_eq!(INDIRECT_STRIDE, 20);
+        let one = indirect_command(24, 0, &Run { mesh: 0, first_instance: 0, count: 1 }, 0);
+        assert_eq!((one.index_count, one.instance_count, one.first_instance), (36, 1, 0));
+    }
+
+    #[test]
+    fn the_calls_change_with_the_vertex_buffer_and_keep_the_order() {
+        let mut calls = Vec::new();
+        calls_into([], &mut calls);
+        assert!(calls.is_empty());
+        calls_into([0, 0, 0], &mut calls);
+        assert_eq!(calls, vec![Call { chunk: 0, first: 0, count: 3 }]);
+        calls_into([0, 0, 1, 1, 1, 0, 2], &mut calls);
+        assert_eq!(
+            calls,
+            vec![
+                Call { chunk: 0, first: 0, count: 2 },
+                Call { chunk: 1, first: 2, count: 3 },
+                Call { chunk: 0, first: 5, count: 1 },
+                Call { chunk: 2, first: 6, count: 1 },
+            ]
+        );
+        // every command is in exactly one call
+        assert_eq!(calls.iter().map(|c| c.count).sum::<u32>(), 7);
+    }
+
+    #[test]
+    fn a_call_is_not_given_more_commands_than_the_limit() {
+        let mut calls = Vec::new();
+        let n = MAX_CALL_COMMANDS as usize + 3;
+        calls_into(std::iter::repeat_n(7, n), &mut calls);
+        assert_eq!(calls, vec![Call { chunk: 7, first: 0, count: MAX_CALL_COMMANDS }, Call { chunk: 7, first: MAX_CALL_COMMANDS, count: 3 }]);
+        calls_into(std::iter::repeat_n(7, MAX_CALL_COMMANDS as usize), &mut calls);
+        assert_eq!(calls.len(), 1);
     }
 
     #[test]
