@@ -4,11 +4,11 @@
 //! d:ax d:ay d:az` (a large fireball (0) or a wither skull (2) with no shooter). Replayed in record order, before the tick.
 
 use crate::common::*;
-use mc_core::entity::{ArrowEntity, CrystalEntity, Entity};
+use mc_core::entity::{ArrowEntity, CrystalEntity, Entity, MobKind};
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "nparrow" | "npcrystal" | "npproj" | "npkill") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "nparrow" | "npcrystal" | "npproj" | "npkill" | "npmob") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "nparrow" => {
@@ -32,6 +32,35 @@ pub fn apply(run: &mut Run, t: i32) {
                     c.place(x, y, z, yaw);
                     assert!(w.add_entity(Entity::Crystal(c)));
                 });
+            }
+            // a mob made by its entity id, not initialized (ScenarioNpdmg2: `npmob i:tick i:kind d:x d:y d:z f:yaw`)
+            "npmob" => {
+                let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
+                let w = &mut run.server.world;
+                let mut m = match kind {
+                    50 => w.new_animal(MobKind::Creeper, x, y, z),
+                    51 => w.new_animal(MobKind::Skeleton, x, y, z),
+                    52 => w.new_animal(MobKind::Spider, x, y, z),
+                    54 => w.new_animal(MobKind::Zombie, x, y, z),
+                    55 => w.new_animal(MobKind::Slime, x, y, z),
+                    58 => w.new_animal(MobKind::Enderman, x, y, z),
+                    62 => w.new_animal(MobKind::MagmaCube, x, y, z),
+                    64 => w.new_animal(MobKind::Wither, x, y, z),
+                    57 => w.new_animal(MobKind::ZombiePigman, x, y, z),
+                    59 => w.new_animal(MobKind::CaveSpider, x, y, z),
+                    60 => w.new_animal(MobKind::Silverfish, x, y, z),
+                    61 => w.new_animal(MobKind::Blaze, x, y, z),
+                    66 => w.new_animal(MobKind::Witch, x, y, z),
+                    97 => w.new_snow_golem(x, y, z),
+                    99 => w.new_iron_golem(x, y, z),
+                    k => panic!("placed entity {k} is not known"),
+                };
+                mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
+                // (`setEquipment(0, bow)`: a skeleton takes the bow's ranged attack goal)
+                if r.v(6).i() == 1 {
+                    mc_core::world::World::mob_set_equipment(&mut m, 0, Some(mc_core::item::ItemStack::new(261, 1, 0)));
+                }
+                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
             }
             "npkill" => {
                 // Entity.remove() between ticks: flagged dead; the world's pass drops it

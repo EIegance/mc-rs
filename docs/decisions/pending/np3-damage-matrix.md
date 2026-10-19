@@ -2,8 +2,11 @@
 
 What: the batch of docs/NOT_PORTED_PLAN.md section 5 (B1 + two B9 arrow sites). Reachability audit first (attacker x target from the
 vanilla selectors and damage sources), then one multi-case probe (`ScenarioNpdmg`, variant `npdmg`, suite `worldnpdmg`, 380 ticks, a
-stage over the shared stone floor) and one test (`oracle_npdmg`, replayed by `tests/stage/npdmg.rs`). The test is identical:
-`npdmg: 5638 packets in 380 ticks identical`.
+stage over the shared stone floor, a second player) and one test (`oracle_npdmg`, replayed by `tests/stage/npdmg.rs`). The test is
+identical: `npdmg: 11703 packets in 380 ticks identical`. A second probe, `ScenarioNpdmg2` (suite `worldnpdmg2`, test `oracle_npdmg2`),
+puts 16 sealed pens of two mobs each through their own AI (an iron golem against a skeleton, creeper, spider, cave spider, witch, pigman,
+silverfish, blaze, slime, magma cube, enderman, a bow skeleton and a wither; a snow golem against a blaze, a zombie, a skeleton): no port
+change was needed, `npdmg2: 12825 packets in 300 ticks identical` (31 mobs, 19 left alive).
 
 Ported (port + case in the probe, each branch run in the test):
 - lightning.rs:303 a bolt on an ender crystal: `takeFireDamage(5)` -> `EnderCrystalEntity.takeDamage` explodes it (tick 332).
@@ -40,4 +43,5 @@ Found on the way (not this batch): a wither wandering in a 5 x 5 chamber (first 
 heads for another side in the port (yaw +30 vs -30; the random target is the same draw, the chosen position differs: light /
 `getBlockPathWeight` of the chamber, or the pathfinder of a 0.9 x 4 mob). The probe removes the wither at 100. A flaming explosion
 (a ghast fireball) draws from an unseeded Random: the probe removes the fireball before it hits anything.
-Mutation: see the commit message / report.
+Mutation (Oracle VM, `tests/mutants/np3.py`, killer `oracle_npdmg`): 18 of 20 killed. The two survivors change the `looting` / `living`
+fields of the `Attacker` the skeleton's own thorns name (nothing reads them while the skeleton survives).
