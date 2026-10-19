@@ -24,10 +24,15 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## Tonight 2026-10-19 (user asleep; unattended rules; usage: 06:20-11:20 UTC window max 10 %, then 15 % max per window)
+1. **Finish the Vulkan API**: land VK-F + integration (VK-P, VK5, P8-1, VK-D), VK-A, VK6, VK9; VK7 (playable, running) -> integrate VK9 terrain + VK12 particles into the Vulkan frame; VK10 (indirect draws, octree) -> VK11 (GPU culling). Then N1 (instanced entities) by the MC_EMU_PROFILE numbers.
+2. **Server performance (user)**: Lithium, Phosphor, Krypton (github CaffeineMC/lithium, CaffeineMC/phosphor-fabric, 404Setup/KryptonReno). Port the ideas that fit the Rust server INTO THE CORE (not an extension), but only behaviour-preserving ones: every oracle golden must stay identical (hard rule 1); a behaviour-changing fix (e.g. Phosphor's light fixes) goes to the SL mod. Step 1: a research + slice plan (SP0, `docs/SERVER_PERF.md`), then slices.
+3. **NOT_PORTED clearing plan (user)**: many tiny items (e.g. golem damaging a mob) must stop costing one careful slice each: batch by area, Haiku for mechanical arms, one shared multi-case oracle probe per batch instead of one probe per item, triage script over docs/NOT_PORTED.md. Step 1: the plan (NP0, `docs/NOT_PORTED_PLAN.md`).
+
 ## Playtest 8 (2026-10-19, user, last night's build)
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
-| P8-1 | Bone meal makes no green sparkle particles (server sends event 2005, client has a handler: find the break) | S | Haiku | closed: not a bug (user 2026-10-19: it was a grass block, where the sparkles sit inside the block); regression test 1caf5cf2 lands with the next batch |
+| P8-1 | Bone meal makes no green sparkle particles (server sends event 2005, client has a handler: find the break) | S | Haiku | closed, test landed 0f511434 |
 
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
@@ -41,18 +46,22 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK4 | GL dispatch layer (GlApi, feature vulkan, ForwardApi) | M | Sonnet | landed d94e2f8a |
 | VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
 | VK8 | Terrain sink (GL byte-identical) | S | Sonnet | landed feba722b |
-| VK-F | FPS slider + smooth frame limiter (RTSS-style flat frame times; user 2026-10-19), launcher option, default smooth | S-M | Sonnet | done bba44946 (merged main), to land: 144 cap stddev 1.58 -> 0.05 ms, 1 % low 78 -> 139 fps; user decided 2026-10-19: default before_present (flattest), before_input stays selectable in the launcher |
+| VK-F | FPS slider + smooth frame limiter (RTSS-style flat frame times; user 2026-10-19), launcher option, default smooth | S-M | Sonnet | landed 0f511434 (default before_present, user) |
 | VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | after the Vulkan core (VK7) + VK-F |
 | VK4 | (see above) | | | done eafe3724, lands after VK8 |
-| VK5 | Vulkan device + frame loop in the client | M | Sonnet | running (from the VK4 branch) |
-| VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | running |
+| VK5 | Vulkan device + frame loop in the client | M | Sonnet | landed 0f511434 |
+| VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | landed 0f511434 |
 | VK-L2 | Client relight off the main thread (a chunk arrival costs ~3.6 ms: a 100-chunk burst hitches ~0.36 s); light from beyond the loaded edge | S-M | Sonnet | after VK-L lands |
 | SL | Server light-engine MOD (Starlight-style; fixes the stored / sent light: VK-L found the bug is server-side). A mod, off by default (changes spawning / grass / snow) | M | Sonnet | after item 3 M2 (mod runtime) |
-| VK6 | Fixed-function emulator core (GUI / HUD / title) + MC_EMU_PROFILE | M | Sonnet | running |
-| VK9 | Native terrain v1 (parallel to VK6/VK7 in render-vk/src/terrain) | M | Sonnet | running |
-| VK12 | Native particles (parallel, render-vk/src/particles) | M | Sonnet | running |
-| VK-P | Particle amounts | S | Haiku | done fb4d9009, landing |
-| VK-A | Allocation audit | S | Sonnet | running |
+| VK6 | Fixed-function emulator core (GUI / HUD / title) + MC_EMU_PROFILE | M | Sonnet | done; integrated a25687ee (VK6+VK9+VK12+VK-A), landing |
+| VK9 | Native terrain v1 (parallel to VK6/VK7 in render-vk/src/terrain) | M | Sonnet | done (terrain-only 1339/1098 fps vs GL 546/633); integrated, landing |
+| VK12 | Native particles (parallel, render-vk/src/particles) | M | Sonnet | done (0.000-0.030 % vs GL; CPU 0.109 vs 0.157 ms); integrated, landing |
+| VK-P | Particle amounts | S | Haiku | landed 0f511434 |
+| VK-A | Allocation audit | S | Sonnet | done (allocs/frame ~140 -> 3-4); integrated, landing |
+| VK7 | Emulator complete: Vulkan PLAYABLE (255 scenes validation 0/0; spin 748 vs GL 933 while terrain is emulated) | M | Sonnet | done e1fa50f4 |
+| VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | running |
+| VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | after VK7b |
+| VK11 | GPU-driven culling | M | Sonnet | after VK10 |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
