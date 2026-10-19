@@ -34,6 +34,12 @@ pub struct Device {
     instance: Arc<Instance>,
     raw: ash::Device,
     khr_dynamic_rendering: Option<ash::khr::dynamic_rendering::Device>,
+    /// `VK_EXT_extended_dynamic_state` (below Vulkan 1.3; with 1.3 the core commands are used): cull mode, depth test / write / compare,
+    /// primitive topology. The baseline tier requires it (D5).
+    eds1_ext: Option<ash::ext::extended_dynamic_state::Device>,
+    /// `VK_EXT_extended_dynamic_state3` with colour blend enable / equation and colour write mask enabled (the emulator then needs no
+    /// pipeline per blend function); `None` when the device lacks any of the three.
+    eds3_ext: Option<ash::ext::extended_dynamic_state3::Device>,
     swapchain: Option<ash::khr::swapchain::Device>,
     queue: vk::Queue,
     family: u32,
@@ -75,14 +81,32 @@ impl Device {
 
         let core13 = caps.api_version.at_least(1, 3) && instance.api_version() >= vk::API_VERSION_1_3;
         let use_khr = !core13;
+        let listed = unsafe { instance.raw().enumerate_device_extension_properties(pd) }.ctx("vkEnumerateDeviceExtensionProperties")?;
+        let has_ext = |name: &std::ffi::CStr| listed.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name));
         let mut extensions: Vec<*const std::ffi::c_char> = Vec::new();
         if use_khr {
             extensions.push(ash::khr::dynamic_rendering::NAME.as_ptr());
         }
+        // extended dynamic state 1: core in 1.3, else the extension (the baseline tier has one or the other)
+        let use_eds1_ext = !core13;
+        if use_eds1_ext {
+            if !has_ext(ash::ext::extended_dynamic_state::NAME) {
+                return Err(VkError::Missing("VK_EXT_extended_dynamic_state"));
+            }
+            extensions.push(ash::ext::extended_dynamic_state::NAME.as_ptr());
+        }
+        // extended dynamic state 3, only the parts the emulator uses (colour blend enable / equation, colour write mask)
+        let e3 = &caps.features.extended_dynamic_state3;
+        let use_eds3 = e3.extension
+            && e3.color_blend_enable
+            && e3.color_blend_equation
+            && e3.color_write_mask
+            && has_ext(ash::ext::extended_dynamic_state3::NAME);
+        if use_eds3 {
+            extensions.push(ash::ext::extended_dynamic_state3::NAME.as_ptr());
+        }
         if surface.is_some() {
-            let listed = unsafe { instance.raw().enumerate_device_extension_properties(pd) }
-                .ctx("vkEnumerateDeviceExtensionProperties")?;
-            if !listed.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == ash::khr::swapchain::NAME)) {
+            if !has_ext(ash::khr::swapchain::NAME) {
                 return Err(VkError::Missing("VK_KHR_swapchain"));
             }
             extensions.push(ash::khr::swapchain::NAME.as_ptr());
@@ -92,8 +116,19 @@ impl Device {
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&priorities)];
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
         let mut fdr = vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
+        let mut feds1 = vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT::default().extended_dynamic_state(true);
+        let mut feds3 = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
+            .extended_dynamic_state3_color_blend_enable(true)
+            .extended_dynamic_state3_color_blend_equation(true)
+            .extended_dynamic_state3_color_write_mask(true);
         let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&extensions);
         dci = if use_khr { dci.push_next(&mut fdr) } else { dci.push_next(&mut f13) };
+        if use_eds1_ext {
+            dci = dci.push_next(&mut feds1);
+        }
+        if use_eds3 {
+            dci = dci.push_next(&mut feds3);
+        }
         let raw = unsafe { instance.raw().create_device(pd, &dci, None) }.ctx("vkCreateDevice")?;
         let queue = unsafe { raw.get_device_queue(family, 0) };
         let allocator = Allocator::new(&AllocatorCreateDesc {
@@ -113,6 +148,8 @@ impl Device {
         };
         Ok(Arc::new(Device {
             khr_dynamic_rendering: use_khr.then(|| ash::khr::dynamic_rendering::Device::new(instance.raw(), &raw)),
+            eds1_ext: use_eds1_ext.then(|| ash::ext::extended_dynamic_state::Device::new(instance.raw(), &raw)),
+            eds3_ext: use_eds3.then(|| ash::ext::extended_dynamic_state3::Device::new(instance.raw(), &raw)),
             swapchain: surface.is_some().then(|| ash::khr::swapchain::Device::new(instance.raw(), &raw)),
             instance,
             raw,
@@ -156,6 +193,96 @@ impl Device {
 
     pub fn timestamp_period_ns(&self) -> f32 {
         self.timestamp_period_ns
+    }
+
+    /// True when colour blend enable / equation and colour write mask are dynamic (extended dynamic state 3).
+    pub fn has_dynamic_blend(&self) -> bool {
+        self.eds3_ext.is_some()
+    }
+
+    /// `vkCmdSetCullMode` (extended dynamic state 1, core or extension).
+    ///
+    /// # Safety
+    /// `cmd` must be recording; the bound pipeline has `CULL_MODE` dynamic.
+    pub unsafe fn cmd_set_cull_mode(&self, cmd: vk::CommandBuffer, mode: vk::CullModeFlags) {
+        match &self.eds1_ext {
+            Some(e) => unsafe { e.cmd_set_cull_mode(cmd, mode) },
+            None => unsafe { self.raw.cmd_set_cull_mode(cmd, mode) },
+        }
+    }
+
+    /// `vkCmdSetDepthTestEnable`.
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_cull_mode`] for `DEPTH_TEST_ENABLE`.
+    pub unsafe fn cmd_set_depth_test_enable(&self, cmd: vk::CommandBuffer, on: bool) {
+        match &self.eds1_ext {
+            Some(e) => unsafe { e.cmd_set_depth_test_enable(cmd, on) },
+            None => unsafe { self.raw.cmd_set_depth_test_enable(cmd, on) },
+        }
+    }
+
+    /// `vkCmdSetDepthWriteEnable`.
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_cull_mode`] for `DEPTH_WRITE_ENABLE`.
+    pub unsafe fn cmd_set_depth_write_enable(&self, cmd: vk::CommandBuffer, on: bool) {
+        match &self.eds1_ext {
+            Some(e) => unsafe { e.cmd_set_depth_write_enable(cmd, on) },
+            None => unsafe { self.raw.cmd_set_depth_write_enable(cmd, on) },
+        }
+    }
+
+    /// `vkCmdSetDepthCompareOp`.
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_cull_mode`] for `DEPTH_COMPARE_OP`.
+    pub unsafe fn cmd_set_depth_compare_op(&self, cmd: vk::CommandBuffer, op: vk::CompareOp) {
+        match &self.eds1_ext {
+            Some(e) => unsafe { e.cmd_set_depth_compare_op(cmd, op) },
+            None => unsafe { self.raw.cmd_set_depth_compare_op(cmd, op) },
+        }
+    }
+
+    /// `vkCmdSetPrimitiveTopology` (within the topology class of the pipeline's).
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_cull_mode`] for `PRIMITIVE_TOPOLOGY`.
+    pub unsafe fn cmd_set_primitive_topology(&self, cmd: vk::CommandBuffer, topology: vk::PrimitiveTopology) {
+        match &self.eds1_ext {
+            Some(e) => unsafe { e.cmd_set_primitive_topology(cmd, topology) },
+            None => unsafe { self.raw.cmd_set_primitive_topology(cmd, topology) },
+        }
+    }
+
+    /// `vkCmdSetColorBlendEnableEXT` for attachment 0 (needs [`Device::has_dynamic_blend`]).
+    ///
+    /// # Safety
+    /// `cmd` must be recording; the bound pipeline has `COLOR_BLEND_ENABLE_EXT` dynamic.
+    pub unsafe fn cmd_set_color_blend_enable(&self, cmd: vk::CommandBuffer, on: bool) {
+        if let Some(e) = &self.eds3_ext {
+            unsafe { e.cmd_set_color_blend_enable(cmd, 0, &[vk::Bool32::from(on)]) };
+        }
+    }
+
+    /// `vkCmdSetColorBlendEquationEXT` for attachment 0.
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_color_blend_enable`] for `COLOR_BLEND_EQUATION_EXT`.
+    pub unsafe fn cmd_set_color_blend_equation(&self, cmd: vk::CommandBuffer, eq: vk::ColorBlendEquationEXT) {
+        if let Some(e) = &self.eds3_ext {
+            unsafe { e.cmd_set_color_blend_equation(cmd, 0, &[eq]) };
+        }
+    }
+
+    /// `vkCmdSetColorWriteMaskEXT` for attachment 0.
+    ///
+    /// # Safety
+    /// As [`Device::cmd_set_color_blend_enable`] for `COLOR_WRITE_MASK_EXT`.
+    pub unsafe fn cmd_set_color_write_mask(&self, cmd: vk::CommandBuffer, mask: vk::ColorComponentFlags) {
+        if let Some(e) = &self.eds3_ext {
+            unsafe { e.cmd_set_color_write_mask(cmd, 0, &[mask]) };
+        }
     }
 
     /// `vkCmdBeginRendering` through the core or the KHR entry point.
