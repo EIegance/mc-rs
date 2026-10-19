@@ -246,12 +246,18 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
 
 /// The values the entity state implies now (what `update` calls would have stored).
 fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
+    let mut v = Vec::with_capacity(24);
+    current_into(e, &mut v);
+    v
+}
+
+/// `current` into a buffer the caller owns (cleared first): the tracker tick reuses one for every entity.
+fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
     use mc_core::entity::{Loot, MobKind as K};
     use SyncedValue::*;
     let b = e.base();
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
-    // (room for the values of any entity: the list grew by doubling for every entity in every tracker tick)
-    let mut v = Vec::with_capacity(24);
+    v.clear();
     v.push((0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5)));
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(l.potion_color)), (8, Byte(l.potion_ambient as i8)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
     let mob = |l: &mc_core::entity::LivingBase| [(11, Byte(l.custom_name_visible as i8)), (10, Str(l.custom_name.clone()))];
@@ -362,7 +368,6 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
         }
         _ => v.push((1, Short(300))),
     }
-    v
 }
 
 /// The modifiers a living entity's tracked attribute is sent with: the movement speed's (a baby zombie's boost, a player's
@@ -564,11 +569,13 @@ pub struct Tracked {
 pub struct EntityMap {
     pub(crate) entities: JavaHashMap<Option<Tracked>, i32>,
     view_distance: i32,
+    /// The `current` values of the entity being ticked, reused by every tracker tick (taken out while in use).
+    current_buf: Vec<(i32, SyncedValue)>,
 }
 
 impl EntityMap {
     pub fn new(view_distance: i32) -> Self {
-        Self { entities: JavaHashMap::new(), view_distance }
+        Self { entities: JavaHashMap::new(), view_distance, current_buf: Vec::new() }
     }
     /// The `HashSet` of tracked entities has been as large as `cap` buckets (its table never shrinks).
     pub fn set_table_size(&mut self, cap: usize) {
@@ -1495,6 +1502,8 @@ impl Net {
             Some(Entity::Minecart(m)) => std::mem::take(&mut m.synced_touched),
             _ => 0,
         };
+        // the buffer of `current` is the map's, taken out while this tick uses it (no early return below)
+        let mut cur = std::mem::take(&mut self.entity_map.current_buf);
         {
             let e = &world.entity_map[&eid];
             let t = self.tracked_mut(nid);
@@ -1505,7 +1514,8 @@ impl Net {
                     t.synced.update(0, SyncedValue::Byte(burning as i8 | rest), false);
                 }
             }
-            for (id, v) in current(e) {
+            current_into(e, &mut cur);
+            for (id, v) in cur.drain(..) {
                 t.synced.update(id, v, false);
             }
             if sneak_changed {
@@ -1580,6 +1590,7 @@ impl Net {
                 }
             }
         }
+        self.entity_map.current_buf = cur;
         let b = world.entity_map[&eid].base().clone();
         let e_pitch = pitch_of(&world.entity_map[&eid]);
         let head = head_yaw_of(&world.entity_map[&eid]);
@@ -1753,18 +1764,18 @@ impl Net {
             self.tracker_send_all(world, eid, nid, &p);
         }
         if is_living(&world.entity_map[&eid]) {
-            let living = living_of(&world.entity_map[&eid]).expect("a living entity").clone();
-            let entity = world.entity_map[&eid].clone();
             let taken = std::mem::take(&mut self.tracked_mut(nid).tracked_attrs);
-            let taken = match (&living.horse, taken.is_empty()) {
-                // the horse's changes since it was tracked (its initialize) are in the set, with the values it has now
-                (Some(h), false) => self.horse_changed(nid, &living, h),
-                _ => taken,
+            // read in place, no clone of the entity: nothing mutates it before these entries are built (the flags below come after)
+            let mut entries: Vec<AttrEntry> = {
+                let e = &world.entity_map[&eid];
+                let living = living_of(e).expect("a living entity");
+                let taken = match (&living.horse, taken.is_empty()) {
+                    // the horse's changes since it was tracked (its initialize) are in the set, with the values it has now
+                    (Some(h), false) => self.horse_changed(nid, living, h),
+                    _ => taken,
+                };
+                taken.iter().map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, living, e) }).collect()
             };
-            let mut entries: Vec<AttrEntry> = taken
-                .iter()
-                .map(|(n, base)| AttrEntry { id: js(n), baseValue: *base, modifiers: attr_modifiers(n, &living, &entity) })
-                .collect();
             // the movement speed changed since (a sprinting boost added or removed): with its modifiers
             let changed = match world.entity_map.get_mut(&eid) {
                 Some(Entity::Player(p)) if p.living.speed_dirty => {

@@ -67,6 +67,15 @@ def main(argv):
         if os.path.normcase(str(d.resolve())) in locked:
             print(f"[clean] keep {d.name}: locked (an agent is working in it)")
             continue
+        # 2026-10-19: a just-started agent's worktree can be unlocked for a moment and has no commits yet (looks merged):
+        # keep a worktree created in the last 3 hours whose branch tip lies on main's first-parent line (it never committed:
+        # a starting agent); a landed branch is merged with --no-ff, so its tip is only a merge's second parent
+        import time
+        tip = git("rev-parse", br).stdout.strip() if br else ""
+        if tip and time.time() - d.stat().st_ctime < 3 * 3600 \
+                and tip in git("rev-list", "--first-parent", "-n", "400", "main").stdout.split():
+            print(f"[clean] keep {d.name}: created less than 3 h ago with no commits of its own (a starting agent)")
+            continue
         if br and git("merge-base", "--is-ancestor", br, "main").returncode != 0:
             print(f"[clean] keep {d.name}: branch {br} is not merged into main")
             continue

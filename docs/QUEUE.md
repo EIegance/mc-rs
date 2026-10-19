@@ -68,7 +68,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | landed 01054c36: audit only, 18 D, 2 left (drops.rs:187 MovingBlock, explosion.rs:941) for a later probe |
 | NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | landed b9e0a6d2: 3 cleared (spider jockey 1 % panic, hopper cart window, enchant button), 9 D, 6 left |
 | NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | landed 48e9295d: 4 fixed (lightning on crystal, thorns on own shooter, wither damage arms), 16 D, 3 left; golems vs 14 mob kinds identical with no change |
-| SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | next free slots |
+| SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | SP1 landed 31f2aac5 (gain to measure with SPB); SPB running; SP2, SP3 next |
 | NP2b | Skeleton item pickup bypasses mob_set_equipment (silent divergence found by NP2, mobs.rs:2338) | S | Sonnet | todo |
 | N1b | Native part-matrix stack for entities (~7.6k GL matrix/state calls per frame left in the emulator) | M | Sonnet | todo (Vulkan) |
 | NP3b | Idle wither in a 5x5 chamber wanders to the other side in the port at tick 162, not in the original (NP3 lead; see np3-damage-matrix note) | S-M | Sonnet | todo |
