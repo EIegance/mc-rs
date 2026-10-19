@@ -9,9 +9,9 @@ import net.minecraft.util.math.MathHelper;
 
 /**
  * Variant "npdmg" (NP3, the damage matrix): the cases of the combat paths that stopped the port, in one run. The overworld, a
- * stone stage (air to 14 blocks above it), the night (15000), difficulty normal, mobGriefing off, no second player. The first
- * player ("probe") wears an iron chestplate with thorns VII (the roll always succeeds, damage 1 + nextInt(4)); {@code Item.random}
- * (233) and {@code EnchantmentHelper.RANDOM} (2331) are pinned; his health is set to 20 every 10 ticks when no blow was just
+ * stone stage (air to 14 blocks above it), the night (15000), difficulty normal (hard from 120), mobGriefing off, a second player
+ * 10 blocks south of the first (from 42). The first player ("probe") wears an iron chestplate with thorns VII (the roll always
+ * succeeds, damage 1 + nextInt(4)); {@code Item.random} (208) and {@code EnchantmentHelper.RANDOM} (2331) are pinned; his health is set to 20 every 10 ticks when no blow was just
  * taken.
  * <ul>
  * <li>10: a skeleton in a stone column one block wide (its chestplate has thorns VII); 12: a wither (summoned whole: no
@@ -35,10 +35,6 @@ import net.minecraft.util.math.MathHelper;
  */
 final class ScenarioNpdmg extends WitherBase {
     int skeleton = -1, skeleton2 = -1, wither = -1, crystal = -1, fireball = -1;
-
-    boolean secondPlayer() {
-        return false;
-    }
 
     static String hex(double v) {
         return Long.toHexString(Double.doubleToRawLongBits(v));
@@ -74,7 +70,8 @@ final class ScenarioNpdmg extends WitherBase {
     }
 
     void before(Ctx c) throws Exception {
-        standStill(c);
+        // both players stand still, Item.random is pinned (208), the second confirms its teleport at 41
+        start(c);
         int i = c.i;
         if (i == 1) {
             difficulty(c, 2);
@@ -82,9 +79,16 @@ final class ScenarioNpdmg extends WitherBase {
             c.lines.add("rule i:1 i:0");
             c.world.getData().setTimeOfDay(15000L);
             c.lines.add("wtime i:1 l:15000");
-            PotionUtil.pinItemRandom(c, 233);
             D197.pinEnchantRandom(c, 2331L);
         }
+        // the second player (joined at 40) 10 blocks south of the first: he hears the first one's thorns
+        if (i == 42) {
+            net.minecraft.entity.living.player.PlayerEntity p2 = ScenarioPvp.second(c);
+            p2.setPositionAndAngles(c.p.x, c.p.y, c.p.z + 10.0, 0.0F, 0.0F);
+            c.lines.add("p2at i:42 d:" + hex(p2.x) + " d:" + hex(p2.y) + " d:" + hex(p2.z) + " f:" + hexf(p2.yaw) + " f:" + hexf(p2.pitch));
+        }
+        // hard from 120: the thorns damage a player takes from himself (scaled with the difficulty for a mob, not for a player)
+        if (i == 120) difficulty(c, 3);
         if (i == 2) {
             px = MathHelper.floor(c.p.x);
             py = MathHelper.floor(c.p.y);
