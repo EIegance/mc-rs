@@ -310,6 +310,59 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")
                     .on_hover_text("Not vanilla (off = exactly the original): the fishing line leaves the tip of the rod as it is drawn - first person (any FOV, view bobbing, swing), third person (sneaking, riding, swing) and other players' rods - instead of vanilla's approximate place. Written to rust-graphics.txt (rod_fix=on|off); the default is off with the OpenGL renderer and on with the Vulkan one. Takes effect at the next start.");
+                // VK-F: the frame rate limit and the limiter that holds it
+                ui.horizontal(|ui| {
+                    let mut follow = self.settings.graphics.fps_limit.is_none();
+                    ui.checkbox(&mut follow, "Max FPS from the game")
+                        .on_hover_text("On: the frame rate limit follows the game's own Performance option (Max FPS: none, Balanced: 120, Power saver: 35); nothing is written. Off: the slider decides (fps_limit in rust-graphics.txt). Takes effect at the next start.");
+                    if follow {
+                        self.settings.graphics.fps_limit = None;
+                    } else {
+                        let mut notch = match self.settings.graphics.fps_limit {
+                            Some(0) => game::FPS_LIMIT_UNLIMITED_NOTCH,
+                            Some(n) => n.clamp(*game::FPS_LIMIT_RANGE.start(), *game::FPS_LIMIT_RANGE.end()),
+                            None => 120,
+                        };
+                        ui.add(egui::Slider::new(&mut notch, *game::FPS_LIMIT_RANGE.start()..=game::FPS_LIMIT_UNLIMITED_NOTCH).step_by(10.0).custom_formatter(|v, _| {
+                            if v as u32 >= game::FPS_LIMIT_UNLIMITED_NOTCH {
+                                "Unlimited".to_string()
+                            } else {
+                                format!("{} fps", v as u32)
+                            }
+                        }))
+                        .on_hover_text("10 to 260 frames per second, or Unlimited at the right end. With vsync on, a limit at or above the display's refresh rate does nothing. The background cap and the title screen's 35 still apply. Takes effect at the next start.");
+                        self.settings.graphics.fps_limit = Some(if notch >= game::FPS_LIMIT_UNLIMITED_NOTCH { 0 } else { notch });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Frame limiter");
+                    let g = &mut self.settings.graphics;
+                    egui::ComboBox::from_id_salt("frame_limiter")
+                        .selected_text(match g.frame_limiter {
+                            game::FrameLimiter::Smooth => "Smooth",
+                            game::FrameLimiter::Vanilla => "Vanilla",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut g.frame_limiter, game::FrameLimiter::Smooth, "Smooth (flat frame times)");
+                            ui.selectable_value(&mut g.frame_limiter, game::FrameLimiter::Vanilla, "Vanilla (Display.sync)");
+                        })
+                        .response
+                        .on_hover_text("Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter - a flat frame-time line, no pixel changes. Vanilla: the original's Thread.sleep sync (frame times wobble by several ms). frame_limiter in rust-graphics.txt. Takes effect at the next start.");
+                    ui.label("waits");
+                    egui::ComboBox::from_id_salt("limiter_point")
+                        .selected_text(match g.limiter_point {
+                            game::LimiterPoint::BeforeInput => "Before input",
+                            game::LimiterPoint::AfterPresent => "After present",
+                            game::LimiterPoint::BeforePresent => "Before present",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut g.limiter_point, game::LimiterPoint::BeforePresent, "Before present (flat frame times)");
+                            ui.selectable_value(&mut g.limiter_point, game::LimiterPoint::BeforeInput, "Before input (freshest input)");
+                            ui.selectable_value(&mut g.limiter_point, game::LimiterPoint::AfterPresent, "After present");
+                        })
+                        .response
+                        .on_hover_text("Where the smooth limiter waits. Before present (default): right before the buffer swap, so the swaps - what a frame-time graph shows - are evenly spaced, at the cost of input up to one frame older (RTSS's and NVIDIA's place). Before input: at the start of the frame, before the queued mouse and keyboard input is read, so the frame uses the freshest input; the frame starts are even but the swaps follow the drawing time. After present: right after the buffer swap. limiter_point in rust-graphics.txt. Takes effect at the next start.");
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");

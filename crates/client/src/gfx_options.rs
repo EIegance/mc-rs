@@ -11,6 +11,11 @@
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
 //!
+//! - `fps_limit` (VK-F): `10`..`1000` frames per second (the launcher's slider: 10 to 260 in steps of 10) or `unlimited`. Absent: the target comes
+//!   from the game's own Performance option (Max FPS: none, Balanced: 120, Power saver: 35).
+//! - `frame_limiter=smooth` (default) | `vanilla`: the limiter that holds the limit (`frame_limiter.rs`); `smooth` changes no pixel.
+//! - `limiter_point=before_present` (default) | `before_input` | `after_present`: where the smooth limiter waits.
+//!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
 
@@ -18,11 +23,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint};
+
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
 pub const BOOL_KEYS: [(&str, bool); 2] = [("particle_culling", true), ("rod_fix", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 3] = ["renderer", "particle_culling", "rod_fix"];
+const KNOWN_KEYS: [&str; 6] = ["renderer", "particle_culling", "rod_fix", "fps_limit", "frame_limiter", "limiter_point"];
 
 /// The parsed options, as read at start-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +40,24 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
+    /// `fps_limit` (VK-F): none when the key is absent (the game's Performance option decides).
+    pub fps_limit: Option<FpsLimit>,
+    /// `frame_limiter` (VK-F).
+    pub frame_limiter: LimiterKind,
+    /// `limiter_point` (VK-F).
+    pub limiter_point: LimiterPoint,
 }
 
 impl Default for GfxOptions {
     fn default() -> Self {
-        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl") }
+        Self {
+            renderer: "gl".into(),
+            particle_culling: true,
+            rod_fix: default_rod_fix("gl"),
+            fps_limit: None,
+            frame_limiter: LimiterKind::Smooth,
+            limiter_point: LimiterPoint::BeforePresent,
+        }
     }
 }
 
@@ -113,7 +133,30 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("rod_fix '{v}' is not on or off, using {}", if o.rod_fix { "on" } else { "off" })),
         }
     }
+    resolve_frame_limiter(&value, &mut o, warnings);
     o
+}
+
+/// The frame limiter keys (VK-F).
+fn resolve_frame_limiter(value: &dyn Fn(&str) -> Option<String>, o: &mut GfxOptions, warnings: &mut Vec<String>) {
+    if let Some(v) = value("fps_limit") {
+        match FpsLimit::parse(&v) {
+            Some(l) => o.fps_limit = Some(l),
+            None => warnings.push(format!("fps_limit '{v}' is not unlimited or a number from 10 to 1000, using the game's Performance option")),
+        }
+    }
+    if let Some(v) = value("frame_limiter") {
+        match LimiterKind::parse(&v) {
+            Some(k) => o.frame_limiter = k,
+            None => warnings.push(format!("frame_limiter '{v}' is not smooth or vanilla, using smooth")),
+        }
+    }
+    if let Some(v) = value("limiter_point") {
+        match LimiterPoint::parse(&v) {
+            Some(p) => o.limiter_point = p,
+            None => warnings.push(format!("limiter_point '{v}' is not before_present, before_input or after_present, using before_present")),
+        }
+    }
 }
 
 /// Reads the options from `path` (`None` or an unreadable file: no file) and the real environment.
@@ -287,6 +330,36 @@ mod tests {
         // (the other keys leave it alone)
         assert!(!options("particle_culling=off", &[]).0.rod_fix);
         assert!(options("rod_fix=on\nparticle_culling=off", &[]).0.rod_fix);
+    }
+
+    #[test]
+    fn the_frame_limiter_keys_default_to_smooth_before_present_and_no_limit() {
+        let o = options("", &[]).0;
+        assert_eq!((o.fps_limit, o.frame_limiter, o.limiter_point), (None, LimiterKind::Smooth, LimiterPoint::BeforePresent));
+    }
+
+    #[test]
+    fn the_frame_limiter_keys_parse() {
+        let (o, w) = options("fps_limit=144\nframe_limiter=vanilla\nlimiter_point=after_present\n", &[]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(o.fps_limit, Some(FpsLimit::Fps(144)));
+        assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
+        assert_eq!(options("fps_limit=Unlimited", &[]).0.fps_limit, Some(FpsLimit::Unlimited));
+        // the environment wins over the file
+        let (o, _) = options("fps_limit=60\nframe_limiter=smooth", &[("MC_GFX_FPS_LIMIT", "120"), ("MC_GFX_FRAME_LIMITER", "vanilla"), ("MC_GFX_LIMITER_POINT", "after_present")]);
+        assert_eq!(o.fps_limit, Some(FpsLimit::Fps(120)));
+        assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
+        // the other keys leave them alone
+        assert_eq!(options("rod_fix=on\nparticle_culling=off", &[]).0.fps_limit, None);
+    }
+
+    #[test]
+    fn a_bad_frame_limiter_value_warns_once_and_keeps_the_default() {
+        for (text, what) in [("fps_limit=fast", "fps_limit"), ("fps_limit=5", "fps_limit"), ("frame_limiter=rtss", "frame_limiter"), ("limiter_point=middle", "limiter_point")] {
+            let (o, w) = options(text, &[]);
+            assert_eq!(o, GfxOptions::default(), "{text}");
+            assert!(w.len() == 1 && w[0].contains(what), "{text}: {w:?}");
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ mod ctrl_sprint;
 mod instant_travel;
 mod entity_cull;
 mod uncapped;
+mod frame_limiter;
 mod debug_info;
 mod block_render_table;
 mod block_entity_render;
@@ -587,6 +588,17 @@ struct App {
     bg: bg_fps::BgFps,
     /// `--uncapped-fps` / `MC_UNCAPPED_FPS=1`: no vsync and no `Display.sync` (not vanilla, perf testing; `uncapped`).
     uncapped: bool,
+    /// VK-F: which limiter holds the frame rate (`frame_limiter` of the graphics options; vanilla's for a screenshot / scene run) and
+    /// where the smooth one waits (`limiter_point`).
+    limiter_kind: frame_limiter::Kind,
+    limiter_point: frame_limiter::Point,
+    /// The smooth limiter (absolute deadlines on a high-resolution timer).
+    limiter: frame_limiter::Limiter<frame_limiter::SysWaiter>,
+    /// The display's refresh rate in millihertz as last asked (the vsync rule of the smooth limiter), and the frames since.
+    refresh_mhz: Option<u32>,
+    refresh_age: u32,
+    /// `self.frames` at the last before-input wait: one wait per drawn frame, however often the loop wakes.
+    limiter_frame: u32,
     /// `Minecraft.paused` as `runGameLoop` last left it (D206): a pausing screen over a single player game. It is read before the
     /// next frame's `Timer.advance` (so it lags the screen by one frame, as vanilla).
     paused: bool,
@@ -1818,6 +1830,7 @@ impl App {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = std::time::Instant::now();
+        frame_log::count("#start_t_us", frame_limiter::micros_since_start());
         let pace = self.pace();
         let ticks = {
             let ctx = self.ctx.as_mut().unwrap();
@@ -1983,6 +1996,7 @@ impl App {
             ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
         }
         frame_log::count("#gpu_us", gpu_timer::end());
+        self.limiter_wait_before_present(pace);
         let g = self.gl.as_ref().unwrap();
         let swap_at = std::time::Instant::now();
         frame_log::span("swap", || {
@@ -1991,6 +2005,8 @@ impl App {
         // the GL call trace (feature gl-trace): the frame mark, right after the swap
         render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
+        // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
+        frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
         self.sync_frame_rate(pace);
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
         self.update_paused();
@@ -2019,21 +2035,80 @@ impl App {
             && !self.integrated.as_ref().is_some_and(|i| i.is_published())
     }
 
-    /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
-    /// (the title screen: 2, i.e. 35 frames per second): waits until a frame's time has passed since the last one.
-    /// With the background cap (`pace` `Cap`), the target is lowered to the cap; `Full` is the vanilla sync.
-    fn sync_frame_rate(&mut self, pace: bg_fps::Pace) {
+    /// The frame rate to hold now, or none: the `fps_limit` key (absent: `GameRenderer.getTargetFrameRate` of the Performance option - 200,
+    /// 120 for 1 (balanced), 35 for 2 (power saver), none for 0 - and the title screen's 35), for the smooth limiter the vsync rule
+    /// (`frame_limiter::effective_target`), then the background cap lowers it (`pace` `Cap`).
+    fn frame_target(&mut self, pace: bg_fps::Pace) -> Option<u32> {
+        if self.uncapped {
+            return bg_fps::BgFps::target_fps(pace, None);
+        }
         let title = self.stack.last().is_some_and(|s| s.is_title());
         let max = if title { 2 } else { self.ctx.as_ref().map_or(0, |c| c.options.fps_limit) };
-        // GameRenderer.getTargetFrameRate: 200, 120 for 1 (balanced), 35 for 2 (power saver)
         let vanilla = match max {
-            _ if self.uncapped => None,
             m if m <= 0 => None,
             1 => Some(120),
             2 => Some(35),
             _ => Some(200),
         };
-        let Some(fps) = bg_fps::BgFps::target_fps(pace, vanilla) else {
+        let mut user = match gfx_options::get().fps_limit {
+            None => vanilla,
+            // (the title screen keeps vanilla's 35 unless the limit is lower)
+            Some(l) if title => Some(l.target().map_or(35, |n| n.min(35))),
+            Some(l) => l.target(),
+        };
+        if self.limiter_kind == frame_limiter::Kind::Smooth && self.vsync && user.is_some() {
+            // (the monitor is asked every 240 frames: the query is not free)
+            if self.refresh_age.is_multiple_of(240) {
+                self.refresh_mhz = self.gl.as_ref().and_then(|g| g.window.current_monitor()).and_then(|m| m.refresh_rate_millihertz());
+            }
+            self.refresh_age = self.refresh_age.wrapping_add(1);
+            user = frame_limiter::effective_target(user, true, self.refresh_mhz);
+        }
+        bg_fps::BgFps::target_fps(pace, user)
+    }
+
+    /// The smooth limiter's wait at the start of a frame (`limiter_point` `before_input`), called when the loop is about to wait for
+    /// the next event: the window's queued input is read after the wait, so the frame that follows starts from fresh input.
+    fn limiter_wait_before_input(&mut self) {
+        if self.limiter_kind != frame_limiter::Kind::Smooth || self.limiter_point != frame_limiter::Point::BeforeInput {
+            return;
+        }
+        if self.gl.is_none() || self.ctx.is_none() || self.limiter_frame == self.frames {
+            return;
+        }
+        self.limiter_frame = self.frames;
+        let pace = self.pace();
+        let target = self.frame_target(pace);
+        self.limiter.pace(target);
+    }
+
+    /// The smooth limiter's wait right before the buffer swap (`limiter_point` `before_present`).
+    fn limiter_wait_before_present(&mut self, pace: bg_fps::Pace) {
+        if self.limiter_kind == frame_limiter::Kind::Smooth && self.limiter_point == frame_limiter::Point::BeforePresent {
+            let target = self.frame_target(pace);
+            self.limiter.pace(target);
+        }
+    }
+
+    /// `Minecraft.runGameLoop`'s `Display.sync(GameRenderer.getTargetFrameRate(max))` when `getMaxFramerate() > 0`
+    /// (the title screen: 2, i.e. 35 frames per second): waits until a frame's time has passed since the last one.
+    /// With the background cap (`pace` `Cap`), the target is lowered to the cap; `Full` is the vanilla sync. With the smooth limiter
+    /// (`frame_limiter.rs`) this is its wait for `after_present`; for `before_input` the wait is in `about_to_wait`, for `before_present` just
+    /// before the swap (`limiter_wait_before_present`).
+    fn sync_frame_rate(&mut self, pace: bg_fps::Pace) {
+        let target = self.frame_target(pace);
+        if self.limiter_kind == frame_limiter::Kind::Smooth {
+            match self.limiter_point {
+                frame_limiter::Point::AfterPresent => {
+                    self.limiter.pace(target);
+                }
+                // (a frame that ends with no limit drops the anchor; the wait itself is `limiter_wait_before_input` / `_before_present`)
+                _ if target.is_none() => self.limiter.reset(),
+                frame_limiter::Point::BeforeInput | frame_limiter::Point::BeforePresent => {}
+            }
+            return;
+        }
+        let Some(fps) = target else {
             self.last_sync = None;
             return;
         };
@@ -2843,6 +2918,7 @@ impl ApplicationHandler for App {
             self.frame(event_loop);
             return;
         }
+        self.limiter_wait_before_input();
         if let Some(g) = self.gl.as_ref() {
             g.window.request_redraw();
         }
@@ -2916,6 +2992,20 @@ fn main() {
     if uncapped {
         eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");
     }
+    {
+        let g = gfx_options::get();
+        if !oracle && g.frame_limiter == frame_limiter::Kind::Smooth {
+            eprintln!(
+                "[client] smooth frame limiter, waiting {} ({}; not vanilla; frame_limiter=vanilla in the graphics options turns it off)",
+                match g.limiter_point {
+                    frame_limiter::Point::BeforeInput => "before input",
+                    frame_limiter::Point::AfterPresent => "after present",
+                    frame_limiter::Point::BeforePresent => "before present",
+                },
+                frame_limiter::SysWaiter::new().method()
+            );
+        }
+    }
     let setup = skins::Setup {
         name: arg("--username").unwrap_or_else(|| "Player".into()),
         skin: arg("--skin").map(PathBuf::from),
@@ -2975,6 +3065,12 @@ fn main() {
         last_sync: None,
         bg,
         uncapped,
+        limiter_kind: if oracle { frame_limiter::Kind::Vanilla } else { gfx_options::get().frame_limiter },
+        limiter_point: gfx_options::get().limiter_point,
+        limiter: frame_limiter::Limiter::new(frame_limiter::SysWaiter::new()),
+        refresh_mhz: None,
+        refresh_age: 0,
+        limiter_frame: u32::MAX,
         paused: false,
         // (`--integrated` alone: the default mode, the single-player menu or `--open play:FOLDER` starts the world)
         integrated_open: arg("--integrated").filter(|v| !v.starts_with("--")).map(PathBuf::from),
