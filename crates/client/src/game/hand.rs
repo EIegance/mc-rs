@@ -320,6 +320,7 @@ impl Game {
     /// `GameRenderer.renderItemInHand(tickDelta)`: the depth cleared, the hand's own projection, the hurt tilt and the bobbing,
     /// the hand itself, then the screen effects.
     pub(super) fn render_item_in_hand(&mut self, ctx: &mut Ctx, partial: f32, fov: f32, far: f32) {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Hand);
         // (a viewed scene has no body: only the screen effects, and the hand of a `hand=` scene)
         if self.body.is_none() && self.world.is_some() {
             return;

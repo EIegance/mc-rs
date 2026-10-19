@@ -98,6 +98,38 @@ impl Mat4 {
         ])
     }
 
+    /// The inverse (cofactor expansion in double precision); `None` when the matrix is singular.
+    pub fn inverse(&self) -> Option<Mat4> {
+        let m: Vec<f64> = self.0.iter().map(|v| f64::from(*v)).collect();
+        let mut inv = [0.0f64; 16];
+        inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+        inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+        inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+        inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+        inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+        inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+        inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+        inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+        inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+        inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+        inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+        inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+        inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+        inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+        inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+        inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+        let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let d = 1.0 / det;
+        let mut out = [0.0f32; 16];
+        for (o, v) in out.iter_mut().zip(inv) {
+            *o = (v * d) as f32;
+        }
+        Some(Mat4(out))
+    }
+
     /// The point `(x, y, z, w)` through the matrix.
     pub fn transform(&self, p: [f32; 4]) -> [f32; 4] {
         let m = &self.0;
@@ -245,5 +277,17 @@ mod tests {
         let b = Mat4::scale(3.0, 3.0, 3.0);
         near(a.mul(&b).transform([1.0, 0.0, 0.0, 1.0]), [8.0, 0.0, 0.0, 1.0]);
         near(b.mul(&a).transform([1.0, 0.0, 0.0, 1.0]), [18.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn the_inverse_undoes_the_matrix_and_a_singular_one_has_none() {
+        let m = Mat4::translate(3.0, -2.0, 5.0).mul(&Mat4::rotate(37.0, 1.0, 2.0, 3.0)).mul(&Mat4::scale(2.0, 0.5, 4.0));
+        let id = m.mul(&m.inverse().unwrap());
+        for (i, v) in id.0.iter().enumerate() {
+            let want = if i % 5 == 0 { 1.0 } else { 0.0 };
+            assert!((v - want).abs() < 1e-5, "entry {i}: {v}");
+        }
+        assert!(Mat4::scale(1.0, 0.0, 1.0).inverse().is_none());
+        assert_eq!(Mat4::IDENTITY.inverse(), Some(Mat4::IDENTITY));
     }
 }

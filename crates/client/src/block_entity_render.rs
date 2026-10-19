@@ -116,6 +116,7 @@ impl Drawn {
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
+    let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     let mut drawn = Drawn::take();
     drawn.fill(v.chunks, v.has_sky);
     for &(x, y, z) in &drawn.out {

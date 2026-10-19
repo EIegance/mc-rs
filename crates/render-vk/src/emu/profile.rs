@@ -41,6 +41,10 @@ pub struct Totals {
     pub uploaded_bytes: u64,
     pub pass_breaks: u64,
     pub unsupported_calls: u64,
+    /// Display lists made static device meshes.
+    pub mesh_uploads: u64,
+    /// Recorded commands replayed by `glCallList(s)` (they are GL calls the game did not make one by one).
+    pub list_ops: u64,
 }
 
 pub struct Profile {
@@ -132,7 +136,7 @@ impl Profile {
         });
         let t = &self.totals;
         let mut s = format!(
-            "[emu-profile] {} frames: {:.3} ms/frame in the emulator, {:.0} calls, {:.0} draws, {:.0} pipeline binds, {:.0} texture binds, {:.0} uniform binds, {} uploads ({:.1} KiB/frame), {:.1} pass breaks/frame, {} pipelines built, {} unsupported calls, {} pipelines, {:.1} MiB rings\n",
+            "[emu-profile] {} frames: {:.3} ms/frame in the emulator, {:.0} calls, {:.0} draws, {:.0} pipeline binds, {:.0} texture binds, {:.0} uniform binds, {} uploads ({:.1} KiB/frame), {:.1} pass breaks/frame, {} pipelines built, {} unsupported calls, {} pipelines, {:.1} MiB rings, {} mesh uploads, {:.0} replayed list commands/frame\n",
             self.frames,
             sum.ns as f64 / 1e6 / n,
             sum.calls as f64 / n,
@@ -147,6 +151,8 @@ impl Profile {
             t.unsupported_calls,
             extra.pipelines,
             extra.ring_bytes as f64 / 1048576.0,
+            t.mesh_uploads,
+            t.list_ops as f64 / n,
         );
         s.push_str("[emu-profile]   subsystem        ms/frame   calls/frame  draws/frame  vertices/frame\n");
         for (tag, name) in TAG_NAMES.iter().enumerate() {

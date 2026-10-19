@@ -1,11 +1,14 @@
-// The uber shader of the fixed-function emulator (VK6): vertex colour (or the current colour) x texture unit 0 x texture unit 1 (the lightmap),
-// alpha test, fog linear / exp / exp2 (distance along the view axis, or radial from the eye). One pipeline layout for every draw:
-//   set 0: the uniform block (dynamic offset) - projection, modelview, the two texture matrices, fog parameters
+// The uber shader of the fixed-function emulator (VK6, completed in VK7): vertex colour (or the current colour), lit by the fixed-function
+// lighting model when GL_LIGHTING is on, x texture unit 0 (with its texture matrix and, for the end portal, glTexGen) x texture unit 1 (the
+// lightmap, through its texture matrix), alpha test, fog linear / exp / exp2 (distance along the view axis, or radial from the eye).
+// One pipeline layout for every draw:
+//   set 0: the uniform block (dynamic offset) - projection, modelview, the two texture matrices, fog, lighting, texgen planes
 //   set 1: texture unit 0 (image + sampler; a 1x1 white texture when GL_TEXTURE_2D is off)
 //   set 2: texture unit 1 (the same)
-// push constants: the current colour and texture coordinates, the flag word, the alpha reference.
+// push constants: the current colour, texture coordinates and normal, the flag word, the alpha reference.
 // Positions leave the vertex stage in GL clip space with z remapped to reverse-Z ((w - z) / 2: a nearer fragment is larger); the
 // viewport has a negative height, which flips y back to GL's orientation (build.rs writes the SPIR-V without naga's y flip).
+// The lighting and texgen code repeats `emu/lighting.rs` (`shade`, `TexGen`) line by line.
 
 struct Ub {
     proj: mat4x4<f32>,
@@ -15,12 +18,29 @@ struct Ub {
     fog_color: vec4<f32>,
     // start, end, density, 1 / (end - start)
     fog: vec4<f32>,
+    // the rows of the inverse of the modelview's 3x3 (the normal matrix); nrm0.w is the GL_RESCALE_NORMAL factor
+    nrm0: vec4<f32>,
+    nrm1: vec4<f32>,
+    nrm2: vec4<f32>,
+    // model ambient + the ambient of the lights that are on
+    lit_amb: vec4<f32>,
+    mat_amb: vec4<f32>,
+    mat_dif: vec4<f32>,
+    mat_emis: vec4<f32>,
+    // eye-space position (w = 0: a direction) and diffuse colour of lights 0 and 1 (diffuse zero when the light is off)
+    light0_pos: vec4<f32>,
+    light0_dif: vec4<f32>,
+    light1_pos: vec4<f32>,
+    light1_dif: vec4<f32>,
+    tg_obj: array<vec4<f32>, 4>,
+    tg_eye: array<vec4<f32>, 4>,
 }
 
 struct Pc {
     color: vec4<f32>,
     uv0: vec2<f32>,
     uv1: vec2<f32>,
+    normal: vec4<f32>,
     flags: u32,
     alpha_ref: f32,
 }
@@ -37,19 +57,82 @@ const FLAG_RADIAL: u32 = 4u;
 const FLAG_VERTEX_COLOR: u32 = 64u;
 const FLAG_VERTEX_UV0: u32 = 128u;
 const FLAG_VERTEX_UV1: u32 = 256u;
+const FLAG_VERTEX_NORMAL: u32 = 512u;
+const FLAG_LIGHTING: u32 = 1024u;
+const FLAG_CM_AMBIENT: u32 = 2048u;
+const FLAG_CM_DIFFUSE: u32 = 4096u;
+const FLAG_CM_EMISSION: u32 = 8192u;
+const FLAG_NORMALIZE: u32 = 16384u;
+const FLAG_RESCALE: u32 = 32768u;
+// bits 16..19: texgen on for S, T, R, Q; bits 20..23: eye-linear (else object-linear)
+const FLAG_TEXGEN: u32 = 65536u;
+const FLAG_TEXGEN_EYE: u32 = 1048576u;
+const FLAG_SOLID: u32 = 16777216u;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) uv0: vec2<f32>,
-    @location(2) uv1: vec2<f32>,
+    // (s, t, r, q) after the texture matrix: divided by q per fragment
+    @location(1) uv0: vec4<f32>,
+    @location(2) uv1: vec4<f32>,
     @location(3) fog_dist: f32,
 }
 
-fn project_uv(m: mat4x4<f32>, uv: vec2<f32>) -> vec2<f32> {
-    let t = m * vec4<f32>(uv, 0.0, 1.0);
-    let w = select(1.0, t.w, t.w != 0.0);
-    return t.xy / w;
+// the unit vector from the vertex to a light (a direction when w = 0)
+fn light_dir(pos: vec4<f32>, eye: vec4<f32>) -> vec3<f32> {
+    var v = pos.xyz;
+    if pos.w != 0.0 {
+        v = pos.xyz - eye.xyz;
+    }
+    let l = length(v);
+    if l > 0.0 {
+        v = v / l;
+    }
+    return v;
+}
+
+// fixed-function lighting of one vertex: emission + model ambient x ambient + the lights' ambient and diffuse; one side, no specular
+fn lit(base: vec4<f32>, n_obj: vec3<f32>, eye: vec4<f32>) -> vec4<f32> {
+    var n = ub.nrm0.xyz * n_obj.x + ub.nrm1.xyz * n_obj.y + ub.nrm2.xyz * n_obj.z;
+    if (pc.flags & FLAG_NORMALIZE) != 0u {
+        let l = length(n);
+        if l > 0.0 {
+            n = n / l;
+        }
+    } else if (pc.flags & FLAG_RESCALE) != 0u {
+        n = n * ub.nrm0.w;
+    }
+    var amb = ub.mat_amb;
+    if (pc.flags & FLAG_CM_AMBIENT) != 0u {
+        amb = base;
+    }
+    var dif = ub.mat_dif;
+    if (pc.flags & FLAG_CM_DIFFUSE) != 0u {
+        dif = base;
+    }
+    var emis = ub.mat_emis;
+    if (pc.flags & FLAG_CM_EMISSION) != 0u {
+        emis = base;
+    }
+    var c = emis.rgb + ub.lit_amb.rgb * amb.rgb;
+    c = c + max(dot(n, light_dir(ub.light0_pos, eye)), 0.0) * ub.light0_dif.rgb * dif.rgb;
+    c = c + max(dot(n, light_dir(ub.light1_pos, eye)), 0.0) * ub.light1_dif.rgb * dif.rgb;
+    return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(dif.a, 0.0, 1.0));
+}
+
+// glTexGen of unit 0: the coordinates that are generated come from a plane dotted with the object or the eye coordinates
+fn texgen(tc: vec4<f32>, obj: vec4<f32>, eye: vec4<f32>) -> vec4<f32> {
+    var r = tc;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        if (pc.flags & (FLAG_TEXGEN << i)) != 0u {
+            if (pc.flags & (FLAG_TEXGEN_EYE << i)) != 0u {
+                r[i] = dot(ub.tg_eye[i], eye);
+            } else {
+                r[i] = dot(ub.tg_obj[i], obj);
+            }
+        }
+    }
+    return r;
 }
 
 @vertex
@@ -61,14 +144,33 @@ fn vs_main(
     @location(4) light: vec2<i32>,
 ) -> VsOut {
     var o: VsOut;
-    let eye = ub.mv * vec4<f32>(pos, 1.0);
+    let obj = vec4<f32>(pos, 1.0);
+    let eye = ub.mv * obj;
     var clip = ub.proj * eye;
     clip.z = (clip.w - clip.z) * 0.5;
     o.pos = clip;
-    // (the normal is read so that the attribute is part of the interface; lighting is VK7)
-    o.color = select(pc.color, color, (pc.flags & FLAG_VERTEX_COLOR) != 0u) + normal * 0.0;
-    o.uv0 = project_uv(ub.tex0, select(pc.uv0, uv, (pc.flags & FLAG_VERTEX_UV0) != 0u));
-    o.uv1 = project_uv(ub.tex1, select(pc.uv1, vec2<f32>(light), (pc.flags & FLAG_VERTEX_UV1) != 0u));
+    var base = pc.color;
+    if (pc.flags & FLAG_VERTEX_COLOR) != 0u {
+        base = color;
+    }
+    if (pc.flags & FLAG_LIGHTING) != 0u {
+        var n = pc.normal.xyz;
+        if (pc.flags & FLAG_VERTEX_NORMAL) != 0u {
+            n = normal.xyz;
+        }
+        base = lit(base, n, eye);
+    }
+    o.color = base;
+    var st = pc.uv0;
+    if (pc.flags & FLAG_VERTEX_UV0) != 0u {
+        st = uv;
+    }
+    o.uv0 = ub.tex0 * texgen(vec4<f32>(st, 0.0, 1.0), obj, eye);
+    var lm = pc.uv1;
+    if (pc.flags & FLAG_VERTEX_UV1) != 0u {
+        lm = vec2<f32>(light);
+    }
+    o.uv1 = ub.tex1 * vec4<f32>(lm, 0.0, 1.0);
     o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
     return o;
 }
@@ -86,11 +188,19 @@ fn fog_factor(mode: u32, d: f32) -> f32 {
     return clamp(f, 0.0, 1.0);
 }
 
+fn project(t: vec4<f32>) -> vec2<f32> {
+    return t.xy / select(1.0, t.w, t.w != 0.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // the logic-op passes: plain white, written through the colour mask and blend of the pass
+    if (pc.flags & FLAG_SOLID) != 0u {
+        return vec4<f32>(1.0);
+    }
     var c = in.color;
-    c = c * textureSampleLevel(t0, s0, in.uv0, 0.0);
-    c = c * textureSampleLevel(t1, s1, in.uv1, 0.0);
+    c = c * textureSampleLevel(t0, s0, project(in.uv0), 0.0);
+    c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
     // alpha test (0: off or GL_ALWAYS)
     let af = (pc.flags >> 3u) & 7u;
     var keep = true;

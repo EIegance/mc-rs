@@ -895,53 +895,713 @@ fn the_frame_goes_on_after_a_read_with_the_depth_it_had() {
 }
 
 #[test]
-fn the_commands_of_a_display_list_draw_nothing_and_change_nothing() {
+fn a_display_list_is_recorded_and_played_back_as_a_static_mesh() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    unsafe {
+        // a model part: geometry only, no colour in the list
+        e.NewList(1, gl::COMPILE);
+        e.Translatef(2.0, 0.0, 0.0);
+        e.Begin(gl::QUADS);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 8.0, 0.0);
+        e.Vertex3f(0.0, 8.0, 0.0);
+        e.End();
+        e.EndList();
+    }
+    // nothing is drawn while compiling, and the state did not change
+    expect_px(&rig.read(), 4, 4, BLACK);
+    // the caller's colour tints the list; the translation inside it is played too
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    unsafe {
+        e.PushMatrix();
+        e.CallList(1);
+        e.PopMatrix();
+    }
+    let p = rig.read();
+    expect_px(&p, 4, 4, GREEN);
+    expect_px(&p, 1, 4, BLACK);
+    expect_px(&p, 7, 4, BLACK);
+    // the same list again, tinted red, further right
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    unsafe {
+        e.PushMatrix();
+        e.Translatef(2.0, 0.0, 0.0);
+        e.CallList(1);
+        e.PopMatrix();
+    }
+    let p = rig.read();
+    expect_px(&p, 7, 4, RED);
+    expect_px(&p, 3, 4, GREEN);
+    // the vertices are a device mesh now, and the CPU copy is gone
+    let (mesh, cpu) = rig.emu.run(|| 0, |i| (i.lists[&1].mesh.is_some(), i.lists[&1].data.len()));
+    assert!(mesh && cpu == 0, "mesh {mesh}, {cpu} bytes left on the CPU");
+    rig.end();
+    // and the next frame draws it from the mesh
+    rig.begin();
+    rig.setup_2d();
+    rig.color([0.0, 0.0, 1.0, 1.0]);
+    unsafe { e.CallList(1) };
+    expect_px(&rig.read(), 3, 4, BLUE);
+    assert_eq!(rig.emu.run(|| 0, |i| i.unsup.errors), 0);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn nested_lists_play_the_inner_lists_with_the_state_they_find() {
     let Some(rig) = Rig::new(8, 8) else { return };
     let e = &rig.emu;
     rig.begin();
     rig.setup_2d();
     unsafe {
         e.NewList(1, gl::COMPILE);
-        e.Color4f(1.0, 0.0, 0.0, 1.0);
-        e.Translatef(100.0, 0.0, 0.0);
-    }
-    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
-    unsafe {
+        e.Color4f(1.0, 1.0, 0.0, 1.0);
+        e.Begin(gl::QUADS);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 4.0, 0.0);
+        e.Vertex3f(0.0, 4.0, 0.0);
+        e.End();
         e.EndList();
-        // the list is not played yet (VK7): counted
+        e.NewList(2, gl::COMPILE);
         e.CallList(1);
+        e.Translatef(4.0, 4.0, 0.0);
+        e.Color4f(0.0, 0.0, 1.0, 1.0);
+        e.CallList(1);
+        e.EndList();
+        // the second list's inner list sets its own colour, so the outer colour does not matter
+        e.CallList(2);
     }
     let p = rig.read();
-    expect_px(&p, 4, 4, BLACK);
-    // the state inside the list never happened
-    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
-    expect_px(&rig.read(), 4, 4, WHITE);
-    assert_eq!(rig.unsupported("glCallList"), 1);
+    expect_px(&p, 2, 2, [255, 255, 0, 255]);
+    expect_px(&p, 6, 6, [255, 255, 0, 255]);
+    expect_px(&p, 6, 2, BLACK);
+    rig.end();
+    rig.finish();
+}
+
+fn light_up(rig: &Rig, ambient: f32, diffuse: f32, direction: [f32; 4]) {
+    let e = &rig.emu;
+    unsafe {
+        e.Enable(gl::LIGHTING);
+        e.Enable(gl::LIGHT0);
+        e.Enable(gl::COLOR_MATERIAL);
+        e.ColorMaterial(gl::FRONT_AND_BACK, gl::AMBIENT_AND_DIFFUSE);
+        e.Lightfv(gl::LIGHT0, gl::POSITION, direction.as_ptr());
+        e.Lightfv(gl::LIGHT0, gl::DIFFUSE, [diffuse, diffuse, diffuse, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0, gl::AMBIENT, [0.0, 0.0, 0.0, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0, gl::SPECULAR, [0.0, 0.0, 0.0, 1.0].as_ptr());
+        e.LightModelfv(gl::LIGHT_MODEL_AMBIENT, [ambient, ambient, ambient, 1.0].as_ptr());
+    }
+}
+
+fn lit_quad(rig: &Rig, normal: [f32; 3]) {
+    let e = &rig.emu;
+    unsafe {
+        e.Begin(gl::QUADS);
+        e.Normal3f(normal[0], normal[1], normal[2]);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 8.0, 0.0);
+        e.Vertex3f(0.0, 8.0, 0.0);
+        e.End();
+    }
+}
+
+#[test]
+fn lighting_shades_by_the_angle_to_the_light_with_colour_material() {
+    use render_vk::emu::lighting::{light_flags, shade, Lighting};
+    use render_vk::emu::matrix::Mat4;
+    let Some(rig) = Rig::new(8, 8) else { return };
+    rig.begin();
+    rig.setup_2d();
+    light_up(&rig, 0.4, 0.6, [0.0, 0.0, 1.0, 0.0]);
+    rig.color([1.0, 0.5, 0.25, 1.0]);
+    // facing the light: ambient + diffuse is the colour itself; facing away: the ambient only
+    lit_quad(&rig, [0.0, 0.0, 1.0]);
+    expect_px(&rig.read(), 4, 4, [255, 128, 64, 255]);
+    lit_quad(&rig, [0.0, 0.0, -1.0]);
+    expect_px(&rig.read(), 4, 4, [102, 51, 26, 255]);
+    // at 60 degrees: 0.4 + 0.6 * 0.5 = 0.7 of the colour (the normal is a unit vector; the rig's modelview is the identity)
+    lit_quad(&rig, [0.866, 0.0, 0.5]);
+    expect_px(&rig.read(), 4, 4, [178, 90, 45, 255]);
+    // the CPU reference the shader repeats gives the same
+    let mut l = Lighting { model_ambient: [0.4, 0.4, 0.4, 1.0], ..Lighting::default() };
+    let id = Mat4::IDENTITY;
+    l.set_light(0x4000, 0x1201, [0.6, 0.6, 0.6, 1.0], &id);
+    l.set_light(0x4000, 0x1200, [0.0, 0.0, 0.0, 1.0], &id);
+    l.set_light(0x4000, 0x1203, [0.0, 0.0, 1.0, 0.0], &id);
+    let u = l.uniform(1, &id);
+    let c = shade(&u, light_flags(true, l.tracks(), true, false, false), [1.0, 128.0 / 255.0, 64.0 / 255.0, 1.0], [109.0 / 127.0, 0.0, 63.0 / 127.0], [0.0; 4]);
+    assert!((c[0] * 255.0 - 178.0).abs() < 4.0, "{c:?}");
+    // with lighting off the colour is drawn as it is
+    unsafe { rig.emu.Disable(gl::LIGHTING) };
+    lit_quad(&rig, [0.0, 0.0, -1.0]);
+    expect_px(&rig.read(), 4, 4, [255, 128, 64, 255]);
     rig.end();
     rig.finish();
 }
 
 #[test]
-fn what_is_not_drawn_yet_is_counted_and_ignored() {
+fn the_normal_goes_through_the_modelview_and_normalize_or_rescale_undo_a_scale() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    light_up(&rig, 0.4, 0.6, [0.0, 0.0, 1.0, 0.0]);
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    unsafe {
+        // a uniform scale by 2 (the quad grows to the frame): the unit normal arrives at half length
+        e.Scalef(2.0, 2.0, 2.0);
+        e.Begin(gl::QUADS);
+        e.Normal3f(0.0, 0.0, 1.0);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 4.0, 0.0);
+        e.Vertex3f(0.0, 4.0, 0.0);
+        e.End();
+    }
+    // 0.4 + 0.6 * 0.5
+    expect_px(&rig.read(), 4, 4, [178, 178, 178, 255]);
+    unsafe {
+        e.Enable(gl::RESCALE_NORMAL);
+        e.Begin(gl::QUADS);
+        e.Normal3f(0.0, 0.0, 1.0);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 4.0, 0.0);
+        e.Vertex3f(0.0, 4.0, 0.0);
+        e.End();
+    }
+    expect_px(&rig.read(), 4, 4, WHITE);
+    // a light direction is rotated with the modelview of the glLight call: here a turn that makes the light shine from the side
+    unsafe {
+        e.Disable(gl::RESCALE_NORMAL);
+        e.Enable(gl::NORMALIZE);
+        e.LoadIdentity();
+        e.PushMatrix();
+        e.Rotatef(90.0, 0.0, 1.0, 0.0);
+        e.Lightfv(gl::LIGHT0, gl::POSITION, [0.0f32, 0.0, 1.0, 0.0].as_ptr());
+        e.PopMatrix();
+    }
+    // the light now points along +x in eye space: a face towards +z gets the ambient only
+    lit_quad(&rig, [0.0, 0.0, 1.0]);
+    expect_px(&rig.read(), 4, 4, [102, 102, 102, 255]);
+    lit_quad(&rig, [1.0, 0.0, 0.0]);
+    expect_px(&rig.read(), 4, 4, WHITE);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_model_part_list_with_normals_is_lit_at_each_call() {
     let Some(rig) = Rig::new(8, 8) else { return };
     let e = &rig.emu;
     rig.begin();
     rig.setup_2d();
     unsafe {
-        e.Enable(gl::LIGHTING);
-        e.LineWidth(2.0);
-        e.PolygonOffset(1.0, 1.0);
-        e.Begin(gl::LINES);
+        e.NewList(5, gl::COMPILE);
+        e.Begin(gl::QUADS);
+        e.Normal3f(0.0, 0.0, 1.0);
         e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 0.0, 0.0);
         e.Vertex3f(8.0, 8.0, 0.0);
+        e.Vertex3f(0.0, 8.0, 0.0);
         e.End();
+        e.EndList();
+    }
+    light_up(&rig, 0.4, 0.6, [0.0, 0.0, 1.0, 0.0]);
+    rig.color([0.5, 0.5, 1.0, 1.0]);
+    unsafe { e.CallList(5) };
+    expect_px(&rig.read(), 4, 4, [128, 128, 255, 255]);
+    // another light setting at the next call: the list's normal is lit again
+    light_up(&rig, 0.2, 0.0, [0.0, 0.0, 1.0, 0.0]);
+    unsafe { e.CallList(5) };
+    expect_px(&rig.read(), 4, 4, [26, 26, 51, 255]);
+    rig.end();
+    rig.finish();
+}
+
+fn gen_quad(rig: &Rig) {
+    let e = &rig.emu;
+    unsafe {
+        e.Begin(gl::QUADS);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 8.0, 0.0);
+        e.Vertex3f(0.0, 8.0, 0.0);
+        e.End();
+    }
+}
+
+#[test]
+fn texture_coordinate_generation_makes_the_coordinates_from_planes() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    // 2 x 2: bottom row red, green; top row blue, white
+    let px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &px);
+    unsafe {
+        e.Enable(gl::TEXTURE_2D);
+        e.TexGeni(gl::S, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+        e.TexGeni(gl::T, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+        e.TexGenfv(gl::S, gl::OBJECT_PLANE, [0.125f32, 0.0, 0.0, 0.0].as_ptr());
+        e.TexGenfv(gl::T, gl::OBJECT_PLANE, [0.0f32, 0.125, 0.0, 0.0].as_ptr());
+        e.Enable(gl::TEXTURE_GEN_S);
+        e.Enable(gl::TEXTURE_GEN_T);
+    }
+    gen_quad(&rig);
+    let p = rig.read();
+    expect_px(&p, 1, 1, RED);
+    expect_px(&p, 6, 1, GREEN);
+    expect_px(&p, 1, 6, BLUE);
+    expect_px(&p, 6, 6, WHITE);
+    // the texture matrix applies to the generated coordinates: shifted by half the texture
+    unsafe {
+        e.MatrixMode(gl::TEXTURE);
+        e.Translatef(0.5, 0.0, 0.0);
+        e.MatrixMode(gl::MODELVIEW);
+    }
+    gen_quad(&rig);
+    let p = rig.read();
+    expect_px(&p, 1, 1, GREEN);
+    expect_px(&p, 1, 6, WHITE);
+    // generation off: the coordinates come from the vertices again (none set: the current (0, 0), the red texel)
+    unsafe {
+        e.Disable(gl::TEXTURE_GEN_S);
+        e.Disable(gl::TEXTURE_GEN_T);
+        e.MatrixMode(gl::TEXTURE);
+        e.LoadIdentity();
+        e.MatrixMode(gl::MODELVIEW);
+        e.TexCoord2f(0.9, 0.9);
+    }
+    gen_quad(&rig);
+    expect_px(&rig.read(), 3, 3, WHITE);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn eye_linear_generation_uses_the_eye_coordinates_and_the_plane_of_the_call() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    let px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &px);
+    unsafe {
+        e.Enable(gl::TEXTURE_2D);
+        // the plane is given with the identity modelview ...
+        e.TexGeni(gl::S, gl::TEXTURE_GEN_MODE, gl::EYE_LINEAR as i32);
+        e.TexGeni(gl::T, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+        e.TexGenfv(gl::S, gl::EYE_PLANE, [0.125f32, 0.0, 0.0, 0.0].as_ptr());
+        e.TexGenfv(gl::T, gl::OBJECT_PLANE, [0.0f32, 0.125, 0.0, 0.0].as_ptr());
+        e.Enable(gl::TEXTURE_GEN_S);
+        e.Enable(gl::TEXTURE_GEN_T);
+        // ... and the world then moves by 4 to the left: the eye x of the vertex at object x is x - 4, so s = (x - 4) / 8
+        e.Translatef(-4.0, 0.0, 0.0);
+        e.Begin(gl::QUADS);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(12.0, 0.0, 0.0);
+        e.Vertex3f(12.0, 8.0, 0.0);
+        e.Vertex3f(4.0, 8.0, 0.0);
+        e.End();
+    }
+    // (the quad is at eye x 0..8: s runs 0..1 over the frame, t from the object y)
+    let p = rig.read();
+    expect_px(&p, 1, 1, RED);
+    expect_px(&p, 6, 1, GREEN);
+    expect_px(&p, 1, 6, BLUE);
+    // an eye plane given under another modelview is stored through that modelview's inverse: given under a move by -4, it reads
+    // s = (x_eye + 4) / 8 ... of the eye space it was given in, that is x_eye / 8 + 0.5 now
+    unsafe {
+        e.LoadIdentity();
+        e.Translatef(-4.0, 0.0, 0.0);
+        e.TexGenfv(gl::S, gl::EYE_PLANE, [0.125f32, 0.0, 0.0, 0.0].as_ptr());
+        e.LoadIdentity();
+    }
+    gen_quad(&rig);
+    let p = rig.read();
+    expect_px(&p, 1, 1, GREEN);
+    expect_px(&p, 6, 1, GREEN);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_polygon_offset_pulls_a_coplanar_polygon_in_front_and_pushes_it_back() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    unsafe {
+        e.Enable(gl::DEPTH_TEST);
+        e.DepthFunc(gl::LESS);
+    }
+    rig.color(RED_F);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    // the same plane again: GL_LESS rejects it
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    expect_px(&rig.read(), 4, 4, RED);
+    unsafe {
+        e.Enable(gl::POLYGON_OFFSET_FILL);
+        // pushed back: still rejected
+        e.PolygonOffset(1.0, 1.0);
+    }
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    expect_px(&rig.read(), 4, 4, RED);
+    // pulled forward (the damage overlay's -3, -3): wins
+    unsafe { e.PolygonOffset(-3.0, -3.0) };
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    expect_px(&rig.read(), 4, 4, GREEN);
+    // and off again: no offset
+    unsafe {
+        e.Disable(gl::POLYGON_OFFSET_FILL);
+        e.ClearDepth(1.0);
+        e.Clear(gl::DEPTH_BUFFER_BIT);
+    }
+    rig.color(RED_F);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    rig.color([0.0, 0.0, 1.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    expect_px(&rig.read(), 4, 4, RED);
+    rig.end();
+    rig.finish();
+}
+
+const RED_F: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+#[test]
+fn lines_are_quads_of_the_line_width() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    rig.color(RED_F);
+    unsafe {
+        e.LineWidth(2.0);
+        e.Begin(gl::LINES);
+        e.Vertex3f(0.0, 4.0, 0.0);
+        e.Vertex3f(8.0, 4.0, 0.0);
+        e.End();
+    }
+    let p = rig.read();
+    // 2 px wide around y = 4: rows 3 and 4 (GL rows count from the bottom)
+    for x in [0, 3, 7] {
+        expect_px(&p, x, 3, RED);
+        expect_px(&p, x, 4, RED);
+        expect_px(&p, x, 2, BLACK);
+        expect_px(&p, x, 5, BLACK);
+    }
+    // a loop of a box: 4 segments
+    unsafe {
+        e.LineWidth(1.0);
+        e.Color4f(0.0, 1.0, 0.0, 1.0);
+        e.Begin(gl::LINE_LOOP);
+        e.Vertex3f(1.5, 1.5, 0.0);
+        e.Vertex3f(6.5, 1.5, 0.0);
+        e.Vertex3f(6.5, 6.5, 0.0);
+        e.Vertex3f(1.5, 6.5, 0.0);
+        e.End();
+    }
+    let p = rig.read();
+    expect_px(&p, 4, 1, GREEN);
+    expect_px(&p, 4, 6, GREEN);
+    expect_px(&p, 1, 4, GREEN);
+    expect_px(&p, 6, 4, GREEN);
+    expect_px(&p, 4, 5, BLACK);
+    assert_eq!(rig.unsupported("a line or point primitive"), 0);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_line_is_not_culled_whichever_way_it_runs() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    rig.color(RED_F);
+    unsafe {
+        e.Enable(gl::CULL_FACE);
+        e.LineWidth(2.0);
+        for (a, b) in [([0.0, 2.0], [8.0, 2.0]), ([8.0, 6.0], [0.0, 6.0])] {
+            e.Begin(gl::LINES);
+            e.Vertex3f(a[0], a[1], 0.0);
+            e.Vertex3f(b[0], b[1], 0.0);
+            e.End();
+        }
+    }
+    let p = rig.read();
+    expect_px(&p, 4, 2, RED);
+    expect_px(&p, 4, 6, RED);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn or_reverse_inverts_the_channels_that_are_off_and_sets_the_ones_that_are_on() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    // the frame holds (51, 102, 153)
+    rig.color([0.2, 0.4, 0.6, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe {
+        // the text field's selection: colour (0, 0, 255, 255) clamps to blue + alpha, no texture
+        e.Color4f(0.0, 0.0, 255.0, 255.0);
+        e.Enable(gl::COLOR_LOGIC_OP);
+        e.LogicOp(gl::OR_REVERSE);
+    }
+    rig.quad(2.0, 2.0, 6.0, 6.0, 0.0);
+    unsafe { e.Disable(gl::COLOR_LOGIC_OP) };
+    let p = rig.read();
+    expect_px(&p, 4, 4, [204, 153, 255, 255]);
+    expect_px(&p, 1, 1, [51, 102, 153, 255]);
+    assert_eq!(rig.unsupported("glLogicOp other than GL_OR_REVERSE and GL_COPY"), 0);
+    // the same rectangle again inverts the red and green back
+    unsafe {
+        e.Enable(gl::COLOR_LOGIC_OP);
+    }
+    rig.quad(2.0, 2.0, 6.0, 6.0, 0.0);
+    unsafe { e.Disable(gl::COLOR_LOGIC_OP) };
+    expect_px(&rig.read(), 4, 4, [51, 102, 255, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn or_reverse_sets_green_and_alpha_off_channels_invert() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    rig.color([0.2, 0.4, 0.6, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe {
+        e.Color4f(0.0, 1.0, 0.0, 1.0);
+        e.Enable(gl::COLOR_LOGIC_OP);
+        e.LogicOp(gl::OR_REVERSE);
+    }
+    rig.quad(2.0, 2.0, 6.0, 6.0, 0.0);
+    unsafe { e.Disable(gl::COLOR_LOGIC_OP) };
+    // red and blue invert, green and alpha are set
+    expect_px(&rig.read(), 4, 4, [204, 255, 102, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn two_lights_add_up_each_with_its_own_direction_and_diffuse() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    light_up(&rig, 0.0, 0.3, [0.0, 0.0, 1.0, 0.0]);
+    unsafe {
+        e.Enable(gl::LIGHT0 + 1);
+        e.Lightfv(gl::LIGHT0 + 1, gl::POSITION, [1.0f32, 0.0, 0.0, 0.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::DIFFUSE, [0.5f32, 0.5, 0.5, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::AMBIENT, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+    }
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    // facing +z: only light 0 (0.3); facing +x: only light 1 (0.5); in between: both
+    lit_quad(&rig, [0.0, 0.0, 1.0]);
+    expect_px(&rig.read(), 4, 4, [77, 77, 77, 255]);
+    lit_quad(&rig, [1.0, 0.0, 0.0]);
+    expect_px(&rig.read(), 4, 4, [128, 128, 128, 255]);
+    lit_quad(&rig, [0.7, 0.0, 0.7]);
+    let v = 0.3 * (89.0 / 127.0) + 0.5 * (89.0 / 127.0);
+    expect_px(&rig.read(), 4, 4, [(v * 255.0) as u8, (v * 255.0) as u8, (v * 255.0) as u8, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn copying_the_framebuffer_into_a_texture_keeps_the_picture_the_right_way_up() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    // the lower left 4 x 4: left half red, right half green; the top row of it blue
+    rig.color(RED_F);
+    rig.quad(0.0, 0.0, 2.0, 4.0, 0.0);
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    rig.quad(2.0, 0.0, 4.0, 4.0, 0.0);
+    rig.color([0.0, 0.0, 1.0, 1.0]);
+    rig.quad(0.0, 3.0, 4.0, 4.0, 0.0);
+    let zero = vec![0u8; 4 * 4 * 4];
+    let tex = texture(e, 4, 4, gl::RGBA, gl::UNSIGNED_BYTE, &zero);
+    unsafe {
+        e.Enable(gl::TEXTURE_2D);
+        e.BindTexture(gl::TEXTURE_2D, tex);
+        e.CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+    }
+    // wipe the frame and draw the texture over the upper right quarter: the same 4 x 4 picture, upright
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    unsafe {
+        e.ClearColor(0.0, 0.0, 0.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT);
+    }
+    textured_quad(e, 4.0, 4.0, 8.0, 8.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 4, 4, RED);
+    expect_px(&p, 5, 5, RED);
+    expect_px(&p, 6, 4, GREEN);
+    expect_px(&p, 7, 6, GREEN);
+    expect_px(&p, 5, 7, BLUE);
+    expect_px(&p, 6, 7, BLUE);
+    expect_px(&p, 2, 2, BLACK);
+    // a copy that hangs over the edge writes the part that is inside
+    unsafe { e.CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 6, 6, 4, 4) };
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_copy_in_the_middle_of_a_frame_leaves_the_depth_and_the_picture_for_the_draws_after_it() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    unsafe {
+        e.Enable(gl::DEPTH_TEST);
+        e.DepthFunc(gl::LESS);
+    }
+    rig.color(RED_F);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    let zero = vec![0u8; 8 * 8 * 4];
+    let tex = texture(&rig.emu, 8, 8, gl::RGBA, gl::UNSIGNED_BYTE, &zero);
+    unsafe { e.CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 0, 0, 8, 8) };
+    // the red quad is still there, and its depth: a farther green quad does not show
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, -5.0);
+    expect_px(&rig.read(), 4, 4, RED);
+    // the texture holds the red picture
+    unsafe {
+        e.ClearColor(0.0, 0.0, 0.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Enable(gl::TEXTURE_2D);
+        e.BindTexture(gl::TEXTURE_2D, tex);
+    }
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+    expect_px(&rig.read(), 4, 4, RED);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn flat_shading_gives_a_quad_the_colour_of_its_last_vertex() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    let gradient = |rig: &Rig| {
+        let e = &rig.emu;
+        unsafe {
+            e.Begin(gl::QUADS);
+            e.Color4f(1.0, 0.0, 0.0, 1.0);
+            e.Vertex3f(0.0, 0.0, 0.0);
+            e.Color4f(0.0, 1.0, 0.0, 1.0);
+            e.Vertex3f(8.0, 0.0, 0.0);
+            e.Color4f(0.0, 0.0, 1.0, 1.0);
+            e.Vertex3f(8.0, 8.0, 0.0);
+            e.Color4f(1.0, 1.0, 0.0, 1.0);
+            e.Vertex3f(0.0, 8.0, 0.0);
+            e.End();
+        }
+    };
+    unsafe { e.ShadeModel(gl::FLAT) };
+    gradient(&rig);
+    let p = rig.read();
+    for (x, y) in [(1, 1), (6, 1), (6, 6), (1, 6), (4, 4)] {
+        expect_px(&p, x, y, [255, 255, 0, 255]);
+    }
+    // smooth shading blends them
+    unsafe { e.ShadeModel(gl::SMOOTH) };
+    gradient(&rig);
+    let p = rig.read();
+    assert!(p.at(1, 1)[0] > 150 && p.at(6, 1)[1] > 150, "{:?} {:?}", p.at(1, 1), p.at(6, 1));
+    assert_ne!(p.at(1, 1), p.at(6, 6));
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_list_replayed_under_a_new_viewport_and_with_a_deleted_list_in_between_keeps_working() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    rig.color([0.0, 1.0, 0.0, 1.0]);
+    unsafe {
+        e.NewList(3, gl::COMPILE);
+        e.Begin(gl::QUADS);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 0.0, 0.0);
+        e.Vertex3f(8.0, 8.0, 0.0);
+        e.Vertex3f(0.0, 8.0, 0.0);
+        e.End();
+        e.EndList();
+        e.CallList(3);
+    }
+    expect_px(&rig.read(), 4, 4, GREEN);
+    unsafe {
+        // the list is replaced while the first copy of its mesh may still be in flight
+        e.NewList(3, gl::COMPILE);
+        e.Begin(gl::QUADS);
+        e.Vertex3f(0.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 0.0, 0.0);
+        e.Vertex3f(4.0, 4.0, 0.0);
+        e.Vertex3f(0.0, 4.0, 0.0);
+        e.End();
+        e.EndList();
+        e.ClearColor(0.0, 0.0, 0.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT);
+        e.CallList(3);
+    }
+    let p = rig.read();
+    expect_px(&p, 2, 2, GREEN);
+    expect_px(&p, 6, 6, BLACK);
+    unsafe { e.DeleteLists(3, 1) };
+    rig.end();
+    // a frame later the deleted list does nothing and the frames in flight are done with the old meshes
+    for _ in 0..4 {
+        rig.begin();
+        rig.setup_2d();
+        unsafe { e.CallList(3) };
+        expect_px(&rig.read(), 2, 2, BLACK);
+        rig.end();
+    }
+    rig.finish();
+}
+
+#[test]
+fn what_is_still_not_drawn_is_counted_and_ignored() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    unsafe {
+        e.Enable(gl::STENCIL_TEST);
+        e.BeginQuery(0x8914, 1);
+        e.TexGeni(gl::S, gl::TEXTURE_GEN_MODE, 0x2402);
     }
     rig.color([0.0, 1.0, 0.0, 1.0]);
     rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
     expect_px(&rig.read(), 4, 4, GREEN);
-    assert_eq!(rig.unsupported("glLineWidth"), 1);
-    assert_eq!(rig.unsupported("a line or point primitive"), 1);
-    assert_eq!(rig.unsupported("glEnable(GL_LIGHTING)"), 1);
+    assert_eq!(rig.unsupported("glEnable(GL_STENCIL_TEST)"), 1);
+    assert_eq!(rig.unsupported("glBeginQuery"), 1);
+    assert_eq!(rig.unsupported("a glTexGen mode other than GL_EYE_LINEAR and GL_OBJECT_LINEAR"), 1);
     rig.end();
     rig.finish();
 }

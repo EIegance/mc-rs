@@ -172,5 +172,53 @@ pub const RENDERER: u32 = 0x1F01;
 pub const VERSION: u32 = 0x1F02;
 pub const EXTENSIONS: u32 = 0x1F03;
 
+// lighting and materials
+pub const AMBIENT: u32 = 0x1200;
+pub const DIFFUSE: u32 = 0x1201;
+pub const SPECULAR: u32 = 0x1202;
+pub const POSITION: u32 = 0x1203;
+pub const SPOT_DIRECTION: u32 = 0x1204;
+pub const SPOT_EXPONENT: u32 = 0x1205;
+pub const SPOT_CUTOFF: u32 = 0x1206;
+pub const CONSTANT_ATTENUATION: u32 = 0x1207;
+pub const LINEAR_ATTENUATION: u32 = 0x1208;
+pub const QUADRATIC_ATTENUATION: u32 = 0x1209;
+pub const EMISSION: u32 = 0x1600;
+pub const SHININESS: u32 = 0x1601;
+pub const AMBIENT_AND_DIFFUSE: u32 = 0x1602;
+pub const LIGHT_MODEL_LOCAL_VIEWER: u32 = 0x0B51;
+pub const LIGHT_MODEL_TWO_SIDE: u32 = 0x0B52;
+pub const LIGHT_MODEL_AMBIENT: u32 = 0x0B53;
+pub const SHADE_MODEL: u32 = 0x0B54;
+pub const COLOR_MATERIAL_FACE: u32 = 0x0B55;
+pub const COLOR_MATERIAL_PARAMETER: u32 = 0x0B56;
+
+// texture coordinate generation
+pub const S: u32 = 0x2000;
+pub const T: u32 = 0x2001;
+pub const R: u32 = 0x2002;
+pub const Q: u32 = 0x2003;
+pub const TEXTURE_GEN_MODE: u32 = 0x2500;
+pub const OBJECT_PLANE: u32 = 0x2501;
+pub const EYE_PLANE: u32 = 0x2502;
+pub const EYE_LINEAR: u32 = 0x2400;
+pub const OBJECT_LINEAR: u32 = 0x2401;
+pub const SPHERE_MAP: u32 = 0x2402;
+
+// logic ops, polygon offset, lines
+pub const LOGIC_OP_MODE: u32 = 0x0BF0;
+pub const CLEAR: u32 = 0x1500;
+pub const COPY: u32 = 0x1503;
+pub const INVERT: u32 = 0x150A;
+pub const OR_REVERSE: u32 = 0x150B;
+pub const POLYGON_OFFSET_FACTOR: u32 = 0x8038;
+pub const POLYGON_OFFSET_UNITS: u32 = 0x2A00;
+pub const LINE_WIDTH: u32 = 0x0B21;
+
+// glCallLists element types
+pub const TWO_BYTES: u32 = 0x1407;
+pub const THREE_BYTES: u32 = 0x1408;
+pub const FOUR_BYTES: u32 = 0x1409;
+
 pub const TRUE: u8 = 1;
 pub const FALSE: u8 = 0;
