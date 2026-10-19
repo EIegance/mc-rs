@@ -60,8 +60,11 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-A | Allocation audit | S | Sonnet | landed 40adecee |
 | VK7 | Emulator complete: Vulkan PLAYABLE (255 scenes validation 0/0; spin 748 vs GL 933 while terrain is emulated) | M | Sonnet | landed e8cb628e (with VK7b) |
 | VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | landed e8cb628e: Vulkan 1294/967 fps vs GL 764/636 (spin/fly); emulator 0.21 ms/frame |
-| VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | running |
-| VK11 | GPU-driven culling | M | Sonnet | after VK10 |
+| VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | landed 8ffe8e3b (dense scene 1.74 -> 0.76 ms; view 16 Vulkan 2.3x GL) |
+| VK11 | GPU-driven culling | M | Sonnet | landed 92ba73cd (view 16: Vulkan 1224/941 vs GL 640/533; terrain CPU /3) |
+| N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | running |
+| SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | running |
+| NP0 | Not-ported clearing plan -> docs/NOT_PORTED_PLAN.md + triage script | M | Sonnet | running |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
