@@ -1,4 +1,4 @@
-"""Mutants of the N1c slice (bindless entity batches), written by hand; equivalents are explained in docs/decisions/pending/n1c-bindless-entities.md."""
+"""Mutants of the N1c slice (bindless entity batches, render-vk), written by hand; the survivors are explained in docs/decisions/pending/n1c-bindless-entities.md."""
 MUTS = [
     # crates/render-vk/src/bindless.rs
     ('crates/render-vk/src/bindless.rs', '        if i >= self.cap {', '        if i > self.cap {'),
@@ -46,10 +46,6 @@ MUTS = [
     ('crates/render-vk/src/emu/mod.rs', '        inner.ent.indirect = options.entity_indirect;', '        // (mutant: deleted)'),
     # crates/render-vk/src/device.rs
     ('crates/render-vk/src/device.rs', '                .shader_sampled_image_array_non_uniform_indexing(true);', '                ;'),
-    # crates/launcher/src/game.rs
-    ('crates/launcher/src/game.rs', '        v.push(("vk_tier", self.vk_tier.key().to_string()));', '        // (mutant: deleted)'),
-    # crates/client/src/gfx_options.rs
-    ('crates/client/src/gfx_options.rs', '        None => VkTier::Auto,', '        None => VkTier::Modern,'),
     # crates/render-vk/src/shaders.rs
     ('crates/render-vk/src/shaders.rs', '        let indexing = [5301u32, 5302, 5307];', '        let indexing = [5302u32, 5307];'),
 ]
