@@ -63,8 +63,12 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | landed 8ffe8e3b (dense scene 1.74 -> 0.76 ms; view 16 Vulkan 2.3x GL) |
 | VK11 | GPU-driven culling | M | Sonnet | landed 92ba73cd (view 16: Vulkan 1224/941 vs GL 640/533; terrain CPU /3) |
 | N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | running |
-| SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | running |
-| NP0 | Not-ported clearing plan -> docs/NOT_PORTED_PLAN.md + triage script | M | Sonnet | running |
+| SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | landed d9de5a41: docs/SERVER_PERF.md, SPB + SP1-SP8 (3-7 % each; busy server: AI 64 %, tracker 14 %) |
+| NP0 | Not-ported clearing plan -> docs/NOT_PORTED_PLAN.md + triage script | M | Sonnet | landed 2a5d793a: docs/NOT_PORTED_PLAN.md, 127 live sites, 8 batches ~28 agent-h |
+| NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | running |
+| NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | running |
+| NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | next free slot |
+| SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | next free slots |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
