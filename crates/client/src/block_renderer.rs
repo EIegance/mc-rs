@@ -25,8 +25,14 @@ use mc_core::relight::Kind;
 use render_gl::Tesselator;
 /// The bounds each `Block` object holds (`Block.minX` ...), by block id: a small map searched linearly (a section
 /// meets a few dozen ids; the lookups happen per block, where hashing cost more than the search).
-#[derive(Default)]
 struct ShapeMap(Vec<(i32, [f64; 6])>);
+
+impl Default for ShapeMap {
+    fn default() -> Self {
+        // (room for the ids of a section: the map grew by doubling for every section compiled)
+        ShapeMap(Vec::with_capacity(64))
+    }
+}
 
 impl ShapeMap {
     fn get(&self, id: &i32) -> Option<&[f64; 6]> {

@@ -244,6 +244,14 @@ impl Tesselator {
         n
     }
 
+    /// Swaps the vertex buffer for `buf` (emptied; its capacity is what the next batch grows into) and returns the old one. A caller that
+    /// builds many batches with [`Tesselator::take`] keeps the allocations going round instead of growing a new buffer for each.
+    pub fn set_buffer(&mut self, mut buf: Vec<u32>) -> Vec<u32> {
+        assert!(!self.tesselating, "Already tesselating!");
+        buf.clear();
+        std::mem::replace(&mut self.buf, buf)
+    }
+
     /// Ends the batch without drawing: the packed vertices, to draw later (chunk lists are built off the GL thread).
     pub fn take(&mut self) -> TessBuffer {
         assert!(self.tesselating, "Not tesselating!");

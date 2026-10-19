@@ -6,7 +6,7 @@ use crate::Ctx;
 use mc_core::block::{self, Material};
 use mc_core::chunk::Chunk;
 use mc_core::math_helper;
-use render_gl::{gl, LightMapTexture, Tesselator};
+use render_gl::{gl, LightMapTexture};
 
 /// `World.getLight(type, x, y, z)` on a chunk lookup (an unloaded chunk gives the type's default, 15 for sky).
 fn get_light<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, sky: bool, x: i32, y: i32, z: i32) -> i32 {
@@ -107,7 +107,7 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
     let var43 = w.pos.0.floor() as i32;
     let var44 = w.pos.1.floor() as i32;
     let var45 = w.pos.2.floor() as i32;
-    let mut t = Tesselator::new();
+    let mut t = crate::buf_pool::tesselator();
     unsafe {
         gl::Disable(gl::CULL_FACE);
         gl::Normal3f(0.0, 1.0, 0.0);

@@ -289,7 +289,7 @@ thread_local! {
 
 /// The local player's skin bound (`getSkinTextureLocation()` of the first-person arms).
 pub fn bind_local_skin(ctx: &mut Ctx) {
-    let skin = player_skin(ctx, &ctx.local.name.clone());
+    let skin = player_skin(ctx, &ctx.local.name);
     ctx.bind(skin);
 }
 
@@ -621,8 +621,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
                 render_gl::set_lightmap_coords(240.0, 240.0);
             }
-            let name = mob_name_info(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
-            NAME.with(|n| *n.borrow_mut() = Some(name));
+            set_mob_name(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
             // EndermanRenderer.render: an angry enderman shakes (its renderer's own Random, two draws: x then z)
             let d = if matches!(kind, Kind::Enderman { angry: true, .. }) { enderman_shake(d) } else { d };
             render_living(ctx, kind, &m.base, &m.living, baby, d, v, bright, &eq);
@@ -632,8 +631,7 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             }
         }
         Entity::Bat(b) => {
-            let name = mob_name_info(&b.living, &b.base, "Bat", v.target);
-            NAME.with(|n| *n.borrow_mut() = Some(name));
+            set_mob_name(&b.living, &b.base, "Bat", v.target);
             render_living(ctx, Kind::Bat { roosting: b.roosting }, &b.base, &b.living, false, d, v, bright, &Equip::default())
         }
         Entity::Player(pl) => {
@@ -656,7 +654,14 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 sleeping: (pl.living.sleeping && pl.living.health > 0.0).then(|| sleep_pose(pl.sleeping_pos.map(|(x, y, z)| (v.block)(x, y, z).1 & 3))),
             });
             let eq = player_equip(pl);
-            NAME.with(|n| *n.borrow_mut() = Some(NameInfo { name: pl.name.clone(), show: !CAMERA_ENTITY.with(|c| c.get()), hides_cape: pl.player_flags & 2 != 0, player: true }));
+            NAME.with(|n| {
+                let mut n = n.borrow_mut();
+                let info = n.get_or_insert_with(NameInfo::default);
+                info.name.clone_from(&pl.name);
+                info.show = !CAMERA_ENTITY.with(|c| c.get());
+                info.hides_cape = pl.player_flags & 2 != 0;
+                info.player = true;
+            });
             render_living(ctx, Kind::Player, &pl.base, &pl.living, false, d, v, bright, &eq);
             ctx.look = None;
         }
@@ -1578,7 +1583,7 @@ fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &
     let Some(stack) = eq.armor[(3 - layer) as usize].as_ref() else { return false };
     let Some(piece) = armor_piece(stack) else { return false };
     let Some(m) = armor_model(r, k, layer, eq) else { return false };
-    ctx.bind(&armor_texture(piece.material, layer, false));
+    ctx.bind(armor_texture(piece.material, layer, false));
     let c = match piece.color {
         Some(rgb) => [(rgb >> 16 & 0xFF) as f32 / 255.0, (rgb >> 8 & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0],
         None => [1.0, 1.0, 1.0],
@@ -1589,7 +1594,7 @@ fn draw_armor_layer(ctx: &mut Ctx, r: &mut Renderers, k: &Kind, layer: i32, a: &
     aa.aiming_bow = false;
     m.render(&aa, SCALE);
     if piece.color.is_some() {
-        ctx.bind(&armor_texture(piece.material, layer, true));
+        ctx.bind(armor_texture(piece.material, layer, true));
         unsafe { gl::Color3f(bright, bright, bright) };
         let m = armor_model(r, k, layer, eq).expect("the armour model of a drawn layer");
         m.render(&aa, SCALE);
@@ -1766,8 +1771,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 if l.death_ticks <= 0 {
                     let flip = NAME.with(|n| {
                         n.borrow().as_ref().is_some_and(|i| {
-                            let stripped = strip_formatting(&i.name);
-                            (stripped == "Dinnerbone" || stripped == "Grumm") && (!i.player || !i.hides_cape)
+                            (stripped_eq(&i.name, "Dinnerbone") || stripped_eq(&i.name, "Grumm")) && (!i.player || !i.hides_cape)
                         })
                     });
                     if flip {
@@ -2119,11 +2123,13 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
         gl::PopMatrix();
     }
     // LivingEntityRenderer.render ends with renderNameTag(entity, dx, dy, dz) (the adjusted dy)
-    if let Some(info) = NAME.with(|n| n.borrow().clone()) {
-        if info.show && v.display_gui && !base.invisible && base.rider.is_none() {
-            render_name_tag(ctx, base, l.sleeping, &info.name, (d.0, dy, d.2), v);
+    NAME.with(|n| {
+        if let Some(info) = n.borrow().as_ref() {
+            if info.show && v.display_gui && !base.invisible && base.rider.is_none() {
+                render_name_tag(ctx, base, l.sleeping, &info.name, (d.0, dy, d.2), v);
+            }
         }
-    }
+    });
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
 }
 
@@ -2184,7 +2190,22 @@ fn render_stuck_arrows(ctx: &mut Ctx, r: &mut Renderers, base: &EntityBase, coun
     lighting::turn_on();
 }
 
+/// `Formatting.strip(s).equals(target)` without building the stripped text.
+fn stripped_eq(s: &str, target: &str) -> bool {
+    let mut it = s.chars();
+    std::iter::from_fn(|| loop {
+        match it.next() {
+            Some('\u{a7}') => {
+                it.next();
+            }
+            c => return c,
+        }
+    })
+    .eq(target.chars())
+}
+
 /// `Formatting.strip`: the text without its `§x` colour codes.
+#[cfg(test)]
 fn strip_formatting(s: &str) -> String {
     let mut out = String::new();
     let mut it = s.chars().peekable();
@@ -2280,10 +2301,28 @@ fn name_tag_plan(sneaking: bool, sleeping: bool, height: f32, d: (f64, f64, f64)
 /// `MobRenderer.shouldRenderNameTag`'s mob half and `MobEntity.getName()`: the tag is shown when the custom name is set to be
 /// always visible (`shouldShowNameTag`, even without a name: the kind's own name is shown), or the mob has a custom name and is
 /// the entity under the crosshair (`entity == dispatcher.targetEntity`).
+#[cfg(test)]
 fn mob_name_info(l: &LivingBase, b: &EntityBase, kind_name: &str, target: Option<u64>) -> NameInfo {
+    set_mob_name(l, b, kind_name, target);
+    NAME.with(|n| n.borrow().clone().unwrap_or_default())
+}
+
+/// [`NAME`] for a mob: the name (a custom one, else the kind's) in the entity's kept buffer, whether its tag shows; not a player.
+fn set_mob_name(l: &LivingBase, b: &EntityBase, kind_name: &str, target: Option<u64>) {
     let has_custom = !l.custom_name.is_empty();
-    let name = if has_custom { l.custom_name.to_string_lossy() } else { kind_name.to_string() };
-    NameInfo { name, show: l.custom_name_visible || (has_custom && target == Some(b.id)), ..Default::default() }
+    NAME.with(|n| {
+        let mut n = n.borrow_mut();
+        let info = n.get_or_insert_with(NameInfo::default);
+        info.name.clear();
+        if has_custom {
+            info.name.push_str(&l.custom_name.to_string_lossy());
+        } else {
+            info.name.push_str(kind_name);
+        }
+        info.show = l.custom_name_visible || (has_custom && target == Some(b.id));
+        info.hides_cape = false;
+        info.player = false;
+    });
 }
 
 /// The dark plate behind a name tag: `(-w - 1, -1 + shift)` to `(w + 1, 8 + shift)`, black at a quarter alpha.
@@ -3197,6 +3236,16 @@ mod tests {
     fn info(e: &mc_core::entity::Entity, target: Option<u64>) -> NameInfo {
         let mc_core::entity::Entity::PathMob(m) = e else { panic!("a mob") };
         mob_name_info(&m.living, &m.base, "Pig", target)
+    }
+
+    /// The upside-down names compare the stripped name without building it.
+    #[test]
+    fn stripped_eq_is_the_comparison_of_the_stripped_text() {
+        for s in ["Grumm", "\u{a7}4Grumm", "Gr\u{a7}rumm", "Grumm\u{a7}", "\u{a7}", "", "Dinnerbone", "\u{a7}a\u{a7}bDinnerbone", "Dinnerbon", "Grumm ", "\u{a7}\u{a7}Grumm", "Grumm\u{a7}ex"] {
+            for t in ["Grumm", "Dinnerbone", ""] {
+                assert_eq!(stripped_eq(s, t), strip_formatting(s) == t, "{s:?} vs {t:?}");
+            }
+        }
     }
 
     #[test]

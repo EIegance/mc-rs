@@ -64,6 +64,17 @@ pub struct CompiledChunk {
     pub layers: [Option<TessBuffer>; 2],
 }
 
+impl Drop for CompiledChunk {
+    /// The layers' vertex buffers go back to the pool (`buf_pool`) once the section is uploaded or dropped.
+    fn drop(&mut self) {
+        for l in &mut self.layers {
+            if let Some(b) = l.take() {
+                crate::buf_pool::give(b.data);
+            }
+        }
+    }
+}
+
 /// Render types the port draws from an approximation, reported once.
 fn report_approximated(set: &std::collections::BTreeSet<i32>) {
     use std::sync::Mutex;
@@ -123,6 +134,8 @@ pub fn compile_chunk_in(
     let mut view = ChunkMapView::around_with(chunks, has_sky, cx, cz, light);
     view.bound = bound;
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
+    // (the vertex buffers come from the pool and go back to it: `CompiledChunk` gives its layers' back when it is dropped)
+    drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
     for layer in 0..2 {
@@ -150,9 +163,12 @@ pub fn compile_chunk_in(
         }
         if begun {
             let buf = r.tess.take();
+            drop(r.tess.set_buffer(crate::buf_pool::take()));
             r.tess.offset(0.0, 0.0, 0.0);
             if drew {
                 layers[layer as usize] = Some(buf);
+            } else {
+                crate::buf_pool::give(buf.data);
             }
         }
         if !other {
@@ -160,6 +176,7 @@ pub fn compile_chunk_in(
         }
     }
     report_approximated(&r.approximated);
+    crate::buf_pool::give(r.tess.set_buffer(Vec::new()));
     if layers[0].is_none() && layers[1].is_none() {
         return None;
     }

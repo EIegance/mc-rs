@@ -64,24 +64,61 @@ impl View<'_> {
 
 /// The block entities the tile entity loop goes through, in its order (the chunks by position, then the entities by position):
 /// those of a block that has one (`WorldRenderer.updateRenderer` lists `Block.isBlockContainer[id]` blocks' entities only).
+#[cfg(test)]
 pub fn drawn_entities(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Vec<(i32, i32, i32)> {
-    let view = ChunkMapView::new(chunks, has_sky);
-    let mut keys: Vec<_> = chunks.keys().copied().collect();
-    keys.sort();
-    let mut out = Vec::new();
-    for k in keys {
-        let c = &chunks[&k];
-        let mut list: Vec<(i32, i32, i32)> = c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)).collect();
-        list.sort();
-        out.extend(list.into_iter().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+    let mut d = Drawn::default();
+    d.fill(chunks, has_sky);
+    d.out
+}
+
+/// The buffers of [`drawn_entities`], kept from frame to frame (slice VK-A: the lists were built, sorted and dropped twice a frame).
+#[derive(Default)]
+struct Drawn {
+    keys: Vec<(i32, i32)>,
+    list: Vec<(i32, i32, i32)>,
+    /// The result of the last [`Drawn::fill`].
+    out: Vec<(i32, i32, i32)>,
+    /// The chests among them (`update_chest_shapes`).
+    chests: Vec<(i32, i32, i32)>,
+}
+
+thread_local! {
+    static DRAWN: std::cell::RefCell<Drawn> = std::cell::RefCell::new(Drawn::default());
+}
+
+impl Drawn {
+    /// The kept buffers (the thread's slot is left empty until [`Drawn::give_back`]; a nested user simply allocates its own).
+    fn take() -> Drawn {
+        DRAWN.with(|d| std::mem::take(&mut *d.borrow_mut()))
     }
-    out
+
+    fn give_back(self) {
+        DRAWN.with(|d| *d.borrow_mut() = self);
+    }
+
+    /// The block entities the tile entity loop goes through into `self.out`.
+    fn fill(&mut self, chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) {
+        let view = ChunkMapView::new(chunks, has_sky);
+        self.keys.clear();
+        self.keys.extend(chunks.keys().copied());
+        self.keys.sort();
+        self.out.clear();
+        for &k in &self.keys {
+            let c = &chunks[&k];
+            self.list.clear();
+            self.list.extend(c.block_entities.iter().map(|(p, _)| (k.0 * 16 + p.x, p.y, k.1 * 16 + p.z)));
+            self.list.sort();
+            self.out.extend(self.list.iter().copied().filter(|&(x, y, z)| mc_core::block::by_id(view.get_block(x, y, z)).is_some_and(|b| b.has_block_entity)));
+        }
+    }
 }
 
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
-    for (x, y, z) in drawn_entities(v.chunks, v.has_sky) {
+    let mut drawn = Drawn::take();
+    drawn.fill(v.chunks, v.has_sky);
+    for &(x, y, z) in &drawn.out {
         let Some(e) = v.entity(x, y, z) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);
         if !crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, crate::entity_cull::factor()) {
@@ -115,6 +152,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         }
         render(ctx, v, e, (x, y, z), (dx, dy, dz));
     }
+    drawn.give_back();
 }
 
 /// A scene's `chestlid=<ticks>:<viewers>`: each chest and ender chest has `viewers` viewers and its lid after `ticks` ticks of
@@ -164,11 +202,16 @@ pub fn pin_chest_lids(chunks: &mut mc_core::pos_hash::ChunkMap<Chunk>, ticks: i3
 /// `render_all` then draws what each found.
 pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) {
     let chunks = w.chunk_map();
-    let chests: Vec<(i32, i32, i32)> = drawn_entities(chunks, w.has_sky_light)
-        .into_iter()
-        .filter(|&(x, y, z)| chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }), Some(BlockEntity::Chest(_)))))
-        .collect();
-    for (x, y, z) in chests {
+    let mut drawn = Drawn::take();
+    drawn.fill(chunks, w.has_sky_light);
+    let Drawn { out, chests, .. } = &mut drawn;
+    chests.clear();
+    chests.extend(
+        out.iter()
+            .copied()
+            .filter(|&(x, y, z)| chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }), Some(BlockEntity::Chest(_))))),
+    );
+    for &(x, y, z) in drawn.chests.iter() {
         let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
         // (every one of them is a chest: the default 4096)
         let factor = crate::entity_cull::factor();
@@ -177,6 +220,7 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
         }
         w.chest_update_shape(x, y, z);
     }
+    drawn.give_back();
 }
 
 fn has_renderer(e: &BlockEntity) -> bool {
@@ -281,6 +325,21 @@ fn is_christmas() -> bool {
     crate::item_render::is_christmas()
 }
 
+thread_local! {
+    /// The chest models (small, large), kept between draws: vanilla's renderer has one of each, and building the three parts again for every
+    /// chest in every frame cost a dozen allocations a chest (slice VK-A). `render_chest` sets the lid's angle every time, the lock copies it.
+    static CHEST_MODELS: std::cell::RefCell<[Option<ChestModel>; 2]> = const { std::cell::RefCell::new([None, None]) };
+}
+
+/// The kept model of a (large) chest, or a new one; to be given back with [`give_chest_model`].
+fn take_chest_model(large: bool) -> ChestModel {
+    CHEST_MODELS.with(|c| c.borrow_mut()[usize::from(large)].take()).unwrap_or_else(|| ChestModel::new(large))
+}
+
+fn give_chest_model(large: bool, model: ChestModel) {
+    CHEST_MODELS.with(|c| c.borrow_mut()[usize::from(large)] = Some(model));
+}
+
 /// `ChestModel` / `LargeChestModel`: lid, lock, base.
 pub(crate) struct ChestModel {
     pub(crate) lid: Part,
@@ -358,7 +417,7 @@ fn render_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::ChestBlockEn
         (true, false) => "textures/entity/chest/normal_double.png",
     };
     ctx.bind(tex);
-    let mut model = ChestModel::new(double);
+    let mut model = take_chest_model(double);
     unsafe {
         gl::PushMatrix();
         gl::Enable(RESCALE_NORMAL);
@@ -395,6 +454,7 @@ fn render_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::ChestBlockEn
     // the neighbours north and west are none here (this chest was not skipped)
     model.lid.rotation_x = lid_angle(var12);
     model.render_parts();
+    give_chest_model(double, model);
     unsafe {
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
@@ -405,7 +465,7 @@ fn render_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::ChestBlockEn
 fn render_ender_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::EnderChestBlockEntity, pos: (i32, i32, i32), d: (f64, f64, f64)) {
     let var9 = v.meta(pos.0, pos.1, pos.2);
     ctx.bind("textures/entity/chest/ender.png");
-    let mut model = ChestModel::new(false);
+    let mut model = take_chest_model(false);
     unsafe {
         gl::PushMatrix();
         gl::Enable(RESCALE_NORMAL);
@@ -434,6 +494,7 @@ fn render_ender_chest(ctx: &mut Ctx, v: &View, c: &mc_core::block_entity::EnderC
     let var11 = c.last_progress + (c.progress - c.last_progress) * v.partial;
     model.lid.rotation_x = lid_angle(var11);
     model.render_parts();
+    give_chest_model(false, model);
     unsafe {
         gl::Disable(RESCALE_NORMAL);
         gl::PopMatrix();
@@ -611,6 +672,17 @@ impl BookModel {
         right_cover.set_pos(0.0, 0.0, 1.0);
         spine.rotation_y = (std::f64::consts::PI / 2.0) as f32;
         BookModel { left_cover, right_cover, left_page, right_page, left_flipping, right_flipping, spine }
+    }
+
+    /// [`BookModel::render`] on the model the renderer keeps (vanilla has one; `new` built seven parts for every table in every frame, slice VK-A).
+    /// `render` sets every field it changes each time, so a kept model draws what a new one does.
+    pub(crate) fn render_kept(walk: f32, speed: f32, bob: f32, yaw: f32, scale: f32) {
+        thread_local! {
+            static BOOK: RefCell<Option<BookModel>> = const { RefCell::new(None) };
+        }
+        let mut m = BOOK.with(|b| b.borrow_mut().take()).unwrap_or_else(BookModel::new);
+        m.render(walk, speed, bob, yaw, scale);
+        BOOK.with(|b| *b.borrow_mut() = Some(m));
     }
 
     /// `render(entity, walkAnimationProgress, walkAnimationSpeed, bob, yaw, pitch, scale)`.
@@ -834,7 +906,7 @@ fn render_enchanting_table(ctx: &mut Ctx, v: &View, pos: Pos, d: (f64, f64, f64)
     }
     let var14 = last_page_turning + (page_turning - last_page_turning) * v.partial;
     unsafe { gl::Enable(gl::CULL_FACE) };
-    BookModel::new().render(var9, var15, var16, var14, 0.0625);
+    BookModel::render_kept(var9, var15, var16, var14, 0.0625);
     unsafe { gl::PopMatrix() };
 }
 

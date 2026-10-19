@@ -64,7 +64,10 @@ pub trait TerrainSink {
 
 /// The vanilla path: a display list per section and layer.
 #[derive(Default)]
-pub struct GlTerrainSink;
+pub struct GlTerrainSink {
+    /// The groups of the pass being drawn (kept between passes: no allocation per pass once they have grown).
+    groups: GroupBuf,
+}
 
 /// `RenderChunk.compile`'s `glNewList` .. `glEndList` for one layer.
 fn make_list(key: SectionKey, buf: &TessBuffer) -> u32 {
@@ -91,17 +94,47 @@ pub fn render_origin(origin: (i32, i32, i32)) -> (i32, i32) {
     (origin.0 - (origin.0 & 1023), origin.2 - (origin.2 & 1023))
 }
 
-/// The pass' sections grouped by render origin, groups and members in first-seen order (the four `ChunkRenderer`s).
-pub fn group_by_render_origin(sections: &[SectionDraw]) -> Vec<((i32, i32), Vec<u32>)> {
-    let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();
-    for s in sections {
-        let rx = render_origin(s.origin);
-        match groups.iter_mut().find(|g| g.0 == rx) {
-            Some(g) => g.1.push(s.handle),
-            None => groups.push((rx, vec![s.handle])),
+/// The groups of [`GroupBuf::fill`].
+type Groups = [((i32, i32), Vec<u32>)];
+
+/// The pass' sections grouped by render origin, groups and members in first-seen order (the four `ChunkRenderer`s), in buffers that
+/// are kept for the next pass (slice VK-A: the grouping allocated a vector per group and pass, every frame).
+#[derive(Default)]
+pub struct GroupBuf {
+    groups: Vec<((i32, i32), Vec<u32>)>,
+    /// How many of `groups` the last fill used (the rest are spare vectors).
+    used: usize,
+}
+
+impl GroupBuf {
+    /// Groups `sections`; the result is valid until the next call.
+    pub fn fill(&mut self, sections: &[SectionDraw]) -> &Groups {
+        self.used = 0;
+        for s in sections {
+            let rx = render_origin(s.origin);
+            match self.groups[..self.used].iter().position(|g| g.0 == rx) {
+                Some(i) => self.groups[i].1.push(s.handle),
+                None if self.used < self.groups.len() => {
+                    let g = &mut self.groups[self.used];
+                    g.0 = rx;
+                    g.1.clear();
+                    g.1.push(s.handle);
+                    self.used += 1;
+                }
+                None => {
+                    self.groups.push((rx, vec![s.handle]));
+                    self.used += 1;
+                }
+            }
         }
+        &self.groups[..self.used]
     }
-    groups
+}
+
+/// [`GroupBuf::fill`] into a fresh buffer.
+#[cfg(test)]
+pub fn group_by_render_origin(sections: &[SectionDraw]) -> Vec<((i32, i32), Vec<u32>)> {
+    GroupBuf::default().fill(sections).to_vec()
 }
 
 impl TerrainSink for GlTerrainSink {
@@ -124,9 +157,9 @@ impl TerrainSink for GlTerrainSink {
     }
 
     fn draw_pass(&mut self, pass: &PassDraw) {
-        let groups = group_by_render_origin(pass.sections);
+        let groups = self.groups.fill(pass.sections);
         pass.atlas.bind();
-        for ((rx, rz), lists) in groups {
+        for &((rx, rz), ref lists) in groups {
             unsafe {
                 gl::PushMatrix();
                 gl::Translatef((rx as f64 - pass.cam.0) as f32, (0.0 - pass.cam.1) as f32, (rz as f64 - pass.cam.2) as f32);
@@ -161,5 +194,21 @@ mod tests {
         let g = group_by_render_origin(&s);
         assert_eq!(g, vec![((1024, 0), vec![1, 3]), ((0, 0), vec![2, 4]), ((-1024, 0), vec![5])]);
         assert!(group_by_render_origin(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_reused_buffer_groups_like_a_fresh_one_and_keeps_its_vectors() {
+        let a = [sd(1, (1024, 0, 0)), sd(2, (0, 0, 0)), sd(3, (1040, 16, 0)), sd(4, (16, 0, 16)), sd(5, (-16, 0, 0))];
+        let b = [sd(9, (0, 0, 0)), sd(8, (2048, 0, 0)), sd(7, (16, 0, 0))];
+        let mut buf = GroupBuf::default();
+        assert_eq!(buf.fill(&a).to_vec(), group_by_render_origin(&a));
+        let cap = buf.groups.len();
+        // fewer groups after more: nothing of the earlier fill shows
+        assert_eq!(buf.fill(&b).to_vec(), vec![((0, 0), vec![9, 7]), ((2048, 0), vec![8])]);
+        assert_eq!(buf.groups.len(), cap, "the spare vectors stay");
+        assert!(buf.fill(&[]).is_empty());
+        // and back to more groups, reusing the spare ones (a group seen again starts empty)
+        assert_eq!(buf.fill(&a).to_vec(), group_by_render_origin(&a));
+        assert_eq!(buf.groups.len(), cap);
     }
 }

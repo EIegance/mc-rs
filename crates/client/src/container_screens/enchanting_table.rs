@@ -228,7 +228,7 @@ impl BookState {
             var21 = 1.0;
         }
         unsafe { gl::Enable(crate::item_render::RESCALE_NORMAL) };
-        crate::block_entity_render::BookModel::new().render(0.0, var20, var21, var9, 0.0625);
+        crate::block_entity_render::BookModel::render_kept(0.0, var20, var21, var9, 0.0625);
         unsafe { gl::Disable(crate::item_render::RESCALE_NORMAL) };
         lighting::turn_off();
         unsafe {

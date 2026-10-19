@@ -250,7 +250,9 @@ fn current(e: &Entity) -> Vec<(i32, SyncedValue)> {
     use SyncedValue::*;
     let b = e.base();
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
-    let mut v = vec![(0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5))];
+    // (room for the values of any entity: the list grew by doubling for every entity in every tracker tick)
+    let mut v = Vec::with_capacity(24);
+    v.push((0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5)));
     let living = |l: &mc_core::entity::LivingBase| [(1, Short(l.breath as i16)), (7, Int(l.potion_color)), (8, Byte(l.potion_ambient as i8)), (9, Byte(l.stuck_arrows as i8)), (6, Float(l.health))];
     let mob = |l: &mc_core::entity::LivingBase| [(11, Byte(l.custom_name_visible as i8)), (10, Str(l.custom_name.clone()))];
     match e {
