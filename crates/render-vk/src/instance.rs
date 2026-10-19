@@ -108,17 +108,23 @@ impl Instance {
     /// Opens the system loader, creates the instance and picks the device (see `choose_device`; env `MC_VK_DEVICE`).
     /// `validation`: enable `VK_LAYER_KHRONOS_validation` and the message counters; an error if it is not installed.
     pub fn new(validation: bool) -> Result<Instance, VkError> {
+        Instance::new_with_extensions(validation, &[])
+    }
+
+    /// Like `new`, with extra instance extensions (the window system's surface extensions, from
+    /// `ash_window::enumerate_required_extensions`). An extension the loader does not list is `Err(Missing)`.
+    pub fn new_with_extensions(validation: bool, extensions: &[*const std::ffi::c_char]) -> Result<Instance, VkError> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| VkError::Load(e.to_string()))?;
-        Instance::with_entry(entry, validation)
+        Instance::with_entry(entry, validation, extensions)
     }
 
     /// Like `new`, with an explicit loader library path (tests: a missing path gives `Err(Load)`, never a panic).
     pub fn new_from_library(path: &str, validation: bool) -> Result<Instance, VkError> {
         let entry = unsafe { ash::Entry::load_from(path) }.map_err(|e| VkError::Load(e.to_string()))?;
-        Instance::with_entry(entry, validation)
+        Instance::with_entry(entry, validation, &[])
     }
 
-    fn with_entry(entry: ash::Entry, validation: bool) -> Result<Instance, VkError> {
+    fn with_entry(entry: ash::Entry, validation: bool, extra: &[*const std::ffi::c_char]) -> Result<Instance, VkError> {
         let loader_version = unsafe { entry.try_enumerate_instance_version() }
             .ctx("vkEnumerateInstanceVersion")?
             .unwrap_or(vk::API_VERSION_1_0);
@@ -127,6 +133,18 @@ impl Instance {
 
         let mut layers: Vec<*const std::ffi::c_char> = Vec::new();
         let mut extensions: Vec<*const std::ffi::c_char> = Vec::new();
+        if !extra.is_empty() {
+            let listed = unsafe { entry.enumerate_instance_extension_properties(None) }
+                .ctx("vkEnumerateInstanceExtensionProperties")?;
+            for &e in extra {
+                // SAFETY: the pointers come from `ash_window` (static NUL-terminated names)
+                let name = unsafe { CStr::from_ptr(e) };
+                if !listed.iter().any(|l| l.extension_name_as_c_str().is_ok_and(|n| n == name)) {
+                    return Err(VkError::Missing("a window-system surface extension"));
+                }
+                extensions.push(e);
+            }
+        }
         if validation {
             let have_layer = unsafe { entry.enumerate_instance_layer_properties() }
                 .ctx("vkEnumerateInstanceLayerProperties")?
@@ -254,6 +272,12 @@ impl Instance {
                 (i, crate::caps::cstr_field(&p.device_name), format!("{:?}", p.device_type))
             })
             .collect()
+    }
+
+    /// The message counters, shared: they outlive the instance (the client prints the totals after everything is destroyed, which is when
+    /// the layer reports leaks).
+    pub fn counters(&self) -> Arc<Counters> {
+        self.counters.clone()
     }
 
     pub fn validation_enabled(&self) -> bool {
