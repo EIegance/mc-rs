@@ -1,7 +1,8 @@
-#![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_variables))]
-//! Performance probe (docs/PERF.md): drives the port in-process through the workloads of a live `mc_serve` and
-//! reports the main thread's CPU time per phase, with an optional sampling profile (`--profile`, Windows x64).
-//! Built only with the feature `perf-probe`:
+//! Performance probe (docs/PERF.md, docs/SERVER_PERF.md section 4): drives the port in-process through the workloads of
+//! a live `mc_serve` and reports the main thread's CPU time per phase. Windows: Win32 thread cycle counters and the
+//! optional in-process sampling profile (`--profile`). Linux (the GCP VM): `CLOCK_THREAD_CPUTIME_ID`, and the phase
+//! windows (`window NAME START END`, CLOCK_MONOTONIC ns, and `thread TID`) that `remote.py perf` cuts the `perf record`
+//! samples with; there is no `--profile` on Linux (the shares come from perf). Built only with the feature `perf-probe`:
 //!   cargo run --release -p mc-server --features perf-probe --example perf_probe -- [--profile] [--digest] [--out DIR] [phases]
 //! Phases: gen (spawn area of a new world), fly (a creative player flies 3 blocks a tick through new terrain, chunks
 //! unload to region files), back (the same flight again over the saved chunks), busy (night, monsters, animals, 16
@@ -9,27 +10,55 @@
 //! players fly outwards from the spawn at `--crowd-speed` blocks a tick for `--fly` ticks). Nothing here changes the port; the
 //! packets a client would get are encrypted with AES/CFB8 as `netio` does and then dropped.
 
+#[cfg(windows)]
 mod sampler;
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::entity::Entity;
 use mc_core::world::storage::RegionStorage;
+use mc_net::cfb8::Cfb8;
 use mc_net::Packet;
 use mc_server::Server;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 
+#[cfg(windows)]
 #[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetCurrentThread() -> *mut std::ffi::c_void;
     fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
 }
 
+/// `clock_gettime` on Linux (`CLOCK_MONOTONIC` = 1, `CLOCK_THREAD_CPUTIME_ID` = 3).
+#[cfg(not(windows))]
+#[repr(C)]
+struct Timespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+#[cfg(not(windows))]
+extern "C" {
+    fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32;
+}
+#[cfg(not(windows))]
+const CLOCK_MONOTONIC: i32 = 1;
+#[cfg(not(windows))]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+
+#[cfg(not(windows))]
+fn clock_ns(clock: i32) -> u64 {
+    let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+    assert_eq!(unsafe { clock_gettime(clock, &mut ts) }, 0, "clock_gettime");
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(windows)]
 static TSC_HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
-/// The calling thread's CPU time in seconds: its cycle count (`QueryThreadCycleTime`, TSC ticks while it runs, so
-/// waiting for a core on a loaded machine does not count; GetThreadTimes has a 15.6 ms granularity) over the TSC rate.
+/// The calling thread's CPU time in seconds. Windows: its cycle count (`QueryThreadCycleTime`, TSC ticks while it runs,
+/// so waiting for a core on a loaded machine does not count; GetThreadTimes has a 15.6 ms granularity) over the TSC
+/// rate. Linux: `CLOCK_THREAD_CPUTIME_ID`, which has the same property at ns resolution.
+#[cfg(windows)]
 fn cpu() -> f64 {
     let hz = *TSC_HZ.get_or_init(|| {
         let t = std::time::Instant::now();
@@ -43,10 +72,36 @@ fn cpu() -> f64 {
     c as f64 / hz
 }
 
+#[cfg(not(windows))]
+fn cpu() -> f64 {
+    clock_ns(CLOCK_THREAD_CPUTIME_ID) as f64 / 1e9
+}
+
+/// CLOCK_MONOTONIC ns (Linux; 0 on Windows, where no window is printed).
+#[cfg(windows)]
+fn mono_ns() -> u64 {
+    0
+}
+
+#[cfg(not(windows))]
+fn mono_ns() -> u64 {
+    clock_ns(CLOCK_MONOTONIC)
+}
+
+/// The probe's thread id (Linux: `/proc/thread-self` links to `PID/task/TID`), so `perf script --tid` keeps its samples.
+#[cfg(not(windows))]
+fn thread_id() -> String {
+    std::fs::read_link("/proc/thread-self")
+        .map(|p| p.to_string_lossy().rsplit('/').next().unwrap_or("").to_string())
+        .unwrap_or_default()
+}
+
 struct Phase {
     name: &'static str,
     cpu: f64,
     wall: f64,
+    /// CLOCK_MONOTONIC ns at the start and the end (Linux): the window that `perf script` samples are cut to.
+    window: (u64, u64),
     ticks: u32,
     tick_cpu: Vec<f64>,
     notes: Vec<String>,
@@ -55,35 +110,17 @@ struct Phase {
 struct Timer {
     cpu: f64,
     wall: std::time::Instant,
+    mono: u64,
 }
 impl Timer {
     fn start() -> Self {
-        Self { cpu: cpu(), wall: std::time::Instant::now() }
+        Self { cpu: cpu(), wall: std::time::Instant::now(), mono: mono_ns() }
     }
     fn stop(&self) -> (f64, f64) {
         (cpu() - self.cpu, self.wall.elapsed().as_secs_f64())
     }
-}
-
-/// AES/CFB8 as `netio::Cfb8` (one AES block per byte).
-struct Cfb8 {
-    cipher: aes::Aes128,
-    iv: [u8; 16],
-}
-impl Cfb8 {
-    fn new(key: &[u8; 16]) -> Self {
-        use aes::cipher::{generic_array::GenericArray, KeyInit};
-        Self { cipher: aes::Aes128::new(GenericArray::from_slice(key)), iv: *key }
-    }
-    fn encrypt(&mut self, data: &mut [u8]) {
-        use aes::cipher::{generic_array::GenericArray, BlockEncrypt};
-        for b in data {
-            let mut blk = GenericArray::clone_from_slice(&self.iv);
-            self.cipher.encrypt_block(&mut blk);
-            *b ^= blk[0];
-            self.iv.copy_within(1.., 0);
-            self.iv[15] = *b;
-        }
+    fn window(&self) -> (u64, u64) {
+        (self.mono, mono_ns())
     }
 }
 
@@ -135,9 +172,13 @@ fn digest_line(server: &mut Server) -> String {
     )
 }
 
+#[cfg(windows)]
 fn set_phase(p: u32) {
-    sampler::PHASE.store(p, Ordering::Relaxed);
+    sampler::PHASE.store(p, std::sync::atomic::Ordering::Relaxed);
 }
+
+#[cfg(not(windows))]
+fn set_phase(_p: u32) {}
 
 fn move_packet(x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
     let pk = mc_net::packets_gen::PlayerMovePositionAndAngles { x, minY: y, z, y: y + 1.62, yaw, pitch, onGround: on_ground, hasPos: true, hasAngles: true };
@@ -222,28 +263,29 @@ fn report_phase(p: &Phase) {
     let mut v = p.tick_cpu.clone();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let q = |f: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * f) as usize] * 1000.0 };
+    let mean = if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() * 1000.0 / v.len() as f64 };
+    // `mean` and `p95` are read back by remote.py perf (perfbench.py parses this line: keep the words)
     println!(
-        "phase {:<6} cpu {:8.3} s  wall {:8.3} s  ticks {:5}  tick cpu ms: median {:7.3} p90 {:7.3} p99 {:7.3} max {:7.3}",
+        "phase {:<6} cpu {:8.3} s  wall {:8.3} s  ticks {:5}  tick cpu ms: mean {:7.3} median {:7.3} p90 {:7.3} p95 {:7.3} p99 {:7.3} max {:7.3}",
         p.name,
         p.cpu,
         p.wall,
         p.ticks,
+        mean,
         q(0.5),
         q(0.9),
+        q(0.95),
         q(0.99),
         q(1.0)
     );
+    if p.window.1 > 0 {
+        println!("window {} {} {}", p.name, p.window.0, p.window.1);
+    }
     for n in &p.notes {
         println!("       {n}");
     }
 }
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("perf_probe measures with Win32 thread cycle counters: Windows only");
-}
-
-#[cfg(windows)]
 fn main() {
     // (as mc_serve: generation recurses deeply)
     std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();
@@ -277,12 +319,21 @@ fn run() {
         phases = ["fly", "back", "save", "busy", "savebusy"].iter().map(|s| s.to_string()).collect();
     }
     cpu();
+    #[cfg(windows)]
     println!("TSC {:.4} GHz", TSC_HZ.get().unwrap() / 1e9);
+    #[cfg(not(windows))]
+    println!("clock CLOCK_THREAD_CPUTIME_ID (thread {})", thread_id());
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
     let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd"];
+    #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
+    #[cfg(not(windows))]
+    if profile {
+        eprintln!("--profile is Windows only: on Linux profile with `remote.py perf` (perf record)");
+        std::process::exit(2);
+    }
     let mut results: Vec<Phase> = Vec::new();
     let mut net = Net { cipher: Cfb8::new(&[7; 16]), bytes: 0, enc_cpu: 0.0, digest: digest.then(Vec::new) };
 
@@ -300,7 +351,7 @@ fn run() {
     let gen_note = server.world.prefetch_stats().map(|(st, sz)| format!("terrain layer {st:?}, queued/running/held {sz:?}"));
     #[cfg(not(feature = "perf-layer"))]
     let gen_note: Option<String> = None;
-    results.push(Phase { name: "gen", cpu: c, wall: w, ticks: 0, tick_cpu: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
+    results.push(Phase { name: "gen", cpu: c, wall: w, window: (0, 0), ticks: 0, tick_cpu: vec![], notes: std::iter::once(format!("{n} chunks loaded, {:.3} ms cpu per chunk", c * 1000.0 / n as f64)).chain(gen_note).collect() });
 
     let idx = server.login("perf");
     let eid = server.net().players[idx].eid;
@@ -316,7 +367,7 @@ fn run() {
         let t = Timer::start();
         let b0 = net.bytes;
         let e0 = net.enc_cpu;
-        let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, ticks: 0, tick_cpu: vec![], notes: vec![] };
+        let mut p = Phase { name: names[id as usize], cpu: 0.0, wall: 0.0, window: (0, 0), ticks: 0, tick_cpu: vec![], notes: vec![] };
         set_phase(id);
         match ph.as_str() {
             "fly" | "back" => {
@@ -448,6 +499,7 @@ fn run() {
         let (c, w) = t.stop();
         p.cpu = c;
         p.wall = w;
+        p.window = t.window();
         let bytes = net.bytes - b0;
         if bytes > 0 {
             p.notes.push(format!("{:.1} MB to the client, CFB8 encryption {:.3} s cpu", bytes as f64 / 1e6, net.enc_cpu - e0));
@@ -475,6 +527,7 @@ fn run() {
     for p in &results {
         report_phase(p);
     }
+    #[cfg(windows)]
     if let Some(s) = sampler {
         let samples = s.finish();
         write_profile(&samples, &names, &out);
@@ -482,6 +535,7 @@ fn run() {
 }
 
 /// Per phase: the self (leaf) and total (inclusive) share of each function, and collapsed stacks for a flame graph.
+#[cfg(windows)]
 fn write_profile(s: &sampler::Samples, names: &[&str], out: &std::path::Path) {
     let mut syms = sampler::Symbols::new();
     let mut offset = 0usize;
@@ -561,6 +615,7 @@ fn kind(e: &Entity) -> String {
     }
 }
 
+#[cfg(windows)]
 fn shorten(f: &str) -> String {
     let s: String = f.chars().take(160).collect();
     s

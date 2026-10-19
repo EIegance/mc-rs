@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""perfbench.py - the server perf probe's A/B bench on Linux (docs/SERVER_PERF.md section 4, slice SPB).
+
+Runs on the VM, in a checkout of the repo (`remote.py perf` starts it in the job's snapshot; by hand on any Linux box):
+
+  python3 -I tools/scripts/perfbench.py [--rev A [--rev B]] [--rounds 3] [--phases crowd busy] [--out DIR]
+                                        [--top 10] [--no-profile] [--report FILE]
+
+With two --rev (A = before, B = after) it checks out A, builds perf_probe, checks out B and builds it, then runs the
+probe A B A B ... for --rounds rounds (interleaved, so both sides meet the same machine load). Each side then runs once
+under `perf record` (cpu-clock, 999 Hz, through sudo: perf_event_paranoid is 4 on the VM) for the self shares of the
+tick thread inside each phase window. Without --rev the checkout stays as it is: one side, labelled R.
+
+The probe prints `phase`, `window` and `clock ... (thread N)` lines (perf_probe/main.rs); this script reads them, cuts
+the perf samples to the windows, and prints one table of medians over the rounds, plus `--report` as JSON.
+Pure parts (the parsers, hotspots, summary, table) are tested by test_perfbench.py.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE_DIR = "crates/mc-server/examples/perf_probe"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+PHASE_RE = re.compile(
+    r"^phase (\S+)\s+cpu\s+([\d.]+) s\s+wall\s+([\d.]+) s\s+ticks\s+(\d+)\s+tick cpu ms: mean\s+([\d.]+)"
+    r"\s+median\s+([\d.]+)\s+p90\s+([\d.]+)\s+p95\s+([\d.]+)\s+p99\s+([\d.]+)\s+max\s+([\d.]+)\s*$")
+WINDOW_RE = re.compile(r"^window (\S+) (\d+) (\d+)\s*$")
+THREAD_RE = re.compile(r"^clock .*\(thread (\d+)\)\s*$")
+ENTITIES_RE = re.compile(r"pending block ticks \d+, entities (\d+)")
+# `perf script --ns -F tid,time,ip,sym,dso`: "<tid> <sec>.<9 digits>:  <ip> <symbol> (<dso path>)"
+PERF_RE = re.compile(r"^\s*(\d+)\s+(\d+)\.(\d{9}):\s+([0-9a-f]+)\s*(.*?)\s*$")
+DSO_RE = re.compile(r"^(.*?)\s*\(([^()]*(?:/|\[|\.so)[^()]*)\)$")
+STATS = ("mean", "median", "p90", "p95", "p99", "max", "cpu", "wall")
+
+
+def parse_probe(text):
+    """The probe's output -> {"thread": "TID" or None, "phases": {name: stats}, "windows": {name: (start_ns, end_ns)}}.
+
+    >>> t = ("clock CLOCK_THREAD_CPUTIME_ID (thread 42)\\n"
+    ...      "phase busy   cpu    3.000 s  wall    3.500 s  ticks  1200  tick cpu ms: mean  2.500 median  2.000 p90  4.000 p95  5.000 p99  6.000 max  7.000\\n"
+    ...      "window busy 100 200\\n"
+    ...      "       pending block ticks 3, entities 2600, chunks unloaded so far 0\\n")
+    >>> r = parse_probe(t)
+    >>> r["thread"], r["windows"], r["phases"]["busy"]["p95"], r["phases"]["busy"]["entities"]
+    ('42', {'busy': (100, 200)}, 5.0, 2600)
+    """
+    out = {"thread": None, "phases": {}, "windows": {}}
+    cur = None
+    for line in text.splitlines():
+        m = THREAD_RE.match(line)
+        if m:
+            out["thread"] = m.group(1)
+            continue
+        m = PHASE_RE.match(line)
+        if m:
+            cur = m.group(1)
+            g = [float(x) for x in m.groups()[1:]]
+            out["phases"][cur] = {"ticks": int(m.group(4)), "cpu": g[0], "wall": g[1], "mean": g[3], "median": g[4],
+                                  "p90": g[5], "p95": g[6], "p99": g[7], "max": g[8], "entities": None}
+            continue
+        m = WINDOW_RE.match(line)
+        if m:
+            out["windows"][m.group(1)] = (int(m.group(2)), int(m.group(3)))
+            continue
+        m = ENTITIES_RE.search(line)
+        if m and cur is not None and cur in out["phases"]:
+            out["phases"][cur]["entities"] = int(m.group(1))
+    return out
+
+
+def perf_symbol(rest):
+    """The symbol of a `perf script` line's tail: the name, or `[dso]` (libc, the kernel) where perf has no name.
+
+    >>> perf_symbol("<mc_core::world::World>::get_block (/x/perf_probe)")
+    '<mc_core::world::World>::get_block'
+    >>> perf_symbol("[unknown] (/usr/lib/x86_64-linux-gnu/libc.so.6)")
+    '[libc.so.6]'
+    >>> perf_symbol("[unknown] ([kernel.kallsyms])")
+    '[kernel.kallsyms]'
+    >>> perf_symbol("")
+    '[unknown]'
+    """
+    m = DSO_RE.match(rest)
+    sym, dso = (m.group(1), m.group(2)) if m else (rest, "")
+    if sym in ("", "[unknown]"):
+        if not dso:
+            return "[unknown]"
+        name = dso.rsplit("/", 1)[-1]
+        return name if name.startswith("[") else f"[{name}]"
+    return sym
+
+
+def parse_perf_script(text):
+    """`perf script --ns -F tid,time,ip,sym,dso` lines -> [(tid, time_ns, symbol)] (CLOCK_MONOTONIC when recorded with -k).
+
+    >>> parse_perf_script("42 399068.487743494:  5a6953 PyUnicode_InternInPlace (/x/python3)\\n"
+    ...                   "42 399068.488742497:  ffff [unknown] (/usr/lib/x86_64-linux-gnu/libc.so.6)\\n")
+    [(42, 399068487743494, 'PyUnicode_InternInPlace'), (42, 399068488742497, '[libc.so.6]')]
+    """
+    out = []
+    for line in text.splitlines():
+        m = PERF_RE.match(line)
+        if m:
+            out.append((int(m.group(1)), int(m.group(2)) * 10 ** 9 + int(m.group(3)), perf_symbol(m.group(5))))
+    return out
+
+
+def hotspots(samples, windows, tid, top=10):
+    """Per phase window: the tick thread's sample count and its `top` symbols by self share (percent of that count).
+
+    >>> s = [(1, 150, "a"), (1, 160, "a"), (1, 170, "b"), (2, 150, "c"), (1, 250, "d")]
+    >>> hotspots(s, {"busy": (100, 200)}, 1, top=5)
+    {'busy': {'samples': 3, 'top': [['a', 66.67], ['b', 33.33]]}}
+    """
+    out = {}
+    for name, (t0, t1) in windows.items():
+        c = Counter(sym for tt, t, sym in samples if tt == tid and t0 <= t <= t1)
+        n = sum(c.values())
+        out[name] = {"samples": n, "top": [[sym, round(100.0 * k / n, 2)] for sym, k in c.most_common(top)] if n else []}
+    return out
+
+
+def summarise(runs):
+    """runs: label -> phase -> [parse_probe phase stats, one per round]. Returns label -> phase -> the median of each
+    statistic over the rounds (plus `rounds`, `ticks`, `entities` and the `mean` range, to see the noise)."""
+    out = {}
+    for label, phases in runs.items():
+        out[label] = {}
+        for name, rounds in phases.items():
+            s = {k: statistics.median(r[k] for r in rounds) for k in STATS}
+            means = [r["mean"] for r in rounds]
+            s.update(rounds=len(rounds), ticks=rounds[-1]["ticks"], entities=rounds[-1]["entities"],
+                     mean_range=[min(means), max(means)])
+            out[label][name] = s
+    return out
+
+
+def gain(before, after):
+    """Percent faster (positive: `after` is quicker), or None without a baseline."""
+    return None if not before else 100.0 * (before - after) / before
+
+
+def table(summary, labels, phases, shares=None, top=8):
+    """The text report: one line per (phase, side), the gain of the second side over the first, the hotspots."""
+    lines = ["phase   rev  rounds  ticks  entities  mean ms  median ms  p95 ms   cpu s   mean range ms"]
+    for name in phases:
+        for label in labels:
+            s = summary.get(label, {}).get(name)
+            if s is None:
+                continue
+            lines.append(f"{name:<7} {label:<4} {s['rounds']:>6} {s['ticks']:>6} {str(s['entities']):>9} {s['mean']:>8.3f} "
+                         f"{s['median']:>10.3f} {s['p95']:>7.3f} {s['cpu']:>7.2f}   {s['mean_range'][0]:.3f} to {s['mean_range'][1]:.3f}")
+    if len(labels) == 2:
+        a, b = labels
+        for name in phases:
+            if name in summary.get(a, {}) and name in summary.get(b, {}):
+                sa, sb = summary[a][name], summary[b][name]
+                lines.append(f"gain {b} over {a}, {name}: mean {gain(sa['mean'], sb['mean']):+.1f} %  "
+                             f"p95 {gain(sa['p95'], sb['p95']):+.1f} %  (+ = {b} is quicker; medians of the rounds)")
+    for label, per in (shares or {}).items():
+        for name in phases:
+            h = per.get(name)
+            if h and h["samples"]:
+                parts = ", ".join(f"{sym[:72]} {pct:.1f}" for sym, pct in h["top"][:top])
+                lines.append(f"hot {label} {name} ({h['samples']} samples): {parts}")
+    return "\n".join(lines)
+
+
+def load_line():
+    try:
+        return Path("/proc/loadavg").read_text().split()[:3]
+    except OSError:
+        return None
+
+
+def build(cargo, env, target, repo):
+    """The release perf_probe of the checkout at `repo`, into `target`; returns the binary's path."""
+    cmd = [cargo, "build", "--release", "-p", "mc-server", "--features", "perf-probe,perf-layer", "--example",
+           "perf_probe", "--target-dir", str(target)]
+    p = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit("[perfbench] build failed:\n" + "\n".join(p.stderr.splitlines()[-40:]))
+    return target / "release" / "examples" / "perf_probe"
+
+
+def checkout(repo, sha, tool):
+    """The checkout of `sha`, with the probe's source taken from `tool` (the commit this script runs from): both sides of
+    an A/B bench run the same perf_probe, whatever the older revision's probe looked like."""
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach", "-f", sha], check=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", tool, "--", PROBE_DIR], check=True)
+
+
+def run_probe(binary, out, phases, log, perf_data=None):
+    cmd = [str(binary), "--out", str(out), *phases]
+    if perf_data is not None:
+        cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", "-o",
+               str(perf_data), "--", *cmd]
+    before = load_line()
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    log.write_text(p.stdout + "\n--- stderr ---\n" + p.stderr, encoding="utf-8")
+    if p.returncode != 0:
+        raise SystemExit(f"[perfbench] the probe failed ({p.returncode}), see {log}:\n{p.stderr[-2000:]}")
+    return before
+
+
+def profile(binary, bench, label, phases, top):
+    """One `perf record` run of the probe: the tick thread's self shares inside each phase window."""
+    data = bench / f"prof-{label}.data"
+    out = bench / f"prof-{label}"
+    log = bench / f"prof-{label}.txt"
+    run_probe(binary, out, phases, log, perf_data=data)
+    uid, gid = os.getuid(), os.getgid()
+    subprocess.run(["sudo", "-n", "chown", f"{uid}:{gid}", str(data)], check=False)
+    subprocess.run(["sudo", "-n", "chown", "-R", f"{uid}:{gid}", str(out)], check=False)
+    script = subprocess.run(["perf", "script", "--ns", "-i", str(data), "-F", "tid,time,ip,sym,dso"],
+                            capture_output=True, text=True)
+    parsed = parse_probe(log.read_text(encoding="utf-8"))
+    if parsed["thread"] is None or not parsed["windows"]:
+        raise SystemExit(f"[perfbench] {log} has no thread or windows: the probe needs the Linux build")
+    return hotspots(parse_perf_script(script.stdout), parsed["windows"], int(parsed["thread"]), top)
+
+
+def cmd_run(a):
+    import testpar  # the cargo environment the other tools use (tools/scripts/testpar.py)
+    env = testpar.cargo_env()
+    cargo = testpar.cargo_exe(env)
+    bench = Path(a.out).resolve()
+    shutil.rmtree(bench, ignore_errors=True)
+    bench.mkdir(parents=True)
+    target = Path(a.target).resolve() if a.target else bench / "target"
+    labels = ["A", "B"] if len(a.rev) == 2 else ["R"]
+    revs = a.rev if a.rev else [None]
+    tool = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    bins, meta = {}, {}
+    for label, sha in zip(labels, revs):
+        if sha is not None:
+            checkout(ROOT, sha, tool)
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
+        print(f"[perfbench] {label}: building {head} (release, perf-probe + perf-layer)", flush=True)
+        exe = build(cargo, env, target, ROOT)
+        bins[label] = bench / f"perf_probe-{label}"
+        shutil.copy2(exe, bins[label])
+        meta[label] = head
+    runs = {label: {} for label in labels}
+    loads = []
+    for r in range(1, a.rounds + 1):
+        for label in labels:
+            log = bench / f"run-{label}-{r}.txt"
+            load = run_probe(bins[label], bench / f"work-{label}", a.phases, log)
+            loads.append({"round": r, "rev": label, "load": load})
+            parsed = parse_probe(log.read_text(encoding="utf-8"))
+            for name in a.phases:
+                if name not in parsed["phases"]:
+                    raise SystemExit(f"[perfbench] phase {name} missing from {log}")
+                runs[label].setdefault(name, []).append(parsed["phases"][name])
+            line = "  ".join(f"{n} mean {parsed['phases'][n]['mean']:.3f} p95 {parsed['phases'][n]['p95']:.3f}" for n in a.phases)
+            print(f"[perfbench] round {r} {label}: {line}", flush=True)
+    shares = {}
+    if not a.no_profile:
+        for label in labels:
+            print(f"[perfbench] profiling {label} (perf record)", flush=True)
+            shares[label] = profile(bins[label], bench, label, a.phases, a.top)
+    summary = summarise(runs)
+    text = table(summary, labels, a.phases, shares, top=8)
+    print(text, flush=True)
+    if a.report:
+        Path(a.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.report).write_text(json.dumps({"revs": meta, "rounds": a.rounds, "phases": a.phases, "summary": summary,
+                                              "shares": shares, "loads": loads, "table": text}, indent=1), encoding="utf-8")
+        print(f"[perfbench] report: {a.report}", flush=True)
+    return 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--rev", action="append", default=[], help="a commit (A, then B); none = the checkout as it is")
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--phases", nargs="+", default=["crowd", "busy"])
+    ap.add_argument("--out", default=str(ROOT / "perfbench-out"), help="the bench's dir (wiped first)")
+    ap.add_argument("--target", help="the cargo target dir (default: inside --out)")
+    ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--no-profile", action="store_true")
+    ap.add_argument("--report")
+    a = ap.parse_args(argv)
+    if len(a.rev) > 2:
+        raise SystemExit("perfbench: at most two --rev (A then B)")
+    return cmd_run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

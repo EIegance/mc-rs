@@ -11,6 +11,11 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
   remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
+  remote.py perf [--vm gcp] [--rev A [--rev B]] [--rounds N] [--phases P...] [--no-profile]
+                                                    the server perf probe on Linux (perfbench.py, SPB): perf_probe built
+                                                    at A (before) and B (after), N interleaved A B rounds of crowd + busy,
+                                                    one perf record per side (tick-thread hotspots); no --rev = the current
+                                                    work alone. Prints the medians table; the JSON comes back to reports/
   remote.py clippy [--vm gcp]                        verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
   remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
@@ -693,6 +698,31 @@ def cmd_clippy(a):
     return rc
 
 
+def cmd_perf(a):
+    """perfbench.py on a VM (docs/SERVER_PERF.md section 4): one job builds perf_probe at each --rev (A, then B), runs the
+    two sides interleaved for --rounds rounds and profiles each side once with perf record. No --rev benches the current
+    work (uncommitted included, like `test`). The job's log has the table; the JSON comes back to U:/mcwt/reports/."""
+    if len(a.rev) > 2:
+        raise SystemExit("usage: remote.py perf [--rev A [--rev B]] ... (two revisions: A is before, B is after)")
+    disk_guard(a.vm, disk_estimate_gb("test"), "perf", a.force_disk)
+    # the job runs perfbench.py from the current work (its probe source is the one both sides get); the revisions are
+    # checked out inside the job, each with that probe source
+    tool = snapshot_commit()
+    shas = [git("rev-parse", "--verify", "-q", f"{r}^{{commit}}") for r in a.rev]
+    sync(a.vm, [tool, *shas])
+    name = snapname_for_cwd()
+    revs = " ".join(f"--rev {s}" for s in shas)
+    body = (f"mkdir -p \"$HOME/mcwt/reports\" && python3 -I tools/scripts/perfbench.py {revs} --rounds {int(a.rounds)} "
+            f"--phases {' '.join(shlex.quote(x) for x in a.phases)} {'--no-profile ' if a.no_profile else ''}"
+            f"--out \"$HOME/mcwt/perfbench/{name}\" --target \"$HOME/mcwt/target-{name}-perf\" "
+            f"--report \"$HOME/mcwt/reports/perf-{name}.json\"")
+    job, rc = run(a.vm, "perf", name, tool, body)
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    scp_from(a.vm, f"mcwt/reports/perf-{name}.json", REPORTS / f"perf-{name}-{a.vm}.json")
+    print(f"PERF {'OK' if rc == 0 else 'FAILED'} {'/'.join(s[:8] for s in shas) or tool[:8]} (remote {a.vm}, report {REPORTS / f'perf-{name}-{a.vm}.json'})", flush=True)
+    return rc
+
+
 def cmd_capture(a):
     overlay = overlay_mode() == "1"
     shadow = capture_shadow_bytes(a.vm, a.suites) if overlay else 0
@@ -836,6 +866,12 @@ def main(argv):
     p.set_defaults(f=cmd_verify)
     p = sub.add_parser("test"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_test)
     p = sub.add_parser("clippy"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_clippy)
+    p = sub.add_parser("perf"); vm_arg(p); force_arg(p)
+    p.add_argument("--rev", action="append", default=[], help="a commit: give two for an A (before) / B (after) bench")
+    p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")
+    p.add_argument("--phases", nargs="+", default=["crowd", "busy"], help="probe phases (perf_probe's names)")
+    p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
+    p.set_defaults(f=cmd_perf)
     p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
     p = sub.add_parser("mutate"); vm_arg(p); force_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)
