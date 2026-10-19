@@ -266,6 +266,9 @@ impl World {
                 self.entity_map.insert(target, Entity::Fireball(other));
                 hit
             }
+            // (NP3, D: the callers pass a `LivingEntity` target (a golem's, a wolf's, a monster's: player, mob or bat, all above) or an
+            // entity with a collision box (a wither skull's hit: boat, cart, hanging, crystal, falling block, TNT, fireball, all above);
+            // an item, an orb, an arrow, a throwable, a bobber, a firework or an eye has neither)
             other => panic!("a mob hurting {other:?} is not ported"),
         }
     }
@@ -307,7 +310,9 @@ impl World {
                 m.in_love = 0;
                 Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker)
             }
-            other => panic!("a mob hurting a {other:?} is not ported"),
+            // (left, NP3: only the ender dragon itself, whose `takeDamage(source, amount)` is false without any effect - a golem or a wolf
+            // in the End that targets it; the End scenario that proves the arm is NP7's)
+            other => panic!("a mob hurting a {other:?} (the ender dragon's body: takeDamage is false) is not ported"),
         }
     }
 

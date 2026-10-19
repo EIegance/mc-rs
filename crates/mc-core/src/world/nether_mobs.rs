@@ -294,6 +294,7 @@ impl World {
                 let (base, pitch) = match self.entity_map.get(&sid) {
                     Some(Entity::Player(p)) => (p.base.clone(), p.living.pitch),
                     Some(Entity::PathMob(m)) => (m.base.clone(), m.living.pitch),
+                    // (NP3, D: a probe's helper: the oracle's probes shoot from a player or a mob)
                     other => panic!("a probe projectile shot by {other:?} is not ported"),
                 };
                 let mut f = self.new_fireball_by_mob(small, &base, pitch, ax, ay, az);
@@ -724,6 +725,8 @@ impl World {
                 self.entity_map.insert(hid, Entity::Hanging(h));
                 hit
             }
+            // (NP3, D: a fireball only finds entities with `hasCollision()` (`Entity::has_collision`); an item, an orb, an arrow, a
+            // throwable, a bobber, a firework and an eye have none)
             other => panic!("a fireball hurting {other:?} is not ported"),
         }
     }
@@ -757,6 +760,7 @@ impl World {
         match self.entity_or_ghost(id) {
             Some(Entity::Player(p)) => Self::look_vector(p.base.yaw, p.living.pitch),
             Some(Entity::PathMob(m)) => Self::look_vector(m.base.yaw, m.living.pitch),
+            // (NP3, D: the attacker of a deflection is a player or a mob that was in the world or left it (a ghost); a bat does not attack)
             other => panic!("the look vector of {other:?} is not ported"),
         }
     }

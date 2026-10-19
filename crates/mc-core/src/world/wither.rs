@@ -435,6 +435,8 @@ impl World {
                         (super::dragon::DragonDamage::Player(Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: 0 }), 8.0f32)
                     }
                     Some(Entity::PathMob(_)) => (super::dragon::DragonDamage::Other, 8.0f32),
+                    // (NP3, D: only a wither shoots a skull, and `ProjectileEntity.tick` removes a skull whose shooter is removed, so a
+                    // hit always finds its shooter in the world; a player shoots one only in a probe)
                     other => panic!("a wither skull whose shooter is {other:?} hitting an ender dragon part is not ported"),
                 },
             };
@@ -446,6 +448,7 @@ impl World {
                 Some(sid) => {
                     let attacker = match self.entity_map.get(&sid) {
                         Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
+                        // (NP3, D: as above)
                         other => panic!("a wither skull whose shooter is {other:?} is not ported"),
                     };
                     if self.mob_deal_damage(attacker, hid, 8.0f32) && !self.entity_alive(hid) {
@@ -528,6 +531,13 @@ impl World {
                 }
                 false
             }
+            // ProjectileEntity.takeDamage(MAGIC, amount) of a ghast's fireball: marked damaged; the source has no attacker, so false
+            // (a small fireball and a skull refuse; neither collides)
+            Some(Entity::Fireball(_)) => {
+                let Some(Entity::Fireball(f)) = self.entity_map.get_mut(&target) else { unreachable!() };
+                Self::fireball_take_damage(f, None, 0)
+            }
+            // (the rest has no collision box, so no skull hits it; the target is in the map: the skull's hit found it there)
             other => panic!("magic damage to {other:?} is not ported"),
         }
     }
@@ -571,12 +581,13 @@ impl World {
             return false;
         }
         if let Some(a) = attacker {
-            if !a.player {
+            // (`entity instanceof LivingEntity`: a shooterless arrow or fireball is its own attacker and is no living entity)
+            if !a.player && a.living {
                 // a living, non-player attacker of the same mob type (undead) is refused; the wither itself is undead
                 let undead = if a.id == e.id {
                     true
                 } else {
-                    match self.entity_map.get(&a.id) {
+                    match self.entity_or_ghost(a.id) {
                         Some(Entity::PathMob(m)) => m.living.is_undead(),
                         Some(Entity::Bat(_)) | Some(Entity::Player(_)) => false,
                         other => panic!("a wither hurt by {other:?} is not ported"),

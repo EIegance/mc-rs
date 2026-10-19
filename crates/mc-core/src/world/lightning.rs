@@ -300,7 +300,15 @@ impl World {
                     b.damaged = true;
                 }
             }
-            other => panic!("a lightning bolt striking {other:?} is not ported"),
+            // EnderCrystalEntity.takeDamage(FIRE, 5): not immune to fire; any damage makes it explode (power 6)
+            Some(Entity::Crystal(c)) => {
+                if !c.base.immune_to_fire {
+                    self.crystal_take_damage(id);
+                }
+            }
+            // (the entity is gone: `struck_by_lightning` handles the dragon's parts before, nothing else leaves the map in the
+            // middle of the global entities' tick)
+            None => panic!("a lightning bolt striking an entity that is gone is not ported"),
         }
     }
 }

@@ -711,7 +711,11 @@ impl World {
                     }
                     _ => {}
                 }
-                assert!(!matches!(a.block, 90 | 119), "an arrow hitting block {} (onEntityCollision) is not ported", a.block);
+                // (left, NP3: 119, the end portal block, has a collision shape (its bounds), so an arrow that flies fast enough to cross
+                // its thin box in one tick sticks in it and `EndPortalBlock.onEntityCollision` changes its dimension in the middle of the
+                // arrow's tick: the tail of that tick in the destination is NP7's. 90, the nether portal block, has no collision shape:
+                // `rayTrace(.., false, true)` skips it, an arrow is never stuck in it (the one it flies through is `check_block_collisions`)
+                assert!(!matches!(a.block, 90 | 119), "an arrow stuck in block {} (onEntityCollision: a dimension change in the middle of its tick) is not ported", a.block);
                 // TntBlock.onEntityCollision: a burning arrow primes it (the shooter, a living entity, is the igniter) and the block goes
                 if a.block == 46 && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
                     let igniter = a.shooter.filter(|s| matches!(self.entity_map.get(s), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))));
@@ -851,6 +855,12 @@ impl World {
                     Self::arrow_punch(a, &mut p.base);
                     // ArrowEntity: ThornsEnchantment.applyDamageWildcard(shooter, target, the arrow's Random) after a hit
                     let (damage, worn) = self.arrow_thorns(a, p.base.id, (p.base.x, p.base.y, p.base.z), true, &p.inventory.armor, "");
+                    // (a player hit by its own arrow: the thorns hurt the victim itself, which is `p`)
+                    if let (Some(d), true) = (damage, a.shooter == Some(p.base.id)) {
+                        let src = super::mining::PlayerDamage::Thorns { id: p.base.id, x: p.base.x, z: p.base.z, player: true };
+                        self.player_take_damage(p, src, d as f32);
+                        self.living_sound(&p.base, "damage.thorns", 0.5f32, 1.0f32);
+                    }
                     self.thorns_wear(p, worn, damage.is_some());
                 }
                 took
@@ -864,6 +874,12 @@ impl World {
                     m.living.stuck_arrows = ((m.living.stuck_arrows + 1) as i8) as i32;
                     Self::arrow_punch(a, &mut m.base);
                     let (damage, worn) = self.arrow_thorns(a, m.base.id, (m.base.x, m.base.y, m.base.z), false, &m.living.equipment, super::hazards::path_mob_name(m));
+                    // (a mob hit by its own arrow: the thorns hurt the victim itself, which is `m`)
+                    if let (Some(d), true) = (damage, a.shooter == Some(m.base.id)) {
+                        let atk = Attacker { id: m.base.id, x: m.base.x, y: m.base.y, z: m.base.z, player: false, living: true, looting: 0 };
+                        self.pathmob_take_damage_src(m, Some(atk), d as f32, false);
+                        self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
+                    }
                     self.thorns_wear_mob(&m.base, &mut m.living, worn, damage.is_some());
                 }
                 took
@@ -956,6 +972,7 @@ impl World {
         match self.entity_map.get(&sid) {
             Some(Entity::Player(sp)) => Attacker { id: sid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
             Some(Entity::PathMob(sm)) => Attacker { id: sid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
+            // (NP3, D: an arrow's shooter is a player, a skeleton or nobody: bats, withers and the rest do not shoot arrows)
             Some(_) => panic!("an arrow whose shooter is neither a player nor a mob is not ported"),
             None => match self.removed_positions.get(&sid) {
                 Some(p) => Attacker { id: sid, x: p.0, y: p.1, z: p.2, player: self.player_names.contains_key(&sid), living: true, looting: 0 },
@@ -986,7 +1003,10 @@ impl World {
         let Some(sid) = a.shooter else { return (None, None) };
         let (damage, worn) = self.thorns_roll(equipment, &a.random);
         let Some(d) = damage else { return (None, worn) };
-        assert!(sid != victim, "an arrow hitting its own shooter in thorns armour is not ported");
+        if sid == victim {
+            // the victim is its own shooter: the caller hurts it (it is out of the map, or a copy of it)
+            return (damage, worn);
+        }
         match self.entity_map.get(&sid) {
             Some(Entity::Player(sp)) => {
                 let mut sp = sp.clone();
@@ -1009,7 +1029,9 @@ impl World {
                 self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
                 self.entity_map.insert(sid, Entity::PathMob(m));
             }
-            other => panic!("thorns damage to an arrow's shooter of that kind is not ported: {:?}", other.map(|_| "entity")),
+            // (no shooter of another kind exists: a skeleton or a player shoots; a shooter that left the world meanwhile takes the
+            // damage as a removed object - its hurt sound, its Random, `Math.random()` - which is not ported)
+            other => panic!("thorns damage to an arrow's shooter that left the world is not ported: {:?}", other.map(|_| "entity")),
         }
         (damage, worn)
     }
