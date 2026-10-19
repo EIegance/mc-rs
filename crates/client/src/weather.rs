@@ -97,6 +97,7 @@ pub struct Weather<'a> {
 }
 
 pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weather) {
+    let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
     let var2 = w.rain;
     if var2 <= 0.0 {
         return;

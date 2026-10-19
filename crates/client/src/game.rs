@@ -3023,6 +3023,7 @@ impl Game {
     /// pumpkin overlay, the hotbar and its items, the crosshair, the status bars and the experience bar in survival,
     /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Hud);
         if self.scene_vignette_pin {
             self.vignette_brightness.set(0.0);
         }

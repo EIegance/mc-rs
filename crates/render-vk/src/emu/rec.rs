@@ -8,12 +8,19 @@
 use std::sync::Arc;
 
 use ash::vk;
+use gpu_allocator::MemoryLocation;
 
-use super::draw::{build_uniform, quad_index_count, usable_vertices, Push, PUSH_SIZE, UB_SIZE};
+use super::draw::{build_uniform, build_uniform_with, quad_index_count, usable_vertices, Push, PUSH_SIZE, UB_SIZE};
+use super::flat;
+use super::glenum as g;
 use super::gpu::{Dead, Gpu};
-use super::pipeline::{blend_equation, write_mask_flags, DynState, PipelineKey, Prim};
+use super::lines::{self, LineParams};
+use super::list::{DisplayList, DrawOp};
+use super::matrix::Mat4;
+use super::pipeline::{write_mask_bits, write_mask_flags, blend_equation, BlendKey, DynState, PipelineKey, Prim};
 use super::profile::Profile;
-use super::state::{GlState, VertexInputs, VERTEX_STRIDE};
+use super::ring::Buffer;
+use super::state::{VertexInputs, FLAGS_NOT_IN_CLIP_SPACE, FLAG_SOLID, OFF_COLOR, VERTEX_STRIDE};
 use super::texture::{convert_rows, Source};
 use super::{Inner, PendingUpload};
 use crate::device::Device;
@@ -140,6 +147,9 @@ impl FrameState {
             if old.is_none_or(|o| o.topology != d.topology) {
                 device.cmd_set_primitive_topology(cmd, d.topology);
             }
+            if old.is_none_or(|o| o.bias != d.bias) {
+                device.raw().cmd_set_depth_bias(cmd, d.bias[0], 0.0, d.bias[1]);
+            }
             if dynamic_blend {
                 if old.is_none_or(|o| o.blend.enabled != d.blend.enabled) {
                     device.cmd_set_color_blend_enable(cmd, d.blend.enabled);
@@ -169,34 +179,74 @@ pub struct DrawArgs<'a> {
     pub uv1: [f32; 2],
 }
 
+/// Where the vertices of a draw are: client bytes (copied into the frame's ring) or a list's static mesh.
+#[derive(Clone, Copy)]
+pub enum VertexSource<'a> {
+    Bytes(&'a [u8]),
+    Mesh { buffer: vk::Buffer, first: u32 },
+}
+
+/// How a draw differs from "the GL state, as it is".
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    /// The vertices are already in clip space (the expanded lines): identity projection and modelview, no fog / lighting / texgen, no culling.
+    pub clip_space: bool,
+    /// A fixed blend function and colour write mask instead of the state's (the logic-op passes).
+    pub blend: Option<(BlendKey, u8)>,
+    /// Plain white fragments (the logic-op passes).
+    pub solid: bool,
+}
+
+/// One draw before the state is turned into pipeline state.
+#[derive(Clone, Copy)]
+pub struct Emit<'a> {
+    pub prim: Prim,
+    pub src: VertexSource<'a>,
+    pub n: usize,
+    pub inputs: VertexInputs,
+    pub color: [f32; 4],
+    pub uv1: [f32; 2],
+    pub extra: Extra,
+}
+
+/// A draw with everything resolved: pipeline key, dynamic state, uniform block, push constants, the textures to bind.
+pub struct Prepared<'a> {
+    pub prim: Prim,
+    pub n: usize,
+    pub src: VertexSource<'a>,
+    pub key: PipelineKey,
+    pub dynst: DynState,
+    pub ub: [u8; UB_SIZE],
+    pub push: Push,
+    pub tex: [u32; 2],
+    pub viewport: Option<[i32; 4]>,
+}
+
 /// Everything a draw does in Vulkan.
-#[allow(clippy::too_many_arguments)]
-fn draw_inner(
-    st: &GlState,
-    gpu: &mut Gpu,
-    frame: &mut FrameState,
-    prof: &mut Profile,
-    tag: usize,
-    prim: Prim,
-    a: &DrawArgs<'_>,
-    n: usize,
-) -> Result<(), VkError> {
+fn draw_inner(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: usize, p: &Prepared<'_>) -> Result<(), VkError> {
     let dev = Arc::clone(&gpu.device);
     let serial = frame.ctx.serial;
     let slot = frame.ctx.slot;
+    let n = p.n;
     // the viewport first: an empty one draws nothing
-    if !frame.apply_viewport(&dev, st.viewport) {
+    if !frame.apply_viewport(&dev, p.viewport) {
         return Ok(());
     }
-    // vertices into the ring
-    let bytes = n * VERTEX_STRIDE;
-    let vs = gpu.slots[slot].vertex.alloc(&dev, bytes as u64, VERTEX_STRIDE as u64)?;
-    if vs.ptr.is_null() {
-        return Err(VkError::Alloc("the vertex ring is not mapped".into()));
-    }
-    // SAFETY: the ring slice has `bytes` writable bytes and `a.vertices` at least that many (checked by the caller)
-    unsafe { std::ptr::copy_nonoverlapping(a.vertices.as_ptr(), vs.ptr, bytes) };
-    if prim == Prim::Quads {
+    // vertices: into the ring, or the list's buffer
+    let (vbuf, first_vertex) = match p.src {
+        VertexSource::Bytes(bytes) => {
+            let len = n * VERTEX_STRIDE;
+            let vs = gpu.slots[slot].vertex.alloc(&dev, len as u64, VERTEX_STRIDE as u64)?;
+            if vs.ptr.is_null() {
+                return Err(VkError::Alloc("the vertex ring is not mapped".into()));
+            }
+            // SAFETY: the ring slice has `len` writable bytes and `bytes` at least that many (checked by the caller)
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), vs.ptr, len) };
+            (vs.buffer, (vs.offset / VERTEX_STRIDE as u64) as u32)
+        }
+        VertexSource::Mesh { buffer, first } => (buffer, first),
+    };
+    if p.prim == Prim::Quads {
         gpu.ensure_quads(n / 4, serial)?;
     }
     if !frame.rendering {
@@ -206,9 +256,8 @@ fn draw_inner(
     let raw = dev.raw();
 
     // pipeline
-    let key = PipelineKey::derive(st, frame.ctx.color_format, gpu.dyn_blend);
     let before = gpu.pipelines.created;
-    let pipe = gpu.pipeline(&key)?;
+    let pipe = gpu.pipeline(&p.key)?;
     prof.totals_mut().pipelines_built += u64::from(gpu.pipelines.created - before);
     // SAFETY (all the commands below): `cmd` is recording inside a rendering scope and every object is alive until the frame is done
     if frame.bound.pipeline != pipe {
@@ -216,18 +265,17 @@ fn draw_inner(
         frame.bound.pipeline = pipe;
         prof.totals_mut().pipeline_binds += 1;
     }
-    frame.apply_dyn(&dev, &DynState::derive(st, prim), gpu.dyn_blend);
+    frame.apply_dyn(&dev, &p.dynst, gpu.dyn_blend);
 
     // uniform block: a new slice of the ring when the matrices or fog changed
-    let ub = build_uniform(st);
-    if frame.last_ub.as_ref() != Some(&ub) || frame.ub_loc.is_none() {
+    if frame.last_ub.as_ref() != Some(&p.ub) || frame.ub_loc.is_none() {
         let sl = gpu.slots[slot].uniform.alloc(&dev, gpu.ubo_stride, gpu.ubo_stride)?;
         if sl.ptr.is_null() {
             return Err(VkError::Alloc("the uniform ring is not mapped".into()));
         }
         // SAFETY: the slice is `ubo_stride >= UB_SIZE` writable bytes
-        unsafe { std::ptr::copy_nonoverlapping(ub.as_ptr(), sl.ptr, UB_SIZE) };
-        frame.last_ub = Some(ub);
+        unsafe { std::ptr::copy_nonoverlapping(p.ub.as_ptr(), sl.ptr, UB_SIZE) };
+        frame.last_ub = Some(p.ub);
         frame.ub_loc = Some((sl.buffer, sl.offset as u32));
     }
     if let Some((buffer, offset)) = frame.ub_loc {
@@ -242,8 +290,7 @@ fn draw_inner(
     }
 
     // textures: unit 0 and the lightmap on unit 1 (the white texel where GL_TEXTURE_2D is off)
-    for unit in 0..2 {
-        let name = if st.tex2d[unit] { st.bound[unit] } else { 0 };
+    for (unit, &name) in p.tex.iter().enumerate() {
         let set = gpu.texture_set(name)?;
         if name != 0 {
             if let Some(t) = gpu.textures.get_mut(&name) {
@@ -260,22 +307,18 @@ fn draw_inner(
     }
 
     // push constants
-    let mut push = Push::of(st, a.inputs);
-    push.color = a.color;
-    push.uv1 = a.uv1;
-    let pb = push.to_bytes();
+    let pb = p.push.to_bytes();
     if frame.bound.push != Some(pb) {
         unsafe { raw.cmd_push_constants(cmd, gpu.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pb) };
         frame.bound.push = Some(pb);
     }
 
     // the draw
-    if frame.bound.vbuf != vs.buffer {
-        unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[vs.buffer], &[0]) };
-        frame.bound.vbuf = vs.buffer;
+    if frame.bound.vbuf != vbuf {
+        unsafe { raw.cmd_bind_vertex_buffers(cmd, 0, &[vbuf], &[0]) };
+        frame.bound.vbuf = vbuf;
     }
-    let first_vertex = (vs.offset / VERTEX_STRIDE as u64) as u32;
-    if prim == Prim::Quads {
+    if p.prim == Prim::Quads {
         if frame.bound.ibuf != gpu.quad_ib.buffer {
             unsafe { raw.cmd_bind_index_buffer(cmd, gpu.quad_ib.buffer, 0, vk::IndexType::UINT32) };
             frame.bound.ibuf = gpu.quad_ib.buffer;
@@ -286,6 +329,36 @@ fn draw_inner(
     }
     prof.draw(tag, n as u64);
     Ok(())
+}
+
+/// The part of a `glCopyTexSubImage2D` that lies inside both the framebuffer and the texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyRegion {
+    /// The source's lower-left corner in GL's bottom-left origin.
+    pub src: (i32, i32),
+    pub size: (i32, i32),
+    pub dst: (i32, i32),
+}
+
+/// Clips a copy of the framebuffer rectangle `(x, y, w, h)` to texel `(xoff, yoff)` of a texture: what is outside the framebuffer is not
+/// written (GL leaves it undefined), and the texture has no room beyond its size. `None` when nothing is left.
+pub fn copy_region(rect: (i32, i32, i32, i32), off: (i32, i32), fb: (i32, i32), tex: (i32, i32)) -> Option<CopyRegion> {
+    let (x, y, w, h) = rect;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (mut sx, mut sy, mut dx, mut dy) = (x, y, off.0, off.1);
+    let (mut cw, mut ch) = (w, h);
+    for (s, d, c, fb_size, tex_size) in [(&mut sx, &mut dx, &mut cw, fb.0, tex.0), (&mut sy, &mut dy, &mut ch, fb.1, tex.1)] {
+        // before the framebuffer's or the texture's origin: skip what lies there
+        let skip = (-*s).max(-*d).max(0);
+        *s += skip;
+        *d += skip;
+        *c -= skip;
+        // past the far edges
+        *c = (*c).min(fb_size - *s).min(tex_size - *d);
+    }
+    (cw > 0 && ch > 0).then_some(CopyRegion { src: (sx, sy), size: (cw, ch), dst: (dx, dy) })
 }
 
 /// How an upload's pixels are given.
@@ -306,23 +379,198 @@ fn fill_rgba(dst: &mut [u8], w: usize, h: usize, data: &TexData<'_>) {
 impl Inner {
     /// A draw of `a.count` vertices in `a.mode` with the current state.
     pub(super) fn draw(&mut self, a: DrawArgs<'_>) {
+        if lines::is_line_mode(a.mode) {
+            self.draw_lines(&a);
+            return;
+        }
         let Some(prim) = Prim::of(a.mode) else {
-            self.unsupported("a line or point primitive");
+            self.unsupported("a point primitive");
             return;
         };
         let n = usable_vertices(prim, a.count as i32).min(a.vertices.len() / VERTEX_STRIDE);
         if n == 0 {
             return;
         }
+        let mut bytes = &a.vertices[..n * VERTEX_STRIDE];
+        let mut fixed: Vec<u8>;
+        if self.st.shade_flat {
+            // `GL_FLAT`: a primitive takes the colour (and, for lighting, the normal) of its last vertex
+            let (color, normal) = (a.inputs.color, a.inputs.normal && self.st.cap(g::LIGHTING));
+            if flat::group_size(a.mode).is_some() {
+                if (color || normal) && flat::varies(a.mode, bytes, n, color, normal) {
+                    fixed = bytes.to_vec();
+                    flat::apply(a.mode, &mut fixed, n, color, normal);
+                    bytes = &fixed;
+                }
+            } else if (color || normal) && flat::chain_varies(bytes, n, color, normal) {
+                self.unsupported("glShadeModel(GL_FLAT) on a strip or fan whose vertices differ");
+            }
+        }
+        let first_color = (a.inputs.color && bytes.len() >= OFF_COLOR + 4).then(|| [bytes[OFF_COLOR], bytes[OFF_COLOR + 1], bytes[OFF_COLOR + 2], bytes[OFF_COLOR + 3]]);
+        self.submit(prim, VertexSource::Bytes(bytes), n, a.inputs, a.color, a.uv1, first_color);
+    }
+
+    /// Lines: one screen-space quad per segment, drawn in clip space.
+    fn draw_lines(&mut self, a: &DrawArgs<'_>) {
+        let ext = match &self.frame {
+            Some(f) => f.ctx.extent,
+            None => {
+                self.unsup.dropped_without_frame += 1;
+                return;
+            }
+        };
+        let [_, _, vw, vh] = self.st.viewport.unwrap_or([0, 0, ext.width as i32, ext.height as i32]);
+        if vw <= 0 || vh <= 0 {
+            return;
+        }
+        let mvp = self.st.projection.top().mul(self.st.modelview.top());
+        let params = LineParams { mvp, viewport: (vw as f32, vh as f32), width: self.st.line_width.max(1.0), flat: self.st.shade_flat };
+        let (quads, n) = lines::expand(a.mode, a.vertices, a.count, &params);
+        if n == 0 {
+            return;
+        }
+        let e = Emit { prim: Prim::Quads, src: VertexSource::Bytes(&quads), n, inputs: a.inputs, color: a.color, uv1: a.uv1, extra: Extra { clip_space: true, ..Extra::default() } };
+        self.emit(e);
+    }
+
+    /// Draws with the logic op applied (`GL_OR_REVERSE`, the text field's selection: as two plain-white passes, `src | ~dst` per channel being
+    /// "set" for the channels where the colour is on and "invert" for the others), or as the state says.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn submit(&mut self, prim: Prim, src: VertexSource<'_>, n: usize, inputs: VertexInputs, color: [f32; 4], uv1: [f32; 2], first_color: Option<[u8; 4]>) {
+        if self.st.cap(g::COLOR_LOGIC_OP) && self.st.logic_op != g::COPY {
+            if self.st.logic_op == g::OR_REVERSE {
+                let c = first_color.map_or(color, |b| b.map(|v| f32::from(v) / 255.0));
+                let on = |v: f32| v.clamp(0.0, 1.0) >= 0.5;
+                let set = u8::from(on(c[0])) | u8::from(on(c[1])) << 1 | u8::from(on(c[2])) << 2 | u8::from(on(c[3])) << 3;
+                let mask = write_mask_bits(&self.st.color_mask);
+                let invert = BlendKey { enabled: true, src: g::ONE_MINUS_DST_COLOR, dst: g::ZERO };
+                let plain = BlendKey { enabled: false, src: 0, dst: 0 };
+                for (blend, m) in [(invert, !set & mask & 0xF), (plain, set & mask)] {
+                    if m != 0 {
+                        self.emit(Emit { prim, src, n, inputs, color, uv1, extra: Extra { blend: Some((blend, m)), solid: true, ..Extra::default() } });
+                    }
+                }
+                return;
+            }
+            self.unsupported("glLogicOp other than GL_OR_REVERSE and GL_COPY");
+        }
+        self.emit(Emit { prim, src, n, inputs, color, uv1, extra: Extra::default() });
+    }
+
+    /// Turns the state and `e` into a [`Prepared`] draw and records it.
+    fn emit(&mut self, e: Emit<'_>) {
         let tag = self.tag;
         let Inner { st, gpu, frame, prof, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
             unsup.dropped_without_frame += 1;
             return;
         };
-        if let Err(e) = draw_inner(st, gpu, frame, prof, tag, prim, &a, n) {
-            unsup.error("a draw", &e);
+        let (blend, mask) = e.extra.blend.unwrap_or_else(|| (BlendKey::of(st), write_mask_bits(&st.color_mask)));
+        let mut dynst = DynState::derive(st, e.prim);
+        dynst.blend = blend;
+        dynst.write_mask = mask;
+        let mut push = Push::of(st, e.inputs);
+        push.color = e.color;
+        push.uv1 = e.uv1;
+        let ub = if e.extra.clip_space {
+            dynst.cull = vk::CullModeFlags::NONE;
+            push.flags &= !FLAGS_NOT_IN_CLIP_SPACE;
+            let [_, _, t0, t1] = st.matrices();
+            build_uniform_with(st, [Mat4::IDENTITY, Mat4::IDENTITY, t0, t1])
+        } else {
+            build_uniform(st)
+        };
+        let mut tex = [0u32; 2];
+        if !e.extra.solid {
+            for (unit, t) in tex.iter_mut().enumerate() {
+                *t = if st.tex2d[unit] { st.bound[unit] } else { 0 };
+            }
+        } else {
+            push.flags |= FLAG_SOLID;
         }
+        let p = Prepared {
+            prim: e.prim,
+            n: e.n,
+            src: e.src,
+            key: PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend),
+            dynst,
+            ub,
+            push,
+            tex,
+            viewport: st.viewport,
+        };
+        if let Err(err) = draw_inner(gpu, frame, prof, tag, &p) {
+            unsup.error("a draw", &err);
+        }
+    }
+
+    /// One recorded draw of a list: its vertices are in the list's static mesh (uploaded now if this is the first replay).
+    pub(super) fn replay_draw(&mut self, list: &mut DisplayList, d: &DrawOp) {
+        let Some(prim) = Prim::of(d.mode) else { return };
+        let n = usable_vertices(prim, d.count as i32);
+        if n == 0 {
+            return;
+        }
+        if self.gpu.is_none() || self.frame.is_none() {
+            self.unsup.dropped_without_frame += 1;
+            return;
+        }
+        if list.mesh.is_none() {
+            if let Err(e) = self.upload_mesh(list) {
+                self.unsup.error("a display list upload", &e);
+                return;
+            }
+        }
+        let Some(mesh) = list.mesh.as_ref() else { return };
+        if self.st.shade_flat && d.varies && (d.inputs.color || (d.inputs.normal && self.st.cap(g::LIGHTING))) && flat::group_size(d.mode).is_some() {
+            self.unsupported("glShadeModel(GL_FLAT) on a display list whose vertices differ inside a primitive");
+        }
+        let color = d.color.unwrap_or(self.st.color);
+        let uv1 = d.uv1.unwrap_or(self.st.texcoord[1]);
+        self.submit(prim, VertexSource::Mesh { buffer: mesh.buffer, first: d.first }, n, d.inputs, color, uv1, None);
+    }
+
+    /// Makes the list's vertices a device-local buffer: staged in this frame's ring, copied in the frame's upload command buffer (which runs
+    /// before the draws), and dropped from the CPU.
+    fn upload_mesh(&mut self, list: &mut DisplayList) -> Result<(), VkError> {
+        let Inner { gpu, frame, prof, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else { return Err(VkError::Missing("a frame")) };
+        let dev = Arc::clone(&gpu.device);
+        let bytes = list.data.len();
+        if bytes == 0 {
+            return Err(VkError::Missing("vertices to upload"));
+        }
+        let sl = gpu.slots[frame.ctx.slot].staging.alloc(&dev, bytes as u64, 16)?;
+        if sl.ptr.is_null() {
+            return Err(VkError::Alloc("the staging ring is not mapped".into()));
+        }
+        // SAFETY: the slice is `bytes` writable bytes
+        unsafe { std::ptr::copy_nonoverlapping(list.data.as_ptr(), sl.ptr, bytes) };
+        let buffer = Buffer::new(&dev, "emulator list mesh", bytes as u64, vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly)?;
+        Gpu::record_buffer_copy(&dev, frame.ctx.upload_cmd, sl.buffer, sl.offset, buffer.buffer, bytes as u64);
+        list.mesh = Some(buffer);
+        list.data = Vec::new();
+        prof.totals_mut().mesh_uploads += 1;
+        prof.totals_mut().uploaded_bytes += bytes as u64;
+        Ok(())
+    }
+
+    /// `glCopyTexSubImage2D`: the frame so far into the texture `name`. The rendering scope ends for the blit (a flip: GL's rows start at the
+    /// bottom) and the next draw begins another with `LOAD` ops.
+    pub(super) fn copy_tex_sub_image(&mut self, name: u32, off: (i32, i32), rect: (i32, i32, i32, i32)) {
+        let Inner { gpu, frame, prof, unsup, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
+            unsup.dropped_without_frame += 1;
+            return;
+        };
+        let Some(tex) = gpu.textures.get_mut(&name) else { return };
+        let Some(img) = tex.image.as_mut() else { return };
+        let ext = frame.ctx.extent;
+        let Some(r) = copy_region(rect, off, (ext.width as i32, ext.height as i32), (img.width as i32, img.height as i32)) else { return };
+        let dev = Arc::clone(&gpu.device);
+        frame.end_rendering(&dev);
+        prof.totals_mut().pass_breaks += 1;
+        Gpu::record_copy_from_frame(&dev, frame.ctx.cmd, frame.ctx.color_image, ext.height as i32, img, r);
     }
 
     /// `glClear`: the colour and depth of the whole target, in the middle of the frame (`vkCmdClearAttachments` inside the scope).

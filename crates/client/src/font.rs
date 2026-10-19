@@ -235,6 +235,8 @@ impl TextRenderer {
 
     /// `draw(text, x, y, color, shadow)`.
     pub fn draw(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, color: i32, shadow: bool) -> i32 {
+        // (MC_EMU_PROFILE: the glyph quads are the "text" share of the Vulkan emulator)
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Text);
         self.reset();
         if shadow {
             let w = self.draw_layer_at(res, tess, text, x + 1, y + 1, color, true);

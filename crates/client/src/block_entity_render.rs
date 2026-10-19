@@ -81,6 +81,7 @@ pub fn drawn_entities(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool
 /// `WorldRenderer.renderEntities`' tile entity loop: every block entity that has a renderer, within its view
 /// distance (`getSquaredViewDistance` 4096), lit by `World.getLightColor(x, y, z, 0)`.
 pub fn render_all(ctx: &mut Ctx, v: &View) {
+    let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     for (x, y, z) in drawn_entities(v.chunks, v.has_sky) {
         let Some(e) = v.entity(x, y, z) else { continue };
         let d = (x as f64 + 0.5 - v.cam.0, y as f64 + 0.5 - v.cam.1, z as f64 + 0.5 - v.cam.2);

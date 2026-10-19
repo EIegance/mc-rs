@@ -118,6 +118,7 @@ impl SkyRenderer {
     /// `renderSky(tickDelta)` for a natural dimension and the End's sky box (six dim quads of `end_sky.png`);
     /// `eye_y` is the player's position y (`getPosition(tickDelta).y`), `rain` the rain gradient.
     pub fn render_sky(&self, ctx: &mut Ctx, env: &SkyEnv, eye_y: f64, partial: f32) {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
         if env.dimension == 1 {
             self.render_end_sky(ctx);
             return;
@@ -278,6 +279,7 @@ impl SkyRenderer {
     /// `renderClouds(tickDelta)`: `cam` is the camera's interpolated position (`lastX + (x - lastX) * tickDelta`
     /// for x / z, `prevY + (y - prevY) * tickDelta` for y), `ticks` the world renderer's tick counter.
     pub fn render_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32, fancy: bool) {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
         if env.dimension != 0 {
             return;
         }

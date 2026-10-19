@@ -9,6 +9,7 @@ use gpu_allocator::MemoryLocation;
 
 use super::draw::{quad_indices, PUSH_SIZE, UB_SIZE};
 use super::pipeline::{create_pipeline, create_shader_module, FxMap, PipelineCache, PipelineKey};
+use super::rec::CopyRegion;
 use super::ring::{align_up, Buffer, Ring};
 use super::texture::{SamplerKey, TexImage, Texture};
 use crate::device::{Device, Target};
@@ -69,7 +70,7 @@ impl Gpu {
         let props = unsafe { device.instance().raw().get_physical_device_properties(device.instance().physical_device()) };
         let ubo_align = props.limits.min_uniform_buffer_offset_alignment.max(1);
         if (props.limits.max_push_constants_size as usize) < PUSH_SIZE {
-            return Err(VkError::Missing("48 bytes of push constants"));
+            return Err(VkError::Missing("64 bytes of push constants"));
         }
         let raw = device.raw();
         let set_layout_ubo = unsafe {
@@ -336,6 +337,94 @@ impl Gpu {
                 &[],
                 &[],
                 &[to_read],
+            );
+        }
+        img.initialized = true;
+    }
+
+    /// Records the copy of `size` bytes of `src` (at `offset`) into the device-local buffer `dst`, and the barrier that makes them readable as
+    /// vertex attributes by the commands that follow (the frame's draw command buffer runs after this one in the same submission).
+    pub fn record_buffer_copy(device: &Device, cmd: vk::CommandBuffer, src: vk::Buffer, offset: u64, dst: vk::Buffer, size: u64) {
+        let barrier = vk::BufferMemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(dst)
+            .size(vk::WHOLE_SIZE);
+        // SAFETY: `cmd` is recording outside a rendering scope; the buffers are alive until the frame that uses them is done
+        unsafe {
+            let raw = device.raw();
+            raw.cmd_copy_buffer(cmd, src, dst, &[vk::BufferCopy { src_offset: offset, dst_offset: 0, size }]);
+            raw.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[], &[barrier], &[]);
+        }
+    }
+
+    /// `glCopyTexSubImage2D`: blits the region `r` of the frame's colour image (GL rows count from the bottom, the image from the top, so
+    /// the copy flips) into the texture's image, with the layout changes both need and back. `cmd` must be outside a rendering scope.
+    pub fn record_copy_from_frame(device: &Device, cmd: vk::CommandBuffer, color_image: vk::Image, fb_height: i32, img: &mut TexImage, r: CopyRegion) {
+        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let first = !img.initialized;
+        let barrier = |image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout, src: vk::AccessFlags, dst: vk::AccessFlags| {
+            vk::ImageMemoryBarrier::default()
+                .old_layout(old)
+                .new_layout(new)
+                .src_access_mask(src)
+                .dst_access_mask(dst)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(range)
+        };
+        let before = [
+            barrier(color_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::TRANSFER_READ),
+            barrier(
+                img.target.image,
+                if first { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                if first { vk::AccessFlags::empty() } else { vk::AccessFlags::SHADER_READ },
+                vk::AccessFlags::TRANSFER_WRITE,
+            ),
+        ];
+        let after = [
+            barrier(
+                color_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::AccessFlags::TRANSFER_READ,
+                vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            ),
+            barrier(img.target.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ),
+        ];
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        let (w, h) = r.size;
+        let blit = vk::ImageBlit::default()
+            .src_subresource(layers)
+            // (the first offset is the corner the first row of the copy comes from: the top edge of GL's lowest row)
+            .src_offsets([vk::Offset3D { x: r.src.0, y: fb_height - r.src.1, z: 0 }, vk::Offset3D { x: r.src.0 + w, y: fb_height - r.src.1 - h, z: 1 }])
+            .dst_subresource(layers)
+            .dst_offsets([vk::Offset3D { x: r.dst.0, y: r.dst.1, z: 0 }, vk::Offset3D { x: r.dst.0 + w, y: r.dst.1 + h, z: 1 }]);
+        // SAFETY: `cmd` is recording outside a rendering scope; the frame's colour image is in `COLOR_ATTACHMENT_OPTIMAL` and has `TRANSFER_SRC`
+        unsafe {
+            let raw = device.raw();
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &before,
+            );
+            raw.cmd_blit_image(cmd, color_image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, img.target.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[blit], vk::Filter::NEAREST);
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &after,
             );
         }
         img.initialized = true;
