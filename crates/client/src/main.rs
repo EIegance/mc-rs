@@ -1984,6 +1984,8 @@ impl App {
         frame_log::span("swap", || {
             let _ = g.surface.swap_buffers(&g.context);
         });
+        // the GL call trace (feature gl-trace): the frame mark, right after the swap
+        render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
         self.sync_frame_rate(pace);
         // `Minecraft.runGameLoop`, last lines: `paused = isSingleplayer() && screen != null && screen.shouldPauseGame() && !LAN`
@@ -2510,6 +2512,7 @@ fn save_screenshot(path: &std::path::Path, w: i32, h: i32) -> Result<(), String>
         gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
         gl::ReadPixels(0, 0, w, h, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
     }
+    render_gl::trace_flush();
     let mut flipped = Vec::with_capacity(px.len());
     for row in (0..h).rev() {
         flipped.extend_from_slice(&px[(row * w * 3) as usize..((row + 1) * w * 3) as usize]);
