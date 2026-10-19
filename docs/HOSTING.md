@@ -54,6 +54,15 @@ on|off` writes it back). Offline accounts only: online-mode=true is ignored with
 (spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, enable-query/rcon, allow-nether=false,
 enable-command-block, max-build-height other than 256, hardcore=true, level-type=FLAT) stops the start and names the line.
 
+View distance (extensions, not vanilla; both keys are read only when the file has them, and the server never writes them):
+
+- `view-distance` stays limited to vanilla's 15 (vanilla 1.6.4 refuses more; the server limits it and says so at start). Add
+  `extended-view-distance=true` and it may go up to 32: the owner's choice, at the cost of memory, chunk generation and bandwidth
+  per player. Vanilla clients work (they hold what they are sent; they draw only as far as their own render distance). `--view`
+  obeys the same limit.
+- `max-lod-render-distance=0..80` (default 0 = off): groundwork for a future level-of-detail renderer. It is parsed, limited to
+  0..80 and stored; nothing uses it yet.
+
 For a friend:
 
 ```

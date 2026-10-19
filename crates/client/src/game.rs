@@ -273,8 +273,15 @@ pub struct Game {
     eased_pitch: f32,
     last_eased_yaw: f32,
     last_eased_pitch: f32,
-    /// `options.viewDistance` as of the last tick (a new world's renderer needs it).
+    /// `options.viewDistance` as of the last tick (a new world's renderer needs it), as a window key (`GameOptions::window_key`: with a
+    /// custom render distance of the Vulkan renderer, VK-RD, the one the window was last made for).
     view_distance: i32,
+    /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
+    rd_pending: (i32, u32),
+    /// VK-RD: the radius, in chunks, the server is seen to send round the player (`update_served_radius`); the fog of a custom render distance ends there.
+    served_radius: i32,
+    /// VK-RD: the samples in a row that saw less than `served_radius`.
+    served_low: u32,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
@@ -381,8 +388,8 @@ impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let atlas = w.atlas.expect("the world is loaded with its atlas");
         let mut renderer = match crate::vk_backend::terrain_sink() {
-            Some(sink) => WorldRenderer::with_sink(&atlas, 0, ctx.options.view_distance, &w.meshes, sink),
-            None => WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes),
+            Some(sink) => WorldRenderer::with_sink(&atlas, 0, ctx.options.window_key(), &w.meshes, sink),
+            None => WorldRenderer::new(&atlas, 0, ctx.options.window_key(), &w.meshes),
         };
         renderer.reset_atlas_first_frames(&atlas);
         let atlas_anim = crate::atlas::AtlasAnimator::new(&atlas);
@@ -399,7 +406,7 @@ impl Game {
         let colors = w.colors.unwrap_or_else(|| Arc::new(Colormaps::load(&mut ctx.res)));
         // a live world starts with every render chunk dirty (`WorldRenderer.setWorld` -> `reload()`): the sections are
         // compiled frame by frame as vanilla's are (`world_load` meshes everything up front only for a viewed world)
-        let mut mesh = MeshQueue::new(render_world::chunk_count(ctx.options.view_distance));
+        let mut mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
         if let Some(wd) = world.as_ref() {
             for &(x, z) in wd.chunk_map().keys() {
                 for sy in 0..16 {
@@ -486,7 +493,10 @@ impl Game {
             eased_pitch: 0.0,
             last_eased_yaw: 0.0,
             last_eased_pitch: 0.0,
-            view_distance: ctx.options.view_distance,
+            view_distance: ctx.options.window_key(),
+            rd_pending: (0, 0),
+            served_radius: 0,
+            served_low: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             remote: None,
@@ -705,7 +715,23 @@ impl Game {
         if mc_core::memstat::enabled() && self.age % 600 == 0 {
             mc_core::memstat::report(&format!("client age={}", self.age), &self.mem_counts());
         }
-        self.view_distance = ctx.options.view_distance;
+        let key = ctx.options.window_key();
+        if self.view_distance != key && crate::rd_state::custom_involved(key, self.view_distance) {
+            // the Vulkan renderer's render distance moved (VK-RD; the presets of vanilla and GL never take this way): the window and the mesh queue
+            // are made again once the value has stayed for half a second (a slider drag passes many values), as `loadRenderers` does for a preset
+            let (pending, apply) = crate::rd_state::debounce(self.rd_pending, key);
+            self.rd_pending = pending;
+            if apply {
+                self.view_distance = key;
+                self.rebuild_chunks(ctx);
+            }
+        } else {
+            self.view_distance = key;
+            self.rd_pending = (0, 0);
+        }
+        if self.age % 10 == 0 {
+            self.update_served_radius();
+        }
         self.list_playing = playing;
         // `options.particles` (all, decreased, minimal) is read by the particle factory of each tick
         self.particles.settings.particles = ctx.options.particles;
@@ -905,10 +931,42 @@ impl Game {
         self.rebuild_chunks(ctx);
     }
 
+    /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is
+    /// still moving (VK-RD, `tick`) the window the game last made.
+    fn pass_key(&self, ctx: &Ctx) -> i32 {
+        let key = ctx.options.window_key();
+        if crate::rd_state::custom_involved(key, self.view_distance) {
+            self.view_distance
+        } else {
+            key
+        }
+    }
+
+    /// VK-RD: how far the server sends, in chunks. The smallest run of loaded chunks from the player's chunk along the four axes, raised at once and
+    /// lowered only after three samples (1.5 s) in a row saw less (the front of the window is loaded a ring at a time while the player walks).
+    fn update_served_radius(&mut self) {
+        let Some(w) = self.world.as_ref() else { return };
+        let chunks = w.chunk_map();
+        let (px, pz) = ((self.pos.0.floor() as i32) >> 4, (self.pos.2.floor() as i32) >> 4);
+        let seen = crate::rd_state::axis_runs_min(|x, z| chunks.contains_key(&(x, z)), px, pz, crate::gfx_options::RENDER_DISTANCE_RANGE.1);
+        static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if seen != self.served_radius && *LOG.get_or_init(|| std::env::var("MC_RD_LOG").is_ok_and(|v| v == "1")) {
+            eprintln!("[render-distance] the server sends {seen} chunks round the player (was {}); the render distance is {:?}", self.served_radius, crate::gfx_options::render_distance());
+        }
+        (self.served_radius, self.served_low) = crate::rd_state::served_step(self.served_radius, self.served_low, seen);
+    }
+
+    /// `GameRenderer.renderDistance` as the fog reads it, in blocks: `256 >> viewDistance`; with the Vulkan renderer's custom render distance
+    /// (VK-RD) the smaller of that and what the server sends (the picture ends where the chunks end, and a server's view distance is not known
+    /// to the client any other way). Never below two chunks: nothing has arrived yet.
+    fn fog_far_blocks(&self, ctx: &Ctx) -> i32 {
+        crate::rd_state::fog_far(ctx.options.render_distance_blocks(), ctx.options.render_distance_chunks().is_some(), self.world.is_some(), self.served_radius)
+    }
+
     /// `WorldRenderer.reload()`: the window and the sort start over and every section is compiled again.
     fn rebuild_chunks(&mut self, ctx: &Ctx) {
         self.renderer.reset_window();
-        self.mesh.reload(render_world::chunk_count(ctx.options.view_distance));
+        self.mesh.reload(render_world::chunk_count(ctx.options.window_key()));
         #[cfg(feature = "perf-layer")]
         if let Some(a) = self.mesh_ahead.as_mut() {
             a.clear();
@@ -1706,7 +1764,7 @@ impl Game {
         if let Some(anim) = self.pin_block_anim.filter(|_| crate::gfx_options::animated_textures()) {
             ctx.pin_block_sprites(&self.atlas, anim);
         }
-        let far = (256 >> ctx.options.view_distance) as f64;
+        let far = ctx.options.render_distance_blocks() as f64;
         let cam = self.camera(partial);
         if trace_cam() {
             eprintln!("[cam] frame ms={} age={} partial={:.4} eye={:.5} prev={:.5} pos={:.5} off={:.5}", trace_ms(), self.age, partial, cam.1, self.prev.1, self.pos.1, self.body.as_ref().map_or(0.0, |b| b.base.eye_height_sneak_offset));
@@ -1801,7 +1859,7 @@ impl Game {
         crate::cam_matrix::end();
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
-        if ctx.options.view_distance < 2 {
+        if ctx.options.view_preset() < 2 {
             self.setup_fog(ctx, -1, cam);
             self.sky_renderer.render_sky(ctx, &env, self.pos.1, partial);
         }
@@ -1834,7 +1892,7 @@ impl Game {
         self.set_terrain_view();
         // (a live world: the slots `sortChunks` recycles start over, as `RenderChunk.setOrigin` does)
         self.renderer.set_reset_recycled(self.remote.is_some());
-        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0, &|k| self.mesh.is_visible(k)));
+        crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 0, &|k| self.mesh.is_visible(k)));
         self.reset_recycled_sections();
         if crate::mesh_order_log::enabled() {
             if let Some(w) = self.world.as_ref() {
@@ -1925,20 +1983,20 @@ impl Game {
             self.lightmap.enable();
             self.set_terrain_view();
             self.renderer.set_depth_only(true);
-            let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
+            let drawn = self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
             self.renderer.set_depth_only(false);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
                 self.lightmap.enable();
-                self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
+                self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
                 render_gl::LightMapTexture::disable();
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
             self.set_terrain_view();
-            self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
+            self.renderer.render_pass(cam, self.pos, self.pass_key(ctx), 1, &|k| self.mesh.is_visible(k));
             render_gl::LightMapTexture::disable();
         }
         unsafe {
@@ -2032,11 +2090,11 @@ impl Game {
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
     /// the sunrise, the weather, the camera's liquid, the smoothed fog brightness and the depth below y 32.
     fn setup_clear_color(&mut self, ctx: &Ctx, env: &crate::sky::SkyEnv, cam: (f64, f64, f64), partial: f32) {
-        let var4 = 1.0f32 / (4 - ctx.options.view_distance) as f32;
+        let var4 = 1.0f32 / (4 - ctx.options.view_preset()) as f32;
         let var19 = 1.0 - (var4 as f64).powf(0.25) as f32;
         let [var6, var7, var8] = env.sky_color(partial);
         let [mut r, mut g, mut b] = env.fog_color(partial);
-        if ctx.options.view_distance < 2 {
+        if ctx.options.view_preset() < 2 {
             let dir = if math_helper::sin(env.sun_angle(partial)) > 0.0 { -1.0f64 } else { 1.0 };
             // the look vector's x (LivingEntity.getLookVector) dotted with (+-1, 0, 0)
             let k = (std::f64::consts::PI / 180.0) as f32;
@@ -2158,7 +2216,7 @@ impl Game {
             // Blindness: linear fog from a quarter of 5 blocks to 5 (opening up over the last second to the render distance)
             let mut var6 = 5.0f32;
             if duration < 20 {
-                var6 = 5.0f32 + ((256 >> ctx.options.view_distance) as f32 - 5.0f32) * (1.0f32 - duration as f32 / 20.0f32);
+                var6 = 5.0f32 + (self.fog_far_blocks(ctx) as f32 - 5.0f32) * (1.0f32 - duration as f32 / 20.0f32);
             }
             unsafe {
                 gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
@@ -2189,7 +2247,7 @@ impl Game {
             }
             rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 2.0);
         } else {
-            let mut var10 = (256 >> ctx.options.view_distance) as f32;
+            let mut var10 = self.fog_far_blocks(ctx) as f32;
             let has_fog = !(self.sky.flat && self.world.is_none());
             if has_fog && !creative {
                 let (x, z) = (cam.0.floor() as i32, cam.2.floor() as i32);
@@ -2373,7 +2431,7 @@ impl Game {
         let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
         let dim = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
         let cell = crate::sky::brightness_table(dim)[self.raw_brightness(x, y, z).clamp(0, 15) as usize];
-        let far = (3 - ctx.options.view_distance) as f32 / 3.0;
+        let far = (3 - ctx.options.view_preset()) as f32 / 3.0;
         cell * (1.0 - far) + far
     }
 

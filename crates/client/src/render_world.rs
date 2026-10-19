@@ -309,8 +309,16 @@ pub struct WorldRenderer {
     recycled: Vec<(i32, i32, i32)>,
 }
 
-/// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks.
+/// The window key of a render distance in chunks (VK-RD, the Vulkan renderer's `render_distance`): [`WINDOW_CUSTOM`] plus the chunks. The keys
+/// below it are the game's presets 0..=3 (`GameOptions.viewDistance`); see `GameOptions::window_key`.
+pub const WINDOW_CUSTOM: i32 = 100;
+
+/// `WorldRenderer.reload`'s window size: `64 << 3 - viewDistance` blocks (at most 400), `/ 16 + 1` chunks. A custom render distance (a key from
+/// [`WINDOW_CUSTOM`] on) is a window of the same shape without the 400 blocks cap: `2 * chunks + 1`.
 pub fn chunk_count(view_distance: i32) -> i32 {
+    if view_distance >= WINDOW_CUSTOM {
+        return 2 * (view_distance - WINDOW_CUSTOM) + 1;
+    }
     let mut n = 64i32 << (3 - view_distance);
     if n > 400 {
         n = 400;
@@ -841,6 +849,16 @@ pub fn draw_outline(bounds: [f64; 6], cam: (f64, f64, f64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
+    /// has the same shape without the cap: `2 N + 1` columns.
+    #[test]
+    fn the_window_of_a_preset_is_vanillas_and_a_custom_distance_is_2n_plus_1() {
+        assert_eq!([0, 1, 2, 3].map(chunk_count), [26, 17, 9, 5]);
+        for n in [2, 3, 8, 16, 24, 32] {
+            assert_eq!(chunk_count(WINDOW_CUSTOM + n), 2 * n + 1);
+        }
+    }
 
     /// What a recording sink saw.
     #[derive(Debug, PartialEq)]

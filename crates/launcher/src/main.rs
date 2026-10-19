@@ -327,6 +327,13 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.gpu_culling, "GPU-driven terrain culling (Vulkan)")
                     .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the native terrain's frustum and facing tests run in a compute shader, which writes the draw commands the opaque terrain is drawn with (vkCmdDrawIndexedIndirectCount); the CPU only hands over the list of sections. Every frame is pixel-identical to the CPU draw lists. It needs a graphics card with drawIndirectCount (Vulkan 1.2); otherwise the CPU lists are used. The translucent (water, glass) pass keeps the game's back-to-front order on the CPU. On by default. Written to rust-graphics.txt (gpu_culling=on|off). Takes effect at the next start.");
+                ui.add_enabled_ui(self.settings.graphics.renderer == "vulkan", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Render distance (Vulkan)");
+                        ui.add(egui::Slider::new(&mut self.settings.graphics.render_distance, game::RENDER_DISTANCE_RANGE).custom_formatter(|v, _| format!("{} chunks", v as u32)))
+                            .on_hover_text("Not vanilla: with the Vulkan renderer any number of chunks from 2 to 32, instead of the game's Far / Normal / Short / Tiny (16 / 8 / 4 / 2 chunks). In single player the integrated server sends as many chunks (over \"Server view distance\"); on a server the game draws what the server sends and never asks for more, so a server with a view distance of 10 shows 10 whatever this says. Larger values need more memory and a faster graphics card. The OpenGL renderer keeps the game's own option. Written to rust-graphics.txt (render_distance). Takes effect at the next start.");
+                    });
+                });
                 ui.horizontal(|ui| {
                     ui.label("Vulkan tier:");
                     let g = &mut self.settings.graphics;

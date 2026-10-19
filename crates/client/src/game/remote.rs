@@ -1516,9 +1516,11 @@ impl Game {
                     let mut info = r.info.clone();
                     info.difficulty = difficulty;
                     self.world = Some(Box::new(client_world(&info)));
-                    self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.view_distance));
+                    self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
                     // (the new world's renderers: nothing of the old dimension stays drawn)
                     self.renderer.clear_world();
+                    self.served_radius = 0;
+                    self.served_low = 0;
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                     r.travelling = !crate::instant_travel::shows_screen(crate::instant_travel::enabled());
