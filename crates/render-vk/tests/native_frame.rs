@@ -142,8 +142,12 @@ impl Rig {
 
     /// The terrain pass of layer 0 over `handles`, recorded now.
     fn terrain_pass(&self, handles: &[u32]) {
+        self.terrain_pass_of(0, handles);
+    }
+
+    fn terrain_pass_of(&self, layer: usize, handles: &[u32]) {
         let p = PassParams {
-            layer: 0,
+            layer,
             depth_only: false,
             cam: CAM,
             proj: perspective(70.0, W as f32 / H as f32, 0.05, 256.0),
@@ -186,7 +190,11 @@ fn vert(p: [f32; 3], uv: [f32; 2], rgba: [u8; 4]) -> [u32; 8] {
 
 /// A quad in the plane z = `z`, x and y ranges, facing +z.
 fn rect_quad(x: (f32, f32), y: (f32, f32), z: f32, uv: [f32; 2]) -> Option<Arc<CompactLayer>> {
-    let words: Vec<u32> = [[x.0, y.0], [x.1, y.0], [x.1, y.1], [x.0, y.1]].iter().flat_map(|c| vert([c[0], c[1], z], uv, [255; 4])).collect();
+    rect_quad_rgba(x, y, z, uv, [255; 4])
+}
+
+fn rect_quad_rgba(x: (f32, f32), y: (f32, f32), z: f32, uv: [f32; 2], rgba: [u8; 4]) -> Option<Arc<CompactLayer>> {
+    let words: Vec<u32> = [[x.0, y.0], [x.1, y.0], [x.1, y.1], [x.0, y.1]].iter().flat_map(|c| vert([c[0], c[1], z], uv, rgba)).collect();
     let n = words.len() / 8;
     Some(Arc::new(compact(&words, n as i32, 7, true, true, true)))
 }
@@ -286,6 +294,27 @@ fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame(
     let p = rig.read();
     expect_px(&p, 64, 48, RED);
     expect_px(&p, x_green, 48, GREEN);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it() {
+    let Some(rig) = Rig::new() else { return };
+    let a = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
+    // a red quad at half alpha in the translucent layer, to the right
+    let t = rig.terrain.upload_section((1, 0, 0), 0, [None, rect_quad_rgba((0.5, 2.5), (4.0, 12.0), 12.0, RED_UV, [255, 255, 255, 128])]);
+    assert!(t[0] == 0 && t[1] != 0, "{t:?}");
+    rig.begin();
+    rig.setup_3d();
+    rig.terrain_pass(&[a[0]]);
+    rig.terrain_pass_of(1, &[t[1]]);
+    // an opaque pass after it: the passes already drawn are not drawn again
+    rig.terrain_pass(&[a[0]]);
+    let p = rig.read();
+    expect_px(&p, 64, 48, RED);
+    // half of the red over the black clear colour, once (twice would be three quarters)
+    expect_px(&p, 100, 48, [128, 0, 0]);
     rig.end();
     rig.finish();
 }
