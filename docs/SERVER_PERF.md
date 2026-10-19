@@ -107,9 +107,25 @@ what proves it. Model = who ports it (Haiku for small, well-specified S items; S
 
 ## 4. The bench (before / after for every SP slice)
 
-**Tool:** `crates/mc-server/examples/perf_probe` (PERF 1, 10.2, 12.1). Until SPB lands it runs on Windows only.
+**Tool:** `crates/mc-server/examples/perf_probe` (PERF 1, 10.2, 12.1), built and run on Linux since SPB (the GCP VM; the
+in-process `--profile` sampler stays Windows-only). Parsers and summary: `tools/scripts/perfbench.py` (`test_perfbench.py`).
 
-**Run:**
+**Command (SPB, the one to use):**
+`python -I tools/scripts/remote.py perf --vm gcp --rev A --rev B --rounds 5`
+- `--rev A` is before, `--rev B` after (one `--rev` or none benches the current work alone). Both sides run the probe
+  source of the current work, so only the server code differs. Phases `crowd` (exploring) and `busy` (about 2600
+  entities, steady state) by default; `--phases` for others, `--no-profile` for timings only.
+- The job builds both, runs A B A B ... for the rounds, then one `perf record` (cpu-clock, 999 Hz) per side. The output
+  table: per phase and side the rounds, ticks, entities, mean, median and p95 tick ms (medians over the rounds), the
+  CPU seconds and the range of the means, then `gain B over A` (percent quicker) and the tick thread's top self
+  symbols. The JSON (`summary`, `shares`, `loads`) is in `U:/mcwt/reports/perf-<name>-gcp.json`.
+- The probe's encryption now uses `mc_net::cfb8` (as the server), so its `enc` share is not comparable with section 1.
+- Measured SP1 (`31f2aac5` against its first parent `97e2a581`, GCP, 5 interleaved rounds, medians of the rounds; two
+  runs): busy mean tick 16.80 to 15.77 ms (+6.2 %; run 1 +5.4 %), busy p95 26.19 to 25.58 ms (+2.3 %; run 1 +1.6 %);
+  crowd mean 20.35 to 20.17 ms (+0.9 %; run 1 +1.5 %), crowd p95 +0.4 % (run 1 +0.1 %). In run 2 the per-round
+  busy means do not overlap (A 16.78 to 16.86, B 15.67 to 16.07): busy is the signal, crowd is inside the noise.
+
+**Run on Windows (with the sampler; the Linux command above has no `--profile`):**
 `cargo run --release -p mc-server --features perf-probe,perf-layer --example perf_probe -- --out DIR --digest crowd busy tnt`
 - The default world is seed 3 with `--crowd 8`.
 - Add `--profile` for the shares.
