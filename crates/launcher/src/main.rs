@@ -304,6 +304,11 @@ impl eframe::App for App {
                 });
                 ui.checkbox(&mut self.settings.occlusion_culling, "Occlusion culling (invisible-only)")
                     .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
+                ui.separator();
+                ui.label("Graphics (Rust client)");
+                ui.checkbox(&mut self.settings.graphics.particle_culling, "Particle frustum culling")
+                    .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");
                     ui.add(

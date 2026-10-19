@@ -21,6 +21,8 @@ pub mod scene;
 #[cfg(test)]
 mod atlas_uv_tests;
 #[cfg(test)]
+mod cull_tests;
+#[cfg(test)]
 mod emitter_tests;
 #[cfg(test)]
 mod event_tests;
@@ -39,6 +41,11 @@ use mc_core::world::World;
 use mc_jvm::JavaRandom;
 use render_gl::{gl, Tesselator};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The particles the culling tested and skipped since start-up (the diff harness checks that it really skipped some).
+pub static CULL_TESTED: AtomicU64 = AtomicU64::new(0);
+pub static CULL_CULLED: AtomicU64 = AtomicU64::new(0);
 
 /// `ParticleManager.add`: the most particles one layer keeps.
 pub const MAX_PER_LAYER: usize = 4000;
@@ -371,8 +378,14 @@ impl ParticleManager {
 
     /// `ParticleManager.render(camera, tickDelta)`: the layers 0 to 2, each as one batch with its texture (the items one
     /// particle at a time, each binding its own image). `light` gives the packed light and brightness of a cell.
+    ///
+    /// With the particle culling on (`gfx_options`, not vanilla, no pixel changes) a particle whose quad lies wholly outside the view frustum
+    /// gets its size set (as `render` does) but no light lookup and no vertices; the GL calls of the layer stay.
     pub fn render(&mut self, ctx: &mut Ctx, atlas: &Atlas, atlas_tex: u32, tick: f32, view: ViewVectors, light: &LightFn) {
         let cam = self.settings.camera;
+        // (the frustum of the world camera, once for the three layers)
+        let frustum = (crate::gfx_options::particle_culling() && self.layers[..3].iter().any(|l| !l.is_empty())).then(crate::frustum::Frustum::current);
+        let frustum = frustum.as_ref();
         for l in 0..3 {
             if self.layers[l].is_empty() {
                 continue;
@@ -397,23 +410,23 @@ impl ParticleManager {
                     }
                 }
                 ctx.bind_atlas_sprite(1, None);
-                let t: &mut Tesselator = &mut ctx.tess;
-                t.begin();
-                for p in self.layers[2].iter_mut() {
-                    let b = kinds::light_level(p, tick, light);
-                    t.brightness(b);
-                    kinds::render(p, t, atlas, tick, view, cam, light);
+            }
+            let t: &mut Tesselator = &mut ctx.tess;
+            t.begin();
+            let mut culled = 0u64;
+            for p in self.layers[l].iter_mut() {
+                if kinds::prepare_and_cull(p, tick, view, cam, frustum) {
+                    culled += 1;
+                    continue;
                 }
-                t.end();
-            } else {
-                let t: &mut Tesselator = &mut ctx.tess;
-                t.begin();
-                for p in self.layers[l].iter_mut() {
-                    let b = kinds::light_level(p, tick, light);
-                    t.brightness(b);
-                    kinds::render(p, t, atlas, tick, view, cam, light);
-                }
-                t.end();
+                let b = kinds::light_level(p, tick, light);
+                t.brightness(b);
+                kinds::draw(p, t, atlas, tick, view, cam, light);
+            }
+            t.end();
+            if frustum.is_some() {
+                CULL_TESTED.fetch_add(self.layers[l].len() as u64, Ordering::Relaxed);
+                CULL_CULLED.fetch_add(culled, Ordering::Relaxed);
             }
             unsafe {
                 gl::Disable(gl::BLEND);

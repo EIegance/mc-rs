@@ -17,7 +17,8 @@ opt.<key>=<value> lines for options.txt (vanilla's own option names; both client
 RP1 (resource packs): packs=alpha,beta,gamma writes those fixture packs (tools/screens/scene_packs.py) into the game dir's resourcepacks/
 for both clients (opt.skin=alpha.zip selects one at the start); respacks=<mouseX>:<mouseY> opens the Resource Packs screen over the
 world, the mouse pinned; respackselect=<N> (Rust only) clicks entry N of that screen in the running game (0 = Default) instead of
-starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself).
+starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself);
+rustonly=1 (with golden=<scene> for the saved world): a Rust-only scene, left out of the default scene list and never compared.
 Also: partial (the pinned partial tick, default 0), lastx lasty lastz lastyaw lastpitch (the camera at the last tick; the
 frame is drawn between it and x y z yaw pitch at `partial`, default = the camera: no interpolation), width / height (the window),nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
 no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
@@ -268,6 +269,9 @@ def diff_scene(name, tol):
     """One scene's verdict: True when it matches. Prints its line; a missing file or a size difference fails the scene."""
     if "outlinedump" in load_scene(name)[1]:
         return diff_outline(name)
+    if "rustonly" in load_scene(name)[1]:
+        print(f"{name:14} rust-only scene, nothing to compare ({RUN / name / 'rust.png'})")
+        return True
     a, b = gold_dir(name) / "vanilla.png", RUN / name / "rust.png"
     missing = [str(p) for p in (a, b) if not p.exists()]
     if missing:
@@ -315,7 +319,8 @@ def main(argv):
         tol = int(names[i + 1])
         del names[i:i + 2]
     # (a `simlive=` scene logs live frames, not a still: check_crouch_live.py runs it by name)
-    names = names or sorted(p.stem for p in SCENES.glob("*.txt") if "simlive=" not in p.read_text(encoding="utf-8"))
+    # (a `rustonly=1` scene has no oracle capture: it is rendered when named, e.g. the particle culling's bench scene part_storm)
+    names = names or sorted(p.stem for p in SCENES.glob("*.txt") if "simlive=" not in p.read_text(encoding="utf-8") and "rustonly=" not in p.read_text(encoding="utf-8"))
     if cmd == "oracle":
         cp = compile_shot()
         from concurrent.futures import ThreadPoolExecutor
