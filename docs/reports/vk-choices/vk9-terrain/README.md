@@ -21,6 +21,17 @@ PC (RTX 4060 Ti, validation layer 1.4.357 via `VK_LAYER_PATH`): every scene `val
 | forest_noao | 264279 | 64.5 | 0.04 | 0.098 | 0.016 | 4 |
 | water_noao | 388889 | 94.9 | 0.07 | 0.170 | 0.028 | 12 |
 
+Lavapipe (GCP, Xvfb, validation layer; the six scenes whose goldens the VM holds), `validation 0 errors, 0 warnings` each:
+
+| scene | terrain px | mean abs diff | px > 16 % | px > 48 % | largest cluster > 48 |
+|---|---|---|---|---|---|
+| plains | 235016 | 0.15 | 0.429 | 0.221 | 310 |
+| forest | 264285 | 0.09 | 0.133 | 0.013 | 4 |
+| explore | 407256 | 0.14 | 0.229 | 0.019 | 9 |
+| water | 388894 | 0.16 | 0.164 | 0.025 | 12 |
+| view_water | 407256 | 4.95 | 0.142 | 0.000 | 0 |
+| tnt_cave | 407256 | 1.18 | 1.186 | 0.894 | 3628 |
+
 The large figures are what the Vulkan frame does not draw yet: occl_glass (villager, zombie, ... in the row of blocks), tnt_cave (the primed TNT and its flash), plains (the far
 trees against the sky: silhouette). view_water's mean is the water overlay of the HUD pass, which is missing (only 0.13 % of the pixels are over 16).
 Fog distance: radial (the golden's `GL_NV_fog_distance` look). With planar fog `plains` is mean 4.78 / 5.0 % over 48.

@@ -29,11 +29,18 @@ client's `VkTerrainSink` (`crates/client/src/vk_terrain.rs`, the `TerrainSink` o
 **Alternatives.** Position as `f32` (20+ bytes, no gain here); facing buckets in v1 (they reorder quads inside a section: equal-depth ties and the translucent blend would change; VK10 does it per
 pass where it is exact); a table in device memory (needs a copy per change, the entries never change while in use, so host-visible is enough); wgpu (D5).
 
-**Evidence.** (numbers filled in by the final run, see the report)
-- Unit tests: alloc 8, vertex 10, book 9, pass 8, gpu 2, client sink 3 + 2; device tests `tests/terrain.rs` (13, lavapipe, validation 0 / 0 incl. leaks at destruction).
-- Look: `tools/scripts/vk9_terrain.py` (12 scenes, PC RTX 4060 Ti and lavapipe), tables in `docs/reports/vk-choices/vk9-terrain/README.md`.
-- GL path: `gltrace.py diff` main vs this build (GL selected): see the report.
-- FPS: `perf_bench` spin / fly, GL vs Vulkan terrain-only, in the README.
+**Evidence.**
+- Unit tests: alloc 9, vertex 10, book 9, pass 8, gpu 2 (render-vk); client: sink 3 + `render_world` 2. Device tests `crates/render-vk/tests/terrain.rs` (13, lavapipe, validation 0 / 0 incl. leaks at
+  destruction). `testpar --profile release -p render-vk -p client --features vulkan,render-vk/gl-stub`: 789 passed, 0 failed; render-vk alone 95 passed.
+- Look (`tools/scripts/vk9_terrain.py`, tables and PNGs in `docs/reports/vk-choices/vk9-terrain/README.md`): 12 scenes on the PC (RTX 4060 Ti), 6 on lavapipe, validation 0 errors / 0 warnings every run;
+  terrain-only mean abs difference 0.04-0.16 on the scenes without entities, > 48 on 0.00-0.22 % of the pixels (the largest figures are entities / the water overlay the frame does not draw yet).
+- GL path: `gltrace.py diff` main (8c110834, `gl-trace`) vs this build (`gl-trace,vulkan`, GL selected), 40 scenes, GCP Xvfb + llvmpipe: `GLTRACE OK 40/40`. First run: 6 scenes differed, `view_water` for real
+  (my fog record called `has_nv_fog_distance()` -> `glGetString` where the original does not; fixed: the radial flag is taken where the original asks), the other five were the known wall-clock flakes
+  (frame count / progression); re-recording the 8 scenes that had differed in either pair, twice: `GLTRACE OK 8/8` both times.
+- FPS (perf_bench spin / fly, 3 interleaved rounds, medians, uncapped): GL 546 / 633 fps, Vulkan terrain only 1339 / 1098 (frame holds the terrain only: head-room, not a like-for-like gain).
+- Mutants (`tests/mutants/vk9.py`, 26, Oracle VM): 21 killed, 2 do not compile (bad mutants), 3 survive and are equivalent: the unused fourth lane of the camera fraction (`0.0` -> `0.1`), the table grow test at
+  equal size (only the capacity differs), the index buffer sized 25 instead of 24 bytes a quad (a bigger buffer, same copy).
+- `remote.py clippy --vm gcp`: CLIPPY OK. With `client/vulkan` the tree reports `large_enum_variant` in `screen.rs` (`Action::StartWorld`, not touched here; main has no `vulkan` feature to compare with).
 
 **Not covered / open.** No sky, entities, GUI or particles in the Vulkan frame until VK6 / VK7 (the `WorldPass` hook is the integration point); one translucent pass cannot be sorted inside a
 section (vanilla neither); the hand / crosshair / hotbar of the goldens count as differences in the look numbers (upper bound); `MC_VK_CLEAR` and `Renderer::set_clear_override` are test tools.
