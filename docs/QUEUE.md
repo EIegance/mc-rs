@@ -53,14 +53,14 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | landed 0f511434 |
 | VK-L2 | Client relight off the main thread (a chunk arrival costs ~3.6 ms: a 100-chunk burst hitches ~0.36 s); light from beyond the loaded edge | S-M | Sonnet | after VK-L lands |
 | SL | Server light-engine MOD (Starlight-style; fixes the stored / sent light: VK-L found the bug is server-side). A mod, off by default (changes spawning / grass / snow) | M | Sonnet | after item 3 M2 (mod runtime) |
-| VK6 | Fixed-function emulator core (GUI / HUD / title) + MC_EMU_PROFILE | M | Sonnet | done; integrated a25687ee (VK6+VK9+VK12+VK-A), landing |
-| VK9 | Native terrain v1 (parallel to VK6/VK7 in render-vk/src/terrain) | M | Sonnet | done (terrain-only 1339/1098 fps vs GL 546/633); integrated, landing |
-| VK12 | Native particles (parallel, render-vk/src/particles) | M | Sonnet | done (0.000-0.030 % vs GL; CPU 0.109 vs 0.157 ms); integrated, landing |
+| VK6 | Fixed-function emulator core (GUI / HUD / title) + MC_EMU_PROFILE | M | Sonnet | landed 40adecee |
+| VK9 | Native terrain v1 (parallel to VK6/VK7 in render-vk/src/terrain) | M | Sonnet | landed 40adecee |
+| VK12 | Native particles (parallel, render-vk/src/particles) | M | Sonnet | landed 40adecee |
 | VK-P | Particle amounts | S | Haiku | landed 0f511434 |
-| VK-A | Allocation audit | S | Sonnet | done (allocs/frame ~140 -> 3-4); integrated, landing |
-| VK7 | Emulator complete: Vulkan PLAYABLE (255 scenes validation 0/0; spin 748 vs GL 933 while terrain is emulated) | M | Sonnet | done e1fa50f4 |
-| VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | running |
-| VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | after VK7b |
+| VK-A | Allocation audit | S | Sonnet | landed 40adecee |
+| VK7 | Emulator complete: Vulkan PLAYABLE (255 scenes validation 0/0; spin 748 vs GL 933 while terrain is emulated) | M | Sonnet | landed e8cb628e (with VK7b) |
+| VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | landed e8cb628e: Vulkan 1294/967 fps vs GL 764/636 (spin/fly); emulator 0.21 ms/frame |
+| VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | running |
 | VK11 | GPU-driven culling | M | Sonnet | after VK10 |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
