@@ -1,0 +1,17 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of hud_hotbar: the HUD, where the frame-rate counter goes (MC_GFX_FPS_OVERLAY=1; its number is the live frame rate: never compared)
+golden=hud_hotbar
+rustonly=1
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=-10
+time=6000
+weather=clear
+wait=200
+partial=0.1
+opt.fancyGraphics=false
+hotbar=1:1:0:5,5:32:0:4,276:1:0:3,4:64:0:2,260:9:0:1,50:2:0:0,257:1:100:5,20:1:0:3,280:5:0:4
+hotbarsel=2

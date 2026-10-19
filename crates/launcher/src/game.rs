@@ -235,7 +235,13 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
-            for key in GRAPHICS_KEYS.into_iter().chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key)).chain(["potion_particles", "far_block_particles"]) {
+            let details = DetailSettings::default().entries();
+            for key in GRAPHICS_KEYS
+                .into_iter()
+                .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
+                .chain(["potion_particles", "far_block_particles"])
+                .chain(details.iter().map(|(key, _)| *key))
+            {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
             return Ok(cmd);
@@ -484,6 +490,66 @@ pub struct GraphicsSettings {
     pub potion_particles: bool,
     /// `far_block_particles` (VK-P, not vanilla): off drops the block-break chips farther than 8 blocks from the camera.
     pub far_block_particles: bool,
+    /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
+    pub details: DetailSettings,
+}
+
+/// The Details toggles of the Rust client's graphics (VK-D): what to leave out of the picture, and the fog's reach. The defaults draw vanilla's
+/// frame; `fps_overlay` is the one Rust-only addition (off). The keys are the client's `gfx_options` Details block.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DetailSettings {
+    /// `fog_scale` in percent (100 = vanilla): the render-distance fog starts and ends at this share of its distance.
+    pub fog_scale_percent: u32,
+    /// `sky`: the sky planes, the horizon's dark disc and the sunrise glow.
+    pub sky: bool,
+    /// `stars`.
+    pub stars: bool,
+    /// `sun_moon`.
+    pub sun_moon: bool,
+    /// `clouds`.
+    pub clouds: bool,
+    /// `animated_textures`: off, water, lava, fire, the portal, the compass and the clock keep their first frame.
+    pub animated_textures: bool,
+    /// `name_tags`.
+    pub name_tags: bool,
+    /// `beacon_beam`.
+    pub beacon_beam: bool,
+    /// `fps_overlay`: a small frame-rate counter at the top left (off).
+    pub fps_overlay: bool,
+}
+
+/// The range of the fog slider, in percent (the client's `gfx_options::FOG_SCALE_RANGE` times 100).
+pub const FOG_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=400;
+
+/// The `fog_scale` value for a percentage (clamped to the slider's range): `100` -> `1`, `85` -> `0.85`, `250` -> `2.5`.
+pub fn fog_scale_text(percent: u32) -> String {
+    let p = percent.clamp(*FOG_SCALE_PERCENT_RANGE.start(), *FOG_SCALE_PERCENT_RANGE.end());
+    format!("{}.{:02}", p / 100, p % 100).trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+impl Default for DetailSettings {
+    fn default() -> Self {
+        Self { fog_scale_percent: 100, sky: true, stars: true, sun_moon: true, clouds: true, animated_textures: true, name_tags: true, beacon_beam: true, fps_overlay: false }
+    }
+}
+
+impl DetailSettings {
+    /// The `key=value` pairs of the Details keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
+        vec![
+            ("fog_scale", fog_scale_text(self.fog_scale_percent)),
+            ("sky", onoff(self.sky)),
+            ("stars", onoff(self.stars)),
+            ("sun_moon", onoff(self.sun_moon)),
+            ("clouds", onoff(self.clouds)),
+            ("animated_textures", onoff(self.animated_textures)),
+            ("name_tags", onoff(self.name_tags)),
+            ("beacon_beam", onoff(self.beacon_beam)),
+            ("fps_overlay", onoff(self.fps_overlay)),
+        ]
+    }
 }
 
 /// The `frame_limiter` choices.
@@ -582,6 +648,7 @@ impl Default for GraphicsSettings {
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
+            details: DetailSettings::default(),
         }
     }
 }
@@ -604,6 +671,7 @@ impl GraphicsSettings {
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
+        v.extend(self.details.entries());
         v
     }
 
@@ -1010,7 +1078,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1048,7 +1116,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2);
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len());
     }
 
     #[test]
@@ -1067,6 +1135,52 @@ mod tests {
         assert!(file.contains("frame_limiter=vanilla\nlimiter_point=after_present\n"), "{file}");
         for (point, want) in [(LimiterPoint::BeforeInput, "limiter_point=before_input\n"), (LimiterPoint::BeforePresent, "limiter_point=before_present\n")] {
             assert!(GraphicsSettings { limiter_point: point, ..GraphicsSettings::default() }.file_text().contains(want), "{want}");
+        }
+    }
+
+    /// VK-D: the Details toggles default to vanilla (and the fps counter off), survive a save and a load, load from an older launcher.json, and
+    /// reach the client's file as `key=value`.
+    #[test]
+    fn the_details_default_to_vanilla_and_round_trip_into_the_file() {
+        let d = DetailSettings::default();
+        assert_eq!((d.fog_scale_percent, d.sky, d.stars, d.sun_moon, d.clouds, d.animated_textures, d.name_tags, d.beacon_beam, d.fps_overlay), (100, true, true, true, true, true, true, true, false));
+        // a launcher.json from before the Details (or with a half-written group) loads with the defaults
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"rod_fix":true}}"#).unwrap();
+        assert_eq!(old.graphics.details, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"details":{"clouds":false}}}"#).unwrap();
+        assert!(!part.graphics.details.clouds && part.graphics.details.sky && part.graphics.details.fog_scale_percent == 100);
+        // every field survives a save and a load, and lands on its own line of the file
+        let all_changed = DetailSettings { fog_scale_percent: 85, sky: false, stars: false, sun_moon: false, clouds: false, animated_textures: false, name_tags: false, beacon_beam: false, fps_overlay: true };
+        let s = Settings { graphics: GraphicsSettings { details: all_changed.clone(), ..GraphicsSettings::default() }, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics.details, all_changed);
+        let text = s.graphics.file_text();
+        for want in ["fog_scale=0.85", "sky=off", "stars=off", "sun_moon=off", "clouds=off", "animated_textures=off", "name_tags=off", "beacon_beam=off", "fps_overlay=on"] {
+            assert!(text.lines().any(|l| l == want), "{want} in {text}");
+        }
+        // one key alone
+        for i in 1..9 {
+            let mut one = DetailSettings::default();
+            match i {
+                1 => one.sky = false,
+                2 => one.stars = false,
+                3 => one.sun_moon = false,
+                4 => one.clouds = false,
+                5 => one.animated_textures = false,
+                6 => one.name_tags = false,
+                7 => one.beacon_beam = false,
+                _ => one.fps_overlay = true,
+            }
+            let diff: Vec<_> = one.entries().into_iter().zip(d.entries()).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+            let want = ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"][i - 1];
+            assert_eq!(diff, vec![want], "{i}");
+        }
+    }
+
+    #[test]
+    fn the_fog_scale_text_is_the_factor_to_two_places_clamped() {
+        for (p, want) in [(100, "1"), (85, "0.85"), (50, "0.5"), (25, "0.25"), (250, "2.5"), (400, "4"), (105, "1.05"), (0, "0.25"), (1000, "4")] {
+            assert_eq!(fog_scale_text(p), want, "{p}");
         }
     }
 

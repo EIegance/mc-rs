@@ -2120,7 +2120,7 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     }
     // LivingEntityRenderer.render ends with renderNameTag(entity, dx, dy, dz) (the adjusted dy)
     if let Some(info) = NAME.with(|n| n.borrow().clone()) {
-        if info.show && v.display_gui && !base.invisible && base.rider.is_none() {
+        if info.show && v.display_gui && !base.invisible && base.rider.is_none() && crate::gfx_options::name_tags() {
             render_name_tag(ctx, base, l.sleeping, &info.name, (d.0, dy, d.2), v);
         }
     }

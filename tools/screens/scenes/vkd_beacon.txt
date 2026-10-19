@@ -1,0 +1,12 @@
+# VK-D: an active beacon on an iron pyramid, the beam seen from 9 blocks (MC_GFX_BEACON_BEAM=0 leaves it out); captured from the original like any scene; the beam's turn and its texture's scroll follow `World.getTime()`, which a viewed scene world does not have, so the beam's column (and the beacon cube it passes through) is masked out of the diff
+world=beacon
+seed=1
+x=16.5
+y=5.62
+z=7.5
+yaw=0
+pitch=-12
+time=6000
+weather=clear
+wait=200
+mask=404,0,449,375

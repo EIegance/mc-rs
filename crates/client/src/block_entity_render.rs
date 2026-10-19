@@ -205,7 +205,12 @@ fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f6
         }
         BlockEntity::EnchantTable(_) => render_enchanting_table(ctx, v, pos, d),
         BlockEntity::MobSpawner(_) => render_spawner(ctx, v, pos, d),
-        BlockEntity::Beacon { active, .. } => render_beacon(ctx, v, pos, *active, d),
+        // (`beacon_beam`, VK-D: off, neither the beam nor its angle step is made)
+        BlockEntity::Beacon { active, .. } => {
+            if crate::gfx_options::beacon_beam() {
+                render_beacon(ctx, v, pos, *active, d)
+            }
+        }
         BlockEntity::EndPortal => render_end_portal(ctx, v, d),
         BlockEntity::Piston(m) => render_moving_block(v, m, d),
         _ => {}

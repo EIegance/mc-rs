@@ -210,14 +210,25 @@ impl AtlasAnimator {
 
     /// `TextureAtlas.bindAndTick`: binds the atlas texture and ticks every animated sprite; a sprite whose frame changed
     /// uploads it (`TextureUtil.upload`: `glTexSubImage2D` of the sprite's rectangle). Returns the (sprite index, frame) uploads made.
-    pub fn tick(&mut self, atlas: &Atlas, texture: Texture) -> Vec<(usize, usize)> {
+    ///
+    /// `enabled` is the `animated_textures` graphics key (VK-D, not vanilla): off, no sprite ticks, so every one keeps the frame it was uploaded with.
+    pub fn tick(&mut self, atlas: &Atlas, texture: Texture, enabled: bool) -> Vec<(usize, usize)> {
         texture.bind();
-        let changed = self.advance(atlas);
+        let changed = self.advance_enabled(enabled, atlas);
         for &(i, frame) in &changed {
             let s = &atlas.sprites[i];
             upload_sub(&s.frames[frame], s.width, s.height, s.x, s.y);
         }
         changed
+    }
+
+    /// [`advance`](Self::advance) when `enabled`, nothing otherwise (the animated sprites stand still, their counters too).
+    pub fn advance_enabled(&mut self, enabled: bool, atlas: &Atlas) -> Vec<(usize, usize)> {
+        if enabled {
+            self.advance(atlas)
+        } else {
+            Vec::new()
+        }
     }
 
     /// `TextureAtlasSprite.tick()` of every animated sprite, without the upload: the (sprite index, strip frame) pairs it uploads.
@@ -691,5 +702,45 @@ mod tests {
         assert_eq!(&seen[&fire0][..2], &[(1, 17), (2, 18)]);
         assert_eq!(&seen[&fire1][..2], &[(1, 1), (2, 2)]);
         assert_eq!(&seen[&portal][..2], &[(1, 1), (2, 2)]);
+    }
+
+    /// A hand-made atlas: `water` (3 frames, 2 ticks each, in order), `still` (no animation), `fire` (2 frames, 1 tick each, the list starts at 1).
+    fn synthetic_atlas() -> Atlas {
+        let sprite = |name: &str, frames: usize, anim: Option<SpriteAnim>| Sprite {
+            name: name.into(), x: 0, y: 0, width: 1, height: 1, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0,
+            frames: (0..frames).map(|f| vec![f as u32]).collect(), frame_order: Vec::new(), anim, flip_h: false,
+        };
+        let water = SpriteAnim { index: vec![0, 1, 2], time: vec![-1, -1, -1], default_time: 2, explicit: false };
+        let fire = SpriteAnim { index: vec![1, 0], time: vec![-1, -1], default_time: 1, explicit: true };
+        let sprites = vec![sprite("water", 3, Some(water)), sprite("still", 1, None), sprite("fire", 2, Some(fire)), sprite("missingno", 1, None)];
+        let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
+        Atlas { width: 4, height: 4, sprites, index, missing: 3 }
+    }
+
+    /// `animated_textures=off` (VK-D): no sprite ticks, so no frame is ever uploaded and every sprite keeps the frame 0 the atlas started with
+    /// (and the counters stand still); switched on again, the animation starts from there, as a fresh one does.
+    #[test]
+    fn animated_textures_off_keeps_frame_zero() {
+        let atlas = synthetic_atlas();
+        let mut an = AtlasAnimator::new(&atlas);
+        assert_eq!(an.sprites.len(), 2, "only the animated sprites tick");
+        for _ in 0..300 {
+            assert!(an.advance_enabled(false, &atlas).is_empty());
+        }
+        assert!(an.sprites.iter().all(|&(_, active, ticks)| active == 0 && ticks == 0), "the counters did not move");
+        // on: the same changes as a fresh animator, tick by tick (fire: frame 0 of its list is strip frame 1, so it flips to 0 at once)
+        let mut fresh = AtlasAnimator::new(&atlas);
+        let mut seen = Vec::new();
+        for t in 1..=8 {
+            let got = an.advance_enabled(true, &atlas);
+            assert_eq!(got, fresh.advance(&atlas), "tick {t}");
+            seen.extend(got.into_iter().map(|c| (t, c)));
+        }
+        assert_eq!(seen[0], (1, (2, 0)), "fire changes first: {seen:?}");
+        assert!(seen.contains(&(2, (0, 1))) && seen.contains(&(4, (0, 2))), "water at ticks 2 and 4: {seen:?}");
+        // ... and off again, in the middle, stops it where it is
+        let frozen = an.sprites.clone();
+        assert!(an.advance_enabled(false, &atlas).is_empty());
+        assert_eq!(an.sprites, frozen);
     }
 }

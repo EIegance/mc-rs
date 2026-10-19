@@ -1173,6 +1173,20 @@ def world_mp_bonemeal_creative():
 WORLDS["mp_bonemeal_creative"] = (world_mp_bonemeal_creative, (264, 4, 250))
 
 
+def world_beacon():
+    """VK-D (the `beacon_beam` look scene): a one-layer iron pyramid (the grass layer replaced) with a beacon on it, the sky open. The
+    server's beacon tick finds the pyramid (level 1) in the captured 200 ticks, so the saved block entity is active."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.fill(15, 3, 15, 17, 3, 17, 42)
+    w.set(16, 4, 16, 138)
+    w.tile(16, 4, 16, "Beacon", Levels=i(0), Primary=i(0), Secondary=i(0))
+    return w
+
+
+WORLDS["beacon"] = (world_beacon, (16, 4, 8))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]
