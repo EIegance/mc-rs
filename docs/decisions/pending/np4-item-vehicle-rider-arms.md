@@ -35,4 +35,4 @@ Left (precise panic message; only a crafted `Riding` compound of a spawner or a 
 Found on the way (not this batch): the port's fall damage of an animal (`living_take_fall_damage` -> `living_take_damage`, the horse's too) skips
 `AnimalEntity.takeDamage` (`inLove = 0`, `fastMovementCooldown = 60`, `walkTarget = null`): a cow in love that falls 4+ blocks keeps its love in
 the port (suspected from the code, not probed).
-Mutation (Oracle VM, `tests/mutants/np4.py`, killers `oracle_npride`): see the report.
+Mutation (Oracle VM, `tests/mutants/np4.py`, killer `oracle_npride`): 6 of 8 killed. The two survivors reset `riding_pitch_delta` / `riding_yaw_delta` of the bucked-off mob: both are only read while riding and every mount resets them first (equivalent).
