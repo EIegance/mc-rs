@@ -1,10 +1,11 @@
-//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--validation]` (VK10's bench).
+//! `cargo run --release -p render-vk --example terrain_bench -- [--radius N] [--frames N] [--rounds N] [--size WxH] [--validation]` (VK10's bench, VK11's GPU row).
 //!
 //! A dense synthetic terrain (every section of a (2 * radius + 1)^2 column grid, five sections high, a few hundred random axis-aligned quads
 //! each, one in eight with a translucent layer too) drawn by the native terrain into an offscreen target while the camera turns. Each
 //! round runs the draw-list modes one after the other (VK7b's per-section draws, then each VK10 optimisation added, then all of them) and
 //! prints, per mode, the median CPU microseconds the terrain spent recording a frame (`DrawStats::record_us`), the draw calls and
-//! commands, the sections drawn / culled, the quads drawn / skipped and the frame time. Real GPU timings need the PC's device
+//! commands, the sections drawn / culled, the quads drawn / skipped, the frame time and the GPU time of a frame (timestamps). The last mode is
+//! VK11's GPU culling (a compute pass makes the opaque draw lists; the CPU record time then includes the dispatches). Real GPU timings need the PC's device
 //! (`MC_VK_DEVICE=<index>` picks it); on lavapipe the frame time is the CPU's rasteriser.
 
 use std::sync::Arc;
@@ -110,7 +111,7 @@ fn main() {
             other => panic!("unknown argument {other}"),
         }
     }
-    let options = RendererOptions { validation, gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation, gpu_timer: true, want: PresentWant::Vsync };
     let mut r = Renderer::new_offscreen(size.0, size.1, &options).expect("renderer");
     let terrain = Arc::new(Terrain::new(r.device().clone()).expect("terrain"));
     r.set_world_pass(terrain.clone());
@@ -150,12 +151,13 @@ fn main() {
     let water: Vec<u32> = sections.iter().filter(|s| s.1[1] != 0).map(|s| s.1[1]).rev().collect();
     println!("scene: {} sections, {} with water, built in {:.1} s; target {}x{}", sections.len(), water.len(), t0.elapsed().as_secs_f64(), size.0, size.1);
 
-    let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false };
+    let off = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
     let modes = [
         ("per-section draws (VK7b)", off),
         ("+ indirect multi-draw", DrawOptions { indirect: true, group: true, ..off }),
         ("+ frustum octree", DrawOptions { indirect: true, group: true, cull: true, ..off }),
         ("+ facing buckets (all)", DrawOptions::default()),
+        ("GPU culling (VK11)", DrawOptions { gpu_cull: true, ..DrawOptions::default() }),
     ];
     let proj = perspective(70.0, size.0 as f32 / size.1 as f32, 0.05, 16.0 * radius as f32 + 64.0);
     let fog = Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false };
@@ -166,6 +168,7 @@ fn main() {
     struct Acc {
         record_us: Vec<f64>,
         wall_ms: Vec<f64>,
+        gpu_us: Vec<f64>,
         calls: f64,
         commands: f64,
         drawn: f64,
@@ -187,11 +190,13 @@ fn main() {
                 terrain.queue_pass(pass(1, true, mv), &water);
                 terrain.queue_pass(pass(1, false, mv), &water);
                 r.end_frame().expect("end_frame");
+                let gpu = r.take_gpu_us();
                 if f >= 10 {
                     let s = terrain.stats().frame;
                     let a = &mut accs[mi];
                     a.record_us.push(f64::from(s.record_us));
                     a.wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                    a.gpu_us.push(gpu as f64);
                     a.calls += f64::from(s.calls);
                     a.commands += f64::from(s.commands);
                     a.drawn += f64::from(s.drawn);
@@ -203,14 +208,15 @@ fn main() {
             }
         }
     }
-    println!("{:28} {:>10} {:>9} {:>8} {:>9} {:>8} {:>8} {:>10} {:>10} {:>8}", "mode", "record us", "wall ms", "calls", "commands", "drawn", "culled", "quads", "skipped", "fps");
+    println!("{:28} {:>10} {:>9} {:>8} {:>8} {:>9} {:>8} {:>8} {:>10} {:>10} {:>8}", "mode", "record us", "wall ms", "gpu ms", "calls", "commands", "drawn", "culled", "quads", "skipped", "fps");
     for ((name, _), a) in modes.iter().zip(accs.iter_mut()) {
         let wall = median(&mut a.wall_ms);
         println!(
-            "{:28} {:10.0} {:9.2} {:8.0} {:9.0} {:8.0} {:8.0} {:10.0} {:10.0} {:8.0}",
+            "{:28} {:10.0} {:9.2} {:8.2} {:8.0} {:9.0} {:8.0} {:8.0} {:10.0} {:10.0} {:8.0}",
             name,
             median(&mut a.record_us),
             wall,
+            median(&mut a.gpu_us) / 1000.0,
             a.calls / a.n,
             a.commands / a.n,
             a.drawn / a.n,

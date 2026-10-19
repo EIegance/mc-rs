@@ -18,7 +18,7 @@ fn vulkan_required() -> bool {
 
 /// The renderer (validation on) with the terrain installed, or None on a machine without Vulkan.
 fn setup() -> Option<(Renderer, Arc<Terrain>)> {
-    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync };
     let mut r = match Renderer::new_offscreen(W, H, &options) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
@@ -472,7 +472,7 @@ fn layer_of(index: usize, words: Vec<u32>) -> Option<Arc<render_vk::terrain::Com
     Some(Arc::new(compact_layer(index, &words, n as i32, 7, true, true, true)))
 }
 
-const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false };
+const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false, gpu_cull: false };
 
 type Scene = Vec<((i32, i32, i32), [u32; 2])>;
 
@@ -497,9 +497,8 @@ fn pass_params(layer: usize, depth_only: bool, cam: (f64, f64, f64), mv: [f32; 1
     p
 }
 
-/// A frame with the three passes of the game's translucent flow: opaque, depth-only water, water.
-fn world_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64), mv: [f32; 16]) -> render_vk::Frame {
-    // nearest first (the game's order)
+/// The game's lists for a camera: the sections nearest first, as the opaque handles and as the translucent ones.
+fn world_lists(scene: &Scene, cam: (f64, f64, f64)) -> (Vec<u32>, Vec<u32>) {
     let mut order: Vec<usize> = (0..scene.len()).collect();
     let dist = |i: usize| {
         let k = scene[i].0;
@@ -507,8 +506,13 @@ fn world_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64
         dx * dx + dz * dz
     };
     order.sort_by(|&a, &b| dist(a).partial_cmp(&dist(b)).unwrap());
-    let opaque: Vec<u32> = order.iter().map(|&i| scene[i].1[0]).collect();
-    let water: Vec<u32> = order.iter().map(|&i| scene[i].1[1]).collect();
+    (order.iter().map(|&i| scene[i].1[0]).collect(), order.iter().map(|&i| scene[i].1[1]).collect())
+}
+
+/// A frame with the three passes of the game's translucent flow: opaque, depth-only water, water.
+fn world_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64), mv: [f32; 16]) -> render_vk::Frame {
+    // nearest first (the game's order)
+    let (opaque, water) = world_lists(scene, cam);
     frame(r, t, vec![(pass_params(0, false, cam, mv), opaque), (pass_params(1, true, cam, mv), water.clone()), (pass_params(1, false, cam, mv), water)])
 }
 
@@ -652,4 +656,241 @@ fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
     let st = t.stats().frame;
     assert_eq!((st.buckets_skipped, st.quads_drawn), (0, 1), "{st:?}");
     finish(r, t, "translucent backs");
+}
+
+// ---- VK11: the GPU culling
+
+const GPU: DrawOptions = DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: true };
+
+/// Turns the GPU culling on; false (after a note) on a device without `drawIndirectCount`, where the CPU path draws and there is nothing to test.
+fn gpu_available(t: &Terrain) -> bool {
+    t.set_draw_options(GPU);
+    if t.gpu_culling_active() {
+        return true;
+    }
+    assert!(!vulkan_required(), "drawIndirectCount is required here but missing");
+    eprintln!("SKIPPED: no drawIndirectCount");
+    false
+}
+
+#[test]
+fn the_gpu_culling_never_changes_the_picture() {
+    let Some((mut r, t)) = setup() else { return };
+    if !gpu_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+    let scene = random_scene(&t, &mut rng);
+    let variants = [
+        ("cpu cull only", DrawOptions { cull: true, ..ALL_OFF }),
+        ("cpu all", DrawOptions::default()),
+        ("gpu", GPU),
+        ("gpu, no bucket skip", DrawOptions { bucket_skip: false, ..GPU }),
+        ("gpu, no culling", DrawOptions { cull: false, ..GPU }),
+        ("gpu, no culling, no bucket skip", DrawOptions { cull: false, bucket_skip: false, ..GPU }),
+    ];
+    let (mut coloured, mut regions) = (0usize, 0u64);
+    for pose in 0..24 {
+        // some cameras inside the scene (x 32..176, z 32..80), some outside, looking everywhere
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        t.set_draw_options(ALL_OFF);
+        let want = world_frame(&mut r, &t, &scene, cam, mv);
+        coloured += usize::from(want.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+        for (name, opts) in variants {
+            t.set_draw_options(opts);
+            let got = world_frame(&mut r, &t, &scene, cam, mv);
+            let diff = got.rgba.chunks(4).zip(want.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+            assert!(diff == 0, "pose {pose} ({cam:?}), {name}: the picture changed ({diff} pixels of {})", got.rgba.len() / 4);
+            let f = t.stats().frame;
+            // the opaque and the depth-only pass are the GPU's, the blended one is not
+            assert_eq!(f.gpu_passes, if opts.gpu_cull { 2 } else { 0 }, "{name}: {f:?}");
+            regions += u64::from(f.gpu_regions);
+        }
+    }
+    assert!(coloured >= 8, "only {coloured} of 24 poses show geometry");
+    assert!(regions > 0);
+    finish(r, t, "gpu options");
+}
+
+type Made = Vec<((i32, i32), Vec<(u32, i32, u32)>)>;
+
+/// Per region the commands as (first instance, vertex offset, index count), sorted: the order the GPU writes them in is not fixed.
+fn sorted(mut v: Vec<((i32, i32), Vec<render_vk::terrain::draw::DrawCmd>)>) -> Made {
+    v.sort_by_key(|(k, _)| *k);
+    v.into_iter()
+        .map(|(k, cmds)| {
+            let mut c: Vec<(u32, i32, u32)> = cmds.iter().map(|c| (c.first_instance, c.vertex_offset, c.index_count)).collect();
+            c.sort_unstable();
+            (k, c)
+        })
+        .filter(|(_, c)| !c.is_empty())
+        .collect()
+}
+
+#[test]
+fn the_compute_pass_makes_the_commands_its_rust_twin_makes() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !gpu_available(&t) {
+        return;
+    }
+    let mut rng = Rng(0xFEED_0BAD_5EED_0011);
+    let scene = random_scene(&t, &mut rng);
+    t.set_draw_options(GPU);
+    let (mut commands, mut split) = (0usize, 0usize);
+    for pose in 0..60 {
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        let _ = world_frame(&mut r, &t, &scene, cam, mv);
+        // (end_frame submitted the frame again: its compute pass rewrites the buffers read below)
+        unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+        let (opaque, water) = world_lists(&scene, cam);
+        // pass 0 is the opaque layer, pass 1 the depth-only water, pass 2 the blended water (the CPU's)
+        for (pass, layer, depth_only, list) in [(0, 0, false, &opaque), (1, 1, true, &water)] {
+            let want = sorted(t.reference_commands(&pass_params(layer, depth_only, cam, mv), list));
+            let got = sorted(t.gpu_commands(pass));
+            assert_eq!(got, want, "pose {pose} ({cam:?}), pass {pass}");
+            commands += got.iter().map(|(_, c)| c.len()).sum::<usize>();
+            split += usize::from(got.iter().any(|(_, c)| c.len() > 1));
+        }
+    }
+    assert!(commands > 500 && split > 5, "{commands} commands, {split} regions with more than one");
+    finish(r, t, "gpu commands");
+}
+
+#[test]
+fn a_handle_listed_many_times_cannot_overflow_its_regions_room() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !gpu_available(&t) {
+        return;
+    }
+    let h = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let once = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
+    assert!(near(once.pixel(W / 2, H / 2), [255, 0, 0], 2));
+    // the room of the region is four commands (one section); sixty listings of the section write at most that many
+    let many = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]; 60])]);
+    assert!(many.rgba == once.rgba);
+    unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+    let made = t.gpu_commands(0);
+    assert_eq!(made.len(), 1);
+    assert!(made[0].1.len() <= 4, "{:?}", made[0].1);
+    finish(r, t, "gpu overflow");
+}
+
+#[test]
+fn removed_and_replaced_sections_and_reused_slots_draw_right_with_the_gpu_culling() {
+    let Some((mut r, t)) = setup() else { return };
+    if !gpu_available(&t) {
+        return;
+    }
+    let h = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
+    assert!(near(f.pixel(W / 2, H / 2), [255, 0, 0], 2));
+    t.remove_section((0, 0, 0), h);
+    // the stale handle draws nothing
+    let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
+    assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0));
+    // replace cycles in two regions: every frame draws the current content
+    let mut handle = [[0, 0], [0, 0]];
+    for i in 0..40u32 {
+        for (n, key) in [(0usize, (0, 0, 0)), (1, (9, 0, 0))] {
+            if handle[n][0] != 0 {
+                t.remove_section(key, handle[n]);
+            }
+            let uv = if (i + n as u32).is_multiple_of(2) { GREEN_UV } else { BLUE_UV };
+            handle[n] = t.upload_section(key, 0, [layer(front_quad(4.0, 12.0, 8.0, uv, [255; 4])), None]);
+        }
+        // the camera looks at the region 0 section
+        let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![handle[0][0], handle[1][0]])]);
+        let want = if i % 2 == 0 { [0, 255, 0] } else { [0, 0, 255] };
+        assert!(near(f.pixel(W / 2, H / 2), want, 2), "cycle {i}: {:?}", f.pixel(W / 2, H / 2));
+    }
+    // a region that went away and a new one that takes its slot
+    for (n, key) in [(0usize, (0, 0, 0)), (1, (9, 0, 0))] {
+        t.remove_section(key, handle[n]);
+    }
+    for _ in 0..4 {
+        frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![])]);
+    }
+    assert_eq!(t.stats().regions, 0);
+    let h2 = t.upload_section((16, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let f = frame(&mut r, &t, vec![(params(0, (264.0, 8.0, 30.0), NO_FOG, [WHITE; 256]), vec![h2[0]])]);
+    assert!(near(f.pixel(W / 2, H / 2), [255, 0, 0], 2), "{:?}", f.pixel(W / 2, H / 2));
+    finish(r, t, "gpu reuse");
+}
+
+#[test]
+fn a_section_of_another_lod_is_drawn_by_neither_path() {
+    let Some((mut r, t)) = setup() else { return };
+    let h = t.upload_section((0, 0, 0), 1, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let gpu_ok = gpu_available(&t);
+    for opts in [DrawOptions::default(), GPU] {
+        if opts.gpu_cull && !gpu_ok {
+            continue;
+        }
+        t.set_draw_options(opts);
+        let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
+        assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0), "gpu {}: {:?}", opts.gpu_cull, f.pixel(W / 2, H / 2));
+    }
+    // LOD 0 of the same key draws
+    let h0 = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h0[0]])]);
+    assert!(near(f.pixel(W / 2, H / 2), [255, 0, 0], 2));
+    finish(r, t, "lod");
+}
+
+#[test]
+fn thousands_of_sections_in_many_regions_are_one_count_draw_per_region() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_gpu_readback(true);
+    if !gpu_available(&t) {
+        return;
+    }
+    t.set_draw_options(DrawOptions { cull: false, ..GPU });
+    let quad = || layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255; 4]));
+    let mut handles = Vec::new();
+    for i in 0..14_000u32 {
+        let (region, j) = (i / 1000, i % 1000);
+        let key = ((region * 8 + j % 8) as i32, ((j / 64) % 16) as i32, ((j / 8) % 8) as i32);
+        handles.push(t.upload_section(key, 0, [quad(), None])[0]);
+    }
+    for _ in 0..3 {
+        let f = frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+        assert_eq!(f.width, W);
+        unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
+        let st = t.stats().frame;
+        assert_eq!((st.gpu_passes, st.gpu_listed, st.gpu_regions, st.calls), (1, 14_000, 14, 14), "{st:?}");
+        let made: usize = t.gpu_commands(0).iter().map(|(_, c)| c.len()).sum();
+        assert_eq!(made, 14_000);
+    }
+    finish(r, t, "gpu many");
+}
+
+
+#[test]
+fn the_culling_buffers_are_made_again_as_the_list_grows_and_every_frame_still_draws_right() {
+    let Some((mut r, t)) = setup() else { return };
+    if !gpu_available(&t) {
+        return;
+    }
+    // sections of one +Z quad each; the list grows by hundreds a frame, so the compute pass' list, commands and region buffers are destroyed and
+    // made again over and over (a descriptor that is not rewritten would point at the old buffer)
+    let quad = || layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255; 4]));
+    let mut handles: Vec<u32> = Vec::new();
+    for step in 0..12u32 {
+        for _ in 0..(150 * (step + 1)) {
+            let i = handles.len() as u32;
+            let key = ((i % 64) as i32, ((i / 64) % 16) as i32, (i / 1024) as i32);
+            handles.push(t.upload_section(key, 0, [quad(), None])[0]);
+        }
+        t.set_draw_options(DrawOptions { cull: false, ..GPU });
+        let got = frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+        assert_eq!(t.stats().frame.gpu_listed as usize, handles.len(), "step {step}");
+        t.set_draw_options(ALL_OFF);
+        let want = frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+        assert!(got.rgba == want.rgba, "step {step}: the picture changed with {} sections", handles.len());
+    }
+    finish(r, t, "gpu growth");
 }

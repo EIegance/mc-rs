@@ -149,6 +149,13 @@ mod real {
         let paths = crate::gfx_options::get();
         if paths.terrain_path == DrawPath::Native {
             let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
+            // `gpu_culling` (VK11): the compute pass makes the opaque draw lists (the environment variable of the bench tools, `MC_VK_TERRAIN_GPU`, wins)
+            if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
+                terrain.set_gpu_culling(paths.gpu_culling);
+            }
+            if paths.gpu_culling && !terrain.gpu_culling_active() {
+                eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+            }
             renderer.set_world_pass(terrain.clone());
             *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
         }

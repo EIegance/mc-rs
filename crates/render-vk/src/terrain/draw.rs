@@ -147,7 +147,18 @@ impl Ring {
 
     /// Writes `cmds` into the ring; returns the buffer and the byte offset of the first command.
     pub fn push(&mut self, dev: &Device, cmds: &[DrawCmd]) -> Result<(vk::Buffer, u64), VkError> {
-        let bytes = (cmds.len() * CMD_SIZE) as u64;
+        self.push_inner(dev, cmds, false).map(|(b, at, _)| (b, at))
+    }
+
+    /// Writes `cmds` into the ring behind a `u32` holding their number (for `vkCmdDrawIndexedIndirectCount`); returns the buffer, the offset of
+    /// the first command and the offset of the count.
+    pub fn push_counted(&mut self, dev: &Device, cmds: &[DrawCmd]) -> Result<(vk::Buffer, u64, u64), VkError> {
+        self.push_inner(dev, cmds, true)
+    }
+
+    fn push_inner(&mut self, dev: &Device, cmds: &[DrawCmd], counted: bool) -> Result<(vk::Buffer, u64, u64), VkError> {
+        let head = if counted { 4 } else { 0 };
+        let bytes = head + (cmds.len() * CMD_SIZE) as u64;
         let fits = self.chunks.last().is_some_and(|c| self.cursor + bytes <= c.size);
         if !fits {
             let size = bytes.max(MIN_CHUNK).max(self.next_size).max(self.chunks.last().map_or(0, |c| c.size * 2));
@@ -158,12 +169,15 @@ impl Ring {
         let chunk = self.chunks.last_mut().ok_or(VkError::Missing("an indirect buffer"))?;
         let buffer = chunk.buffer;
         let mapped = chunk.mapped().ok_or(VkError::Missing("a mapped indirect buffer"))?;
+        if counted {
+            mapped[at as usize..at as usize + 4].copy_from_slice(&(cmds.len() as u32).to_le_bytes());
+        }
         for (i, c) in cmds.iter().enumerate() {
-            let o = at as usize + i * CMD_SIZE;
+            let o = (at + head) as usize + i * CMD_SIZE;
             mapped[o..o + CMD_SIZE].copy_from_slice(&c.to_bytes());
         }
         self.cursor += bytes;
-        Ok((buffer, at))
+        Ok((buffer, at + head, at))
     }
 
     /// The size of the buffers held.

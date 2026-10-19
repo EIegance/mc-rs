@@ -49,6 +49,8 @@ pub struct Device {
     timestamp_period_ns: f32,
     /// `multiDrawIndirect` and `drawIndirectFirstInstance` are enabled (the native terrain's indirect multi-draw, VK10).
     indirect_draws: bool,
+    /// `drawIndirectCount` (core in Vulkan 1.2) is enabled: `vkCmdDrawIndexedIndirectCount` (the GPU culling of VK11).
+    indirect_count: bool,
 }
 
 impl Device {
@@ -126,8 +128,14 @@ impl Device {
         // the terrain's indirect multi-draw (VK10) needs both: many commands in one call, each with its own first instance (the section's slot)
         let indirect_draws = caps.features.multi_draw_indirect && caps.features.draw_indirect_first_instance;
         let core_features = vk::PhysicalDeviceFeatures::default().multi_draw_indirect(indirect_draws).draw_indirect_first_instance(indirect_draws);
+        // the GPU culling (VK11) draws with the count from a buffer: Vulkan 1.2's `drawIndirectCount`
+        let indirect_count = indirect_draws && caps.features.draw_indirect_count && instance.api_version() >= vk::API_VERSION_1_2;
+        let mut f12 = vk::PhysicalDeviceVulkan12Features::default().draw_indirect_count(true);
         let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&extensions).enabled_features(&core_features);
         dci = if use_khr { dci.push_next(&mut fdr) } else { dci.push_next(&mut f13) };
+        if indirect_count {
+            dci = dci.push_next(&mut f12);
+        }
         if use_eds1_ext {
             dci = dci.push_next(&mut feds1);
         }
@@ -164,6 +172,7 @@ impl Device {
             timestamp_valid_bits,
             timestamp_period_ns: period,
             indirect_draws,
+            indirect_count,
         }))
     }
 
@@ -205,6 +214,11 @@ impl Device {
     /// `drawIndirectFirstInstance` are enabled).
     pub fn has_indirect_draws(&self) -> bool {
         self.indirect_draws
+    }
+
+    /// True when `vkCmdDrawIndexedIndirectCount` may be used (`drawIndirectCount` is enabled, on top of [`Device::has_indirect_draws`]).
+    pub fn has_indirect_count(&self) -> bool {
+        self.indirect_count
     }
 
     /// True when colour blend enable / equation and colour write mask are dynamic (extended dynamic state 3).
