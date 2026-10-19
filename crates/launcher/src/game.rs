@@ -1056,7 +1056,8 @@ mod tests {
         assert_eq!(back.graphics, g);
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\n"), "{text}");
+        // (the particle keys are followed by the Details keys)
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
