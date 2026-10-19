@@ -233,6 +233,18 @@ mod tests {
     }
 
     #[test]
+    fn native_passes_are_listed_apart_from_the_emulator_when_there_were_any() {
+        let mut p = Profile::new(Some(2));
+        p.call(HUD, 1_000_000);
+        assert!(!p.report(&Counts::default()).contains("native passes"), "none made, none listed");
+        p.totals_mut().native_passes += 4;
+        p.totals_mut().native_ns += 2_000_000;
+        p.end_frame(&Counts::default());
+        let r = p.end_frame(&Counts::default()).expect("the window is full");
+        assert!(r.contains("native passes outside the emulator: 2.0/frame, 1.000 ms/frame"), "{r}");
+    }
+
+    #[test]
     fn off_never_reports() {
         let mut p = Profile::new(None);
         assert!(!p.enabled);

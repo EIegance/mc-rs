@@ -255,6 +255,9 @@ fn passes_after_a_mid_frame_readback_draw_over_what_was_read() {
     let second = rig.read();
     expect_px(&second, 64, 48, RED);
     expect_px(&second, x_green, 48, GREEN);
+    // each pass drew once: the second recording starts after the first pass
+    let st = rig.terrain.stats();
+    assert_eq!((st.passes, st.draws), (2, 2));
     rig.end();
     rig.finish();
 }
@@ -273,6 +276,9 @@ fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame(
     let p = rig.read();
     expect_px(&p, 64, 48, RED);
     expect_px(&p, x_green, 48, [0, 0, 0]);
+    // the first pass drew `a`; the second drew `a` and skipped `b`
+    let st = rig.terrain.stats();
+    assert_eq!((st.passes, st.draws), (2, 2));
     rig.end();
     rig.begin();
     rig.setup_3d();

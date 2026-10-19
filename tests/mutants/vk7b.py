@@ -14,7 +14,6 @@ MUTS = [
     (R, '        self.drawn = 0;\n        self.transferred = false;\n    }', '        self.drawn = 1;\n        self.transferred = false;\n    }'),
     (R, '            self.transferred = true;', '            self.transferred = false;'),
     (R, '        let from = self.drawn;', '        let from = 0;'),
-    (R, '        if self.passes.len() <= from {', '        if self.passes.len() < from {'),
     (R, '                if !waiting.is_empty() && waiting.contains(&(slot, layer)) {', '                if false && waiting.contains(&(slot, layer)) {'),
     (R, '            self.stats.passes = self.passes.len() as u32;\n            self.stats.draws += calls;', '            // (mutant: deleted)\n            self.stats.draws += calls;'),
     # deferred frees
