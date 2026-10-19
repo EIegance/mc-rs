@@ -767,3 +767,43 @@ impl Inner {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_inside_both_is_whole() {
+        let r = copy_region((0, 0, 256, 256), (0, 0), (854, 480), (256, 256)).unwrap();
+        assert_eq!(r, CopyRegion { src: (0, 0), size: (256, 256), dst: (0, 0) });
+        let r = copy_region((10, 20, 4, 5), (1, 2), (100, 100), (16, 16)).unwrap();
+        assert_eq!(r, CopyRegion { src: (10, 20), size: (4, 5), dst: (1, 2) });
+    }
+
+    #[test]
+    fn what_hangs_over_the_framebuffer_is_cut_and_the_destination_moves_with_it() {
+        // the left 3 columns and the bottom 2 rows are outside: the copy starts 3 / 2 texels further into the texture
+        let r = copy_region((-3, -2, 10, 10), (0, 0), (100, 100), (64, 64)).unwrap();
+        assert_eq!(r, CopyRegion { src: (0, 0), size: (7, 8), dst: (3, 2) });
+        // past the right / top edge
+        let r = copy_region((95, 98, 10, 10), (0, 0), (100, 100), (64, 64)).unwrap();
+        assert_eq!(r, CopyRegion { src: (95, 98), size: (5, 2), dst: (0, 0) });
+    }
+
+    #[test]
+    fn what_does_not_fit_the_texture_is_cut_and_a_negative_offset_skips_source_texels() {
+        let r = copy_region((0, 0, 16, 16), (12, 10), (100, 100), (16, 16)).unwrap();
+        assert_eq!(r, CopyRegion { src: (0, 0), size: (4, 6), dst: (12, 10) });
+        let r = copy_region((5, 5, 8, 8), (-2, -3), (100, 100), (16, 16)).unwrap();
+        assert_eq!(r, CopyRegion { src: (7, 8), size: (6, 5), dst: (0, 0) });
+    }
+
+    #[test]
+    fn an_empty_or_fully_outside_copy_is_nothing() {
+        assert_eq!(copy_region((0, 0, 0, 5), (0, 0), (10, 10), (10, 10)), None);
+        assert_eq!(copy_region((0, 0, 5, -1), (0, 0), (10, 10), (10, 10)), None);
+        assert_eq!(copy_region((20, 0, 5, 5), (0, 0), (10, 10), (10, 10)), None);
+        assert_eq!(copy_region((0, 0, 5, 5), (10, 0), (10, 10), (10, 10)), None);
+        assert_eq!(copy_region((-9, 0, 5, 5), (0, 0), (10, 10), (10, 10)), None);
+    }
+}

@@ -584,6 +584,7 @@ impl WorldRenderer {
     /// `WorldRenderer.render` / `renderChunks`: `cam` is the camera drawn at (`prevX + (x - prevX) * tickDelta`), `pos` where it is
     /// (`camera.x`: the re-sort of the chunks, when it has moved 4 blocks, and their distance order use that one).
     pub fn render_pass(&mut self, cam: (f64, f64, f64), pos: (f64, f64, f64), view_distance: i32, pass: usize, visible: &dyn Fn((i32, i32, i32)) -> bool) -> i32 {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Terrain);
         if view_distance != self.view_distance {
             self.reload(view_distance);
         }

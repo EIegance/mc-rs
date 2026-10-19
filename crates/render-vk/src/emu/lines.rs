@@ -151,6 +151,7 @@ mod tests {
         assert_eq!(segments(g::LINES, 5), vec![(0, 1), (2, 3)]);
         assert_eq!(segments(g::LINE_STRIP, 4), vec![(0, 1), (1, 2), (2, 3)]);
         assert_eq!(segments(g::LINE_LOOP, 3), vec![(0, 1), (1, 2), (2, 0)]);
+        assert_eq!(segments(g::LINE_LOOP, 2), vec![(0, 1), (1, 0)]);
         assert!(segments(g::LINE_STRIP, 1).is_empty() && segments(g::LINE_LOOP, 1).is_empty() && segments(g::LINES, 1).is_empty());
         assert!(segments(g::POINTS, 4).is_empty() && segments(g::QUADS, 4).is_empty());
         assert!(is_line_mode(g::LINE_LOOP) && !is_line_mode(g::POINTS) && !is_line_mode(g::TRIANGLES));

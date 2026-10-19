@@ -1379,6 +1379,53 @@ fn or_reverse_inverts_the_channels_that_are_off_and_sets_the_ones_that_are_on() 
 }
 
 #[test]
+fn or_reverse_sets_green_and_alpha_off_channels_invert() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    rig.color([0.2, 0.4, 0.6, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe {
+        e.Color4f(0.0, 1.0, 0.0, 1.0);
+        e.Enable(gl::COLOR_LOGIC_OP);
+        e.LogicOp(gl::OR_REVERSE);
+    }
+    rig.quad(2.0, 2.0, 6.0, 6.0, 0.0);
+    unsafe { e.Disable(gl::COLOR_LOGIC_OP) };
+    // red and blue invert, green and alpha are set
+    expect_px(&rig.read(), 4, 4, [204, 255, 102, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn two_lights_add_up_each_with_its_own_direction_and_diffuse() {
+    let Some(rig) = Rig::new(8, 8) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    rig.setup_2d();
+    light_up(&rig, 0.0, 0.3, [0.0, 0.0, 1.0, 0.0]);
+    unsafe {
+        e.Enable(gl::LIGHT0 + 1);
+        e.Lightfv(gl::LIGHT0 + 1, gl::POSITION, [1.0f32, 0.0, 0.0, 0.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::DIFFUSE, [0.5f32, 0.5, 0.5, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::AMBIENT, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+    }
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    // facing +z: only light 0 (0.3); facing +x: only light 1 (0.5); in between: both
+    lit_quad(&rig, [0.0, 0.0, 1.0]);
+    expect_px(&rig.read(), 4, 4, [77, 77, 77, 255]);
+    lit_quad(&rig, [1.0, 0.0, 0.0]);
+    expect_px(&rig.read(), 4, 4, [128, 128, 128, 255]);
+    lit_quad(&rig, [0.7, 0.0, 0.7]);
+    let v = 0.3 * (89.0 / 127.0) + 0.5 * (89.0 / 127.0);
+    expect_px(&rig.read(), 4, 4, [(v * 255.0) as u8, (v * 255.0) as u8, (v * 255.0) as u8, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
 fn copying_the_framebuffer_into_a_texture_keeps_the_picture_the_right_way_up() {
     let Some(rig) = Rig::new(8, 8) else { return };
     let e = &rig.emu;
