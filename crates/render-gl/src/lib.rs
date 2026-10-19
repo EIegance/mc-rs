@@ -24,17 +24,49 @@ pub fn trace_frame() {
     trace::frame();
 }
 
-/// Writes the buffered GL call trace to its file; the client calls it before it exits. A no-op without the feature `gl-trace`.
+/// Writes the buffered GL call trace to its file; the client calls it before it exits. A no-op without the feature `gl-trace`
+/// (with `vulkan` and the `ForwardApi` backend registered it prints the number of forwarded calls to stderr).
 #[inline]
 pub fn trace_flush() {
     #[cfg(feature = "gl-trace")]
     trace::flush();
+    // the test backend says how many calls went through it (the proof that the dispatch layer was in use)
+    #[cfg(feature = "vulkan")]
+    {
+        let n = gl::FORWARDED.load(std::sync::atomic::Ordering::Relaxed);
+        if n > 0 {
+            eprintln!("[render-gl] GL dispatch: ForwardApi forwarded {n} calls");
+        }
+    }
 }
 
-/// Loads the GL function pointers.
+/// Loads the GL function pointers. With the feature `vulkan` and `MC_GL_FORWARD=1` it also registers the test backend
+/// ([`gl::ForwardApi`]: every call goes through the dispatch layer and on to raw GL).
 pub fn load(loader: impl FnMut(&'static str) -> *const std::ffi::c_void) {
     gl::load_with(loader);
+    #[cfg(feature = "vulkan")]
+    if forward_requested(std::env::var_os("MC_GL_FORWARD").as_deref()) {
+        register_forward_api();
+    }
 }
+
+/// `MC_GL_FORWARD=1` (exactly) asks for the test backend.
+#[cfg(feature = "vulkan")]
+fn forward_requested(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| v == "1")
+}
+
+/// Registers [`gl::ForwardApi`], the backend that forwards every dispatched call to raw GL (tests: a trace through it must equal
+/// the trace of raw GL). False when a backend is registered already.
+#[cfg(feature = "vulkan")]
+pub fn register_forward_api() -> bool {
+    gl::register_api(&gl::ForwardApi)
+}
+
+/// The generator's emitters, unit-tested here (`build.rs` includes the same file).
+#[cfg(test)]
+#[path = "../gen/emit.rs"]
+mod emit;
 
 /// `Tesselator.INSTANCE`: buffers one primitive batch (`begin(mode)` .. `end()`) in vanilla's interleaved layout -
 /// 32 bytes per vertex: position (3 floats), texture coordinates (2 floats), colour (4 unsigned bytes), normal
@@ -483,5 +515,57 @@ impl Texture {
 
     pub fn bind(self) {
         unsafe { gl::BindTexture(gl::TEXTURE_2D, self.0) };
+    }
+}
+
+/// The dispatch layer's tests (feature `vulkan`): the generated trait covers the used commands, and a call goes to the registered
+/// backend, else to raw GL.
+#[cfg(all(test, feature = "vulkan"))]
+mod dispatch_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    const USED: &str = include_str!(concat!(env!("OUT_DIR"), "/gl_used.txt"));
+    const GENERATED: &str = include_str!(concat!(env!("OUT_DIR"), "/gl_bindings.rs"));
+
+    #[test]
+    fn every_used_command_has_a_trait_method_a_forward_method_and_a_wrapper() {
+        let used: Vec<&str> = USED.lines().filter(|l| !l.is_empty()).collect();
+        assert!(used.len() >= 90, "the client uses {} GL commands", used.len());
+        for name in &used {
+            // the trait declaration and the ForwardApi implementation
+            assert_eq!(GENERATED.matches(&format!("unsafe fn {name}(&self")).count(), 2, "GlApi::{name}");
+            assert!(GENERATED.contains(&format!("pub unsafe fn {name}(")), "wrapper {name}");
+            assert!(GENERATED.contains(&format!("api().{name}(")), "dispatch {name}");
+        }
+        assert_eq!(GENERATED.matches("pub trait GlApi").count(), 1);
+        assert_eq!(GENERATED.matches("api().").count(), used.len());
+    }
+
+    #[test]
+    fn only_one_asks_for_the_forward_backend() {
+        use std::ffi::OsStr;
+        assert!(forward_requested(Some(OsStr::new("1"))));
+        assert!(!forward_requested(Some(OsStr::new("0"))));
+        assert!(!forward_requested(Some(OsStr::new(""))));
+        assert!(!forward_requested(Some(OsStr::new("11"))));
+        assert!(!forward_requested(None));
+    }
+
+    extern "system" fn dummy() {}
+
+    #[test]
+    fn a_call_goes_to_raw_gl_until_a_backend_is_registered() {
+        gl::load_with(|_| dummy as *const std::ffi::c_void);
+        assert!(!gl::vk_active());
+        let before = gl::FORWARDED.load(Ordering::Relaxed);
+        unsafe { gl::Enable(gl::TEXTURE_2D) };
+        assert_eq!(gl::FORWARDED.load(Ordering::Relaxed), before, "raw GL: nothing forwarded");
+        assert!(register_forward_api());
+        assert!(gl::vk_active());
+        assert!(!register_forward_api(), "a second registration is refused");
+        unsafe { gl::Enable(gl::TEXTURE_2D) };
+        unsafe { gl::Disable(gl::TEXTURE_2D) };
+        assert_eq!(gl::FORWARDED.load(Ordering::Relaxed), before + 2);
     }
 }
