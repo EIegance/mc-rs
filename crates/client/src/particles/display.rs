@@ -475,7 +475,9 @@ impl ParticleManager {
                     let mut p = kinds::block(Rnd { own: &own, math: &self.math }, px, py, pz, px - x as f64 - 0.5, py - y as f64 - 0.5, pz - z as f64 - 0.5, sprite);
                     p.rand = own;
                     tint_fragment(&mut p, world, colors, block, meta, x, z);
-                    self.add(p);
+                    if self.admitted("tilecrack", (px, py, pz)) {
+                        self.add(p);
+                    }
                 }
             }
         }
@@ -511,7 +513,9 @@ impl ParticleManager {
         tint_fragment(&mut p, world, colors, id, meta, x, z);
         p.multiply_velocity(0.2);
         p.multiply_size(0.6);
-        self.add(p);
+        if self.admitted("tilecrack", (px, py, pz)) {
+            self.add(p);
+        }
     }
 }
 

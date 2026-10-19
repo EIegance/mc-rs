@@ -312,6 +312,19 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla: vanilla leaves some light values stale after the world is generated (unlit lava lakes and caves, shadows under overhangs, trees that grew after their chunk was sent) until a block change nearby makes the game recompute them. With this on the client recomputes the light of the loaded chunks from the blocks with vanilla's own rule, for drawing only (terrain, mobs, particles); the server and the game's own light are untouched, and levels and shading are vanilla's. Works with every renderer, in servers and single-player. Written to rust-graphics.txt (client_relight=on|off). Takes effect at the next start. Off: the vanilla look.");
                 ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")
                     .on_hover_text("Not vanilla (off = exactly the original): the fishing line leaves the tip of the rod as it is drawn - first person (any FOV, view bobbing, swing), third person (sneaking, riding, swing) and other players' rods - instead of vanilla's approximate place. Written to rust-graphics.txt (rod_fix=on|off); the default is off with the OpenGL renderer and on with the Vulkan one. Takes effect at the next start.");
+                ui.collapsing("Particles (not vanilla; 100 % and on = vanilla)", |ui| {
+                    for (i, (_, label)) in game::PARTICLE_AMOUNTS.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(*label);
+                            ui.add(egui::Slider::new(&mut self.settings.graphics.particle_amounts[i], 0..=100).suffix(" %"))
+                                .on_hover_text("Not vanilla: the share of the particles of this group that are kept. A dropped particle is still made, so the game's random numbers and everything else stay vanilla's; it is simply not drawn. Written to rust-graphics.txt (particle_amount_<group>=0..100). Takes effect at the next start.");
+                        });
+                    }
+                    ui.checkbox(&mut self.settings.graphics.potion_particles, "Potion swirls of mobs and witches")
+                        .on_hover_text("Not vanilla: off draws no potion swirls around mobs and witches (potion_particles=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut self.settings.graphics.far_block_particles, "Block-break particles beyond 8 blocks")
+                        .on_hover_text("Not vanilla: off draws no block-break or mining chips farther than 8 blocks from the camera (far_block_particles=on|off). On is vanilla. Takes effect at the next start.");
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");
