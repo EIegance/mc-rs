@@ -254,6 +254,15 @@ mod tests {
     }
 
     #[test]
+    fn growing_to_the_capacity_it_has_adds_no_empty_range() {
+        let mut a = RangeAlloc::new(10);
+        a.alloc(10).unwrap();
+        a.grow(10);
+        assert_eq!((a.fragments(), a.free_units(), a.capacity()), (0, 0, 10), "a zero-length range would be a free range");
+        assert_eq!(a.alloc(1), None);
+    }
+
+    #[test]
     fn a_random_workload_keeps_every_unit_accounted_for_and_ranges_disjoint() {
         // a tiny LCG: the test needs no rand crate
         let mut s = 0x2545_F491_4F6C_DD1Du64;

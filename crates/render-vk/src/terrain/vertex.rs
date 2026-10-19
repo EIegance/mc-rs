@@ -194,6 +194,7 @@ mod tests {
         let data = quad(top(), uv, [10, 200, 30, 255], (240, 112));
         let c = compact(&data, 4, GL_QUADS, true, true, true);
         assert_eq!((c.quads, c.bytes.len(), c.clamped), (1, 64, 0));
+        assert_eq!(c.vertex_count(), 4, "four vertices a quad");
         let v = decode(&c.bytes);
         let p = top();
         for i in 0..4 {
