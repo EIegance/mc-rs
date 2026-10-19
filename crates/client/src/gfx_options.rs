@@ -446,8 +446,9 @@ fn set_detail(key: &str, value: bool) -> bool {
 
 // ---- VK11: GPU-driven culling of the native terrain (a separate block; docs/decisions/pending/vk11-gpu-culling.md) ----
 
-/// The default of `gpu_culling`: on where the bench showed a gain (see the note), else off. Either way the picture is the same.
-pub const GPU_CULLING_DEFAULT: bool = false;
+/// The default of `gpu_culling`: on, because the bench showed a gain (the bench world at view 10 and 16: +9 to +14 % fps over the CPU draw lists, see
+/// `docs/decisions/pending/vk11-gpu-culling.md`). The picture is the same either way; a device without `drawIndirectCount` uses the CPU lists.
+pub const GPU_CULLING_DEFAULT: bool = true;
 
 /// `gpu_culling` from the file / environment value: a bad value warns and keeps the default.
 fn resolve_gpu_culling(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> bool {

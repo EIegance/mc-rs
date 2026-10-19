@@ -611,7 +611,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 pub const GRAPHICS_KEYS: [&str; 8] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling"];
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
-pub const GPU_CULLING_DEFAULT: bool = false;
+pub const GPU_CULLING_DEFAULT: bool = true;
 
 /// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
 /// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
@@ -1094,13 +1094,14 @@ mod tests {
 
     #[test]
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
-        let off = GraphicsSettings::default().file_text();
-        assert!(off.contains("limiter_point=before_present\ngpu_culling=off\nparticle_amount_block_break=100\n"), "{off}");
-        let on = GraphicsSettings { gpu_culling: true, ..GraphicsSettings::default() };
-        assert!(on.file_text().contains("gpu_culling=on\n"));
-        let s = Settings { graphics: on, ..Settings::default() };
+        let default = GraphicsSettings::default().file_text();
+        let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nparticle_amount_block_break=100\n")), "{default}");
+        let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
+        assert!(off.file_text().contains("gpu_culling=off\n"));
+        let s = Settings { graphics: off, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
-        assert!(back.graphics.gpu_culling);
+        assert!(!back.graphics.gpu_culling);
         // a launcher.json from before the key has the default
         let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
         assert_eq!(old.graphics.gpu_culling, GPU_CULLING_DEFAULT);
