@@ -17,6 +17,8 @@ pub enum VkError {
     ValidationUnavailable(&'static str),
     /// The chosen device lacks something the caller needs.
     Missing(&'static str),
+    /// This machine cannot run the renderer (the reason is the text): the client logs it and starts the GL renderer.
+    Unsupported(String),
     /// No usable memory type / allocation failure.
     Alloc(String),
     /// The embedded SPIR-V is not usable.
@@ -34,6 +36,7 @@ impl std::fmt::Display for VkError {
             }
             VkError::ValidationUnavailable(what) => write!(f, "validation requested but {what} is not available"),
             VkError::Missing(what) => write!(f, "the device does not support {what}"),
+            VkError::Unsupported(why) => write!(f, "{why}"),
             VkError::Alloc(e) => write!(f, "allocation failed: {e}"),
             VkError::Shader(e) => write!(f, "shader: {e}"),
         }

@@ -1,0 +1,212 @@
+//! The Vulkan renderer's side of the client (`renderer=vulkan` in the options file, VK5; **not vanilla**, an extension): the window, the
+//! `render_vk::Renderer` behind it and the GL stub that takes the `gl::X` calls while the emulator (VK6) does not exist. In this slice
+//! the window clears to the fog colour and presents; the game runs (input, sound, server) behind it.
+//!
+//! Without the cargo feature `vulkan` this module is a stub: `init` says why there is no Vulkan and the client starts GL.
+//! Environment: `MC_VK_VALIDATION=1` turns the Khronos validation layer on and prints its totals at exit (`[render-vk] validation: ...`),
+//! `MC_GPU_TIMER=1` writes GPU timestamps (`#gpu_us` of the frame log), `MC_VK_DEVICE=<index>` picks the physical device.
+
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Window, WindowAttributes};
+
+/// Whether the Vulkan renderer draws into an offscreen target of exactly the asked size instead of the window's swapchain: a screenshot
+/// run (`--screenshot`) or `MC_SCENE_FBO` (the oracle capture drew that scene offscreen), unless `MC_VK_WINDOW=1` asks for the swapchain
+/// (tests of the window path with a screenshot at the end).
+pub fn offscreen_wanted(screenshot: bool, scene_fbo: bool, window_env: Option<&str>) -> bool {
+    (screenshot || scene_fbo) && window_env.map(str::trim) != Some("1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_and_scene_runs_draw_offscreen_unless_the_window_is_asked_for() {
+        assert!(offscreen_wanted(true, false, None));
+        assert!(offscreen_wanted(false, true, None));
+        assert!(offscreen_wanted(true, true, Some("0")));
+        assert!(offscreen_wanted(true, false, Some("")));
+        // a normal run has the window
+        assert!(!offscreen_wanted(false, false, None));
+        assert!(!offscreen_wanted(false, false, Some("1")));
+        // MC_VK_WINDOW=1 keeps the swapchain for a screenshot run
+        assert!(!offscreen_wanted(true, false, Some("1")));
+        assert!(!offscreen_wanted(true, true, Some(" 1 ")));
+    }
+}
+
+#[cfg(feature = "vulkan")]
+mod real {
+    use super::*;
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+    use render_vk::{PresentWant, Renderer, RendererOptions};
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    pub struct VkState {
+        window: Window,
+        /// `None` only while dropping (the renderer goes before the totals are printed).
+        renderer: Option<Arc<Mutex<Renderer>>>,
+        offscreen: bool,
+        /// The last `begin_frame` gave no frame.
+        skipped: std::sync::atomic::AtomicBool,
+        counters: Arc<render_vk::instance::Counters>,
+        validation: bool,
+    }
+
+    /// Makes the window and the renderer: a surface and swapchain for the window, or one offscreen target of `size` for a screenshot run
+    /// (`offscreen`; the window still exists, the target is the picture). Registers the GL stub. Any error means "start GL instead".
+    pub fn init(
+        event_loop: &ActiveEventLoop,
+        attrs: WindowAttributes,
+        size: (u32, u32),
+        offscreen: bool,
+        uncapped: bool,
+    ) -> Result<VkState, String> {
+        let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
+        let options = RendererOptions {
+            validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
+            gpu_timer: std::env::var_os("MC_GPU_TIMER").is_some(),
+            want: PresentWant::from_flags(true, uncapped),
+        };
+        let renderer = if offscreen {
+            Renderer::new_offscreen(size.0.max(1), size.1.max(1), &options)
+        } else {
+            let display = window.display_handle().map_err(|e| e.to_string())?.as_raw();
+            let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
+            let inner = window.inner_size();
+            Renderer::new_windowed(display, handle, (inner.width, inner.height), &options)
+        }
+        .map_err(|e| e.to_string())?;
+        let counters = renderer.device().instance().counters();
+        let info = renderer.info();
+        eprintln!(
+            "[client] Vulkan renderer: {} ({}), {}x{} {:?}, {} frames in flight{}{}",
+            info.device_name,
+            if info.windowed { "window" } else { "offscreen target" },
+            info.extent.0,
+            info.extent.1,
+            info.format,
+            info.frames_in_flight,
+            info.present_mode.map_or(String::new(), |m| format!(", present mode {m:?}, {} images", info.image_count)),
+            if options.validation { ", validation on" } else { "" },
+        );
+        let renderer = Arc::new(Mutex::new(renderer));
+        if !render_vk::gl_stub::register(renderer.clone()) {
+            return Err("a GL backend is registered already".to_string());
+        }
+        Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation })
+    }
+
+    impl VkState {
+        fn lock(&self) -> MutexGuard<'_, Renderer> {
+            self.renderer.as_ref().expect("the renderer lives until the state is dropped").lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        pub fn window(&self) -> &Window {
+            &self.window
+        }
+
+        /// The window changed size (a screenshot run's target keeps its size).
+        pub fn resize(&self, width: u32, height: u32) {
+            if !self.offscreen {
+                self.lock().resize(width, height);
+            }
+        }
+
+        /// The vsync option and `--uncapped-fps` (see `render_vk::PresentWant`).
+        pub fn set_present(&self, vsync: bool, uncapped: bool) {
+            self.lock().set_present(PresentWant::from_flags(vsync, uncapped));
+        }
+
+        /// Starts the frame; false when it cannot be drawn (minimised): the game's GL calls go to the stub either way.
+        pub fn begin_frame(&self) -> bool {
+            match self.lock().begin_frame() {
+                Ok(b) => {
+                    self.skipped.store(!b, std::sync::atomic::Ordering::Relaxed);
+                    b
+                }
+                Err(e) => {
+                    eprintln!("mc-client: Vulkan: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        /// Clears the frame to the fog colour and presents it.
+        pub fn end_frame(&self) {
+            if self.skipped.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                // a minimised window presents nothing, so nothing paces the loop: a frame's time is slept instead of spinning
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            if let Err(e) = self.lock().end_frame() {
+                eprintln!("mc-client: Vulkan: {e}");
+                std::process::exit(1);
+            }
+        }
+
+        /// The GPU time of the frames that finished since the last call, microseconds (`MC_GPU_TIMER`).
+        pub fn take_gpu_us(&self) -> u64 {
+            self.lock().take_gpu_us()
+        }
+    }
+
+    impl Drop for VkState {
+        fn drop(&mut self) {
+            let stats = self.lock().stats();
+            // the renderer goes first: the validation layer reports leaks while the instance is destroyed
+            drop(self.renderer.take());
+            eprintln!("[render-vk] frames: {} submitted, {} skipped, {} swapchains", stats.frames, stats.skipped, stats.swapchains);
+            if self.validation {
+                eprintln!("[render-vk] validation: {} errors, {} warnings", self.counters.errors(), self.counters.warnings());
+                for m in self.counters.messages().iter().take(5) {
+                    eprintln!("[render-vk]   {m}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "vulkan")]
+pub use real::{init, VkState};
+
+#[cfg(not(feature = "vulkan"))]
+mod none {
+    use super::*;
+
+    /// No Vulkan in this build: never constructed.
+    pub enum VkState {}
+
+    pub fn init(
+        _event_loop: &ActiveEventLoop,
+        _attrs: WindowAttributes,
+        _size: (u32, u32),
+        _offscreen: bool,
+        _uncapped: bool,
+    ) -> Result<VkState, String> {
+        Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
+    }
+
+    impl VkState {
+        pub fn window(&self) -> &Window {
+            match *self {}
+        }
+        pub fn resize(&self, _width: u32, _height: u32) {
+            match *self {}
+        }
+        pub fn set_present(&self, _vsync: bool, _uncapped: bool) {
+            match *self {}
+        }
+        pub fn begin_frame(&self) -> bool {
+            match *self {}
+        }
+        pub fn end_frame(&self) {
+            match *self {}
+        }
+        pub fn take_gpu_us(&self) -> u64 {
+            match *self {}
+        }
+    }
+}
+
+#[cfg(not(feature = "vulkan"))]
+pub use none::{init, VkState};

@@ -20,10 +20,11 @@ memstat = []
 # The GL call trace of render-gl (tools/scripts/gltrace.py). Off by default.
 gl-trace = ["render-gl/gl-trace"]
 # The GL dispatch layer of render-gl (the Vulkan track; MC_GL_FORWARD=1 registers the test backend). Off by default.
-vulkan = ["render-gl/vulkan"]
+vulkan = ["render-gl/vulkan", "dep:render-vk", "render-vk/gl-stub"]
 
 [dependencies]
 render-gl = { version = "0.1.0", path = "../render-gl" }
+render-vk = { version = "0.1.0", path = "../render-vk", optional = true }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }
 mc-core = { version = "0.1.0", path = "../mc-core" }
 mc-net = { version = "0.1.0", path = "../mc-net" }
