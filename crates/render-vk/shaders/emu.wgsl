@@ -6,6 +6,7 @@
 //   set 1: texture unit 0 (image + sampler; a 1x1 white texture when GL_TEXTURE_2D is off)
 //   set 2: texture unit 1 (the same)
 //   set 3: the entity instances (a storage buffer; only `vs_inst` reads it, at `instance_index`)
+//   set 4: (modern tier only, `emu_bindless.wgsl`) the bindless texture and sampler arrays of the entity batches
 // push constants: the current colour, texture coordinates and normal, the flag word, the alpha reference.
 // Positions leave the vertex stage in GL clip space with z remapped to reverse-Z ((w - z) / 2: a nearer fragment is larger); the
 // viewport has a negative height, which flips y back to GL's orientation (build.rs writes the SPIR-V without naga's y flip).
@@ -200,6 +201,10 @@ fn vs_inst(
     @location(1) uv: vec2<f32>,
     @location(3) normal: vec4<f32>,
 ) -> VsOut {
+    return inst_vertex(ii, pos, uv, normal);
+}
+
+fn inst_vertex(ii: u32, pos: vec3<f32>, uv: vec2<f32>, normal: vec4<f32>) -> VsOut {
     let inst = insts[ii];
     var o: VsOut;
     let obj = vec4<f32>(pos, 1.0);
@@ -252,6 +257,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var c = in.color;
     c = c * textureSampleLevel(t0, s0, project(in.uv0), 0.0);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
+    return finish(c, in.fog_dist);
+}
+
+// what follows the texture lookups: alpha test, then fog (shared by the bindless entry point of `emu_bindless.wgsl`)
+fn finish(c: vec4<f32>, fog_dist: f32) -> vec4<f32> {
     // alpha test (0: off or GL_ALWAYS)
     let af = (pc.flags >> 3u) & 7u;
     var keep = true;
@@ -273,6 +283,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if !keep {
         discard;
     }
-    let f = fog_factor(pc.flags & 3u, in.fog_dist);
+    let f = fog_factor(pc.flags & 3u, fog_dist);
     return vec4<f32>(mix(ub.fog_color.rgb, c.rgb, f), c.a);
 }

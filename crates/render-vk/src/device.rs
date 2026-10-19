@@ -51,6 +51,8 @@ pub struct Device {
     indirect_draws: bool,
     /// `drawIndirectCount` (core in Vulkan 1.2) is enabled: `vkCmdDrawIndexedIndirectCount` (the GPU culling of VK11).
     indirect_count: bool,
+    /// The descriptor-indexing features of the bindless entity textures are enabled (M1; `Caps::bindless_ready`).
+    bindless: bool,
 }
 
 impl Device {
@@ -127,13 +129,30 @@ impl Device {
             .extended_dynamic_state3_color_write_mask(true);
         // the terrain's indirect multi-draw (VK10) needs both: many commands in one call, each with its own first instance (the section's slot)
         let indirect_draws = caps.features.multi_draw_indirect && caps.features.draw_indirect_first_instance;
-        let core_features = vk::PhysicalDeviceFeatures::default().multi_draw_indirect(indirect_draws).draw_indirect_first_instance(indirect_draws);
+        // the bindless entity textures (M1): sampled-image arrays that are indexed by a value from the instance, partially bound, written while
+        // bound; enabled where the device has all of it, whatever `vk_tier` says (the option decides whether they are used)
+        let bindless = caps.bindless_ready() && instance.api_version() >= vk::API_VERSION_1_2;
+        let core_features = vk::PhysicalDeviceFeatures::default()
+            .multi_draw_indirect(indirect_draws)
+            .draw_indirect_first_instance(indirect_draws)
+            .shader_sampled_image_array_dynamic_indexing(bindless);
         // the GPU culling (VK11) draws with the count from a buffer: Vulkan 1.2's `drawIndirectCount`
         let indirect_count = indirect_draws && caps.features.draw_indirect_count && instance.api_version() >= vk::API_VERSION_1_2;
-        let mut f12 = vk::PhysicalDeviceVulkan12Features::default().draw_indirect_count(true);
+        let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+        if indirect_count {
+            f12 = f12.draw_indirect_count(true);
+        }
+        if bindless {
+            f12 = f12
+                .descriptor_indexing(true)
+                .runtime_descriptor_array(true)
+                .descriptor_binding_partially_bound(true)
+                .descriptor_binding_sampled_image_update_after_bind(true)
+                .shader_sampled_image_array_non_uniform_indexing(true);
+        }
         let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&extensions).enabled_features(&core_features);
         dci = if use_khr { dci.push_next(&mut fdr) } else { dci.push_next(&mut f13) };
-        if indirect_count {
+        if indirect_count || bindless {
             dci = dci.push_next(&mut f12);
         }
         if use_eds1_ext {
@@ -173,6 +192,7 @@ impl Device {
             timestamp_period_ns: period,
             indirect_draws,
             indirect_count,
+            bindless,
         }))
     }
 
@@ -219,6 +239,11 @@ impl Device {
     /// True when `vkCmdDrawIndexedIndirectCount` may be used (`drawIndirectCount` is enabled, on top of [`Device::has_indirect_draws`]).
     pub fn has_indirect_count(&self) -> bool {
         self.indirect_count
+    }
+
+    /// True when the descriptor-indexing features of the bindless entity textures are enabled (M1).
+    pub fn has_bindless(&self) -> bool {
+        self.bindless
     }
 
     /// True when colour blend enable / equation and colour write mask are dynamic (extended dynamic state 3).

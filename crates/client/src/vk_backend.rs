@@ -147,6 +147,12 @@ mod real {
         }
         // the native paths (VK7b): their sinks draw inside the emulator's frame; the renderer's world pass only brackets the terrain's frames
         let paths = crate::gfx_options::get();
+        // `vk_tier` (M0): the emulator made at `register` below reads it (`MC_VK_TIER`, the bench tools' variable, wins)
+        render_vk::caps::set_tier_request(match paths.vk_tier {
+            crate::gfx_options::VkTier::Auto => render_vk::TierRequest::Auto,
+            crate::gfx_options::VkTier::Baseline => render_vk::TierRequest::Baseline,
+            crate::gfx_options::VkTier::Modern => render_vk::TierRequest::Modern,
+        });
         if paths.terrain_path == DrawPath::Native {
             let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
             // `gpu_culling` (VK11): the compute pass makes the opaque draw lists (the environment variable of the bench tools, `MC_VK_TERRAIN_GPU`, wins)

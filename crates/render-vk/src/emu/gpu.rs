@@ -12,9 +12,10 @@ use super::pipeline::{create_pipeline, create_shader_module, FxMap, PipelineCach
 use super::rec::CopyRegion;
 use super::ring::{align_up, Buffer, Ring};
 use super::texture::{SamplerKey, TexImage, Texture};
+use crate::bindless::Bindless;
 use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
-use crate::shaders::emu_spirv;
+use crate::shaders::{emu_bindless_spirv, emu_spirv};
 
 /// The texture format of every emulated texture.
 pub const TEX_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -29,6 +30,8 @@ pub struct SlotRings {
     pub staging: Ring,
     /// The instance records of the native entity path (N1), read as a dynamic storage buffer.
     pub inst: Ring,
+    /// The indirect draw commands of the bindless entity batches (N1c).
+    pub indirect: Ring,
 }
 
 /// Something retired while frames that may still use it are in flight.
@@ -51,6 +54,10 @@ pub struct Gpu {
     pub set_layout_inst: vk::DescriptorSetLayout,
     pub layout: vk::PipelineLayout,
     module: vk::ShaderModule,
+    /// The modern tier's module (`emu_bindless`), made with [`Bindless`].
+    module_bindless: Option<vk::ShaderModule>,
+    /// The modern tier's texture table (set 4); `None` on the baseline tier.
+    pub bindless: Option<Bindless>,
     pub pipelines: PipelineCache,
     samplers: FxMap<SamplerKey, vk::Sampler>,
     pools: Vec<vk::DescriptorPool>,
@@ -72,7 +79,8 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(device: Arc<Device>, frames_in_flight: usize, allow_dynamic_blend: bool) -> Result<Gpu, VkError> {
+    /// `modern`: the bindless entity textures are used (the device has them: [`Device::has_bindless`] and indirect multi-draws).
+    pub fn new(device: Arc<Device>, frames_in_flight: usize, allow_dynamic_blend: bool, modern: bool) -> Result<Gpu, VkError> {
         let props = unsafe { device.instance().raw().get_physical_device_properties(device.instance().physical_device()) };
         let ubo_align = props.limits.min_uniform_buffer_offset_alignment.max(1);
         if (props.limits.max_push_constants_size as usize) < PUSH_SIZE {
@@ -116,7 +124,12 @@ impl Gpu {
             )
         }
         .ctx("vkCreateDescriptorSetLayout")?;
-        let layouts = [set_layout_ubo, set_layout_tex, set_layout_tex, set_layout_inst];
+        let modern = modern && device.has_bindless() && device.has_indirect_draws();
+        let bindless = if modern { Some(Bindless::new(&device, frames_in_flight)?) } else { None };
+        let mut layouts = vec![set_layout_ubo, set_layout_tex, set_layout_tex, set_layout_inst];
+        if let Some(b) = &bindless {
+            layouts.push(b.layout);
+        }
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
@@ -126,6 +139,7 @@ impl Gpu {
         }
         .ctx("vkCreatePipelineLayout")?;
         let module = create_shader_module(&device, &emu_spirv())?;
+        let module_bindless = if modern { Some(create_shader_module(&device, &emu_bindless_spirv())?) } else { None };
         let oneshot_pool = unsafe {
             raw.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -148,6 +162,7 @@ impl Gpu {
                 uniform: Ring::new("emulator uniforms", vk::BufferUsageFlags::UNIFORM_BUFFER, 1 << 20),
                 staging: Ring::new("emulator staging", vk::BufferUsageFlags::TRANSFER_SRC, 4 << 20),
                 inst: Ring::new("emulator entity instances", vk::BufferUsageFlags::STORAGE_BUFFER, 1 << 20),
+                indirect: Ring::new("emulator entity draws", vk::BufferUsageFlags::INDIRECT_BUFFER, 64 << 10),
             })
             .collect();
         let mut gpu = Gpu {
@@ -160,6 +175,8 @@ impl Gpu {
             set_layout_inst,
             layout,
             module,
+            module_bindless,
+            bindless,
             pipelines: PipelineCache::default(),
             samplers: FxMap::default(),
             pools: Vec::new(),
@@ -531,6 +548,30 @@ impl Gpu {
         Ok(set)
     }
 
+    /// The entries of texture `name` (0, or one without an image: the white texel) in the bindless tables of frame slot `slot`, as
+    /// (image index, sampler index), written there if new. The texture counts as used by frame `serial` (as when it is bound). `None` on the
+    /// baseline tier, and when a table is full.
+    pub fn bindless_texture(&mut self, name: u32, slot: usize, serial: u64) -> Option<[u32; 2]> {
+        self.bindless.as_ref()?;
+        let use_white = !matches!(self.textures.get(&name), Some(t) if t.image.is_some());
+        let tex: &Texture = if use_white { &self.white } else { &self.textures[&name] };
+        let img = tex.image.as_ref()?;
+        let (key, view, skey) = ((if use_white { 0 } else { name }, img.generation), img.target.view, tex.params.sampler_key());
+        if name != 0 {
+            if let Some(t) = self.textures.get_mut(&name) {
+                t.last_used = serial;
+            }
+        }
+        let sampler = match self.samplers.get(&skey) {
+            Some(s) => *s,
+            None => self.sampler(skey).ok()?,
+        };
+        let b = self.bindless.as_mut()?;
+        let image = b.image(&self.device, slot, key, view)?;
+        let smp = b.sampler(&self.device, slot, skey, sampler)?;
+        Some([image, smp])
+    }
+
     /// The descriptor set of a uniform ring chunk (made on first use).
     pub fn ubo_set(&mut self, buffer: vk::Buffer) -> Result<vk::DescriptorSet, VkError> {
         use ash::vk::Handle;
@@ -565,7 +606,8 @@ impl Gpu {
         if let Some(p) = self.pipelines.get(key) {
             return Ok(p);
         }
-        let p = create_pipeline(&self.device, self.layout, self.module, key, self.dyn_blend)?;
+        let module = if key.bindless { self.module_bindless.ok_or(VkError::Missing("the bindless shader module"))? } else { self.module };
+        let p = create_pipeline(&self.device, self.layout, module, key, self.dyn_blend)?;
         self.pipelines.insert(*key, p);
         Ok(p)
     }
@@ -640,6 +682,7 @@ impl Gpu {
             s.uniform.destroy(&self.device);
             s.staging.destroy(&self.device);
             s.inst.destroy(&self.device);
+            s.indirect.destroy(&self.device);
         }
         self.quad_ib.destroy(&self.device);
         self.pipelines.destroy(&self.device);
@@ -654,10 +697,16 @@ impl Gpu {
             }
             raw.destroy_command_pool(self.oneshot_pool, None);
             raw.destroy_shader_module(self.module, None);
+            if let Some(m) = self.module_bindless.take() {
+                raw.destroy_shader_module(m, None);
+            }
             raw.destroy_pipeline_layout(self.layout, None);
             raw.destroy_descriptor_set_layout(self.set_layout_ubo, None);
             raw.destroy_descriptor_set_layout(self.set_layout_tex, None);
             raw.destroy_descriptor_set_layout(self.set_layout_inst, None);
+        }
+        if let Some(mut b) = self.bindless.take() {
+            b.destroy(&self.device);
         }
         self.ubo_sets.clear();
         self.inst_sets.clear();
