@@ -49,6 +49,11 @@ pub struct Totals {
     /// listed so a frame's total can be told from the emulator's share.
     pub native_passes: u64,
     pub native_ns: u64,
+    /// The native entity path (N1): batches recorded, model parts (instances) in them, and instanced draws (runs of one mesh). The batches' CPU
+    /// time is charged to the tag that was in force when their first part was drawn.
+    pub entity_batches: u64,
+    pub entity_instances: u64,
+    pub entity_draws: u64,
 }
 
 pub struct Profile {
@@ -57,6 +62,9 @@ pub struct Profile {
     frames: u32,
     by_tag: [TagCounters; COUNT],
     totals: Totals,
+    /// CPU time that was charged to another tag than the call it ran inside of (a batch recorded by the call that ended it): the call's own
+    /// time is shortened by this much.
+    carve: u64,
     /// Frames since the start (for the exit summary).
     pub all_frames: u64,
 }
@@ -82,6 +90,7 @@ impl Profile {
             frames: 0,
             by_tag: [TagCounters::default(); COUNT],
             totals: Totals::default(),
+            carve: 0,
             all_frames: 0,
         }
     }
@@ -95,6 +104,18 @@ impl Profile {
         let c = &mut self.by_tag[tag.min(COUNT - 1)];
         c.calls += 1;
         c.ns += ns;
+    }
+
+    /// `ns` of CPU time went into work for `tag` that ran inside a call charged to another tag: it is charged to `tag`, and the running call
+    /// gives it up ([`Profile::take_carve`]).
+    pub fn carve_to(&mut self, tag: Tag, ns: u64) {
+        self.by_tag[tag.min(COUNT - 1)].ns += ns;
+        self.carve += ns;
+    }
+
+    /// The time carved out of the call that just ran (and the start of the next count).
+    pub fn take_carve(&mut self) -> u64 {
+        std::mem::take(&mut self.carve)
     }
 
     /// A draw of `vertices` vertices was issued.
@@ -158,6 +179,15 @@ impl Profile {
             t.mesh_uploads,
             t.list_ops as f64 / n,
         );
+        if t.entity_batches > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws
+",
+                t.entity_batches as f64 / n,
+                t.entity_instances as f64 / n,
+                t.entity_draws as f64 / n
+            ));
+        }
         if t.native_passes > 0 {
             s.push_str(&format!(
                 "[emu-profile]   native passes outside the emulator: {:.1}/frame, {:.3} ms/frame\n",

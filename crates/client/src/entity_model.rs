@@ -211,10 +211,8 @@ impl Part {
                         id
                     }
                     None => {
-                        let id = unsafe { gl::GenLists(1) };
-                        unsafe { gl::NewList(id, gl::COMPILE) };
-                        self.draw_boxes(scale);
-                        unsafe { gl::EndList() };
+                        // (N1: the sink compiles the part - a GL display list, or a mesh for the Vulkan renderer's instanced draw)
+                        let id = crate::entity_sink::sink().compile(self, scale);
                         crate::frame_log::count("#lists", 1);
                         SHARED_LISTS.with(|m| m.borrow_mut().insert(key.clone(), id));
                         id
@@ -225,7 +223,7 @@ impl Part {
                 id
             }
         };
-        unsafe { gl::CallList(id) };
+        crate::entity_sink::sink().draw(id);
     }
 
     /// Everything `draw_boxes(scale)` reads, as bits: two parts with equal keys compile to equal lists.
@@ -243,7 +241,7 @@ impl Part {
     }
 
     /// The boxes' quads in immediate mode.
-    fn draw_boxes(&self, scale: f32) {
+    pub(crate) fn draw_boxes(&self, scale: f32) {
         for b in &self.boxes {
             for q in &b.quads {
                 unsafe {

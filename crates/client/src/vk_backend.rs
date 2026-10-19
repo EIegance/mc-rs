@@ -168,6 +168,15 @@ mod real {
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
         }
+        // the native entities (N1): the model parts become meshes and instances of the emulator's frame
+        if paths.entity_path == DrawPath::Native {
+            match render_vk::emu::active() {
+                Some(emu) => {
+                    crate::entity_sink::install(Box::new(crate::vk_entity_sink::NativeEntitySink::new(emu)));
+                }
+                None => eprintln!("[client] entity_path is native but the emulator is not there: the model parts are display lists"),
+            }
+        }
         Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation })
     }
 

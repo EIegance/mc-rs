@@ -573,6 +573,8 @@ impl Inner {
             return;
         }
         let Some(name) = self.bound_texture() else { return };
+        // (the parts drawn so far sample the texture as it was)
+        self.flush_entities();
         let Some(gpu) = self.gpu.as_mut() else { return };
         let t = gpu.textures.entry(name).or_default();
         // (the other parameters - max level, lod bias, border colour - change nothing the emulator samples)
