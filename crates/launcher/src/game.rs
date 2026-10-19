@@ -1208,6 +1208,9 @@ mod tests {
         }
         let many = (0..=FOG_CURVE_MAX_POINTS).map(|i| format!("{}:0.5", i as f32 / 20.0)).collect::<Vec<_>>().join(",");
         assert!(fog_curve_error(&many).unwrap().contains("at most 16"));
+        // the most is accepted
+        let most = (0..FOG_CURVE_MAX_POINTS).map(|i| format!("{}:0.5", i as f32 / 20.0)).collect::<Vec<_>>().join(",");
+        assert_eq!(fog_curve_error(&most), None);
     }
 
     #[test]
