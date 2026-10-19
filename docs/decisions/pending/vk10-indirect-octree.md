@@ -31,6 +31,6 @@
   view 16: GL 485 / 441, VK7b 1132 / 876, VK10 1114 / 868. **No gain on the bench world** (it lists ~300 sections a frame: 0.07 ms of CPU either way; 42 % of the quads are skipped but the GPU is not the limit).
   Dense synthetic scene (`examples/terrain_bench`, 8405 sections, 2.1 M quads, camera turning; record = CPU us in the terrain passes, wall = frame): per-section 891 us / 1.74 ms; + indirect 655 / 1.51 (10 507 draws -> 1032 calls);
   + octree 500 / 0.81 (72 % of sections culled); + buckets 519 / 0.76 (45 % of the remaining quads skipped). 2205 sections: 212 -> 147 us, 0.48 -> 0.28 ms.
-- Mutants (`tests/mutants/vk10.py`, 25, Oracle VM): MUTANTS_RESULT
+- Mutants (`tests/mutants/vk10.py`, 25, Oracle VM): 23 killed, 2 survive and are equivalent: the cell index with y and z swapped (still one slot per cell), the plane read from corner 1 instead of corner 0 (a flat quad has one plane).
 
 **Open.** The game still builds the full list and looks up each section's visibility flag; M2 / VK11 would take it over. Per-section cost is ~48 ns (cache misses on `SectionRec`); an SoA table would be next.
