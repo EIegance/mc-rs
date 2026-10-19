@@ -47,7 +47,10 @@ throws too), six left with reasons.
 - `lib.rs:1108` a respawn packet from a kicked memory player: needs `recreatePlayerEntity` for a departed player. Race-only.
 - `host.rs:311` level types other than default / default_1_1 / largeBiomes (superflat `FLAT`): F1 feature.
 
-**Mutation.** `mutgen.py HEAD --max 30` on the Oracle VM with `oracle_npsmall` as the only killer: see the report.
+**Mutation.** 17 mutants of the fix (`mutgen.py bc6d5c21`) on the Oracle VM, killer `oracle_npsmall` only: 14 killed, 3 survived.
+Survivors: (a) `menu.rs` guard inverted (enchanting-table clicks): killed only by `oracle_enchant`, not in this batch;
+(b) `return true` in `button_click`: equivalent, the caller discards the bool; (c) the natural-spawn jockey branch
+(spider already added) losing its `vehicle` link: no probe case here (needs a natural spider jockey with pinned rolls).
 
 **Evidence.** `npsmall_matches_oracle` identical after the three arms; the capture prints `deterministic` for
 `worldnpsmall`. The stage runner gets one new record op, `addmc` (a minecart of a variant added before its tick), next to
