@@ -2465,6 +2465,18 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             },
             counts: || (particles::CULL_TESTED.load(Ordering::Relaxed), particles::CULL_CULLED.load(Ordering::Relaxed)),
         }),
+        // VK-P: `particle_amount=<p>` switches the particles' amounts between the options' (on) and p per cent (off)
+        _ if key.starts_with("particle_amount=") => {
+            let pct: u8 = key["particle_amount=".len()..].trim().parse().ok().filter(|p| *p < 100)?;
+            particles::set_bench_off_percent(pct);
+            Some(GfxToggle {
+                key: key.into(),
+                tag: "gfx",
+                what: "particles",
+                set: |on| particles::bench_switch(on),
+                counts: particles::amount_counts,
+            })
+        }
         _ => None,
     }
 }

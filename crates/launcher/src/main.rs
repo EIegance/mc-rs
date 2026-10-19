@@ -365,6 +365,19 @@ impl eframe::App for App {
                         .response
                         .on_hover_text("Where the smooth limiter waits. Before present (default): right before the buffer swap, so the swaps - what a frame-time graph shows - are evenly spaced, at the cost of input up to one frame older (RTSS's and NVIDIA's place). Before input: at the start of the frame, before the queued mouse and keyboard input is read, so the frame uses the freshest input; the frame starts are even but the swaps follow the drawing time. After present: right after the buffer swap. limiter_point in rust-graphics.txt. Takes effect at the next start.");
                 });
+                ui.collapsing("Particles (not vanilla; 100 % and on = vanilla)", |ui| {
+                    for (i, (_, label)) in game::PARTICLE_AMOUNTS.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(*label);
+                            ui.add(egui::Slider::new(&mut self.settings.graphics.particle_amounts[i], 0..=100).suffix(" %"))
+                                .on_hover_text("Not vanilla: the share of the particles of this group that are kept. A dropped particle is still made, so the game's random numbers and everything else stay vanilla's; it is simply not drawn. Written to rust-graphics.txt (particle_amount_<group>=0..100). Takes effect at the next start.");
+                        });
+                    }
+                    ui.checkbox(&mut self.settings.graphics.potion_particles, "Potion swirls of mobs and witches")
+                        .on_hover_text("Not vanilla: off draws no potion swirls around mobs and witches (potion_particles=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut self.settings.graphics.far_block_particles, "Block-break particles beyond 8 blocks")
+                        .on_hover_text("Not vanilla: off draws no block-break or mining chips farther than 8 blocks from the camera (far_block_particles=on|off). On is vanilla. Takes effect at the next start.");
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");

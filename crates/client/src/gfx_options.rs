@@ -50,6 +50,8 @@ pub struct GfxOptions {
     pub frame_limiter: LimiterKind,
     /// `limiter_point` (VK-F).
     pub limiter_point: LimiterPoint,
+    /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
+    pub particles: ParticleOptions,
 }
 
 impl Default for GfxOptions {
@@ -62,6 +64,7 @@ impl Default for GfxOptions {
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
+            particles: ParticleOptions::default(),
         }
     }
 }
@@ -109,7 +112,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -145,6 +148,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     resolve_frame_limiter(&value, &mut o, warnings);
+    o.particles = resolve_particles(file, env, warnings);
     o
 }
 
@@ -260,6 +264,75 @@ pub fn set_bool(key: &str, value: bool) -> bool {
         }
         None => false,
     }
+}
+
+// ---- VK-P: particle amounts, potion particles, far block particles (not vanilla; the defaults keep every particle) ----
+
+/// The particle groups `particle_amount_<group>` sets, in the order of [`ParticleOptions::amounts`] (the particles' `Group`).
+pub const PARTICLE_GROUPS: [&str; 10] = ["block_break", "explosion", "smoke", "water", "potion", "crit", "portal", "redstone", "flame", "other"];
+
+/// Whether a key belongs to this block: `potion_particles`, `far_block_particles`, `particle_amount_<group>`.
+pub fn is_particle_key(key: &str) -> bool {
+    matches!(key, "potion_particles" | "far_block_particles") || key.strip_prefix("particle_amount_").is_some_and(|g| PARTICLE_GROUPS.contains(&g))
+}
+
+/// The particle options (VK-P). `amounts` are per cent of the particles a group makes: 100 keeps all (vanilla), less drops a share after
+/// they are made (the draws of the making all happen; see `particles/mod.rs`, `admitted`). `potion_particles` off drops the mob and
+/// witch swirls; `far_block_particles` off drops the block chips beyond 8 blocks of the camera.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticleOptions {
+    /// `particle_amount_<group>` in per cent, in the order of [`PARTICLE_GROUPS`].
+    pub amounts: [u8; PARTICLE_GROUPS.len()],
+    /// `potion_particles`.
+    pub potion_particles: bool,
+    /// `far_block_particles`.
+    pub far_block_particles: bool,
+}
+
+impl Default for ParticleOptions {
+    fn default() -> Self {
+        Self { amounts: [100; PARTICLE_GROUPS.len()], potion_particles: true, far_block_particles: true }
+    }
+}
+
+/// A per cent value, 0 to 100 (a trailing `%` is accepted).
+pub fn parse_percent(v: &str) -> Option<u8> {
+    let p: u8 = v.trim().trim_end_matches('%').trim().parse().ok()?;
+    (p <= 100).then_some(p)
+}
+
+/// The particle options of a file's `key=value` map with `env` over it, as [`resolve`] does for the others. A bad value warns and keeps
+/// the default.
+pub fn resolve_particles(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> ParticleOptions {
+    let value = |key: &str| env(&format!("MC_GFX_{}", key.to_ascii_uppercase())).or_else(|| file.get(key).cloned());
+    let mut o = ParticleOptions::default();
+    for (i, group) in PARTICLE_GROUPS.iter().enumerate() {
+        let key = format!("particle_amount_{group}");
+        if let Some(v) = value(&key) {
+            match parse_percent(&v) {
+                Some(p) => o.amounts[i] = p,
+                None => warnings.push(format!("{key} '{v}' is not 0 to 100, using 100")),
+            }
+        }
+    }
+    if let Some(v) = value("potion_particles") {
+        match parse_bool(&v) {
+            Some(b) => o.potion_particles = b,
+            None => warnings.push(format!("potion_particles '{v}' is not on or off, using on")),
+        }
+    }
+    if let Some(v) = value("far_block_particles") {
+        match parse_bool(&v) {
+            Some(b) => o.far_block_particles = b,
+            None => warnings.push(format!("far_block_particles '{v}' is not on or off, using on")),
+        }
+    }
+    o
+}
+
+/// The particle options as read at start-up (the file and the environment; the defaults when neither is given).
+pub fn particle_options() -> ParticleOptions {
+    get().particles.clone()
 }
 
 #[cfg(test)]
@@ -444,5 +517,119 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert!(!rod_fix());
         set_bool("rod_fix", rod);
+    }
+}
+
+#[cfg(test)]
+mod particle_option_tests {
+    use super::*;
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+    }
+
+    fn particles(file: &str, env: &[(&str, &str)]) -> (ParticleOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let o = resolve(&map, &env_of(env), &mut warnings);
+        (o.particles, warnings)
+    }
+
+    #[test]
+    fn the_defaults_keep_every_particle_as_vanilla() {
+        let (p, w) = particles("", &[]);
+        assert_eq!(p, ParticleOptions::default());
+        assert!(p.amounts.iter().all(|&a| a == 100) && p.potion_particles && p.far_block_particles);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(GfxOptions::default().particles, ParticleOptions::default());
+    }
+
+    #[test]
+    fn the_groups_are_ten_distinct_names() {
+        assert_eq!(PARTICLE_GROUPS.len(), 10);
+        let mut names = PARTICLE_GROUPS.to_vec();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), PARTICLE_GROUPS.len());
+        assert_eq!(PARTICLE_GROUPS[2], "smoke");
+        assert_eq!(PARTICLE_GROUPS[9], "other");
+    }
+
+    #[test]
+    fn an_amount_per_group_parses_and_the_others_stay_at_100() {
+        let (p, w) = particles("particle_amount_smoke=50
+particle_amount_block_break = 0 %
+", &[]);
+        assert_eq!(p.amounts[2], 50);
+        assert_eq!(p.amounts[0], 0);
+        assert_eq!(p.amounts[1], 100);
+        assert!(w.is_empty(), "{w:?}");
+        for (text, want) in [("0", 0), ("100", 100), ("7%", 7), (" 33 ", 33)] {
+            assert_eq!(particles(&format!("particle_amount_crit={text}"), &[]).0.amounts[5], want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bad_amount_warns_and_keeps_100() {
+        for bad in ["101", "-1", "half", "", "5.5"] {
+            let (p, w) = particles(&format!("particle_amount_flame={bad}"), &[]);
+            assert_eq!(p.amounts[8], 100, "{bad}");
+            assert_eq!(w.len(), 1, "{bad}: {w:?}");
+            assert!(w[0].contains("particle_amount_flame"), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_group_is_an_unknown_key() {
+        let (p, w) = particles("particle_amount_fire=50", &[]);
+        assert_eq!(p, ParticleOptions::default());
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("'particle_amount_fire'"), "{w:?}");
+    }
+
+    #[test]
+    fn the_two_switches_parse_and_warn_on_a_bad_value() {
+        let (p, w) = particles("potion_particles=off
+far_block_particles=no
+", &[]);
+        assert!(!p.potion_particles && !p.far_block_particles && w.is_empty(), "{w:?}");
+        let (p, w) = particles("potion_particles=maybe", &[]);
+        assert!(p.potion_particles && w.len() == 1, "{w:?}");
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_file_for_the_particle_keys() {
+        let (p, _) = particles("particle_amount_smoke=50", &[("MC_GFX_PARTICLE_AMOUNT_SMOKE", "25")]);
+        assert_eq!(p.amounts[2], 25);
+        let (p, _) = particles("", &[("MC_GFX_FAR_BLOCK_PARTICLES", "off")]);
+        assert!(!p.far_block_particles);
+        // (the other keys do not touch them)
+        let (p, _) = particles("rod_fix=on
+particle_culling=off", &[]);
+        assert_eq!(p, ParticleOptions::default());
+    }
+
+    #[test]
+    fn the_particle_keys_are_known_and_nothing_else_is() {
+        assert!(is_particle_key("potion_particles") && is_particle_key("particle_amount_redstone") && is_particle_key("far_block_particles"));
+        assert!(!is_particle_key("particle_amount_") && !is_particle_key("particle_amount_smoke2") && !is_particle_key("particle_culling"));
+    }
+
+    #[test]
+    fn percents_are_0_to_100() {
+        assert_eq!(parse_percent("0"), Some(0));
+        assert_eq!(parse_percent("100%"), Some(100));
+        assert_eq!(parse_percent("101"), None);
+        assert_eq!(parse_percent("256"), None);
+        assert_eq!(parse_percent("%"), None);
+    }
+
+    #[test]
+    fn the_file_keys_reach_the_client_options() {
+        let o = resolve(&parse_file("particle_amount_portal=10
+potion_particles=off", &mut Vec::new()), &env_of(&[]), &mut Vec::new());
+        assert_eq!(o.particles.amounts[6], 10);
+        assert!(!o.particles.potion_particles);
+        assert_eq!(o.rod_fix, default_rod_fix("gl"));
     }
 }

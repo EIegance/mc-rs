@@ -235,7 +235,7 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
-            for key in GRAPHICS_KEYS {
+            for key in GRAPHICS_KEYS.into_iter().chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key)).chain(["potion_particles", "far_block_particles"]) {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
             return Ok(cmd);
@@ -474,6 +474,13 @@ pub struct GraphicsSettings {
     pub frame_limiter: FrameLimiter,
     /// `limiter_point` (VK-F): where the smooth limiter waits.
     pub limiter_point: LimiterPoint,
+    /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
+    /// the order of [`PARTICLE_AMOUNTS`].
+    pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
+    /// `potion_particles` (VK-P, not vanilla): off drops the potion swirls of mobs and witches.
+    pub potion_particles: bool,
+    /// `far_block_particles` (VK-P, not vanilla): off drops the block-break chips farther than 8 blocks from the camera.
+    pub far_block_particles: bool,
 }
 
 /// The `frame_limiter` choices.
@@ -527,8 +534,24 @@ pub fn fps_limit_text(limit: u32) -> String {
     n.min(*FPS_LIMIT_RANGE.end()).to_string()
 }
 
-/// The keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each).
+/// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
+/// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
 pub const GRAPHICS_KEYS: [&str; 7] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point"];
+
+/// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
+/// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
+pub const PARTICLE_AMOUNTS: [(&str, &str); 10] = [
+    ("particle_amount_block_break", "Block break"),
+    ("particle_amount_explosion", "Explosion"),
+    ("particle_amount_smoke", "Smoke"),
+    ("particle_amount_water", "Water and rain splash"),
+    ("particle_amount_potion", "Potion swirl"),
+    ("particle_amount_crit", "Crit"),
+    ("particle_amount_portal", "Portal"),
+    ("particle_amount_redstone", "Redstone dust"),
+    ("particle_amount_flame", "Flame and lava"),
+    ("particle_amount_other", "Other"),
+];
 
 /// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
 pub const GRAPHICS_RENDERER: &str = "gl";
@@ -547,6 +570,9 @@ impl Default for GraphicsSettings {
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
+            particle_amounts: [100; PARTICLE_AMOUNTS.len()],
+            potion_particles: true,
+            far_block_particles: true,
         }
     }
 }
@@ -566,6 +592,9 @@ impl GraphicsSettings {
         }
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
+        v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
+        v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
+        v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v
     }
 
@@ -931,6 +960,30 @@ mod tests {
     }
 
     #[test]
+    fn the_particle_options_default_to_vanilla_and_round_trip() {
+        let d = GraphicsSettings::default();
+        assert!(d.particle_amounts.iter().all(|&p| p == 100) && d.potion_particles && d.far_block_particles);
+        // a launcher.json from before the group has vanilla's amounts; a group missing a key keeps the rest
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!(old.graphics.particle_amounts, [100; 10]);
+        let partial: Settings = serde_json::from_str(r#"{"graphics":{"potion_particles":false}}"#).unwrap();
+        assert!(!partial.graphics.potion_particles && partial.graphics.far_block_particles);
+        assert_eq!(partial.graphics.particle_amounts, [100; 10]);
+        // the amounts, the switches and the file survive a save and a load
+        let mut g = GraphicsSettings::default();
+        g.particle_amounts[2] = 50;
+        g.particle_amounts[0] = 0;
+        g.far_block_particles = false;
+        let s = Settings { graphics: g.clone(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics, g);
+        let text = g.file_text();
+        assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\n"), "{text}");
+        assert_eq!(PARTICLE_AMOUNTS.len(), 10);
+    }
+
+    #[test]
     fn the_rod_fix_is_off_for_gl_on_for_vulkan_and_round_trips() {
         assert!(!rod_fix_default("gl") && rod_fix_default("vulkan"));
         assert!(!GraphicsSettings::default().rod_fix);
@@ -946,10 +999,9 @@ mod tests {
 
     #[test]
     fn the_graphics_file_lists_every_key() {
-        assert_eq!(
-            GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\nframe_limiter=smooth\nlimiter_point=before_present\n"
-        );
+        let text = GraphicsSettings::default().file_text();
+        assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -966,7 +1018,9 @@ mod tests {
             assert!(text.find("rod_fix").unwrap() < text.find("fps_limit").unwrap() && text.find("fps_limit").unwrap() < text.find("frame_limiter").unwrap());
         }
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, GRAPHICS_KEYS);
+        // the base keys first, then the particle keys (VK-P)
+        assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2);
     }
 
     #[test]
@@ -1009,6 +1063,8 @@ mod tests {
             for key in ["MC_GFX_FPS_LIMIT", "MC_GFX_FRAME_LIMITER", "MC_GFX_LIMITER_POINT"] {
                 assert_eq!(env_of(&cmd, key), vec![None], "{key}");
             }
+            assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_AMOUNT_SMOKE"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_FAR_BLOCK_PARTICLES"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }
         let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
