@@ -127,6 +127,8 @@ impl SkyRenderer {
             return;
         }
         let mut t = Tesselator::new();
+        // (VK-D, not vanilla: the Details toggles; each one skips its part of the sky, the GL state round it stays vanilla's)
+        let (show_sky, show_stars, show_sun_moon) = (crate::gfx_options::sky(), crate::gfx_options::stars(), crate::gfx_options::sun_moon());
         let [var3, var4, var5] = env.sky_color(partial);
         unsafe {
             gl::Disable(gl::TEXTURE_2D);
@@ -134,14 +136,16 @@ impl SkyRenderer {
             gl::DepthMask(gl::FALSE);
             gl::Enable(gl::FOG);
             gl::Color3f(var3, var4, var5);
-            gl::CallList(self.light_sky);
+            if show_sky {
+                gl::CallList(self.light_sky);
+            }
             gl::Disable(gl::FOG);
             gl::Disable(gl::ALPHA_TEST);
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         }
         lighting::turn_off();
-        if let Some(var24) = env.sunrise_color(partial) {
+        if let Some(var24) = if show_sky { env.sunrise_color(partial) } else { None } {
             unsafe {
                 gl::Disable(gl::TEXTURE_2D);
                 gl::ShadeModel(gl::SMOOTH);
@@ -180,31 +184,33 @@ impl SkyRenderer {
             gl::Rotatef(env.time_of_day(partial) * 360.0, 1.0, 0.0, 0.0);
         }
         let mut var35 = 30.0f32;
-        ctx.bind("textures/environment/sun.png");
-        t.begin();
-        t.vertex_uv(-var35 as f64, 100.0, -var35 as f64, 0.0, 0.0);
-        t.vertex_uv(var35 as f64, 100.0, -var35 as f64, 1.0, 0.0);
-        t.vertex_uv(var35 as f64, 100.0, var35 as f64, 1.0, 1.0);
-        t.vertex_uv(-var35 as f64, 100.0, var35 as f64, 0.0, 1.0);
-        t.end();
-        var35 = 20.0;
-        ctx.bind("textures/environment/moon_phases.png");
-        let var39 = env.moon_phase();
-        let var41 = var39 % 4;
-        let var42 = var39 / 4 % 2;
-        let var16 = (var41 + 0) as f32 / 4.0;
-        let var17 = (var42 + 0) as f32 / 2.0;
-        let var18 = (var41 + 1) as f32 / 4.0;
-        let var19 = (var42 + 1) as f32 / 2.0;
-        t.begin();
-        t.vertex_uv(-var35 as f64, -100.0, var35 as f64, var18 as f64, var19 as f64);
-        t.vertex_uv(var35 as f64, -100.0, var35 as f64, var16 as f64, var19 as f64);
-        t.vertex_uv(var35 as f64, -100.0, -var35 as f64, var16 as f64, var17 as f64);
-        t.vertex_uv(-var35 as f64, -100.0, -var35 as f64, var18 as f64, var17 as f64);
-        t.end();
+        if show_sun_moon {
+            ctx.bind("textures/environment/sun.png");
+            t.begin();
+            t.vertex_uv(-var35 as f64, 100.0, -var35 as f64, 0.0, 0.0);
+            t.vertex_uv(var35 as f64, 100.0, -var35 as f64, 1.0, 0.0);
+            t.vertex_uv(var35 as f64, 100.0, var35 as f64, 1.0, 1.0);
+            t.vertex_uv(-var35 as f64, 100.0, var35 as f64, 0.0, 1.0);
+            t.end();
+            var35 = 20.0;
+            ctx.bind("textures/environment/moon_phases.png");
+            let var39 = env.moon_phase();
+            let var41 = var39 % 4;
+            let var42 = var39 / 4 % 2;
+            let var16 = (var41 + 0) as f32 / 4.0;
+            let var17 = (var42 + 0) as f32 / 2.0;
+            let var18 = (var41 + 1) as f32 / 4.0;
+            let var19 = (var42 + 1) as f32 / 2.0;
+            t.begin();
+            t.vertex_uv(-var35 as f64, -100.0, var35 as f64, var18 as f64, var19 as f64);
+            t.vertex_uv(var35 as f64, -100.0, var35 as f64, var16 as f64, var19 as f64);
+            t.vertex_uv(var35 as f64, -100.0, -var35 as f64, var16 as f64, var17 as f64);
+            t.vertex_uv(-var35 as f64, -100.0, -var35 as f64, var18 as f64, var17 as f64);
+            t.end();
+        }
         unsafe { gl::Disable(gl::TEXTURE_2D) };
         let var20 = env.star_brightness(partial) * var26;
-        if var20 > 0.0 {
+        if var20 > 0.0 && show_stars {
             unsafe {
                 gl::Color4f(var20, var20, var20, var20);
                 gl::CallList(self.stars);
@@ -220,7 +226,7 @@ impl SkyRenderer {
             gl::Color3f(0.0, 0.0, 0.0);
         }
         let var27 = eye_y - env.horizon_height();
-        if var27 < 0.0 {
+        if var27 < 0.0 && show_sky {
             unsafe {
                 gl::PushMatrix();
                 gl::Translatef(0.0, 12.0, 0.0);
@@ -258,10 +264,12 @@ impl SkyRenderer {
         unsafe {
             // dimension.hasGround(): true for the overworld
             gl::Color3f(var3 * 0.2 + 0.04, var4 * 0.2 + 0.04, var5 * 0.6 + 0.1);
-            gl::PushMatrix();
-            gl::Translatef(0.0, -((var27 - 16.0) as f32), 0.0);
-            gl::CallList(self.dark_sky);
-            gl::PopMatrix();
+            if show_sky {
+                gl::PushMatrix();
+                gl::Translatef(0.0, -((var27 - 16.0) as f32), 0.0);
+                gl::CallList(self.dark_sky);
+                gl::PopMatrix();
+            }
             gl::Enable(gl::TEXTURE_2D);
             gl::DepthMask(gl::TRUE);
         }

@@ -1,0 +1,12 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of plains, looking up at the clouds (MC_GFX_CLOUDS=0 leaves them out)
+golden=plains
+rustonly=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=-40
+time=6000
+weather=clear
+wait=200

@@ -1,0 +1,12 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of plains: the render-distance fog (MC_GFX_FOG_SCALE=0.3 brings it close)
+golden=plains
+rustonly=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=200

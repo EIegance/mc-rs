@@ -310,6 +310,22 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")
                     .on_hover_text("Not vanilla (off = exactly the original): the fishing line leaves the tip of the rod as it is drawn - first person (any FOV, view bobbing, swing), third person (sneaking, riding, swing) and other players' rods - instead of vanilla's approximate place. Written to rust-graphics.txt (rod_fix=on|off); the default is off with the OpenGL renderer and on with the Vulkan one. Takes effect at the next start.");
+                ui.collapsing("Details (Rust client)", |ui| {
+                    let d = &mut self.settings.graphics.details;
+                    ui.horizontal(|ui| {
+                        ui.label("Fog distance");
+                        ui.add(egui::Slider::new(&mut d.fog_scale_percent, game::FOG_SCALE_PERCENT_RANGE).suffix(" %"))
+                            .on_hover_text("Not vanilla unless 100 %: where the fog starts and ends, as a share of the render distance's own (vanilla: starts at a quarter of it, ends at it). Below 100 the world fades out nearer, above it the fog ends beyond the loaded chunks. The fog in water, lava and under Blindness is not changed. Written to rust-graphics.txt (fog_scale). Takes effect at the next start.");
+                    });
+                    ui.checkbox(&mut d.sky, "Sky").on_hover_text("Off: the sky planes, the dark disc at the horizon and the sunrise glow are not drawn (the fog colour fills the background). Written to rust-graphics.txt (sky=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.stars, "Stars").on_hover_text("Off: the night sky's stars are not drawn (stars=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.sun_moon, "Sun and moon").on_hover_text("Off: the sun and the moon are not drawn (sun_moon=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.clouds, "Clouds").on_hover_text("Off: the clouds are not drawn and their work is skipped, whatever the video option says (clouds=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.animated_textures, "Animated textures").on_hover_text("Off: water, lava, fire, the nether portal, the compass and the clock keep their first frame and are not updated (a small frame-time saver) (animated_textures=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.name_tags, "Name tags").on_hover_text("Off: the names over players and named mobs are not drawn (name_tags=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.beacon_beam, "Beacon beam").on_hover_text("Off: the beam over an active beacon is not drawn (beacon_beam=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.fps_overlay, "FPS counter").on_hover_text("Not vanilla: a small frames-per-second counter at the top left of the screen, in the game's own font; off by default (fps_overlay=on|off). Takes effect at the next start.");
+                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");

@@ -10,12 +10,14 @@
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
+//! - `fog_scale=1`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` (VK-D, the "Details" block at
+//!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
@@ -33,11 +35,13 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
+    /// The "Details" toggles (VK-D).
+    pub details: Details,
 }
 
 impl Default for GfxOptions {
     fn default() -> Self {
-        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl") }
+        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl"), details: Details::default() }
     }
 }
 
@@ -84,7 +88,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_detail_key(k) {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -113,6 +117,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("rod_fix '{v}' is not on or off, using {}", if o.rod_fix { "on" } else { "off" })),
         }
     }
+    o.details = resolve_details(&value, warnings);
     o
 }
 
@@ -149,6 +154,7 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 fn seed_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
+    seed_details(&o.details);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -197,8 +203,167 @@ pub fn set_bool(key: &str, value: bool) -> bool {
             LIVE[i].store(value, Ordering::Relaxed);
             true
         }
+        None => set_detail(key, value),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// VK-D: the "Details" toggles (a separate block; docs/decisions/pending/vk-d-details.md). Client-side drawing only: a switched-off feature
+// is skipped (its work too), no Random stream and no game state depends on any of them. The defaults draw vanilla's frame.
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+/// The Details booleans, in the order of [`DETAIL_LIVE`] and [`Details::flags`]; the second field is the default.
+pub const DETAIL_BOOL_KEYS: [(&str, bool); 8] = [
+    ("sky", true),
+    ("stars", true),
+    ("sun_moon", true),
+    ("clouds", true),
+    ("animated_textures", true),
+    ("name_tags", true),
+    ("beacon_beam", true),
+    ("fps_overlay", false),
+];
+
+/// `fog_scale`: the factor on the fog's start and end (1.0 = vanilla); the accepted range.
+pub const FOG_SCALE_RANGE: (f32, f32) = (0.25, 4.0);
+
+/// The Details options as parsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    /// `fog_scale`: multiplies the linear fog's start and end (the render-distance fog; the liquid and blindness fogs are the game's, untouched).
+    pub fog_scale: f32,
+    /// The booleans in [`DETAIL_BOOL_KEYS`] order: `sky` (the sky planes, the horizon's dark disc and the sunrise glow), `stars`, `sun_moon`,
+    /// `clouds`, `animated_textures` (off: the water / lava / fire / portal / compass / clock sprites keep frame 0), `name_tags`, `beacon_beam`,
+    /// `fps_overlay` (the small counter, Rust-only).
+    pub flags: [bool; DETAIL_BOOL_KEYS.len()],
+}
+
+// (`fog_scale` is always finite: the parser refuses anything else)
+impl Eq for Details {}
+
+impl Default for Details {
+    fn default() -> Self {
+        let mut flags = [false; DETAIL_BOOL_KEYS.len()];
+        for (f, (_, d)) in flags.iter_mut().zip(DETAIL_BOOL_KEYS) {
+            *f = d;
+        }
+        Self { fog_scale: 1.0, flags }
+    }
+}
+
+/// Whether `key` is one of the Details keys (so the options file does not warn about it).
+fn is_detail_key(key: &str) -> bool {
+    key == "fog_scale" || DETAIL_BOOL_KEYS.iter().any(|(k, _)| *k == key)
+}
+
+/// The Details options from the file / environment values: a bad value warns once and keeps the default.
+fn resolve_details(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> Details {
+    let mut d = Details::default();
+    for (i, (key, default)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+        if let Some(v) = value(key) {
+            match parse_bool(&v) {
+                Some(b) => d.flags[i] = b,
+                None => warnings.push(format!("{key} '{v}' is not on or off, using {}", if *default { "on" } else { "off" })),
+            }
+        }
+    }
+    if let Some(v) = value("fog_scale") {
+        match v.trim().parse::<f32>() {
+            Ok(x) if x.is_finite() => {
+                let (lo, hi) = FOG_SCALE_RANGE;
+                if x < lo || x > hi {
+                    warnings.push(format!("fog_scale '{v}' is outside {lo} to {hi}, using {}", x.clamp(lo, hi)));
+                }
+                d.fog_scale = x.clamp(lo, hi);
+            }
+            _ => warnings.push(format!("fog_scale '{v}' is not a number, using 1")),
+        }
+    }
+    d
+}
+
+/// The live values of the Details booleans (what the render code reads), seeded from the options, changed by [`set_bool`].
+static DETAIL_LIVE: [AtomicBool; DETAIL_BOOL_KEYS.len()] = [
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(false) },
+];
+/// The live `fog_scale` (the bits of an `f32`).
+static FOG_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+fn seed_details(d: &Details) {
+    for (live, on) in DETAIL_LIVE.iter().zip(d.flags) {
+        live.store(on, Ordering::Relaxed);
+    }
+    FOG_SCALE_BITS.store(d.fog_scale.to_bits(), Ordering::Relaxed);
+}
+
+fn set_detail(key: &str, value: bool) -> bool {
+    match DETAIL_BOOL_KEYS.iter().position(|(k, _)| *k == key) {
+        Some(i) => {
+            DETAIL_LIVE[i].store(value, Ordering::Relaxed);
+            true
+        }
         None => false,
     }
+}
+
+fn detail(i: usize) -> bool {
+    get();
+    DETAIL_LIVE[i].load(Ordering::Relaxed)
+}
+
+/// `fog_scale`: the factor on the fog's start and end (1.0 = vanilla).
+pub fn fog_scale() -> f32 {
+    get();
+    f32::from_bits(FOG_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+/// The fog distance `distance` (the render distance, or what darkness shortens it to) times `scale`; 1.0 returns it untouched, bit for bit.
+pub fn scaled_fog(distance: f32, scale: f32) -> f32 {
+    if scale == 1.0 {
+        distance
+    } else {
+        distance * scale
+    }
+}
+
+/// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
+pub fn sky() -> bool {
+    detail(0)
+}
+/// The stars are drawn.
+pub fn stars() -> bool {
+    detail(1)
+}
+/// The sun and the moon are drawn.
+pub fn sun_moon() -> bool {
+    detail(2)
+}
+/// The clouds are drawn.
+pub fn clouds() -> bool {
+    detail(3)
+}
+/// The block atlas's animated sprites and the compass and clock tick.
+pub fn animated_textures() -> bool {
+    detail(4)
+}
+/// Name tags are drawn.
+pub fn name_tags() -> bool {
+    detail(5)
+}
+/// The beacon's beam is drawn.
+pub fn beacon_beam() -> bool {
+    detail(6)
+}
+/// The FPS counter is drawn.
+pub fn fps_overlay() -> bool {
+    detail(7)
 }
 
 #[cfg(test)]
@@ -252,10 +417,10 @@ mod tests {
 
     #[test]
     fn an_unknown_key_warns_once_and_changes_nothing() {
-        let (o, w) = options("sky=off\nsky=on\nbogus = 3\nparticle_culling=off", &[]);
+        let (o, w) = options("shadows=off\nshadows=on\nbogus = 3\nparticle_culling=off", &[]);
         assert!(!o.particle_culling);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert!(w[0].contains("'bogus'") && w[1].contains("'sky'"), "{w:?}");
+        assert!(w[0].contains("'bogus'") && w[1].contains("'shadows'"), "{w:?}");
     }
 
     #[test]
@@ -336,5 +501,93 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert!(!rod_fix());
         set_bool("rod_fix", rod);
+        // the Details keys: switchable one by one, they do not share a slot with the others, and the options seed them
+        // (the same test: the live values are shared by the process)
+        let all = || [sky(), stars(), sun_moon(), clouds(), animated_textures(), name_tags(), beacon_beam(), fps_overlay()];
+        let before_details = all();
+        for (i, (key, _)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+            assert!(set_bool(key, !before_details[i]), "{key}");
+            for (j, v) in all().iter().enumerate() {
+                assert_eq!(*v, if j == i { !before_details[j] } else { before_details[j] }, "{key} changed slot {j}");
+            }
+            assert!(set_bool(key, before_details[i]));
+        }
+        assert_eq!((rod_fix(), particle_culling()), (rod, before));
+        let d = Details { flags: [false, false, false, false, false, false, false, true], fog_scale: 0.5 };
+        seed_live(&GfxOptions { details: d, ..GfxOptions::default() });
+        assert_eq!(all(), [false, false, false, false, false, false, false, true]);
+        assert_eq!(fog_scale(), 0.5);
+        seed_live(&GfxOptions::default());
+        assert_eq!(all(), [true, true, true, true, true, true, true, false]);
+        assert_eq!(fog_scale(), 1.0);
+    }
+
+    #[test]
+    fn the_details_default_to_vanilla_and_the_fps_overlay_is_off() {
+        let (o, w) = options("", &[]);
+        assert!(w.is_empty());
+        assert_eq!(o.details, Details::default());
+        assert_eq!(o.details.fog_scale, 1.0);
+        assert_eq!(o.details.flags, [true, true, true, true, true, true, true, false]);
+        assert_eq!(DETAIL_BOOL_KEYS.map(|(k, _)| k), ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"]);
+    }
+
+    #[test]
+    fn a_file_and_the_environment_set_the_details() {
+        let file = "# details\nSky = off\nstars=no\nsun_moon=0\nclouds=false\nanimated_textures=off\nname_tags=off\nbeacon_beam=off\nfps_overlay=on\nfog_scale=0.5\n";
+        let (o, w) = options(file, &[]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
+        assert_eq!(o.details.fog_scale, 0.5);
+        // each key alone moves only its own slot
+        for (i, (key, default)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+            let (o, w) = options(&format!("{key}={}", if *default { "off" } else { "on" }), &[]);
+            assert!(w.is_empty());
+            let mut want = Details::default().flags;
+            want[i] = !default;
+            assert_eq!(o.details.flags, want, "{key}");
+        }
+        // the environment wins over the file
+        let (o, _) = options(file, &[("MC_GFX_SKY", "on"), ("MC_GFX_FPS_OVERLAY", "0"), ("MC_GFX_FOG_SCALE", "2")]);
+        assert!(o.details.flags[0] && !o.details.flags[7]);
+        assert_eq!(o.details.fog_scale, 2.0);
+        // (the other keys are untouched by the details)
+        assert!(o.particle_culling && !o.rod_fix);
+    }
+
+    #[test]
+    fn a_bad_detail_value_warns_once_and_keeps_the_default() {
+        let (o, w) = options("sky=maybe\nfps_overlay=2\nfog_scale=thick\nstars=off", &[]);
+        assert_eq!(o.details.flags, [true, false, true, true, true, true, true, false]);
+        assert_eq!(o.details.fog_scale, 1.0);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w.iter().any(|m| m.contains("sky 'maybe'") && m.contains("using on")));
+        assert!(w.iter().any(|m| m.contains("fps_overlay '2'") && m.contains("using off")));
+        assert!(w.iter().any(|m| m.contains("fog_scale 'thick'")));
+        // infinity and NaN are not scales
+        for bad in ["inf", "NaN", "-inf"] {
+            let (o, w) = options(&format!("fog_scale={bad}"), &[]);
+            assert_eq!((o.details.fog_scale, w.len()), (1.0, 1), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_fog_scale_multiplies_the_distance_and_one_leaves_it_alone() {
+        for d in [5.0f32, 12.5, 32.0, 100.0 * 0.37, 128.0, 256.0, f32::MIN_POSITIVE] {
+            assert_eq!(scaled_fog(d, 1.0).to_bits(), d.to_bits());
+        }
+        assert_eq!(scaled_fog(128.0, 0.5), 64.0);
+        assert_eq!(scaled_fog(128.0, 2.0), 256.0);
+        assert_eq!(scaled_fog(100.0, 0.25), 25.0);
+        // (the multiplication is f32, as the fog's own arithmetic)
+        assert_eq!(scaled_fog(100.0 * 0.37f32, 0.3).to_bits(), (100.0f32 * 0.37 * 0.3).to_bits());
+    }
+
+    #[test]
+    fn fog_scale_is_clamped_to_its_range() {
+        for (text, want, warns) in [("1", 1.0, 0), ("0.25", 0.25, 0), ("4", 4.0, 0), ("4.0", 4.0, 0), ("0.1", 0.25, 1), ("0", 0.25, 1), ("-2", 0.25, 1), ("9", 4.0, 1), (" 1.5 ", 1.5, 0)] {
+            let (o, w) = options(&format!("fog_scale={text}"), &[]);
+            assert_eq!((o.details.fog_scale, w.len()), (want, warns), "{text}");
+        }
     }
 }

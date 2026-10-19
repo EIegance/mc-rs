@@ -464,6 +464,66 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
+    pub details: DetailSettings,
+}
+
+/// The Details toggles of the Rust client's graphics (VK-D): what to leave out of the picture, and the fog's reach. The defaults draw vanilla's
+/// frame; `fps_overlay` is the one Rust-only addition (off). The keys are the client's `gfx_options` Details block.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DetailSettings {
+    /// `fog_scale` in percent (100 = vanilla): the render-distance fog starts and ends at this share of its distance.
+    pub fog_scale_percent: u32,
+    /// `sky`: the sky planes, the horizon's dark disc and the sunrise glow.
+    pub sky: bool,
+    /// `stars`.
+    pub stars: bool,
+    /// `sun_moon`.
+    pub sun_moon: bool,
+    /// `clouds`.
+    pub clouds: bool,
+    /// `animated_textures`: off, water, lava, fire, the portal, the compass and the clock keep their first frame.
+    pub animated_textures: bool,
+    /// `name_tags`.
+    pub name_tags: bool,
+    /// `beacon_beam`.
+    pub beacon_beam: bool,
+    /// `fps_overlay`: a small frame-rate counter at the top left (off).
+    pub fps_overlay: bool,
+}
+
+/// The range of the fog slider, in percent (the client's `gfx_options::FOG_SCALE_RANGE` times 100).
+pub const FOG_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=400;
+
+/// The `fog_scale` value for a percentage (clamped to the slider's range): `100` -> `1`, `85` -> `0.85`, `250` -> `2.5`.
+pub fn fog_scale_text(percent: u32) -> String {
+    let p = percent.clamp(*FOG_SCALE_PERCENT_RANGE.start(), *FOG_SCALE_PERCENT_RANGE.end());
+    format!("{}.{:02}", p / 100, p % 100).trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+impl Default for DetailSettings {
+    fn default() -> Self {
+        Self { fog_scale_percent: 100, sky: true, stars: true, sun_moon: true, clouds: true, animated_textures: true, name_tags: true, beacon_beam: true, fps_overlay: false }
+    }
+}
+
+impl DetailSettings {
+    /// The `key=value` pairs of the Details keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
+        vec![
+            ("fog_scale", fog_scale_text(self.fog_scale_percent)),
+            ("sky", onoff(self.sky)),
+            ("stars", onoff(self.stars)),
+            ("sun_moon", onoff(self.sun_moon)),
+            ("clouds", onoff(self.clouds)),
+            ("animated_textures", onoff(self.animated_textures)),
+            ("name_tags", onoff(self.name_tags)),
+            ("beacon_beam", onoff(self.beacon_beam)),
+            ("fps_overlay", onoff(self.fps_overlay)),
+        ]
+    }
 }
 
 /// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
@@ -476,18 +536,20 @@ pub fn rod_fix_default(renderer: &str) -> bool {
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { particle_culling: true, rod_fix: rod_fix_default(GRAPHICS_RENDERER) }
+        Self { particle_culling: true, rod_fix: rod_fix_default(GRAPHICS_RENDERER), details: DetailSettings::default() }
     }
 }
 
 impl GraphicsSettings {
     /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut v = vec![
             ("renderer", GRAPHICS_RENDERER.to_string()),
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
-        ]
+        ];
+        v.extend(self.details.entries());
+        v
     }
 
     /// The text of `rust-graphics.txt`.
@@ -860,17 +922,63 @@ mod tests {
         let s = Settings { graphics: GraphicsSettings { rod_fix: true, ..GraphicsSettings::default() }, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(back.graphics.rod_fix);
-        assert!(s.graphics.file_text().ends_with("rod_fix=on\n"));
-        assert!(GraphicsSettings::default().file_text().ends_with("rod_fix=off\n"));
+        assert!(s.graphics.file_text().contains("rod_fix=on\n"));
+        assert!(GraphicsSettings::default().file_text().contains("rod_fix=off\n"));
     }
 
     #[test]
     fn the_graphics_file_lists_every_key() {
         assert_eq!(
             GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nrod_fix=off\n"
+            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nrod_fix=off\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\n"
         );
-        assert!(GraphicsSettings { particle_culling: false, rod_fix: false }.file_text().contains("particle_culling=off\nrod_fix=off\n"));
+        assert!(GraphicsSettings { particle_culling: false, rod_fix: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nrod_fix=off\n"));
+    }
+
+    /// VK-D: the Details toggles default to vanilla (and the fps counter off), survive a save and a load, load from an older launcher.json, and
+    /// reach the client's file as `key=value`.
+    #[test]
+    fn the_details_default_to_vanilla_and_round_trip_into_the_file() {
+        let d = DetailSettings::default();
+        assert_eq!((d.fog_scale_percent, d.sky, d.stars, d.sun_moon, d.clouds, d.animated_textures, d.name_tags, d.beacon_beam, d.fps_overlay), (100, true, true, true, true, true, true, true, false));
+        // a launcher.json from before the Details (or with a half-written group) loads with the defaults
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"rod_fix":true}}"#).unwrap();
+        assert_eq!(old.graphics.details, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"details":{"clouds":false}}}"#).unwrap();
+        assert!(!part.graphics.details.clouds && part.graphics.details.sky && part.graphics.details.fog_scale_percent == 100);
+        // every field survives a save and a load, and lands on its own line of the file
+        let all_changed = DetailSettings { fog_scale_percent: 85, sky: false, stars: false, sun_moon: false, clouds: false, animated_textures: false, name_tags: false, beacon_beam: false, fps_overlay: true };
+        let s = Settings { graphics: GraphicsSettings { details: all_changed.clone(), ..GraphicsSettings::default() }, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics.details, all_changed);
+        let text = s.graphics.file_text();
+        for want in ["fog_scale=0.85", "sky=off", "stars=off", "sun_moon=off", "clouds=off", "animated_textures=off", "name_tags=off", "beacon_beam=off", "fps_overlay=on"] {
+            assert!(text.lines().any(|l| l == want), "{want} in {text}");
+        }
+        // one key alone
+        for i in 1..9 {
+            let mut one = DetailSettings::default();
+            match i {
+                1 => one.sky = false,
+                2 => one.stars = false,
+                3 => one.sun_moon = false,
+                4 => one.clouds = false,
+                5 => one.animated_textures = false,
+                6 => one.name_tags = false,
+                7 => one.beacon_beam = false,
+                _ => one.fps_overlay = true,
+            }
+            let diff: Vec<_> = one.entries().into_iter().zip(d.entries()).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+            let want = ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"][i - 1];
+            assert_eq!(diff, vec![want], "{i}");
+        }
+    }
+
+    #[test]
+    fn the_fog_scale_text_is_the_factor_to_two_places_clamped() {
+        for (p, want) in [(100, "1"), (85, "0.85"), (50, "0.5"), (25, "0.25"), (250, "2.5"), (400, "4"), (105, "1.05"), (0, "0.25"), (1000, "4")] {
+            assert_eq!(fog_scale_text(p), want, "{p}");
+        }
     }
 
     #[test]

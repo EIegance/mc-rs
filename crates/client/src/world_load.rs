@@ -337,7 +337,7 @@ fn put_moving_block(chunks: &mut mc_core::pos_hash::ChunkMap<Chunk>, m: &crate::
 }
 
 /// `TileEntities` of a chunk file for the block entities `block_entity_render` draws (`BlockEntity.readNbt` of
-/// the chest, ender chest, sign, skull and enchanting table; the sign's lines are cut to 15 UTF-16 units).
+/// the chest, ender chest, sign, skull, enchanting table and beacon; the sign's lines are cut to 15 UTF-16 units).
 fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
     use mc_core::block_entity::BlockEntity;
     use mc_core::nbt::Nbt;
@@ -366,6 +366,8 @@ fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
             "Chest" => BlockEntity::create(c.get_block(x & 15, y, z & 15)),
             "EnderChest" => BlockEntity::create(130),
             "EnchantTable" => Some(BlockEntity::EnchantTable(None)),
+            // (VK-D's `vkd_beacon` scene: the capture's client had ticked it past `updateLevels`, so a saved `Levels` above 0 is an active beacon)
+            "Beacon" => Some(BlockEntity::Beacon { levels: int("Levels"), primary: int("Primary"), secondary: int("Secondary"), active: int("Levels") > 0, inventory: None, custom_name: None }),
             "Skull" => Some(BlockEntity::Skull { skull_type: byte("SkullType"), rotation: byte("Rot"), extra_type: string("ExtraType") }),
             "Sign" => {
                 let line = |k: &str| {
@@ -480,6 +482,39 @@ mod tests {
         assert_eq!((level.seed, level.game_type, level.map_features, level.allow_commands, level.hardcore), (7, 1, false, true, false));
         assert!(dir.join("made").join("region").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VK-D: a scene's saved beacon is attached, and is active when the capture's client had found its pyramid (`Levels` above 0).
+    #[test]
+    fn a_saved_beacon_is_attached_and_active_with_levels() {
+        use mc_core::nbt::{Nbt, NbtCompound, NbtList};
+        let beacon = |levels: i32| {
+            let mut c = Chunk::empty(0, 0);
+            let mut section = mc_core::chunk::Section::new(0, true);
+            section.set_block(1, 4, 2, 138);
+            c.sections[0] = Some(Box::new(section));
+            let mut t = NbtCompound::new();
+            t.put("id", Nbt::String("Beacon".into()));
+            for (k, v) in [("x", 1), ("y", 4), ("z", 2), ("Levels", levels), ("Primary", 1), ("Secondary", 8)] {
+                t.put(k, Nbt::Int(v));
+            }
+            let mut list = NbtList::new();
+            list.add(Nbt::Compound(t));
+            let mut level = NbtCompound::new();
+            level.put("TileEntities", Nbt::List(list));
+            let mut root = NbtCompound::new();
+            root.put("Level", Nbt::Compound(level));
+            attach_block_entities(&mut c, &root);
+            let found: Vec<_> = c.block_entities.iter().map(|(_, e)| e.clone()).collect();
+            assert_eq!(found.len(), 1);
+            found.into_iter().next().unwrap()
+        };
+        for (levels, active) in [(0, false), (1, true), (4, true)] {
+            match beacon(levels) {
+                mc_core::block_entity::BlockEntity::Beacon { levels: l, primary, secondary, active: a, .. } => assert_eq!((l, primary, secondary, a), (levels, 1, 8, active)),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
 }

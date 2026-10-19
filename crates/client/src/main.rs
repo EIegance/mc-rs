@@ -1334,7 +1334,8 @@ impl App {
         }
         let playing = self.stack.is_empty();
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the items atlas's compass and clock (the block atlas ticks in `Game::tick`)
-        if !paused {
+        // (`animated_textures`, VK-D: off, the compass and the clock keep their first frame)
+        if !paused && gfx_options::animated_textures() {
             let sprite_world = self.game.as_ref().and_then(|g| g.sprite_world());
             ctx.tick_special_sprites(sprite_world);
         }
@@ -2367,6 +2368,8 @@ struct GfxToggle {
     what: &'static str,
     set: fn(bool),
     counts: fn() -> (u64, u64),
+    /// Whether switching it changes no pixel (so `MC_GFX_DIFF` applies); the Details keys (VK-D) change the picture on purpose.
+    exact: bool,
 }
 
 /// The switch of a boolean graphics key (None: no such key, or one that has no switch).
@@ -2379,6 +2382,7 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             what: "objects",
             set: |on| occlusion::set_suspended(!on),
             counts: || (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed)),
+            exact: true,
         }),
         "particle_culling" => Some(GfxToggle {
             key: key.into(),
@@ -2388,6 +2392,24 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
                 gfx_options::set_bool("particle_culling", on);
             },
             counts: || (particles::CULL_TESTED.load(Ordering::Relaxed), particles::CULL_CULLED.load(Ordering::Relaxed)),
+            exact: true,
+        }),
+        // the Details keys (VK-D): `MC_GFX_BENCH=clouds:200:7` / `animated_textures:...` time the frame with the feature off and on
+        "clouds" | "animated_textures" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "features",
+            set: if key == "clouds" {
+                |on| {
+                    gfx_options::set_bool("clouds", on);
+                }
+            } else {
+                |on| {
+                    gfx_options::set_bool("animated_textures", on);
+                }
+            },
+            counts: || (0, 0),
+            exact: false,
         }),
         _ => None,
     }
@@ -2399,7 +2421,7 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
         let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
         match gfx_toggle(key.trim()) {
             Some(t) => return Some((t, spec.to_string())),
-            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, particle_culling)")),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, particle_culling, clouds, animated_textures)")),
         }
     }
     let spec = std::env::var(occ_var).ok()?;
@@ -2411,6 +2433,9 @@ fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
 /// the two frames byte for byte. Prints the result and returns whether all were identical (and the key really skipped something).
 fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str) -> bool {
     let tag = format!("{}-diff", toggle.tag);
+    if !toggle.exact {
+        fatal(&format!("MC_GFX_DIFF: '{}' changes the picture on purpose (use MC_GFX_BENCH, or the look scenes)", toggle.key));
+    }
     let mut it = spec.split(':');
     let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(100);
     let seed: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -2514,6 +2539,15 @@ fn gfx_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &
         let (mut calls, mut total) = (0.0f64, 0.0f64);
         for _ in 0..frames {
             let t = std::time::Instant::now();
+            // `animated_textures`: the cost is in the client tick (the sprites' tick and its uploads), which a bench frame stands for here
+            // (one tick per frame, so the cost per tick; a real second has 20)
+            if toggle.key == "animated_textures" {
+                g.tick_block_atlas(ctx);
+                if gfx_options::animated_textures() {
+                    let world = g.sprite_world();
+                    ctx.tick_special_sprites(world);
+                }
+            }
             unsafe {
                 gl::Viewport(0, 0, dw, dh);
                 gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
