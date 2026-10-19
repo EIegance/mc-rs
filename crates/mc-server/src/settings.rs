@@ -53,6 +53,24 @@ pub fn world_type_key(prop: &str) -> &'static str {
     }
 }
 
+/// The largest `view-distance` vanilla 1.6.4 accepts (`ChunkMap`: "Too big view radius!" above 15).
+pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
+/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice).
+pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 32;
+/// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
+pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
+
+/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 32 with the extension. Below the range nothing
+/// changes: `ChunkMap` refuses a view distance under 3 as vanilla does ("Too small view radius!").
+pub fn clamp_view_distance(requested: i32, extended: bool) -> i32 {
+    requested.min(if extended { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE })
+}
+
+/// `max-lod-render-distance` limited to 0..=80.
+pub fn clamp_lod_render_distance(requested: i32) -> i32 {
+    requested.clamp(0, MAX_LOD_RENDER_DISTANCE)
+}
+
 /// The properties `DedicatedServer.init()` and the managers it makes read, as `init()` reads them.
 #[derive(Clone, Debug)]
 pub struct DedicatedSettings {
@@ -71,7 +89,16 @@ pub struct DedicatedSettings {
     pub gamemode: i32,
     /// None when the command line gave the port (`getServerPort() >= 0`: the property is not read).
     pub server_port: Option<i32>,
+    /// `view-distance` as the server runs with it: limited to vanilla's 15 unless [`Self::extended_view_distance`] ([`clamp_view_distance`]).
     pub view_distance: i32,
+    /// `view-distance` as the file says (differs from [`Self::view_distance`] when it was limited: [`Self::notices`] says so).
+    pub view_distance_requested: i32,
+    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 32 (the owner's choice). Default false
+    /// (vanilla); read only when the file has it, and never written to a file that lacks it.
+    pub extended_view_distance: bool,
+    /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
+    /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
+    pub max_lod_render_distance: i32,
     /// The extension `simulation-distance` (D1; not a vanilla property): None when absent, which is vanilla (7) and leaves the
     /// file as vanilla writes it; read (and written back) only when the file has it.
     pub simulation_distance: Option<i32>,
@@ -140,7 +167,10 @@ impl DedicatedSettings {
         let generate_structures = p.get_bool("generate-structures", true);
         let gamemode = p.get_int("gamemode", 0);
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
-        let view_distance = p.get_int("view-distance", 10);
+        let view_distance_requested = p.get_int("view-distance", 10);
+        let extended_view_distance = p.contains("extended-view-distance") && p.get_bool("extended-view-distance", false);
+        let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
+        let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let max_players = p.get_int("max-players", 20);
@@ -180,6 +210,9 @@ impl DedicatedSettings {
             gamemode,
             server_port,
             view_distance,
+            view_distance_requested,
+            extended_view_distance,
+            max_lod_render_distance,
             simulation_distance,
             share_skins,
             max_players,
@@ -224,6 +257,20 @@ impl DedicatedSettings {
     /// What this server does not do with settings it accepts: one line each, for the start-up log.
     pub fn notices(&self) -> Vec<String> {
         let mut v = Vec::new();
+        if self.view_distance != self.view_distance_requested {
+            v.push(format!(
+                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 32)",
+                self.view_distance_requested,
+                if self.extended_view_distance { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE },
+                self.view_distance
+            ));
+        }
+        if self.extended_view_distance {
+            v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
+        }
+        if self.max_lod_render_distance > 0 {
+            v.push(format!("max-lod-render-distance={}: stored for the future level-of-detail renderer, it has no effect yet", self.max_lod_render_distance));
+        }
         if self.enable_query {
             v.push("enable-query=true: the GS4 query listener is not part of this server (the setting is accepted and has no effect)".to_string());
         }
@@ -313,6 +360,57 @@ mod tests {
         let mut p = ServerProperties::from_text(b"simulation-distance=many\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
         assert_eq!(s.simulation_distance, Some(7));
+    }
+
+    fn read_text(text: &[u8]) -> (DedicatedSettings, String) {
+        let mut p = ServerProperties::from_text(text).unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        (s, p.store_text(0))
+    }
+
+    #[test]
+    fn view_distance_is_limited_to_vanillas_range_unless_extended() {
+        // vanilla: the default and anything up to 15 are honoured; more is limited to 15 (vanilla's ChunkMap refuses it), with a notice
+        assert_eq!(read_text(b"").0.view_distance, 10);
+        assert_eq!(read_text(b"view-distance=15\n").0.view_distance, 15);
+        let s = read_text(b"view-distance=24\n").0;
+        assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (15, 24, false));
+        assert!(s.notices().iter().any(|n| n.contains("view-distance=24") && n.contains("using 15")), "{:?}", s.notices());
+        assert_eq!(read_text(b"view-distance=99999\n").0.view_distance, 15);
+        // the extension: honoured up to 32, more is limited to 32
+        let s = read_text(b"view-distance=24\nextended-view-distance=true\n").0;
+        assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (24, 24, true));
+        assert!(s.notices().iter().all(|n| !n.contains("using")), "{:?}", s.notices());
+        assert_eq!(read_text(b"view-distance=32\nextended-view-distance=true\n").0.view_distance, 32);
+        let s = read_text(b"view-distance=33\nextended-view-distance=true\n").0;
+        assert_eq!(s.view_distance, 32);
+        assert!(s.notices().iter().any(|n| n.contains("view-distance=33") && n.contains("using 32")), "{:?}", s.notices());
+        // a false or bad value of the extension is vanilla
+        assert_eq!(read_text(b"view-distance=24\nextended-view-distance=false\n").0.view_distance, 15);
+        assert_eq!(read_text(b"view-distance=24\nextended-view-distance=perhaps\n").0.view_distance, 15);
+        // an absent key is never written: a vanilla file stays what vanilla writes
+        let file = read_text(b"view-distance=8\n").1;
+        assert!(!file.contains("extended-view-distance") && !file.contains("max-lod"), "{file}");
+        // the limit as a function; below the range nothing changes (ChunkMap refuses it, as vanilla does)
+        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 32));
+        assert_eq!(clamp_view_distance(1, true), 1);
+    }
+
+    #[test]
+    fn max_lod_render_distance_is_parsed_and_limited_to_0_to_80() {
+        let lod = |text: &[u8]| read_text(text).0.max_lod_render_distance;
+        assert_eq!(lod(b""), 0, "absent: off");
+        assert!(!read_text(b"").1.contains("max-lod"), "not written when absent");
+        assert_eq!(lod(b"max-lod-render-distance=0\n"), 0);
+        assert_eq!(lod(b"max-lod-render-distance=40\n"), 40);
+        assert_eq!(lod(b"max-lod-render-distance=80\n"), 80);
+        assert_eq!(lod(b"max-lod-render-distance=81\n"), 80, "above the range");
+        assert_eq!(lod(b"max-lod-render-distance=1000000\n"), 80);
+        assert_eq!(lod(b"max-lod-render-distance=-5\n"), 0, "below the range");
+        assert_eq!(lod(b"max-lod-render-distance=far\n"), 0, "a bad number is the default");
+        assert!(read_text(b"max-lod-render-distance=40\n").0.notices().iter().any(|n| n.contains("max-lod-render-distance=40")), "a notice: no effect yet");
+        assert!(read_text(b"max-lod-render-distance=0\n").0.notices().is_empty());
+        assert_eq!((clamp_lod_render_distance(-1), clamp_lod_render_distance(80), clamp_lod_render_distance(81)), (0, 80, 80));
     }
 
     #[test]

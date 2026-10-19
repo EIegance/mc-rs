@@ -33,7 +33,8 @@ const ADJACENT: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
 impl ChunkMap {
     pub fn new(view_distance: i32) -> Self {
-        assert!(view_distance <= 15, "Too big view radius!");
+        // (vanilla: 15. Up to 32 with the extension `extended-view-distance`, which the callers gate: `settings::clamp_view_distance`)
+        assert!(view_distance <= crate::settings::EXTENDED_MAX_VIEW_DISTANCE, "Too big view radius!");
         assert!(view_distance >= 3, "Too small view radius!");
         Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
     }

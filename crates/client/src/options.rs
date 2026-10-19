@@ -125,8 +125,9 @@ impl Opt {
         }
     }
 
+    /// A slider: the float options, and the render distance when the Vulkan renderer runs (VK-RD: any number of chunks, not the four presets).
     pub fn is_float(self) -> bool {
-        self.info().1
+        self.info().1 || (self == Opt::RenderDistance && crate::gfx_options::render_distance_is_slider())
     }
 }
 
@@ -459,6 +460,10 @@ impl GameOptions {
             Opt::ChatHeightUnfocused => self.chat_height_unfocused = v,
             Opt::ChatWidth => self.chat_width = v,
             Opt::ChatScale => self.chat_scale = v,
+            Opt::RenderDistance if crate::gfx_options::render_distance_is_slider() => {
+                let (lo, hi) = crate::gfx_options::RENDER_DISTANCE_RANGE;
+                crate::gfx_options::set_render_distance(lo + (v.clamp(0.0, 1.0) * (hi - lo) as f32).round() as i32);
+            }
             _ => {}
         }
     }
@@ -506,8 +511,39 @@ impl GameOptions {
             Opt::ChatHeightUnfocused => self.chat_height_unfocused,
             Opt::ChatScale => self.chat_scale,
             Opt::ChatWidth => self.chat_width,
+            Opt::RenderDistance if crate::gfx_options::render_distance_is_slider() => {
+                let (lo, hi) = crate::gfx_options::RENDER_DISTANCE_RANGE;
+                (self.render_distance_value() - lo) as f32 / (hi - lo) as f32
+            }
             _ => 0.0,
         }
+    }
+
+    /// The render distance in chunks the Vulkan renderer draws and the single-player server sends (`render_distance` of the graphics file, or
+    /// the in-game slider): none with the GL renderer, or without a value, where the Far / Normal / Short / Tiny preset decides.
+    pub fn render_distance_chunks(&self) -> Option<i32> {
+        crate::gfx_options::render_distance()
+    }
+
+    /// The render distance in chunks as the slider shows it: the custom value, else the preset's (16 / 8 / 4 / 2).
+    pub fn render_distance_value(&self) -> i32 {
+        self.render_distance_chunks().unwrap_or_else(|| crate::gfx_options::preset_chunks(self.view_distance))
+    }
+
+    /// `viewDistance` (0 Far .. 3 Tiny) as the code keyed on the preset reads it (the sunrise tint and the sky pass at `< 2`, the fog colour's
+    /// `4 - viewDistance`, the fog brightness): the option itself, or with a custom render distance the preset nearest below it.
+    pub fn view_preset(&self) -> i32 {
+        crate::rd_state::view_preset(self.view_distance, self.render_distance_chunks())
+    }
+
+    /// `GameRenderer.renderDistance`: `256 >> viewDistance` blocks, or a custom render distance's chunks times 16.
+    pub fn render_distance_blocks(&self) -> i32 {
+        crate::rd_state::distance_blocks(self.view_distance, self.render_distance_chunks())
+    }
+
+    /// What `WorldRenderer.reload` and the mesh queue size their window by (`render_world::chunk_count`): the preset, or a custom render distance.
+    pub fn window_key(&self) -> i32 {
+        crate::rd_state::window_key(self.view_distance, self.render_distance_chunks())
     }
 
     pub fn get_bool(&self, o: Opt) -> bool {
@@ -533,7 +569,8 @@ impl GameOptions {
     /// `getAsString(option)`: the button text.
     pub fn get_as_string(&self, o: Opt, lang: &Lang) -> String {
         let t = |k: &str| lang.translate(k);
-        let (name, is_float, is_bool) = o.info();
+        let (name, _, is_bool) = o.info();
+        let is_float = o.is_float();
         let prefix = format!("{}: ", t(name));
         let pick = |keys: &[&str], v: i32| {
             let v = if v < 0 || v as usize >= keys.len() { 0 } else { v as usize };
@@ -572,6 +609,7 @@ impl GameOptions {
                 Opt::ChatOpacity => format!("{prefix}{}%", (v * 90.0 + 10.0) as i32),
                 Opt::ChatHeightUnfocused | Opt::ChatHeightFocused => format!("{prefix}{}px", chat_height(v)),
                 Opt::ChatWidth => format!("{prefix}{}px", chat_width(v)),
+                Opt::RenderDistance => format!("{prefix}{} chunks", self.render_distance_value()),
                 _ => {
                     if v == 0.0 {
                         prefix + &t("options.off")

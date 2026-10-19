@@ -74,11 +74,17 @@ impl Integrated {
 fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostConfig {
     let view: i32 = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
     let simulation: i32 = std::env::var("MC_SIMULATION_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
+    // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated
+    // server stays at 10, and `MC_INTEGRATED_VIEW` at 15 at most)
+    let (view, max_view) = match ctx.options.render_distance_chunks() {
+        Some(rd) => (rd, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
+        None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
+    };
     HostConfig {
         seed: level.seed,
         generate_structures: level.map_features,
-        // (`ChunkMap::new` asserts 3..=15; the host clamps the simulation distance itself)
-        view_distance: view.clamp(3, 15),
+        // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
+        view_distance: view.clamp(3, max_view),
         simulation_distance: simulation,
         ..HostConfig::integrated(dir, name, level.game_type, ctx.options.difficulty, ctx.game_dir.clone())
     }

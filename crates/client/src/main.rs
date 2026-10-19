@@ -81,6 +81,7 @@ mod particles;
 mod pick_block;
 mod pickup_fx;
 mod player;
+mod rd_state;
 mod render_world;
 mod terrain_sink;
 mod vk_backend;

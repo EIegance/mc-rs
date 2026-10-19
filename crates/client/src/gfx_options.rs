@@ -19,6 +19,10 @@
 //! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //!
+//! - `render_distance=2..32` (VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
+//!   (which are 16 / 8 / 4 / 2 chunks); a value outside 2..32 is limited with a warning. Also the single-player server's view distance (it sends
+//!   what is drawn). On a server the client draws what the server sends and never asks for more: the picture ends where the chunks end.
+//!   Absent: the presets. The `gl` renderer ignores it.
 //! - `fps_limit` (VK-F): `10`..`1000` frames per second (the launcher's slider: 10 to 260 in steps of 10) or `unlimited`. Absent: the target comes
 //!   from the game's own Performance option (Max FPS: none, Balanced: 120, Power saver: 35).
 //! - `frame_limiter=smooth` (default) | `vanilla`: the limiter that holds the limit (`frame_limiter.rs`); `smooth` changes no pixel.
@@ -39,8 +43,8 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 9] =
-    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path"];
+const KNOWN_KEYS: [&str; 10] =
+    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "render_distance"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +94,8 @@ pub struct GfxOptions {
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
     pub details: Details,
+    /// `render_distance` (VK-RD): chunks, 2..=32; none = the game's presets decide.
+    pub render_distance: Option<i32>,
 }
 
 impl Default for GfxOptions {
@@ -108,6 +114,7 @@ impl Default for GfxOptions {
             limiter_point: LimiterPoint::BeforePresent,
             particles: ParticleOptions::default(),
             details: Details::default(),
+            render_distance: None,
         }
     }
 }
@@ -205,6 +212,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
+    o.render_distance = resolve_render_distance(&value, warnings);
     o
 }
 
@@ -265,6 +273,7 @@ fn seed_live(o: &GfxOptions) {
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
     seed_details(&o.details);
+    seed_render_distance(o);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -600,6 +609,79 @@ pub fn fps_overlay() -> bool {
     detail(7)
 }
 
+// ---- VK-RD: the render distance in chunks (a separate block; docs/decisions/pending/vk-rd-render-distance.md) ----
+
+/// The smallest and largest `render_distance`, in chunks. 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
+pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 32);
+
+/// The chunks a Far / Normal / Short / Tiny preset (`GameOptions.viewDistance` 0..=3) stands for: `256 >> preset` blocks.
+pub fn preset_chunks(preset: i32) -> i32 {
+    16 >> preset.clamp(0, 3)
+}
+
+/// The preset (0..=3) whose logic (the fog colour's sunrise tint, the sky pass, the fog brightness) a render distance in chunks follows: the
+/// largest preset that is not farther than the distance (16 or more is Far, 8 to 15 Normal, 4 to 7 Short, below that Tiny).
+pub fn preset_of(chunks: i32) -> i32 {
+    match chunks {
+        16.. => 0,
+        8..=15 => 1,
+        4..=7 => 2,
+        _ => 3,
+    }
+}
+
+/// `render_distance` from the file / environment value: a number from 2 to 32 (a number outside it is limited, with a warning); anything
+/// else warns and means no value.
+fn resolve_render_distance(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> Option<i32> {
+    let v = value("render_distance")?;
+    let (lo, hi) = RENDER_DISTANCE_RANGE;
+    match v.trim().parse::<i64>() {
+        Ok(n) => {
+            let c = n.clamp(lo as i64, hi as i64) as i32;
+            if c as i64 != n {
+                warnings.push(format!("render_distance '{v}' is outside {lo} to {hi}, using {c}"));
+            }
+            Some(c)
+        }
+        Err(_) => {
+            warnings.push(format!("render_distance '{v}' is not a number from {lo} to {hi}, using the game's render distance option"));
+            None
+        }
+    }
+}
+
+/// Whether the Vulkan renderer is the one running (the `render_distance` value and the in-game slider apply only then).
+static RD_VULKAN: AtomicBool = AtomicBool::new(false);
+/// The live render distance in chunks (0 = none: the presets decide); the file's value, changed by [`set_render_distance`].
+static RD_LIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+fn seed_render_distance(o: &GfxOptions) {
+    RD_VULKAN.store(o.renderer == "vulkan", Ordering::Relaxed);
+    RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The render distance in chunks when the Vulkan renderer runs with one (the file's `render_distance`, or the in-game slider moved):
+/// none means the game's Far / Normal / Short / Tiny preset decides, and so does every GL run.
+pub fn render_distance() -> Option<i32> {
+    get();
+    let live = RD_LIVE.load(Ordering::Relaxed);
+    (RD_VULKAN.load(Ordering::Relaxed) && live != 0).then_some(live)
+}
+
+/// Whether the render distance is a slider (the Vulkan renderer runs).
+pub fn render_distance_is_slider() -> bool {
+    get();
+    RD_VULKAN.load(Ordering::Relaxed)
+}
+
+/// Sets the render distance for this session (the in-game slider), limited to 2..=32. The file is the launcher's: its value is back at the next start.
+pub fn set_render_distance(chunks: i32) -> i32 {
+    get();
+    let c = chunks.clamp(RENDER_DISTANCE_RANGE.0, RENDER_DISTANCE_RANGE.1);
+    RD_LIVE.store(c, Ordering::Relaxed);
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,6 +947,44 @@ mod tests {
         // it changes nothing else
         let (o, _) = options("gpu_culling=on", &[]);
         assert_eq!(GfxOptions { gpu_culling: GPU_CULLING_DEFAULT, ..o }, GfxOptions::default());
+    }
+
+    #[test]
+    fn render_distance_is_a_number_of_chunks_from_2_to_32() {
+        // absent: none (the presets decide); the key is known; nothing else changes
+        let (o, w) = options("", &[]);
+        assert_eq!((o.render_distance, w.len()), (None, 0));
+        for (text, want) in [("12", 12), ("2", 2), ("32", 32), (" 24 ", 24), ("16", 16)] {
+            let (o, w) = options(&format!("render_distance={text}"), &[]);
+            assert_eq!((o.render_distance, w.len()), (Some(want), 0), "{text}");
+        }
+        let (o, _) = options("render_distance=20", &[]);
+        assert_eq!(GfxOptions { render_distance: None, ..o }, GfxOptions::default());
+        // outside the range: limited, with one warning
+        for (text, want) in [("33", 32), ("1000000", 32), ("1", 2), ("0", 2), ("-4", 2), ("99999999999", 32)] {
+            let (o, w) = options(&format!("render_distance={text}"), &[]);
+            assert_eq!((o.render_distance, w.len()), (Some(want), 1), "{text}");
+            assert!(w[0].contains("render_distance") && w[0].contains(&format!("using {want}")), "{w:?}");
+        }
+        // not a number: none, with a warning
+        for text in ["far", "", "1.5", "16 chunks"] {
+            let (o, w) = options(&format!("render_distance={text}"), &[]);
+            assert_eq!((o.render_distance, w.len()), (None, 1), "{text:?}");
+        }
+        // the environment wins over the file
+        assert_eq!(options("render_distance=8", &[("MC_GFX_RENDER_DISTANCE", "30")]).0.render_distance, Some(30));
+        assert_eq!(options("", &[("MC_GFX_RENDER_DISTANCE", "5")]).0.render_distance, Some(5));
+    }
+
+    #[test]
+    fn the_presets_are_2_4_8_16_chunks_and_a_distance_follows_the_preset_below_it() {
+        assert_eq!([0, 1, 2, 3].map(preset_chunks), [16, 8, 4, 2]);
+        assert_eq!(preset_chunks(-1), 16);
+        assert_eq!(preset_chunks(9), 2);
+        for p in 0..=3 {
+            assert_eq!(preset_of(preset_chunks(p)), p, "a preset's own distance");
+        }
+        assert_eq!([2, 3, 4, 7, 8, 15, 16, 32].map(preset_of), [3, 3, 2, 2, 1, 1, 0, 0]);
     }
 
     #[test]
