@@ -1,0 +1,279 @@
+//! Tests of the options file editing (VK-UI): the store, the written file, the sample file the launcher's tests share.
+
+use super::*;
+
+/// The sample file of the launcher's and the client's tests (every key, none at its default).
+const SAMPLE: &str = include_str!("../testdata/rust-graphics-sample.txt");
+
+fn sample_map() -> HashMap<String, String> {
+    parse_file(SAMPLE, &mut Vec::new())
+}
+
+fn no_env(_: &str) -> Option<String> {
+    None
+}
+
+/// The lines of a file after its header.
+fn body(text: &str) -> Vec<&str> {
+    text.lines().skip(1).collect()
+}
+
+#[test]
+fn the_sample_file_sets_every_key_off_its_default() {
+    let o = resolve(&sample_map(), &no_env, &mut Vec::new());
+    assert_eq!(o.renderer, if cfg!(feature = "vulkan") { "vulkan" } else { "gl" });
+    assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix), (false, true, false, false));
+    assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
+    assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
+    assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
+    assert_eq!((o.render_distance, o.render_distance_gl), (Some(24), Some(12)));
+    assert_eq!(o.particles.amounts, [50, 0, 10, 20, 30, 40, 60, 70, 80, 90]);
+    assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
+    assert_eq!(o.details.fog_scale, 1.5);
+    assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
+    assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
+    assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
+}
+
+#[test]
+fn the_options_write_the_sample_file_back_line_for_line() {
+    let o = resolve(&sample_map(), &no_env, &mut Vec::new());
+    let mut lines: Vec<String> = entries(&o).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    if !cfg!(feature = "vulkan") {
+        lines[0] = "renderer=vulkan".to_string();
+    }
+    assert_eq!(lines, body(SAMPLE));
+}
+
+#[test]
+fn the_stores_file_is_the_sample_in_the_launchers_order_under_the_games_header() {
+    let store = Store::new(sample_map(), None);
+    let text = store.text();
+    assert!(text.starts_with(GAME_MARKER), "{text}");
+    assert_eq!(body(&text), body(SAMPLE));
+    // a shuffled map writes the same order
+    let mut shuffled: Vec<(String, String)> = sample_map().into_iter().collect();
+    shuffled.reverse();
+    assert_eq!(body(&Store::new(shuffled.into_iter().collect(), None).text()), body(SAMPLE));
+}
+
+#[test]
+fn the_defaults_list_only_keys_the_file_knows() {
+    let order = file_order();
+    for (k, _) in entries(&GfxOptions::default()) {
+        assert!(order.contains(&k), "{k}");
+    }
+    let unique: std::collections::HashSet<&String> = order.iter().collect();
+    assert_eq!(unique.len(), order.len());
+    // (no fps_limit by default, and no render_distance: the game's own options decide)
+    let default_keys: Vec<String> = entries(&GfxOptions::default()).into_iter().map(|(k, _)| k).collect();
+    assert!(!default_keys.contains(&"fps_limit".to_string()) && !default_keys.contains(&"render_distance".to_string()));
+}
+
+#[test]
+fn an_edit_changes_the_options_once_and_marks_the_file() {
+    let mut store = Store::new(HashMap::new(), None);
+    assert!(!store.dirty());
+    assert!(store.set("sky", Some("off")));
+    assert!(store.dirty());
+    assert!(!store.effective_with(&no_env, false).details.flags[0]);
+    // the same value again changes nothing
+    assert!(!store.set("sky", Some("off")));
+    // keys are not case sensitive
+    assert!(store.set(" SKY ", Some("on")));
+    assert!(store.effective_with(&no_env, false).details.flags[0]);
+    // None removes the key: the default is back
+    assert!(store.set("fps_limit", Some("60")));
+    assert_eq!(store.effective_with(&no_env, false).fps_limit, Some(FpsLimit::Fps(60)));
+    assert!(store.set("fps_limit", None));
+    assert_eq!(store.effective_with(&no_env, false).fps_limit, None);
+}
+
+#[test]
+fn an_edit_wins_over_an_environment_variable_of_its_key_and_only_of_its_key() {
+    let env = |name: &str| match name {
+        "MC_GFX_SKY" => Some("on".to_string()),
+        "MC_GFX_STARS" => Some("off".to_string()),
+        _ => None,
+    };
+    let mut store = Store::new(parse_file("sky=on", &mut Vec::new()), None);
+    let o = store.effective_with(&env, false);
+    assert!(o.details.flags[0] && !o.details.flags[1]);
+    // the file already says on, the environment says on: an edit to off wins
+    assert!(store.set("sky", Some("off")));
+    let o = store.effective_with(&env, false);
+    assert!(!o.details.flags[0], "the edit is newer than the environment");
+    assert!(!o.details.flags[1], "the variable of the other key still applies");
+    // an edit to a value the file already holds still frees the key from its variable
+    let mut store = Store::new(parse_file("stars=on", &mut Vec::new()), None);
+    assert!(!store.effective_with(&env, false).details.flags[1]);
+    assert!(store.set("stars", Some("on")), "the options change although the file does not");
+    assert!(store.effective_with(&env, false).details.flags[1]);
+    assert!(!store.dirty(), "the file is the same as on disk");
+}
+
+#[test]
+fn keys_the_game_does_not_know_survive_a_save_and_come_last() {
+    let mut store = Store::new(parse_file("zzz_future=1\nsky=off\naaa_future=2\n", &mut Vec::new()), None);
+    store.set("clouds", Some("off"));
+    let lines = body(&store.text()).iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    assert_eq!(lines, ["sky=off", "clouds=off", "aaa_future=2", "zzz_future=1"]);
+}
+
+#[test]
+fn the_renderer_of_a_file_is_kept_as_written_even_if_this_build_cannot_draw_it() {
+    let mut store = Store::new(parse_file("renderer=vulkan\n", &mut Vec::new()), None);
+    store.set("sky", Some("off"));
+    assert!(store.text().contains("renderer=vulkan\n"));
+}
+
+#[test]
+fn save_writes_when_the_map_changed_and_a_path_is_there_and_only_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rust-graphics.txt");
+    std::fs::write(&path, "# launcher\nsky=on\n").unwrap();
+    let mut store = Store::new(parse_file("sky=on", &mut Vec::new()), Some(path.clone()));
+    // nothing changed: the launcher's file is left alone
+    assert!(!store.save().unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# launcher\nsky=on\n");
+    store.set("sky", Some("off"));
+    assert!(store.save().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(GAME_MARKER) && text.contains("\nsky=off\n"), "{text}");
+    // written once
+    std::fs::remove_file(&path).unwrap();
+    assert!(!store.save().unwrap());
+    assert!(!path.exists());
+    // no path: edits last for the session
+    let mut nowhere = Store::new(HashMap::new(), None);
+    nowhere.set("sky", Some("off"));
+    assert!(!nowhere.save().unwrap());
+    assert!(nowhere.dirty());
+}
+
+#[test]
+fn what_the_game_wrote_loads_back_as_the_options_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rust-graphics.txt");
+    let mut store = Store::new(sample_map(), Some(path.clone()));
+    for (k, v) in [("fog_curve", "0:0,0.5:0.25,1:1"), ("render_distance", "9"), ("particle_amount_smoke", "75"), ("fps_limit", "unlimited")] {
+        store.set(k, Some(v));
+    }
+    store.set("clouds", Some("on"));
+    assert!(store.save().unwrap());
+    let (loaded, map) = load_full(Some(&path));
+    assert_eq!(loaded.render_distance, Some(9));
+    assert_eq!(loaded.fps_limit, Some(FpsLimit::Unlimited));
+    assert_eq!(loaded.fog.curve.to_string(), "0:0,0.5:0.25,1:1");
+    assert!(loaded.details.flags[3], "clouds on again");
+    assert_eq!(loaded.particles.amounts[2], 75);
+    assert_eq!(map.get("particle_amount_smoke").map(String::as_str), Some("75"));
+    // (what a second run edits and writes is the same file again)
+    assert_eq!(Store::new(map, None).text(), store.text());
+}
+
+#[test]
+fn the_gl_fallback_forces_the_renderer_over_the_file_and_the_environment() {
+    let store = Store::new(parse_file("renderer=vulkan\nrod_fix=on\n", &mut Vec::new()), None);
+    let env = |name: &str| (name == "MC_GFX_RENDERER").then(|| "vulkan".to_string());
+    assert_eq!(store.effective_with(&env, true).renderer, "gl");
+    assert!(store.effective_with(&env, true).rod_fix, "an explicit key stays");
+}
+
+#[test]
+fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
+    let start = GfxOptions::default();
+    assert!(restart_keys(&start, &start).is_empty());
+    let mut now = start.clone();
+    now.renderer = "vulkan".into();
+    now.vk_tier = VkTier::Modern;
+    now.terrain_path = DrawPath::Emulated;
+    now.particle_path = DrawPath::Emulated;
+    now.entity_path = DrawPath::Emulated;
+    now.gpu_culling = !start.gpu_culling;
+    now.client_relight = true;
+    now.frame_limiter = LimiterKind::Vanilla;
+    now.limiter_point = LimiterPoint::BeforeInput;
+    assert_eq!(
+        restart_keys(&start, &now),
+        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "frame_limiter", "limiter_point"]
+    );
+    // what applies at once asks for nothing
+    let mut live = start.clone();
+    live.particle_culling = false;
+    live.rod_fix = true;
+    live.fps_limit = Some(FpsLimit::Fps(60));
+    live.render_distance = Some(20);
+    live.details.fog_scale = 2.0;
+    live.details.flags[0] = false;
+    live.particles.amounts[0] = 10;
+    live.fog.mode = crate::fog_options::FogMode::Curve;
+    assert!(restart_keys(&start, &live).is_empty());
+}
+
+#[test]
+fn the_fog_scale_text_has_at_most_two_places() {
+    for (scale, text) in [(1.0, "1"), (0.25, "0.25"), (0.85, "0.85"), (2.5, "2.5"), (4.0, "4"), (1.05, "1.05"), (3.15, "3.15")] {
+        assert_eq!(fog_scale_text(scale), text);
+    }
+}
+
+#[test]
+fn the_slider_at_a_preset_distance_is_that_preset_and_in_between_the_nearest() {
+    for (chunks, preset) in [(16, 0), (8, 1), (4, 2), (2, 3)] {
+        assert_eq!(nearest_preset(chunks), preset);
+        assert!(is_preset_chunks(chunks));
+        assert_eq!(preset_chunks(preset), chunks);
+    }
+    // every other number goes to the nearest preset, halfway to the farther one
+    for (chunks, preset) in [(3, 2), (5, 2), (6, 1), (7, 1), (9, 1), (11, 1), (12, 0), (13, 0), (15, 0), (24, 0), (32, 0)] {
+        assert_eq!(nearest_preset(chunks), preset, "{chunks}");
+        assert!(!is_preset_chunks(chunks) || [16, 8, 4, 2].contains(&chunks), "{chunks}");
+    }
+    assert!(!is_preset_chunks(3) && !is_preset_chunks(12) && !is_preset_chunks(32));
+}
+
+#[test]
+fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_opengl() {
+    // Vulkan: 2 to 32, every value kept (also a preset's number)
+    assert_eq!(render_distance_edit(20, true), (20, "render_distance", Some("20".to_string())));
+    assert_eq!(render_distance_edit(16, true), (16, "render_distance", Some("16".to_string())));
+    assert_eq!(render_distance_edit(99, true), (32, "render_distance", Some("32".to_string())));
+    assert_eq!(render_distance_edit(0, true), (2, "render_distance", Some("2".to_string())));
+    // OpenGL: 2 to 16; a preset's distance removes the key (options.txt has the preset), the others keep it
+    assert_eq!(render_distance_edit(12, false), (12, "render_distance_gl", Some("12".to_string())));
+    assert_eq!(render_distance_edit(3, false), (3, "render_distance_gl", Some("3".to_string())));
+    for c in [16, 8, 4, 2] {
+        assert_eq!(render_distance_edit(c, false), (c, "render_distance_gl", None), "{c}");
+    }
+    assert_eq!(render_distance_edit(30, false), (16, "render_distance_gl", None), "limited to Far");
+    assert_eq!(range_for(true), (2, 32));
+    assert_eq!(range_for(false), (2, 16));
+}
+
+#[test]
+fn render_distance_gl_is_limited_to_2_to_16_and_only_a_distance_not_the_vulkan_key() {
+    let (o, w) = options_of("render_distance_gl=12\nrender_distance=24\n");
+    assert_eq!((o.render_distance_gl, o.render_distance, w.len()), (Some(12), Some(24), 0));
+    let (o, w) = options_of("render_distance_gl=40\n");
+    assert_eq!((o.render_distance_gl, w.len()), (Some(16), 1));
+    assert!(w[0].contains("render_distance_gl") && w[0].contains("using 16"), "{w:?}");
+    let (o, w) = options_of("render_distance_gl=1\n");
+    assert_eq!((o.render_distance_gl, w.len()), (Some(2), 1));
+    let (o, w) = options_of("render_distance_gl=far\n");
+    assert_eq!((o.render_distance_gl, w.len()), (None, 1));
+    assert_eq!(options_of("").0.render_distance_gl, None);
+}
+
+fn options_of(file: &str) -> (GfxOptions, Vec<String>) {
+    let mut warnings = Vec::new();
+    let map = parse_file(file, &mut warnings);
+    let o = resolve(&map, &no_env, &mut warnings);
+    (o, warnings)
+}
+
+#[test]
+fn the_games_header_is_the_one_the_launcher_looks_for() {
+    // (the launcher's own tests pin its copy of the text to the same file: a change of one without the other cannot pass)
+    assert_eq!(GAME_MARKER, include_str!("../testdata/game-marker.txt").trim_end());
+}

@@ -262,6 +262,9 @@ pub struct SceneExtra {
     /// `respackselect=<N>` (RP1, not in the oracle's scenes: the original starts with the pack its options name): the running game clicks
     /// entry N of the Resource Packs screen (0 is Default) before the frame is taken.
     pub respack_select: Option<usize>,
+    /// `rustgfx=<page>:<mouseX>:<mouseY>` (VK-UI, Rust-only scenes): a Rust Graphics screen (`gfx_screens::Page` name, or `curve`) open over the
+    /// world with the mouse pinned there.
+    pub rustgfx: Option<Box<(String, i32, i32)>>,
 }
 
 /// A scene's open command block editor (see [`SceneExtra::cmd`]).

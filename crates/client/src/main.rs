@@ -18,6 +18,10 @@ mod bench;
 mod buf_pool;
 mod cam_matrix;
 mod gfx_options;
+mod gfx_rows;
+mod gfx_screens;
+mod fog_curve_edit;
+mod fog_curve_screen;
 mod fog_options;
 mod rod_fix;
 mod gpu_timer;
@@ -1153,6 +1157,16 @@ impl App {
                     self.pinned_mouse = Some((mx, my));
                     self.handle(Action::Open(Box::new(resource_pack_screen::ResourcePacksScreen::new())), event_loop);
                 }
+                // a scene's `rustgfx=<page>:<mouseX>:<mouseY>` (VK-UI): a Rust Graphics screen over the world, the mouse pinned
+                if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.rustgfx.as_deref().cloned()) {
+                    self.pinned_mouse = Some((mx, my));
+                    let screen: Box<dyn screen::Screen> = match page.as_str() {
+                        "curve" => Box::new(fog_curve_screen::FogCurveScreen::new()),
+                        "video" => Box::new(options_screens::VideoOptionsScreen::new()),
+                        p => Box::new(gfx_screens::RustGraphicsScreen::new(gfx_screens::Page::parse(p).unwrap_or_else(|| fatal(&format!("rustgfx={p}: unknown page"))))),
+                    };
+                    self.handle(Action::Open(screen), event_loop);
+                }
                 // a scene's `respackselect=<N>`: the click on entry N of that screen in the running game (the reload runs, the world is drawn
                 // with the new pack as a game that started with it would be)
                 if let Some(n) = self.scene.as_ref().and_then(|s| s.extra.respack_select) {
@@ -2156,7 +2170,7 @@ impl App {
             2 => Some(35),
             _ => Some(200),
         };
-        let mut user = match gfx_options::get().fps_limit {
+        let mut user = match gfx_options::current().fps_limit {
             None => vanilla,
             // (the title screen keeps vanilla's 35 unless the limit is lower)
             Some(l) if title => Some(l.target().map_or(35, |n| n.min(35))),
@@ -2254,6 +2268,17 @@ impl App {
             "multiplayer" => Action::Open(Box::new(multiplayer::MultiplayerScreen::new())),
             "options" => Action::Open(Box::new(options_screens::OptionsScreen::new())),
             "video" => Action::Open(Box::new(options_screens::VideoOptionsScreen::new())),
+            // rustgfx[:hub|renderer|performance|particles|details|lighting|fog|distance|curve] (VK-UI)
+            o if o.starts_with("rustgfx") => {
+                let page = o.strip_prefix("rustgfx").unwrap_or("").trim_start_matches(':');
+                match page {
+                    "curve" => Action::Open(Box::new(fog_curve_screen::FogCurveScreen::new())),
+                    _ => match gfx_screens::Page::parse(page) {
+                        Some(p) => Action::Open(Box::new(gfx_screens::RustGraphicsScreen::new(p))),
+                        None => fatal(&format!("--open {o}: unknown page")),
+                    },
+                }
+            }
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
@@ -2411,6 +2436,11 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
         }),
         respack_select: keys.get("respackselect").and_then(|v| v.trim().parse().ok()),
+        rustgfx: keys.get("rustgfx").and_then(|v| {
+            let mut it = v.split(':');
+            let page = it.next()?.trim().to_string();
+            Some(Box::new((page, it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?)))
+        }),
         ench: keys.get("enchgui").and_then(|v| {
             let (a, b) = v.split_once(':')?;
             let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());
@@ -3234,6 +3264,8 @@ fn main() {
     if let Err(e) = event_loop.run_app(&mut app) {
         fatal(&e.to_string());
     }
+    // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
+    gfx_options::save_if_dirty();
     frame_log::finish();
     #[cfg(feature = "perf-probe")]
     profile::finish();
