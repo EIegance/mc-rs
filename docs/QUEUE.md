@@ -62,14 +62,16 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | landed e8cb628e: Vulkan 1294/967 fps vs GL 764/636 (spin/fly); emulator 0.21 ms/frame |
 | VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | landed 8ffe8e3b (dense scene 1.74 -> 0.76 ms; view 16 Vulkan 2.3x GL) |
 | VK11 | GPU-driven culling | M | Sonnet | landed 92ba73cd (view 16: Vulkan 1224/941 vs GL 640/533; terrain CPU /3) |
-| N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | running |
+| N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | done e344b8b2, to land (zoo2 entity CPU 3.11 -> 1.25 ms, GL 0.80; 107 scenes byte-identical) |
 | SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | landed d9de5a41: docs/SERVER_PERF.md, SPB + SP1-SP8 (3-7 % each; busy server: AI 64 %, tracker 14 %) |
 | NP0 | Not-ported clearing plan -> docs/NOT_PORTED_PLAN.md + triage script | M | Sonnet | landed 2a5d793a: docs/NOT_PORTED_PLAN.md, 127 live sites, 8 batches ~28 agent-h |
 | NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | landed 01054c36: audit only, 18 D, 2 left (drops.rs:187 MovingBlock, explosion.rs:941) for a later probe |
-| NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | done 6a82ac81, landing: 3 cleared (spider jockey 1 % panic, hopper cart window, enchant button), 9 D, 6 left |
-| NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | next free slot |
+| NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | landed b9e0a6d2: 3 cleared (spider jockey 1 % panic, hopper cart window, enchant button), 9 D, 6 left |
+| NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | done 741e677e, to land: 4 fixed (lightning on crystal, thorns on own shooter, wither damage arms), 16 D, 3 left; golems vs 14 mob kinds identical with no change |
 | SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | next free slots |
 | NP2b | Skeleton item pickup bypasses mob_set_equipment (silent divergence found by NP2, mobs.rs:2338) | S | Sonnet | todo |
+| N1b | Native part-matrix stack for entities (~7.6k GL matrix/state calls per frame left in the emulator) | M | Sonnet | todo (Vulkan) |
+| NP3b | Idle wither in a 5x5 chamber wanders to the other side in the port at tick 162, not in the original (NP3 lead; see np3-damage-matrix note) | S-M | Sonnet | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
