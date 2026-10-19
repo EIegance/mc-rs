@@ -2212,6 +2212,15 @@ impl Game {
             }
             // `fog_scale` (VK-D, not vanilla): the render-distance fog starts and ends at a multiple of its distance (1.0 changes nothing)
             var10 = crate::gfx_options::scaled_fog(var10, crate::gfx_options::fog_scale());
+            // `Dimension.isFogThick`: the Nether and the End
+            let thick = self.world.as_ref().is_some_and(|w| w.dimension != 0) || (self.world.is_none() && self.sky.dimension != 0);
+            // `fog_mode` (VK-FOG, not vanilla): a preset start (OptiFine's "Fog Start"), no fog, or the custom curve (Vulkan only) for the overworld's
+            // render-distance fog; the sky's fog (mode -1) and the thick fog stay the game's
+            let plan = if mode < 0 || thick {
+                crate::fog_options::FogPlan::Vanilla
+            } else {
+                crate::gfx_options::fog().plan(var10, crate::vk_backend::fog_curve_active())
+            };
             unsafe {
                 gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
                 if mode < 0 {
@@ -2219,16 +2228,38 @@ impl Game {
                     gl::Fogf(gl::FOG_END, var10 * 0.8);
                     rec = (crate::terrain_sink::FogKind::Linear, 0.0, var10 * 0.8, 0.0);
                 } else {
-                    gl::Fogf(gl::FOG_START, var10 * 0.25);
-                    gl::Fogf(gl::FOG_END, var10);
-                    rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.25, var10, 0.0);
+                    match plan {
+                        crate::fog_options::FogPlan::Vanilla => {
+                            gl::Fogf(gl::FOG_START, var10 * 0.25);
+                            gl::Fogf(gl::FOG_END, var10);
+                            rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.25, var10, 0.0);
+                        }
+                        crate::fog_options::FogPlan::Linear { start, end } => {
+                            gl::Fogf(gl::FOG_START, start);
+                            gl::Fogf(gl::FOG_END, end);
+                            rec = (crate::terrain_sink::FogKind::Linear, start, end, 0.0);
+                        }
+                        crate::fog_options::FogPlan::Off => {
+                            // (linear fog over a range no world reaches: GL's factor is 1 everywhere)
+                            let (start, end) = crate::fog_options::OFF_RANGE;
+                            gl::Fogf(gl::FOG_START, start);
+                            gl::Fogf(gl::FOG_END, end);
+                            rec = (crate::terrain_sink::FogKind::Off, start, end, 0.0);
+                        }
+                        crate::fog_options::FogPlan::Curve => {
+                            // (the Vulkan emulator's private fog mode; the curve itself is `render_vk::fog_curve`'s)
+                            gl::Fogi(gl::FOG_MODE, crate::fog_options::GL_FOG_MODE_CURVE as i32);
+                            gl::Fogf(gl::FOG_START, 0.0);
+                            gl::Fogf(gl::FOG_END, var10);
+                            rec = (crate::terrain_sink::FogKind::Curve, 0.0, var10, 0.0);
+                        }
+                    }
                 }
                 if render_gl::has_nv_fog_distance() {
                     gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
                     nv_radial = true;
                 }
-                // `Dimension.isFogThick`: the Nether and the End
-                if self.world.as_ref().is_some_and(|w| w.dimension != 0) || (self.world.is_none() && self.sky.dimension != 0) {
+                if thick {
                     gl::Fogf(gl::FOG_START, var10 * 0.05);
                     gl::Fogf(gl::FOG_END, var10.min(192.0) * 0.5);
                     rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.05, var10.min(192.0) * 0.5, 0.0);

@@ -139,6 +139,9 @@ pub const FOG_END: u32 = 0x0B64;
 pub const FOG_COLOR: u32 = 0x0B66;
 pub const EXP: u32 = 0x0800;
 pub const EXP2: u32 = 0x0801;
+/// VK-FOG (not GL): a private `GL_FOG_MODE` value, linear from 0 to `GL_FOG_END` with the amount from the custom curve (`crate::fog_curve`). The client
+/// sets it only while this renderer runs.
+pub const FOG_CURVE: u32 = crate::fog_curve::MODE_CURVE;
 /// `GL_NV_fog_distance`: the mode that measures the fog distance from the eye (`EYE_RADIAL_NV`) instead of along the view axis.
 pub const FOG_DISTANCE_MODE_NV: u32 = 0x855A;
 pub const EYE_RADIAL_NV: u32 = 0x855B;

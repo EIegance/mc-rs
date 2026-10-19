@@ -9,8 +9,8 @@ use super::state::{GlState, VertexInputs, VERTEX_STRIDE};
 
 /// The uniform block `Ub` of `emu.wgsl`: `proj`, `mv`, `tex0`, `tex1` (4 x 64 bytes), `fog_color` (vec4), `fog` (start, end, density, 1 / (end - start)),
 /// then the lighting block (`nrm` 3 x vec4 with the rescale factor in `nrm[0].w`, `lit_amb`, `mat_amb`, `mat_dif`, `mat_emis`, two lights of
-/// position + diffuse) and the texgen planes (4 object, 4 eye).
-pub const UB_SIZE: usize = 592;
+/// position + diffuse) and the texgen planes (4 object, 4 eye), then the custom fog curve's 16 points (VK-FOG; zero unless the fog mode is the curve).
+pub const UB_SIZE: usize = 720;
 pub const UB_OFF_PROJ: usize = 0;
 pub const UB_OFF_MV: usize = 64;
 pub const UB_OFF_TEX0: usize = 128;
@@ -25,6 +25,7 @@ pub const UB_OFF_MAT_EMIS: usize = 384;
 pub const UB_OFF_LIGHTS: usize = 400;
 pub const UB_OFF_TG_OBJ: usize = 464;
 pub const UB_OFF_TG_EYE: usize = 528;
+pub const UB_OFF_FOG_CURVE: usize = 592;
 
 /// The push-constant block `Pc` of `emu.wgsl`: `color` vec4 @ 0, `uv0` vec2 @ 16, `uv1` vec2 @ 24, `normal` vec4 @ 32, `flags` u32 @ 48,
 /// `alpha_ref` f32 @ 52 (the struct is 64 bytes).
@@ -44,6 +45,12 @@ pub fn build_uniform(st: &GlState) -> [u8; UB_SIZE] {
 
 /// [`build_uniform`] with other matrices `[projection, modelview, texture 0, texture 1]` (the expanded lines are already in clip space).
 pub fn build_uniform_with(st: &GlState, matrices: [Mat4; 4]) -> [u8; UB_SIZE] {
+    let curve = (st.fog_enabled() && st.fog.mode == g::FOG_CURVE).then(crate::fog_curve::current);
+    build_uniform_curve(st, matrices, curve.as_ref())
+}
+
+/// [`build_uniform_with`] with the fog curve given (written when the fog is on in the curve mode and a curve is given).
+pub fn build_uniform_curve(st: &GlState, matrices: [Mat4; 4], curve: Option<&crate::fog_curve::Curve>) -> [u8; UB_SIZE] {
     let mut out = [0u8; UB_SIZE];
     let [proj, mv, t0, t1] = matrices;
     put_f32s(&mut out, UB_OFF_PROJ, &proj.0);
@@ -71,6 +78,9 @@ pub fn build_uniform_with(st: &GlState, matrices: [Mat4; 4]) -> [u8; UB_SIZE] {
             put_f32s(&mut out, UB_OFF_TG_OBJ + i * 16, &st.texgen.object_plane[i]);
             put_f32s(&mut out, UB_OFF_TG_EYE + i * 16, &st.texgen.eye_plane[i]);
         }
+    }
+    if let Some(c) = curve.filter(|_| st.fog_enabled() && st.fog.mode == g::FOG_CURVE) {
+        put_f32s(&mut out, UB_OFF_FOG_CURVE, &c.pack());
     }
     out
 }
@@ -329,9 +339,31 @@ mod tests {
         assert_eq!(UB_OFF_MAT_EMIS + 16, UB_OFF_LIGHTS);
         assert_eq!(UB_OFF_LIGHTS + 64, UB_OFF_TG_OBJ);
         assert_eq!(UB_OFF_TG_OBJ + 64, UB_OFF_TG_EYE);
-        assert_eq!(UB_OFF_TG_EYE + 64, UB_SIZE);
+        assert_eq!(UB_OFF_TG_EYE + 64, UB_OFF_FOG_CURVE);
+        assert_eq!(UB_OFF_FOG_CURVE + crate::fog_curve::PACKED_BYTES, UB_SIZE);
         // nothing is lit or generated: those blocks are zero
         assert!(b[UB_OFF_NRM..].iter().all(|x| *x == 0));
+    }
+
+    #[test]
+    fn the_fog_curve_is_written_only_in_the_curve_mode_with_fog_on() {
+        let curve = crate::fog_curve::Curve::new(&[(0.0, 0.25), (0.5, 0.5), (1.0, 1.0)]).unwrap();
+        let mut st = GlState::default();
+        st.fog.mode = g::FOG_CURVE;
+        st.fog.end = 100.0;
+        // fog off: nothing
+        assert!(build_uniform_curve(&st, st.matrices(), Some(&curve))[UB_OFF_FOG_CURVE..].iter().all(|x| *x == 0));
+        st.set_cap(g::FOG, true);
+        let b = build_uniform_curve(&st, st.matrices(), Some(&curve));
+        let want = curve.pack_bytes();
+        assert_eq!(&b[UB_OFF_FOG_CURVE..], &want[..]);
+        assert_eq!(f32_at(&b, UB_OFF_FOG_CURVE + 4), 0.25);
+        assert_eq!(f32_at(&b, UB_OFF_FOG_CURVE + 8), 0.5);
+        // another mode: nothing, and the fog block is the linear one (start, end, density, 1 / range)
+        st.fog.mode = g::LINEAR;
+        assert!(build_uniform_curve(&st, st.matrices(), Some(&curve))[UB_OFF_FOG_CURVE..].iter().all(|x| *x == 0));
+        // the default block (vanilla modes) is the block without the tail
+        assert_eq!(build_uniform(&st)[..UB_OFF_FOG_CURVE], build_uniform_curve(&st, st.matrices(), None)[..UB_OFF_FOG_CURVE]);
     }
 
     #[test]

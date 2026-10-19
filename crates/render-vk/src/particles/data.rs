@@ -178,6 +178,8 @@ pub enum FogMode {
     Linear = 1,
     Exp = 2,
     Exp2 = 3,
+    /// VK-FOG (not vanilla): the amount from the custom curve (`fog_curve`) at coordinate / `end`.
+    Curve = 4,
 }
 
 /// The fixed-function fog of the frame when the particles are drawn.
@@ -202,6 +204,7 @@ impl Fog {
             FogMode::Linear => ((self.end - c) / (self.end - self.start)).clamp(0.0, 1.0),
             FogMode::Exp => (-self.density * c).exp().clamp(0.0, 1.0),
             FogMode::Exp2 => (-(self.density * c) * (self.density * c)).exp().clamp(0.0, 1.0),
+            FogMode::Curve => crate::fog_curve::current().factor(c / self.end).clamp(0.0, 1.0),
         }
     }
 }
@@ -270,13 +273,19 @@ impl FrameState {
         for px in self.lightmap {
             put_u(px);
         }
-        debug_assert_eq!(at, UNIFORM_SIZE);
+        debug_assert_eq!(at, UNIFORM_OFF_CURVE);
+        if self.fog.mode == FogMode::Curve {
+            out[UNIFORM_OFF_CURVE..].copy_from_slice(&crate::fog_curve::current().pack_bytes());
+        }
         out
     }
 }
 
-/// The size of the uniform block: 2 matrices, the fog colour, the fog parameters, two view vectors, the flags and 256 lightmap texels.
-pub const UNIFORM_SIZE: usize = 64 * 2 + 16 * 4 + 16 + 256 * 4;
+/// The size of the uniform block: 2 matrices, the fog colour, the fog parameters, two view vectors, the flags, 256 lightmap texels and the fog
+/// curve's 16 points (VK-FOG; zero unless the fog mode is the curve).
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_CURVE + crate::fog_curve::PACKED_BYTES;
+/// Where the fog curve's points start in the block.
+pub const UNIFORM_OFF_CURVE: usize = 64 * 2 + 16 * 4 + 16 + 256 * 4;
 
 // ------------------------------------------------------------------------------------------------------------- references
 
@@ -522,7 +531,7 @@ mod tests {
         let b = s.uniform_bytes();
         let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-        assert_eq!(UNIFORM_SIZE, 1232);
+        assert_eq!((UNIFORM_OFF_CURVE, UNIFORM_SIZE), (1232, 1360));
         assert_eq!((f(0), f(60), f(64), f(124)), (0.0, 15.0, 100.0, 115.0));
         assert_eq!((f(128), f(140)), (0.1, 0.4));
         assert_eq!((f(144), f(148), f(152), f(156)), (3.0, 1.0, 2.0, 3.0));

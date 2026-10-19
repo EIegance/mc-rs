@@ -759,6 +759,47 @@ fn fog_linear_exp_and_radial_mix_toward_the_fog_colour() {
 }
 
 #[test]
+fn the_custom_fog_curve_mode_mixes_by_distance_over_the_end() {
+    let Some(rig) = Rig::new(64, 64) else { return };
+    let e = &rig.emu;
+    let c = render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.4, 0.2), (0.6, 0.8), (1.0, 1.0)]).unwrap();
+    render_vk::fog_curve::set(Some(c));
+    rig.begin();
+    setup_3d(&rig);
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    unsafe {
+        e.Enable(gl::FOG);
+        e.Fogfv(gl::FOG_COLOR, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+        e.Fogi(gl::FOG_MODE, render_vk::fog_curve::MODE_CURVE as i32);
+        e.Fogf(gl::FOG_START, 0.0);
+        e.Fogf(gl::FOG_END, 16.0);
+    }
+    // the quad is 10 in front of the eye: x = 10 / 16 = 0.625, amount 0.8125 (linear fog would give 0.625)
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    let k = c.factor(10.0 / 16.0);
+    assert!((k - 0.1875).abs() < 1e-6, "{k}");
+    expect_px(&rig.read(), 32, 32, [(255.0 * k) as u8, 0, (255.0 * (1.0 - k)) as u8, 255]);
+    // the vanilla linear mode on the same state is the plain mix again (the curve flag does not stay)
+    unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+    }
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    expect_px(&rig.read(), 32, 32, [96, 0, 159, 255]);
+    // fog off with the curve mode set: the colour as it is
+    unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Fogi(gl::FOG_MODE, render_vk::fog_curve::MODE_CURVE as i32);
+        e.Disable(gl::FOG);
+    }
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    expect_px(&rig.read(), 32, 32, RED);
+    rig.end();
+    render_vk::fog_curve::set(None);
+    rig.finish();
+}
+
+#[test]
 fn radial_fog_measures_from_the_eye_not_along_the_axis() {
     let Some(rig) = Rig::new(64, 64) else { return };
     let e = &rig.emu;

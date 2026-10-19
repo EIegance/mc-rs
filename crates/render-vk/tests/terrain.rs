@@ -284,6 +284,42 @@ fn linear_and_exponential_fog_mix_in_the_fog_colour_by_depth() {
 }
 
 #[test]
+fn the_custom_fog_curve_mixes_by_distance_over_the_far_distance() {
+    let Some((mut r, t)) = setup() else { return };
+    let h = t.upload_section((0, 0, 0), 0, [layer(front_quad(4.0, 12.0, 8.0, RED_UV, [255; 4])), None]);
+    let fog = Fog { mode: FogMode::Curve, start: 0.0, end: 40.0, density: 0.0, color: [0.0, 0.0, 1.0], radial: false };
+    let shown = |r: &mut Renderer| {
+        let f = frame(r, &t, vec![(params(0, CAM, fog, [WHITE; 256]), vec![h[0]])]);
+        f.pixel(W / 2, H / 2)
+    };
+    // the quad is 22 blocks away: x = 22 / 40 = 0.55 on a curve with a steep middle: amount 0.2 + 0.75 * 0.6 = 0.65 (linear fog would give 0.55)
+    render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.4, 0.2), (0.6, 0.8), (1.0, 1.0)]));
+    let p = shown(&mut r);
+    assert!(near(p, [(255.0 * 0.35) as u8, 0, (255.0 * 0.65) as u8], 3), "{p:?}");
+    // before the first point the amount is the first point's
+    render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(&[(0.7, 0.3), (1.0, 1.0)]));
+    let p = shown(&mut r);
+    assert!(near(p, [(255.0 * 0.7) as u8, 0, (255.0 * 0.3) as u8], 3), "{p:?}");
+    // after the last point it is the last point's
+    render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.3, 0.5)]));
+    let p = shown(&mut r);
+    assert!(near(p, [128, 0, 128], 3), "{p:?}");
+    // no fog at all
+    render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (1.0, 0.0)]));
+    let p = shown(&mut r);
+    assert!(near(p, [255, 0, 0], 2), "{p:?}");
+    // the pixel is the CPU twin's
+    let c = render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.4, 0.2), (0.6, 0.8), (1.0, 1.0)]).unwrap();
+    render_vk::fog_curve::set(Some(c));
+    let k = c.factor(22.0 / 40.0);
+    assert_eq!(fog.factor(22.0), k.clamp(0.0, 1.0));
+    let p = shown(&mut r);
+    assert!(near(p, [(255.0 * k) as u8, 0, (255.0 * (1.0 - k)) as u8], 3), "{p:?}");
+    render_vk::fog_curve::set(None);
+    finish(r, t, "fog-curve");
+}
+
+#[test]
 fn the_lightmap_is_indexed_by_block_light_across_and_sky_light_down() {
     let Some((mut r, t)) = setup() else { return };
     // lightmap pixel (row = sky, column = block): red = 16 * block, green = 16 * sky, opaque

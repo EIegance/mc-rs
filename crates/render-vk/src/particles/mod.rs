@@ -36,7 +36,7 @@ pub fn particle_spirv() -> Vec<u32> {
 }
 
 /// The byte distance between the frame slots in the uniform buffer (a multiple of the 256-byte limit of `minUniformBufferOffsetAlignment`).
-const UNIFORM_STRIDE: u64 = 1280;
+const UNIFORM_STRIDE: u64 = 1536;
 const _: () = assert!(UNIFORM_STRIDE as usize >= data::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// The first instance buffer holds this many particles; it doubles when a frame needs more.
 const FIRST_CAPACITY: usize = 4096;

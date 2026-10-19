@@ -23,10 +23,12 @@ struct Pass {
     cam_floor: vec4<i32>,
     cam_frac: vec4<f32>,
     fog_color: vec4<f32>,
-    // start, end, density, mode (0 off, 1 linear, 2 exp, 3 exp2)
+    // start, end, density, mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: the amount at dist / end from `curve`)
     fog: vec4<f32>,
     // alpha reference, radial fog
     misc: vec4<f32>,
+    // the custom fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4
+    curve: array<vec4<f32>, 8>,
 }
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -74,6 +76,27 @@ fn vs_main(v: VertexIn) -> VertexOut {
     return out;
 }
 
+
+// The custom fog curve (VK-FOG, not vanilla; render-vk/src/fog_curve.rs `Curve::amount` is this loop): the fog amount at x = distance / far,
+// piecewise linear through the 16 packed points (x, y), the last real point repeated after the real ones.
+fn curve_pt(i: u32) -> vec2<f32> {
+    let v = pass_u.curve[i / 2u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+fn fog_curve_amount(x: f32) -> f32 {
+    var y = curve_pt(0u).y;
+    for (var i = 0u; i < 15u; i = i + 1u) {
+        let a = curve_pt(i);
+        let b = curve_pt(i + 1u);
+        if x >= a.x && b.x > a.x {
+            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+            y = a.y * (1.0 - t) + b.y * t;
+        }
+    }
+    return y;
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let t = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
@@ -89,7 +112,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         dist = length(f.eye);
     }
     var k = 1.0;
-    if (mode > 2.5) {
+    if (mode > 3.5) {
+        k = 1.0 - fog_curve_amount(dist / pass_u.fog.y);
+    } else if (mode > 2.5) {
         let x = pass_u.fog.z * dist;
         k = exp(-(x * x));
     } else if (mode > 1.5) {

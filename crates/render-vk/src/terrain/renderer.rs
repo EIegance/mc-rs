@@ -46,7 +46,8 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 256;
+const UNIFORM_STRIDE: u64 = 512;
+const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
 const INITIAL_TABLE_ENTRIES: usize = 4096;

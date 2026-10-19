@@ -13,6 +13,7 @@ pub mod entities;
 pub mod error;
 pub mod frame;
 pub mod emu;
+pub mod fog_curve;
 #[cfg(feature = "gl-stub")]
 pub mod gl_stub;
 pub mod headless;

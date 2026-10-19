@@ -368,6 +368,32 @@ fn linear_fog_mixes_towards_the_fog_colour_by_depth() {
 }
 
 #[test]
+fn the_custom_fog_curve_mixes_by_the_coordinate_over_the_far_distance() {
+    let Some(e) = env() else { return };
+    let mut r = replay(&e);
+    let mut s = state(0.0, 0.0);
+    s.fog = Fog { mode: FogMode::Curve, start: 0.0, end: 8.0, density: 0.0, color: [0.0, 0.0, 1.0, 1.0], radial: false };
+    let (cx, cy, _) = project(&s, [0.0, 0.0, 5.0]);
+    let inst = sheet_billboard([0.0, 0.0, 5.0], 1.0, [255, 255, 255, 255], Some(0));
+    // |eye z| = 5 of 8: x = 0.625 on a steep curve: amount 0.8 + 0.0625 * 0.2 = 0.8125 (linear fog would give 0.625)
+    let c = render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.4, 0.2), (0.6, 0.8), (1.0, 1.0)]).unwrap();
+    render_vk::fog_curve::set(Some(c));
+    let (frame, _) = r.render(&background(), None, &s, &one(inst)).expect("render");
+    let k = c.factor(0.625);
+    assert!((k - 0.1875).abs() < 1e-6, "{k}");
+    let got = px(&frame, cx - 3.0, cy - 3.0);
+    assert!(near(got, [(255.0 * k).round() as u8, 0, (255.0 * (1.0 - k)).round() as u8], 3), "{got:?}");
+    assert!((s.fog.factor(5.0) - k).abs() < 1e-6);
+    // the same state with the linear mode is the vanilla mix
+    s.fog = Fog { mode: FogMode::Linear, ..s.fog };
+    let (frame, _) = r.render(&background(), None, &s, &one(inst)).expect("render");
+    assert!(near(px(&frame, cx - 3.0, cy - 3.0), [96, 0, 159], 3), "{:?}", px(&frame, cx - 3.0, cy - 3.0));
+    render_vk::fog_curve::set(None);
+    drop(r);
+    e.finish();
+}
+
+#[test]
 fn the_footprint_lies_flat_and_is_seen_from_above_only() {
     let Some(e) = env() else { return };
     let mut r = Replay::new(&e.device, W, H).expect("replay");

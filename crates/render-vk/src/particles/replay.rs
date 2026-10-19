@@ -161,6 +161,7 @@ impl Dump {
             1 => FogMode::Linear,
             2 => FogMode::Exp,
             3 => FogMode::Exp2,
+            4 => FogMode::Curve,
             m => return Err(format!("fog mode {m}")),
         };
         let (start, end, density) = (r.f32()?, r.f32()?, r.f32()?);

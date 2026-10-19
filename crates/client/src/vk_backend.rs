@@ -61,6 +61,8 @@ mod real {
 
     /// The native terrain of the running Vulkan renderer (`init` makes it with `terrain_path=native`; `VkState::drop` lets go of it).
     static TERRAIN: Mutex<Option<Arc<Terrain>>> = Mutex::new(None);
+    /// The Vulkan renderer runs, so `fog_mode=curve` can be drawn (VK-FOG).
+    static FOG_CURVE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
 
@@ -70,6 +72,11 @@ mod real {
             Some(t) => t.stats().f3_lines().to_vec(),
             None => Vec::new(),
         }
+    }
+
+    /// Whether the renderer draws the custom fog curve: the Vulkan renderer is running (VK-FOG).
+    pub fn fog_curve_active() -> bool {
+        FOG_CURVE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
@@ -174,6 +181,9 @@ mod real {
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
         }
+        // the custom fog curve (VK-FOG): the shaders read it when the game sets the curve fog mode
+        render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(paths.fog.curve.points()));
+        FOG_CURVE_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
         // the native entities (N1): the model parts become meshes and instances of the emulator's frame
         if paths.entity_path == DrawPath::Native {
             match render_vk::emu::active() {
@@ -258,7 +268,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -275,6 +285,11 @@ mod none {
         _uncapped: bool,
     ) -> Result<VkState, String> {
         Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
+    }
+
+    /// No Vulkan in this build: no custom fog curve.
+    pub fn fog_curve_active() -> bool {
+        false
     }
 
     /// No Vulkan in this build: no native terrain.
@@ -319,7 +334,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

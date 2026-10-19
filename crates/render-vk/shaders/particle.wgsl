@@ -9,7 +9,7 @@ struct Frame {
     modelview: mat4x4<f32>,
     projection: mat4x4<f32>,
     fog_color: vec4<f32>,
-    // mode (0 off, 1 linear, 2 exp, 3 exp2), start, end, density
+    // mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: the amount at coordinate / end from `curve`), start, end, density
     fog: vec4<f32>,
     // dx, dy, dz, forwards
     view_a: vec4<f32>,
@@ -19,6 +19,8 @@ struct Frame {
     misc: vec4<u32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
+    // the custom fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4
+    curve: array<vec4<f32>, 8>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -115,6 +117,27 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     return out;
 }
 
+
+// The custom fog curve (VK-FOG, not vanilla; render-vk/src/fog_curve.rs `Curve::amount` is this loop): the fog amount at x = distance / far,
+// piecewise linear through the 16 packed points (x, y), the last real point repeated after the real ones.
+fn curve_pt(i: u32) -> vec2<f32> {
+    let v = frame.curve[i / 2u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+fn fog_curve_amount(x: f32) -> f32 {
+    var y = curve_pt(0u).y;
+    for (var i = 0u; i < 15u; i = i + 1u) {
+        let a = curve_pt(i);
+        let b = curve_pt(i + 1u);
+        if x >= a.x && b.x > a.x {
+            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+            y = a.y * (1.0 - t) + b.y * t;
+        }
+    }
+    return y;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let t = textureSampleLevel(tex, samp, in.uv, 0.0);
@@ -132,6 +155,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else if (mode == 3u) {
         let d = frame.fog.w * in.fog_coord;
         f = clamp(exp(-d * d), 0.0, 1.0);
+    } else if (mode == 4u) {
+        f = clamp(1.0 - fog_curve_amount(in.fog_coord / frame.fog.z), 0.0, 1.0);
     }
     return vec4<f32>(mix(frame.fog_color.rgb, col.rgb, f), col.a);
 }
