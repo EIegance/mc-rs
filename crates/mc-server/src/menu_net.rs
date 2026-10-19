@@ -791,8 +791,8 @@ impl Net {
     /// `openHopperMinecartMenu(cart)` (type 9, nothing closed): `OpenInventoryMenu` (the cart's custom name or
     /// "container.minecart", its size), the menu, `addListener`.
     pub(crate) fn open_cart_menu(&mut self, world: &mut World, idx: usize, cart: u64, hopper: bool) {
-        if self.players[idx].open_id != 0 {
-            assert!(!hopper, "opening a hopper minecart menu over an open menu is not ported");
+        // (the hopper's menu replaces an open one without closing it, as `openEnchantingTableMenu` does: no onClose, the cursor stays)
+        if self.players[idx].open_id != 0 && !hopper {
             self.close_menu(world, idx);
         }
         let (name, custom, items) = match world.entity_map.get(&cart) {
@@ -813,7 +813,9 @@ impl Net {
             p.open_menu = Some(m);
         });
         let sp = &mut self.players[idx];
-        sp.own_synced = sp.menu_synced;
+        if sp.open_id == 0 {
+            sp.own_synced = sp.menu_synced;
+        }
         sp.menu_synced = true;
         sp.open_id = id;
         sp.open_tracked = vec![None; size + 36];

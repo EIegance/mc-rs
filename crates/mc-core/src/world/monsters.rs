@@ -754,8 +754,19 @@ impl World {
             MobKind::Spider => {
                 Self::mob_initialize(m);
                 if self.random.next_int_bounded(100) == 0 {
-                    // a skeleton: positioned like the spider, initialized, added, then it rides the spider
-                    assert!(m.base.id != 0, "a spider jockey initialized before its spider is added is not ported");
+                    // a skeleton: positioned like the spider, initialized, added, then it rides the spider. An unadded spider (a spawn
+                    // egg's, a spawner's: `initialize` runs before `addEntity`) has no id yet, though its constructor already took a
+                    // network id and an entity Random seed (vanilla: `new SpiderEntity` first): both are reserved now, so the skeleton's
+                    // come after them, and the riding is linked when the spider is added (`World::add_entity_id`).
+                    let spider_added = m.base.id != 0;
+                    let reserved = if spider_added {
+                        None
+                    } else {
+                        self.entity_randoms += 1;
+                        let nid = self.next_network_id;
+                        self.next_network_id += 1;
+                        Some(nid)
+                    };
                     let mut skeleton = self.new_animal(MobKind::Skeleton, 0.0, 0.0, 0.0);
                     Self::set_position_and_angles(&mut skeleton.base, &mut skeleton.living, m.base.x, m.base.y, m.base.z, m.base.yaw, 0.0);
                     self.monster_initialize(&mut skeleton, &mut None);
@@ -764,10 +775,15 @@ impl World {
                     let rider = self.add_mob_then(skeleton, |_, s| {
                         s.base.riding_pitch_delta = 0.0;
                         s.base.riding_yaw_delta = 0.0;
-                        s.base.vehicle = Some(spider);
+                        if spider_added {
+                            s.base.vehicle = Some(spider);
+                        }
                     });
-                    if rider.is_some() {
-                        m.base.rider = rider;
+                    if let Some(rider) = rider {
+                        m.base.rider = Some(rider);
+                        if let Some(nid) = reserved {
+                            self.jockey_pending = Some((rider, nid));
+                        }
                     }
                 }
                 if data.is_none() {
