@@ -66,6 +66,11 @@ the coordinator merges. In the main checkout: do not commit.
 - Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
 - Rust 1.99: before reporting, clippy is clean: `python -I tools/scripts/remote.py clippy --vm gcp` (verify's two passes, default + perf layer, on your uncommitted work; prints CLIPPY OK). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
+- VM disk (2026-10-19: GCP filled to 100 % four times in a day): mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
+  tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on both VMs:
+  `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
+  Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
+
 ## Decision entry
 Write it to a NEW file `docs/decisions/pending/<your-branch-slug>.md` (heading `## D-pending: <title>`; what, why,
 alternatives, evidence; <= 40 lines). Never edit docs/DECISIONS.md: the coordinator files and numbers it, which

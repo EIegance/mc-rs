@@ -1,25 +1,25 @@
 ---
 name: pace
-description: The usage standard (2026-10-16, 20x plan) - steer by the WEEKLY limit (reach ~90-93 % by the weekly reset, Tue 03:00 UTC), about 13 % of each 5-hour window around the clock, never idle. Use at session start and when a usage check is due (about hourly).
+description: The usage standard (2026-10-16, 20x plan) - steer by the WEEKLY limit (reach ~95 % by the weekly reset, Tue 03:00 UTC; user 2026-10-19), about 14.5 % of each 5-hour window around the clock, never idle. Use at session start and when a usage check is due (about hourly).
 ---
 
-**Goal (user, 2026-10-16):** use the week. Reach **90-93 % of the weekly limit by its reset** (Tue 03:00 UTC = Mon 20:00
+**Goal (user, 2026-10-16):** use the week. Reach **95 % of the weekly limit by its reset** (raised from 90-93 % by the user, 2026-10-19) (Tue 03:00 UTC = Mon 20:00
 the user's time, UTC-7; `resetsAt` of the "Weekly · all models" window), spread evenly, never idle. The 5-hour window
 is only the fine-grained steering wheel; it is far from its own cap.
 
 **Exchange rate (measured 2026-10-15/16):** 1 % of a 5-hour window ~ 0.28 % of the week. So 1 % weekly per hour needs
 ~3.6 % of a 5-hour window per hour. Re-measure each check: `weekly_rate = Δweekly / Δhours` over the last few hours.
 
-**Per-window target:** `needed_weekly_per_hour = (92 - weekly_used) / hours_to_weekly_reset`, then
+**Per-window target:** `needed_weekly_per_hour = (95 - weekly_used) / hours_to_weekly_reset`, then
 `window_target = needed_weekly_per_hour x 5 / 0.28` (2026-10-16 19:40 UTC: 16 % used, 103 h left -> 0.74 %/h -> ~13 % per
-window). Floor 11 %, ceiling `min(window_target + 3 %, 15 %)` (user, 2026-10-17: 15 % per window is the hard max). A user-announced heavy day is planned for by lowering the target
+window). Floor 11 %, ceiling `min(window_target + 3 %, 16 %)` (user, 2026-10-19: 16 % per window is the hard max; was 15 % from 2026-10-17). A user-announced heavy day is planned for by lowering the target
 before it, or it falls into the next week.
 
 **Budget line inside a window:** `allowed = window_target x minutes_elapsed / 300`.
 
 **Check (hourly, plus at session start; piggyback on wake-ups):**
-- `weekly_projected = weekly_used + weekly_rate x hours_to_reset`. Under 88 %: add agents (Sonnet slices first, Haikus
-  for small exact items, an Opus for a spec / review counts as ~3 Sonnets). Over 95 %: start nothing new until back
+- `weekly_projected = weekly_used + weekly_rate x hours_to_reset`. Under 91 %: add agents (Sonnet slices first, Haikus
+  for small exact items, an Opus for a spec / review counts as ~3 Sonnets). Over 97 %: start nothing new until back
   on track; fill time with zero-token VM jobs (`remote.py mutate`, `capture`, `verify`, `backup_goldens.py`).
 - Inside the window: more than 1.5 % over the line -> start nothing new; under the line by 2 %+ -> add an agent.
 - Last 30 min of a window: land and verify; start new work only if the next window is already planned for it.
