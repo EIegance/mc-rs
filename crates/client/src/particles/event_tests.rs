@@ -8,12 +8,17 @@ use mc_core::world::EntityEvent;
 
 /// A stone plateau (y 0..=63) over 5 x 5 chunks around the origin.
 fn plateau() -> World {
+    plateau_topped(1)
+}
+
+/// The plateau with `top` (block id) in its top layer, y 63 (a sapling, a crop, grass on the top).
+fn plateau_topped(top: u8) -> World {
     let mut w = World::new(true);
     let mut blocks = vec![0u8; 16 * 16 * 128];
     for bx in 0..16 {
         for bz in 0..16 {
             for y in 0..64 {
-                blocks[bx << 11 | bz << 7 | y] = 1;
+                blocks[bx << 11 | bz << 7 | y] = if y == 63 { top } else { 1 };
             }
         }
     }
@@ -138,4 +143,46 @@ fn a_note_block_adds_its_note_for_every_instrument() {
         assert_eq!(p.blue, mc_core::math_helper::sin((v + 0.6666667f32) * pi * 2.0f32) * 0.65f32 + 0.35f32);
         assert_eq!(p.lifetime, 6);
     }
+}
+
+/// `ItemDye.onItemUse` with bone meal -> `world.doEvent(2005, x, y, z, 0)` -> `WorldRenderer.doWorldEvent` -> `DyeItem.spawnParticles(world, x, y,
+/// z, 0)`: 15 happy villagers (`happyVillager`, DepthSuspend) over the block at (x, y, z) when the block is there. Each draws its velocity
+/// (three gaussians times 0.02) and then its place (x + nextFloat, y + nextFloat * maxY, z + nextFloat), in that order. The reference is the
+/// original's loop written out on a second manager with the same seed, for a sapling, stone, grass and wheat on the top layer.
+#[test]
+fn bone_meal_makes_fifteen_happy_villagers_over_the_block() {
+    for id in [6u8, 1, 2, 59] {
+        let mut w = plateau_topped(id);
+        let mut pm = manager();
+        pm.world_event(&mut w, &colors(), 2005, 8, 63, 8, 0);
+        let villagers: Vec<&Particle> = pm.layers[0].iter().map(|b| &**b).filter(|p| matches!(p.kind, Kind::DepthSuspend)).collect();
+        assert_eq!(villagers.len(), 15, "block {id}: the villagers");
+        assert_eq!(pm.counts()[0], 15, "block {id}: all in the particles layer");
+
+        let mut reference = manager();
+        let mut w2 = plateau_topped(id);
+        let max_y = crate::block_render_table::by_id(id as i32).map_or(1.0, |b| b.shape[4]);
+        for _ in 0..15 {
+            let vx = reference.wrnd.next_gaussian() * 0.02;
+            let vy = reference.wrnd.next_gaussian() * 0.02;
+            let vz = reference.wrnd.next_gaussian() * 0.02;
+            let px = 8.0 + reference.wrnd.next_float() as f64;
+            let py = 63.0 + reference.wrnd.next_float() as f64 * max_y;
+            let pz = 8.0 + reference.wrnd.next_float() as f64;
+            reference.try_add(&mut w2, "happyVillager", px, py, pz, vx, vy, vz);
+        }
+        let e: Vec<&Particle> = reference.layers[0].iter().map(|b| &**b).filter(|p| matches!(p.kind, Kind::DepthSuspend)).collect();
+        for (i, (p, q)) in villagers.iter().zip(e.iter()).enumerate() {
+            assert_eq!((p.x, p.y, p.z), (q.x, q.y, q.z), "block {id}: villager {i} place");
+            assert_eq!((p.velocity_x, p.velocity_y, p.velocity_z), (q.velocity_x, q.velocity_y, q.velocity_z), "block {id}: villager {i} velocity");
+            assert_eq!((p.red, p.green, p.blue), (1.0, 1.0, 1.0), "block {id}: villager {i} colour");
+            assert!((8.0..9.0).contains(&p.x) && (8.0..9.0).contains(&p.z), "block {id}: villager {i} over the block");
+            assert!((63.0..63.0 + max_y).contains(&p.y), "block {id}: villager {i} height {}", p.y);
+        }
+    }
+    // the event of a cell with no block (`block == 0`) makes none
+    let mut w = plateau_topped(0);
+    let mut pm = manager();
+    pm.world_event(&mut w, &colors(), 2005, 8, 63, 8, 0);
+    assert_eq!(pm.counts(), [0, 0, 0, 0]);
 }

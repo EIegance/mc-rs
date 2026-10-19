@@ -1144,6 +1144,35 @@ WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
 
 
+def world_mp_bonemeal():
+    """P8-1: the multiplayer world (world_mp, survival) with four bone meal targets in a column at x 250 (y 4) over the stone floor, a
+    player standing two blocks east of each (x 252.5, z + 0.5) and looking west at it: grass (over dirt), a sapling (over dirt), wheat and
+    a carrot (over farmland, wet). tools/scripts/check_p8_1_bonemeal.py."""
+    w = world_mp()
+    w.set(250, 4, 250, 2)
+    w.set(250, 3, 250, 3)
+    w.set(250, 4, 252, 6, 0)
+    w.set(250, 3, 252, 3)
+    w.set(250, 4, 254, 59, 0)
+    w.set(250, 3, 254, 60, 7)
+    w.set(250, 4, 256, 141, 0)
+    w.set(250, 3, 256, 60, 7)
+    return w
+
+
+WORLDS["mp_bonemeal"] = (world_mp_bonemeal, (264, 4, 250))
+
+
+def world_mp_bonemeal_creative():
+    """P8-1: world_mp_bonemeal in creative (game type 1)."""
+    w = world_mp_bonemeal()
+    w.game_type = 1
+    return w
+
+
+WORLDS["mp_bonemeal_creative"] = (world_mp_bonemeal_creative, (264, 4, 250))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]
