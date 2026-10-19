@@ -32,6 +32,12 @@ fn memo_follows_the_loaded_set() {
     w.assume_loaded(1, 1);
     assert!(ask(&w), "assumed chunk");
     assert!(ask(&w), "assumed chunk (memo)");
+    // far from the rest: only the chunks of the box itself count (x and z separately)
+    w.insert_chunk(Chunk::empty(3, 0));
+    w.insert_chunk(Chunk::empty(0, 3));
+    assert!(w.is_area_loaded_box(48, 64, 0, 48, 64, 0));
+    assert!(w.is_area_loaded_box(0, 64, 48, 0, 64, 48));
+    assert!(!w.is_area_loaded_box(48, 64, 48, 48, 64, 48));
     // the y early returns: a box entirely above 255 or below 0 is never loaded, one touching the world is
     assert!(!w.is_area_loaded_box(0, 256, 0, 15, 300, 15));
     assert!(!w.is_area_loaded_box(0, -20, 0, 15, -1, 15));
