@@ -47,7 +47,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
 | VK8 | Terrain sink (GL byte-identical) | S | Sonnet | landed feba722b |
 | VK-F | FPS slider + smooth frame limiter (RTSS-style flat frame times; user 2026-10-19), launcher option, default smooth | S-M | Sonnet | landed 0f511434 (default before_present, user) |
-| VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | after the Vulkan core (VK7) + VK-F |
+| VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | next for the Vulkan track (also: in-game changes must persist: launcher reads rust-graphics.txt back, VK-RD's slider is session-only now; includes the fog-curve editor page) |
 | VK4 | (see above) | | | done eafe3724, lands after VK8 |
 | VK5 | Vulkan device + frame loop in the client | M | Sonnet | landed 0f511434 |
 | VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | landed 0f511434 |
@@ -75,9 +75,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | N1c | Entities: per-instance texture index (M1 bindless / descriptor indexing) + one indirect draw per batch (N1b: batch recording ~250 cycles/part is the cost; zoo2 1.02 ms vs GL 0.66) | M | Sonnet | landed f0575f01: vk_tier (M0) + bindless (M1); mobs -5 % CPU, others tie (batches break on overlay state); indirect slower -> option. Entity line PAUSED (diminishing returns) |
 | SP9 | Worldgen noise speed (Noisium-style exact caching / SIMD, off-thread terrain noise for LOD pre-generation; FastNoise only as a non-vanilla LOD extension): research + port (docs/SERVER_PERF.md last section) | M | Sonnet | after SP3 |
 | SPX | Server perf EXTENSION (user 2026-10-19): every behaviour-changing optimisation from SP0 (Phosphor lazy lighting + fixes, Lithium non-vanilla options, Krypton packet skipping / culling, compression level 4, threaded lighting / ticks) as a mod with one toggle each, all off by default | L | Sonnet | after item 3 M2 |
-| VK-FOG | Fog presets (off / 0.8 / 0.6 / 0.4 / 0.2) + custom fog curve (Vulkan shaders, LUT); curve editor page in VK-UI | M | Sonnet | done 62210b98, landing (presets both renderers, curve Vulkan; screenshots sent) |
-| VK-RD | Render distance slider 2..32 (Vulkan; never more than the server sends) | M | Sonnet | running (with SRV-RD) |
-| SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | running (with VK-RD) |
+| VK-FOG | Fog presets (off / 0.8 / 0.6 / 0.4 / 0.2) + custom fog curve (Vulkan shaders, LUT); curve editor page in VK-UI | M | Sonnet | landed eb2bde15 (presets both renderers, curve Vulkan; screenshots sent) |
+| VK-RD | Render distance slider 2..32 (Vulkan; never more than the server sends) | M | Sonnet | done d95472ba, lands after VK-FOG: 2..32 (Vulkan), launcher + in-game slider (session-only until VK-UI), RD32 238/228 fps live SP, ~930 MB RAM |
+| SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | done with VK-RD: extended-view-distance=true -> up to 32 (else clamp 15); max-lod-render-distance 0..80 parsed |
 | SP8 | Ore-vein math tables | S | Haiku | DROPPED: no gain (crowd -0.7 % / busy +0.1 %), branch kept; the cost is World::get_block |
 | SP10 | World::get_block / chunk-section read fast path (10.8 % of crowd, ~5 % busy; per-column slot cache exists, a held chunk ref cannot survive set_block) | M | Sonnet | next server slice |
 | T8 | Vein golden too weak: 17 of 20 VeinFeature mutants survive oracle_features (y0 bound, max_y, by += 2, dxy <= 1.0, dz, metadata): a stronger ore probe (many seeds / ore kinds, full block hashes of veins) | S | Haiku | todo |
