@@ -470,7 +470,29 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
+    /// the order of [`PARTICLE_AMOUNTS`].
+    pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
+    /// `potion_particles` (VK-P, not vanilla): off drops the potion swirls of mobs and witches.
+    pub potion_particles: bool,
+    /// `far_block_particles` (VK-P, not vanilla): off drops the block-break chips farther than 8 blocks from the camera.
+    pub far_block_particles: bool,
 }
+
+/// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
+/// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
+pub const PARTICLE_AMOUNTS: [(&str, &str); 10] = [
+    ("particle_amount_block_break", "Block break"),
+    ("particle_amount_explosion", "Explosion"),
+    ("particle_amount_smoke", "Smoke"),
+    ("particle_amount_water", "Water and rain splash"),
+    ("particle_amount_potion", "Potion swirl"),
+    ("particle_amount_crit", "Crit"),
+    ("particle_amount_portal", "Portal"),
+    ("particle_amount_redstone", "Redstone dust"),
+    ("particle_amount_flame", "Flame and lava"),
+    ("particle_amount_other", "Other"),
+];
 
 /// The renderers the Rust client knows (`renderer` in the file); the first is the default.
 pub const GRAPHICS_RENDERERS: [&str; 2] = ["gl", "vulkan"];
@@ -487,19 +509,31 @@ pub fn rod_fix_default(renderer: &str) -> bool {
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { renderer: GRAPHICS_RENDERERS[0].to_string(), particle_culling: true, client_relight: false, rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]) }
+        Self {
+            renderer: GRAPHICS_RENDERERS[0].to_string(),
+            particle_culling: true,
+            client_relight: false,
+            rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]),
+            particle_amounts: [100; PARTICLE_AMOUNTS.len()],
+            potion_particles: true,
+            far_block_particles: true,
+        }
     }
 }
 
 impl GraphicsSettings {
     /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut list = vec![
             ("renderer", renderer_value(&self.renderer).to_string()),
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
-        ]
+        ];
+        list.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
+        list.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
+        list.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
+        list
     }
 
     /// The text of `rust-graphics.txt`.
@@ -864,6 +898,30 @@ mod tests {
     }
 
     #[test]
+    fn the_particle_options_default_to_vanilla_and_round_trip() {
+        let d = GraphicsSettings::default();
+        assert!(d.particle_amounts.iter().all(|&p| p == 100) && d.potion_particles && d.far_block_particles);
+        // a launcher.json from before the group has vanilla's amounts; a group missing a key keeps the rest
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!(old.graphics.particle_amounts, [100; 10]);
+        let partial: Settings = serde_json::from_str(r#"{"graphics":{"potion_particles":false}}"#).unwrap();
+        assert!(!partial.graphics.potion_particles && partial.graphics.far_block_particles);
+        assert_eq!(partial.graphics.particle_amounts, [100; 10]);
+        // the amounts, the switches and the file survive a save and a load
+        let mut g = GraphicsSettings::default();
+        g.particle_amounts[2] = 50;
+        g.particle_amounts[0] = 0;
+        g.far_block_particles = false;
+        let s = Settings { graphics: g.clone(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics, g);
+        let text = g.file_text();
+        assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\n"), "{text}");
+        assert_eq!(PARTICLE_AMOUNTS.len(), 10);
+    }
+
+    #[test]
     fn the_rod_fix_is_off_for_gl_on_for_vulkan_and_round_trips() {
         assert!(!rod_fix_default("gl") && rod_fix_default("vulkan"));
         assert!(!GraphicsSettings::default().rod_fix);
@@ -873,16 +931,15 @@ mod tests {
         let s = Settings { graphics: GraphicsSettings { rod_fix: true, ..GraphicsSettings::default() }, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(back.graphics.rod_fix);
-        assert!(s.graphics.file_text().ends_with("rod_fix=on\n"));
-        assert!(GraphicsSettings::default().file_text().ends_with("rod_fix=off\n"));
+        assert!(s.graphics.file_text().contains("rod_fix=on\n"));
+        assert!(GraphicsSettings::default().file_text().contains("rod_fix=off\n"));
     }
 
     #[test]
     fn the_graphics_file_lists_every_key() {
-        assert_eq!(
-            GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"
-        );
+        let text = GraphicsSettings::default().file_text();
+        assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
         // the renderer choice is written; an unknown name is written as the default
@@ -916,6 +973,8 @@ mod tests {
             assert_eq!(env_of(&cmd, "MC_GFX_CLIENT_RELIGHT"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_RENDERER"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_ROD_FIX"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_AMOUNT_SMOKE"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_FAR_BLOCK_PARTICLES"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }
         let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");

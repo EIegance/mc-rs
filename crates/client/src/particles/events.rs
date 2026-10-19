@@ -6,7 +6,7 @@
 //! event plays is the sound subsystem's and is not made here. A status that makes no particle here is reported once
 //! (see `drain_events`).
 
-use super::ParticleManager;
+use super::{Made, ParticleManager};
 use crate::render_world::Colormaps;
 use mc_core::world::ExplosionRecord;
 use mc_core::world::World;
@@ -60,11 +60,15 @@ impl ParticleManager {
                     let var25 = var23.cos() * var48;
                     let var27 = 0.01 + self.wrnd.next_double() * 0.5;
                     let var29 = var23.sin() * var48;
-                    if let Some(place) = self.try_add(world, spell, bx + var25 * 0.1, by + 0.3, bz + var29 * 0.1, var25, var27, var29) {
+                    // (a made particle that is dropped by the amounts still takes this draw: the same as the made one)
+                    let made = self.try_make(world, spell, bx + var25 * 0.1, by + 0.3, bz + var29 * 0.1, var25, var27, var29);
+                    if made != Made::Gone {
                         let var32 = 0.75 + self.wrnd.next_float() * 0.25;
-                        if let Some(p) = self.at_mut(place) {
-                            p.set_color(r * var32, g * var32, b * var32);
-                            p.multiply_velocity(var48 as f32);
+                        if let Made::Kept(place) = made {
+                            if let Some(p) = self.at_mut(place) {
+                                p.set_color(r * var32, g * var32, b * var32);
+                                p.multiply_velocity(var48 as f32);
+                            }
                         }
                     }
                 }

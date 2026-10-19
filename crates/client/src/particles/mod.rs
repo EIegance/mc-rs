@@ -8,6 +8,9 @@
 //! blocks around the player, `handleBlockBreaking`, `handleBlockMining`).
 //!
 //! Unseeded in vanilla: the particle draws come from the manager's own `JavaRandom`, the world's Random is not drawn.
+//!
+//! VK-P (not vanilla): `particle_amount_<group>`, `potion_particles` and `far_block_particles` drop a share of the particles after they
+//! are made (see [`ParticleManager::admitted`]); the defaults keep them all.
 
 pub mod display;
 pub mod events;
@@ -18,6 +21,8 @@ pub mod fx;
 pub mod kinds;
 pub mod rain;
 pub mod scene;
+#[cfg(test)]
+mod amount_tests;
 #[cfg(test)]
 mod atlas_uv_tests;
 #[cfg(test)]
@@ -41,7 +46,7 @@ use mc_core::world::World;
 use mc_jvm::JavaRandom;
 use render_gl::{gl, Tesselator};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 /// The particles the culling tested and skipped since start-up (the diff harness checks that it really skipped some).
 pub static CULL_TESTED: AtomicU64 = AtomicU64::new(0);
@@ -49,6 +54,71 @@ pub static CULL_CULLED: AtomicU64 = AtomicU64::new(0);
 
 /// `ParticleManager.add`: the most particles one layer keeps.
 pub const MAX_PER_LAYER: usize = 4000;
+
+/// VK-P (not vanilla): the particles the amount options judged, and the ones they dropped, since start-up (`MC_GFX_BENCH`'s figures).
+pub static AMOUNT_TESTED: AtomicU64 = AtomicU64::new(0);
+pub static AMOUNT_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// VK-P: the bench's percentage (`MC_GFX_BENCH=particle_amount=<p>`): `BENCH_NONE` takes the options' amounts.
+const BENCH_NONE: u8 = u8::MAX;
+static BENCH_PERCENT: AtomicU8 = AtomicU8::new(BENCH_NONE);
+static BENCH_OFF: AtomicU8 = AtomicU8::new(0);
+/// VK-P: `far_block_particles` (off): the block chips farther than this many blocks from the camera are dropped.
+pub const FAR_BLOCK_DISTANCE: f64 = 8.0;
+
+/// The bench's "off" percentage (the "on" state is the options' amounts, 100 by default).
+pub fn set_bench_off_percent(p: u8) {
+    BENCH_OFF.store(p, Ordering::Relaxed);
+}
+
+/// The bench's switch: on = the options' amounts, off = the percentage set by [`set_bench_off_percent`].
+pub fn bench_switch(on: bool) {
+    BENCH_PERCENT.store(if on { BENCH_NONE } else { BENCH_OFF.load(Ordering::Relaxed) }, Ordering::Relaxed);
+}
+
+/// The (judged, dropped) counts of the amount options since start-up.
+pub fn amount_counts() -> (u64, u64) {
+    (AMOUNT_TESTED.load(Ordering::Relaxed), AMOUNT_DROPPED.load(Ordering::Relaxed))
+}
+
+/// The particle groups of the amount options (`particle_amount_<group>`), in the order of `gfx_options::PARTICLE_GROUPS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    BlockBreak,
+    Explosion,
+    Smoke,
+    Water,
+    Potion,
+    Crit,
+    Portal,
+    Redstone,
+    Flame,
+    Other,
+}
+
+/// The group of a particle by its factory name (the names of `WorldRenderer.spawnParticle`; the block chips are `tilecrack`).
+pub fn group_of(name: &str) -> Group {
+    match name {
+        n if n.starts_with("tilecrack") => Group::BlockBreak,
+        "explode" | "largeexplode" | "hugeexplosion" => Group::Explosion,
+        "smoke" | "largesmoke" => Group::Smoke,
+        "bubble" | "splash" | "suspended" | "dripWater" | "dripLava" => Group::Water,
+        "spell" | "instantSpell" | "mobSpell" | "mobSpellAmbient" | "witchMagic" => Group::Potion,
+        "crit" | "magicCrit" => Group::Crit,
+        "portal" => Group::Portal,
+        "reddust" => Group::Redstone,
+        "flame" | "lava" => Group::Flame,
+        _ => Group::Other,
+    }
+}
+
+/// What the factory did with a particle: `Gone` (not made: the cull or the option, as vanilla's null), `Dropped` (made with every draw,
+/// then not added: the amount options) or `Kept` at its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    Gone,
+    Dropped,
+    Kept((usize, usize)),
+}
 
 /// The state the factory reads: the camera (the player's eye, `minecraft.camera`) and `options.particles` (0 all,
 /// 1 decreased, 2 minimal).
@@ -89,6 +159,10 @@ pub struct ParticleManager {
     /// The boxes of the entities an `EmitterParticle` may follow, by network id: (x, min y, z, width, height). The game fills it
     /// before the particles tick (the server's entities are not in the world).
     pub emit_boxes: std::collections::HashMap<i32, (f64, f64, f64, f32, f32)>,
+    /// VK-P: `particle_amount_<group>`, `potion_particles`, `far_block_particles` as the client started (a snapshot).
+    pub opts: crate::gfx_options::ParticleOptions,
+    /// VK-P: the keep / drop draws of the amounts. Its own Random: the world's and the particles' streams are vanilla's whatever it does.
+    keep_rnd: JavaRandom,
 }
 
 /// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
@@ -122,6 +196,8 @@ impl ParticleManager {
             weather_sound_attempts: 0,
             starters: Vec::new(),
             emit_boxes: std::collections::HashMap::new(),
+            opts: crate::gfx_options::particle_options(),
+            keep_rnd: JavaRandom::new(seed ^ 0x6B65_6570),
         }
     }
 
@@ -233,6 +309,16 @@ impl ParticleManager {
     /// particles option and the camera's distance let it be made. Returns its place.
     #[allow(clippy::too_many_arguments)]
     pub fn try_add(&mut self, world: &mut World, name: &str, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Option<(usize, usize)> {
+        match self.try_make(world, name, x, y, z, vx, vy, vz) {
+            Made::Kept(place) => Some(place),
+            Made::Gone | Made::Dropped => None,
+        }
+    }
+
+    /// [`ParticleManager::try_add`] with the outcome of the amount options (VK-P): a dropped particle is made with every draw of its
+    /// construction and then not added, so the callers' draws after a made particle still happen (`Made::Gone` is vanilla's null).
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_make(&mut self, world: &mut World, name: &str, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Made {
         let mut particles = self.settings.particles;
         if particles == 1 && self.wrnd.next_int_bounded(3) == 0 {
             particles = 2;
@@ -245,25 +331,25 @@ impl ParticleManager {
                 let own = self.next_own();
                 let mut p = kinds::huge_explosion(Rnd { own: &own, math: &self.math }, x, y, z);
                 p.rand = own;
-                return Some(self.add(p));
+                return self.keep_add(name, (x, y, z), p);
             }
             "largeexplode" => {
                 let own = self.next_own();
                 let mut p = kinds::large_explosion(Rnd { own: &own, math: &self.math }, x, y, z, vx);
                 p.rand = own;
-                return Some(self.add(p));
+                return self.keep_add(name, (x, y, z), p);
             }
             "fireworksSpark" => {
                 report_once(&mut self.reported, name);
-                return None;
+                return Made::Gone;
             }
             _ => {}
         }
         if dx * dx + dy * dy + dz * dz > 16.0 * 16.0 {
-            return None;
+            return Made::Gone;
         }
         if particles > 1 {
-            return None;
+            return Made::Gone;
         }
         let own = self.next_own();
         let r = Rnd { own: &own, math: &self.math };
@@ -370,10 +456,60 @@ impl ParticleManager {
         } else {
             None
         };
-        p.map(|mut p| {
-            p.rand = own;
-            self.add(p)
-        })
+        match p {
+            Some(mut p) => {
+                p.rand = own;
+                self.keep_add(name, (x, y, z), p)
+            }
+            None => Made::Gone,
+        }
+    }
+
+    /// Adds a made particle if [`ParticleManager::admitted`] keeps it, else drops it (made, not added).
+    fn keep_add(&mut self, name: &str, at: (f64, f64, f64), p: Particle) -> Made {
+        if self.admitted(name, at) {
+            Made::Kept(self.add(p))
+        } else {
+            Made::Dropped
+        }
+    }
+
+    /// Whether a particle the factory has just made is kept (VK-P, not vanilla; the defaults keep all, as vanilla):
+    /// `potion_particles` off drops the mob and witch swirls; `far_block_particles` off drops the block chips beyond
+    /// [`FAR_BLOCK_DISTANCE`] of the camera; then `particle_amount_<group>` keeps that percentage, drawn from `keep_rnd` (no draw at
+    /// 0 or 100 per cent).
+    pub(crate) fn admitted(&mut self, name: &str, at: (f64, f64, f64)) -> bool {
+        AMOUNT_TESTED.fetch_add(1, Ordering::Relaxed);
+        let keep = self.keep_decision(name, at);
+        if !keep {
+            AMOUNT_DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+        keep
+    }
+
+    fn keep_decision(&mut self, name: &str, at: (f64, f64, f64)) -> bool {
+        if !self.opts.potion_particles && matches!(name, "mobSpell" | "mobSpellAmbient" | "witchMagic") {
+            return false;
+        }
+        let group = group_of(name);
+        if group == Group::BlockBreak && !self.opts.far_block_particles {
+            let cam = self.settings.camera;
+            let (dx, dy, dz) = (cam.0 - at.0, cam.1 - at.1, cam.2 - at.2);
+            if dx * dx + dy * dy + dz * dz > FAR_BLOCK_DISTANCE * FAR_BLOCK_DISTANCE {
+                return false;
+            }
+        }
+        let pct = match BENCH_PERCENT.load(Ordering::Relaxed) {
+            BENCH_NONE => self.opts.amounts[group as usize],
+            p => p,
+        };
+        if pct >= 100 {
+            true
+        } else if pct == 0 {
+            false
+        } else {
+            (self.keep_rnd.next_int_bounded(100) as u8) < pct
+        }
     }
 
     /// `ParticleManager.render(camera, tickDelta)`: the layers 0 to 2, each as one batch with its texture (the items one
@@ -414,7 +550,16 @@ impl ParticleManager {
             let t: &mut Tesselator = &mut ctx.tess;
             t.begin();
             let mut culled = 0u64;
-            for p in self.layers[l].iter_mut() {
+            // VK-P bench only (MC_GFX_BENCH=particle_amount=<p>): the off side draws the first p of every 100 particles of a layer
+            let bench = BENCH_PERCENT.load(Ordering::Relaxed);
+            for (i, p) in self.layers[l].iter_mut().enumerate() {
+                if bench != BENCH_NONE {
+                    AMOUNT_TESTED.fetch_add(1, Ordering::Relaxed);
+                    if (i % 100) as u8 >= bench {
+                        AMOUNT_DROPPED.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
                 if kinds::prepare_and_cull(p, tick, view, cam, frustum) {
                     culled += 1;
                     continue;
