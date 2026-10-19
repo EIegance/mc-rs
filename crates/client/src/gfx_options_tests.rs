@@ -217,3 +217,9 @@ fn the_fog_scale_text_has_at_most_two_places() {
         assert_eq!(fog_scale_text(scale), text);
     }
 }
+
+#[test]
+fn the_games_header_is_the_one_the_launcher_looks_for() {
+    // (the launcher's own tests pin its copy of the text to the same file: a change of one without the other cannot pass)
+    assert_eq!(GAME_MARKER, include_str!("../testdata/game-marker.txt").trim_end());
+}

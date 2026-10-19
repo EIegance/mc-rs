@@ -184,3 +184,9 @@ fn the_vulkan_paths_default_to_native_survive_the_settings_file_and_have_no_envi
     }
     let _ = std::fs::remove_dir_all(&layout.root);
 }
+
+#[test]
+fn the_games_header_is_the_one_the_client_writes() {
+    // (the client's own tests pin its copy of the text to the same file: a change of one without the other cannot pass)
+    assert_eq!(GAME_MARKER, include_str!("../../client/testdata/game-marker.txt").trim_end());
+}
