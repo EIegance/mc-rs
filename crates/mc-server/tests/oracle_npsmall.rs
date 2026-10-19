@@ -15,6 +15,13 @@ fn npsmall_matches_oracle() {
     stage::run_stage("worldnpsmall.golden", 30, "npsmall", |run, t| {
         // the scenario's changes before tick t + 1 (recorded at their tick: the hooks run after tick t)
         let next = t + 1;
+        // the windows the port has open: the chest (window 1) from tick 6, replaced by the hopper cart's (window 2) at tick 12
+        if t == 7 {
+            assert_eq!(run.server.net().players[run.idx].open_id, 1, "the chest's window is open");
+        }
+        if t == 13 {
+            assert_eq!(run.server.net().players[run.idx].open_id, 2, "the hopper cart's window replaces the chest's");
+        }
         if t == 30 {
             eprintln!("npsmall: {} golden records in 30 ticks identical (menu clicks at 4 and 8, cart at 10, jockey at 20)", run.records.len());
         }

@@ -44,13 +44,14 @@ final class ScenarioNpsmall extends StageBase {
             bp.buttonId = 0;
             PlayerProbe.queue(c.conn, c.lines, c.i, bp);
         }
-        // a hopper minecart beside the chest, right-clicked while the chest is open: window 2 replaces it, the chest stays open
+        // a hopper minecart about 2.8 blocks away (within 3 blocks: vanilla's interact limit is 9 squared without a line of sight, 36 with one),
+        // right-clicked while the chest is open: window 2 replaces it, the chest stays open
         if (c.i == 10) {
-            HopperMinecartEntity cart = new HopperMinecartEntity(c.world, px + 4.5, py, pz + 2.5);
+            HopperMinecartEntity cart = new HopperMinecartEntity(c.world, px + 1.5, py, pz - 1.5);
             c.world.addEntity(cart);
             cartId = cart.networkId;
-            c.lines.add("addmc i:" + c.i + " i:5 d:" + Long.toHexString(Double.doubleToRawLongBits(px + 4.5)) + " d:"
-                    + Long.toHexString(Double.doubleToRawLongBits((double) py)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(pz + 2.5)));
+            c.lines.add("addmc i:" + c.i + " i:5 d:" + Long.toHexString(Double.doubleToRawLongBits(px + 1.5)) + " d:"
+                    + Long.toHexString(Double.doubleToRawLongBits((double) py)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(pz - 1.5)));
         }
         if (c.i == 12) interact(c, cartId, 0);
         // a spider's spawn egg (383, damage 52) used on the floor: the jockey roll (nextInt(100) == 0) pinned on, then off
