@@ -480,6 +480,10 @@ pub struct World {
     /// The internal key the next `add_entity` takes instead of a fresh one (reserved by the caller from `next_entity_id`, e.g.
     /// a respawned player whose key is known before the chunks around it load their entities).
     pub preset_entity_key: Option<u64>,
+    /// A spider whose jockey (a skeleton riding it) was initialized before the spider was added (`SpiderEntity.initialize` runs
+    /// before `addEntity` for a spawn egg and a spawner): the skeleton's key, and the spider's network id, reserved when the
+    /// jockey was made; the spider's add takes that id and links the riding (see `World::add_entity_id`).
+    pub jockey_pending: Option<(u64, i32)>,
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
@@ -856,6 +860,7 @@ impl World {
             pending_item_deltas: Vec::new(),
             preset_network_id: None,
             preset_entity_key: None,
+            jockey_pending: None,
             container_randoms: HashMap::new(),
             container_seed: 6000,
             entity_add_log: Vec::new(),

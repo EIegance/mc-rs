@@ -616,7 +616,11 @@ impl Menu<'_> {
     /// `EnchantingTableMenu.onButtonClick(player, id)`: the level check, the enchantments picked with the menu's Random,
     /// the cost in levels, a book turning into an enchanted book with one of them.
     pub fn button_click(&mut self, id: i32, xp_level: i32) -> bool {
-        assert!(matches!(self.menu.kind, MenuKind::Enchant(..)), "a button click in a menu that is not the enchanting table is not ported");
+        // the base `onButtonClick` (the player's inventory, a chest, a furnace, a cart's menu ...) is `return false`: nothing
+        // changes, and the caller still updates the listeners
+        if !matches!(self.menu.kind, MenuKind::Enchant(..)) {
+            return false;
+        }
         let cost = self.menu.enchant.costs[id as usize];
         let Some(stack) = self.menu.grid[0].clone() else { return false };
         if !(cost > 0 && (xp_level >= cost || self.creative)) {
