@@ -29,6 +29,8 @@
 //! - `limiter_point=before_present` (default) | `before_input` | `after_present`: where the smooth limiter waits.
 //! - `fog_scale=1`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` (VK-D, the "Details" block at
 //!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
+//! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
+//!   custom fog curve (Vulkan only); vanilla's fog by default.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -80,6 +82,8 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
     pub gpu_culling: bool,
+    /// `vk_tier` (M0; only the Vulkan renderer reads it).
+    pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
     /// `client_relight`.
@@ -96,6 +100,8 @@ pub struct GfxOptions {
     pub details: Details,
     /// `render_distance` (VK-RD): chunks, 2..=32; none = the game's presets decide.
     pub render_distance: Option<i32>,
+    /// The fog presets and curve (VK-FOG).
+    pub fog: crate::fog_options::FogOptions,
 }
 
 impl Default for GfxOptions {
@@ -107,6 +113,7 @@ impl Default for GfxOptions {
             entity_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
+            vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
             fps_limit: None,
@@ -115,6 +122,7 @@ impl Default for GfxOptions {
             particles: ParticleOptions::default(),
             details: Details::default(),
             render_distance: None,
+            fog: crate::fog_options::FogOptions::default(),
         }
     }
 }
@@ -162,7 +170,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && k != "gpu_culling" && k != "entity_path" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -209,10 +217,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     }
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
+    o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
     o.render_distance = resolve_render_distance(&value, warnings);
+    o.fog = crate::fog_options::resolve(&value, warnings);
     o
 }
 
@@ -463,6 +473,42 @@ fn set_detail(key: &str, value: bool) -> bool {
 /// `docs/decisions/pending/vk11-gpu-culling.md`). The picture is the same either way; a device without `drawIndirectCount` uses the CPU lists.
 pub const GPU_CULLING_DEFAULT: bool = true;
 
+// ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
+
+/// `vk_tier`: how much of the hardware the Vulkan renderer's native paths may use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VkTier {
+    /// The modern paths wherever the device has what they use (descriptor indexing for the bindless entity textures), else the baseline.
+    #[default]
+    Auto,
+    /// Never the modern paths: one batch per texture, as on a device without descriptor indexing (A/B, debugging).
+    Baseline,
+    /// The modern paths; a device that cannot says so and uses the baseline.
+    Modern,
+}
+
+impl VkTier {
+    pub fn parse(v: &str) -> Option<VkTier> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(VkTier::Auto),
+            "baseline" => Some(VkTier::Baseline),
+            "modern" => Some(VkTier::Modern),
+            _ => None,
+        }
+    }
+}
+
+/// `vk_tier` from the file / environment value: a bad value warns and keeps auto.
+fn resolve_vk_tier(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> VkTier {
+    match value("vk_tier") {
+        None => VkTier::Auto,
+        Some(v) => VkTier::parse(&v).unwrap_or_else(|| {
+            warnings.push(format!("vk_tier '{v}' is not auto, baseline or modern, using auto"));
+            VkTier::Auto
+        }),
+    }
+}
+
 /// `entity_path=native|emulated` (N1, `renderer=vulkan` only): `native` (default) draws the model parts of the entities and block entities as
 /// instances of device meshes batched by GL state (`render-vk`'s `entities`); `emulated` keeps one display list per part through the emulator
 /// (debug / comparison). A bad value warns and keeps native.
@@ -574,6 +620,11 @@ pub fn scaled_fog(distance: f32, scale: f32) -> f32 {
     } else {
         distance * scale
     }
+}
+
+/// The fog presets and curve (VK-FOG) as read at start-up.
+pub fn fog() -> &'static crate::fog_options::FogOptions {
+    &get().fog
 }
 
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
@@ -1172,6 +1223,38 @@ potion_particles=off", &mut Vec::new()), &env_of(&[]), &mut Vec::new());
 }
 
 #[cfg(test)]
+mod vk_tier_tests {
+    use super::*;
+
+    fn options(file: &str, env: &[(&str, &str)]) -> (GfxOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let o = resolve(&map, &|name| env.get(name).cloned(), &mut warnings);
+        (o, warnings)
+    }
+
+    #[test]
+    fn vk_tier_is_auto_unless_the_file_or_the_environment_says_otherwise() {
+        assert_eq!(options("", &[]).0.vk_tier, VkTier::Auto);
+        for (text, want) in [("auto", VkTier::Auto), ("baseline", VkTier::Baseline), (" Modern ", VkTier::Modern)] {
+            let (o, w) = options(&format!("vk_tier={text}"), &[]);
+            assert_eq!((o.vk_tier, w.len()), (want, 0), "{text}");
+        }
+        // the environment wins
+        assert_eq!(options("vk_tier=modern", &[("MC_GFX_VK_TIER", "baseline")]).0.vk_tier, VkTier::Baseline);
+        assert_eq!(options("", &[("MC_GFX_VK_TIER", "modern")]).0.vk_tier, VkTier::Modern);
+        // a bad value warns once and keeps auto; the key is known
+        let (o, w) = options("vk_tier=fast", &[]);
+        assert_eq!(o.vk_tier, VkTier::Auto);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("vk_tier"), "{w:?}");
+        // it does not touch the entity path
+        assert_eq!(options("vk_tier=baseline", &[]).0.entity_path, DrawPath::Native);
+    }
+}
+
+#[cfg(test)]
 mod entity_path_tests {
     use super::*;
 
@@ -1201,5 +1284,36 @@ mod entity_path_tests {
         // it does not touch the other paths
         let (o, _) = options("entity_path=emulated", &[]);
         assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
+    }
+}
+
+#[cfg(test)]
+mod fog_option_tests {
+    use super::*;
+    use crate::fog_options::{FogMode, FogStart};
+
+    fn options(file: &str, env: &[(&str, &str)]) -> (GfxOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let o = resolve(&map, &|name| env.get(name).cloned(), &mut warnings);
+        (o, warnings)
+    }
+
+    #[test]
+    fn the_fog_keys_come_from_the_file_and_the_environment_without_an_unknown_key_warning() {
+        let (o, w) = options("", &[]);
+        assert_eq!(o.fog, crate::fog_options::FogOptions::default());
+        assert!(w.is_empty());
+        let (o, w) = options("fog_mode=preset\nfog_start=0.4\nfog_curve=0:0,1:0.5\n", &[]);
+        assert_eq!((o.fog.mode, o.fog.start, o.fog.curve.to_string()), (FogMode::Preset, FogStart::P04, "0:0,1:0.5".to_string()));
+        assert!(w.is_empty(), "{w:?}");
+        // the environment wins over the file
+        let (o, _) = options("fog_mode=preset\nfog_start=0.4", &[("MC_GFX_FOG_MODE", "curve"), ("MC_GFX_FOG_START", "off")]);
+        assert_eq!((o.fog.mode, o.fog.start), (FogMode::Curve, FogStart::Off));
+        // a bad value warns once; the other keys are untouched
+        let (o, w) = options("fog_mode=curve\nfog_curve=1:1,0:0", &[]);
+        assert_eq!((o.fog.mode, w.len()), (FogMode::Curve, 1));
+        assert_eq!(o.fog.curve, crate::fog_options::FogCurve::default());
     }
 }

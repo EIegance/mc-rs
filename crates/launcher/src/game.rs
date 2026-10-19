@@ -241,6 +241,7 @@ impl Layout {
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
                 .chain(["potion_particles", "far_block_particles"])
                 .chain(details.iter().map(|(key, _)| *key))
+                .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
             {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
@@ -490,6 +491,9 @@ pub struct GraphicsSettings {
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
     pub render_distance: u32,
+    /// `vk_tier` (M0, Vulkan renderer): `auto` uses the modern paths (bindless entity textures: model parts with different textures share a batch) where the
+    /// graphics card has descriptor indexing; `baseline` never; `modern` insists (and says so when the card cannot).
+    pub vk_tier: VkTier,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -499,6 +503,74 @@ pub struct GraphicsSettings {
     pub far_block_particles: bool,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
     pub details: DetailSettings,
+    /// The fog presets and the custom fog curve (VK-FOG, not vanilla; vanilla fog by default).
+    pub fog: FogSettings,
+}
+
+/// The `fog_mode` choices: the file's value and the launcher's label. The first is the default.
+pub const FOG_MODES: [(&str, &str); 3] = [("vanilla", "Vanilla"), ("preset", "Preset (OptiFine's Fog Start)"), ("curve", "Custom curve (Vulkan only)")];
+/// The `fog_start` choices: the file's value and the label. `0.8` is the default.
+pub const FOG_STARTS: [(&str, &str); 5] = [("off", "Off (no fog)"), ("0.8", "0.8 (thin)"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2 (thickest)")];
+/// The default `fog_curve`: vanilla's linear fog (none up to a quarter of the render distance, full at it).
+pub const FOG_CURVE_DEFAULT: &str = "0.25:0,1:1";
+/// The most points of a fog curve (the client's `fog_options::MAX_CURVE_POINTS`).
+pub const FOG_CURVE_MAX_POINTS: usize = 16;
+
+/// The fog presets and curve of the Rust client's graphics (VK-FOG). Nested in [`GraphicsSettings`] with serde defaults.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FogSettings {
+    /// `fog_mode`: one of [`FOG_MODES`]; anything else is written as `vanilla`.
+    pub mode: String,
+    /// `fog_start`: one of [`FOG_STARTS`] (used by the preset mode); anything else is written as `0.8`.
+    pub start: String,
+    /// `fog_curve`: `x:y,x:y,...` (used by the curve mode); written as typed when it is a valid curve, else as [`FOG_CURVE_DEFAULT`].
+    pub curve: String,
+}
+
+impl Default for FogSettings {
+    fn default() -> Self {
+        Self { mode: FOG_MODES[0].0.to_string(), start: FOG_STARTS[1].0.to_string(), curve: FOG_CURVE_DEFAULT.to_string() }
+    }
+}
+
+/// What is wrong with a `fog_curve` text, if anything (the client's `FogCurve::parse` has the same rules: 2 to 16 points `x:y`, x and y from 0 to 1,
+/// x strictly increasing).
+pub fn fog_curve_error(text: &str) -> Option<String> {
+    let mut prev: Option<f32> = None;
+    let mut n = 0;
+    for (i, part) in text.split(',').enumerate() {
+        let part = part.trim();
+        let Some((x, y)) = part.split_once(':') else { return Some(format!("point {} '{part}' is not x:y", i + 1)) };
+        let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) else {
+            return Some(format!("point {} '{part}' has a coordinate that is not a number", i + 1));
+        };
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return Some(format!("point {} '{part}' is not from 0 to 1", i + 1));
+        }
+        if prev.is_some_and(|p| x <= p) {
+            return Some(format!("point {} '{part}': x must come after the previous x", i + 1));
+        }
+        prev = Some(x);
+        n += 1;
+    }
+    if n < 2 {
+        return Some(format!("needs at least 2 points, has {n}"));
+    }
+    if n > FOG_CURVE_MAX_POINTS {
+        return Some(format!("has {n} points, at most {FOG_CURVE_MAX_POINTS}"));
+    }
+    None
+}
+
+impl FogSettings {
+    /// The `key=value` pairs of the fog keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let mode = FOG_MODES.iter().find(|(k, _)| *k == self.mode).unwrap_or(&FOG_MODES[0]).0;
+        let start = FOG_STARTS.iter().find(|(k, _)| *k == self.start).unwrap_or(&FOG_STARTS[1]).0;
+        let curve = if fog_curve_error(&self.curve).is_none() { self.curve.trim().to_string() } else { FOG_CURVE_DEFAULT.to_string() };
+        vec![("fog_mode", mode.to_string()), ("fog_start", start.to_string()), ("fog_curve", curve)]
+    }
 }
 
 /// The Details toggles of the Rust client's graphics (VK-D): what to leave out of the picture, and the fog's reach. The defaults draw vanilla's
@@ -577,6 +649,26 @@ impl FrameLimiter {
     }
 }
 
+/// The `vk_tier` choices (the client's `gfx_options::VkTier`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VkTier {
+    #[default]
+    Auto,
+    Baseline,
+    Modern,
+}
+
+impl VkTier {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Baseline => "baseline",
+            Self::Modern => "modern",
+        }
+    }
+}
+
 /// The `limiter_point` choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -612,8 +704,8 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 9] =
-    ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance"];
+pub const GRAPHICS_KEYS: [&str; 10] =
+    ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "vk_tier"];
 
 /// The Vulkan renderer's render distance in chunks (`render_distance`, VK-RD): the accepted range (the client's `gfx_options::RENDER_DISTANCE_RANGE`)
 /// and the default, 12 (modern Minecraft's).
@@ -663,10 +755,12 @@ impl Default for GraphicsSettings {
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
+            vk_tier: VkTier::default(),
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
             details: DetailSettings::default(),
+            fog: FogSettings::default(),
         }
     }
 }
@@ -688,10 +782,12 @@ impl GraphicsSettings {
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
+        v.push(("vk_tier", self.vk_tier.key().to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.extend(self.details.entries());
+        v.extend(self.fog.entries());
         v
     }
 
@@ -1099,7 +1195,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1120,10 +1216,60 @@ mod tests {
     }
 
     #[test]
+    fn the_fog_defaults_are_vanilla_and_round_trip_into_the_file() {
+        let d = FogSettings::default();
+        assert_eq!((d.mode.as_str(), d.start.as_str(), d.curve.as_str()), ("vanilla", "0.8", "0.25:0,1:1"));
+        assert_eq!(d.entries(), vec![("fog_mode", "vanilla".to_string()), ("fog_start", "0.8".to_string()), ("fog_curve", "0.25:0,1:1".to_string())]);
+        // a launcher.json from before the keys has the defaults; a partial one keeps what it says
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.fog, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"fog":{"mode":"preset"}}}"#).unwrap();
+        assert_eq!((part.graphics.fog.mode.as_str(), part.graphics.fog.start.as_str()), ("preset", "0.8"));
+        // each choice is written as itself
+        for (mode, _) in FOG_MODES {
+            for (start, _) in FOG_STARTS {
+                let g = GraphicsSettings { fog: FogSettings { mode: mode.into(), start: start.into(), curve: "0:0,0.5:0.5,1:1".into() }, ..GraphicsSettings::default() };
+                let text = g.file_text();
+                assert!(text.ends_with(&format!("fog_mode={mode}\nfog_start={start}\nfog_curve=0:0,0.5:0.5,1:1\n")), "{text}");
+                let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { graphics: g.clone(), ..Settings::default() }).unwrap()).unwrap();
+                assert_eq!(back.graphics.fog, g.fog);
+            }
+        }
+        // an unknown choice or a broken curve is written as the default
+        let odd = FogSettings { mode: "thick".into(), start: "0.5".into(), curve: "1:1,0:0".into() };
+        assert_eq!(odd.entries(), d.entries());
+    }
+
+    #[test]
+    fn the_fog_curve_check_names_each_fault() {
+        for ok in ["0:0,1:1", "0.25:0,1:1", " 0 : 0 , 1 : 1 ", "0:1,0.5:0,1:1", "0.1:0.2,0.3:0.4,0.5:0.6,0.7:0.8"] {
+            assert_eq!(fog_curve_error(ok), None, "{ok}");
+        }
+        for (bad, why) in [
+            ("", "x:y"),
+            ("0:0", "at least 2"),
+            ("0:0,1", "x:y"),
+            ("0:0,b:1", "not a number"),
+            ("0:0,2:1", "from 0 to 1"),
+            ("0:0,1:-1", "from 0 to 1"),
+            ("0.5:0,0.5:1", "after the previous"),
+            ("0.7:0,0.2:1", "after the previous"),
+        ] {
+            let e = fog_curve_error(bad).unwrap_or_default();
+            assert!(e.contains(why), "'{bad}': {e}");
+        }
+        let many = (0..=FOG_CURVE_MAX_POINTS).map(|i| format!("{}:0.5", i as f32 / 20.0)).collect::<Vec<_>>().join(",");
+        assert!(fog_curve_error(&many).unwrap().contains("at most 16"));
+        // the most is accepted
+        let most = (0..FOG_CURVE_MAX_POINTS).map(|i| format!("{}:0.5", i as f32 / 20.0)).collect::<Vec<_>>().join(",");
+        assert_eq!(fog_curve_error(&most), None);
+    }
+
+    #[test]
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
@@ -1154,6 +1300,20 @@ mod tests {
     }
 
     #[test]
+    fn vk_tier_is_written_after_gpu_culling_and_round_trips() {
+        for (tier, word) in [(VkTier::Auto, "auto"), (VkTier::Baseline, "baseline"), (VkTier::Modern, "modern")] {
+            let g = GraphicsSettings { vk_tier: tier, ..GraphicsSettings::default() };
+            assert!(g.file_text().contains(&format!("vk_tier={word}\n")), "{word}");
+            let s = Settings { graphics: g, ..Settings::default() };
+            let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+            assert_eq!(back.graphics.vk_tier, tier);
+        }
+        // a launcher.json from before the key has auto
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.vk_tier, VkTier::Auto);
+    }
+
+    #[test]
     fn the_fps_slider_writes_a_number_unlimited_or_nothing() {
         // none: the key is absent (the game's Performance option decides)
         assert!(!GraphicsSettings::default().file_text().contains("fps_limit"));
@@ -1167,7 +1327,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len());
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub use api::register;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::caps::{Tier, TierRequest};
 use crate::error::VkError;
 use crate::frame::{FrameClient, FrameCtx, PassTarget, Renderer};
 
@@ -207,6 +208,10 @@ impl Inner {
             s.uniform.reset();
             s.staging.reset();
             s.inst.reset();
+            s.indirect.reset();
+        }
+        if let Some(b) = gpu.bindless.as_mut() {
+            b.begin_frame(ctx.slot);
         }
         self.last_serial = ctx.serial;
         let mut frame = FrameState::new(ctx);
@@ -233,6 +238,14 @@ impl Inner {
         if self.prof.enabled {
             let counts = self.counts();
             eprint!("{}", self.prof.report(&counts));
+        }
+        if self.prof.enabled && !self.ent.why.is_empty() {
+            let mut why: Vec<(&String, &u64)> = self.ent.why.iter().collect();
+            why.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            eprintln!("[emu-profile] why entity batches ended (parts under another state, whole run):");
+            for (w, n) in why.iter().take(25) {
+                eprintln!("[emu-profile]   {n:6}  {w}");
+            }
         }
         let summary = self.unsup.summary();
         if !summary.is_empty() || self.unsup.dropped_without_frame > 0 || self.unsup.swallowed_in_lists > 0 || self.unsup.errors > 0 {
@@ -308,6 +321,11 @@ pub struct EmuOptions {
     pub static_blend: bool,
     /// Frames between `MC_EMU_PROFILE` reports (`None`: off).
     pub profile_every: Option<u32>,
+    /// `vk_tier` (`MC_VK_TIER`, else the client's option): the modern tier uses the bindless entity textures where the device can.
+    pub tier: TierRequest,
+    /// `MC_EMU_ENTITY_INDIRECT=1`: a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` instead of one `vkCmdDrawIndexed` per run
+    /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off.
+    pub entity_indirect: bool,
 }
 
 impl EmuOptions {
@@ -315,6 +333,8 @@ impl EmuOptions {
         EmuOptions {
             static_blend: std::env::var("MC_EMU_EDS3").is_ok_and(|v| v.trim() == "0"),
             profile_every: profile::parse_every(std::env::var("MC_EMU_PROFILE").ok().as_deref()),
+            tier: crate::caps::tier_request(),
+            entity_indirect: std::env::var("MC_EMU_ENTITY_INDIRECT").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }
@@ -330,8 +350,20 @@ impl Emu {
             Ok(r) => (Arc::clone(r.device()), r.frames_in_flight()),
             Err(_) => return Err(VkError::Missing("the renderer lock")),
         };
-        let gpu = Gpu::new(device, frames, !options.static_blend)?;
-        Ok(Emu { inner: Mutex::new(Inner::new(Some(gpu), Arc::downgrade(renderer), Profile::new(options.profile_every))) })
+        let modern = device.instance().caps().resolve_tier(options.tier) == Tier::Modern;
+        let gpu = Gpu::new(device, frames, !options.static_blend, modern)?;
+        let active = gpu.bindless.is_some();
+        if options.tier == TierRequest::Modern && !active {
+            eprintln!("[render-vk] vk_tier=modern: this device lacks the descriptor indexing the modern tier uses, using the baseline tier");
+        }
+        eprintln!(
+            "[render-vk] tier: {} (vk_tier={})",
+            if active { "modern, bindless entity textures" } else { "baseline" },
+            options.tier.key()
+        );
+        let mut inner = Inner::new(Some(gpu), Arc::downgrade(renderer), Profile::new(options.profile_every));
+        inner.ent.indirect = options.entity_indirect;
+        Ok(Emu { inner: Mutex::new(inner) })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -405,6 +437,11 @@ impl Emu {
             t.native_ns += t0.elapsed().as_nanos() as u64;
         }
         Some(r)
+    }
+
+    /// Whether the modern tier is in use: the native entity batches take their textures from the bindless tables (N1c).
+    pub fn bindless_active(&self) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).gpu.as_ref().is_some_and(|g| g.bindless.is_some())
     }
 
     /// Whether the profile is on (the API layer reads the tag only then).

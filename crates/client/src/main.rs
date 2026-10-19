@@ -18,6 +18,7 @@ mod bench;
 mod buf_pool;
 mod cam_matrix;
 mod gfx_options;
+mod fog_options;
 mod rod_fix;
 mod gpu_timer;
 mod bg_fps;

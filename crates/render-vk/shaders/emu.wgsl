@@ -6,6 +6,7 @@
 //   set 1: texture unit 0 (image + sampler; a 1x1 white texture when GL_TEXTURE_2D is off)
 //   set 2: texture unit 1 (the same)
 //   set 3: the entity instances (a storage buffer; only `vs_inst` reads it, at `instance_index`)
+//   set 4: (modern tier only, `emu_bindless.wgsl`) the bindless texture and sampler arrays of the entity batches
 // push constants: the current colour, texture coordinates and normal, the flag word, the alpha reference.
 // Positions leave the vertex stage in GL clip space with z remapped to reverse-Z ((w - z) / 2: a nearer fragment is larger); the
 // viewport has a negative height, which flips y back to GL's orientation (build.rs writes the SPIR-V without naga's y flip).
@@ -35,6 +36,8 @@ struct Ub {
     light1_dif: vec4<f32>,
     tg_obj: array<vec4<f32>, 4>,
     tg_eye: array<vec4<f32>, 4>,
+    // the custom fog curve's 16 points (x, y, x, y per vec4), used with FLAG_FOG_CURVE (VK-FOG)
+    fog_curve: array<vec4<f32>, 8>,
 }
 
 struct Pc {
@@ -69,6 +72,8 @@ const FLAG_RESCALE: u32 = 32768u;
 const FLAG_TEXGEN: u32 = 65536u;
 const FLAG_TEXGEN_EYE: u32 = 1048576u;
 const FLAG_SOLID: u32 = 16777216u;
+// bit 25: with fog mode 1 (linear), the fog amount is the custom curve's at distance / end (VK-FOG)
+const FLAG_FOG_CURVE: u32 = 33554432u;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -200,6 +205,10 @@ fn vs_inst(
     @location(1) uv: vec2<f32>,
     @location(3) normal: vec4<f32>,
 ) -> VsOut {
+    return inst_vertex(ii, pos, uv, normal);
+}
+
+fn inst_vertex(ii: u32, pos: vec3<f32>, uv: vec2<f32>, normal: vec4<f32>) -> VsOut {
     let inst = insts[ii];
     var o: VsOut;
     let obj = vec4<f32>(pos, 1.0);
@@ -226,9 +235,31 @@ fn vs_inst(
     return o;
 }
 
+// The custom fog curve (VK-FOG, not vanilla; render-vk/src/fog_curve.rs `Curve::amount` is this loop): the fog amount at x = distance / far,
+// piecewise linear through the 16 packed points (x, y), the last real point repeated after the real ones.
+fn fog_curve_pt(i: u32) -> vec2<f32> {
+    let v = ub.fog_curve[i / 2u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+fn fog_curve_amount(x: f32) -> f32 {
+    var y = fog_curve_pt(0u).y;
+    for (var i = 0u; i < 15u; i = i + 1u) {
+        let a = fog_curve_pt(i);
+        let b = fog_curve_pt(i + 1u);
+        if x >= a.x && b.x > a.x {
+            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+            y = a.y * (1.0 - t) + b.y * t;
+        }
+    }
+    return y;
+}
+
 fn fog_factor(mode: u32, d: f32) -> f32 {
     var f = 1.0;
-    if mode == 1u {
+    if mode == 1u && (pc.flags & FLAG_FOG_CURVE) != 0u {
+        f = 1.0 - fog_curve_amount(d / ub.fog.y);
+    } else if mode == 1u {
         f = (ub.fog.y - d) * ub.fog.w;
     } else if mode == 2u {
         f = exp(-ub.fog.z * d);
@@ -252,6 +283,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var c = in.color;
     c = c * textureSampleLevel(t0, s0, project(in.uv0), 0.0);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
+    return finish(c, in.fog_dist);
+}
+
+// what follows the texture lookups: alpha test, then fog (shared by the bindless entry point of `emu_bindless.wgsl`)
+fn finish(c: vec4<f32>, fog_dist: f32) -> vec4<f32> {
     // alpha test (0: off or GL_ALWAYS)
     let af = (pc.flags >> 3u) & 7u;
     var keep = true;
@@ -273,6 +309,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if !keep {
         discard;
     }
-    let f = fog_factor(pc.flags & 3u, in.fog_dist);
+    let f = fog_factor(pc.flags & 3u, fog_dist);
     return vec4<f32>(mix(ub.fog_color.rgb, c.rgb, f), c.a);
 }

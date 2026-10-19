@@ -404,7 +404,7 @@ fn blending_mixes_with_what_is_there() {
 #[test]
 fn the_colour_mask_keeps_the_channels_it_masks() {
     for static_blend in [false, true] {
-        let Some(rig) = Rig::with(8, 8, EmuOptions { static_blend, profile_every: None }) else { return };
+        let Some(rig) = Rig::with(8, 8, EmuOptions { static_blend, profile_every: None, ..EmuOptions::default() }) else { return };
         let e = &rig.emu;
         rig.begin();
         rig.setup_2d();
@@ -755,6 +755,47 @@ fn fog_linear_exp_and_radial_mix_toward_the_fog_colour() {
     rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
     expect_px(&rig.read(), 32, 32, RED);
     rig.end();
+    rig.finish();
+}
+
+#[test]
+fn the_custom_fog_curve_mode_mixes_by_distance_over_the_end() {
+    let Some(rig) = Rig::new(64, 64) else { return };
+    let e = &rig.emu;
+    let c = render_vk::fog_curve::Curve::new(&[(0.0, 0.0), (0.4, 0.2), (0.6, 0.8), (1.0, 1.0)]).unwrap();
+    render_vk::fog_curve::set(Some(c));
+    rig.begin();
+    setup_3d(&rig);
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    unsafe {
+        e.Enable(gl::FOG);
+        e.Fogfv(gl::FOG_COLOR, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+        e.Fogi(gl::FOG_MODE, render_vk::fog_curve::MODE_CURVE as i32);
+        e.Fogf(gl::FOG_START, 0.0);
+        e.Fogf(gl::FOG_END, 16.0);
+    }
+    // the quad is 10 in front of the eye: x = 10 / 16 = 0.625, amount 0.8125 (linear fog would give 0.625)
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    let k = c.factor(10.0 / 16.0);
+    assert!((k - 0.1875).abs() < 1e-6, "{k}");
+    expect_px(&rig.read(), 32, 32, [(255.0 * k) as u8, 0, (255.0 * (1.0 - k)) as u8, 255]);
+    // the vanilla linear mode on the same state is the plain mix again (the curve flag does not stay)
+    unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Fogi(gl::FOG_MODE, gl::LINEAR as i32);
+    }
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    expect_px(&rig.read(), 32, 32, [96, 0, 159, 255]);
+    // fog off with the curve mode set: the colour as it is
+    unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Fogi(gl::FOG_MODE, render_vk::fog_curve::MODE_CURVE as i32);
+        e.Disable(gl::FOG);
+    }
+    rig.quad(-8.0, -8.0, 8.0, 8.0, -10.0);
+    expect_px(&rig.read(), 32, 32, RED);
+    rig.end();
+    render_vk::fog_curve::set(None);
     rig.finish();
 }
 
@@ -1609,7 +1650,7 @@ fn what_is_still_not_drawn_is_counted_and_ignored() {
 #[test]
 fn many_draws_share_pipelines_and_a_new_blend_makes_a_new_one_only_without_dynamic_blend() {
     for static_blend in [false, true] {
-        let Some(rig) = Rig::with(32, 32, EmuOptions { static_blend, profile_every: Some(1000) }) else { return };
+        let Some(rig) = Rig::with(32, 32, EmuOptions { static_blend, profile_every: Some(1000), ..EmuOptions::default() }) else { return };
         let e = &rig.emu;
         rig.begin();
         rig.setup_2d();
@@ -1743,7 +1784,7 @@ fn read_pixels_pads_rows_to_the_pack_alignment_and_reads_sub_rectangles() {
 
 #[test]
 fn the_profile_charges_calls_and_draws_to_the_tag_in_force() {
-    let Some(rig) = Rig::with(16, 16, EmuOptions { static_blend: false, profile_every: Some(1000) }) else { return };
+    let Some(rig) = Rig::with(16, 16, EmuOptions { static_blend: false, profile_every: Some(1000), ..EmuOptions::default() }) else { return };
     rig.begin();
     rig.setup_2d();
     rig.color([1.0, 1.0, 1.0, 1.0]);

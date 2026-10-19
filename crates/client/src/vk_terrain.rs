@@ -52,6 +52,7 @@ fn fog_of(f: &crate::terrain_sink::FogState) -> Fog {
             FogKind::Off => FogMode::Off,
             FogKind::Linear => FogMode::Linear,
             FogKind::Exp => FogMode::Exp,
+            FogKind::Curve => FogMode::Curve,
         },
         start: f.start,
         end: f.end,
