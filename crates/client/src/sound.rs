@@ -14,6 +14,7 @@
 use mc_jvm::JavaRandom;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
 use std::sync::Mutex;
 
 /// What a voice is: sound effects share the 28 normal channels of paulscode, music and records are streams.
@@ -686,7 +687,22 @@ impl SoundEngine {
     }
 }
 
+#[cfg(not(test))]
 static ENGINE: Mutex<Option<SoundEngine>> = Mutex::new(None);
+// unit tests run in parallel threads: each gets an engine of its own
+#[cfg(test)]
+thread_local! {
+    static ENGINE_TL: std::cell::RefCell<Option<SoundEngine>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_engine(e: SoundEngine) {
+    #[cfg(not(test))]
+    {
+        *ENGINE.lock().unwrap() = Some(e);
+    }
+    #[cfg(test)]
+    ENGINE_TL.with(|c| *c.borrow_mut() = Some(e));
+}
 
 /// Starts the engine (once): the real output when a device opens, else a silent one that still logs.
 pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) {
@@ -714,12 +730,33 @@ pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) 
     e.print_log = std::env::var("MC_SOUND_LOG").is_ok();
     e.sound_volume = options.sound;
     e.music_volume = options.music;
-    *ENGINE.lock().unwrap() = Some(e);
+    set_engine(e);
 }
 
 /// Runs `f` on the engine, if there is one.
 pub fn with<R>(f: impl FnOnce(&mut SoundEngine) -> R) -> Option<R> {
-    ENGINE.lock().unwrap().as_mut().map(f)
+    #[cfg(not(test))]
+    {
+        ENGINE.lock().unwrap().as_mut().map(f)
+    }
+    #[cfg(test)]
+    ENGINE_TL.with(|c| c.borrow_mut().as_mut().map(f))
+}
+
+/// Test support: installs a silent engine that knows `random.click`, on this thread.
+#[cfg(test)]
+pub(crate) fn install_test_engine() {
+    let d = tempfile::tempdir().unwrap().keep();
+    let p = d.join("sound/random/click.ogg");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, b"x").unwrap();
+    set_engine(SoundEngine::scan(&d, Box::new(NullOutput::default()), 1));
+}
+
+/// Test support: how many times `name` was played so far on this thread's engine.
+#[cfg(test)]
+pub(crate) fn test_played(name: &str) -> usize {
+    with(|e| e.log.iter().filter(|p| p.name == name).count()).unwrap_or(0)
 }
 
 /// `SoundEngine.reload` after a resource reload: the packs the files are read through (the topmost first).

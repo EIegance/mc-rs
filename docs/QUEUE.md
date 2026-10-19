@@ -49,7 +49,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
 | VK8 | Terrain sink (GL byte-identical) | S | Sonnet | landed feba722b |
 | VK-F | FPS slider + smooth frame limiter (RTSS-style flat frame times; user 2026-10-19), launcher option, default smooth | S-M | Sonnet | landed 0f511434 (default before_present, user) |
-| VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | running (screens behind Video Settings, fog-curve editor, persistence) |
+| VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | revising (user 2026-10-19: hide 3D Anaglyph + Advanced OpenGL; Rust Graphics where Anaglyph was; FPS slider where Advanced OpenGL was; Render Distance button -> slider: GL 2..16, Vulkan 2..32) |
 | VK4 | (see above) | | | done eafe3724, lands after VK8 |
 | VK5 | Vulkan device + frame loop in the client | M | Sonnet | landed 0f511434 |
 | VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | landed 0f511434 |
@@ -82,7 +82,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | done with VK-RD: extended-view-distance=true -> up to 32 (else clamp 15); max-lod-render-distance 0..80 parsed |
 | SP8 | Ore-vein math tables | S | Haiku | DROPPED: no gain (crowd -0.7 % / busy +0.1 %), branch kept; the cost is World::get_block |
 | SP10 | World::get_block / chunk-section read fast path (10.8 % of crowd, ~5 % busy; per-column slot cache exists, a held chunk ref cannot survive set_block) | M | Sonnet | running |
-| T8 | Vein golden too weak: 17 of 20 VeinFeature mutants survive oracle_features (y0 bound, max_y, by += 2, dxy <= 1.0, dz, metadata): a stronger ore probe (many seeds / ore kinds, full block hashes of veins) | S | Haiku | running |
+| T8 | Vein golden too weak: 17 of 20 VeinFeature mutants survive oracle_features (y0 bound, max_y, by += 2, dxy <= 1.0, dz, metadata): a stronger ore probe (many seeds / ore kinds, full block hashes of veins) | S | Haiku | landed (960 veins pinned; 24/32 mutants killed, 8 equivalent) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

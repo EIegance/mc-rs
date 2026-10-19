@@ -181,6 +181,11 @@ pub enum Event {
     SelfInvisible(bool),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
+    /// `handlePlayerSleep` (17) with action 0: `((PlayerEntity) getEntity(id)).trySleep(x, y, z)` - the entity is the player's own or
+    /// another player the client has.
+    Sleep { id: i32, x: i32, y: i32, z: i32 },
+    /// `handleEntityAnimation` (18) 3: `((PlayerEntity) getEntity(id)).wakeUp(false, false, false)`.
+    WakeUp { id: i32 },
     /// `handleEntityAnimation` (18) 6 / 7: a critical hit's sparks (`EmitterParticle`, "magicCrit" for 7) on the entity.
     Emitter { id: i32, magic: bool },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
@@ -556,8 +561,17 @@ impl Remote {
             18 => {
                 let p: EntityAnimation = raw.parse();
                 self.entities.animation(p.id, p.action);
+                if p.action == 3 {
+                    ev.push(Event::WakeUp { id: p.id });
+                }
                 if p.action == 6 || p.action == 7 {
                     ev.push(Event::Emitter { id: p.id, magic: p.action == 7 });
+                }
+            }
+            17 => {
+                let p: PlayerSleep = raw.parse();
+                if p.action == 0 {
+                    ev.push(Event::Sleep { id: p.id, x: p.x, y: p.y, z: p.z });
                 }
             }
             20 => {
@@ -2275,5 +2289,33 @@ mod tests {
         assert!(moved > 60, "and its pose moves ({moved} ticks)");
         let (_, moved) = squid_draws_between_its_ticks(&mut server, &mut c, pond, 160);
         assert!(moved > 100, "the pond's squid swims ({moved} ticks)");
+    }
+
+    /// The bytes of a packet as the connection hands them on (the id, then the fields).
+    fn raw_of<P: Packet>(p: &P) -> Raw {
+        let mut o = mc_net::Out::new();
+        p.write(&mut o).expect("the packet writes");
+        let mut bytes = vec![p.id()];
+        bytes.extend(o.buf);
+        Raw(bytes)
+    }
+
+    /// `handlePlayerSleep` (17) and `handleEntityAnimation` 3 (P8-3): the packets reach the game as events naming the entity - the own
+    /// player's id included, which is not in the table - and only action 0 of the sleep packet lies a player down.
+    #[test]
+    fn the_sleep_packet_and_the_wake_animation_become_events() {
+        let mut remote = Remote::local(mc_server::integrated::MemoryPipe::new(), "McLocal", settings());
+        let mut world = live_client_world();
+        let mut ev = Vec::new();
+        remote.apply(&raw_of(&PlayerSleep { id: 7, x: 8, y: 64, z: 9, action: 0 }), &mut world, &mut ev);
+        assert!(matches!(ev.as_slice(), [Event::Sleep { id: 7, x: 8, y: 64, z: 9 }]), "{ev:?}");
+        ev.clear();
+        remote.apply(&raw_of(&PlayerSleep { id: 7, x: 8, y: 64, z: 9, action: 1 }), &mut world, &mut ev);
+        assert!(ev.is_empty(), "{ev:?}");
+        remote.apply(&raw_of(&EntityAnimation { id: 7, action: 3 }), &mut world, &mut ev);
+        assert!(matches!(ev.as_slice(), [Event::WakeUp { id: 7 }]), "{ev:?}");
+        ev.clear();
+        remote.apply(&raw_of(&EntityAnimation { id: 7, action: 1 }), &mut world, &mut ev);
+        assert!(ev.is_empty(), "{ev:?}");
     }
 }

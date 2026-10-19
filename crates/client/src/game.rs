@@ -261,8 +261,6 @@ pub struct Game {
     render_counts: crate::debug_info::RenderCounts,
     /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
     use_key_cooldown: i32,
-    /// The body was asleep at the last tick (its view changes when it goes to sleep and wakes: `sleep.rs`).
-    was_sleeping: bool,
     /// `ItemInHandRenderer`: the stack shown in the hand and the equip animation.
     hand: crate::map_render::HandState,
     /// The camera's angles at the start of the tick (`prevYaw`, `prevPitch`) and `InputClientPlayerEntity.easedYaw / easedPitch` with
@@ -485,7 +483,6 @@ impl Game {
             sign_sessions: Vec::new(),
             render_counts: Default::default(),
             use_key_cooldown: 0,
-            was_sleeping: false,
             hand: Default::default(),
             last_yaw: 0.0,
             last_pitch: 0.0,
