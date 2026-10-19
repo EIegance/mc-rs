@@ -11,6 +11,10 @@
 //!   as they do for an emulated part. A batch ends at the first part under another state, and before anything else the emulator records (any
 //!   other draw, a clear, a texture write, a native pass, the end of the frame), so the order of everything drawn is the game's.
 //!
+//! - **Part matrices** ([`mstack`], N1b): the model code's push / translate / rotate / scale / pop around its parts, computed by a native stack
+//!   that starts from the emulator's modelview (read once per region) and gives each part its modelview ([`Emu::entity_draw_at`]), so those
+//!   calls never reach the emulator.
+//!
 //! The batch's state is tracked by the emulator's epoch: [`crate::emu::Emu::run`] counts every command that may change what a draw looks like;
 //! the pure ones (colour, normal, texture coordinates, vertices, modelview transforms and queries: `run_pure`) do not. A part under an unchanged
 //! epoch joins the batch without looking at the state; under a new epoch its [`batch::Prep`] is compared with the batch's and only a difference
@@ -19,6 +23,7 @@
 pub mod batch;
 pub mod instance;
 pub mod mesh;
+pub mod mstack;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,10 +31,11 @@ use std::time::Instant;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use self::batch::{batchable, runs, Prep, PART_INPUTS};
+use self::batch::{batchable, runs_into, Prep, Run, PART_INPUTS};
 use self::instance::{is_affine, Instance, INSTANCE_SIZE};
 use self::mesh::ArenaPlan;
 use crate::emu::glenum as g;
+use crate::emu::matrix::Mat4;
 use crate::emu::pipeline::Prim;
 use crate::emu::rec::VertexSource;
 use crate::emu::ring::Buffer;
@@ -73,6 +79,9 @@ pub struct EntityState {
     /// Per instance of the batch in progress, its mesh; and the instance records (128 bytes each).
     ids: Vec<u32>,
     bytes: Vec<u8>,
+    /// The runs of the batch being recorded (kept between batches: a batch is recorded every few parts, and allocating its runs each time
+    /// cost more than the rest of the recording's CPU work).
+    run_buf: Vec<Run>,
     /// `MC_EMU_ENTITY_BATCH=0`: every part is recorded at once (debugging: the pictures of the batched and the unbatched path must be the same).
     unbatched: bool,
 }
@@ -85,7 +94,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -131,7 +140,9 @@ impl Inner {
 
     /// Draws mesh `mesh` (a handle of [`Inner::entity_register`]) under the current GL state: the modelview as it is, the current colour and
     /// lightmap coordinate. The part joins the batch in progress, or starts one.
-    pub fn entity_draw(&mut self, mesh: u32) {
+    ///
+    /// `at`: the modelview of the part when the caller keeps the matrices itself (N1b: [`mstack`]); the emulator's own is used otherwise.
+    pub fn entity_draw(&mut self, mesh: u32, at: Option<&Mat4>) {
         let m = mesh as usize;
         if m >= self.ent.meshes.len() {
             return;
@@ -150,12 +161,18 @@ impl Inner {
                 return;
             }
         }
-        let affine = is_affine(self.st.modelview.top());
+        let mv = at.copied().unwrap_or_else(|| *self.st.modelview.top());
+        let affine = is_affine(&mv);
         if !affine || !batchable(&self.st) {
             if !affine {
                 self.unsupported("a model part under a modelview that is not affine");
             }
+            // (the plain draw reads the emulator's modelview: it holds the part's for the length of the draw)
+            let saved = at.map(|_| std::mem::replace(self.st.modelview.top_mut(), mv));
             self.draw_part_plain(m);
+            if let Some(saved) = saved {
+                *self.st.modelview.top_mut() = saved;
+            }
             return;
         }
         let epoch = self.epoch;
@@ -171,7 +188,7 @@ impl Inner {
             }
         }
         let st = &self.st;
-        let inst = Instance::new(st.modelview.top(), st.cap(g::LIGHTING), st.color, st.texcoord[1]);
+        let inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
         self.ent.bytes.extend_from_slice(&inst.to_bytes());
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
@@ -239,7 +256,8 @@ impl Inner {
         let set = gpu.inst_set(sl.buffer)?;
         // (the draws' firstInstance counts from the start of the chunk)
         let base = (sl.offset / INSTANCE_SIZE as u64) as u32;
-        let runs = runs(&ent.ids);
+        let mut runs = std::mem::take(&mut ent.run_buf);
+        runs_into(&ent.ids, &mut runs);
         let max_quads = runs.iter().map(|r| ent.meshes[r.mesh as usize].vertices as usize / 4).max().unwrap_or(0);
         gpu.ensure_quads(max_quads, serial)?;
         if !frame.rendering {
@@ -281,6 +299,7 @@ impl Inner {
         let t = prof.totals_mut();
         t.entity_batches += 1;
         t.entity_draws += runs.len() as u64;
+        ent.run_buf = runs;
         Ok(())
     }
 
@@ -338,6 +357,23 @@ impl Emu {
 
     /// Draws a registered mesh under the current GL state. `tag` is the profile tag of the subsystem drawing (`render_gl::emu_tag`).
     pub fn entity_draw(&self, mesh: u32, tag: usize) {
-        self.run_pure(|| tag, |i| i.entity_draw(mesh));
+        self.run_pure(|| tag, |i| i.entity_draw(mesh, None));
+    }
+
+    /// [`Emu::entity_draw`] under the modelview `at` (a part of a native matrix region: the emulator's own modelview is not the part's).
+    pub fn entity_draw_at(&self, mesh: u32, tag: usize, at: &Mat4) {
+        self.run_pure(|| tag, |i| i.entity_draw(mesh, Some(at)));
+    }
+
+    /// Opens a native matrix region: the modelview matrix as the emulator holds it now (the top of the modelview stack), or `None` when the
+    /// model code's matrix calls cannot be taken over - the matrix mode is not the modelview (they would change another stack), or a display
+    /// list is being compiled (they are recorded, not run).
+    pub fn entity_region_begin(&self, tag: usize) -> Option<Mat4> {
+        self.run_pure(|| tag, |i| (i.comp.is_none() && i.st.matrix_mode == g::MODELVIEW).then(|| *i.st.modelview.top()))
+    }
+
+    /// Closes a native matrix region that changed the matrix: the emulator's modelview becomes `m` (what the same calls would have left).
+    pub fn entity_region_end(&self, tag: usize, m: &Mat4) {
+        self.run_pure(|| tag, |i| *i.st.modelview.top_mut() = *m);
     }
 }

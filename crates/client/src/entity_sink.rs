@@ -21,6 +21,93 @@ pub trait EntitySink: Send + Sync {
     fn draw(&self, handle: u32);
 }
 
+/// The matrix calls of the model code that sit around part draws (`ModelPart.render` and the models' own pushes and scales), so that the Vulkan
+/// renderer can compute them natively (N1b). Inside a [`region`] with the native entity sink installed they are the native stack's
+/// (`vk_entity_sink`); otherwise - always, in a build without the `vulkan` feature, with the GL renderer, with `entity_path=emulated` - they
+/// are the GL calls, in the same order with the same arguments.
+///
+/// A region may only contain these calls, part draws and GL state that does not read the modelview (colour, texture, enable ...): any other
+/// call that reads or changes the modelview (a draw, `glLoad*`, `glMatrixMode`, a light position, ...) would see the matrix the region started
+/// from. Every region must leave the matrix stack as balanced as it found it.
+pub mod mx {
+    /// A matrix region; closed when dropped.
+    #[must_use]
+    pub struct Region(#[cfg_attr(not(feature = "vulkan"), allow(dead_code))] bool);
+
+    /// Opens a matrix region (see the module comment). Regions nest.
+    #[inline]
+    pub fn region() -> Region {
+        #[cfg(feature = "vulkan")]
+        {
+            Region(crate::vk_entity_sink::region_begin())
+        }
+        #[cfg(not(feature = "vulkan"))]
+        {
+            Region(false)
+        }
+    }
+
+    impl Drop for Region {
+        #[inline]
+        fn drop(&mut self) {
+            #[cfg(feature = "vulkan")]
+            if self.0 {
+                crate::vk_entity_sink::region_end();
+            }
+        }
+    }
+
+    /// `glPushMatrix`.
+    #[inline]
+    pub fn push() {
+        #[cfg(feature = "vulkan")]
+        if crate::vk_entity_sink::push() {
+            return;
+        }
+        unsafe { render_gl::gl::PushMatrix() };
+    }
+
+    /// `glPopMatrix`.
+    #[inline]
+    pub fn pop() {
+        #[cfg(feature = "vulkan")]
+        if crate::vk_entity_sink::pop() {
+            return;
+        }
+        unsafe { render_gl::gl::PopMatrix() };
+    }
+
+    /// `glTranslatef`.
+    #[inline]
+    pub fn translate(x: f32, y: f32, z: f32) {
+        #[cfg(feature = "vulkan")]
+        if crate::vk_entity_sink::translate(x, y, z) {
+            return;
+        }
+        unsafe { render_gl::gl::Translatef(x, y, z) };
+    }
+
+    /// `glRotatef`.
+    #[inline]
+    pub fn rotate(angle: f32, x: f32, y: f32, z: f32) {
+        #[cfg(feature = "vulkan")]
+        if crate::vk_entity_sink::rotate(angle, x, y, z) {
+            return;
+        }
+        unsafe { render_gl::gl::Rotatef(angle, x, y, z) };
+    }
+
+    /// `glScalef`.
+    #[inline]
+    pub fn scale(x: f32, y: f32, z: f32) {
+        #[cfg(feature = "vulkan")]
+        if crate::vk_entity_sink::scale(x, y, z) {
+            return;
+        }
+        unsafe { render_gl::gl::Scalef(x, y, z) };
+    }
+}
+
 /// Today's path: a display list per part (`ModelPart.compile`), called by `glCallList`.
 pub struct GlEntitySink;
 

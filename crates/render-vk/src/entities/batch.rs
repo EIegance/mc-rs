@@ -74,13 +74,19 @@ pub struct Run {
 /// The runs of a batch whose instance `i` shows mesh `meshes[i]`, in order (the draw order of the parts is kept).
 pub fn runs(meshes: &[u32]) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
+    runs_into(meshes, &mut out);
+    out
+}
+
+/// [`runs`] into a buffer kept by the caller (it is cleared first).
+pub fn runs_into(meshes: &[u32], out: &mut Vec<Run>) {
+    out.clear();
     for (i, &m) in meshes.iter().enumerate() {
         match out.last_mut() {
             Some(r) if r.mesh == m => r.count += 1,
             _ => out.push(Run { mesh: m, first_instance: i as u32, count: 1 }),
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -207,5 +213,17 @@ mod tests {
         let meshes = [5, 5, 6, 5, 5, 5, 7, 7];
         let total: u32 = runs(&meshes).iter().map(|r| r.count).sum();
         assert_eq!(total as usize, meshes.len());
+    }
+
+    #[test]
+    fn a_kept_buffer_holds_the_runs_of_the_last_batch_only() {
+        let mut buf = Vec::new();
+        runs_into(&[1, 1, 2], &mut buf);
+        assert_eq!(buf, runs(&[1, 1, 2]));
+        // the next batch replaces them (nothing of the earlier one is left, and the first instance counts from 0 again)
+        runs_into(&[9], &mut buf);
+        assert_eq!(buf, vec![Run { mesh: 9, first_instance: 0, count: 1 }]);
+        runs_into(&[], &mut buf);
+        assert!(buf.is_empty());
     }
 }

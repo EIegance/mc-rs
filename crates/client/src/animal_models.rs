@@ -6,7 +6,7 @@
 
 use crate::entity_model::{Anim, Part};
 use mc_core::math_helper::{cos, sin};
-use render_gl::gl;
+use crate::entity_sink::mx;
 
 const PI: f32 = std::f32::consts::PI;
 const DEG: f32 = 180.0f32 / std::f32::consts::PI;
@@ -132,38 +132,38 @@ impl Wolf {
 
     /// `WolfModel.render` (`prepare` first, as `LivingEntityRenderer` calls it; then `setupAnimation`).
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.prepare(a);
         self.head.rotation_x = a.pitch / DEG;
         self.head.rotation_y = a.yaw / DEG;
         self.tail.rotation_x = a.bob;
-        unsafe {
-            if a.baby {
-                let s = 2.0f32;
-                gl::PushMatrix();
-                gl::Translatef(0.0, 5.0 * scale, 2.0 * scale);
-                self.head.render_force_transform(scale);
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(1.0 / s, 1.0 / s, 1.0 / s);
-                gl::Translatef(0.0, 24.0 * scale, 0.0);
-                self.body.render(scale);
-                self.back_right.render(scale);
-                self.back_left.render(scale);
-                self.front_right.render(scale);
-                self.front_left.render(scale);
-                self.tail.render_force_transform(scale);
-                self.neck.render(scale);
-                gl::PopMatrix();
-            } else {
-                self.head.render_force_transform(scale);
-                self.body.render(scale);
-                self.back_right.render(scale);
-                self.back_left.render(scale);
-                self.front_right.render(scale);
-                self.front_left.render(scale);
-                self.tail.render_force_transform(scale);
-                self.neck.render(scale);
-            }
+        if a.baby {
+            let s = 2.0f32;
+            mx::push();
+            mx::translate(0.0, 5.0 * scale, 2.0 * scale);
+            self.head.render_force_transform(scale);
+            mx::pop();
+            mx::push();
+            mx::scale(1.0 / s, 1.0 / s, 1.0 / s);
+            mx::translate(0.0, 24.0 * scale, 0.0);
+            self.body.render(scale);
+            self.back_right.render(scale);
+            self.back_left.render(scale);
+            self.front_right.render(scale);
+            self.front_left.render(scale);
+            self.tail.render_force_transform(scale);
+            self.neck.render(scale);
+            mx::pop();
+        } else {
+            self.head.render_force_transform(scale);
+            self.body.render(scale);
+            self.back_right.render(scale);
+            self.back_left.render(scale);
+            self.front_right.render(scale);
+            self.front_left.render(scale);
+            self.tail.render_force_transform(scale);
+            self.neck.render(scale);
         }
     }
 }
@@ -596,6 +596,8 @@ impl Horse {
 
     /// `HorseModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.prepare(a);
         let h = a.horse;
         let var9 = h.htype;
@@ -606,78 +608,76 @@ impl Horse {
         let var14 = var9 == 1 || var9 == 2;
         let var15 = h.size;
         let var16 = h.rider;
-        unsafe {
-            if var12 {
-                self.halster.render(scale);
-                self.saddle_seat.render(scale);
-                self.gullet.render(scale);
-                self.cantle.render(scale);
-                self.left_fender.render(scale);
-                self.left_stirrup.render(scale);
-                self.right_fender.render(scale);
-                self.right_stirrup.render(scale);
-                self.left_snaffle_bit.render(scale);
-                self.right_snaffle_bit.render(scale);
-                if var16 {
-                    self.left_reign.render(scale);
-                    self.right_reign.render(scale);
-                }
+        if var12 {
+            self.halster.render(scale);
+            self.saddle_seat.render(scale);
+            self.gullet.render(scale);
+            self.cantle.render(scale);
+            self.left_fender.render(scale);
+            self.left_stirrup.render(scale);
+            self.right_fender.render(scale);
+            self.right_stirrup.render(scale);
+            self.left_snaffle_bit.render(scale);
+            self.right_snaffle_bit.render(scale);
+            if var16 {
+                self.left_reign.render(scale);
+                self.right_reign.render(scale);
             }
-            if !var11 {
-                gl::PushMatrix();
-                gl::Scalef(var15, 0.5 + var15 * 0.5, var15);
-                gl::Translatef(0.0, 0.95 * (1.0 - var15), 0.0);
-            }
-            self.left_thigh.render(scale);
-            self.back_left_cannon.render(scale);
-            self.back_left_hoof.render(scale);
-            self.right_thigh.render(scale);
-            self.back_right_cannon.render(scale);
-            self.back_right_hoof.render(scale);
-            self.left_forearm.render(scale);
-            self.front_left_cannon.render(scale);
-            self.front_left_hoof.render(scale);
-            self.right_forearm.render(scale);
-            self.front_right_cannon.render(scale);
-            self.front_right_hoof.render(scale);
-            if !var11 {
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(var15, var15, var15);
-                gl::Translatef(0.0, 1.35 * (1.0 - var15), 0.0);
-            }
-            self.main_body.render(scale);
-            self.dock.render(scale);
-            self.tail.render(scale);
-            self.skirt.render(scale);
-            self.neck.render(scale);
-            self.mane.render(scale);
-            if !var11 {
-                gl::PopMatrix();
-                gl::PushMatrix();
-                let var17 = 0.5 + var15 * var15 * 0.5;
-                gl::Scalef(var17, var17, var17);
-                if var10 <= 0.0 {
-                    gl::Translatef(0.0, 1.35 * (1.0 - var15), 0.0);
-                } else {
-                    gl::Translatef(0.0, 0.9 * (1.0 - var15) * var10 + 1.35 * (1.0 - var15) * (1.0 - var10), 0.15 * (1.0 - var15) * var10);
-                }
-            }
-            if var14 {
-                self.mule_ear_left.render(scale);
-                self.mule_ear_right.render(scale);
+        }
+        if !var11 {
+            mx::push();
+            mx::scale(var15, 0.5 + var15 * 0.5, var15);
+            mx::translate(0.0, 0.95 * (1.0 - var15), 0.0);
+        }
+        self.left_thigh.render(scale);
+        self.back_left_cannon.render(scale);
+        self.back_left_hoof.render(scale);
+        self.right_thigh.render(scale);
+        self.back_right_cannon.render(scale);
+        self.back_right_hoof.render(scale);
+        self.left_forearm.render(scale);
+        self.front_left_cannon.render(scale);
+        self.front_left_hoof.render(scale);
+        self.right_forearm.render(scale);
+        self.front_right_cannon.render(scale);
+        self.front_right_hoof.render(scale);
+        if !var11 {
+            mx::pop();
+            mx::push();
+            mx::scale(var15, var15, var15);
+            mx::translate(0.0, 1.35 * (1.0 - var15), 0.0);
+        }
+        self.main_body.render(scale);
+        self.dock.render(scale);
+        self.tail.render(scale);
+        self.skirt.render(scale);
+        self.neck.render(scale);
+        self.mane.render(scale);
+        if !var11 {
+            mx::pop();
+            mx::push();
+            let var17 = 0.5 + var15 * var15 * 0.5;
+            mx::scale(var17, var17, var17);
+            if var10 <= 0.0 {
+                mx::translate(0.0, 1.35 * (1.0 - var15), 0.0);
             } else {
-                self.donkey_left_ear.render(scale);
-                self.donkey_right_ear.render(scale);
+                mx::translate(0.0, 0.9 * (1.0 - var15) * var10 + 1.35 * (1.0 - var15) * (1.0 - var10), 0.15 * (1.0 - var15) * var10);
             }
-            self.head.render(scale);
-            if !var11 {
-                gl::PopMatrix();
-            }
-            if var13 {
-                self.left_donkey_chest.render(scale);
-                self.right_donkey_chest.render(scale);
-            }
+        }
+        if var14 {
+            self.mule_ear_left.render(scale);
+            self.mule_ear_right.render(scale);
+        } else {
+            self.donkey_left_ear.render(scale);
+            self.donkey_right_ear.render(scale);
+        }
+        self.head.render(scale);
+        if !var11 {
+            mx::pop();
+        }
+        if var13 {
+            self.left_donkey_chest.render(scale);
+            self.right_donkey_chest.render(scale);
         }
     }
 }
