@@ -306,6 +306,23 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
                 ui.separator();
                 ui.label("Graphics (Rust client)");
+                ui.horizontal(|ui| {
+                    ui.label("Renderer");
+                    let before = self.settings.graphics.renderer.clone();
+                    egui::ComboBox::from_id_salt("graphics_renderer")
+                        .selected_text(if before == "vulkan" { "Vulkan" } else { "OpenGL (vanilla)" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.settings.graphics.renderer, "gl".to_string(), "OpenGL (vanilla)");
+                            ui.selectable_value(&mut self.settings.graphics.renderer, "vulkan".to_string(), "Vulkan");
+                        })
+                        .response
+                        .on_hover_text("Not vanilla. OpenGL is the original-exact renderer. Vulkan is the performance track's renderer: in this version it only opens a window that clears and presents (the game runs behind it, nothing is drawn yet). It needs a client build with Vulkan and a graphics card that supports Vulkan 1.2; otherwise the client says why in its log and starts OpenGL. Written to rust-graphics.txt (renderer=gl|vulkan). Takes effect at the next start.");
+                    let after = self.settings.graphics.renderer.clone();
+                    if after != before && self.settings.graphics.rod_fix == game::rod_fix_default(&before) {
+                        // (the fishing-line fix defaults per renderer: it follows the choice unless it was set on purpose)
+                        self.settings.graphics.rod_fix = game::rod_fix_default(&after);
+                    }
+                });
                 ui.checkbox(&mut self.settings.graphics.particle_culling, "Particle frustum culling")
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.client_relight, "Client relight (lights the dark patches)")
@@ -364,6 +381,35 @@ impl eframe::App for App {
                         })
                         .response
                         .on_hover_text("Where the smooth limiter waits. Before present (default): right before the buffer swap, so the swaps - what a frame-time graph shows - are evenly spaced, at the cost of input up to one frame older (RTSS's and NVIDIA's place). Before input: at the start of the frame, before the queued mouse and keyboard input is read, so the frame uses the freshest input; the frame starts are even but the swaps follow the drawing time. After present: right after the buffer swap. limiter_point in rust-graphics.txt. Takes effect at the next start.");
+                });
+                ui.collapsing("Particles (not vanilla; 100 % and on = vanilla)", |ui| {
+                    for (i, (_, label)) in game::PARTICLE_AMOUNTS.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(*label);
+                            ui.add(egui::Slider::new(&mut self.settings.graphics.particle_amounts[i], 0..=100).suffix(" %"))
+                                .on_hover_text("Not vanilla: the share of the particles of this group that are kept. A dropped particle is still made, so the game's random numbers and everything else stay vanilla's; it is simply not drawn. Written to rust-graphics.txt (particle_amount_<group>=0..100). Takes effect at the next start.");
+                        });
+                    }
+                    ui.checkbox(&mut self.settings.graphics.potion_particles, "Potion swirls of mobs and witches")
+                        .on_hover_text("Not vanilla: off draws no potion swirls around mobs and witches (potion_particles=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut self.settings.graphics.far_block_particles, "Block-break particles beyond 8 blocks")
+                        .on_hover_text("Not vanilla: off draws no block-break or mining chips farther than 8 blocks from the camera (far_block_particles=on|off). On is vanilla. Takes effect at the next start.");
+                });
+                ui.collapsing("Details (Rust client)", |ui| {
+                    let d = &mut self.settings.graphics.details;
+                    ui.horizontal(|ui| {
+                        ui.label("Fog distance");
+                        ui.add(egui::Slider::new(&mut d.fog_scale_percent, game::FOG_SCALE_PERCENT_RANGE).suffix(" %"))
+                            .on_hover_text("Not vanilla unless 100 %: where the fog starts and ends, as a share of the render distance's own (vanilla: starts at a quarter of it, ends at it). Below 100 the world fades out nearer, above it the fog ends beyond the loaded chunks. The fog in water, lava and under Blindness is not changed. Written to rust-graphics.txt (fog_scale). Takes effect at the next start.");
+                    });
+                    ui.checkbox(&mut d.sky, "Sky").on_hover_text("Off: the sky planes, the dark disc at the horizon and the sunrise glow are not drawn (the fog colour fills the background). Written to rust-graphics.txt (sky=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.stars, "Stars").on_hover_text("Off: the night sky's stars are not drawn (stars=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.sun_moon, "Sun and moon").on_hover_text("Off: the sun and the moon are not drawn (sun_moon=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.clouds, "Clouds").on_hover_text("Off: the clouds are not drawn and their work is skipped, whatever the video option says (clouds=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.animated_textures, "Animated textures").on_hover_text("Off: water, lava, fire, the nether portal, the compass and the clock keep their first frame and are not updated (a small frame-time saver) (animated_textures=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.name_tags, "Name tags").on_hover_text("Off: the names over players and named mobs are not drawn (name_tags=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.beacon_beam, "Beacon beam").on_hover_text("Off: the beam over an active beacon is not drawn (beacon_beam=on|off). Takes effect at the next start.");
+                    ui.checkbox(&mut d.fps_overlay, "FPS counter").on_hover_text("Not vanilla: a small frames-per-second counter at the top left of the screen, in the game's own font; off by default (fps_overlay=on|off). Takes effect at the next start.");
                 });
                 ui.separator();
                 ui.horizontal(|ui| {

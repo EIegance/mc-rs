@@ -1,0 +1,12 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of sunset (its time is the capture's, 12300): the sky planes and the sunrise glow (MC_GFX_SKY=0), the sun (MC_GFX_SUN_MOON=0)
+golden=sunset
+rustonly=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=90
+pitch=-5
+time=12300
+weather=clear
+wait=200

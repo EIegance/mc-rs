@@ -1,0 +1,14 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of anim_blocks7: water, lava, fire and a nether portal at the pinned animation tick 7 (MC_GFX_ANIMATED_TEXTURES=0 keeps frame 0)
+world=anim
+golden=anim_blocks7
+rustonly=1
+seed=1
+time=6000
+weather=clear
+wait=200
+x=17.5
+y=9.0
+z=0.5
+yaw=0
+pitch=25
+anim=7

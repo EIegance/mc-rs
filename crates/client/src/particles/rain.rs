@@ -56,7 +56,9 @@ impl ParticleManager {
                         let own = self.next_own();
                         let mut p = kinds::smoke(Rnd { own: &own, math: &self.math }, px, py, pz, 0.0, 0.0, 0.0, 1.0);
                         p.rand = own;
-                        self.add(p);
+                        if self.admitted("smoke", (px, py, pz)) {
+                            self.add(p);
+                        }
                     } else {
                         seen += 1;
                         if random.next_int_bounded(seen) == 0 {
@@ -67,7 +69,9 @@ impl ParticleManager {
                         let own = self.next_own();
                         let mut p = kinds::rain_splash(Rnd { own: &own, math: &self.math }, px, py, pz);
                         p.rand = own;
-                        self.add(p);
+                        if self.admitted("splash", (px, py, pz)) {
+                            self.add(p);
+                        }
                     }
                 }
             }

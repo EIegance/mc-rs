@@ -6,7 +6,8 @@
 //! one warning on stderr. The options are read once, at the first use (`init_from_args` at start-up).
 //!
 //! Keys (the defaults keep the vanilla look):
-//! - `renderer=gl`: the only renderer there is; anything else warns and falls back to `gl`.
+//! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
+//!   device that meets the baseline, else the client says why and starts `gl` ([`fall_back_to_gl`]). Anything else warns and means `gl`.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -17,12 +18,14 @@
 //!   from the game's own Performance option (Max FPS: none, Balanced: 120, Power saver: 35).
 //! - `frame_limiter=smooth` (default) | `vanilla`: the limiter that holds the limit (`frame_limiter.rs`); `smooth` changes no pixel.
 //! - `limiter_point=before_present` (default) | `before_input` | `after_present`: where the smooth limiter waits.
+//! - `fog_scale=1`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` (VK-D, the "Details" block at
+//!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint};
@@ -50,6 +53,10 @@ pub struct GfxOptions {
     pub frame_limiter: LimiterKind,
     /// `limiter_point` (VK-F).
     pub limiter_point: LimiterPoint,
+    /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
+    pub particles: ParticleOptions,
+    /// The "Details" toggles (VK-D).
+    pub details: Details,
 }
 
 impl Default for GfxOptions {
@@ -62,6 +69,8 @@ impl Default for GfxOptions {
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
+            particles: ParticleOptions::default(),
+            details: Details::default(),
         }
     }
 }
@@ -109,7 +118,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -118,8 +127,10 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut o = GfxOptions::default();
     if let Some(v) = value("renderer") {
         let v = v.trim().to_ascii_lowercase();
-        if v == "gl" {
+        if v == "gl" || (v == "vulkan" && cfg!(feature = "vulkan")) {
             o.renderer = v;
+        } else if v == "vulkan" {
+            warnings.push("renderer 'vulkan' needs a build with the cargo feature vulkan, using gl".to_string());
         } else {
             warnings.push(format!("renderer '{v}' is not available, using gl"));
         }
@@ -145,6 +156,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     resolve_frame_limiter(&value, &mut o, warnings);
+    o.particles = resolve_particles(file, env, warnings);
+    o.details = resolve_details(&value, warnings);
     o
 }
 
@@ -204,6 +217,7 @@ fn seed_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
+    seed_details(&o.details);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -216,7 +230,26 @@ fn install(o: GfxOptions) -> &'static GfxOptions {
 /// Reads the options once, at start-up, from the command line and the environment.
 pub fn init_from_args(args: &[String]) -> &'static GfxOptions {
     let path = path_from(args, std::env::var("MC_GRAPHICS").ok().as_deref());
+    let _ = SOURCE.set(path.clone());
     install(load(path.as_deref()))
+}
+
+/// The options file `init_from_args` read (for [`fall_back_to_gl`]).
+static SOURCE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+
+/// The Vulkan renderer could not start and the client runs on GL: the live values whose default follows the renderer (`rod_fix`) take
+/// the GL defaults, as if the file had said `renderer=gl` (an explicit key of the file or the environment still wins).
+pub fn fall_back_to_gl() {
+    let text = SOURCE.get().cloned().flatten().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    seed_live(&gl_fallback(&text, &|name| std::env::var(name).ok()));
+}
+
+/// The options of the file `text` with `renderer=gl` forced over everything (the environment `env` included).
+fn gl_fallback(text: &str, env: &dyn Fn(&str) -> Option<String>) -> GfxOptions {
+    let mut ignored = Vec::new();
+    let file = parse_file(text, &mut ignored);
+    let env = |name: &str| if name == "MC_GFX_RENDERER" { Some("gl".to_string()) } else { env(name) };
+    resolve(&file, &env, &mut ignored)
 }
 
 /// The options as read at start-up (the file named by `MC_GRAPHICS` if `init_from_args` was not called).
@@ -258,8 +291,236 @@ pub fn set_bool(key: &str, value: bool) -> bool {
             LIVE[i].store(value, Ordering::Relaxed);
             true
         }
+        None => set_detail(key, value),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// VK-D: the "Details" toggles (a separate block; docs/decisions/pending/vk-d-details.md). Client-side drawing only: a switched-off feature
+// is skipped (its work too), no Random stream and no game state depends on any of them. The defaults draw vanilla's frame.
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+/// The Details booleans, in the order of [`DETAIL_LIVE`] and [`Details::flags`]; the second field is the default.
+pub const DETAIL_BOOL_KEYS: [(&str, bool); 8] = [
+    ("sky", true),
+    ("stars", true),
+    ("sun_moon", true),
+    ("clouds", true),
+    ("animated_textures", true),
+    ("name_tags", true),
+    ("beacon_beam", true),
+    ("fps_overlay", false),
+];
+
+/// `fog_scale`: the factor on the fog's start and end (1.0 = vanilla); the accepted range.
+pub const FOG_SCALE_RANGE: (f32, f32) = (0.25, 4.0);
+
+/// The Details options as parsed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    /// `fog_scale`: multiplies the linear fog's start and end (the render-distance fog; the liquid and blindness fogs are the game's, untouched).
+    pub fog_scale: f32,
+    /// The booleans in [`DETAIL_BOOL_KEYS`] order: `sky` (the sky planes, the horizon's dark disc and the sunrise glow), `stars`, `sun_moon`,
+    /// `clouds`, `animated_textures` (off: the water / lava / fire / portal / compass / clock sprites keep frame 0), `name_tags`, `beacon_beam`,
+    /// `fps_overlay` (the small counter, Rust-only).
+    pub flags: [bool; DETAIL_BOOL_KEYS.len()],
+}
+
+// (`fog_scale` is always finite: the parser refuses anything else)
+impl Eq for Details {}
+
+impl Default for Details {
+    fn default() -> Self {
+        let mut flags = [false; DETAIL_BOOL_KEYS.len()];
+        for (f, (_, d)) in flags.iter_mut().zip(DETAIL_BOOL_KEYS) {
+            *f = d;
+        }
+        Self { fog_scale: 1.0, flags }
+    }
+}
+
+/// Whether `key` is one of the Details keys (so the options file does not warn about it).
+fn is_detail_key(key: &str) -> bool {
+    key == "fog_scale" || DETAIL_BOOL_KEYS.iter().any(|(k, _)| *k == key)
+}
+
+/// The Details options from the file / environment values: a bad value warns once and keeps the default.
+fn resolve_details(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> Details {
+    let mut d = Details::default();
+    for (i, (key, default)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+        if let Some(v) = value(key) {
+            match parse_bool(&v) {
+                Some(b) => d.flags[i] = b,
+                None => warnings.push(format!("{key} '{v}' is not on or off, using {}", if *default { "on" } else { "off" })),
+            }
+        }
+    }
+    if let Some(v) = value("fog_scale") {
+        match v.trim().parse::<f32>() {
+            Ok(x) if x.is_finite() => {
+                let (lo, hi) = FOG_SCALE_RANGE;
+                if x < lo || x > hi {
+                    warnings.push(format!("fog_scale '{v}' is outside {lo} to {hi}, using {}", x.clamp(lo, hi)));
+                }
+                d.fog_scale = x.clamp(lo, hi);
+            }
+            _ => warnings.push(format!("fog_scale '{v}' is not a number, using 1")),
+        }
+    }
+    d
+}
+
+/// The live values of the Details booleans (what the render code reads), seeded from the options, changed by [`set_bool`].
+static DETAIL_LIVE: [AtomicBool; DETAIL_BOOL_KEYS.len()] = [
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(true) },
+    const { AtomicBool::new(false) },
+];
+/// The live `fog_scale` (the bits of an `f32`).
+static FOG_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+fn seed_details(d: &Details) {
+    for (live, on) in DETAIL_LIVE.iter().zip(d.flags) {
+        live.store(on, Ordering::Relaxed);
+    }
+    FOG_SCALE_BITS.store(d.fog_scale.to_bits(), Ordering::Relaxed);
+}
+
+fn set_detail(key: &str, value: bool) -> bool {
+    match DETAIL_BOOL_KEYS.iter().position(|(k, _)| *k == key) {
+        Some(i) => {
+            DETAIL_LIVE[i].store(value, Ordering::Relaxed);
+            true
+        }
         None => false,
     }
+}
+
+// ---- VK-P: particle amounts, potion particles, far block particles (not vanilla; the defaults keep every particle) ----
+
+/// The particle groups `particle_amount_<group>` sets, in the order of [`ParticleOptions::amounts`] (the particles' `Group`).
+pub const PARTICLE_GROUPS: [&str; 10] = ["block_break", "explosion", "smoke", "water", "potion", "crit", "portal", "redstone", "flame", "other"];
+
+/// Whether a key belongs to this block: `potion_particles`, `far_block_particles`, `particle_amount_<group>`.
+pub fn is_particle_key(key: &str) -> bool {
+    matches!(key, "potion_particles" | "far_block_particles") || key.strip_prefix("particle_amount_").is_some_and(|g| PARTICLE_GROUPS.contains(&g))
+}
+
+/// The particle options (VK-P). `amounts` are per cent of the particles a group makes: 100 keeps all (vanilla), less drops a share after
+/// they are made (the draws of the making all happen; see `particles/mod.rs`, `admitted`). `potion_particles` off drops the mob and
+/// witch swirls; `far_block_particles` off drops the block chips beyond 8 blocks of the camera.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticleOptions {
+    /// `particle_amount_<group>` in per cent, in the order of [`PARTICLE_GROUPS`].
+    pub amounts: [u8; PARTICLE_GROUPS.len()],
+    /// `potion_particles`.
+    pub potion_particles: bool,
+    /// `far_block_particles`.
+    pub far_block_particles: bool,
+}
+
+impl Default for ParticleOptions {
+    fn default() -> Self {
+        Self { amounts: [100; PARTICLE_GROUPS.len()], potion_particles: true, far_block_particles: true }
+    }
+}
+
+/// A per cent value, 0 to 100 (a trailing `%` is accepted).
+pub fn parse_percent(v: &str) -> Option<u8> {
+    let p: u8 = v.trim().trim_end_matches('%').trim().parse().ok()?;
+    (p <= 100).then_some(p)
+}
+
+/// The particle options of a file's `key=value` map with `env` over it, as [`resolve`] does for the others. A bad value warns and keeps
+/// the default.
+pub fn resolve_particles(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> ParticleOptions {
+    let value = |key: &str| env(&format!("MC_GFX_{}", key.to_ascii_uppercase())).or_else(|| file.get(key).cloned());
+    let mut o = ParticleOptions::default();
+    for (i, group) in PARTICLE_GROUPS.iter().enumerate() {
+        let key = format!("particle_amount_{group}");
+        if let Some(v) = value(&key) {
+            match parse_percent(&v) {
+                Some(p) => o.amounts[i] = p,
+                None => warnings.push(format!("{key} '{v}' is not 0 to 100, using 100")),
+            }
+        }
+    }
+    if let Some(v) = value("potion_particles") {
+        match parse_bool(&v) {
+            Some(b) => o.potion_particles = b,
+            None => warnings.push(format!("potion_particles '{v}' is not on or off, using on")),
+        }
+    }
+    if let Some(v) = value("far_block_particles") {
+        match parse_bool(&v) {
+            Some(b) => o.far_block_particles = b,
+            None => warnings.push(format!("far_block_particles '{v}' is not on or off, using on")),
+        }
+    }
+    o
+}
+
+/// The particle options as read at start-up (the file and the environment; the defaults when neither is given).
+pub fn particle_options() -> ParticleOptions {
+    get().particles.clone()
+}
+
+fn detail(i: usize) -> bool {
+    get();
+    DETAIL_LIVE[i].load(Ordering::Relaxed)
+}
+
+/// `fog_scale`: the factor on the fog's start and end (1.0 = vanilla).
+pub fn fog_scale() -> f32 {
+    get();
+    f32::from_bits(FOG_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+/// The fog distance `distance` (the render distance, or what darkness shortens it to) times `scale`; 1.0 returns it untouched, bit for bit.
+pub fn scaled_fog(distance: f32, scale: f32) -> f32 {
+    if scale == 1.0 {
+        distance
+    } else {
+        distance * scale
+    }
+}
+
+/// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
+pub fn sky() -> bool {
+    detail(0)
+}
+/// The stars are drawn.
+pub fn stars() -> bool {
+    detail(1)
+}
+/// The sun and the moon are drawn.
+pub fn sun_moon() -> bool {
+    detail(2)
+}
+/// The clouds are drawn.
+pub fn clouds() -> bool {
+    detail(3)
+}
+/// The block atlas's animated sprites and the compass and clock tick.
+pub fn animated_textures() -> bool {
+    detail(4)
+}
+/// Name tags are drawn.
+pub fn name_tags() -> bool {
+    detail(5)
+}
+/// The beacon's beam is drawn.
+pub fn beacon_beam() -> bool {
+    detail(6)
+}
+/// The FPS counter is drawn.
+pub fn fps_overlay() -> bool {
+    detail(7)
 }
 
 #[cfg(test)]
@@ -325,10 +586,10 @@ mod tests {
 
     #[test]
     fn an_unknown_key_warns_once_and_changes_nothing() {
-        let (o, w) = options("sky=off\nsky=on\nbogus = 3\nparticle_culling=off", &[]);
+        let (o, w) = options("shadows=off\nshadows=on\nbogus = 3\nparticle_culling=off", &[]);
         assert!(!o.particle_culling);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert!(w[0].contains("'bogus'") && w[1].contains("'sky'"), "{w:?}");
+        assert!(w[0].contains("'bogus'") && w[1].contains("'shadows'"), "{w:?}");
     }
 
     #[test]
@@ -337,8 +598,17 @@ mod tests {
         assert!(o.particle_culling);
         assert_eq!(w.len(), 1);
         let (o, w) = options("renderer=vulkan", &[]);
-        assert_eq!(o.renderer, "gl");
-        assert!(w[0].contains("'vulkan'"), "{w:?}");
+        if cfg!(feature = "vulkan") {
+            // (a build with Vulkan takes the request; the device check happens when the window is made)
+            assert_eq!(o.renderer, "vulkan");
+            assert!(w.is_empty(), "{w:?}");
+            // and the Vulkan renderer's default of rod_fix follows
+            assert!(o.rod_fix);
+        } else {
+            assert_eq!(o.renderer, "gl");
+            assert!(w[0].contains("'vulkan'"), "{w:?}");
+            assert!(!o.rod_fix);
+        }
         let (o, w) = options("renderer=gl", &[("MC_GFX_RENDERER", "metal")]);
         assert_eq!(o.renderer, "gl");
         assert_eq!(w.len(), 1);
@@ -393,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_to_gl_gives_the_gl_defaults_but_keeps_explicit_keys() {
+        // `fall_back_to_gl` resolves the file again with `MC_GFX_RENDERER=gl`
+        let none = |_: &str| None;
+        let o = gl_fallback("renderer=vulkan", &none);
+        assert_eq!(o.renderer, "gl");
+        assert!(!o.rod_fix);
+        assert!(gl_fallback("renderer=vulkan\nrod_fix=on", &none).rod_fix, "an explicit key of the file stays");
+        // the other environment variables still count, and a renderer in the environment does not
+        let env = |name: &str| match name {
+            "MC_GFX_ROD_FIX" => Some("yes".to_string()),
+            "MC_GFX_RENDERER" => Some("vulkan".to_string()),
+            _ => None,
+        };
+        let o = gl_fallback("", &env);
+        assert!(o.rod_fix && o.renderer == "gl");
+        // without a file: the plain defaults
+        assert_eq!(gl_fallback("", &none), GfxOptions::default());
+    }
+
+    #[test]
     fn a_line_without_an_equals_sign_is_reported() {
         let (o, w) = options("particle_culling\n", &[]);
         assert!(o.particle_culling);
@@ -444,5 +734,207 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert!(!rod_fix());
         set_bool("rod_fix", rod);
+        // the Details keys: switchable one by one, they do not share a slot with the others, and the options seed them
+        // (the same test: the live values are shared by the process)
+        let all = || [sky(), stars(), sun_moon(), clouds(), animated_textures(), name_tags(), beacon_beam(), fps_overlay()];
+        let before_details = all();
+        for (i, (key, _)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+            assert!(set_bool(key, !before_details[i]), "{key}");
+            for (j, v) in all().iter().enumerate() {
+                assert_eq!(*v, if j == i { !before_details[j] } else { before_details[j] }, "{key} changed slot {j}");
+            }
+            assert!(set_bool(key, before_details[i]));
+        }
+        assert_eq!((rod_fix(), particle_culling()), (rod, before));
+        let d = Details { flags: [false, false, false, false, false, false, false, true], fog_scale: 0.5 };
+        seed_live(&GfxOptions { details: d, ..GfxOptions::default() });
+        assert_eq!(all(), [false, false, false, false, false, false, false, true]);
+        assert_eq!(fog_scale(), 0.5);
+        seed_live(&GfxOptions::default());
+        assert_eq!(all(), [true, true, true, true, true, true, true, false]);
+        assert_eq!(fog_scale(), 1.0);
+    }
+
+    #[test]
+    fn the_details_default_to_vanilla_and_the_fps_overlay_is_off() {
+        let (o, w) = options("", &[]);
+        assert!(w.is_empty());
+        assert_eq!(o.details, Details::default());
+        assert_eq!(o.details.fog_scale, 1.0);
+        assert_eq!(o.details.flags, [true, true, true, true, true, true, true, false]);
+        assert_eq!(DETAIL_BOOL_KEYS.map(|(k, _)| k), ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"]);
+    }
+
+    #[test]
+    fn a_file_and_the_environment_set_the_details() {
+        let file = "# details\nSky = off\nstars=no\nsun_moon=0\nclouds=false\nanimated_textures=off\nname_tags=off\nbeacon_beam=off\nfps_overlay=on\nfog_scale=0.5\n";
+        let (o, w) = options(file, &[]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
+        assert_eq!(o.details.fog_scale, 0.5);
+        // each key alone moves only its own slot
+        for (i, (key, default)) in DETAIL_BOOL_KEYS.iter().enumerate() {
+            let (o, w) = options(&format!("{key}={}", if *default { "off" } else { "on" }), &[]);
+            assert!(w.is_empty());
+            let mut want = Details::default().flags;
+            want[i] = !default;
+            assert_eq!(o.details.flags, want, "{key}");
+        }
+        // the environment wins over the file
+        let (o, _) = options(file, &[("MC_GFX_SKY", "on"), ("MC_GFX_FPS_OVERLAY", "0"), ("MC_GFX_FOG_SCALE", "2")]);
+        assert!(o.details.flags[0] && !o.details.flags[7]);
+        assert_eq!(o.details.fog_scale, 2.0);
+        // (the other keys are untouched by the details)
+        assert!(o.particle_culling && !o.rod_fix);
+    }
+
+    #[test]
+    fn a_bad_detail_value_warns_once_and_keeps_the_default() {
+        let (o, w) = options("sky=maybe\nfps_overlay=2\nfog_scale=thick\nstars=off", &[]);
+        assert_eq!(o.details.flags, [true, false, true, true, true, true, true, false]);
+        assert_eq!(o.details.fog_scale, 1.0);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w.iter().any(|m| m.contains("sky 'maybe'") && m.contains("using on")));
+        assert!(w.iter().any(|m| m.contains("fps_overlay '2'") && m.contains("using off")));
+        assert!(w.iter().any(|m| m.contains("fog_scale 'thick'")));
+        // infinity and NaN are not scales
+        for bad in ["inf", "NaN", "-inf"] {
+            let (o, w) = options(&format!("fog_scale={bad}"), &[]);
+            assert_eq!((o.details.fog_scale, w.len()), (1.0, 1), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_fog_scale_multiplies_the_distance_and_one_leaves_it_alone() {
+        for d in [5.0f32, 12.5, 32.0, 100.0 * 0.37, 128.0, 256.0, f32::MIN_POSITIVE] {
+            assert_eq!(scaled_fog(d, 1.0).to_bits(), d.to_bits());
+        }
+        assert_eq!(scaled_fog(128.0, 0.5), 64.0);
+        assert_eq!(scaled_fog(128.0, 2.0), 256.0);
+        assert_eq!(scaled_fog(100.0, 0.25), 25.0);
+        // (the multiplication is f32, as the fog's own arithmetic)
+        assert_eq!(scaled_fog(100.0 * 0.37f32, 0.3).to_bits(), (100.0f32 * 0.37 * 0.3).to_bits());
+    }
+
+    #[test]
+    fn fog_scale_is_clamped_to_its_range() {
+        for (text, want, warns) in [("1", 1.0, 0), ("0.25", 0.25, 0), ("4", 4.0, 0), ("4.0", 4.0, 0), ("0.1", 0.25, 1), ("0", 0.25, 1), ("-2", 0.25, 1), ("9", 4.0, 1), (" 1.5 ", 1.5, 0)] {
+            let (o, w) = options(&format!("fog_scale={text}"), &[]);
+            assert_eq!((o.details.fog_scale, w.len()), (want, warns), "{text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod particle_option_tests {
+    use super::*;
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+    }
+
+    fn particles(file: &str, env: &[(&str, &str)]) -> (ParticleOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let o = resolve(&map, &env_of(env), &mut warnings);
+        (o.particles, warnings)
+    }
+
+    #[test]
+    fn the_defaults_keep_every_particle_as_vanilla() {
+        let (p, w) = particles("", &[]);
+        assert_eq!(p, ParticleOptions::default());
+        assert!(p.amounts.iter().all(|&a| a == 100) && p.potion_particles && p.far_block_particles);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(GfxOptions::default().particles, ParticleOptions::default());
+    }
+
+    #[test]
+    fn the_groups_are_ten_distinct_names() {
+        assert_eq!(PARTICLE_GROUPS.len(), 10);
+        let mut names = PARTICLE_GROUPS.to_vec();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), PARTICLE_GROUPS.len());
+        assert_eq!(PARTICLE_GROUPS[2], "smoke");
+        assert_eq!(PARTICLE_GROUPS[9], "other");
+    }
+
+    #[test]
+    fn an_amount_per_group_parses_and_the_others_stay_at_100() {
+        let (p, w) = particles("particle_amount_smoke=50
+particle_amount_block_break = 0 %
+", &[]);
+        assert_eq!(p.amounts[2], 50);
+        assert_eq!(p.amounts[0], 0);
+        assert_eq!(p.amounts[1], 100);
+        assert!(w.is_empty(), "{w:?}");
+        for (text, want) in [("0", 0), ("100", 100), ("7%", 7), (" 33 ", 33)] {
+            assert_eq!(particles(&format!("particle_amount_crit={text}"), &[]).0.amounts[5], want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bad_amount_warns_and_keeps_100() {
+        for bad in ["101", "-1", "half", "", "5.5"] {
+            let (p, w) = particles(&format!("particle_amount_flame={bad}"), &[]);
+            assert_eq!(p.amounts[8], 100, "{bad}");
+            assert_eq!(w.len(), 1, "{bad}: {w:?}");
+            assert!(w[0].contains("particle_amount_flame"), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_group_is_an_unknown_key() {
+        let (p, w) = particles("particle_amount_fire=50", &[]);
+        assert_eq!(p, ParticleOptions::default());
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("'particle_amount_fire'"), "{w:?}");
+    }
+
+    #[test]
+    fn the_two_switches_parse_and_warn_on_a_bad_value() {
+        let (p, w) = particles("potion_particles=off
+far_block_particles=no
+", &[]);
+        assert!(!p.potion_particles && !p.far_block_particles && w.is_empty(), "{w:?}");
+        let (p, w) = particles("potion_particles=maybe", &[]);
+        assert!(p.potion_particles && w.len() == 1, "{w:?}");
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_file_for_the_particle_keys() {
+        let (p, _) = particles("particle_amount_smoke=50", &[("MC_GFX_PARTICLE_AMOUNT_SMOKE", "25")]);
+        assert_eq!(p.amounts[2], 25);
+        let (p, _) = particles("", &[("MC_GFX_FAR_BLOCK_PARTICLES", "off")]);
+        assert!(!p.far_block_particles);
+        // (the other keys do not touch them)
+        let (p, _) = particles("rod_fix=on
+particle_culling=off", &[]);
+        assert_eq!(p, ParticleOptions::default());
+    }
+
+    #[test]
+    fn the_particle_keys_are_known_and_nothing_else_is() {
+        assert!(is_particle_key("potion_particles") && is_particle_key("particle_amount_redstone") && is_particle_key("far_block_particles"));
+        assert!(!is_particle_key("particle_amount_") && !is_particle_key("particle_amount_smoke2") && !is_particle_key("particle_culling"));
+    }
+
+    #[test]
+    fn percents_are_0_to_100() {
+        assert_eq!(parse_percent("0"), Some(0));
+        assert_eq!(parse_percent("100%"), Some(100));
+        assert_eq!(parse_percent("101"), None);
+        assert_eq!(parse_percent("256"), None);
+        assert_eq!(parse_percent("%"), None);
+    }
+
+    #[test]
+    fn the_file_keys_reach_the_client_options() {
+        let o = resolve(&parse_file("particle_amount_portal=10
+potion_particles=off", &mut Vec::new()), &env_of(&[]), &mut Vec::new());
+        assert_eq!(o.particles.amounts[6], 10);
+        assert!(!o.particles.potion_particles);
+        assert_eq!(o.rod_fix, default_rod_fix("gl"));
     }
 }

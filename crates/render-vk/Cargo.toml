@@ -5,12 +5,25 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# The GL stub backend (`gl_stub`): a `render_gl::gl::GlApi` the client registers while the Vulkan renderer runs. It needs render-gl's
+# dispatch layer (feature `vulkan` there), so it is a feature: the crate alone stays free of render-gl.
+gl-stub = ["dep:render-gl"]
+
 [dependencies]
+render-gl = { version = "0.1.0", path = "../render-gl", features = ["vulkan"], optional = true }
+# window surface: the platform's surface extensions and `vkCreate*SurfaceKHR` from winit's raw handles
+ash-window = "0.13.0"
+raw-window-handle = "0.6.2"
 # `loaded`: the Vulkan loader is opened at run time (Entry::load), so a machine without vulkan-1.dll / libvulkan.so gets an Err.
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "debug", "std"] }
 gpu-allocator = { version = "0.28.0", default-features = false, features = ["std", "vulkan"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# examples/vk_window.rs: a scripted window run of the frame loop
+winit = "0.30.13"
 
 [build-dependencies]
 # WGSL -> SPIR-V in build.rs (pure Rust; the shader toolchain verdict is in docs/decisions/pending/vk3-render-vk-skeleton.md)

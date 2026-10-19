@@ -678,6 +678,14 @@ impl Game {
         self.renderer.drop_outside_window(|x, z| chunks.contains_key(&(x, z)));
     }
 
+    /// `TextureAtlas.bindAndTick` of the blocks atlas: every animated sprite ticks and a changed frame is uploaded (nothing with `animated_textures` off).
+    pub fn tick_block_atlas(&mut self, ctx: &mut Ctx) {
+        for (i, frame) in self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture(), crate::gfx_options::animated_textures()) {
+            let s = &self.atlas.sprites[i];
+            ctx.set_block_frame(&s.name, s.width, &s.frames[frame]);
+        }
+    }
+
     pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
         if self.age % PRUNE_TICKS == 0 {
             self.prune_render_window();
@@ -692,10 +700,8 @@ impl Game {
         self.reload_renderers(ctx);
         // `Minecraft.tick`: `if (!paused) textureManager.tick()` - the block atlas's animated sprites
         if !paused && !self.anim_pinned {
-            for (i, frame) in self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture()) {
-                let s = &self.atlas.sprites[i];
-                ctx.set_block_frame(&s.name, s.width, &s.frames[frame]);
-            }
+            // (`animated_textures`, VK-D: off, the sprites keep the frame the atlas was uploaded with - frame 0 - and no tick uploads one)
+            self.tick_block_atlas(ctx);
             self.renderer.atlas_texture().bind();
             // `MC_ATLAS_DUMP=<dir>`: the atlas texture as the GPU holds it after every tick (raw: width, height as u32, RGBA), for checks
             if let Some(dir) = std::env::var("MC_ATLAS_DUMP").ok().filter(|_| self.age < 80) {
@@ -987,7 +993,12 @@ impl Game {
         self.anim_pinned = true;
         self.pin_block_anim = Some(ticks);
         self.render_ticks = ticks;
-        self.renderer.set_atlas(&self.atlas, ticks);
+        // (`animated_textures` off, VK-D: the sprites stay at the frame the atlas was uploaded with, whatever the scene's `anim`)
+        if crate::gfx_options::animated_textures() {
+            self.renderer.set_atlas(&self.atlas, ticks);
+        } else {
+            self.renderer.pin_first_frames(&self.atlas);
+        }
     }
 
     /// `ItemInHandRenderer.tick()` (`GameRenderer.tick`): the equip animation moves `handHeight` towards 1 while the stack in the
@@ -1673,7 +1684,7 @@ impl Game {
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
         crate::frame_log::lap("l_pre");
-        if let Some(anim) = self.pin_block_anim {
+        if let Some(anim) = self.pin_block_anim.filter(|_| crate::gfx_options::animated_textures()) {
             ctx.pin_block_sprites(&self.atlas, anim);
         }
         let far = (256 >> ctx.options.view_distance) as f64;
@@ -2151,6 +2162,8 @@ impl Game {
                     }
                 }
             }
+            // `fog_scale` (VK-D, not vanilla): the render-distance fog starts and ends at a multiple of its distance (1.0 changes nothing)
+            var10 = crate::gfx_options::scaled_fog(var10, crate::gfx_options::fog_scale());
             unsafe {
                 gl::Fogi(gl::FOG_MODE, gl::LINEAR as i32);
                 if mode < 0 {
@@ -2178,7 +2191,8 @@ impl Game {
 
     /// `GameRenderer.renderClouds`: fog on around the cloud layer.
     fn render_clouds(&mut self, ctx: &mut Ctx, cam: (f64, f64, f64), partial: f32) {
-        if !ctx.options.render_clouds {
+        // (`clouds`, VK-D: the Rust launcher's switch skips the whole layer, as the video option "Clouds: OFF" does)
+        if !ctx.options.render_clouds || !crate::gfx_options::clouds() {
             return;
         }
         let env = self.sky_env(partial);
@@ -3168,6 +3182,10 @@ impl Game {
         self.render_player_list(ctx, width);
         if self.debug {
             self.render_f3(ctx, width);
+        } else if crate::gfx_options::fps_overlay() {
+            // `fps_overlay` (VK-D, Rust-only): the frames of the last second at the top left, in the GUI's own font (F3 has them already)
+            let text = ctx.perf.counter_text();
+            crate::gui::draw_string(ctx, &text, 2, 2, 16777215);
         }
         if ctx.perf.overlay {
             let lines = self.overlay_lines(ctx);

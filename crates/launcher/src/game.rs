@@ -235,7 +235,13 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
-            for key in GRAPHICS_KEYS {
+            let details = DetailSettings::default().entries();
+            for key in GRAPHICS_KEYS
+                .into_iter()
+                .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
+                .chain(["potion_particles", "far_block_particles"])
+                .chain(details.iter().map(|(key, _)| *key))
+            {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
             return Ok(cmd);
@@ -459,6 +465,9 @@ pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GraphicsSettings {
+    /// `renderer` (VK5): `gl` (the vanilla-exact OpenGL renderer, default) or `vulkan` (needs a client build with Vulkan and a device that
+    /// meets the baseline; otherwise the client says why and uses GL). Anything else is written as `gl`.
+    pub renderer: String,
     /// `particle_culling`: a particle wholly outside the view is not built. Changes no pixel; on by default.
     pub particle_culling: bool,
     /// `client_relight` (VK-L): draw with light recomputed from the blocks, so the dark patches vanilla leaves after world generation
@@ -474,6 +483,73 @@ pub struct GraphicsSettings {
     pub frame_limiter: FrameLimiter,
     /// `limiter_point` (VK-F): where the smooth limiter waits.
     pub limiter_point: LimiterPoint,
+    /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
+    /// the order of [`PARTICLE_AMOUNTS`].
+    pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
+    /// `potion_particles` (VK-P, not vanilla): off drops the potion swirls of mobs and witches.
+    pub potion_particles: bool,
+    /// `far_block_particles` (VK-P, not vanilla): off drops the block-break chips farther than 8 blocks from the camera.
+    pub far_block_particles: bool,
+    /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
+    pub details: DetailSettings,
+}
+
+/// The Details toggles of the Rust client's graphics (VK-D): what to leave out of the picture, and the fog's reach. The defaults draw vanilla's
+/// frame; `fps_overlay` is the one Rust-only addition (off). The keys are the client's `gfx_options` Details block.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DetailSettings {
+    /// `fog_scale` in percent (100 = vanilla): the render-distance fog starts and ends at this share of its distance.
+    pub fog_scale_percent: u32,
+    /// `sky`: the sky planes, the horizon's dark disc and the sunrise glow.
+    pub sky: bool,
+    /// `stars`.
+    pub stars: bool,
+    /// `sun_moon`.
+    pub sun_moon: bool,
+    /// `clouds`.
+    pub clouds: bool,
+    /// `animated_textures`: off, water, lava, fire, the portal, the compass and the clock keep their first frame.
+    pub animated_textures: bool,
+    /// `name_tags`.
+    pub name_tags: bool,
+    /// `beacon_beam`.
+    pub beacon_beam: bool,
+    /// `fps_overlay`: a small frame-rate counter at the top left (off).
+    pub fps_overlay: bool,
+}
+
+/// The range of the fog slider, in percent (the client's `gfx_options::FOG_SCALE_RANGE` times 100).
+pub const FOG_SCALE_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 25..=400;
+
+/// The `fog_scale` value for a percentage (clamped to the slider's range): `100` -> `1`, `85` -> `0.85`, `250` -> `2.5`.
+pub fn fog_scale_text(percent: u32) -> String {
+    let p = percent.clamp(*FOG_SCALE_PERCENT_RANGE.start(), *FOG_SCALE_PERCENT_RANGE.end());
+    format!("{}.{:02}", p / 100, p % 100).trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+impl Default for DetailSettings {
+    fn default() -> Self {
+        Self { fog_scale_percent: 100, sky: true, stars: true, sun_moon: true, clouds: true, animated_textures: true, name_tags: true, beacon_beam: true, fps_overlay: false }
+    }
+}
+
+impl DetailSettings {
+    /// The `key=value` pairs of the Details keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
+        vec![
+            ("fog_scale", fog_scale_text(self.fog_scale_percent)),
+            ("sky", onoff(self.sky)),
+            ("stars", onoff(self.stars)),
+            ("sun_moon", onoff(self.sun_moon)),
+            ("clouds", onoff(self.clouds)),
+            ("animated_textures", onoff(self.animated_textures)),
+            ("name_tags", onoff(self.name_tags)),
+            ("beacon_beam", onoff(self.beacon_beam)),
+            ("fps_overlay", onoff(self.fps_overlay)),
+        ]
+    }
 }
 
 /// The `frame_limiter` choices.
@@ -527,11 +603,32 @@ pub fn fps_limit_text(limit: u32) -> String {
     n.min(*FPS_LIMIT_RANGE.end()).to_string()
 }
 
-/// The keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each).
+/// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
+/// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
 pub const GRAPHICS_KEYS: [&str; 7] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point"];
 
-/// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
-pub const GRAPHICS_RENDERER: &str = "gl";
+/// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
+/// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
+pub const PARTICLE_AMOUNTS: [(&str, &str); 10] = [
+    ("particle_amount_block_break", "Block break"),
+    ("particle_amount_explosion", "Explosion"),
+    ("particle_amount_smoke", "Smoke"),
+    ("particle_amount_water", "Water and rain splash"),
+    ("particle_amount_potion", "Potion swirl"),
+    ("particle_amount_crit", "Crit"),
+    ("particle_amount_portal", "Portal"),
+    ("particle_amount_redstone", "Redstone dust"),
+    ("particle_amount_flame", "Flame and lava"),
+    ("particle_amount_other", "Other"),
+];
+
+/// The renderers the Rust client knows (`renderer` in the file); the first is the default.
+pub const GRAPHICS_RENDERERS: [&str; 2] = ["gl", "vulkan"];
+
+/// The value written for `renderer`: a known name, else the default.
+pub fn renderer_value(name: &str) -> &'static str {
+    GRAPHICS_RENDERERS.into_iter().find(|r| *r == name).unwrap_or(GRAPHICS_RENDERERS[0])
+}
 
 /// The default of `rod_fix` for a renderer (the client's `gfx_options::default_rod_fix`): off for `gl`, on for `vulkan`.
 pub fn rod_fix_default(renderer: &str) -> bool {
@@ -541,12 +638,17 @@ pub fn rod_fix_default(renderer: &str) -> bool {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
+            renderer: GRAPHICS_RENDERERS[0].to_string(),
             particle_culling: true,
             client_relight: false,
-            rod_fix: rod_fix_default(GRAPHICS_RENDERER),
+            rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]),
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
+            particle_amounts: [100; PARTICLE_AMOUNTS.len()],
+            potion_particles: true,
+            far_block_particles: true,
+            details: DetailSettings::default(),
         }
     }
 }
@@ -556,7 +658,7 @@ impl GraphicsSettings {
     /// when the launcher sets one: absent, the game's Performance option decides).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
         let mut v = vec![
-            ("renderer", GRAPHICS_RENDERER.to_string()),
+            ("renderer", renderer_value(&self.renderer).to_string()),
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
@@ -566,6 +668,10 @@ impl GraphicsSettings {
         }
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
+        v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
+        v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
+        v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
+        v.extend(self.details.entries());
         v
     }
 
@@ -931,6 +1037,31 @@ mod tests {
     }
 
     #[test]
+    fn the_particle_options_default_to_vanilla_and_round_trip() {
+        let d = GraphicsSettings::default();
+        assert!(d.particle_amounts.iter().all(|&p| p == 100) && d.potion_particles && d.far_block_particles);
+        // a launcher.json from before the group has vanilla's amounts; a group missing a key keeps the rest
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!(old.graphics.particle_amounts, [100; 10]);
+        let partial: Settings = serde_json::from_str(r#"{"graphics":{"potion_particles":false}}"#).unwrap();
+        assert!(!partial.graphics.potion_particles && partial.graphics.far_block_particles);
+        assert_eq!(partial.graphics.particle_amounts, [100; 10]);
+        // the amounts, the switches and the file survive a save and a load
+        let mut g = GraphicsSettings::default();
+        g.particle_amounts[2] = 50;
+        g.particle_amounts[0] = 0;
+        g.far_block_particles = false;
+        let s = Settings { graphics: g.clone(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics, g);
+        let text = g.file_text();
+        assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
+        // (the particle keys are followed by the Details keys)
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nfog_scale=1\n"), "{text}");
+        assert_eq!(PARTICLE_AMOUNTS.len(), 10);
+    }
+
+    #[test]
     fn the_rod_fix_is_off_for_gl_on_for_vulkan_and_round_trips() {
         assert!(!rod_fix_default("gl") && rod_fix_default("vulkan"));
         assert!(!GraphicsSettings::default().rod_fix);
@@ -946,12 +1077,30 @@ mod tests {
 
     #[test]
     fn the_graphics_file_lists_every_key() {
-        assert_eq!(
-            GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\nframe_limiter=smooth\nlimiter_point=before_present\n"
-        );
+        let text = GraphicsSettings::default().file_text();
+        assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
+    }
+
+    #[test]
+    fn the_renderer_choice_is_written_and_round_trips() {
+        assert!(GraphicsSettings::default().file_text().starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"));
+        assert!(GraphicsSettings { particle_culling: false, rod_fix: false, ..GraphicsSettings::default() }
+            .file_text()
+            .contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
+        // the renderer choice is written; an unknown name is written as the default
+        let vulkan = GraphicsSettings { renderer: "vulkan".into(), ..GraphicsSettings::default() };
+        assert!(vulkan.file_text().contains("renderer=vulkan\n"), "{}", vulkan.file_text());
+        let odd = GraphicsSettings { renderer: "metal".into(), ..GraphicsSettings::default() };
+        assert!(odd.file_text().contains("renderer=gl\n") && !odd.file_text().contains("metal"));
+        // a launcher.json from before the key has gl, and vulkan survives a save and a load
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.renderer, "gl");
+        let s = Settings { graphics: vulkan.clone(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics.renderer, "vulkan");
     }
 
     #[test]
@@ -966,7 +1115,9 @@ mod tests {
             assert!(text.find("rod_fix").unwrap() < text.find("fps_limit").unwrap() && text.find("fps_limit").unwrap() < text.find("frame_limiter").unwrap());
         }
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, GRAPHICS_KEYS);
+        // the base keys first, then the particle keys (VK-P)
+        assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len());
     }
 
     #[test]
@@ -985,6 +1136,52 @@ mod tests {
         assert!(file.contains("frame_limiter=vanilla\nlimiter_point=after_present\n"), "{file}");
         for (point, want) in [(LimiterPoint::BeforeInput, "limiter_point=before_input\n"), (LimiterPoint::BeforePresent, "limiter_point=before_present\n")] {
             assert!(GraphicsSettings { limiter_point: point, ..GraphicsSettings::default() }.file_text().contains(want), "{want}");
+        }
+    }
+
+    /// VK-D: the Details toggles default to vanilla (and the fps counter off), survive a save and a load, load from an older launcher.json, and
+    /// reach the client's file as `key=value`.
+    #[test]
+    fn the_details_default_to_vanilla_and_round_trip_into_the_file() {
+        let d = DetailSettings::default();
+        assert_eq!((d.fog_scale_percent, d.sky, d.stars, d.sun_moon, d.clouds, d.animated_textures, d.name_tags, d.beacon_beam, d.fps_overlay), (100, true, true, true, true, true, true, true, false));
+        // a launcher.json from before the Details (or with a half-written group) loads with the defaults
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"rod_fix":true}}"#).unwrap();
+        assert_eq!(old.graphics.details, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"details":{"clouds":false}}}"#).unwrap();
+        assert!(!part.graphics.details.clouds && part.graphics.details.sky && part.graphics.details.fog_scale_percent == 100);
+        // every field survives a save and a load, and lands on its own line of the file
+        let all_changed = DetailSettings { fog_scale_percent: 85, sky: false, stars: false, sun_moon: false, clouds: false, animated_textures: false, name_tags: false, beacon_beam: false, fps_overlay: true };
+        let s = Settings { graphics: GraphicsSettings { details: all_changed.clone(), ..GraphicsSettings::default() }, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics.details, all_changed);
+        let text = s.graphics.file_text();
+        for want in ["fog_scale=0.85", "sky=off", "stars=off", "sun_moon=off", "clouds=off", "animated_textures=off", "name_tags=off", "beacon_beam=off", "fps_overlay=on"] {
+            assert!(text.lines().any(|l| l == want), "{want} in {text}");
+        }
+        // one key alone
+        for i in 1..9 {
+            let mut one = DetailSettings::default();
+            match i {
+                1 => one.sky = false,
+                2 => one.stars = false,
+                3 => one.sun_moon = false,
+                4 => one.clouds = false,
+                5 => one.animated_textures = false,
+                6 => one.name_tags = false,
+                7 => one.beacon_beam = false,
+                _ => one.fps_overlay = true,
+            }
+            let diff: Vec<_> = one.entries().into_iter().zip(d.entries()).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+            let want = ["sky", "stars", "sun_moon", "clouds", "animated_textures", "name_tags", "beacon_beam", "fps_overlay"][i - 1];
+            assert_eq!(diff, vec![want], "{i}");
+        }
+    }
+
+    #[test]
+    fn the_fog_scale_text_is_the_factor_to_two_places_clamped() {
+        for (p, want) in [(100, "1"), (85, "0.85"), (50, "0.5"), (25, "0.25"), (250, "2.5"), (400, "4"), (105, "1.05"), (0, "0.25"), (1000, "4")] {
+            assert_eq!(fog_scale_text(p), want, "{p}");
         }
     }
 
@@ -1009,6 +1206,8 @@ mod tests {
             for key in ["MC_GFX_FPS_LIMIT", "MC_GFX_FRAME_LIMITER", "MC_GFX_LIMITER_POINT"] {
                 assert_eq!(env_of(&cmd, key), vec![None], "{key}");
             }
+            assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_AMOUNT_SMOKE"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_FAR_BLOCK_PARTICLES"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }
         let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");

@@ -1,0 +1,12 @@
+# VK-D: a Rust-only look scene (no oracle capture) for the Details toggles; it renders the saved world of night: the moon and the stars straight up (MC_GFX_STARS=0 / MC_GFX_SUN_MOON=0)
+golden=night
+rustonly=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=90
+pitch=-60
+time=18000
+weather=clear
+wait=200

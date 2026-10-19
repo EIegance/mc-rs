@@ -401,6 +401,13 @@ impl WorldRenderer {
         self.atlas_anim = i32::MIN;
     }
 
+    /// A scene with `animated_textures` off: the atlas at the frames the stitcher uploads (a no-op when it already is, so the per-frame pin costs nothing).
+    pub fn pin_first_frames(&mut self, atlas: &Atlas) {
+        if self.atlas_anim != i32::MIN {
+            self.reset_atlas_first_frames(atlas);
+        }
+    }
+
     /// A resource reload (`TextureManager.reload` makes the blocks atlas again from the packs): the new stitch is uploaded as a
     /// fresh start, and the opaque-pixel map the occlusion test reads is made from it. The compiled sections stay until they are
     /// compiled again (`WorldRenderer.reload()`: the caller marks them all).

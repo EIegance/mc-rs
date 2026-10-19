@@ -57,6 +57,18 @@ pub struct Perf {
     pub chunk_updates: u32,
 }
 
+/// `N fps` for the counter: the last whole second's frames, or (before the first second is over) the rate of the last frame.
+pub fn counter_text(fps: u32, last_frame_ms: f32) -> String {
+    let n = if fps > 0 {
+        fps
+    } else if last_frame_ms > 0.0 {
+        (1000.0 / last_frame_ms) as u32
+    } else {
+        0
+    };
+    format!("{n} fps")
+}
+
 /// How many frame times the graph shows.
 const HISTORY: usize = 120;
 
@@ -81,6 +93,12 @@ impl Perf {
             tps: 0,
             chunk_updates: 0,
         }
+    }
+
+    /// The text of the `fps_overlay` counter (VK-D, Rust-only): `N fps`, the frames of the last whole second; during the first second the
+    /// last frame's rate.
+    pub fn counter_text(&self) -> String {
+        counter_text(self.fps, self.last_frame_ms)
     }
 
     /// One client tick (`Minecraft.tick`).
@@ -283,7 +301,15 @@ pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]
 
 #[cfg(test)]
 mod tests {
-    use super::java_fixed;
+    use super::{counter_text, java_fixed};
+
+    #[test]
+    fn the_fps_counter_shows_the_last_second_or_the_last_frames_rate() {
+        assert_eq!(counter_text(144, 5.0), "144 fps");
+        assert_eq!(counter_text(0, 8.0), "125 fps");
+        assert_eq!(counter_text(0, 0.0), "0 fps");
+        assert_eq!(counter_text(1, 1000.0), "1 fps");
+    }
 
     #[test]
     fn java_fixed_rounds_half_up_from_the_shortest_digits() {
