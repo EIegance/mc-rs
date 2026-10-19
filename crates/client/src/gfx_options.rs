@@ -662,6 +662,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn the_fallback_to_gl_gives_the_gl_defaults_but_keeps_explicit_keys() {
         // `fall_back_to_gl` resolves the file again with `MC_GFX_RENDERER=gl`
         let none = |_: &str| None;
