@@ -229,6 +229,18 @@ mod tests {
     }
 
     #[test]
+    fn client_relight_is_off_unless_asked_for_and_has_its_own_switch() {
+        assert!(!options("", &[]).0.client_relight);
+        assert!(options("client_relight=on", &[]).0.client_relight);
+        assert!(!options("client_relight=on", &[("MC_GFX_CLIENT_RELIGHT", "0")]).0.client_relight);
+        assert!(options("", &[("MC_GFX_CLIENT_RELIGHT", "yes")]).0.client_relight);
+        let (o, w) = options("client_relight=sometimes", &[]);
+        assert!(!o.client_relight && w.len() == 1, "{w:?}");
+        // (the file's other keys do not touch it)
+        assert!(!options("particle_culling=off", &[]).0.client_relight);
+    }
+
+    #[test]
     fn the_last_duplicate_wins() {
         assert!(!options("particle_culling=on\nparticle_culling=off", &[]).0.particle_culling);
         assert!(options("particle_culling=off\nparticle_culling=on", &[]).0.particle_culling);
@@ -301,6 +313,11 @@ mod tests {
         assert!(!particle_culling());
         seed_live(&GfxOptions::default());
         assert!(particle_culling());
+        // (the relight's own live value)
+        seed_live(&GfxOptions { client_relight: true, ..GfxOptions::default() });
+        assert!(client_relight() && particle_culling());
+        seed_live(&GfxOptions::default());
+        assert!(!client_relight());
         set_bool("particle_culling", before);
     }
 }

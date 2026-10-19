@@ -31,3 +31,9 @@ to the world's `light_dirty` log. Mesh-ahead workers get a copy of the 3x3 windo
 
 **Evidence.** `oracle_lightorigin`; `relight` unit tests (queue = relaxation = incremental after 480 random changes, chunk orders, tower); `client_light` tests
 (random chunks, real seed-3 terrain through the packet path, block changes, unload, view reads, option off: hooks silent, window copy); `docs/reports/vk-choices/relight.md`.
+
+**Mutants** (`tests/mutants/vk-l.py`, 40, on the Oracle VM with the relight / client_light / gfx / launcher tests): 31 killed, 9 survived; 2 of those killed after
+new tests (client_relight parser and live value), the rest equivalent or benign: `src >= 14` shortcut and `new <= old` (same fixed point), the second
+`set_light(src)` push (the survivor rule re-pushes the cell), `LightChunk::new` at `y == h` (the arrival sets it), `has_sky` in `light()` (`brightness()` returns 0 first), the dirty list
+keeping section 16 / dropping section 15 of the arriving chunk (the game's `notify_chunk` marks the whole chunk; no test chunk reaches y 255). `oracle_lightorigin` was not in the
+mutation run (its golden is on the GCP VM only); it passed there on the final tree before the last test additions.

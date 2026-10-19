@@ -613,6 +613,37 @@ mod tests {
         }
     }
 
+    /// Every cell whose light changed between `before` and `after` (in a chunk `before` had), and the cells beside it (a drawn cell reads its
+    /// neighbours), lie in sections the relight reported.
+    fn assert_marked(before: &LightMap, after: &LightMap, dirty: &[(i32, i32, i32)], what: &str) {
+        let marked: std::collections::HashSet<(i32, i32, i32)> = dirty.iter().copied().collect();
+        let mut changed = 0;
+        for (&(cx, cz), lc) in after.chunks.iter() {
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    for y in 0..256 {
+                        for kind in [Kind::Sky, Kind::Block] {
+                            let (x, z) = ((cx << 4) + lx, (cz << 4) + lz);
+                            let now = lc.get(kind, lx, y, lz);
+                            if before.get(kind, x, y, z).is_none_or(|v| v == now) {
+                                continue;
+                            }
+                            changed += 1;
+                            for (dx, dy, dz) in [(0, 0, 0), (-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
+                                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                                if (0..256).contains(&ny) {
+                                    assert!(marked.contains(&(nx >> 4, ny >> 4, nz >> 4)), "{what}: {kind:?} changed at ({x}, {y}, {z}), section of ({nx}, {ny}, {nz}) not marked");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(dirty.iter().all(|t| (0..16).contains(&t.1)), "{what}: sections 0..16 only");
+        let _ = changed;
+    }
+
     #[test]
     fn chunks_in_any_order_then_block_changes_equal_a_relight_from_scratch() {
         let mut g = Lcg(11);
@@ -636,7 +667,9 @@ mod tests {
                 let id = PALETTE[g.below(PALETTE.len() as u32) as usize];
                 let c = blocks.get_mut(&(x >> 4, z >> 4)).unwrap();
                 put(c, x & 15, y, z & 15, id);
-                m.block_changed(&blocks, x, y, z);
+                let before = m.clone();
+                let dirty = m.block_changed(&blocks, x, y, z);
+                assert_marked(&before, &m, &dirty, &format!("round {round} step {step}"));
                 if step % 8 == 7 {
                     assert_matches(&m, &blocks, -1, -1, 3, &format!("round {round} step {step}"));
                 }
@@ -644,10 +677,14 @@ mod tests {
             assert_matches(&m, &blocks, -1, -1, 3, &format!("round {round} changes"));
             // a chunk sent again with other blocks, then one unloaded
             blocks.insert((0, 0), random_chunk(&mut g, 0, 0));
-            m.chunk_loaded(&blocks, 0, 0);
+            let before = m.clone();
+            let dirty = m.chunk_loaded(&blocks, 0, 0);
+            assert_marked(&before, &m, &dirty, "resent");
             assert_matches(&m, &blocks, -1, -1, 3, &format!("round {round} resent"));
             blocks.remove(&(1, 0));
-            m.chunk_unloaded(&blocks, 1, 0);
+            let before = m.clone();
+            let dirty = m.chunk_unloaded(&blocks, 1, 0);
+            assert_marked(&before, &m, &dirty, "unloaded");
             assert!(!m.has_chunk(1, 0));
             assert_matches(&m, &blocks, -1, -1, 3, &format!("round {round} unloaded"));
         }
@@ -691,6 +728,60 @@ mod tests {
         let mut m5 = m.clone();
         m5.chunks.remove(&(0, 1));
         assert!(!m5.window_matches(&w, 0, 0, 2, 4), "a chunk gone");
+    }
+
+    /// A column whose top block (leaves) is at the top cell of a section, so its height is the next section's floor: the cell above it is a
+    /// source that lights the leaves.
+    #[test]
+    fn a_top_block_at_the_edge_of_a_section_is_lit() {
+        for top in [16, 32, 48] {
+            let mut blocks: ChunkMap<Chunk> = ChunkMap::default();
+            let mut c = Chunk::empty(0, 0);
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    for y in 0..top - 1 {
+                        put(&mut c, lx, y, lz, 1);
+                    }
+                    put(&mut c, lx, top - 1, lz, 18);
+                }
+            }
+            blocks.insert((0, 0), c);
+            let mut m = LightMap::new(true);
+            m.chunk_loaded(&blocks, 0, 0);
+            assert_matches(&m, &blocks, 0, 0, 1, &format!("top {top}"));
+            assert_eq!(m.get(Kind::Sky, 5, top - 1, 5), Some(14), "the leaves at the top of the section are lit from above");
+        }
+    }
+
+    #[test]
+    fn ensure_loaded_loads_what_is_missing_and_only_with_the_option_on() {
+        let mut g = Lcg(21);
+        let mut blocks: ChunkMap<Chunk> = ChunkMap::default();
+        for cx in 0..2 {
+            blocks.insert((cx, 0), random_chunk(&mut g, cx, 0));
+        }
+        let _guard = OPTION.lock().unwrap_or_else(|e| e.into_inner());
+        let before = gfx_options::client_relight();
+        gfx_options::set_bool("client_relight", false);
+        reset(true);
+        ensure_loaded(&blocks, true);
+        assert!(global().read().unwrap().is_empty(), "the option off: nothing is loaded");
+        gfx_options::set_bool("client_relight", true);
+        reset(true);
+        ensure_loaded(&blocks, true);
+        assert!(read().is_some_and(|o| o.has_chunk(0, 0) && o.has_chunk(1, 0) && !o.has_chunk(2, 0)));
+        assert_matches(&read().unwrap(), &blocks, 0, 0, 2, "ensure_loaded");
+        // a chunk it has is left alone (its overlay is not rebuilt), a new one is added
+        let sentinel = global().write().unwrap().chunks.get_mut(&(0, 0)).map(|c| c.set(Kind::Block, 3, 0, 3, 9));
+        assert_eq!(sentinel, Some(true));
+        blocks.insert((2, 0), random_chunk(&mut g, 2, 0));
+        ensure_loaded(&blocks, true);
+        assert_eq!(read().unwrap().get(Kind::Block, 3, 0, 3), Some(9), "an existing chunk is not reloaded");
+        assert!(read().unwrap().has_chunk(2, 0));
+        // a dimension without sky starts the overlay over
+        ensure_loaded(&blocks, false);
+        assert!(!read().unwrap().has_sky && read().unwrap().has_chunk(2, 0));
+        gfx_options::set_bool("client_relight", before);
     }
 
     static OPTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -811,7 +902,15 @@ mod tests {
             let (x, y, z, os, ob, ws, wb) = found.expect("a cell where the overlay and the world differ");
             let view = ChunkMapView::new(client.chunk_map(), true);
             assert_eq!(view.light_color(x, y, z, 0), os << 20 | ob << 4, "the view reads the overlay");
+            // the brightness the neighbour rules read, and a dimension without sky
+            let id = client.chunk(sx, sz).unwrap().get_block(x & 15, y, z & 15);
+            if ![44, 126, 60, 53, 67].contains(&id) {
+                assert_eq!(view.raw_brightness(x, y, z), os.max(ob), "raw brightness is the brighter layer of the overlay");
+            }
             drop(view);
+            let nosky = ChunkMapView::new(client.chunk_map(), false);
+            assert_eq!(nosky.light_color(x, y, z, 0), ob << 4, "no sky light in a dimension without sky");
+            drop(nosky);
             gfx_options::set_bool("client_relight", false);
             let view = ChunkMapView::new(client.chunk_map(), true);
             assert_eq!(view.light_color(x, y, z, 0), ws << 20 | wb << 4, "the view reads the world's light with the option off");

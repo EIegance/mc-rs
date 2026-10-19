@@ -664,6 +664,32 @@ mod tests {
         }
     }
 
+    /// An emitter replaced by a weaker one, a stronger one, and an opaque block: the light it fed is withdrawn and the new one spreads.
+    #[test]
+    fn an_emitter_replaced_by_another_block() {
+        for (first, then) in [(89, 50), (50, 89), (89, 1), (11, 50), (50, 0), (0, 89)] {
+            let mut live = Dense::new(0, 0, 40, 40);
+            for x in 0..40 {
+                for z in 0..40 {
+                    live.set_block(x, 0, z, 1);
+                    live.set_block(x, 12, z, 1);
+                }
+            }
+            live.set_block(20, 5, 20, first);
+            live.set_block(22, 5, 20, 89);
+            live.update_all_heights();
+            live.relight_all();
+            let mut r = Relighter::new();
+            let old_h = live.height(20, 20);
+            live.set_block(20, 5, 20, then);
+            r.block_changed(&mut live, 20, 5, 20, old_h);
+            r.run(&mut live);
+            let mut want = live.clone();
+            want.relight_all();
+            assert_same(&live, &want, &format!("{first} -> {then}"));
+        }
+    }
+
     /// A column built up and dug out again: the big sky-light moves.
     #[test]
     fn a_tower_and_its_removal() {
