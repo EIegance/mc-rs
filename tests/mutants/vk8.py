@@ -1,0 +1,20 @@
+"""Mutants of the VK8 terrain sink (hand-pruned from mutgen: test-module edits dropped, ones targeting the GL display-list code kept for the record - the trace gate covers them)."""
+MUTS = [
+    ('crates/client/src/render_world.rs', '            self.sink.remove_section(key, handle);\n        }\n        self.reload(self.view_distance);', '            // (mutant: deleted)\n        }\n        self.reload(self.view_distance);'),
+    ('crates/client/src/render_world.rs', '            self.sink.remove_section(key, old);', '            // (mutant: deleted)'),
+    ('crates/client/src/render_world.rs', '            draws.push(SectionDraw { handle: list, origin: o, lod: 0 });', '            draws.push(SectionDraw { handle: list, origin: o, lod: 1 });'),
+    ('crates/client/src/render_world.rs', '            self.sink.remove_section(key, handle);\n        }\n        unsafe {', '            // (mutant: deleted)\n        }\n        unsafe {'),
+    ('crates/client/src/render_world.rs', '            if list == 0 {\n                continue;\n            }\n            let o = slot.origin;', '            let o = slot.origin;'),
+    ('crates/client/src/render_world.rs', '            if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {\n                continue;\n            }\n            draws.push', '            if visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {\n                continue;\n            }\n            draws.push'),
+    ('crates/client/src/render_world.rs', '        draws.clear();', '        // (mutant: deleted)'),
+    ('crates/client/src/render_world.rs', '        let count = draws.len() as i32;', '        let count = draws.len() as i32 + 1;'),
+    ('crates/client/src/render_world.rs', 'atlas: self.atlas, sections: &draws', 'atlas: self.atlas, sections: &draws[..draws.len().saturating_sub(1)]'),
+    ('crates/client/src/render_world.rs', '            let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()] });', '            let handle = SectionHandle([0, 0]); let _ = &m;'),
+    ('crates/client/src/terrain_sink.rs', '        match groups.iter_mut().find(|g| g.0 == rx) {', '        match groups.iter_mut().find(|g| g.0 != rx) {'),
+    ('crates/client/src/terrain_sink.rs', '    (origin.0 - (origin.0 & 1023), origin.2 - (origin.2 & 1023))', '    (origin.0 - (origin.0 & 1022), origin.2 - (origin.2 & 1023))'),
+    ('crates/client/src/terrain_sink.rs', '    (origin.0 - (origin.0 & 1023), origin.2 - (origin.2 & 1023))', '    (origin.0 - (origin.0 & 1023), origin.2 - (origin.2 & 511))'),
+    ('crates/client/src/terrain_sink.rs', '            Some(g) => g.1.push(s.handle),', '            Some(g) => g.1.insert(0, s.handle),'),
+    ('crates/client/src/terrain_sink.rs', '            None => groups.push((rx, vec![s.handle])),', '            None => groups.insert(0, (rx, vec![s.handle])),'),
+    ('crates/client/src/terrain_sink.rs', '            if l != 0 {', '            if l != 1 {'),
+    ('crates/client/src/terrain_sink.rs', '                unsafe { gl::DeleteLists(l, 1) };', '                // (mutant: deleted)'),
+]
