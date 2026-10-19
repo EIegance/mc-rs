@@ -459,6 +459,9 @@ pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GraphicsSettings {
+    /// `renderer` (VK5): `gl` (the vanilla-exact OpenGL renderer, default) or `vulkan` (needs a client build with Vulkan and a device that
+    /// meets the baseline; otherwise the client says why and uses GL). Anything else is written as `gl`.
+    pub renderer: String,
     /// `particle_culling`: a particle wholly outside the view is not built. Changes no pixel; on by default.
     pub particle_culling: bool,
     /// `client_relight` (VK-L): draw with light recomputed from the blocks, so the dark patches vanilla leaves after world generation
@@ -469,8 +472,13 @@ pub struct GraphicsSettings {
     pub rod_fix: bool,
 }
 
-/// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
-pub const GRAPHICS_RENDERER: &str = "gl";
+/// The renderers the Rust client knows (`renderer` in the file); the first is the default.
+pub const GRAPHICS_RENDERERS: [&str; 2] = ["gl", "vulkan"];
+
+/// The value written for `renderer`: a known name, else the default.
+pub fn renderer_value(name: &str) -> &'static str {
+    GRAPHICS_RENDERERS.into_iter().find(|r| *r == name).unwrap_or(GRAPHICS_RENDERERS[0])
+}
 
 /// The default of `rod_fix` for a renderer (the client's `gfx_options::default_rod_fix`): off for `gl`, on for `vulkan`.
 pub fn rod_fix_default(renderer: &str) -> bool {
@@ -479,7 +487,7 @@ pub fn rod_fix_default(renderer: &str) -> bool {
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { particle_culling: true, client_relight: false, rod_fix: rod_fix_default(GRAPHICS_RENDERER) }
+        Self { renderer: GRAPHICS_RENDERERS[0].to_string(), particle_culling: true, client_relight: false, rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]) }
     }
 }
 
@@ -487,7 +495,7 @@ impl GraphicsSettings {
     /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("renderer", GRAPHICS_RENDERER.to_string()),
+            ("renderer", renderer_value(&self.renderer).to_string()),
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
@@ -877,6 +885,17 @@ mod tests {
         );
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
+        // the renderer choice is written; an unknown name is written as the default
+        let vulkan = GraphicsSettings { renderer: "vulkan".into(), ..GraphicsSettings::default() };
+        assert!(vulkan.file_text().contains("renderer=vulkan\n"), "{}", vulkan.file_text());
+        let odd = GraphicsSettings { renderer: "metal".into(), ..GraphicsSettings::default() };
+        assert!(odd.file_text().contains("renderer=gl\n") && !odd.file_text().contains("metal"));
+        // a launcher.json from before the key has gl, and vulkan survives a save and a load
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.renderer, "gl");
+        let s = Settings { graphics: vulkan.clone(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.graphics.renderer, "vulkan");
     }
 
     #[test]
