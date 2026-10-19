@@ -29,7 +29,6 @@ MUTS = [
     ('crates/client/src/gfx_rows.rs', '        !self.vulkan_only || vulkan_running', '        !self.vulkan_only && vulkan_running'),
     ('crates/client/src/gfx_rows.rs', 'pub const FPS_NOTCHES: i32 = 27;', 'pub const FPS_NOTCHES: i32 = 28;'),
     ('crates/client/src/gfx_rows.rs', 'pub const FOG_SCALE_PERCENT: (i32, i32, i32) = (25, 400, 5);', 'pub const FOG_SCALE_PERCENT: (i32, i32, i32) = (25, 400, 10);'),
-    ('crates/client/src/gfx_rows.rs', 'Edit::Set((lo + (pos * (hi - lo) as f32).round() as i32).to_string())', 'Edit::Set((lo + 1 + (pos * (hi - lo) as f32).round() as i32).to_string())'),
     ('crates/client/src/gfx_rows.rs', 'if value.as_deref().is_some_and(on) { "off" } else { "on" }.to_string())),', 'if value.as_deref().is_some_and(on) { "on" } else { "off" }.to_string())),'),
     # --- launcher: game.rs (the read-back)
     ('crates/launcher/src/game.rs', '        if !text.starts_with(GAME_MARKER) {', '        if false {'),
@@ -37,4 +36,12 @@ MUTS = [
     ('crates/launcher/src/game.rs', '        v.push(("entity_path", self.entity_path.key().to_string()));', '        // (mutant: deleted)'),
     ('crates/launcher/src/game.rs', 'g.rod_fix = flag("rod_fix").unwrap_or_else(|| rod_fix_default(&g.renderer));', 'g.rod_fix = flag("rod_fix").unwrap_or(false);'),
     ('crates/launcher/src/game.rs', 'pub const GAME_MARKER: &str = "# written by the game";', 'pub const GAME_MARKER: &str = "# written by the gamer";'),
+    # --- VK-UI part 2: the render distance slider and the Video Settings layout
+    ('crates/client/src/gfx_options.rs', '    (0..=3).min_by_key(|&p| ((preset_chunks(p) - chunks).abs(), p)).unwrap_or(0)', '    (0..=3).min_by_key(|&p| ((preset_chunks(p) - chunks).abs(), -p)).unwrap_or(0)'),
+    ('crates/client/src/gfx_options.rs', '    } else if is_preset_chunks(c) {\n        (c, "render_distance_gl", None)', '    } else if !is_preset_chunks(c) {\n        (c, "render_distance_gl", None)'),
+    ('crates/client/src/gfx_options.rs', 'pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 16);', 'pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 17);'),
+    ('crates/client/src/gfx_options.rs', '    preset_chunks(nearest_preset(chunks)) == chunks', '    preset_chunks(nearest_preset(chunks)) <= chunks'),
+    ('crates/client/src/options_screens.rs', '        Slot::Opt(Opt::EnableVsync),\n        Slot::Opt(Opt::ViewBobbing),', '        Slot::Rust,\n        Slot::Opt(Opt::ViewBobbing),'),
+    ('crates/client/src/options.rs', '        self.info().1 || self == Opt::RenderDistance', '        self.info().1'),
+    ('crates/launcher/src/game.rs', '        if let Some(gl) = self.render_distance_gl {', '        if let Some(gl) = self.render_distance_gl.filter(|_| false) {'),
 ]
