@@ -134,6 +134,7 @@ impl World {
                 hit
             }
             Some(Entity::PathMob(m)) => {
+                // (NP3, D: an ocelot's only target goal is `UntamedActiveTargetGoal(ChickenEntity.class)`, and nothing else sets its target)
                 assert!(m.kind == MobKind::Chicken, "an ocelot hurting a {:?} is not ported", m.kind);
                 let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&target) else { unreachable!() };
                 // AnimalEntity.takeDamage: the flee cooldown, out of love
@@ -144,6 +145,7 @@ impl World {
                 self.entity_map.insert(target, Entity::PathMob(m));
                 hit
             }
+            // (NP3, D: as above, the target is a chicken)
             other => panic!("an ocelot hurting {other:?} is not ported"),
         }
     }

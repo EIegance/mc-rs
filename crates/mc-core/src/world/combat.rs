@@ -521,6 +521,9 @@ impl World {
             // CreeperEntity.tryDamage: true, no damage (the explosion is its attack)
             return true;
         }
+        // (NP3, D: the callers are the melee goal of a zombie, a skeleton or a creeper (above) and the old AI's `targetInSight` of a
+        // pigman, an enderman, a blaze, a spider, a cave spider and a silverfish; the other old-AI kinds (slime, ghast, squid, dragon)
+        // never call `tryDamage` here)
         assert!(matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton | MobKind::Spider | MobKind::CaveSpider | MobKind::Silverfish | MobKind::Enderman | MobKind::Blaze), "a {kind:?} attacking is not ported");
         // the ATTACK_DAMAGE attribute: the base plus the modifiers (the held weapon's, Weakness and Strength)
         let mut amount = l.attack_damage_value().expect("a monster has an attack damage") as f32;
@@ -644,6 +647,10 @@ impl World {
                 }
                 hit
             }
+            // (NP3, D: the target is the attack target of a goal (a player, a villager, or the `LivingEntity` that last hurt the mob: a
+            // player or a mob, never a bat, which does not attack) or the old AI's walk target, `source.getAttacker()`: a living
+            // attacker, or a shooterless arrow or fireball (its own attacker), which is removed in the tick it hurt the mob, so
+            // `walkTarget.isAlive()` is false before `targetInSight` can run)
             other => panic!("a monster attacking {other:?} is not ported"),
         };
         // ZombieEntity.tryDamage: `isOnFire()` (the timer or the synced flag; a zombie is never fire-immune)

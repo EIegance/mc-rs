@@ -67,6 +67,8 @@ fn attack_key(name: &str) -> &'static str {
         "explosion.player" => "death.attack.explosion.player",
         "anvil" => "death.attack.anvil",
         "fallingBlock" => "death.attack.fallingBlock",
+        // (NP3, D: the only name `PlayerDamage` has that is not above is "thrown", whose damage is always 0 (a snowball hurts only a
+        // blaze): `takeDamage` returns before the tracker records it, so no death names it)
         _ => panic!("the death message of damage source {name} is not ported"),
     }
 }
@@ -90,6 +92,7 @@ fn fell_accident_key(loc: Option<&'static str>) -> &'static str {
         Some("ladder") => "death.fell.accident.ladder",
         Some("vines") => "death.fell.accident.vines",
         Some("water") => "death.fell.accident.water",
+        // (NP3, D: `next_fall_location` is only ever set to one of these three)
         Some(other) => panic!("the fall location {other} is not ported"),
     }
 }
@@ -157,6 +160,8 @@ impl World {
             Some(Entity::Player(pl)) => intern_name(&self.player_display_name(&pl.name)),
             // a mob that left the world (died, despawned, unloaded): the shooter of an arrow still in flight
             None if self.removed_names.contains_key(&id) => self.removed_names[&id],
+            // (NP3, D: an attacker id is `source.getAttacker()` of a source a player can take, or `setAttacker(LivingEntity)`: a player, a
+            // mob or a bat, above; a shooterless arrow or fireball is its own attacker and is named before this call)
             other => panic!("an attacker of that kind is not ported: {:?}", other.map(|_| "entity")),
         }
     }

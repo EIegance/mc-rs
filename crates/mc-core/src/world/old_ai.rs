@@ -127,6 +127,8 @@ impl World {
                 let _ = l;
                 None
             }
+            // (NP3, D: `old_ai_tick` runs for the kinds with `ai_enabled` false that are not slimes, ghasts or squids: the pigman, the
+            // blaze, the spiders, the silverfish and the enderman, all above)
             other => panic!("the old AI's findTarget of a {other:?} is not ported"),
         }
     }
