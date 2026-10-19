@@ -53,7 +53,7 @@ MUTS = [
     (K, '    if changed {\n        crate::client_light::on_block_changed(world, x, y, z);', '    if !changed {\n        crate::client_light::on_block_changed(world, x, y, z);'),
     (K, '    crate::client_light::on_chunk_loaded(world, cx, cz);\n    Ok(ChunkEvent::Loaded(cx, cz))', '    Ok(ChunkEvent::Loaded(cx, cz))'),
     # --- the option
-    (G, '    LIVE[1].store(o.client_relight, Ordering::Relaxed);', '    LIVE[1].store(false, Ordering::Relaxed);'),
+    (G, '    LIVE[2].store(o.client_relight, Ordering::Relaxed);', '    LIVE[2].store(false, Ordering::Relaxed);'),
     (G, '            Some(b) => o.client_relight = b,', '            Some(b) => o.client_relight = !b,'),
     (L, '("client_relight", if self.client_relight { "on" } else { "off" }.to_string())', '("client_relight", if self.client_relight { "off" } else { "on" }.to_string())'),
 ]

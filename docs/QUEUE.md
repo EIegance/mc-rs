@@ -24,13 +24,30 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## Playtest 8 (2026-10-19, user, last night's build)
+| # | Item | Size | Model | Notes |
+|---|---|---|---|---|
+| P8-1 | Bone meal makes no green sparkle particles (server sends event 2005, client has a handler: find the break) | S | Haiku | running |
+
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
 | VK0 | Plan: revise the item-2 seam spec for the new requirements (perf-first Vulkan, look deviations allowed, LOD-ready, launcher settings), write section 6 slices + first briefs | M | Opus | landed 75ecf85c (plan: doc section 6; emulator = bootstrap N1-N6; modern tier M0-M4 only; Q1-Q4 answered) |
-| VK1 | Graphics options file + particle frustum culling (brief: doc 6.5) | S-M | Sonnet | running |
-| VK2 | GL call trace (= S0) | S-M | Sonnet | running |
-| VK3 | render-vk skeleton (headless) + vk_info on the PC | S-M | Sonnet | next window |
+| VK1 | Graphics options file + particle frustum culling (brief: doc 6.5) | S-M | Sonnet | landed 7486adb2 (culling pixel-identical; part_storm 0.53 -> 0.50 ms) |
+| VK2 | GL call trace (= S0) | S-M | Sonnet | landed 2747047e (GLTRACE OK 40/40 on GCP llvmpipe) |
+| VK3 | render-vk skeleton (headless) + vk_info on the PC | S-M | Sonnet | landed 2747047e (render-vk headless, 0 validation errors; PC RTX 4060 Ti: all M0-M4 paths present) |
+| VK-L | Light origin probe (server vs client) + client relight option (both renderers, off) | M | Sonnet | done b2c2e006, to land: origin SERVER-side (original stores / sends wrong light: 16k block-light cells in lava lakes / caves, ~20k sky cells in early chunk packets never resent; port identical) |
+| VK-R | Fishing-line fix (rod_fix: off GL, on Vulkan) | S | Sonnet | landed 0972f868 (user: off GL, on Vulkan) |
+| VK4 | GL dispatch layer (GlApi, feature vulkan, ForwardApi) | M | Sonnet | running |
+| VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
+| VK8 | Terrain sink (GL byte-identical) | S | Sonnet | landed feba722b |
+| VK-F | FPS slider + smooth frame limiter (RTSS-style flat frame times; user 2026-10-19), launcher option, default smooth | S-M | Sonnet | running |
+| VK-UI | In-game settings for the track, at least one level deeper than Video Settings (user 2026-10-19) | M | Sonnet | after the Vulkan core (VK7) + VK-F |
+| VK4 | (see above) | | | done eafe3724, lands after VK8 |
+| VK5 | Vulkan device + frame loop in the client | M | Sonnet | running (from the VK4 branch) |
+| VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | running |
+| VK-L2 | Client relight off the main thread (a chunk arrival costs ~3.6 ms: a 100-chunk burst hitches ~0.36 s); light from beyond the loaded edge | S-M | Sonnet | after VK-L lands |
+| SL | Server light-engine MOD (Starlight-style; fixes the stored / sent light: VK-L found the bug is server-side). A mod, off by default (changes spawning / grass / snow) | M | Sonnet | after item 3 M2 (mod runtime) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
@@ -39,6 +56,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | T2 | G2 slice: the actor leaves (pearl / TNT igniter / score credit / trade / horse / cart menus after the owner quits or dies; docs/COVERAGE_GAPS2.md T2) | M | Sonnet | landed 2bff545a |
 | T3 | G2 slice: the loaded edge (view distance 3/5/6/8, maps / mobs / fluids / projectiles at the chunk border; docs/COVERAGE_GAPS2.md T3) | M-L | Sonnet | landed 14bec0ab (horses never despawn; edge probes identical) |
 | P7-7 | Achievement hint `%1$s` (openInventory key name) | S | Haiku | landed 14bec0ab |
+| T6 | G2 slice: free-running dragon / endermen / biome AI | M | Sonnet | landed 2747047e (all identical, no port change) |
 | P7-1 | Creative nether portal still NOT instant (P6-9 found the original's oracle arrives at tick 17 and called it vanilla) - compare side by side with the original CLIENT live (client-side portal timer from Q8 `portal_tick`, the server's `getMaxInPortalTime` for creative, cooldown after arrival) | S | Sonnet | running 13ee4fc9: NARROWED (user 21:10): only the no-Downloading-terrain option (default on) + Respawn flush; portal timing set aside |
 | P7-2 | Hard POP when a sound is cut off (minecart rolling sound stops as the cart leaves the track); vanilla just ends. Mixer needs vanilla's stop behaviour (paulscode / OpenAL: `MovingSoundMinecart` volume -> 0 then stop; source stop without a click: ramp / end at a zero crossing / OpenAL's own smoothing) | S-M | Sonnet | landed bc52bef3 (mixer gain ramps 20 ms; screens pending) |
 | P7-3 | Eating / drinking sounds layered (heard several times at once): likely the eater gets its own sound twice (vanilla `EntityPlayer.playSound` -> `playSoundToNearExcept(this, ...)`: the server must NOT send the eater its own eat / drink sound; the client plays it locally) | S | Sonnet | landed bc52bef3 (client ticked the use twice; server routing was vanilla) |

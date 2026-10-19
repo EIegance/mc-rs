@@ -2481,6 +2481,16 @@ impl Game {
         let falling = |id: i32, meta: i32, x: i32, y: i32, z: i32| {
             crate::block_renderer::BlockRenderer::new(&cells, &self.atlas, &self.colors, self.fancy, self.ao).render_falling_block(id, meta, x, y, z);
         };
+        // `rod_fix` (not vanilla): the first person line leaves the tip of the rod in the hand (the models report their own)
+        if crate::rod_fix::enabled() {
+            let local = if self.remote.is_none() && self.world.is_none() { Some(0u64) } else { self.remote.as_ref().and_then(|r| r.net.entities.own_id).map(|id| id as u64) };
+            if let Some(id) = local {
+                let (fov, hand_fov) = (self.camera_fov(ctx, cam, partial, true), self.camera_fov(ctx, cam, partial, false));
+                if let Some(eye) = self.first_person_rod_tip(ctx, partial, fov, hand_fov) {
+                    crate::rod_fix::set_tip(id, eye);
+                }
+            }
+        }
         let billboard = self.billboard_angles(partial);
         let target = self.name_target(cam, partial);
         let view = crate::entity_render::View {

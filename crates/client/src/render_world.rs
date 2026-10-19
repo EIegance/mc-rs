@@ -11,6 +11,7 @@ use crate::block_render_table as table;
 use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;
+use crate::terrain_sink::{GlTerrainSink, PassDraw, SectionDraw, SectionHandle, SectionUpload, TerrainSink};
 use render_gl::{gl, Image, TessBuffer, Texture};
 // (position hashing: the sections are looked up in the sorted slot order; only Drop iterates them)
 use mc_core::pos_hash::PosMap as HashMap;
@@ -245,29 +246,6 @@ pub fn compile_all(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, atlas: &Atlas, c
     compile_chunks(chunks, atlas, colors, fancy, ao, has_sky, &keys).into_iter().filter_map(|(_, c)| c).collect()
 }
 
-/// A section's display lists (0: none).
-struct Lists([u32; 2]);
-
-/// `RenderChunk.compile`'s `glNewList` .. `glEndList` for one layer.
-fn make_list(key: (i32, i32, i32), buf: &TessBuffer) -> u32 {
-    let (ox, oy, oz) = (key.0 * 16, key.1 * 16, key.2 * 16);
-    unsafe {
-        let id = gl::GenLists(1);
-        gl::NewList(id, gl::COMPILE);
-        gl::PushMatrix();
-        // RenderChunk.glTranslate: renderOffset = (x & 1023, y, z & 1023)
-        gl::Translatef((ox & 1023) as f32, oy as f32, (oz & 1023) as f32);
-        let s = 1.000001f32;
-        gl::Translatef(-8.0, -8.0, -8.0);
-        gl::Scalef(s, s, s);
-        gl::Translatef(8.0, 8.0, 8.0);
-        buf.draw();
-        gl::PopMatrix();
-        gl::EndList();
-        id
-    }
-}
-
 /// One slot of the render chunk window (`WorldRenderer.chunks`).
 struct Slot {
     origin: (i32, i32, i32),
@@ -281,7 +259,11 @@ struct Slot {
 pub struct WorldRenderer {
     atlas: Texture,
     atlas_anim: i32,
-    sections: HashMap<(i32, i32, i32), Lists>,
+    sections: HashMap<(i32, i32, i32), SectionHandle>,
+    /// Where the compiled sections live and are drawn from (slice VK8): the display lists (`GlTerrainSink`).
+    sink: Box<dyn TerrainSink>,
+    /// The visible sections of the pass being made (kept between frames to spare the allocation).
+    pass_scratch: Vec<SectionDraw>,
     view_distance: i32,
     count_x: i32,
     count_z: i32,
@@ -316,10 +298,17 @@ pub fn chunk_count(view_distance: i32) -> i32 {
 impl WorldRenderer {
     /// Uploads the atlas (at animation tick `anim`) and compiles the given sections' lists.
     pub fn new(atlas: &Atlas, anim: i32, view_distance: i32, meshes: &[CompiledChunk]) -> Self {
+        Self::with_sink(atlas, anim, view_distance, meshes, Box::<GlTerrainSink>::default())
+    }
+
+    /// `new` with the terrain drawn through another sink (slice VK8).
+    pub fn with_sink(atlas: &Atlas, anim: i32, view_distance: i32, meshes: &[CompiledChunk], sink: Box<dyn TerrainSink>) -> Self {
         let mut r = Self {
             atlas: atlas.upload(anim),
             atlas_anim: anim,
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
+            sink,
+            pass_scratch: Vec::new(),
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -388,12 +377,8 @@ impl WorldRenderer {
     /// the old world is dropped (its display lists freed), the window and the sort start over.
     pub fn clear_world(&mut self) {
         self.occ.clear();
-        for (_, lists) in self.sections.drain() {
-            for l in lists.0 {
-                if l != 0 {
-                    unsafe { gl::DeleteLists(l, 1) };
-                }
-            }
+        for (key, handle) in self.sections.drain() {
+            self.sink.remove_section(key, handle);
         }
         self.reload(self.view_distance);
     }
@@ -478,20 +463,11 @@ impl WorldRenderer {
             }
         }
         if let Some(old) = self.sections.remove(&key) {
-            for l in old.0 {
-                if l != 0 {
-                    unsafe { gl::DeleteLists(l, 1) };
-                }
-            }
+            self.sink.remove_section(key, old);
         }
         if let Some(m) = mesh {
-            let mut lists = [0u32; 2];
-            for (l, buf) in m.layers.iter().enumerate() {
-                if let Some(b) = buf {
-                    lists[l] = make_list(key, b);
-                }
-            }
-            self.sections.insert(key, Lists(lists));
+            let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()] });
+            self.sections.insert(key, handle);
         }
         // (the slot that holds this section now, if the window holds its column)
         if self.count_x > 0 && (0..16).contains(&key.1) {
@@ -610,9 +586,9 @@ impl WorldRenderer {
             self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32);
             self.sort_by_distance(pos);
         }
-        // the chunks of this layer in sorted order, grouped by render origin (the four ChunkRenderers)
-        let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();
-        let mut count = 0;
+        // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
+        let mut draws = std::mem::take(&mut self.pass_scratch);
+        draws.clear();
         for &s in &self.sorted {
             let slot = &self.slots[s];
             let list = slot.lists[pass];
@@ -624,22 +600,11 @@ impl WorldRenderer {
             if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                 continue;
             }
-            count += 1;
-            let rx = (o.0 - (o.0 & 1023), o.2 - (o.2 & 1023));
-            match groups.iter_mut().find(|g| g.0 == rx) {
-                Some(g) => g.1.push(list),
-                None => groups.push((rx, vec![list])),
-            }
+            draws.push(SectionDraw { handle: list, origin: o, lod: 0 });
         }
-        self.atlas_bind();
-        for ((rx, rz), lists) in groups {
-            unsafe {
-                gl::PushMatrix();
-                gl::Translatef((rx as f64 - cam.0) as f32, (0.0 - cam.1) as f32, (rz as f64 - cam.2) as f32);
-                gl::CallLists(lists.len() as i32, gl::UNSIGNED_INT, lists.as_ptr() as *const _);
-                gl::PopMatrix();
-            }
-        }
+        self.sink.draw_pass(&PassDraw { layer: pass, cam, atlas: self.atlas, sections: &draws });
+        let count = draws.len() as i32;
+        self.pass_scratch = draws;
         count
     }
 
@@ -683,10 +648,6 @@ impl WorldRenderer {
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
         (0..16).any(|y| self.slots[((z * 16 + y) * self.count_x + x) as usize].lists != [0; 2])
     }
-
-    fn atlas_bind(&self) {
-        self.atlas.bind();
-    }
 }
 
 impl crate::occlusion::Source for WorldRenderer {
@@ -706,14 +667,10 @@ impl crate::occlusion::Source for WorldRenderer {
 
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
+        for (key, handle) in self.sections.drain() {
+            self.sink.remove_section(key, handle);
+        }
         unsafe {
-            for l in self.sections.values() {
-                for &id in &l.0 {
-                    if id != 0 {
-                        gl::DeleteLists(id, 1);
-                    }
-                }
-            }
             gl::DeleteTextures(1, &self.atlas.0);
         }
     }
@@ -804,13 +761,41 @@ pub fn draw_outline(bounds: [f64; 6], cam: (f64, f64, f64)) {
 mod tests {
     use super::*;
 
-    /// A renderer without a GL context: no display list is ever made (every `Lists` holds the name 0, which is never deleted), and the
-    /// atlas texture is not deleted (the value is forgotten, not dropped).
+    /// What a recording sink saw.
+    #[derive(Debug, PartialEq)]
+    enum Ev {
+        Remove((i32, i32, i32), [u32; 2]),
+        Draw(usize, Vec<(u32, (i32, i32, i32))>),
+    }
+
+    #[derive(Clone, Default)]
+    struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Ev>>>);
+
+    impl TerrainSink for Rec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!("a TessBuffer needs a GL context; the tests insert handles directly")
+        }
+        fn remove_section(&mut self, key: (i32, i32, i32), handle: SectionHandle) {
+            self.0.borrow_mut().push(Ev::Remove(key, handle.0));
+        }
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            self.0.borrow_mut().push(Ev::Draw(pass.layer, pass.sections.iter().map(|s| (s.handle, s.origin)).collect()));
+        }
+    }
+
+    /// A renderer without a GL context: the sink records instead of making display lists, and the atlas texture is not deleted
+    /// (the value is forgotten, not dropped).
     fn headless(view_distance: i32) -> std::mem::ManuallyDrop<WorldRenderer> {
+        headless_with(view_distance, Box::<Rec>::default())
+    }
+
+    fn headless_with(view_distance: i32, sink: Box<dyn TerrainSink>) -> std::mem::ManuallyDrop<WorldRenderer> {
         let mut r = WorldRenderer {
             atlas: Texture(0),
             atlas_anim: 0,
             sections: HashMap::default(),
+            sink,
+            pass_scratch: Vec::new(),
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -825,6 +810,50 @@ mod tests {
         };
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)
+    }
+
+    #[test]
+    fn replace_removes_the_old_handles_before_the_new_upload_and_the_pass_draws_the_visible_sorted_sections() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        for key in [(0, 4, 0), (3, 4, 0), (1, 4, 0)] {
+            r.sections.insert(key, SectionHandle([7, 0]));
+        }
+        r.replace((1, 4, 0), None);
+        r.sections.insert((0, 4, 0), SectionHandle([7, 9]));
+        r.sections.insert((3, 4, 0), SectionHandle([7, 0]));
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        assert_eq!(rec.0.borrow().as_slice(), &[Ev::Remove((1, 4, 0), [7, 0])]);
+        rec.0.borrow_mut().clear();
+        // a pass walks `sorted` (nearest first), skips the invisible and the empty layer, and counts what it handed over
+        let n0 = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|k| k != (3, 4, 0));
+        let n1 = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 1, &|_| true);
+        assert_eq!((n0, n1), (1, 1));
+        assert_eq!(
+            rec.0.borrow().as_slice(),
+            &[Ev::Draw(0, vec![(7, (0, 64, 0))]), Ev::Draw(1, vec![(9, (0, 64, 0))])],
+            "layer 0: the invisible (3, 4, 0) is left out; layer 1: only (0, 4, 0) has a translucent handle"
+        );
+        rec.0.borrow_mut().clear();
+        // a pass with nothing to draw still reaches the sink (the atlas is bound)
+        assert_eq!(r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| false), 0);
+        assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
+    }
+
+    #[test]
+    fn clear_world_hands_every_handle_back() {
+        let rec = Rec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        r.sections.insert((5, 1, 5), SectionHandle([3, 4]));
+        r.sections.insert((6, 1, 5), SectionHandle([0, 4]));
+        r.clear_world();
+        let mut ev: Vec<_> = rec.0.borrow_mut().drain(..).map(|e| format!("{e:?}")).collect();
+        ev.sort();
+        assert_eq!(ev, vec!["Remove((5, 1, 5), [3, 4])", "Remove((6, 1, 5), [0, 4])"]);
+        assert!(r.sections.is_empty());
     }
 
     #[test]
@@ -856,7 +885,7 @@ mod tests {
             r.sort_chunks(8, 70, 8);
             // (the first sort moves slots from their first origins)
             r.take_recycled();
-            r.sections.insert((200, 4, 0), Lists([0, 0]));
+            r.sections.insert((200, 4, 0), SectionHandle([0, 0]));
             r.sort_chunks(3208, 70, 8);
             let recycled = r.take_recycled();
             if live {
@@ -875,7 +904,7 @@ mod tests {
         let mut r = headless(0);
         r.sort_chunks(8, 70, 8);
         for key in [(0, 4, 0), (1, 0, 1), (200, 4, 200), (201, 4, 200), (-200, 1, 7)] {
-            r.sections.insert(key, Lists([0, 0]));
+            r.sections.insert(key, SectionHandle([0, 0]));
         }
         // (201, 200) is loaded still (a small render distance leaves loaded chunks outside the window)
         let dropped = r.drop_outside_window(|x, z| (x, z) == (201, 200));

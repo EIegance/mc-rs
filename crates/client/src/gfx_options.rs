@@ -8,6 +8,8 @@
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl`: the only renderer there is; anything else warns and falls back to `gl`.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
+//! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
+//!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
 //! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //!
@@ -19,10 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
-pub const BOOL_KEYS: [(&str, bool); 2] = [("particle_culling", true), ("client_relight", false)];
+pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 3] = ["renderer", "particle_culling", "client_relight"];
+const KNOWN_KEYS: [&str; 4] = ["renderer", "particle_culling", "rod_fix", "client_relight"];
 
 /// The parsed options, as read at start-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,18 +33,25 @@ pub struct GfxOptions {
     pub renderer: String,
     /// `particle_culling`.
     pub particle_culling: bool,
+    /// `rod_fix` (the default follows `renderer`).
+    pub rod_fix: bool,
     /// `client_relight`.
     pub client_relight: bool,
 }
 
 impl Default for GfxOptions {
     fn default() -> Self {
-        Self { renderer: "gl".into(), particle_culling: true, client_relight: false }
+        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl"), client_relight: false }
     }
 }
 
+/// The default of `rod_fix` for a renderer: off in the vanilla-exact GL renderer, on in the Vulkan one (decision Q2 of the track).
+pub fn default_rod_fix(renderer: &str) -> bool {
+    renderer == "vulkan"
+}
+
 /// The live values of the boolean keys (what the render code reads); seeded from the parsed options, changed by [`set_bool`].
-static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }; BOOL_KEYS.len()];
+static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }, const { AtomicBool::new(false) }, const { AtomicBool::new(false) }];
 static OPTIONS: OnceLock<GfxOptions> = OnceLock::new();
 
 /// A boolean value: `on` / `off`, `true` / `false`, `1` / `0`, `yes` / `no`, any case.
@@ -100,6 +109,14 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("particle_culling '{v}' is not on or off, using on")),
         }
     }
+    // (the default of `rod_fix` follows the renderer chosen above)
+    o.rod_fix = default_rod_fix(&o.renderer);
+    if let Some(v) = value("rod_fix") {
+        match parse_bool(&v) {
+            Some(b) => o.rod_fix = b,
+            None => warnings.push(format!("rod_fix '{v}' is not on or off, using {}", if o.rod_fix { "on" } else { "off" })),
+        }
+    }
     if let Some(v) = value("client_relight") {
         match parse_bool(&v) {
             Some(b) => o.client_relight = b,
@@ -141,7 +158,8 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 /// The live values of the boolean keys take the options'.
 fn seed_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
-    LIVE[1].store(o.client_relight, Ordering::Relaxed);
+    LIVE[1].store(o.rod_fix, Ordering::Relaxed);
+    LIVE[2].store(o.client_relight, Ordering::Relaxed);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -171,10 +189,16 @@ pub fn particle_culling() -> bool {
     LIVE[0].load(Ordering::Relaxed)
 }
 
+/// Whether the fishing-line fix is on (the live value).
+pub fn rod_fix() -> bool {
+    get();
+    LIVE[1].load(Ordering::Relaxed)
+}
+
 /// Whether the client relight is on (the live value): drawing reads the overlay light of `client_light.rs`.
 pub fn client_relight() -> bool {
     get();
-    LIVE[1].load(Ordering::Relaxed)
+    LIVE[2].load(Ordering::Relaxed)
 }
 
 /// The index of a boolean key.
@@ -277,6 +301,24 @@ mod tests {
     }
 
     #[test]
+    fn rod_fix_is_off_for_gl_and_follows_the_key() {
+        assert!(!default_rod_fix("gl") && default_rod_fix("vulkan"));
+        assert!(!options("", &[]).0.rod_fix);
+        assert!(options("rod_fix=on", &[]).0.rod_fix);
+        assert!(!options("rod_fix=off", &[]).0.rod_fix);
+        assert!(options("rod_fix=off", &[("MC_GFX_ROD_FIX", "yes")]).0.rod_fix);
+        assert!(!options("rod_fix=on", &[("MC_GFX_ROD_FIX", "0")]).0.rod_fix);
+        // (the key is known: no warning; a bad value warns and keeps the renderer's default)
+        let (o, w) = options("rod_fix=on", &[]);
+        assert!(o.rod_fix && w.is_empty(), "{w:?}");
+        let (o, w) = options("rod_fix=sometimes", &[]);
+        assert!(!o.rod_fix && w.len() == 1 && w[0].contains("rod_fix"), "{w:?}");
+        // (the other keys leave it alone)
+        assert!(!options("particle_culling=off", &[]).0.rod_fix);
+        assert!(options("rod_fix=on\nparticle_culling=off", &[]).0.rod_fix);
+    }
+
+    #[test]
     fn a_line_without_an_equals_sign_is_reported() {
         let (o, w) = options("particle_culling\n", &[]);
         assert!(o.particle_culling);
@@ -319,5 +361,14 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert!(!client_relight());
         set_bool("particle_culling", before);
+        // the second boolean key is `rod_fix`; the two do not share a slot
+        let rod = rod_fix();
+        assert!(set_bool("rod_fix", !rod));
+        assert_eq!((rod_fix(), particle_culling()), (!rod, before));
+        seed_live(&GfxOptions { rod_fix: true, ..GfxOptions::default() });
+        assert!(rod_fix());
+        seed_live(&GfxOptions::default());
+        assert!(!rod_fix());
+        set_bool("rod_fix", rod);
     }
 }

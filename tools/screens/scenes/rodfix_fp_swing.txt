@@ -1,0 +1,19 @@
+# VK-R: a Rust-only scene (no oracle capture) for the fishing-line fix (rod_fix on / off): first person mid swing, FOV 90
+# it renders the saved world of fish_cast_fp; `rustonly=1` keeps it out of the oracle / diff runs of screens.py
+world=pond
+golden=fish_cast_fp
+rustonly=1
+seed=1
+x=14.5
+y=5.62
+z=2.0
+yaw=345
+pitch=30
+time=6000
+weather=clear
+wait=200
+partial=0.6
+opt.fov=0.5
+hand=346
+swing=0.45
+e1=bobber 18.5 3.75 7.0 thrower=me px=18.4 py=3.74 pz=7.1

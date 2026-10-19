@@ -283,6 +283,12 @@ pub fn render_held(ctx: &mut Ctx, arm: &Part, stack: &ItemStack, holder: Holder,
             gl::Rotatef(20.0, 0.0, 0.0, 1.0);
         }
     }
+    // `rod_fix` (not vanilla): the fishing line of this player leaves the tip of what the arm holds now: the rod, or the stick that
+    // stands for it while a bobber is out (`player_equip`)
+    if matches!(id, crate::rod_fix::ROD | crate::rod_fix::STICK) && matches!(holder, Holder::Player) && crate::rod_fix::enabled() {
+        let (_, modelview) = crate::cam_matrix::read_gl();
+        crate::rod_fix::capture_model_tip(&modelview, id);
+    }
     let gui = item_render::gui(stack);
     let layered = gui.is_some_and(|g| g.layered);
     // PlayerEntity.getItemSprite: the pulled bow

@@ -76,7 +76,7 @@ options, a fix that changes the look, a default value):
 - **Q1** (answered 2026-10-18 23:45): Vulkan will be the user's primary renderer, and GL is the 1:1 parity reference. GL stays
   the default of the oracle, screens and tests. The coordinator flips the default of the personal builds once VK7 passes the look gate.
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
-  fishing-rod fix (assumed on in Vulkan).
+  fishing-rod fix (DECIDED by the user 2026-10-19 from the VK-R screenshots: off in GL, on in Vulkan).
 - **What "relight" means (user 2026-10-18: it must not change the vanilla look):** the same vanilla light model, levels and
   shading; only light values vanilla left stale (dark patches it failed to update) become what vanilla itself shows after a
   block update fixes them. No new lighting style.
@@ -223,7 +223,8 @@ and falls back on baseline hardware.
 | `renderer` | `gl`, `vulkan` | VK5 | - |
 | `particle_culling` | `on` (pixel-identical), `off` | VK1 | both |
 | `client_relight` | `off`, `on` | VK-L | both renderers (Q3, user 2026-10-18) |
-| `rod_fix` | `off` in GL, `on` in Vulkan (Q2) | VK-R | both |
+| `rod_fix` | `off` in GL, `on` in Vulkan (user decided 2026-10-19) | VK-R | both |
+| `slab_shading_fix` | `off`, `on` (default off) | VK-S | both |
 | `fog_scale`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` | vanilla | VK-D | both |
 | `particle_amount_<kind>` (0..100 %), `potion_particles`, `far_block_particles` | 100, on, on | VK-P | both |
 | `terrain_path` | `native`, `emulated` (debug) | VK9 | Vulkan |
@@ -250,6 +251,7 @@ parallel with the slices listed (files disjoint).
 | VK-R | S | Fishing-line fix (rod tip from the real hand / arm transform) | `entity_render.rs` (bobber), `game/hand.rs` (export the tip) | `fish_*` scenes 0.000 % off; look on | yes | VK1 ; par: all but VK-D |
 | VK-D | M | "Details" toggles (not-enough-vulkan / Sodium Extra concepts) | `sky_render.rs`, `weather.rs`, `game.rs` (fog, clouds), `atlas.rs` (animation), `entity_render.rs` (name tags) | defaults 0.000 %; each toggle one look scene | yes | VK1 ; after VK-R |
 | VK-P | S | Particle amount per kind, potion particles, far block-break skip (Flerovium); the particle is still constructed, so the Random streams are vanilla's | `particles/{mod,events}.rs` | defaults 0.000 %; unit tests | short | VK1 |
+| VK-S | S-M | Slab / half-block smooth-lighting fix (user 2026-10-18, screenshot `.gib/vk-reports/slab-corner-shadow.png`): slabs in ceiling / wall corners cast a harsh dark band (the AO / smooth light of the neighbouring faces treats the slab as a full opaque cell). Option `slab_shading_fix`, off = vanilla exact; on = sample light / AO as a fixed vanilla would (same light model, no new style) | `block_renderer.rs` (smooth light / AO for slabs and other partial blocks: stairs, snow layers, carpets?) | GL scenes 0.000 % off; before / after look (crossroads `slab-shading`) | yes | after VK-L (same file) |
 | **VK4** | M | GL dispatch layer (D1): `GlApi` trait of the used commands, feature `vulkan`, registration; a `ForwardApi` test backend | `render-gl/build.rs`, `render-gl/src/lib.rs`, client `Cargo.toml` | trace through `ForwardApi` = trace of raw GL (`GLTRACE OK`): every used command dispatches; default build `.text` within 0.5 % | no | VK2 |
 | **VK5** | M | `renderer=vulkan` in the client: window surface, swapchain, present modes (vsync FIFO, off MAILBOX, uncapped IMMEDIATE, bg fps), resize, frame loop, offscreen target + readback for `--scene --screenshot`, GPU timestamps for `MC_GPU_TIMER`; GL fallback | `main.rs` (device split), `render-vk/src/{device,frame}.rs` | GL trace identical; VK window clears and presents; lavapipe headless scene runs | yes | VK3, VK4 |
 | **VK6** | M | Emulator core: state, matrices, immediate mode, `DrawArrays`, textures / samplers / uploads, pipeline cache + dynamic state, uber shader (texture x colour x lightmap, alpha test, fog linear / exp / radial), reverse-Z, mid-frame clears; the `MC_EMU_PROFILE` counter (6.1a) | `render-vk/src/emu/**` | GUI / HUD / title scenes vs vanilla goldens: look gate (6.4); validation-clean on lavapipe | yes | VK5 |
@@ -265,7 +267,8 @@ parallel with the slices listed (files disjoint).
 | F4 | M | TAA (jitter, camera reprojection, entity motion vectors) | `post/**`, emulator (velocity) | as F2 | yes | F2 ; CROSSROADS `vk-taa` |
 | F5 | M | Mipmapped atlas (padding, alpha-preserving) + anisotropic filtering | `atlas.rs` (mip build), `render-vk` samplers | look; CROSSROADS `vk-mipmaps` | yes | VK7 |
 | F6 | M | Dynamic lights: light list in the terrain shader (block-light falloff, max with the vertex's block light), entity brightness on the CPU | terrain shader, `entity_render.rs` brightness hook | look; bench with 20 lights; CROSSROADS `vk-dynlight-falloff` | yes | VK10 |
-| VK-UI | M | In-game sub-screen behind Video Settings ("Rust graphics..."), vanilla style, edits `rust-graphics.txt` | `options_screens.rs` | GUI scene with it closed 0.000 %; look | yes | VK1 (later) |
+| VK-UI | M | In-game settings for this whole track (user 2026-10-19: built AFTER the Vulkan core; the user must go at least one level deeper than Video Settings before seeing any of it: Options > Video Settings > a button, e.g. "Rust graphics...", opening sub-screens per group: renderer, performance, details, lighting, frame rate), vanilla style (not necessarily vanilla layout), edits `rust-graphics.txt` (the launcher reads it back) | `options_screens.rs` + new screens | GUI scenes with it closed 0.000 % (Video Settings itself unchanged except the one entry button: crossroads screenshot of where it sits); look | yes | after VK7 and the frame limiter |
+| VK-F | S-M | Frame rate slider + smooth frame limiter (user 2026-10-19: vanilla capping feels bad, uneven frame times; wants an OptiFine / modern-MC style FPS slider and an NVIDIA / RTSS style limiter with flat frame times). Keys: `fps_limit` (10..260 step 10, `unlimited`), `frame_limiter` = `vanilla` | `smooth` (default `smooth`: no pixel change, so allowed by 6.2), `limiter_point` = `before_input` (low latency, RTSS async / Reflex style) | `after_present`. Smooth = absolute-deadline pacing (next = last deadline + period, resync when a frame is late), Windows high-resolution waitable timer for the bulk + a short spin for the last ~0.5 ms (timeBeginPeriod(1) fallback), the vanilla Performance setting maps to an initial `fps_limit`; vsync interplay (cap below refresh). Vulkan later: present-wait / FIFO-relaxed (VK5 present modes) | `main.rs` frame loop / `uncapped.rs` / new `frame_limiter.rs`, launcher | frame-time logs (`frame_log.rs`): stddev, p99, 1 % lows, vanilla vs smooth at 60 / 120 / 144 caps on the PC; frame-time charts for the user (section 4 style); GL scenes unaffected | yes | VK1 ; par: all |
 | VK-A | S | Optional: allocation audit (Redirected's idea): counting allocator `MC_ALLOC_COUNT`, remove per-frame allocations found | per finding | screens 0.000 %; counts before / after | short | par: all |
 
 Order and waves:

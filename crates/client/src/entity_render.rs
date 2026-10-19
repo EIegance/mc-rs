@@ -358,6 +358,7 @@ fn enderman_shake(d: (f64, f64, f64)) -> (f64, f64, f64) {
 /// The state the batch of entities needs: `Lighting.turnOn()`, the texture and alpha test on, blending off.
 pub fn begin() {
     restart_enderman_random();
+    crate::rod_fix::begin();
     lighting::turn_on();
     begin_unlit();
 }
@@ -376,6 +377,8 @@ pub fn begin_unlit() {
 }
 
 pub fn end() {
+    // (the fishing lines of the batch, now that every model has said where its rod is: `rod_fix`)
+    draw_queued_bobber_lines();
     lighting::turn_off();
     unsafe {
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
@@ -1999,7 +2002,10 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
                 Kind::Skeleton { .. } => Holder::Mob { baby, skeleton: true },
                 _ => Holder::Mob { baby, skeleton: false },
             };
+            // (`rod_fix`: the fishing line of this player leaves the rod this draws)
+            crate::rod_fix::set_holder(Some(base.id));
             render_held(ctx, &model.right_arm, held, holder, eq, bright);
+            crate::rod_fix::set_holder(None);
         }
     }
     if let Kind::IronGolem { looking_ticks, .. } = k {
@@ -2974,6 +2980,17 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
     let var37 = (var23 - var46) as f32 as f64;
     let var39 = (var25 - var33) as f32 as f64;
     let var41 = (var27 - var35) as f32 as f64;
+    if crate::rod_fix::enabled() {
+        // (not vanilla: the line leaves the rod's tip as drawn; queued until every model has been drawn)
+        crate::rod_fix::queue_line(b.thrower, d, (var37, var39, var41));
+        return;
+    }
+    draw_bobber_line(d, (var37, var39, var41));
+}
+
+/// The 16 segments of a bobber's line: `d` is the bobber's place relative to the camera, `offset` the line's origin relative to the bobber.
+fn draw_bobber_line(d: (f64, f64, f64), offset: (f64, f64, f64)) {
+    let (var37, var39, var41) = offset;
     unsafe {
         gl::Disable(gl::TEXTURE_2D);
         gl::Disable(gl::LIGHTING);
@@ -2992,6 +3009,13 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
     unsafe {
         gl::Enable(gl::LIGHTING);
         gl::Enable(gl::TEXTURE_2D);
+    }
+}
+
+/// `rod_fix`: the lines queued by `render_bobber`, from the tips the models reported (or vanilla's origin where none did).
+fn draw_queued_bobber_lines() {
+    for (d, offset) in crate::rod_fix::take_lines() {
+        draw_bobber_line(d, offset);
     }
 }
 
