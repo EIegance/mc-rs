@@ -52,7 +52,7 @@ struct AreaEntry {
     loaded: bool,
 }
 
-const AREA_ENTRIES: usize = 16;
+const AREA_ENTRIES: usize = 512;
 const NO_AREA: AreaEntry = AreaEntry { range: [0; 4], generation: 0, loaded: false };
 
 pub struct ChunkLookup {
