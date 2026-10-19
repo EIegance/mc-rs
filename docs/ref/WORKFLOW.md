@@ -97,3 +97,5 @@ prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE
 - 2026-10-18: a branch merged by hand (conflict) and then `land.py` with no branch skips the VM cleanup of that agent: delete
   `~/mcwt/s-agent-<id>` and `target-s-agent-<id>*` on both VMs yourself (GCP fell to 1.4 GB). Never amend a commit an agent
   may already have merged (it conflicts at land).
+- 2026-10-18 (user): several agents may use the PC GPU at the same time if their instances do not conflict (own processes,
+  ports, output dirs; kill only their own). Benches interleave A/B rounds in one session and state what else ran on the GPU.
