@@ -71,7 +71,7 @@ def main(argv):
         import testpar
         env = testpar.cargo_env()
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server",
-                        "--features", "mc-server/perf-layer,client/perf-layer"],
+                        "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"],
                        cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)

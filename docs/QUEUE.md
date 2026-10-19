@@ -33,8 +33,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | # | Item | Size | Model | Notes |
 |---|---|---|---|---|
 | P8-1 | Bone meal makes no green sparkle particles (server sends event 2005, client has a handler: find the break) | S | Haiku | closed, test landed 0f511434 |
-| P8-2 | Main menu: no click sound when clicking icons / buttons that open new menus (vanilla GuiButton press -> random.click before the screen change) | S | Sonnet | running (with P8-3) |
-| P8-3 | Bed: using a bed does not put the own player into the bed on the client (server thinks you sleep: next click says occupied) - vanilla sends Packet17Sleep to the sleeper too; the client must sleepInBedAt itself | S-M | Sonnet | running (with P8-2) |
+| P8-2 | Main menu: no click sound when clicking icons / buttons that open new menus (vanilla GuiButton press -> random.click before the screen change) | S | Sonnet | landed 75acddb1 |
+| P8-3 | Bed: using a bed does not put the own player into the bed on the client (server thinks you sleep: next click says occupied) - vanilla sends Packet17Sleep to the sleeper too; the client must sleepInBedAt itself | S-M | Sonnet | landed 75acddb1 |
 
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
@@ -83,6 +83,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | SP8 | Ore-vein math tables | S | Haiku | DROPPED: no gain (crowd -0.7 % / busy +0.1 %), branch kept; the cost is World::get_block |
 | SP10 | World::get_block / chunk-section read fast path (10.8 % of crowd, ~5 % busy; per-column slot cache exists, a held chunk ref cannot survive set_block) | M | Sonnet | running |
 | T8 | Vein golden too weak: 17 of 20 VeinFeature mutants survive oracle_features (y0 bound, max_y, by += 2, dxy <= 1.0, dz, metadata): a stronger ore probe (many seeds / ore kinds, full block hashes of veins) | S | Haiku | landed (960 veins pinned; 24/32 mutants killed, 8 equivalent) |
+| NP4 | Not-ported batch: item / vehicle / rider arms (B4, ~18 sites) | M | Sonnet | running |
+| F5 | Mipmapped atlas + anisotropic filtering (Vulkan; off by default; crossroads screenshots) | M | Sonnet | next Vulkan feature |
+| F2 / F3 / F4 | Anti-aliasing: MSAA (+ alpha-to-coverage) + FXAA, then SMAA, then TAA (Vulkan; off by default; crossroads) | M / S / M | Sonnet | after F5 |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
