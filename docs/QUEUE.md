@@ -34,6 +34,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-L | Light origin probe (server vs client) + client relight option (both renderers, off) | M | Sonnet | running |
 | VK-R | Fishing-line fix (rod_fix: off GL, on Vulkan) | S | Sonnet | running |
 | VK4 | GL dispatch layer (GlApi, feature vulkan, ForwardApi) | M | Sonnet | running |
+| VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
