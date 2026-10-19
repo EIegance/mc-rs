@@ -12,6 +12,25 @@ pub mod gl {
     include!(concat!(env!("OUT_DIR"), "/gl_bindings.rs"));
 }
 
+/// The GL call trace (feature `gl-trace`, `MC_GL_TRACE=<file>`; docs/decisions/pending/s0-gl-trace.md).
+#[cfg(feature = "gl-trace")]
+mod trace;
+
+/// Marks the end of a frame in the GL call trace: the client calls it right after each `swap_buffers`. A no-op without the
+/// feature `gl-trace` (and without `MC_GL_TRACE`).
+#[inline]
+pub fn trace_frame() {
+    #[cfg(feature = "gl-trace")]
+    trace::frame();
+}
+
+/// Writes the buffered GL call trace to its file; the client calls it before it exits. A no-op without the feature `gl-trace`.
+#[inline]
+pub fn trace_flush() {
+    #[cfg(feature = "gl-trace")]
+    trace::flush();
+}
+
 /// Loads the GL function pointers.
 pub fn load(loader: impl FnMut(&'static str) -> *const std::ffi::c_void) {
     gl::load_with(loader);

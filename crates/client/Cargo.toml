@@ -17,6 +17,9 @@ perf-probe = []
 # Slice M1: a counting global allocator for `MC_MEMSTAT=1` (the live heap bytes in its lines). Off by default.
 memstat = []
 
+# The GL call trace of render-gl (tools/scripts/gltrace.py). Off by default.
+gl-trace = ["render-gl/gl-trace"]
+
 [dependencies]
 render-gl = { version = "0.1.0", path = "../render-gl" }
 mc-jvm = { version = "0.1.0", path = "../mc-jvm" }

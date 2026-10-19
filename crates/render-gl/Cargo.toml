@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# The GL call trace (docs/decisions/pending/s0-gl-trace.md): every GL command the sources call is recorded to `MC_GL_TRACE=<file>`.
+# Off by default; the default build's bindings are unchanged.
+gl-trace = []
+
 [dependencies]
 png = "0.18.1"
 
