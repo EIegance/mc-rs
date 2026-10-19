@@ -9,6 +9,9 @@
 //!
 //! Unseeded in vanilla: the particle draws come from the manager's own `JavaRandom`, the world's Random is not drawn.
 //!
+//! VK12: the drawing goes through a [`sink::ParticleSink`] (the manager decides what is drawn, the sink how): the GL sink is the vanilla
+//! tesselator path, the Vulkan one (`vk_sink`) makes instanced billboards.
+//!
 //! VK-P (not vanilla): `particle_amount_<group>`, `potion_particles` and `far_block_particles` drop a share of the particles after they
 //! are made (see [`ParticleManager::admitted`]); the defaults keep them all.
 
@@ -21,6 +24,11 @@ pub mod fx;
 pub mod kinds;
 pub mod rain;
 pub mod scene;
+pub mod sink;
+#[cfg(feature = "vulkan")]
+pub mod dump;
+#[cfg(feature = "vulkan")]
+pub mod vk_sink;
 #[cfg(test)]
 mod amount_tests;
 #[cfg(test)]
@@ -31,6 +39,8 @@ mod cull_tests;
 mod emitter_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod export_tests;
 #[cfg(test)]
 mod sound_tests;
 #[cfg(test)]
@@ -44,7 +54,7 @@ use kinds::{Kind, PlayerView, Spawn};
 use mc_core::world::EntityEvent;
 use mc_core::world::World;
 use mc_jvm::JavaRandom;
-use render_gl::{gl, Tesselator};
+use sink::{LayerBatch, ParticleInstance, ParticleSink};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -163,6 +173,12 @@ pub struct ParticleManager {
     pub opts: crate::gfx_options::ParticleOptions,
     /// VK-P: the keep / drop draws of the amounts. Its own Random: the world's and the particles' streams are vanilla's whatever it does.
     keep_rnd: JavaRandom,
+    /// VK12: where the particles are drawn (the GL tesselator path unless the renderer installs another).
+    pub sink: Box<dyn ParticleSink>,
+    /// VK12: the ticks so far (the key of the sink's per-tick light cache).
+    light_epoch: u32,
+    /// VK12: the instances of the layer being drawn (kept between frames: no allocation per frame).
+    scratch: Vec<ParticleInstance>,
 }
 
 /// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
@@ -198,6 +214,9 @@ impl ParticleManager {
             emit_boxes: std::collections::HashMap::new(),
             opts: crate::gfx_options::particle_options(),
             keep_rnd: JavaRandom::new(seed ^ 0x6B65_6570),
+            sink: sink::default_sink(),
+            light_epoch: 0,
+            scratch: Vec::new(),
         }
     }
 
@@ -271,6 +290,7 @@ impl ParticleManager {
     /// `ParticleManager.tick()`: every particle of each layer ticks in order; the particles a tick adds (`addParticle`
     /// from a tick) are ticked in the same pass when they land in the layer that is running, as the list grows.
     pub fn tick(&mut self, world: &mut World, player: Option<PlayerView>) {
+        self.light_epoch = self.light_epoch.wrapping_add(1);
         self.tick_starters();
         for l in 0..4 {
             let mut i = 0;
@@ -520,28 +540,21 @@ impl ParticleManager {
     /// particle at a time, each binding its own image). `light` gives the packed light and brightness of a cell.
     ///
     /// With the particle culling on (`gfx_options`, not vanilla, no pixel changes) a particle whose quad lies wholly outside the view frustum
-    /// gets its size set (as `render` does) but no light lookup and no vertices; the GL calls of the layer stay.
+    /// gets its size set (as `render` does) but no light lookup and no instance; the GL calls of the layer stay. The particles that remain
+    /// go to the [`ParticleSink`] as one batch per layer (VK12).
     pub fn render(&mut self, ctx: &mut Ctx, atlas: &Atlas, atlas_tex: u32, tick: f32, view: ViewVectors, light: &LightFn) {
         let cam = self.settings.camera;
         // (the frustum of the world camera, once for the three layers)
         let frustum = (crate::gfx_options::particle_culling() && self.layers[..3].iter().any(|l| !l.is_empty())).then(crate::frustum::Frustum::current);
         let frustum = frustum.as_ref();
+        let cache_light = self.sink.caches_light();
+        let epoch = self.light_epoch;
+        let mut batch = std::mem::take(&mut self.scratch);
         for l in 0..3 {
             if self.layers[l].is_empty() {
                 continue;
             }
-            match l {
-                0 => ctx.bind("textures/particle/particles.png"),
-                1 => unsafe { gl::BindTexture(gl::TEXTURE_2D, atlas_tex) },
-                _ => {}
-            }
-            unsafe {
-                gl::Color4f(1.0, 1.0, 1.0, 1.0);
-                gl::DepthMask(gl::FALSE);
-                gl::Enable(gl::BLEND);
-                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-                gl::AlphaFunc(gl::GREATER, 0.003_921_569);
-            }
+            self.sink.begin_layer(ctx, l, atlas_tex, atlas);
             if l == 2 {
                 // the items atlas, one batch like the other layers: each particle's sprite rectangle is looked up first
                 for p in self.layers[2].iter_mut() {
@@ -551,38 +564,16 @@ impl ParticleManager {
                 }
                 ctx.bind_atlas_sprite(1, None);
             }
-            let t: &mut Tesselator = &mut ctx.tess;
-            t.begin();
-            let mut culled = 0u64;
-            // VK-P bench only (MC_GFX_BENCH=particle_amount=<p>): the off side draws the first p of every 100 particles of a layer
-            let bench = BENCH_PERCENT.load(Ordering::Relaxed);
-            for (i, p) in self.layers[l].iter_mut().enumerate() {
-                if bench != BENCH_NONE {
-                    AMOUNT_TESTED.fetch_add(1, Ordering::Relaxed);
-                    if (i % 100) as u8 >= bench {
-                        AMOUNT_DROPPED.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                }
-                if kinds::prepare_and_cull(p, tick, view, cam, frustum) {
-                    culled += 1;
-                    continue;
-                }
-                let b = kinds::light_level(p, tick, light);
-                t.brightness(b);
-                kinds::draw(p, t, atlas, tick, view, cam, light);
-            }
-            t.end();
+            let culled = collect_layer(&mut self.layers[l], atlas, tick, view, cam, frustum, light, cache_light.then_some(epoch), &mut batch);
+            self.sink.draw_layer(ctx, &LayerBatch { layer: l, view, instances: &batch });
             if frustum.is_some() {
                 CULL_TESTED.fetch_add(self.layers[l].len() as u64, Ordering::Relaxed);
                 CULL_CULLED.fetch_add(culled, Ordering::Relaxed);
             }
-            unsafe {
-                gl::Disable(gl::BLEND);
-                gl::DepthMask(gl::TRUE);
-                gl::AlphaFunc(gl::GREATER, 0.1);
-            }
+            self.sink.end_layer(ctx, l);
         }
+        self.scratch = batch;
+        self.sink.flush(ctx);
     }
 
     /// `ParticleManager.renderLit`: layer 3 (the explosions, the footsteps), each particle with its own batch; the
@@ -590,16 +581,59 @@ impl ParticleManager {
     pub fn render_lit(&mut self, ctx: &mut Ctx, atlas: &Atlas, tick: f32, view: ViewVectors, light: &LightFn) {
         let cam = self.settings.camera;
         for i in 0..self.layers[3].len() {
-            if let Surface::Own(path) = self.layers[3][i].surface {
-                ctx.bind(path);
-            }
+            let texture = match self.layers[3][i].surface {
+                Surface::Own(path) => Some(path),
+                _ => None,
+            };
             let p = &mut self.layers[3][i];
-            let b = kinds::light_level(p, tick, light);
-            let t = &mut ctx.tess;
-            t.brightness(b);
-            kinds::render(p, t, atlas, tick, view, cam, light);
+            kinds::prepare(p, tick);
+            // (the lit kinds light themselves: the footprint by the brightness of its cell, the large explosion at 240)
+            let inst = kinds::instance(p, atlas, tick, cam, light, 0);
+            self.sink.draw_lit(ctx, texture, view, inst.as_ref());
         }
     }
+}
+
+/// One layer's particles as sink instances, in the layer's order: each particle gets its size set (`prepare`), is skipped when it lies wholly
+/// outside `frustum` (the culling of VK1; returned in the count) and otherwise gives its instance, lit at `getLightLevel`. `light_epoch`
+/// `Some(tick count)`: the cell light is looked up once per tick ([`kinds::light_level_cached`]). `batch` is cleared first.
+#[allow(clippy::too_many_arguments)]
+pub fn collect_layer(
+    layer: &mut std::collections::VecDeque<Box<Particle>>,
+    atlas: &Atlas,
+    tick: f32,
+    view: ViewVectors,
+    cam: (f64, f64, f64),
+    frustum: Option<&crate::frustum::Frustum>,
+    light: &LightFn,
+    light_epoch: Option<u32>,
+    batch: &mut Vec<ParticleInstance>,
+) -> u64 {
+    batch.clear();
+    let mut culled = 0u64;
+    // VK-P bench only (MC_GFX_BENCH=particle_amount=<p>): the off side draws the first p of every 100 particles of a layer
+    let bench = BENCH_PERCENT.load(Ordering::Relaxed);
+    for (i, p) in layer.iter_mut().enumerate() {
+        if bench != BENCH_NONE {
+            AMOUNT_TESTED.fetch_add(1, Ordering::Relaxed);
+            if (i % 100) as u8 >= bench {
+                AMOUNT_DROPPED.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        }
+        if kinds::prepare_and_cull(p, tick, view, cam, frustum) {
+            culled += 1;
+            continue;
+        }
+        let b = match light_epoch {
+            Some(epoch) => kinds::light_level_cached(p, tick, light, epoch),
+            None => kinds::light_level(p, tick, light),
+        };
+        if let Some(inst) = kinds::instance(p, atlas, tick, cam, light, b) {
+            batch.push(inst);
+        }
+    }
+    culled
 }
 
 /// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`Item.getSprite(meta)`): the names of the

@@ -10,7 +10,7 @@
 use super::kinds::Kind;
 use mc_core::entity::Aabb;
 use mc_core::world::World;
-use render_gl::Tesselator;
+use super::sink::{rgba_bytes, ParticleInstance, Shape};
 
 /// The two random sources a particle's code draws from, in vanilla's order: its own `Random` (`this.random`) and
 /// `Math.random()` (a stream of the manager, shared by all the particles).
@@ -100,6 +100,9 @@ pub struct Particle {
     pub removed: bool,
     /// `Entity.random`: set by the manager when the particle is made (the constructor draws from it first).
     pub rand: mc_jvm::JavaRandom,
+    /// VK12: the cell light looked up at the particle's position and the tick (the manager's `light_epoch`) it was looked up in. The position
+    /// changes only in a tick, so the Vulkan path (`ParticleSink::caches_light`) looks it up once per tick instead of once per frame.
+    pub light_cache: Option<(u32, i32)>,
 }
 
 /// The texture coordinate of a sheet cell's corner: `spriteRow / 16.0F` and the cell's extent.
@@ -141,6 +144,7 @@ impl Particle {
             no_clip: false,
             removed: false,
             rand: mc_jvm::JavaRandom::new(0),
+            light_cache: None,
         };
         p.set_size(0.2, 0.2);
         p.eye_height = p.height / 2.0;
@@ -344,13 +348,7 @@ impl Particle {
     pub fn corners(&self, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) -> [[f64; 3]; 4] {
         let var12 = 0.1 * self.size;
         let (var13, var14, var15) = self.view_pos(tick_delta, cam);
-        let ViewVectors { dx, dy, dz, forwards, sideways } = view;
-        [
-            [(var13 - dx * var12 - forwards * var12) as f64, (var14 - dy * var12) as f64, (var15 - dz * var12 - sideways * var12) as f64],
-            [(var13 - dx * var12 + forwards * var12) as f64, (var14 + dy * var12) as f64, (var15 - dz * var12 + sideways * var12) as f64],
-            [(var13 + dx * var12 + forwards * var12) as f64, (var14 + dy * var12) as f64, (var15 + dz * var12 + sideways * var12) as f64],
-            [(var13 + dx * var12 - forwards * var12) as f64, (var14 - dy * var12) as f64, (var15 + dz * var12 - sideways * var12) as f64],
-        ]
+        super::sink::billboard_corners([var13, var14, var15], var12, view)
     }
 
     /// The uv rectangle of the texture the particle draws from: `(u0, u1, v0, v1)` as `Particle.render` takes them.
@@ -369,16 +367,21 @@ impl Particle {
         }
     }
 
-    /// `Particle.render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)`: a camera-facing quad of half-size
-    /// `0.1 * size` at the interpolated position, with the particle's colour and alpha.
-    pub fn render_base(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
+    /// `Particle.render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)` as an instance: a camera-facing quad of half-size
+    /// `0.1 * size` at the interpolated position, with the particle's colour and alpha, lit at `light`.
+    pub fn base_instance(&self, atlas: &crate::atlas::Atlas, tick_delta: f32, cam: (f64, f64, f64), light: i32) -> ParticleInstance {
         let (u0, u1, v0, v1) = self.uv(atlas);
-        let c = self.corners(tick_delta, view, cam);
-        t.color_f(self.red, self.green, self.blue, self.alpha);
-        t.vertex_uv(c[0][0], c[0][1], c[0][2], u1 as f64, v1 as f64);
-        t.vertex_uv(c[1][0], c[1][1], c[1][2], u1 as f64, v0 as f64);
-        t.vertex_uv(c[2][0], c[2][1], c[2][2], u0 as f64, v0 as f64);
-        t.vertex_uv(c[3][0], c[3][1], c[3][2], u0 as f64, v1 as f64);
+        let (x, y, z) = self.view_pos(tick_delta, cam);
+        ParticleInstance {
+            pos: [x, y, z],
+            half: 0.1 * self.size,
+            // (u1, v1) (u1, v0) (u0, v0) (u0, v1)
+            uv: [u1, u0, v0, v1],
+            color: rgba_bytes(self.red, self.green, self.blue, self.alpha),
+            light: Some(light),
+            shape: Shape::Billboard,
+            normal_up: false,
+        }
     }
 
     /// The corners `(u0, u1, v0, v1)` of the particle's fragment of its sprite, as `BlockParticle.render` / `ItemParticle.render` take
@@ -412,16 +415,21 @@ impl Particle {
         }
     }
 
-    /// `BlockParticle.render` / `ItemParticle.render`: the quad is the particle's own fragment of the sprite (a
-    /// random 1/4 of its 16 px, `offsetU` / `offsetV`), coloured without alpha.
-    pub fn render_fragment(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
+    /// `BlockParticle.render` / `ItemParticle.render` as an instance: the quad is the particle's own fragment of the sprite (a random 1/4 of
+    /// its 16 px, `offsetU` / `offsetV`), coloured without alpha.
+    pub fn fragment_instance(&self, atlas: &crate::atlas::Atlas, tick_delta: f32, cam: (f64, f64, f64), light: i32) -> ParticleInstance {
         let (var8, var9, var10, var11) = self.fragment_uv(atlas);
-        let c = self.corners(tick_delta, view, cam);
-        t.color_f3(self.red, self.green, self.blue);
-        t.vertex_uv(c[0][0], c[0][1], c[0][2], var8 as f64, var11 as f64);
-        t.vertex_uv(c[1][0], c[1][1], c[1][2], var8 as f64, var10 as f64);
-        t.vertex_uv(c[2][0], c[2][1], c[2][2], var9 as f64, var10 as f64);
-        t.vertex_uv(c[3][0], c[3][1], c[3][2], var9 as f64, var11 as f64);
+        let (x, y, z) = self.view_pos(tick_delta, cam);
+        ParticleInstance {
+            pos: [x, y, z],
+            half: 0.1 * self.size,
+            // (var8, var11) (var8, var10) (var9, var10) (var9, var11)
+            uv: [var8, var9, var10, var11],
+            color: rgba_bytes(self.red, self.green, self.blue, 1.0),
+            light: Some(light),
+            shape: Shape::Billboard,
+            normal_up: false,
+        }
     }
 }
 
