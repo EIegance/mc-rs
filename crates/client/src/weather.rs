@@ -13,6 +13,9 @@ fn get_light<'c>(chunk: &dyn Fn(i32, i32) -> Option<&'c Chunk>, has_sky: bool, s
     let default = if sky { 15 } else { 0 };
     let y = y.clamp(0, 255);
     let Some(c) = chunk(x >> 4, z >> 4) else { return default };
+    if let Some((s, b)) = crate::client_light::read().and_then(|o| o.cell(x, y, z)) {
+        return if sky { if has_sky { s } else { 0 } } else { b };
+    }
     match &c.sections[(y >> 4) as usize] {
         None => {
             if c.has_sky_access_at(x & 15, y, z & 15) {

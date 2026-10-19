@@ -1,0 +1,13 @@
+# VK-L: a Rust-only scene: a cave 13 blocks under the spawn (seed 3), lava two blocks away that the world leaves unlit; the client relight lights it
+# rendered with the saved world of overhang_b; `rustonly=1` keeps it out of the oracle/diff runs of screens.py. Before / after: MC_GFX_CLIENT_RELIGHT=0 / 1
+golden=overhang_b
+rustonly=1
+seed=3
+x=178.5
+y=53.62
+z=221.5
+yaw=135
+pitch=35
+time=6000
+weather=clear
+wait=60

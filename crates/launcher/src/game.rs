@@ -461,18 +461,25 @@ pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
 pub struct GraphicsSettings {
     /// `particle_culling`: a particle wholly outside the view is not built. Changes no pixel; on by default.
     pub particle_culling: bool,
+    /// `client_relight` (VK-L): draw with light recomputed from the blocks, so the dark patches vanilla leaves after world generation
+    /// are lit as vanilla itself shows them after a block update. Not vanilla's look by default: off.
+    pub client_relight: bool,
 }
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { particle_culling: true }
+        Self { particle_culling: true, client_relight: false }
     }
 }
 
 impl GraphicsSettings {
     /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
-        vec![("renderer", "gl".to_string()), ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string())]
+        vec![
+            ("renderer", "gl".to_string()),
+            ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
+            ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
+        ]
     }
 
     /// The text of `rust-graphics.txt`.
@@ -829,26 +836,28 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"graphics":{}}"#).unwrap();
         assert!(partial.graphics.particle_culling);
         // off survives a save and a load
-        let s = Settings { graphics: GraphicsSettings { particle_culling: false }, ..Settings::default() };
+        let s = Settings { graphics: GraphicsSettings { particle_culling: false, client_relight: true }, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
-        assert!(!back.graphics.particle_culling);
+        assert!(!back.graphics.particle_culling && back.graphics.client_relight);
         assert_eq!(back.graphics, s.graphics);
+        assert!(!old.graphics.client_relight, "off unless asked for");
     }
 
     #[test]
     fn the_graphics_file_lists_every_key() {
         assert_eq!(
             GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\n"
+            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\n"
         );
-        assert!(GraphicsSettings { particle_culling: false }.file_text().ends_with("particle_culling=off\n"));
+        assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\n"));
+        assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().ends_with("client_relight=on\n"));
     }
 
     #[test]
     fn the_rust_client_gets_the_graphics_file_and_the_java_builds_do_not() {
         let layout = scratch_layout("graphics");
-        for (on, want) in [(true, "particle_culling=on"), (false, "particle_culling=off")] {
-            let settings = Settings { graphics: GraphicsSettings { particle_culling: on }, ..Settings::default() };
+        for (on, want, relight) in [(true, "particle_culling=on", "client_relight=on"), (false, "particle_culling=off", "client_relight=off")] {
+            let settings = Settings { graphics: GraphicsSettings { particle_culling: on, client_relight: on }, ..Settings::default() };
             let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
             let args = args_of(&cmd);
             let at = args.iter().position(|a| a == "--graphics").expect("flag");
@@ -856,9 +865,10 @@ mod tests {
             assert_eq!(path.file_name().unwrap(), GRAPHICS_FILE);
             assert!(path.starts_with(layout.game_dir(Build::Rust, Side::Client)));
             let text = std::fs::read_to_string(&path).expect("the file is written");
-            assert!(text.lines().any(|l| l == want) && text.lines().any(|l| l == "renderer=gl"), "{text}");
+            assert!(text.lines().any(|l| l == want) && text.lines().any(|l| l == relight) && text.lines().any(|l| l == "renderer=gl"), "{text}");
             // the launcher's own environment must not override a key of the file
             assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_CULLING"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_CLIENT_RELIGHT"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_RENDERER"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }

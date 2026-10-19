@@ -62,3 +62,6 @@ id_rsa*
 /white-list.txt
 /banned-players.txt
 /banned-ips.txt
+
+# client relight crossroads images (VK-L)
+/docs/reports/vk-choices/*/*.png

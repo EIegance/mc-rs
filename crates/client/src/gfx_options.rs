@@ -8,6 +8,8 @@
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl`: the only renderer there is; anything else warns and falls back to `gl`.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
+//! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
+//!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -17,10 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
-pub const BOOL_KEYS: [(&str, bool); 1] = [("particle_culling", true)];
+pub const BOOL_KEYS: [(&str, bool); 2] = [("particle_culling", true), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 2] = ["renderer", "particle_culling"];
+const KNOWN_KEYS: [&str; 3] = ["renderer", "particle_culling", "client_relight"];
 
 /// The parsed options, as read at start-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,11 +31,13 @@ pub struct GfxOptions {
     pub renderer: String,
     /// `particle_culling`.
     pub particle_culling: bool,
+    /// `client_relight`.
+    pub client_relight: bool,
 }
 
 impl Default for GfxOptions {
     fn default() -> Self {
-        Self { renderer: "gl".into(), particle_culling: true }
+        Self { renderer: "gl".into(), particle_culling: true, client_relight: false }
     }
 }
 
@@ -96,6 +100,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("particle_culling '{v}' is not on or off, using on")),
         }
     }
+    if let Some(v) = value("client_relight") {
+        match parse_bool(&v) {
+            Some(b) => o.client_relight = b,
+            None => warnings.push(format!("client_relight '{v}' is not on or off, using off")),
+        }
+    }
     o
 }
 
@@ -131,6 +141,7 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 /// The live values of the boolean keys take the options'.
 fn seed_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
+    LIVE[1].store(o.client_relight, Ordering::Relaxed);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -158,6 +169,12 @@ pub fn get() -> &'static GfxOptions {
 pub fn particle_culling() -> bool {
     get();
     LIVE[0].load(Ordering::Relaxed)
+}
+
+/// Whether the client relight is on (the live value): drawing reads the overlay light of `client_light.rs`.
+pub fn client_relight() -> bool {
+    get();
+    LIVE[1].load(Ordering::Relaxed)
 }
 
 /// The index of a boolean key.
@@ -196,7 +213,7 @@ mod tests {
     fn no_file_gives_the_defaults() {
         let (o, w) = options("", &[]);
         assert_eq!(o, GfxOptions::default());
-        assert_eq!((o.renderer.as_str(), o.particle_culling), ("gl", true));
+        assert_eq!((o.renderer.as_str(), o.particle_culling, o.client_relight), ("gl", true, false));
         assert!(w.is_empty());
     }
 

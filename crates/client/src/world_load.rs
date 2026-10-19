@@ -65,6 +65,7 @@ pub fn start(
             if let Ok(w) = &mut result {
                 // a viewed world (a scene: nothing ticks, the picture is taken at once) is meshed whole here
                 stage(&tx, "Preparing terrain");
+                crate::client_light::ensure_loaded(&w.chunks, w.sky.dimension != -1 && w.sky.dimension != 1);
                 w.meshes = crate::frame_log::timed("compile_all", || crate::render_world::compile_all(&w.chunks, &atlas, &colors, fancy, ao, w.sky.dimension != -1 && w.sky.dimension != 1));
                 w.atlas = Some(atlas.clone());
                 w.ao = ao;

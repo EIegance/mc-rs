@@ -382,6 +382,8 @@ impl Game {
         let mut world = w.world.map(|s| s.0);
         // (a viewed scene has no world)
         if let Some(wd) = world.as_mut() {
+            // (the client relight's light of a world that is already there: a scene's; a game on a server starts empty)
+            crate::client_light::ensure_loaded(wd.chunk_map(), wd.has_sky_light);
             wd.dirty.clear();
             wd.light_dirty.clear();
             wd.track_dirty = true;
@@ -2218,6 +2220,8 @@ impl Game {
     fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
         let dark = self.world.as_ref().map_or(self.sky.ambient_darkness, |w| w.ambient_darkness);
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
+        // (the client relight's light, when the option is on and it has the chunk)
+        let overlay = crate::client_light::read();
         let raw = |x: i32, y: i32, z: i32| -> i32 {
             if y < 0 {
                 return 0;
@@ -2226,6 +2230,9 @@ impl Game {
                 return if has_sky && dark < 15 { 15 - dark } else { 0 };
             }
             let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 0 };
+            if let Some((sky, blk)) = overlay.as_ref().and_then(|o| o.cell(x, y, z)) {
+                return (if has_sky { sky - dark } else { 0 }).max(blk);
+            }
             match &c.sections[(y >> 4) as usize] {
                 None => {
                     if has_sky && dark < 15 {
@@ -2658,6 +2665,9 @@ impl Game {
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
         let Some(c) = self.chunk_at(x >> 4, z >> 4) else { return 15 << 20 };
         let y = y.clamp(0, 255);
+        if let Some((sky, blk)) = crate::client_light::read().and_then(|o| o.cell(x, y, z)) {
+            return (if has_sky { sky } else { 0 }) << 20 | blk << 4;
+        }
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if c.has_sky_access_at(x & 15, y, z & 15) {

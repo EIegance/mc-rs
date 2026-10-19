@@ -21,6 +21,7 @@ use crate::render_world::Colormaps;
 use mc_core::biome::Biome;
 use mc_core::block::{self, Material};
 use mc_core::chunk::Chunk;
+use mc_core::relight::Kind;
 use render_gl::Tesselator;
 /// The bounds each `Block` object holds (`Block.minX` ...), by block id: a small map searched linearly (a section
 /// meets a few dozen ids; the lookups happen per block, where hashing cost more than the search).
@@ -68,6 +69,9 @@ pub struct ChunkMapView<'a> {
     /// A view of a copy of part of the world (`mesh_ahead::MeshInput`): the copy holds the window's columns and only
     /// the sections `lo..=hi` of each; a read anywhere else is flagged (the copy cannot answer it as the world would).
     pub bound: Option<&'a ViewBound>,
+    /// The client relight's light (`client_light.rs`, option `client_relight`): read in place of the chunks' light where it has the
+    /// chunk; `None` with the option off (vanilla's light).
+    pub overlay: Option<crate::client_light::OverlayRef<'a>>,
 }
 
 /// What a copied part of the world holds (see [`ChunkMapView::bound`]), and whether a read went outside it.
@@ -80,17 +84,22 @@ pub struct ViewBound {
 impl<'a> ChunkMapView<'a> {
     /// A view of the map.
     pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
-        Self { chunks, has_sky, window: None, bound: None }
+        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read() }
     }
 
     /// A view with the chunks round (cx, cz) looked up once.
     pub fn around(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool, cx: i32, cz: i32) -> Self {
+        Self::around_with(chunks, has_sky, cx, cz, crate::client_light::read())
+    }
+
+    /// [`ChunkMapView::around`] with the overlay given (a mesh worker's copy, or none).
+    pub fn around_with(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool, cx: i32, cz: i32, overlay: Option<crate::client_light::OverlayRef<'a>>) -> Self {
         let mut w: [Option<&'a Chunk>; 9] = [None; 9];
         for (i, slot) in w.iter_mut().enumerate() {
             let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
             *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
         }
-        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None }
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay }
     }
 
     /// A read of the section of block y (0..256) of a chunk that is there: flagged when a bounded view's copy does not
@@ -124,6 +133,9 @@ impl<'a> ChunkMapView<'a> {
     fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
+        if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(if sky { Kind::Sky } else { Kind::Block }, x, y, z)) {
+            return if sky && !self.has_sky { 0 } else { v };
+        }
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if c.has_sky_access_at(x & 15, y, z & 15) {
@@ -181,6 +193,11 @@ impl ChunkMapView<'_> {
         }
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
+        if let Some(o) = self.overlay.as_ref() {
+            if let (Some(sky), Some(blk)) = (o.get(Kind::Sky, x, y, z), o.get(Kind::Block, x, y, z)) {
+                return (if self.has_sky { sky } else { 0 }).max(blk);
+            }
+        }
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if self.has_sky { 15 } else { 0 }
