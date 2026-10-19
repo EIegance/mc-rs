@@ -251,6 +251,18 @@ impl World {
 
     /// [`World::add_entity`], returning the entity's world id (the `entity_map` key) when it was added.
     pub fn add_entity_id(&mut self, mut e: Entity) -> Option<u64> {
+        // the spider of a jockey initialized before it (see `monster_initialize`): its constructor's id and seed were taken
+        // already, so this add takes them back instead of new ones
+        let jockey = match (&e, self.jockey_pending) {
+            (Entity::PathMob(m), Some((rider, nid))) if m.base.rider == Some(rider) => Some((rider, nid)),
+            _ => None,
+        };
+        if let Some((_, nid)) = jockey {
+            self.jockey_pending = None;
+            self.entity_randoms -= 1;
+            self.next_network_id -= 1;
+            self.preset_network_id = Some(nid);
+        }
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
         // (an ender dragon's seven parts are entities too: seven more Randoms and network ids, after its own)
@@ -273,7 +285,14 @@ impl World {
         }
         // and its constructor's Math.random() calls were made (D73): they set the values the entity has when it is
         // added (an item's yaw and, unless the creator gave it a velocity, x / z velocity; a TNT's)
-        self.add_entity_constructed(e, true)
+        let id = self.add_entity_constructed(e, true);
+        // startRiding(spider), now that the spider has its key
+        if let (Some(id), Some((rider, _))) = (id, jockey) {
+            if let Some(Entity::PathMob(s)) = self.entity_map.get_mut(&rider) {
+                s.base.vehicle = Some(id);
+            }
+        }
+        id
     }
 
     /// `World.addEntity` of an entity that already exists (one carried over from another world, or just read from NBT with

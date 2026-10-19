@@ -65,10 +65,11 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | running |
 | SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | landed d9de5a41: docs/SERVER_PERF.md, SPB + SP1-SP8 (3-7 % each; busy server: AI 64 %, tracker 14 %) |
 | NP0 | Not-ported clearing plan -> docs/NOT_PORTED_PLAN.md + triage script | M | Sonnet | landed 2a5d793a: docs/NOT_PORTED_PLAN.md, 127 live sites, 8 batches ~28 agent-h |
-| NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | running |
-| NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | running |
+| NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | landed 01054c36: audit only, 18 D, 2 left (drops.rs:187 MovingBlock, explosion.rs:941) for a later probe |
+| NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | done 6a82ac81, landing: 3 cleared (spider jockey 1 % panic, hopper cart window, enchant button), 9 D, 6 left |
 | NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | next free slot |
 | SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | next free slots |
+| NP2b | Skeleton item pickup bypasses mob_set_equipment (silent divergence found by NP2, mobs.rs:2338) | S | Sonnet | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

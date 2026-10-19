@@ -205,6 +205,11 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             let added = run.server.add_entity_at(e, t);
             assert_eq!(added as i32, r.v(6).i(), "tick {t}: World.addEntity of a vehicle in a chunk that is not loaded");
         }
+        // a minecart of a variant the scenario adds between ticks (`addmc i:tick i:variant d:x d:y d:z`; a hopper cart is variant 5)
+        for r in run.records.iter().filter(|r| r.op == "addmc" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let e = run.server.world.new_minecart(r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d());
+            assert!(run.server.add_entity_at(e, t), "tick {t}: a minecart is added");
+        }
         for &(_, nid, hashes) in later_hashes.iter().filter(|h| h.0 == t) {
             run.server.net().attr_hashes.insert(nid, hashes);
         }
