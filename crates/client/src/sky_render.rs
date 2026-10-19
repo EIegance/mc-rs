@@ -126,7 +126,7 @@ impl SkyRenderer {
         if env.dimension != 0 {
             return;
         }
-        let mut t = Tesselator::new();
+        let mut t = crate::buf_pool::tesselator();
         // (VK-D, not vanilla: the Details toggles; each one skips its part of the sky, the GL state round it stays vanilla's)
         let (show_sky, show_stars, show_sun_moon) = (crate::gfx_options::sky(), crate::gfx_options::stars(), crate::gfx_options::sun_moon());
         let [var3, var4, var5] = env.sky_color(partial);
@@ -285,7 +285,7 @@ impl SkyRenderer {
             self.render_fancy_clouds(ctx, env, cam, ticks, partial);
             return;
         }
-        let mut t = Tesselator::new();
+        let mut t = crate::buf_pool::tesselator();
         unsafe { gl::Disable(gl::CULL_FACE) };
         let var2 = cam.1 as f32;
         let var3 = 32;
@@ -331,7 +331,7 @@ impl SkyRenderer {
 
     /// `renderFancyClouds(tickDelta)`.
     fn render_fancy_clouds(&self, ctx: &mut Ctx, env: &SkyEnv, cam: (f64, f64, f64), ticks: i32, partial: f32) {
-        let mut t = Tesselator::new();
+        let mut t = crate::buf_pool::tesselator();
         unsafe { gl::Disable(gl::CULL_FACE) };
         let var2 = cam.1 as f32;
         let var4 = 12.0f32;

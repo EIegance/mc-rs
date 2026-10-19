@@ -165,6 +165,8 @@ pub struct Game {
     sky_renderer: crate::sky_render::SkyRenderer,
     /// `GameRenderer.fogRed / fogGreen / fogBlue` of this frame.
     fog: [f32; 3],
+    /// The fog `setup_fog` last set (what the native terrain reads, there being no GL state to read back).
+    fog_state: Cell<crate::terrain_sink::FogState>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
     fog_brightness: f32,
     last_fog_brightness: f32,
@@ -375,7 +377,10 @@ fn camera_entity_in_frustum(b: &mc_core::entity::EntityBase, cam: (f64, f64, f64
 impl Game {
     pub fn new(ctx: &mut Ctx, w: LoadedWorld) -> Self {
         let atlas = w.atlas.expect("the world is loaded with its atlas");
-        let mut renderer = WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes);
+        let mut renderer = match crate::vk_backend::terrain_sink() {
+            Some(sink) => WorldRenderer::with_sink(&atlas, 0, ctx.options.view_distance, &w.meshes, sink),
+            None => WorldRenderer::new(&atlas, 0, ctx.options.view_distance, &w.meshes),
+        };
         renderer.reset_atlas_first_frames(&atlas);
         let atlas_anim = crate::atlas::AtlasAnimator::new(&atlas);
         let pos = (w.camera.0, w.camera.1, w.camera.2);
@@ -418,6 +423,7 @@ impl Game {
             lightmap: render_gl::LightMapTexture::new(),
             sky_renderer: crate::sky_render::SkyRenderer::new(),
             fog: [0.0; 3],
+            fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
             last_fog_brightness: 0.0,
             sky_darkness: 0.0,
@@ -680,7 +686,10 @@ impl Game {
 
     /// `TextureAtlas.bindAndTick` of the blocks atlas: every animated sprite ticks and a changed frame is uploaded (nothing with `animated_textures` off).
     pub fn tick_block_atlas(&mut self, ctx: &mut Ctx) {
-        for (i, frame) in self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture(), crate::gfx_options::animated_textures()) {
+        let changed = self.atlas_anim.tick(&self.atlas, self.renderer.atlas_texture(), crate::gfx_options::animated_textures());
+        // (VK9: the native terrain re-reads the sprites whose frame changed; the GL path ignores it)
+        self.renderer.atlas_sprites_changed(&self.atlas, &changed);
+        for (i, frame) in changed {
             let s = &self.atlas.sprites[i];
             ctx.set_block_frame(&s.name, s.width, &s.frames[frame]);
         }
@@ -784,7 +793,8 @@ impl Game {
         let last = now;
         now += (fov - now) * 0.5f32;
         now = now.clamp(0.1f32, 1.5f32);
-        if std::env::var_os("MC_TRACE_FOV").is_some() {
+        static TRACE_FOV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE_FOV.get_or_init(|| std::env::var_os("MC_TRACE_FOV").is_some()) {
             eprintln!("[trace] fov multiplier {last} -> {now} (target {fov})");
         }
         ctx.movement_fov.set((last, now));
@@ -1169,9 +1179,16 @@ impl Game {
                 // `cullChunks` walks every slot of the window: the sections of chunks that are gone too (their flags are tested, so a
                 // mesh that is still there is drawn only where the frustum sees it, and sorts by the true flag in `DirtyChunkSorter`)
                 let chunks = w.chunk_map();
-                let mut cols: Vec<(i32, i32)> = chunks.keys().copied().collect();
-                cols.extend(self.mesh.columns_without(|x, z| chunks.contains_key(&(x, z))));
-                self.mesh.cull(cols.into_iter().flat_map(|(x, z)| (0..16).map(move |sy| (x, sy, z))), visible)
+                // (the column list is a buffer kept from frame to frame: slice VK-A)
+                thread_local! {
+                    static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                }
+                let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+                cols.clear();
+                cols.extend(chunks.keys().copied());
+                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                self.mesh.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible);
+                COLS.with(|c| *c.borrow_mut() = cols);
             }
             None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
         }
@@ -1184,9 +1201,8 @@ impl Game {
         let mut c = self.renderer.chunk_counts(|key| self.mesh.is_visible(key));
         let camera = 1; // the camera's own player is in the entity list (`LocalClientPlayerEntity`), not drawn
         let (total, rendered) = if let Some(r) = self.remote.as_ref() {
-            let list: Vec<&Entity> = r.net.entities.iter().collect();
-            let rendered = self.with_culler(cam, frustum, true, |cull| list.iter().filter(|e| cull.is_drawn(e)).count());
-            (list.len() as i32 + camera, rendered as i32)
+            let rendered = self.with_culler(cam, frustum, true, |cull| r.net.entities.iter().filter(|e| cull.is_drawn(e)).count());
+            (r.net.entities.iter().count() as i32 + camera, rendered as i32)
         } else {
             // a viewed scene: its frozen entities (the camera's own player is in the scene, not drawn)
             let rendered = self.with_culler(cam, frustum, false, |cull| self.scene_entities.iter().filter(|e| cull.is_drawn(e)).count());
@@ -1320,7 +1336,7 @@ impl Game {
         // the performance layer: the sections the next calls will likely pick, meshed ahead from copies
         #[cfg(feature = "perf-layer")]
         if let (Some(a), Some(w)) = (self.mesh_ahead.as_mut(), self.world.as_ref()) {
-            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light };
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
             a.predict(&self.mesh, self.pos, w.chunk_map(), &env);
         }
         crate::frame_log::count("#dirty", self.mesh.len() as u64);
@@ -1383,7 +1399,7 @@ impl Game {
         let w = self.world.as_ref().unwrap();
         #[cfg(feature = "perf-layer")]
         if let Some(a) = self.mesh_ahead.as_mut() {
-            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light };
+            let env = crate::mesh_ahead::MeshEnv { atlas: self.atlas.clone(), colors: self.colors.clone(), fancy: self.fancy, ao: self.ao, has_sky: w.has_sky_light, preparer: self.renderer.preparer() };
             let (u0, r0, l0) = (a.used, a.refused, a.late);
             let ready: Vec<Option<Option<render_world::CompiledChunk>>> = take.iter().map(|&k| a.take(k, w.chunk_map(), &env)).collect();
             crate::frame_log::count("#ahead_used", a.used - u0);
@@ -1750,7 +1766,8 @@ impl Game {
         }
         self.setup_clear_color(ctx, &env, cam, partial);
         crate::frame_log::lap("l_clear");
-        if std::env::var_os("MC_NORMAL_TEST").is_some() { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
+        static NORMAL_TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *NORMAL_TEST.get_or_init(|| std::env::var_os("MC_NORMAL_TEST").is_some()) { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
         unsafe {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             gl::Enable(gl::CULL_FACE);
@@ -1811,6 +1828,7 @@ impl Game {
         lighting::turn_off();
         // the terrain through the lightmap (WorldRenderer.renderLastChunks enables it around the chunk lists)
         self.lightmap.enable();
+        self.set_terrain_view();
         // (a live world: the slots `sortChunks` recycles start over, as `RenderChunk.setOrigin` does)
         self.renderer.set_reset_recycled(self.remote.is_some());
         crate::frame_log::span("terrain", || self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 0, &|k| self.mesh.is_visible(k)));
@@ -1902,7 +1920,10 @@ impl Game {
             }
             unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
             self.lightmap.enable();
+            self.set_terrain_view();
+            self.renderer.set_depth_only(true);
             let drawn = self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
+            self.renderer.set_depth_only(false);
             render_gl::LightMapTexture::disable();
             unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             if drawn > 0 {
@@ -1913,6 +1934,7 @@ impl Game {
             unsafe { gl::ShadeModel(gl::FLAT) };
         } else {
             self.lightmap.enable();
+            self.set_terrain_view();
             self.renderer.render_pass(cam, self.pos, ctx.options.view_distance, 1, &|k| self.mesh.is_visible(k));
             render_gl::LightMapTexture::disable();
         }
@@ -2102,6 +2124,15 @@ impl Game {
     /// `GameRenderer.setupFog(mode, tickDelta)`: linear fog over the render distance (mode -1: the sky's, from 0 to
     /// 0.8 of it), exp fog in liquids, radial (`GL_NV_fog_distance`) where the driver has it, shortened by darkness
     /// for a survival player; colour material on, as the original leaves it.
+    /// The camera, fog and lightmap of the terrain passes for a sink that draws without a GL context (the native Vulkan terrain).
+    fn set_terrain_view(&mut self) {
+        if !self.renderer.wants_view() {
+            return;
+        }
+        let (proj, model_view) = crate::cam_matrix::matrices();
+        self.renderer.set_view(crate::terrain_sink::ViewState { proj, model_view, fog: self.fog_state.get(), lightmap: self.lightmap_pixels });
+    }
+
     fn setup_fog(&self, ctx: &Ctx, mode: i32, cam: (f64, f64, f64)) {
         let creative = self.player.borrow().creative;
         let [r, g, b] = self.fog;
@@ -2111,6 +2142,10 @@ impl Game {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         let liquid = self.liquid_inside(cam);
+        // what the calls below set, kept for a sink that cannot read the GL state (`terrain_view`)
+        let mut rec: (crate::terrain_sink::FogKind, f32, f32, f32);
+        // (the GL context's `GL_NV_fog_distance`, asked where the original asks: no GL call of its own is added)
+        let mut nv_radial = false;
         if let Some(duration) = self.blindness_ticks() {
             // Blindness: linear fog from a quarter of 5 blocks to 5 (opening up over the last second to the render distance)
             let mut var6 = 5.0f32;
@@ -2122,12 +2157,15 @@ impl Game {
                 if mode < 0 {
                     gl::Fogf(gl::FOG_START, 0.0);
                     gl::Fogf(gl::FOG_END, var6 * 0.8);
+                    rec = (crate::terrain_sink::FogKind::Linear, 0.0, var6 * 0.8, 0.0);
                 } else {
                     gl::Fogf(gl::FOG_START, var6 * 0.25);
                     gl::Fogf(gl::FOG_END, var6);
+                    rec = (crate::terrain_sink::FogKind::Linear, var6 * 0.25, var6, 0.0);
                 }
                 if render_gl::has_nv_fog_distance() {
                     gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
+                    nv_radial = true;
                 }
             }
         } else if matches!(liquid, 8 | 9) {
@@ -2135,11 +2173,13 @@ impl Game {
                 gl::Fogi(gl::FOG_MODE, gl::EXP as i32);
                 gl::Fogf(gl::FOG_DENSITY, 0.1);
             }
+            rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 0.1);
         } else if matches!(liquid, 10 | 11) {
             unsafe {
                 gl::Fogi(gl::FOG_MODE, gl::EXP as i32);
                 gl::Fogf(gl::FOG_DENSITY, 2.0);
             }
+            rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 2.0);
         } else {
             let mut var10 = (256 >> ctx.options.view_distance) as f32;
             let has_fog = !(self.sky.flat && self.world.is_none());
@@ -2169,20 +2209,32 @@ impl Game {
                 if mode < 0 {
                     gl::Fogf(gl::FOG_START, 0.0);
                     gl::Fogf(gl::FOG_END, var10 * 0.8);
+                    rec = (crate::terrain_sink::FogKind::Linear, 0.0, var10 * 0.8, 0.0);
                 } else {
                     gl::Fogf(gl::FOG_START, var10 * 0.25);
                     gl::Fogf(gl::FOG_END, var10);
+                    rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.25, var10, 0.0);
                 }
                 if render_gl::has_nv_fog_distance() {
                     gl::Fogi(render_gl::FOG_DISTANCE_MODE_NV, render_gl::EYE_RADIAL_NV as i32);
+                    nv_radial = true;
                 }
                 // `Dimension.isFogThick`: the Nether and the End
                 if self.world.as_ref().is_some_and(|w| w.dimension != 0) || (self.world.is_none() && self.sky.dimension != 0) {
                     gl::Fogf(gl::FOG_START, var10 * 0.05);
                     gl::Fogf(gl::FOG_END, var10.min(192.0) * 0.5);
+                    rec = (crate::terrain_sink::FogKind::Linear, var10 * 0.05, var10.min(192.0) * 0.5, 0.0);
                 }
             }
         }
+        self.fog_state.set(crate::terrain_sink::FogState {
+            kind: rec.0,
+            start: rec.1,
+            end: rec.2,
+            density: rec.3,
+            color: [r, g, b],
+            radial: nv_radial || crate::vk_backend::radial_fog(),
+        });
         unsafe {
             gl::Enable(gl::COLOR_MATERIAL);
             gl::ColorMaterial(gl::FRONT, gl::AMBIENT_AND_DIFFUSE);
@@ -3032,16 +3084,17 @@ impl Game {
         // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
         // holds nothing; the sandbox's kit is not in a scene)
         // (a `hotbar=` scene, D209, draws its own stacks)
-        let hotbar: Vec<_> = if self.world.is_none() && !self.scene_hud {
-            let mut v: Vec<Option<ItemStack>> = vec![None; 9];
+        // (arrays: the HUD copied these into two vectors every frame)
+        let hotbar: [Option<ItemStack>; 9] = if self.world.is_none() && !self.scene_hud {
+            let mut v: [Option<ItemStack>; 9] = std::array::from_fn(|_| None);
             if self.scene_hand.is_some() {
                 v[0] = self.hand.item.clone();
             }
             v
         } else {
-            p.inv.items[..9].to_vec()
+            std::array::from_fn(|i| p.inv.items[i].clone())
         };
-        let pops: Vec<i32> = p.inv.pop[..9].to_vec();
+        let pops: [i32; 9] = std::array::from_fn(|i| p.inv.pop[i]);
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
         let tool = if p.item_selected_timer > 0 && self.world.is_some() && !self.scene_hud { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
@@ -3206,7 +3259,6 @@ impl Game {
         let white = 16777215;
         let grey = 14737632;
         let counts = self.render_counts;
-        let fps_info = ctx.perf.fps_info.clone();
         let particles: usize = self.particles.counts()[..3].iter().sum();
         let chunks_loaded = match self.world.as_ref() {
             Some(w) => w.chunk_map().len(),
@@ -3232,7 +3284,7 @@ impl Game {
         }
         let entities = counts.entities;
         let top = [
-            format!("Minecraft 1.6.4 ({})", fps_info),
+            format!("Minecraft 1.6.4 ({})", ctx.perf.fps_info),
             format!("C: {}/{}. F: {}, O: {}, E: {}", counts.compiled, counts.chunks, counts.invisible, counts.occluded, counts.empty),
             format!("E: {}/{}. B: 0, I: {}", counts.rendered_entities, entities, entities - counts.rendered_entities),
             format!("P: {}. T: All: {}", particles, entities),

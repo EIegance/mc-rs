@@ -91,6 +91,11 @@ thread_local! {
 }
 
 thread_local! {
+    /// The buffer `Part::geometry_key_into` builds its key in (slice VK-A: a vector per part per frame).
+    static KEY_BUF: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
     /// The occlusion culling's dry mode (`occlusion`): while it is on, a part draws nothing and only leaves the GL state its lists would leave.
     static DRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -195,8 +200,10 @@ impl Part {
                 // yet: the list of a part with exactly the same boxes at the same scale holds the same commands, so it
                 // is reused instead of compiling (and leaking) a new list per part per frame. Vanilla keeps one model
                 // per renderer and compiles each part once.
-                let key = self.geometry_key(bits);
-                let shared = SHARED_LISTS.with(|m| m.borrow().get(&key).copied());
+                // (the key is built in a kept buffer and looked up as a slice; only a part seen for the first time keeps a copy)
+                let mut key = KEY_BUF.with(|k| std::mem::take(&mut *k.borrow_mut()));
+                self.geometry_key_into(bits, &mut key);
+                let shared = SHARED_LISTS.with(|m| m.borrow().get(key.as_slice()).copied());
                 let id = match shared {
                     Some(id) => {
                         // (each of these was a new list compiled, and never deleted, before)
@@ -209,10 +216,11 @@ impl Part {
                         self.draw_boxes(scale);
                         unsafe { gl::EndList() };
                         crate::frame_log::count("#lists", 1);
-                        SHARED_LISTS.with(|m| m.borrow_mut().insert(key, id));
+                        SHARED_LISTS.with(|m| m.borrow_mut().insert(key.clone(), id));
                         id
                     }
                 };
+                KEY_BUF.with(|k| *k.borrow_mut() = key);
                 self.lists.borrow_mut().push((bits, id));
                 id
             }
@@ -221,8 +229,9 @@ impl Part {
     }
 
     /// Everything `draw_boxes(scale)` reads, as bits: two parts with equal keys compile to equal lists.
-    fn geometry_key(&self, scale_bits: u32) -> Vec<u32> {
-        let mut key = Vec::with_capacity(1 + self.boxes.len() * 6 * 23);
+    fn geometry_key_into(&self, scale_bits: u32, key: &mut Vec<u32>) {
+        key.clear();
+        key.reserve(1 + self.boxes.len() * 6 * 23);
         key.push(scale_bits);
         for b in &self.boxes {
             for q in &b.quads {
@@ -231,7 +240,6 @@ impl Part {
                 key.extend(q.normal.iter().map(|f| f.to_bits()));
             }
         }
-        key
     }
 
     /// The boxes' quads in immediate mode.

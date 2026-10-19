@@ -2613,6 +2613,7 @@ dependencies = [
  "ash-window",
  "gpu-allocator",
  "naga",
+ "png",
  "raw-window-handle",
  "render-gl",
  "serde",

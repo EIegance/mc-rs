@@ -9,6 +9,16 @@ pub fn tri_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/tri.spv")))
 }
 
+/// The fixed-function emulator's uber shader: entry points `vs_main` and `fs_main` (`emu.wgsl`).
+pub fn emu_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/emu.spv")))
+}
+
+/// The terrain shader: entry points `vs_main` and `fs_main` (`terrain.wgsl`).
+pub fn terrain_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -48,6 +58,16 @@ mod tests {
     #[test]
     fn spirv_has_the_magic_number_and_both_entry_points() {
         let w = tri_spirv();
+        assert_eq!(w[0], 0x0723_0203);
+        let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("vs_main"));
+        assert!(text.contains("fs_main"));
+    }
+
+    #[test]
+    fn the_emulator_shader_has_both_entry_points() {
+        let w = emu_spirv();
         assert_eq!(w[0], 0x0723_0203);
         let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
         let text = String::from_utf8_lossy(&bytes);

@@ -16,6 +16,8 @@ perf-layer = ["mc-core/perf-layer"]
 perf-probe = []
 # Slice M1: a counting global allocator for `MC_MEMSTAT=1` (the live heap bytes in its lines). Off by default.
 memstat = []
+# Slice VK-A: a counting global allocator for `MC_ALLOC_COUNT=1` (allocations per frame and the top call sites, src/alloc_count.rs). Off by default.
+alloc-count = []
 
 # The GL call trace of render-gl (tools/scripts/gltrace.py). Off by default.
 gl-trace = ["render-gl/gl-trace"]

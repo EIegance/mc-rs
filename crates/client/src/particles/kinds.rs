@@ -11,7 +11,7 @@ use super::fx::{LightFn, Particle, Rnd, Surface, ViewVectors};
 use mc_core::block::Material;
 use mc_core::world::World;
 use mc_jvm::JavaRandom;
-use render_gl::Tesselator;
+use super::sink::{rgba_bytes, ParticleInstance, Shape};
 
 /// What a subclass adds to `Particle`. Its variant names follow the classes.
 #[derive(Clone, Debug)]
@@ -1006,9 +1006,32 @@ fn liquid_drip_tick(p: &mut Particle, world: &mut World, water: bool, leak_time:
 
 /// `getLightLevel(tickDelta)` for the kinds that override it; the others take the entity's default.
 pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
+    light_level_with(p, tick, || p.default_light_level(light))
+}
+
+/// [`light_level`] with the cell light looked up once per tick (VK12, the Vulkan path): the lookup depends on the particle's position, which
+/// changes in a tick only, so the figure of the tick's first frame serves its other frames. `epoch` counts the ticks.
+pub fn light_level_cached(p: &mut Particle, tick: f32, light: &LightFn, epoch: u32) -> i32 {
+    let mut base = 0;
+    // (the kinds that never read the default do not look it up, as `light_level`)
+    if !matches!(p.kind, Kind::LiquidDrip { water: false, .. } | Kind::LargeExplosion { .. }) {
+        base = match p.light_cache {
+            Some((e, v)) if e == epoch => v,
+            _ => {
+                let v = p.default_light_level(light);
+                p.light_cache = Some((epoch, v));
+                v
+            }
+        };
+    }
+    light_level_with(p, tick, || base)
+}
+
+/// The kinds' overrides of `getLightLevel`; `default` is `Entity.getLightLevel` (called at most once, only where vanilla calls it).
+fn light_level_with(p: &Particle, tick: f32, default: impl FnOnce() -> i32) -> i32 {
     match &p.kind {
         Kind::Enchanting { .. } | Kind::Portal { .. } => {
-            let var2 = p.default_light_level(light);
+            let var2 = default();
             let mut var3 = p.age as f32 / p.lifetime as f32;
             var3 *= var3;
             var3 *= var3;
@@ -1022,7 +1045,7 @@ pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
         }
         Kind::Flame { .. } => {
             let var2 = progress(p.age, tick, p.lifetime).clamp(0.0, 1.0);
-            let var3 = p.default_light_level(light);
+            let var3 = default();
             let var4 = var3 & 0xFF;
             let var5 = (var3 >> 16) & 0xFF;
             let mut var6 = var4 + (var2 * 15.0 * 16.0) as i32;
@@ -1032,19 +1055,19 @@ pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
             var6 | (var5 << 16)
         }
         Kind::Lava { .. } => {
-            let var3 = p.default_light_level(light);
+            let var3 = default();
             let var5 = (var3 >> 16) & 0xFF;
             240 | (var5 << 16)
         }
         Kind::LiquidDrip { water, .. } => {
             if *water {
-                p.default_light_level(light)
+                default()
             } else {
                 257
             }
         }
         Kind::LargeExplosion { .. } => 61680,
-        _ => p.default_light_level(light),
+        _ => default(),
     }
 }
 
@@ -1081,17 +1104,12 @@ pub fn prepare(p: &mut Particle, tick: f32) {
     }
 }
 
-/// The render of one particle (`render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)`), with the subclass's
-/// size changes ([`prepare`], then [`draw`]). Footsteps and explosions bind their own textures (the lit pass).
-pub fn render(p: &mut Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64), light: &LightFn) {
-    prepare(p, tick);
-    draw(p, t, atlas, tick, view, cam, light);
-}
-
-/// The vertices of one particle whose size [`prepare`] has set.
-pub fn draw(p: &Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64), light: &LightFn) {
+/// The instance of one particle whose size [`prepare`] has set (`render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)` up to its
+/// vertices): the sink draws it. None: the particle makes no vertices (the emitters, a large explosion past its last frame). `packed` is
+/// the particle's `getLightLevel` for the kinds that light their vertices with it (not the footprint and the large explosion).
+pub fn instance(p: &Particle, atlas: &crate::atlas::Atlas, tick: f32, cam: (f64, f64, f64), light: &LightFn, packed: i32) -> Option<ParticleInstance> {
     match &p.kind {
-        Kind::Block | Kind::Item => p.render_fragment(t, atlas, tick, view, cam),
+        Kind::Block | Kind::Item => Some(p.fragment_instance(atlas, tick, cam, packed)),
         Kind::Cloud { .. }
         | Kind::Crit { .. }
         | Kind::Emotion { .. }
@@ -1110,10 +1128,10 @@ pub fn draw(p: &Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick:
         | Kind::Smoke { .. }
         | Kind::SnowShovel { .. }
         | Kind::Portal { .. }
-        | Kind::LiquidDrip { .. } => p.render_base(t, atlas, tick, view, cam),
-        Kind::Footstep { max_age } => footstep_render(p, t, tick, view, cam, light, *max_age),
-        Kind::HugeExplosion { .. } | Kind::Emitter { .. } => {}
-        Kind::LargeExplosion { max_age, scale_factor } => large_explosion_render(p, t, tick, view, cam, *max_age, *scale_factor),
+        | Kind::LiquidDrip { .. } => Some(p.base_instance(atlas, tick, cam, packed)),
+        Kind::Footstep { max_age } => Some(footstep_instance(p, tick, cam, light, *max_age)),
+        Kind::HugeExplosion { .. } | Kind::Emitter { .. } => None,
+        Kind::LargeExplosion { max_age, scale_factor } => large_explosion_instance(p, tick, cam, *max_age, *scale_factor),
     }
 }
 
@@ -1165,8 +1183,9 @@ pub fn outside_view(p: &Particle, tick: f32, view: ViewVectors, cam: (f64, f64, 
     }
 }
 
-/// `FootstepParticle.render`: a flat footprint on the ground, fading with age, lit by the brightness of its cell.
-fn footstep_render(p: &Particle, t: &mut Tesselator, tick: f32, _view: ViewVectors, cam: (f64, f64, f64), light: &LightFn, max_age: i32) {
+/// `FootstepParticle.render`: a flat footprint on the ground, fading with age, lit by the brightness of its cell (in its colour; the batch
+/// sets no lightmap coordinate).
+fn footstep_instance(p: &Particle, tick: f32, cam: (f64, f64, f64), light: &LightFn, max_age: i32) -> ParticleInstance {
     let mut var8 = (p.age as f32 + tick) / max_age as f32;
     var8 *= var8;
     let mut var9 = 2.0 - var8 * 2.0;
@@ -1179,20 +1198,22 @@ fn footstep_render(p: &Particle, t: &mut Tesselator, tick: f32, _view: ViewVecto
     let var12 = (p.y - cam.1) as f32;
     let var13 = (p.z - cam.2) as f32;
     let var14 = light(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32).map_or(0.0, |l| l.1);
-    t.begin();
-    t.color_f(var14, var14, var14, var9);
-    t.vertex_uv((var11 - var10) as f64, var12 as f64, (var13 + var10) as f64, 0.0, 1.0);
-    t.vertex_uv((var11 + var10) as f64, var12 as f64, (var13 + var10) as f64, 1.0, 1.0);
-    t.vertex_uv((var11 + var10) as f64, var12 as f64, (var13 - var10) as f64, 1.0, 0.0);
-    t.vertex_uv((var11 - var10) as f64, var12 as f64, (var13 - var10) as f64, 0.0, 0.0);
-    t.end();
+    ParticleInstance {
+        pos: [var11, var12, var13],
+        half: var10,
+        uv: [0.0, 1.0, 0.0, 1.0],
+        color: rgba_bytes(var14, var14, var14, var9),
+        light: None,
+        shape: Shape::Ground,
+        normal_up: false,
+    }
 }
 
 /// `LargeExplosionParticle.render`: one frame of the 4 x 4 `explosion.png` sheet (16 frames), lit at 240.
-fn large_explosion_render(p: &Particle, t: &mut Tesselator, tick: f32, view: ViewVectors, cam: (f64, f64, f64), max_age: i32, scale_factor: f32) {
+fn large_explosion_instance(p: &Particle, tick: f32, cam: (f64, f64, f64), max_age: i32, scale_factor: f32) -> Option<ParticleInstance> {
     let var8 = ((p.age as f32 + tick) * 15.0 / max_age as f32) as i32;
     if var8 > 15 {
-        return;
+        return None;
     }
     let var9 = (var8 % 4) as f32 / 4.0;
     let var10 = var9 + 0.24975;
@@ -1204,38 +1225,14 @@ fn large_explosion_render(p: &Particle, t: &mut Tesselator, tick: f32, view: Vie
         (p.last_y + (p.y - p.last_y) * tick as f64 - cam.1) as f32,
         (p.last_z + (p.z - p.last_z) * tick as f64 - cam.2) as f32,
     );
-    t.begin();
-    t.color_f(p.red, p.green, p.blue, 1.0);
-    t.normal(0.0, 1.0, 0.0);
-    t.brightness(240);
-    let (dx, dy, dz, fw, sw) = (view.dx, view.dy, view.dz, view.forwards, view.sideways);
-    t.vertex_uv(
-        (var14 - dx * var13 - fw * var13) as f64,
-        (var15 - dy * var13) as f64,
-        (var16 - dz * var13 - sw * var13) as f64,
-        var10 as f64,
-        var12 as f64,
-    );
-    t.vertex_uv(
-        (var14 - dx * var13 + fw * var13) as f64,
-        (var15 + dy * var13) as f64,
-        (var16 - dz * var13 + sw * var13) as f64,
-        var10 as f64,
-        var11 as f64,
-    );
-    t.vertex_uv(
-        (var14 + dx * var13 + fw * var13) as f64,
-        (var15 + dy * var13) as f64,
-        (var16 + dz * var13 + sw * var13) as f64,
-        var9 as f64,
-        var11 as f64,
-    );
-    t.vertex_uv(
-        (var14 + dx * var13 - fw * var13) as f64,
-        (var15 - dy * var13) as f64,
-        (var16 + dz * var13 - sw * var13) as f64,
-        var9 as f64,
-        var12 as f64,
-    );
-    t.end();
+    Some(ParticleInstance {
+        pos: [var14, var15, var16],
+        half: var13,
+        // (var10, var12) (var10, var11) (var9, var11) (var9, var12)
+        uv: [var10, var9, var11, var12],
+        color: rgba_bytes(p.red, p.green, p.blue, 1.0),
+        light: Some(240),
+        shape: Shape::Billboard,
+        normal_up: true,
+    })
 }

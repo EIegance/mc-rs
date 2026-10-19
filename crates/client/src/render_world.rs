@@ -11,7 +11,7 @@ use crate::block_render_table as table;
 use crate::block_renderer::{BlockRenderer, BlockView, ChunkMapView};
 use mc_core::biome::Biome;
 use mc_core::chunk::Chunk;
-use crate::terrain_sink::{GlTerrainSink, PassDraw, SectionDraw, SectionHandle, SectionUpload, TerrainSink};
+use crate::terrain_sink::{GlTerrainSink, PassDraw, Prepared, SectionDraw, SectionHandle, SectionPreparer, SectionUpload, TerrainSink, ViewState};
 use render_gl::{gl, Image, TessBuffer, Texture};
 // (position hashing: the sections are looked up in the sorted slot order; only Drop iterates them)
 use mc_core::pos_hash::PosMap as HashMap;
@@ -62,6 +62,19 @@ pub struct CompiledChunk {
     /// Section coordinates (chunk x, section y, chunk z).
     pub key: (i32, i32, i32),
     pub layers: [Option<TessBuffer>; 2],
+    /// What the sink's converter made of the layers on a meshing worker (the native terrain's compact vertices); empty where it did not.
+    pub prepared: [Option<Prepared>; 2],
+}
+
+impl Drop for CompiledChunk {
+    /// The layers' vertex buffers go back to the pool (`buf_pool`) once the section is uploaded or dropped.
+    fn drop(&mut self) {
+        for l in &mut self.layers {
+            if let Some(b) = l.take() {
+                crate::buf_pool::give(b.data);
+            }
+        }
+    }
 }
 
 /// Render types the port draws from an approximation, reported once.
@@ -123,6 +136,8 @@ pub fn compile_chunk_in(
     let mut view = ChunkMapView::around_with(chunks, has_sky, cx, cz, light);
     view.bound = bound;
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
+    // (the vertex buffers come from the pool and go back to it: `CompiledChunk` gives its layers' back when it is dropped)
+    drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);
     let mut layers: [Option<TessBuffer>; 2] = [None, None];
     for layer in 0..2 {
@@ -150,9 +165,12 @@ pub fn compile_chunk_in(
         }
         if begun {
             let buf = r.tess.take();
+            drop(r.tess.set_buffer(crate::buf_pool::take()));
             r.tess.offset(0.0, 0.0, 0.0);
             if drew {
                 layers[layer as usize] = Some(buf);
+            } else {
+                crate::buf_pool::give(buf.data);
             }
         }
         if !other {
@@ -160,10 +178,11 @@ pub fn compile_chunk_in(
         }
     }
     report_approximated(&r.approximated);
+    crate::buf_pool::give(r.tess.set_buffer(Vec::new()));
     if layers[0].is_none() && layers[1].is_none() {
         return None;
     }
-    Some(CompiledChunk { key, layers })
+    Some(CompiledChunk { key, layers, prepared: [None, None] })
 }
 
 /// Compiles the given sections; None where a section draws nothing. The results are in the order of `keys` (the
@@ -264,6 +283,10 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// The camera, fog and lightmap of the pass, for a sink that wants them (`set_view`).
+    view: Option<ViewState>,
+    /// The colour mask of the water's depth pass is off (`set_depth_only`).
+    depth_only: bool,
     view_distance: i32,
     count_x: i32,
     count_z: i32,
@@ -309,6 +332,8 @@ impl WorldRenderer {
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             sink,
             pass_scratch: Vec::new(),
+            view: None,
+            depth_only: false,
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -321,11 +346,20 @@ impl WorldRenderer {
             reset_recycled: false,
             recycled: Vec::new(),
         };
+        r.feed_atlas(|| atlas.image(anim));
         r.reload(view_distance);
         for m in meshes {
             r.replace(m.key, Some(m));
         }
         r
+    }
+
+    /// Hands the atlas pixels to a sink that draws without a GL texture.
+    fn feed_atlas(&mut self, image: impl FnOnce() -> render_gl::Image) {
+        if self.sink.wants_view() {
+            let i = image();
+            self.sink.atlas_image(i.width, i.height, &i.rgba);
+        }
     }
 
     /// `reload()`: the window for a view distance; every slot at its first origin, the sort in array order.
@@ -391,6 +425,7 @@ impl WorldRenderer {
         self.atlas_anim = anim;
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload(anim);
+        self.feed_atlas(|| atlas.image(anim));
     }
 
     /// The atlas as the stitcher uploads it (frame 0 of every sprite): a live game starts here and animates from it
@@ -399,6 +434,7 @@ impl WorldRenderer {
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload_first_frames();
         self.atlas_anim = i32::MIN;
+        self.feed_atlas(|| atlas.first_frames_image());
     }
 
     /// A scene with `animated_textures` off: the atlas at the frames the stitcher uploads (a no-op when it already is, so the per-frame pin costs nothing).
@@ -419,6 +455,43 @@ impl WorldRenderer {
     /// The atlas texture (the animation uploads sprite frames into it).
     pub fn atlas_texture(&self) -> Texture {
         self.atlas
+    }
+
+    /// Whether the sink draws without a GL context and needs [`set_view`](Self::set_view) before each pass.
+    pub fn wants_view(&self) -> bool {
+        self.sink.wants_view()
+    }
+
+    /// The camera's matrices, the fog and the lightmap of the passes that follow (a sink that `wants_view`).
+    pub fn set_view(&mut self, view: ViewState) {
+        self.view = Some(view);
+    }
+
+    /// The colour mask is off for the passes that follow (fancy water's depth-only pass).
+    pub fn set_depth_only(&mut self, depth_only: bool) {
+        self.depth_only = depth_only;
+    }
+
+    /// The sink's converter for the meshing workers.
+    #[allow(dead_code)] // asked for by the performance layer
+    pub fn preparer(&self) -> Option<std::sync::Arc<dyn SectionPreparer>> {
+        self.sink.preparer()
+    }
+
+    /// Sprites of the atlas changed to the given frames `(sprite index, strip frame)` (`AtlasAnimator::tick`): a sink that
+    /// `wants_view` has no GL texture to update.
+    pub fn atlas_sprites_changed(&mut self, atlas: &Atlas, changed: &[(usize, usize)]) {
+        if !self.sink.wants_view() {
+            return;
+        }
+        for &(i, frame) in changed {
+            let s = &atlas.sprites[i];
+            let mut rgba = Vec::with_capacity(s.frames[frame].len() * 4);
+            for &c in &s.frames[frame] {
+                rgba.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
+            }
+            self.sink.atlas_region(s.x as u32, s.y as u32, s.width as u32, s.height as u32, &rgba);
+        }
     }
 
     /// Whether the window has been placed round the camera (`in_window` answers for it); false before the first `render_pass` and
@@ -473,7 +546,7 @@ impl WorldRenderer {
             self.sink.remove_section(key, old);
         }
         if let Some(m) = mesh {
-            let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()] });
+            let handle = self.sink.upload_section(&SectionUpload { key, lod: 0, layers: [m.layers[0].as_ref(), m.layers[1].as_ref()], prepared: [m.prepared[0].as_ref(), m.prepared[1].as_ref()] });
             self.sections.insert(key, handle);
         }
         // (the slot that holds this section now, if the window holds its column)
@@ -609,7 +682,7 @@ impl WorldRenderer {
             }
             draws.push(SectionDraw { handle: list, origin: o, lod: 0 });
         }
-        self.sink.draw_pass(&PassDraw { layer: pass, cam, atlas: self.atlas, sections: &draws });
+        self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
         let count = draws.len() as i32;
         self.pass_scratch = draws;
         count
@@ -803,6 +876,8 @@ mod tests {
             sections: HashMap::default(),
             sink,
             pass_scratch: Vec::new(),
+            view: None,
+            depth_only: false,
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -848,6 +923,62 @@ mod tests {
         // a pass with nothing to draw still reaches the sink (the atlas is bound)
         assert_eq!(r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| false), 0);
         assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
+    }
+
+    /// A sink that wants the view: records what a pass carried.
+    #[derive(Clone, Default)]
+    struct ViewRec(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl TerrainSink for ViewRec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            let marker = pass.view.map(|v| (v.lightmap[0], v.fog.end, v.proj[0]));
+            self.0.borrow_mut().push(format!("layer {} depth_only {} view {:?} cam {:?}", pass.layer, pass.depth_only, marker, pass.cam));
+        }
+        fn wants_view(&self) -> bool {
+            true
+        }
+    }
+
+    fn view(marker: u32) -> ViewState {
+        ViewState {
+            proj: [2.0; 16],
+            model_view: [1.0; 16],
+            fog: crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Linear, start: 1.0, end: 64.0, density: 0.0, color: [0.5; 3], radial: false },
+            lightmap: [marker; 256],
+        }
+    }
+
+    #[test]
+    fn a_pass_carries_the_view_and_the_depth_only_flag_the_game_set() {
+        let rec = ViewRec::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        assert!(r.wants_view());
+        // no view set yet: the pass says so
+        r.render_pass((1.0, 70.0, 2.0), (1.0, 70.0, 2.0), 0, 0, &|_| true);
+        r.set_view(view(0xAB));
+        r.render_pass((1.0, 70.0, 2.0), (1.0, 70.0, 2.0), 0, 0, &|_| true);
+        r.set_depth_only(true);
+        r.render_pass((1.0, 70.0, 2.0), (1.0, 70.0, 2.0), 0, 1, &|_| true);
+        r.set_depth_only(false);
+        r.set_view(view(0xCD));
+        r.render_pass((1.0, 70.0, 2.0), (1.0, 70.0, 2.0), 0, 1, &|_| true);
+        let ev = rec.0.borrow();
+        assert_eq!(ev.len(), 4);
+        assert_eq!(ev[0], "layer 0 depth_only false view None cam (1.0, 70.0, 2.0)");
+        assert_eq!(ev[1], "layer 0 depth_only false view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+        assert_eq!(ev[2], "layer 1 depth_only true view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+        assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+    }
+
+    #[test]
+    fn the_gl_sink_does_not_want_the_view_or_a_preparer() {
+        let r = headless(0);
+        assert!(!r.wants_view());
+        assert!(r.preparer().is_none());
     }
 
     #[test]

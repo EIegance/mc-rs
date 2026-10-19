@@ -212,6 +212,93 @@ pub fn memory() -> Memory {
 /// `String.format("%.Nf", v)` for a double: Java rounds the shortest decimal representation half-up (Rust's `Display`
 /// gives that shortest representation; `{:.N}` would round the binary value instead).
 pub fn java_fixed(v: f64, digits: usize) -> String {
+    use std::fmt::Write;
+    if !v.is_finite() {
+        return if v.is_nan() { "NaN".into() } else if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    thread_local! {
+        /// The shortest decimal form of the value (slice VK-A: a `String` and two digit vectors per call, six calls a frame on F3).
+        static SHORTEST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    let mut s = SHORTEST.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    s.clear();
+    let _ = write!(s, "{}", v.abs());
+    let (int_part, frac) = s.split_once('.').unwrap_or((s.as_str(), ""));
+    // the result's digits: sign, integer part, '.', `digits` fraction digits (the shortest form's, padded with zeros or cut)
+    let mut out: Vec<u8> = Vec::with_capacity(int_part.len() + digits + 3);
+    if v.is_sign_negative() {
+        out.push(b'-');
+    }
+    let first = out.len();
+    out.extend_from_slice(int_part.as_bytes());
+    if digits > 0 {
+        out.push(b'.');
+        let kept = frac.len().min(digits);
+        out.extend_from_slice(&frac.as_bytes()[..kept]);
+        out.resize(out.len() + (digits - kept), b'0');
+    }
+    // (the digit after the last kept one rounds half up, the carry runs through the fraction and then the integer part)
+    if frac.len() > digits && frac.as_bytes()[digits] >= b'5' {
+        let mut carry = true;
+        for d in out[first..].iter_mut().rev() {
+            if !carry {
+                break;
+            }
+            match *d {
+                b'.' => {}
+                b'9' => *d = b'0',
+                _ => {
+                    *d += 1;
+                    carry = false;
+                }
+            }
+        }
+        if carry {
+            out.insert(first, b'1');
+        }
+    }
+    SHORTEST.with(|c| *c.borrow_mut() = s);
+    String::from_utf8(out).expect("ASCII digits")
+}
+
+/// The sandbox overlay (F6, not vanilla): frame times with a graph, the tick rate, the chunk updates, the mesh queue,
+/// the loaded chunks, the entities, the particles and the memory. `lines` are drawn at the top right, `width` is the
+/// GUI's width; the graph is drawn below them.
+pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]) {
+    let mut y = 24;
+    for l in lines {
+        let x = width - ctx.font.width(l) - 2;
+        gui::draw_string(ctx, l, x, y, 16777215);
+        y += 10;
+    }
+    // the graph: one bar per frame, 1 pixel per millisecond (the 60 fps and 30 fps lines are at 16.7 and 33.3)
+    let (w, h) = (HISTORY as i32, 40);
+    let (x0, y0) = (width - w - 2, y + 2);
+    gui::fill(&mut ctx.tess, x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, 0x80000000u32 as i32);
+    let n = history.len() as i32;
+    for (i, ms) in history.iter().enumerate() {
+        let bar = (ms.ceil() as i32).clamp(1, h);
+        let rgb: u32 = if *ms <= 16.7 {
+            0xFF40C040
+        } else if *ms <= 33.4 {
+            0xFFE0E040
+        } else {
+            0xFFE04040
+        };
+        let color = rgb as i32;
+        let x = x0 + w - n + i as i32;
+        gui::fill(&mut ctx.tess, x, y0 + h - bar, x + 1, y0 + h, color);
+    }
+    // the 60 fps line
+    gui::fill(&mut ctx.tess, x0, y0 + h - 17, x0 + w, y0 + h - 16, 0x6000FF00u32 as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{counter_text, java_fixed};
+
+    /// The first version of `java_fixed`, with its vectors of digits: the reference for the one without.
+    fn java_fixed_reference(v: f64, digits: usize) -> String {
     if !v.is_finite() {
         return if v.is_nan() { "NaN".into() } else if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
@@ -267,48 +354,37 @@ pub fn java_fixed(v: f64, digits: usize) -> String {
     out
 }
 
-/// The sandbox overlay (F6, not vanilla): frame times with a graph, the tick rate, the chunk updates, the mesh queue,
-/// the loaded chunks, the entities, the particles and the memory. `lines` are drawn at the top right, `width` is the
-/// GUI's width; the graph is drawn below them.
-pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]) {
-    let mut y = 24;
-    for l in lines {
-        let x = width - ctx.font.width(l) - 2;
-        gui::draw_string(ctx, l, x, y, 16777215);
-        y += 10;
-    }
-    // the graph: one bar per frame, 1 pixel per millisecond (the 60 fps and 30 fps lines are at 16.7 and 33.3)
-    let (w, h) = (HISTORY as i32, 40);
-    let (x0, y0) = (width - w - 2, y + 2);
-    gui::fill(&mut ctx.tess, x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, 0x80000000u32 as i32);
-    let n = history.len() as i32;
-    for (i, ms) in history.iter().enumerate() {
-        let bar = (ms.ceil() as i32).clamp(1, h);
-        let rgb: u32 = if *ms <= 16.7 {
-            0xFF40C040
-        } else if *ms <= 33.4 {
-            0xFFE0E040
-        } else {
-            0xFFE04040
-        };
-        let color = rgb as i32;
-        let x = x0 + w - n + i as i32;
-        gui::fill(&mut ctx.tess, x, y0 + h - bar, x + 1, y0 + h, color);
-    }
-    // the 60 fps line
-    gui::fill(&mut ctx.tess, x0, y0 + h - 17, x0 + w, y0 + h - 16, 0x6000FF00u32 as i32);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{counter_text, java_fixed};
-
     #[test]
     fn the_fps_counter_shows_the_last_second_or_the_last_frames_rate() {
         assert_eq!(counter_text(144, 5.0), "144 fps");
         assert_eq!(counter_text(0, 8.0), "125 fps");
         assert_eq!(counter_text(0, 0.0), "0 fps");
         assert_eq!(counter_text(1, 1000.0), "1 fps");
+    }
+
+    #[test]
+    fn java_fixed_agrees_with_the_digit_vector_version() {
+        let mut vals: Vec<f64> = vec![
+            0.0, -0.0, 1.0, -1.0, 0.5, 0.05, 0.005, 0.0005, 0.95, 0.995, 9.995, 99.9995, 999.99999, 0.1, 0.1 + 0.2, 1e-7, 1.5e-7, 123456789.12345679, 1e21, 1e22,
+            1.7976931348623157e308, 5e-324, 64.0, 63.999999, 64.0000049, 64.0000051, -64.0000051, -0.0004, -0.0005, -0.00049999, 0.04999999, 0.0449999,
+            f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 2.5, 2.4999, 1.0005, 1.00049,
+        ];
+        // a spread of positions like the player's, rounded and not
+        let mut x = 0x9E3779B97F4A7C15u64;
+        for _ in 0..4000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let f = (x >> 11) as f64 / (1u64 << 53) as f64;
+            vals.push((f - 0.5) * 2.0e4);
+            vals.push(((f * 1.0e6).round() / 1000.0) - 500.0);
+            vals.push(f * 10f64.powi((x % 12) as i32 - 6));
+        }
+        for v in vals {
+            for digits in [0usize, 1, 2, 3, 5, 8] {
+                assert_eq!(java_fixed(v, digits), java_fixed_reference(v, digits), "{v:e} with {digits} digits");
+            }
+        }
     }
 
     #[test]

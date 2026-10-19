@@ -9,6 +9,8 @@
 //! lets a sink derive the region (8 x 8 columns x 16 sections) itself.
 
 use render_gl::{gl, TessBuffer, Texture};
+use std::any::Any;
+use std::sync::Arc;
 
 /// Section coordinates (chunk x, section y, chunk z).
 pub type SectionKey = (i32, i32, i32);
@@ -22,13 +24,58 @@ pub const LAYERS: usize = 2;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionHandle(pub [u32; LAYERS]);
 
+/// What a sink made of a batch on a meshing worker (the native sink's compact vertices): opaque to the renderer, handed back in
+/// [`SectionUpload::prepared`].
+pub type Prepared = Arc<dyn Any + Send + Sync>;
+
+/// Converts the batches of a compiled section on the meshing worker that made them (`mesh_ahead`), so the main thread only copies the
+/// result. Pure: it must not touch any GL or Vulkan state.
+#[allow(dead_code)] // used by the performance layer's workers and the native sink
+pub trait SectionPreparer: Send + Sync {
+    fn prepare(&self, layers: [Option<&TessBuffer>; LAYERS]) -> [Option<Prepared>; LAYERS];
+}
+
 /// One section to upload: the tesselated batch of each layer that drew something.
 pub struct SectionUpload<'a> {
     pub key: SectionKey,
     /// The level of detail of this mesh (0: the vanilla one).
-    #[allow(dead_code)] // reserved for the native sink (VK9)
+    #[allow(dead_code)] // read by the native sink
     pub lod: u8,
     pub layers: [Option<&'a TessBuffer>; LAYERS],
+    /// What the sink's [`SectionPreparer`] made of the layers on a worker, if it did.
+    #[allow(dead_code)] // read by the native sink
+    pub prepared: [Option<&'a Prepared>; LAYERS],
+}
+
+/// `glFogi(GL_FOG_MODE, ..)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FogKind {
+    Off,
+    Linear,
+    Exp,
+}
+
+/// The fog the game set up (`GameRenderer.setupFog`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogState {
+    pub kind: FogKind,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+    pub color: [f32; 3],
+    /// `GL_NV_fog_distance`'s `GL_EYE_RADIAL_NV`: the fog distance is the distance from the eye, not the depth.
+    pub radial: bool,
+}
+
+/// The GL state of a terrain pass that a sink without a GL context cannot read back: the world camera's matrices, the fog and the
+/// lightmap. Only built for a sink that [`wants_view`](TerrainSink::wants_view).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewState {
+    pub proj: [f32; 16],
+    pub model_view: [f32; 16],
+    pub fog: FogState,
+    /// 16 x 16 ARGB, row = sky light, column = block light.
+    pub lightmap: [u32; 256],
 }
 
 /// One visible section of a pass.
@@ -38,14 +85,20 @@ pub struct SectionDraw {
     pub handle: u32,
     /// The section's origin in blocks, as its window slot holds it now.
     pub origin: (i32, i32, i32),
-    #[allow(dead_code)] // reserved for the native sink (VK9)
+    #[allow(dead_code)] // reserved for the LOD sections of the native sink (VK11)
     pub lod: u8,
 }
 
 /// One pass: a layer of the visible sections in the order `WorldRenderer.sortedChunks` gives (nearest first).
 pub struct PassDraw<'a> {
-    #[allow(dead_code)] // the native sink picks its pipeline by it (VK9)
+    #[allow(dead_code)] // read by the native sink (the pipeline is picked by it)
     pub layer: usize,
+    /// Colour writes are off (`glColorMask(false, ..)`): the depth-only pass of fancy graphics' water.
+    #[allow(dead_code)] // read by the native sink
+    pub depth_only: bool,
+    /// The camera's matrices, fog and lightmap, for a sink that wants them.
+    #[allow(dead_code)] // read by the native sink
+    pub view: Option<&'a ViewState>,
     /// The camera drawn at (`prevX + (x - prevX) * tickDelta`).
     pub cam: (f64, f64, f64),
     /// The blocks atlas the sections sample.
@@ -60,11 +113,29 @@ pub trait TerrainSink {
     fn remove_section(&mut self, key: SectionKey, handle: SectionHandle);
     /// Draws one pass with the GL state the caller set up (`WorldRenderer.render` / `renderChunks`). Binds the atlas first.
     fn draw_pass(&mut self, pass: &PassDraw);
+
+    /// Whether the sink needs [`PassDraw::view`] and the atlas pixels (the game then reads them from its own state: nothing is read
+    /// back from GL). False for the GL sink.
+    fn wants_view(&self) -> bool {
+        false
+    }
+    /// The blocks atlas, whole (RGBA, row 0 at the top), at its first frames or a new stitch. Only for a sink that `wants_view`.
+    fn atlas_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) {}
+    /// A rectangle of the atlas changed (an animated sprite's next frame). Only for a sink that `wants_view`.
+    fn atlas_region(&mut self, _x: u32, _y: u32, _width: u32, _height: u32, _rgba: &[u8]) {}
+    /// The converter the meshing workers run on their results, if the sink has one.
+    #[allow(dead_code)] // asked for by the performance layer's workers
+    fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
+        None
+    }
 }
 
 /// The vanilla path: a display list per section and layer.
 #[derive(Default)]
-pub struct GlTerrainSink;
+pub struct GlTerrainSink {
+    /// The groups of the pass being drawn (kept between passes: no allocation per pass once they have grown).
+    groups: GroupBuf,
+}
 
 /// `RenderChunk.compile`'s `glNewList` .. `glEndList` for one layer.
 fn make_list(key: SectionKey, buf: &TessBuffer) -> u32 {
@@ -91,17 +162,47 @@ pub fn render_origin(origin: (i32, i32, i32)) -> (i32, i32) {
     (origin.0 - (origin.0 & 1023), origin.2 - (origin.2 & 1023))
 }
 
-/// The pass' sections grouped by render origin, groups and members in first-seen order (the four `ChunkRenderer`s).
-pub fn group_by_render_origin(sections: &[SectionDraw]) -> Vec<((i32, i32), Vec<u32>)> {
-    let mut groups: Vec<((i32, i32), Vec<u32>)> = Vec::new();
-    for s in sections {
-        let rx = render_origin(s.origin);
-        match groups.iter_mut().find(|g| g.0 == rx) {
-            Some(g) => g.1.push(s.handle),
-            None => groups.push((rx, vec![s.handle])),
+/// The groups of [`GroupBuf::fill`].
+type Groups = [((i32, i32), Vec<u32>)];
+
+/// The pass' sections grouped by render origin, groups and members in first-seen order (the four `ChunkRenderer`s), in buffers that
+/// are kept for the next pass (slice VK-A: the grouping allocated a vector per group and pass, every frame).
+#[derive(Default)]
+pub struct GroupBuf {
+    groups: Vec<((i32, i32), Vec<u32>)>,
+    /// How many of `groups` the last fill used (the rest are spare vectors).
+    used: usize,
+}
+
+impl GroupBuf {
+    /// Groups `sections`; the result is valid until the next call.
+    pub fn fill(&mut self, sections: &[SectionDraw]) -> &Groups {
+        self.used = 0;
+        for s in sections {
+            let rx = render_origin(s.origin);
+            match self.groups[..self.used].iter().position(|g| g.0 == rx) {
+                Some(i) => self.groups[i].1.push(s.handle),
+                None if self.used < self.groups.len() => {
+                    let g = &mut self.groups[self.used];
+                    g.0 = rx;
+                    g.1.clear();
+                    g.1.push(s.handle);
+                    self.used += 1;
+                }
+                None => {
+                    self.groups.push((rx, vec![s.handle]));
+                    self.used += 1;
+                }
+            }
         }
+        &self.groups[..self.used]
     }
-    groups
+}
+
+/// [`GroupBuf::fill`] into a fresh buffer.
+#[cfg(test)]
+pub fn group_by_render_origin(sections: &[SectionDraw]) -> Vec<((i32, i32), Vec<u32>)> {
+    GroupBuf::default().fill(sections).to_vec()
 }
 
 impl TerrainSink for GlTerrainSink {
@@ -124,9 +225,9 @@ impl TerrainSink for GlTerrainSink {
     }
 
     fn draw_pass(&mut self, pass: &PassDraw) {
-        let groups = group_by_render_origin(pass.sections);
+        let groups = self.groups.fill(pass.sections);
         pass.atlas.bind();
-        for ((rx, rz), lists) in groups {
+        for &((rx, rz), ref lists) in groups {
             unsafe {
                 gl::PushMatrix();
                 gl::Translatef((rx as f64 - pass.cam.0) as f32, (0.0 - pass.cam.1) as f32, (rz as f64 - pass.cam.2) as f32);
@@ -161,5 +262,21 @@ mod tests {
         let g = group_by_render_origin(&s);
         assert_eq!(g, vec![((1024, 0), vec![1, 3]), ((0, 0), vec![2, 4]), ((-1024, 0), vec![5])]);
         assert!(group_by_render_origin(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_reused_buffer_groups_like_a_fresh_one_and_keeps_its_vectors() {
+        let a = [sd(1, (1024, 0, 0)), sd(2, (0, 0, 0)), sd(3, (1040, 16, 0)), sd(4, (16, 0, 16)), sd(5, (-16, 0, 0))];
+        let b = [sd(9, (0, 0, 0)), sd(8, (2048, 0, 0)), sd(7, (16, 0, 0))];
+        let mut buf = GroupBuf::default();
+        assert_eq!(buf.fill(&a).to_vec(), group_by_render_origin(&a));
+        let cap = buf.groups.len();
+        // fewer groups after more: nothing of the earlier fill shows
+        assert_eq!(buf.fill(&b).to_vec(), vec![((0, 0), vec![9, 7]), ((2048, 0), vec![8])]);
+        assert_eq!(buf.groups.len(), cap, "the spare vectors stay");
+        assert!(buf.fill(&[]).is_empty());
+        // and back to more groups, reusing the spare ones (a group seen again starts empty)
+        assert_eq!(buf.fill(&a).to_vec(), group_by_render_origin(&a));
+        assert_eq!(buf.groups.len(), cap);
     }
 }

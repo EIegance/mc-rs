@@ -1,0 +1,33 @@
+VK12 native particles: look gate and bench (slice VK12)
+
+How: the GL client (`--features vulkan`, GL selected, `MC_PART_DUMP=<dir>`) writes, at the particle pass of each frame, the picture and depth before the
+pass, the picture after OpenGL's pass, the matrices / fog / lightmap, the instances and the textures. `render-vk`'s example `part_replay` draws
+the same instances with the native pass over the "before" picture and compares with the "after" picture (a pixel differs when a colour channel is
+off by more than 8). The scenes are the oracle scenes part_* (854x480; part_storm is the Rust-only bench scene).
+
+PC, RTX 4060 Ti, validation layer (VK_LAYER_KHRONOS_validation 1.4.357 via VK_LAYER_PATH):
+part_break     496 particles in 1 draws; GL changed 11.220 % of the pixels; native vs GL:   0.011 % differ, max 231, mean 0.020
+part_crit        4 particles in 1 draws; GL changed  0.211 % of the pixels; native vs GL:   0.000 % differ
+part_explode     4 particles in 1 draws; GL changed  0.004 % of the pixels; native vs GL:   0.000 % differ
+part_foot        3 particles in 1 draws; GL changed  0.000 % of the pixels; native vs GL:   0.000 % differ
+part_item        8 particles in 1 draws; GL changed  0.266 % of the pixels; native vs GL:   0.000 % differ
+part_item_close 12 particles in 1 draws; GL changed  3.401 % of the pixels; native vs GL:   0.003 % differ, max 173
+part_large       3 particles in 1 draws; GL changed  0.505 % of the pixels; native vs GL:   0.000 % differ
+part_mine        5 particles in 1 draws; GL changed  0.012 % of the pixels; native vs GL:   0.000 % differ
+part_misc        8 particles in 1 draws; GL changed  0.312 % of the pixels; native vs GL:   0.000 % differ
+part_misc2       7 particles in 1 draws; GL changed  0.076 % of the pixels; native vs GL:   0.012 % differ, max 156
+part_potion      6 particles in 1 draws; GL changed  0.018 % of the pixels; native vs GL:   0.000 % differ
+part_smoke       6 particles in 1 draws; GL changed  0.234 % of the pixels; native vs GL:   0.000 % differ
+part_splash      3 particles in 1 draws; GL changed  0.022 % of the pixels; native vs GL:   0.000 % differ
+part_storm     244 particles in 36 draws; GL changed  2.717 % of the pixels; native vs GL:   0.030 % differ, max 229, mean 0.043
+part_tile        7 particles in 1 draws; GL changed  0.448 % of the pixels; native vs GL:   0.000 % differ
+validation: 0 errors, 0 warnings   PART_REPLAY OK 15/15
+(GCP, lavapipe + validation: the same figures, part_storm 0.018 %; validation 0 / 0)
+
+Worst three (GL after | native pass | difference x4): worst-1-part_storm.png, worst-2-part_misc2.png, worst-3-part_break.png in this folder
+(PNGs are git-ignored). The differing pixels are the one-pixel edges of quads (rasterisation of f32 corners computed on the GPU).
+
+Bench, part_storm, CPU ms per frame of the particle span (MC_FRAME_LOG `particles`, QueryThreadCycleTime; medians of 4 alternating rounds), PC:
+  culling on (default, 244 of 900 particles in view):  GL path 0.157 ms; Vulkan path = export 0.106 ms + ParticlePass::record 0.0034 ms = 0.109 ms
+  culling off (900 particles):                          GL path 0.249 ms; Vulkan path = export 0.105 ms + record 0.0072 ms = 0.112 ms
+(export = `MC_PART_SINK=export`: the manager's loop, the instances and the sink's batch, nothing drawn; record = `part_replay --bench 300` on the PC GPU.)

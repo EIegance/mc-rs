@@ -52,8 +52,6 @@ pub struct ArmorPiece {
     pub color: Option<i32>,
 }
 
-const MATERIALS: [&str; 5] = ["leather", "chainmail", "iron", "diamond", "gold"];
-
 /// `stack.getItem() instanceof ArmorItem` (ids 298 .. 317: helmet, chestplate, leggings, boots of each material).
 pub fn armor_piece(stack: &ItemStack) -> Option<ArmorPiece> {
     if !(298..=317).contains(&stack.id) {
@@ -70,8 +68,41 @@ pub fn armor_piece(stack: &ItemStack) -> Option<ArmorPiece> {
 }
 
 /// `UndeadMobRenderer.getTextureLocation(armor, layer, path)`.
-pub fn armor_texture(material: usize, layer: i32, overlay: bool) -> String {
-    format!("textures/models/armor/{}_layer_{}{}.png", MATERIALS[material], if layer == 2 { 2 } else { 1 }, if overlay { "_overlay" } else { "" })
+pub fn armor_texture(material: usize, layer: i32, overlay: bool) -> &'static str {
+    // (`textures/models/armor/<material>_layer_<1|2>[_overlay].png`: a table instead of a `format!` per piece per frame)
+    const TEXTURES: [[&str; 4]; 5] = [
+        [
+            "textures/models/armor/leather_layer_1.png",
+            "textures/models/armor/leather_layer_1_overlay.png",
+            "textures/models/armor/leather_layer_2.png",
+            "textures/models/armor/leather_layer_2_overlay.png",
+        ],
+        [
+            "textures/models/armor/chainmail_layer_1.png",
+            "textures/models/armor/chainmail_layer_1_overlay.png",
+            "textures/models/armor/chainmail_layer_2.png",
+            "textures/models/armor/chainmail_layer_2_overlay.png",
+        ],
+        [
+            "textures/models/armor/iron_layer_1.png",
+            "textures/models/armor/iron_layer_1_overlay.png",
+            "textures/models/armor/iron_layer_2.png",
+            "textures/models/armor/iron_layer_2_overlay.png",
+        ],
+        [
+            "textures/models/armor/diamond_layer_1.png",
+            "textures/models/armor/diamond_layer_1_overlay.png",
+            "textures/models/armor/diamond_layer_2.png",
+            "textures/models/armor/diamond_layer_2_overlay.png",
+        ],
+        [
+            "textures/models/armor/gold_layer_1.png",
+            "textures/models/armor/gold_layer_1_overlay.png",
+            "textures/models/armor/gold_layer_2.png",
+            "textures/models/armor/gold_layer_2_overlay.png",
+        ],
+    ];
+    TEXTURES[material][usize::from(layer == 2) * 2 + usize::from(overlay)]
 }
 
 /// The part visibility `bindTexture(mob, layer, ...)` sets on the armour model before it draws that layer.
