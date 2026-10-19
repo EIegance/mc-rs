@@ -480,6 +480,17 @@ mod tests {
     }
 
     #[test]
+    fn reset_makes_the_next_frame_a_first_frame() {
+        let mut l = limiter();
+        l.pace(Some(100));
+        l.waiter.now += 4 * MS;
+        l.reset();
+        // without the anchor there is no wait; with it the frame would wait 6 ms
+        assert_eq!(l.pace(Some(100)), 0);
+        assert_eq!(l.waiter.now, 4 * MS);
+    }
+
+    #[test]
     fn a_long_run_holds_the_exact_average_rate() {
         let mut l = limiter();
         l.pace(Some(144));
@@ -500,6 +511,8 @@ mod tests {
         assert_eq!(FpsLimit::parse(" 144 "), Some(FpsLimit::Fps(144)));
         assert_eq!(FpsLimit::parse("Unlimited"), Some(FpsLimit::Unlimited));
         assert_eq!(FpsLimit::parse("0"), Some(FpsLimit::Unlimited));
+        assert_eq!(FpsLimit::parse("10"), Some(FpsLimit::Fps(10)));
+        assert_eq!(FpsLimit::parse("1000"), Some(FpsLimit::Fps(1000)));
         assert_eq!(FpsLimit::parse("9"), None);
         assert_eq!(FpsLimit::parse("1001"), None);
         assert_eq!(FpsLimit::parse("fast"), None);

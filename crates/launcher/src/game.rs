@@ -958,7 +958,7 @@ mod tests {
     fn the_fps_slider_writes_a_number_unlimited_or_nothing() {
         // none: the key is absent (the game's Performance option decides)
         assert!(!GraphicsSettings::default().file_text().contains("fps_limit"));
-        for (limit, want) in [(60, "fps_limit=60\n"), (260, "fps_limit=260\n"), (0, "fps_limit=unlimited\n"), (10, "fps_limit=10\n"), (144, "fps_limit=140\n"), (5, "fps_limit=10\n"), (999, "fps_limit=260\n")] {
+        for (limit, want) in [(60, "fps_limit=60\n"), (260, "fps_limit=260\n"), (0, "fps_limit=unlimited\n"), (10, "fps_limit=10\n"), (144, "fps_limit=140\n"), (145, "fps_limit=150\n"), (5, "fps_limit=10\n"), (999, "fps_limit=260\n")] {
             let g = GraphicsSettings { fps_limit: Some(limit), ..GraphicsSettings::default() };
             let text = g.file_text();
             assert!(text.contains(want), "{limit}: {text}");
@@ -983,6 +983,9 @@ mod tests {
         assert_eq!(back.graphics, s.graphics);
         let file = back.graphics.file_text();
         assert!(file.contains("frame_limiter=vanilla\nlimiter_point=after_present\n"), "{file}");
+        for (point, want) in [(LimiterPoint::BeforeInput, "limiter_point=before_input\n"), (LimiterPoint::BeforePresent, "limiter_point=before_present\n")] {
+            assert!(GraphicsSettings { limiter_point: point, ..GraphicsSettings::default() }.file_text().contains(want), "{want}");
+        }
     }
 
     #[test]
