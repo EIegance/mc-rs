@@ -81,6 +81,8 @@ mod player;
 mod render_world;
 mod terrain_sink;
 mod vk_backend;
+#[cfg(feature = "vulkan")]
+mod vk_terrain;
 mod pack_meta;
 mod resource_pack_screen;
 mod resource_packs;

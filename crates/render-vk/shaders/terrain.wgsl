@@ -1,0 +1,105 @@
+// The terrain pass (VK9, docs/CLIENT_PERF_VULKAN.md D4): section-relative compact vertices, one section-table entry per draw (the
+// instance index), the blocks atlas through the lightmap, the alpha test and the fixed-function fog of the GL look.
+//
+// Clip space is Vulkan's with reverse-Z depth (the CPU builds the matrix, terrain/pass.rs); the viewport has a negative height, so
+// y is GL's. build.rs writes the SPIR-V without naga's y flip.
+
+struct SectionEntry {
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    lod: u32,
+    first_drawn: f32,
+    facing: u32,
+    pad0: u32,
+    pad1: u32,
+}
+
+struct Pass {
+    mvp: mat4x4<f32>,
+    mv0: vec4<f32>,
+    mv1: vec4<f32>,
+    mv2: vec4<f32>,
+    cam_floor: vec4<i32>,
+    cam_frac: vec4<f32>,
+    fog_color: vec4<f32>,
+    // start, end, density, mode (0 off, 1 linear, 2 exp, 3 exp2)
+    fog: vec4<f32>,
+    // alpha reference, radial fog
+    misc: vec4<f32>,
+}
+
+@group(0) @binding(0) var atlas: texture_2d<f32>;
+@group(0) @binding(1) var atlas_sampler: sampler;
+@group(0) @binding(2) var light_tex: texture_2d<f32>;
+@group(0) @binding(3) var light_sampler: sampler;
+@group(0) @binding(4) var<storage, read> table: array<SectionEntry>;
+@group(0) @binding(5) var<uniform> pass_u: Pass;
+
+struct VertexIn {
+    @builtin(instance_index) section: u32,
+    // x, y, z in 1/1024 block (the fourth lane is the light bytes, unused here)
+    @location(0) pos: vec4<i32>,
+    // block light, sky light
+    @location(1) light: vec2<u32>,
+    // u, v in 1/65536 of the atlas
+    @location(2) uv: vec2<u32>,
+    @location(3) color: vec4<f32>,
+}
+
+struct VertexOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) light: vec2<f32>,
+    @location(3) eye: vec3<f32>,
+}
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    let e = table[v.section];
+    let origin = vec3<i32>(e.ox, e.oy, e.oz);
+    let local = vec3<f32>(v.pos.xyz) * (1.0 / 1024.0);
+    // the section's display list scaled by 1.000001 about its centre (RenderChunk.glTranslate)
+    let scaled = (local - vec3<f32>(8.0)) * 1.000001 + vec3<f32>(8.0);
+    // origin - camera: an exact integer difference minus the camera's fraction
+    let rel = vec3<f32>(origin - pass_u.cam_floor.xyz) - pass_u.cam_frac.xyz + scaled;
+    let p = vec4<f32>(rel, 1.0);
+    var out: VertexOut;
+    out.clip = pass_u.mvp * p;
+    out.uv = vec2<f32>(v.uv) * (1.0 / 65536.0);
+    out.color = v.color;
+    out.light = vec2<f32>(v.light);
+    out.eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
+    return out;
+}
+
+@fragment
+fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+    let t = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
+    // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var c = t * f.color * lm;
+    if (c.a <= pass_u.misc.x) {
+        discard;
+    }
+    let mode = pass_u.fog.w;
+    var dist = abs(f.eye.z);
+    if (pass_u.misc.y > 0.5) {
+        dist = length(f.eye);
+    }
+    var k = 1.0;
+    if (mode > 2.5) {
+        let x = pass_u.fog.z * dist;
+        k = exp(-(x * x));
+    } else if (mode > 1.5) {
+        k = exp(-pass_u.fog.z * dist);
+    } else if (mode > 0.5) {
+        k = (pass_u.fog.y - dist) / (pass_u.fog.y - pass_u.fog.x);
+    }
+    k = clamp(k, 0.0, 1.0);
+    if (mode < 0.5) {
+        k = 1.0;
+    }
+    return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
+}

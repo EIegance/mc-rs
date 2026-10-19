@@ -1,0 +1,327 @@
+//! The terrain's bookkeeping without Vulkan: which section lives in which region arena at which offset, and which entry of the GPU
+//! section table it owns. A region is 8 x 8 chunk columns x 16 sections (D4); each has one arena per layer (0 opaque and cut-out, 1
+//! translucent). Removing a section defers the free of its ranges and of its table slot by the frames in flight (the `tag` is the
+//! number of frames submitted when it was removed).
+
+use std::collections::{HashMap, VecDeque};
+
+use super::alloc::RangeAlloc;
+
+/// Section coordinates (chunk x, section y, chunk z).
+pub type SectionKey = (i32, i32, i32);
+/// A region: chunk x >> 3, chunk z >> 3 (all 16 sections of the column group).
+pub type RegionKey = (i32, i32);
+
+pub const LAYERS: usize = 2;
+/// The first capacity of an arena: 64 Ki vertices = 1 MiB.
+pub const INITIAL_ARENA_VERTICES: u32 = 1 << 16;
+
+pub fn region_of(key: SectionKey) -> RegionKey {
+    (key.0 >> 3, key.2 >> 3)
+}
+
+/// Where a layer's vertices are in its region arena (counted in vertices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub first: u32,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionRec {
+    pub key: SectionKey,
+    pub lod: u8,
+    pub region: RegionKey,
+    pub places: [Option<Place>; LAYERS],
+    pub facing_mask: [u8; LAYERS],
+    /// Seconds since the terrain was made, when the section was made drawable (the fade of VK-F1 reads it).
+    pub first_drawn: f32,
+}
+
+#[derive(Debug)]
+pub struct Region {
+    pub arenas: [RangeAlloc; LAYERS],
+    pub sections: u32,
+}
+
+impl Region {
+    fn new() -> Region {
+        Region { arenas: [RangeAlloc::new(INITIAL_ARENA_VERTICES), RangeAlloc::new(INITIAL_ARENA_VERTICES)], sections: 0 }
+    }
+}
+
+/// What `insert` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inserted {
+    /// The section's table slot.
+    pub slot: u32,
+    pub region: RegionKey,
+}
+
+#[derive(Default)]
+pub struct Book {
+    slots: Vec<Option<SectionRec>>,
+    /// Slots ready for reuse.
+    free_slots: Vec<u32>,
+    /// Freed slots that a frame in flight may still read: (tag, slot).
+    held_slots: VecDeque<(u64, u32)>,
+    by_key: HashMap<SectionKey, u32>,
+    regions: HashMap<RegionKey, Region>,
+}
+
+/// The new capacity of an arena that cannot hold `need` more vertices: at least half as much again.
+pub fn grown_capacity(capacity: u32, need: u32) -> u32 {
+    capacity.saturating_add(need.max(capacity / 2)).max(INITIAL_ARENA_VERTICES)
+}
+
+impl Book {
+    pub fn new() -> Book {
+        Book::default()
+    }
+
+    /// The number of table slots ever made (the table's length).
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.by_key.len()
+    }
+
+    pub fn region_count(&self) -> usize {
+        self.regions.len()
+    }
+
+    pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
+        self.by_key.get(&key).copied()
+    }
+
+    pub fn section(&self, slot: u32) -> Option<&SectionRec> {
+        self.slots.get(slot as usize).and_then(Option::as_ref)
+    }
+
+    pub fn region(&self, key: RegionKey) -> Option<&Region> {
+        self.regions.get(&key)
+    }
+
+    pub fn regions(&self) -> impl Iterator<Item = (&RegionKey, &Region)> {
+        self.regions.iter()
+    }
+
+    /// Makes `key` drawable with `counts` vertices per layer (None: the layer draws nothing). A section already there is removed first.
+    /// Arenas that are full grow (the caller makes the buffer behind them match: `Region::arenas[l].capacity()`).
+    pub fn insert(&mut self, key: SectionKey, lod: u8, counts: [Option<u32>; LAYERS], facing_mask: [u8; LAYERS], first_drawn: f32, tag: u64) -> Inserted {
+        if let Some(old) = self.by_key.get(&key).copied() {
+            self.remove(old, tag);
+        }
+        let region_key = region_of(key);
+        let region = self.regions.entry(region_key).or_insert_with(Region::new);
+        let mut places = [None; LAYERS];
+        for (l, count) in counts.iter().enumerate() {
+            let Some(count) = *count else { continue };
+            let arena = &mut region.arenas[l];
+            let first = match arena.alloc(count) {
+                Some(f) => f,
+                None => {
+                    let grown = grown_capacity(arena.capacity(), count);
+                    arena.grow(grown);
+                    arena.alloc(count).expect("a grown arena has room for the allocation that made it grow")
+                }
+            };
+            places[l] = Some(Place { first, count });
+        }
+        region.sections += 1;
+        let rec = SectionRec { key, lod, region: region_key, places, facing_mask, first_drawn };
+        let slot = match self.free_slots.pop() {
+            Some(s) => {
+                self.slots[s as usize] = Some(rec);
+                s
+            }
+            None => {
+                self.slots.push(Some(rec));
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.by_key.insert(key, slot);
+        Inserted { slot, region: region_key }
+    }
+
+    /// Removes the section in `slot`: its ranges and its slot come back once the frames up to `tag` are done. Returns the record.
+    pub fn remove(&mut self, slot: u32, tag: u64) -> Option<SectionRec> {
+        let rec = self.slots.get_mut(slot as usize)?.take()?;
+        self.by_key.remove(&rec.key);
+        if let Some(region) = self.regions.get_mut(&rec.region) {
+            region.sections -= 1;
+            for (l, place) in rec.places.iter().enumerate() {
+                if let Some(p) = place {
+                    region.arenas[l].free_after(p.first, p.count, tag);
+                }
+            }
+        }
+        self.held_slots.push_back((tag, slot));
+        Some(rec)
+    }
+
+    /// Hands back the ranges and slots freed at `tag` or before. A region with no section and nothing held back is dropped; its key is
+    /// returned so that the buffers behind it can go.
+    pub fn release_upto(&mut self, tag: u64) -> Vec<RegionKey> {
+        while let Some(&(t, slot)) = self.held_slots.front() {
+            if t > tag {
+                break;
+            }
+            self.held_slots.pop_front();
+            self.free_slots.push(slot);
+        }
+        let mut gone = Vec::new();
+        for (key, region) in self.regions.iter_mut() {
+            for a in &mut region.arenas {
+                a.release_upto(tag);
+            }
+            if region.sections == 0 && region.arenas.iter().all(RangeAlloc::is_idle) {
+                gone.push(*key);
+            }
+        }
+        for k in &gone {
+            self.regions.remove(k);
+        }
+        gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(book: &mut Book, key: SectionKey, n0: Option<u32>, n1: Option<u32>, tag: u64) -> Inserted {
+        book.insert(key, 0, [n0, n1], [0, 0], 0.0, tag)
+    }
+
+    #[test]
+    fn a_region_is_eight_by_eight_columns_and_all_sixteen_sections() {
+        assert_eq!(region_of((0, 0, 0)), (0, 0));
+        assert_eq!(region_of((7, 15, 7)), (0, 0));
+        assert_eq!(region_of((8, 0, 7)), (1, 0));
+        assert_eq!(region_of((7, 3, 8)), (0, 1));
+        assert_eq!(region_of((-1, 9, -1)), (-1, -1), "arithmetic shift: columns below zero are in region -1");
+        assert_eq!(region_of((-8, 0, -9)), (-1, -2));
+        assert_eq!(region_of((3, 0, 3)), region_of((3, 15, 3)), "the height does not split a region");
+    }
+
+    #[test]
+    fn sections_of_a_region_share_its_arenas_and_do_not_overlap() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(100), Some(40), 0);
+        let c = one(&mut b, (1, 0, 0), Some(60), None, 0);
+        assert_eq!((a.region, c.region), ((0, 0), (0, 0)));
+        assert_eq!((b.region_count(), b.section_count()), (1, 2));
+        let (ra, rc) = (b.section(a.slot).unwrap(), b.section(c.slot).unwrap());
+        assert_eq!(ra.places[0], Some(Place { first: 0, count: 100 }));
+        assert_eq!(rc.places[0], Some(Place { first: 100, count: 60 }));
+        assert_eq!(ra.places[1], Some(Place { first: 0, count: 40 }));
+        assert_eq!(rc.places[1], None, "a layer that draws nothing has no range");
+        // a section of another region starts its own arena
+        let d = one(&mut b, (8, 2, 0), Some(10), None, 0);
+        assert_eq!(b.section(d.slot).unwrap().places[0], Some(Place { first: 0, count: 10 }));
+        assert_eq!(b.region_count(), 2);
+    }
+
+    #[test]
+    fn table_slots_are_distinct_and_lookup_by_key_works() {
+        let mut b = Book::new();
+        let s: Vec<u32> = (0..5).map(|i| one(&mut b, (i, 0, 0), Some(4), None, 0).slot).collect();
+        assert_eq!(s, vec![0, 1, 2, 3, 4]);
+        assert_eq!(b.slot_count(), 5);
+        assert_eq!(b.slot_of((3, 0, 0)), Some(3));
+        assert_eq!(b.slot_of((9, 0, 0)), None);
+        assert_eq!(b.section(3).unwrap().key, (3, 0, 0));
+    }
+
+    #[test]
+    fn a_removed_sections_slot_and_ranges_are_held_back_until_the_frames_are_done() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(100), None, 0);
+        let _keep = one(&mut b, (1, 0, 0), Some(100), None, 0);
+        // removed with 3 frames submitted: frames up to 3 may read it
+        let rec = b.remove(a.slot, 3).unwrap();
+        assert_eq!(rec.key, (0, 0, 0));
+        assert_eq!(b.section(a.slot), None);
+        assert_eq!(b.slot_of((0, 0, 0)), None);
+        // a new section does not get the slot or the range yet
+        let n = one(&mut b, (2, 0, 0), Some(100), None, 3);
+        assert_eq!(n.slot, 2);
+        assert_eq!(b.section(n.slot).unwrap().places[0], Some(Place { first: 200, count: 100 }));
+        assert!(b.release_upto(2).is_empty());
+        let n2 = one(&mut b, (3, 0, 0), Some(100), None, 3);
+        assert_eq!(n2.slot, 3, "frame 3 is not done");
+        // frame 3 is done: the old slot and the old range are back
+        b.release_upto(3);
+        let n3 = one(&mut b, (4, 0, 0), Some(50), None, 4);
+        assert_eq!(n3.slot, 0);
+        assert_eq!(b.section(n3.slot).unwrap().places[0], Some(Place { first: 0, count: 50 }), "the best fit is the freed hole");
+    }
+
+    #[test]
+    fn replacing_a_key_removes_the_old_section_first() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(100), Some(10), 0);
+        let again = b.insert((0, 0, 0), 0, [Some(30), None], [0, 0], 0.0, 1);
+        assert_ne!(again.slot, a.slot, "the old slot is held back");
+        assert_eq!(b.section_count(), 1);
+        assert_eq!(b.section(a.slot), None);
+        let r = b.section(again.slot).unwrap();
+        assert_eq!((r.places[0].unwrap().first, r.places[1]), (100, None));
+        assert_eq!(b.region((0, 0)).unwrap().sections, 1);
+    }
+
+    #[test]
+    fn a_full_arena_grows_by_at_least_half_and_keeps_the_offsets() {
+        let mut b = Book::new();
+        let big = INITIAL_ARENA_VERTICES - 8;
+        let a = one(&mut b, (0, 0, 0), Some(big), None, 0);
+        assert_eq!(b.region((0, 0)).unwrap().arenas[0].capacity(), INITIAL_ARENA_VERTICES);
+        let c = one(&mut b, (1, 0, 0), Some(100), None, 0);
+        let cap = b.region((0, 0)).unwrap().arenas[0].capacity();
+        assert_eq!(cap, INITIAL_ARENA_VERTICES + INITIAL_ARENA_VERTICES / 2);
+        assert_eq!(b.section(a.slot).unwrap().places[0].unwrap().first, 0, "the first section did not move");
+        assert_eq!(b.section(c.slot).unwrap().places[0].unwrap().first, big, "the new one took the old tail and the grown space");
+        // one allocation bigger than the growth step: the arena grows by what it needs
+        let huge = one(&mut b, (2, 0, 0), Some(3 * INITIAL_ARENA_VERTICES), None, 0);
+        assert!(b.region((0, 0)).unwrap().arenas[0].capacity() >= cap + 3 * INITIAL_ARENA_VERTICES - 100);
+        assert_eq!(b.section(huge.slot).unwrap().places[0].unwrap().count, 3 * INITIAL_ARENA_VERTICES);
+    }
+
+    #[test]
+    fn the_growth_rule() {
+        assert_eq!(grown_capacity(INITIAL_ARENA_VERTICES, 10), INITIAL_ARENA_VERTICES + INITIAL_ARENA_VERTICES / 2);
+        assert_eq!(grown_capacity(INITIAL_ARENA_VERTICES, 1 << 20), INITIAL_ARENA_VERTICES + (1 << 20));
+        assert_eq!(grown_capacity(0, 5), INITIAL_ARENA_VERTICES, "never below the first size");
+        assert_eq!(grown_capacity(u32::MAX - 1, 10), u32::MAX, "no wrap");
+    }
+
+    #[test]
+    fn an_empty_region_goes_once_everything_it_held_is_released() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(10), Some(10), 0);
+        let c = one(&mut b, (9, 0, 9), Some(10), None, 0);
+        assert_eq!(b.region_count(), 2);
+        b.remove(a.slot, 5);
+        assert!(b.release_upto(4).is_empty(), "the frames that may read it are not done");
+        assert_eq!(b.region_count(), 2);
+        assert_eq!(b.release_upto(5), vec![(0, 0)]);
+        assert_eq!(b.region_count(), 1);
+        assert!(b.region((1, 1)).is_some() && b.section(c.slot).is_some());
+        // the key can be inserted again in a fresh region
+        let n = one(&mut b, (0, 0, 0), Some(7), None, 6);
+        assert_eq!(b.section(n.slot).unwrap().places[0], Some(Place { first: 0, count: 7 }));
+    }
+
+    #[test]
+    fn removing_an_unknown_slot_does_nothing() {
+        let mut b = Book::new();
+        assert_eq!(b.remove(7, 0), None);
+        let a = one(&mut b, (0, 0, 0), Some(1), None, 0);
+        assert!(b.remove(a.slot, 0).is_some());
+        assert_eq!(b.remove(a.slot, 0), None, "twice");
+        assert_eq!(b.region((0, 0)).unwrap().sections, 0);
+    }
+}

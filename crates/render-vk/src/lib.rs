@@ -3,7 +3,8 @@
 //! baseline minimum and `Tier`), and an offscreen reverse-Z target with one WGSL-compiled pipeline. VK5 adds the shared device
 //! (`device`), the frame loop (`frame`: swapchain or offscreen target, frames in flight, present modes, readback, GPU timestamps), its
 //! pure decisions (`present`) and, with feature `gl-stub`, the GL backend the client registers (`gl_stub`). VK6 is the fixed-function
-//! emulator behind it (`emu`).
+//! emulator behind it (`emu`). VK9 adds the native terrain (`terrain`): region arenas, compact vertices, a section table and per-section
+//! draws, drawn through the frame's `WorldPass` hook.
 
 pub mod caps;
 pub mod device;
@@ -16,11 +17,12 @@ pub mod headless;
 pub mod instance;
 pub mod present;
 pub mod shaders;
+pub mod terrain;
 
 pub use caps::{Caps, Tier};
 pub use device::Device;
 pub use error::VkError;
-pub use frame::{ClearColor, FrameClient, FrameCtx, Renderer, RendererInfo, RendererOptions, Stats};
+pub use frame::{ClearColor, FrameClient, FrameCtx, PassTarget, Renderer, RendererInfo, RendererOptions, Stats, WorldPass};
 pub use headless::{Frame, Headless, HeadlessOptions};
 pub use instance::{choose_device, Instance};
 pub use present::PresentWant;

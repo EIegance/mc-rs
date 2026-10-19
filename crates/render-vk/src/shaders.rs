@@ -14,6 +14,11 @@ pub fn emu_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/emu.spv")))
 }
 
+/// The terrain shader: entry points `vs_main` and `fs_main` (`terrain.wgsl`).
+pub fn terrain_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
+}
+
 /// The push-constant block of `tri.wgsl` (std430 layout: colour 0..16, offset 16..24, z 24..28, size 32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
