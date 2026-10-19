@@ -209,6 +209,9 @@ and falls back on baseline hardware.
 | M4 | Mesh / task shaders (`VK_EXT_mesh_shader`) for terrain meshlets: per-meshlet culling and LOD choice on the GPU | mainly at far LOD distances; little at view 16 | L (2 M, with LOD) | VK10 / VK11 indirect path over the same arenas |
 
 - **Proposed order:** M0, M1 (feeds N1), M2, M3, M4 (with LOD).
+- **Purpose (user 2026-10-18):** the modern tier exists only to use the hardware for more performance, not for features.
+  Each M item is built only if a measurement on the user's PC shows an FPS / frame-time gain (or smoother 1 % lows) worth
+  its cost; `vk_info` says what the GPU supports, the benches decide what gets built.
 - **Not wanted (user 2026-10-18: "none of that is what I'm looking for, at least not for a long time"):** FSR / temporal
   upscalers (DLSS, XeSS), variable rate shading, ray tracing (shadows, AO, reflections). Removed from the plan; do not
   propose them. "Modern hardware" means performance with the SAME look: M0-M4 only. Research kept in vk0-research.md.
