@@ -1,11 +1,17 @@
-//! The native terrain renderer (VK9, `docs/CLIENT_PERF_VULKAN.md` D4): region arenas, a staging upload per frame, the GPU section table and
-//! per-section draws in the order the game gives them.
+//! The native terrain renderer (VK9, VK10, `docs/CLIENT_PERF_VULKAN.md` D4): region arenas, a staging upload per frame, the GPU section table and
+//! the draws of each pass in the order the game gives them.
 //!
 //! The game thread calls [`Terrain::upload_section`], [`Terrain::remove_section`] and [`Terrain::queue_pass`] while it plays; nothing
 //! touches the GPU then. The frame (`Renderer::submit`) calls the [`WorldPass`] hooks: `record_transfers` copies the staged vertices into
 //! the arenas (growing or creating them), updates the atlas and the lightmap and makes the index buffer big enough; `record_draws` draws
-//! every queued pass with one `vkCmdDrawIndexed` per section (`first_instance` = the section's table slot, which the vertex shader turns
-//! into the section's origin). Frees are deferred by the frames in flight.
+//! every queued pass. Frees are deferred by the frames in flight.
+//!
+//! **The draw list (VK10).** For each section of a pass: the region octree drops the sections beyond the frustum (`octree`), the facing
+//! buckets that face away from the eye are left out (`draw`), and what remains becomes `VkDrawIndexedIndirectCommand`s (`first_instance` =
+//! the section's table slot, which the vertex shader turns into the section's origin) built on the CPU in a per-frame-slot ring. A pass
+//! is a few `vkCmdDrawIndexedIndirect` calls, one per run of one region's arena: the opaque layer groups all of a region's sections
+//! (the order of opaque sections is not visible), the translucent layer keeps the game's order, where only the runs of one arena are
+//! one call. Without `multiDrawIndirect` the same commands are plain `vkCmdDrawIndexed` calls.
 //!
 //! Two ways to draw. As the frame's [`WorldPass`] (no emulator: tests, the VK9 frame) the renderer calls `record_transfers` and then
 //! `record_draws` once with every queued pass. Inside the GL emulator's frame (VK7b, [`Terrain::draw_pass_in_frame`]) each pass is
@@ -19,8 +25,10 @@ use std::time::Instant;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 
-use super::book::{Book, Place, RegionKey, SectionKey, LAYERS};
+use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, LAYERS};
+use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
+use super::octree::{Frustum, PassCull};
 use super::pass::{self, PassParams};
 use super::vertex::{CompactLayer, VERTEX_SIZE};
 use crate::device::{Device, Target};
@@ -48,11 +56,111 @@ pub struct TerrainStats {
     pub capacity_vertices: u64,
     /// The last frame's work.
     pub passes: u32,
+    /// Draw calls (`vkCmdDrawIndexed*`) of the last frame.
     pub draws: u32,
+    /// The draw list of the last frame (VK10).
+    pub frame: DrawStats,
     pub uploaded_bytes: u64,
     /// Totals since the start.
     pub total_uploaded_bytes: u64,
     pub total_draws: u64,
+}
+
+impl TerrainStats {
+    /// The lines of the F3 screen about the native terrain's last frame (VK10): sections drawn / listed and culled, regions, draw calls and
+    /// commands, quads drawn and skipped.
+    pub fn f3_lines(&self) -> [String; 3] {
+        let f = &self.frame;
+        [
+            format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions),
+            format!("VK draws: {} calls, {} commands, {} passes", f.calls, f.commands, self.passes),
+            format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
+        ]
+    }
+}
+
+/// What the draw lists of a frame did (VK10; the figures of the F3 screen), summed over the frame's passes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawStats {
+    /// Sections the game's lists named that have something to draw in the pass' layer.
+    pub listed: u32,
+    /// Sections that got at least one draw, and those the frustum culling dropped.
+    pub drawn: u32,
+    pub culled: u32,
+    /// Regions met and regions entirely outside the frustum (their sections cost one box test together).
+    pub regions: u32,
+    pub regions_culled: u32,
+    /// Boxes of the octree and sections tested.
+    pub node_tests: u32,
+    pub section_tests: u32,
+    /// Facing buckets left out as back-facing, and the quads in them.
+    pub buckets_skipped: u32,
+    pub quads_skipped: u32,
+    /// Quads drawn.
+    pub quads_drawn: u32,
+    /// Indirect commands (or plain draws) and draw calls (`vkCmdDrawIndexed*`).
+    pub commands: u32,
+    pub calls: u32,
+}
+
+impl DrawStats {
+    fn add(&mut self, o: &DrawStats) {
+        self.listed += o.listed;
+        self.drawn += o.drawn;
+        self.culled += o.culled;
+        self.regions += o.regions;
+        self.regions_culled += o.regions_culled;
+        self.node_tests += o.node_tests;
+        self.section_tests += o.section_tests;
+        self.buckets_skipped += o.buckets_skipped;
+        self.quads_skipped += o.quads_skipped;
+        self.quads_drawn += o.quads_drawn;
+        self.commands += o.commands;
+        self.calls += o.calls;
+    }
+}
+
+/// How the draw lists are made. Every switch only turns an optimisation off (the picture is the same): the tests compare them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawOptions {
+    /// `vkCmdDrawIndexedIndirect` with the commands in the ring (else one `vkCmdDrawIndexed` per command). Needs `multiDrawIndirect`.
+    pub indirect: bool,
+    /// Leave out the facing buckets that face away from the eye (opaque layer).
+    pub bucket_skip: bool,
+    /// Drop the sections beyond the frustum (the region octree).
+    pub cull: bool,
+    /// Draw the opaque layer region by region instead of in the game's order.
+    pub group: bool,
+}
+
+impl Default for DrawOptions {
+    fn default() -> Self {
+        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true }
+    }
+}
+
+impl DrawOptions {
+    /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off.
+    pub fn from_env() -> DrawOptions {
+        let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
+        DrawOptions { indirect: on("MC_VK_TERRAIN_INDIRECT"), bucket_skip: on("MC_VK_TERRAIN_BUCKETS"), cull: on("MC_VK_TERRAIN_CULL"), group: on("MC_VK_TERRAIN_GROUP") }
+    }
+}
+
+/// The opaque sections of one region, collected before they are drawn.
+#[derive(Default)]
+struct Group {
+    region: RegionKey,
+    buffer: vk::Buffer,
+    cmds: Vec<DrawCmd>,
+}
+
+/// Reused allocations of the draw list.
+#[derive(Default)]
+struct Scratch {
+    groups: Vec<Group>,
+    active: usize,
+    run: Vec<DrawCmd>,
 }
 
 struct Pending {
@@ -98,6 +206,8 @@ struct SlotRes {
     staging: Option<Buf>,
     uniforms: Option<Buf>,
     set: vk::DescriptorSet,
+    /// The indirect commands of the slot's frame.
+    ring: Ring,
 }
 
 /// Things to destroy once the frames that may use them are done.
@@ -131,6 +241,8 @@ struct Inner {
     transferred: bool,
     /// `record_transfers` is running: what it retires is still read by the frame being recorded (see `retire`).
     recording: bool,
+    opts: DrawOptions,
+    scratch: Scratch,
     pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
@@ -230,6 +342,16 @@ impl Terrain {
         self.lock().stats()
     }
 
+    /// How the draw lists are made (VK10).
+    pub fn draw_options(&self) -> DrawOptions {
+        self.lock().opts
+    }
+
+    /// Changes how the draw lists are made, from the next pass on (the tests and tools; the picture does not change).
+    pub fn set_draw_options(&self, opts: DrawOptions) {
+        self.lock().opts = opts;
+    }
+
     /// The table slot of a section (tests and tools).
     pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
         self.lock().book.slot_of(key)
@@ -273,6 +395,8 @@ impl Inner {
             drawn: 0,
             transferred: false,
             recording: false,
+            opts: DrawOptions::from_env(),
+            scratch: Scratch::default(),
             pipelines: HashMap::new(),
             set_layout: vk::DescriptorSetLayout::null(),
             pipeline_layout: vk::PipelineLayout::null(),
@@ -410,8 +534,9 @@ impl Inner {
         }
         let counts = layers.each_ref().map(|l| l.as_ref().map(|l| l.vertex_count()));
         let facing = layers.each_ref().map(|l| l.as_ref().map_or(0, |l| l.facing_mask));
+        let shapes = layers.each_ref().map(|l| l.as_ref().map_or_else(LayerShape::default, |l| LayerShape::of(l)));
         let first_drawn = self.started.elapsed().as_secs_f32();
-        let ins = self.book.insert(key, lod, counts, facing, first_drawn, tag);
+        let ins = self.book.insert(key, lod, counts, shapes, first_drawn, tag);
         self.ensure_table(self.book.slot_count());
         self.write_entry(ins.slot, key, lod, first_drawn, facing);
         let mut handles = [0; LAYERS];
@@ -872,9 +997,13 @@ impl Inner {
         if index_buffer == vk::Buffer::null() {
             return Ok(());
         }
-        let mut calls = 0u32;
         // sections whose vertices are not in the arena yet (uploaded after this frame's transfers): they are drawn next frame
         let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let slot = target.slot;
+        let tag = self.submitted;
+        self.slots[slot].ring.begin(&dev, tag);
+        let indirect = self.opts.indirect && dev.has_indirect_draws();
+        let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let pipeline = self.pipeline(variant(layer, depth_only), target.color_format)?;
@@ -885,37 +1014,166 @@ impl Inner {
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline_layout, 0, &[set], &[(i as u64 * UNIFORM_STRIDE) as u32]);
                 d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
             }
-            let mut bound = vk::Buffer::null();
-            for &handle in &self.passes[i].draws {
-                let Some(slot) = handle.checked_sub(1) else { continue };
-                if !waiting.is_empty() && waiting.contains(&(slot, layer)) {
-                    continue;
-                }
-                let Some(rec) = self.book.section(slot) else { continue };
-                let Some(Place { first, count }) = rec.places[layer] else { continue };
-                let Some(arena) = self.phys.get(&(rec.region, layer)) else { continue };
-                let quads = count / 4;
-                if quads > self.index_quads {
-                    continue;
-                }
-                if arena.buf.buffer != bound {
-                    bound = arena.buf.buffer;
-                    unsafe { d.cmd_bind_vertex_buffers(cmd, 0, &[bound], &[0]) };
-                }
-                unsafe { d.cmd_draw_indexed(cmd, quads * 6, 1, 0, first as i32, slot) };
-                calls += 1;
-            }
+            // (the handles leave the pass while it is drawn: the draw borrows the rest of the renderer)
+            let draws = std::mem::take(&mut self.passes[i].draws);
+            let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect };
+            let r = draw_pass(&env, &self.passes[i].params, &draws, &mut self.slots[slot].ring, &mut self.scratch);
+            self.passes[i].draws = draws;
+            total.add(&r?);
         }
+        self.slots[slot].ring.flush(&dev);
         // (a frame read back mid-frame records twice: the figures are the last recording's; in the emulator's frame the passes add up)
         if from == 0 {
-            self.stats.passes = self.passes.len() as u32;
-            self.stats.draws = calls;
+            self.stats.frame = total;
         } else {
-            self.stats.passes = self.passes.len() as u32;
-            self.stats.draws += calls;
+            self.stats.frame.add(&total);
         }
+        self.stats.passes = self.passes.len() as u32;
+        self.stats.draws = self.stats.frame.calls;
         Ok(())
     }
+}
+
+/// What drawing a pass reads.
+struct PassEnv<'a> {
+    dev: &'a Device,
+    cmd: vk::CommandBuffer,
+    book: &'a Book,
+    phys: &'a HashMap<(RegionKey, usize), PhysArena>,
+    waiting: &'a std::collections::HashSet<(u32, usize)>,
+    index_quads: u32,
+    opts: DrawOptions,
+    /// The commands go through the ring and `vkCmdDrawIndexedIndirect`.
+    indirect: bool,
+}
+
+/// Binds `buffer` (when it is not bound) and draws `cmds`: indirect calls from the ring, or one draw per command.
+fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd], bound: &mut vk::Buffer, st: &mut DrawStats) -> Result<(), VkError> {
+    if cmds.is_empty() {
+        return Ok(());
+    }
+    let d = env.dev.raw();
+    if *bound != buffer {
+        *bound = buffer;
+        unsafe { d.cmd_bind_vertex_buffers(env.cmd, 0, &[buffer], &[0]) };
+    }
+    if env.indirect {
+        for chunk in cmds.chunks(draw::MAX_COUNT) {
+            let (buf, offset) = ring.push(env.dev, chunk)?;
+            unsafe { d.cmd_draw_indexed_indirect(env.cmd, buf, offset, chunk.len() as u32, draw::CMD_SIZE as u32) };
+            st.calls += 1;
+        }
+    } else {
+        for c in cmds {
+            unsafe { d.cmd_draw_indexed(env.cmd, c.index_count, 1, 0, c.vertex_offset, c.first_instance) };
+            st.calls += 1;
+        }
+    }
+    st.commands += cmds.len() as u32;
+    st.quads_drawn += cmds.iter().map(DrawCmd::quads).sum::<u32>();
+    Ok(())
+}
+
+/// The draws of one pass: `handles` are the game's list (section slot + 1), in the order it gave them. The pipeline, the descriptors and the
+/// index buffer are bound by the caller.
+fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut Ring, scratch: &mut Scratch) -> Result<DrawStats, VkError> {
+    let mut st = DrawStats::default();
+    let layer = params.layer;
+    // the opaque layer (and the depth-only pass) is order-insensitive: its sections are drawn region by region; the translucent colour pass
+    // keeps the game's order
+    let grouped = env.opts.group && (layer == 0 || params.depth_only);
+    let mut cull = env.opts.cull.then(|| PassCull::new(Frustum::new(&params.proj, &params.model_view), params.cam));
+    // the back-facing test is for the pass that culls back faces
+    let eye = if env.opts.bucket_skip && layer == 0 { pass::eye_position(&params.model_view) } else { None };
+    let cam = params.cam;
+    scratch.active = 0;
+    scratch.run.clear();
+    let mut run_region: Option<(RegionKey, vk::Buffer)> = None;
+    let mut bound = vk::Buffer::null();
+    let mut hint = 0usize;
+    for &handle in handles {
+        let Some(slot) = handle.checked_sub(1) else { continue };
+        if !env.waiting.is_empty() && env.waiting.contains(&(slot, layer)) {
+            continue;
+        }
+        let Some(rec) = env.book.section(slot) else { continue };
+        let Some(Place { first, count }) = rec.places[layer] else { continue };
+        let Some(arena) = env.phys.get(&(rec.region, layer)) else { continue };
+        if count / 4 > env.index_quads {
+            continue;
+        }
+        st.listed += 1;
+        let shape = &rec.shapes[layer];
+        if let Some(c) = cull.as_mut() {
+            if !c.section_visible(rec.key, shape) {
+                st.culled += 1;
+                continue;
+            }
+        }
+        let eye_local = eye.map(|e| {
+            let origin = [f64::from(rec.key.0.wrapping_mul(16)) - cam.0, f64::from(rec.key.1.wrapping_mul(16)) - cam.1, f64::from(rec.key.2.wrapping_mul(16)) - cam.2];
+            draw::section_eye(e, origin)
+        });
+        let buffer = arena.buf.buffer;
+        if grouped {
+            let n = scratch.active;
+            let at = if scratch.groups.get(hint).is_some_and(|g| hint < n && g.region == rec.region) {
+                hint
+            } else {
+                match scratch.groups[..n].iter().position(|g| g.region == rec.region) {
+                    Some(i) => i,
+                    None => {
+                        if n == scratch.groups.len() {
+                            scratch.groups.push(Group::default());
+                        }
+                        let g = &mut scratch.groups[n];
+                        g.region = rec.region;
+                        g.buffer = buffer;
+                        g.cmds.clear();
+                        scratch.active += 1;
+                        n
+                    }
+                }
+            };
+            hint = at;
+            let cmds = &mut scratch.groups[at].cmds;
+            let before = cmds.len();
+            let sk = draw::section_commands(shape, first, slot, eye_local, &mut |c| cmds.push(c));
+            st.buckets_skipped += sk.buckets;
+            st.quads_skipped += sk.quads;
+            st.drawn += u32::from(cmds.len() > before);
+        } else {
+            if run_region.is_some_and(|(r, _)| r != rec.region) {
+                if let Some((_, b)) = run_region.take() {
+                    emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
+                    scratch.run.clear();
+                }
+            }
+            run_region = Some((rec.region, buffer));
+            let before = scratch.run.len();
+            let run = &mut scratch.run;
+            let sk = draw::section_commands(shape, first, slot, eye_local, &mut |c| run.push(c));
+            st.buckets_skipped += sk.buckets;
+            st.quads_skipped += sk.quads;
+            st.drawn += u32::from(scratch.run.len() > before);
+        }
+    }
+    if let Some((_, b)) = run_region.take() {
+        emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
+        scratch.run.clear();
+    }
+    for g in &scratch.groups[..scratch.active] {
+        emit(env, ring, g.buffer, &g.cmds, &mut bound, &mut st)?;
+    }
+    if let Some(c) = cull.as_ref() {
+        st.regions = c.stats.regions;
+        st.regions_culled = c.stats.regions_out;
+        st.node_tests = c.stats.node_tests;
+        st.section_tests = c.stats.section_tests;
+    } else {
+        st.regions = scratch.active as u32;
+    }
+    Ok(st)
 }
 
 impl Drop for Inner {
@@ -940,6 +1198,7 @@ impl Drop for Inner {
             if let Some(b) = s.uniforms.as_mut() {
                 b.destroy(&dev);
             }
+            s.ring.destroy(&dev);
         }
         if let Some(mut b) = self.index_buf.take() {
             b.destroy(&dev);

@@ -95,6 +95,7 @@ pub struct FragmentShadingRate {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Features {
     pub multi_draw_indirect: bool,
+    pub draw_indirect_first_instance: bool,
     pub draw_indirect_count: bool,
     pub dynamic_rendering: bool,
     pub extended_dynamic_state: bool,
@@ -406,6 +407,7 @@ impl Caps {
         let b = |v: vk::Bool32| v != 0;
         let features = Features {
             multi_draw_indirect: b(core.multi_draw_indirect),
+            draw_indirect_first_instance: b(core.draw_indirect_first_instance),
             draw_indirect_count: (v12 && b(f12.draw_indirect_count)) || has("VK_KHR_draw_indirect_count"),
             dynamic_rendering: if v13 { b(f13.dynamic_rendering) } else { dyn_ext && b(dyn_render.dynamic_rendering) },
             // core in 1.3 (every 1.3 device supports it); otherwise the extension's feature bit

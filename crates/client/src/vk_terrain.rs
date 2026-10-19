@@ -13,9 +13,10 @@ use render_vk::terrain::{self, CompactLayer, Fog, FogMode, PassParams, Terrain};
 
 use crate::terrain_sink::{FogKind, PassDraw, Prepared, SectionHandle, SectionPreparer, SectionUpload, TerrainSink, LAYERS};
 
-/// `Tesselator` batch -> compact vertices (what a worker runs).
-pub fn compact_batch(b: &TessBuffer) -> CompactLayer {
-    terrain::compact(&b.data, b.vertex_count, b.mode, b.textured, b.colored, b.has_brightness)
+/// `Tesselator` batch of layer `layer` -> compact vertices (what a worker runs). The opaque layer (0) is stored by facing (VK10), the
+/// translucent one in the mesher's order.
+pub fn compact_batch(layer: usize, b: &TessBuffer) -> CompactLayer {
+    terrain::compact_layer(layer, &b.data, b.vertex_count, b.mode, b.textured, b.colored, b.has_brightness)
 }
 
 /// The converter the meshing workers run.
@@ -23,7 +24,12 @@ struct Preparer;
 
 impl SectionPreparer for Preparer {
     fn prepare(&self, layers: [Option<&TessBuffer>; LAYERS]) -> [Option<Prepared>; LAYERS] {
-        layers.map(|l| l.map(|b| Arc::new(compact_batch(b)) as Prepared))
+        let mut layer = 0;
+        layers.map(|l| {
+            let made = l.map(|b| Arc::new(compact_batch(layer, b)) as Prepared);
+            layer += 1;
+            made
+        })
     }
 }
 
@@ -65,7 +71,7 @@ impl TerrainSink for VkTerrainSink {
                     Ok(c) => Some(c),
                     Err(_) => panic!("a prepared section layer that is not compact vertices"),
                 },
-                (None, Some(b)) => Some(Arc::new(compact_batch(b))),
+                (None, Some(b)) => Some(Arc::new(compact_batch(l, b))),
                 (None, None) => None,
             };
         }
@@ -138,7 +144,7 @@ mod tests {
 
     #[test]
     fn a_tesselator_batch_becomes_compact_vertices_with_the_light_the_mesher_set() {
-        let c = compact_batch(&batch());
+        let c = compact_batch(0, &batch());
         assert_eq!((c.quads, c.clamped, c.bytes.len()), (1, 0, 64));
         let v = terrain::vertex::decode(&c.bytes);
         assert_eq!(v[0].pos, [1.0, 2.0, 3.0]);
@@ -155,7 +161,7 @@ mod tests {
         let prepared = Preparer.prepare([Some(&b), None]);
         assert!(prepared[1].is_none());
         let c = prepared[0].clone().expect("layer 0 converted").downcast::<CompactLayer>().expect("compact vertices");
-        assert_eq!(*c, compact_batch(&b));
+        assert_eq!(*c, compact_batch(0, &b));
     }
 
     #[test]

@@ -93,6 +93,38 @@ pub fn clip_matrix(proj: &[f32; 16], model_view: &[f32; 16]) -> [f32; 16] {
     mul(&reverse_z(proj), &model_view.map(f64::from)).map(|v| v as f32)
 }
 
+/// `projection * model-view` with GL's clip z (the clip volume is `-w <= x, y, z <= w`): the frustum the CPU culls against (the reverse-Z
+/// matrix of [`clip_matrix`] has the same volume).
+pub fn gl_clip(proj: &[f32; 16], model_view: &[f32; 16]) -> [f64; 16] {
+    mul(&proj.map(f64::from), &model_view.map(f64::from))
+}
+
+/// Where the eye is, in the space the model-view matrix is applied to (the camera-relative space of the terrain pass): the point the
+/// model-view maps to the eye-space origin. `None` when the matrix does not map rigidly-handed (singular, or a mirror: the facing test
+/// would flip).
+pub fn eye_position(model_view: &[f32; 16]) -> Option<[f64; 3]> {
+    let m = model_view.map(f64::from);
+    // rows of the 3x3 part and the translation
+    let r = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]];
+    let t = [m[12], m[13], m[14]];
+    let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if det.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // Cramer's rule for R e = -t
+    let b = [-t[0], -t[1], -t[2]];
+    let col = |c: usize| {
+        let mut x = r;
+        for row in 0..3 {
+            x[row][c] = b[row];
+        }
+        x[0][0] * (x[1][1] * x[2][2] - x[1][2] * x[2][1]) - x[0][1] * (x[1][0] * x[2][2] - x[1][2] * x[2][0]) + x[0][2] * (x[1][0] * x[2][1] - x[1][1] * x[2][0])
+    };
+    let e = [col(0) / det, col(1) / det, col(2) / det];
+    e.iter().all(|v| v.is_finite()).then_some(e)
+}
+
 /// The first three rows of the model-view matrix (row `r` is `m[r], m[4 + r], m[8 + r], m[12 + r]`): the eye-space position of a point
 /// is the dot product of each with `(x, y, z, 1)`.
 pub fn eye_rows(model_view: &[f32; 16]) -> [[f32; 4]; 3] {
@@ -224,6 +256,37 @@ mod tests {
         let eye: Vec<f32> = rows.iter().map(|r| r.iter().zip(&p).map(|(a, b)| a * b).sum()).collect();
         let want = transform(&mv, [4.0, 5.0, 6.0]);
         assert_eq!(eye, want[..3].to_vec());
+    }
+
+    #[test]
+    fn the_eye_is_the_point_the_model_view_maps_to_the_origin() {
+        // a rotation about y by 90 degrees, then a translation: column-major as in `the_eye_rows_give_the_eye_space_position`
+        let mv = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 1.0];
+        let e = eye_position(&mv).expect("a rigid matrix");
+        let at = transform(&mv, [e[0] as f32, e[1] as f32, e[2] as f32]);
+        assert!(at[0].abs() < 1e-5 && at[1].abs() < 1e-5 && at[2].abs() < 1e-5, "{e:?} -> {at:?}");
+        // the identity: the eye is the origin; a pure translation by (0, 0, -4) puts it at (0, 0, 4)
+        assert_eq!(eye_position(&IDENTITY), Some([0.0, 0.0, 0.0]));
+        let mut back = IDENTITY;
+        back[14] = -4.0;
+        assert_eq!(eye_position(&back), Some([0.0, 0.0, 4.0]));
+        // a mirror and a singular matrix have none
+        let mut mirror = IDENTITY;
+        mirror[0] = -1.0;
+        assert_eq!(eye_position(&mirror), None);
+        assert_eq!(eye_position(&[0.0; 16]), None);
+    }
+
+    #[test]
+    fn the_gl_clip_volume_is_minus_w_to_w_in_z() {
+        let (n, f) = (0.05f32, 256.0f32);
+        let m = gl_clip(&perspective(70.0, 1.0, n, f), &IDENTITY);
+        let z_at = |z: f64| {
+            let v = [0.0, 0.0, -z, 1.0];
+            let c: Vec<f64> = (0..4).map(|r| (0..4).map(|k| m[k * 4 + r] * v[k]).sum()).collect();
+            c[2] / c[3]
+        };
+        assert!((z_at(f64::from(n)) + 1.0).abs() < 1e-4 && (z_at(f64::from(f)) - 1.0).abs() < 1e-4);
     }
 
     #[test]

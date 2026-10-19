@@ -3340,6 +3340,10 @@ impl Game {
             gui::draw_string(ctx, &lc, 2, 96, grey);
             gui::draw_string(ctx, &ws, 2, 104, grey);
         }
+        // the native Vulkan terrain's draw list (VK10; Rust-only, no lines while the GL renderer runs)
+        for (i, l) in crate::vk_backend::terrain_f3_lines().iter().enumerate() {
+            gui::draw_string(ctx, l, 2, 116 + 10 * i as i32, grey);
+        }
     }
 
     /// The F6 overlay's lines (not vanilla): the frame times, the tick rate, the chunk updates, the mesh queue, the
