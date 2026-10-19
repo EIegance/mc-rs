@@ -12,6 +12,12 @@ pub mod gl {
     include!(concat!(env!("OUT_DIR"), "/gl_bindings.rs"));
 }
 
+/// The lengths of the GL commands' pointer arguments (the trace and a backend behind the dispatch layer read them).
+pub mod lens;
+
+/// The subsystem tag of the Vulkan emulator's profile (`MC_EMU_PROFILE`): the caller says what it is drawing.
+pub mod emu_tag;
+
 /// The GL call trace (feature `gl-trace`, `MC_GL_TRACE=<file>`; docs/decisions/pending/s0-gl-trace.md).
 #[cfg(feature = "gl-trace")]
 mod trace;

@@ -5,6 +5,11 @@
 //! A frame: `begin_frame` waits for the slot's previous use, acquires a swapchain image (`Ok(false)`: nothing to draw, minimised or the
 //! surface is not ready: skip the frame), then `end_frame` records the clear, the layout transitions and the optional timestamps, submits
 //! and presents. `read_frame` (a screenshot) submits what the frame has so far, waits and copies it out.
+//!
+//! With a [`FrameClient`] (VK6: the GL emulator) the renderer only brackets the frame: it begins the frame's two command buffers (`upload_cmd`,
+//! executed first, for texture uploads; `cmd`, the draws) and moves the targets to their attachment layouts, then hands them to the client,
+//! which begins and ends the rendering scope itself (it must end it before `end_frame` / `read_frame` and may begin another with `LOAD`
+//! ops). Without a client the frame is one clear pass (the VK5 behaviour; tests and examples).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -59,6 +64,37 @@ pub struct RendererOptions {
     pub want: PresentWant,
 }
 
+/// What a [`FrameClient`] records into: the frame's command buffers and targets. Valid from `begin_frame` until the client's `end_frame`.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameCtx {
+    /// The draws (and any transfer the client breaks the pass for). Rendering is not begun: the client begins it.
+    pub cmd: vk::CommandBuffer,
+    /// Executed before `cmd` in the same submission: texture uploads, outside any rendering scope.
+    pub upload_cmd: vk::CommandBuffer,
+    /// The frame slot (0..frames in flight): the client keeps one set of per-frame buffers per slot.
+    pub slot: usize,
+    pub frames_in_flight: usize,
+    /// Counts the frames begun for the client (the first is 1).
+    pub serial: u64,
+    pub extent: vk::Extent2D,
+    pub color_format: vk::Format,
+    pub color_view: vk::ImageView,
+    pub depth_view: vk::ImageView,
+    /// The slot's colour / depth images (`COLOR_ATTACHMENT_OPTIMAL` / `DEPTH_ATTACHMENT_OPTIMAL` while the client records).
+    pub color_image: vk::Image,
+    pub depth_image: vk::Image,
+}
+
+/// Records into the frame of a [`Renderer`] (the GL emulator). All three calls come from the thread that drives the renderer.
+pub trait FrameClient: Send + Sync {
+    /// The frame starts: `ctx`'s command buffers are recording and the targets are in their attachment layouts (contents undefined).
+    fn begin_frame(&self, ctx: &FrameCtx);
+    /// The frame ends: the client must have ended its rendering scope when this returns.
+    fn end_frame(&self);
+    /// The renderer is being destroyed (the device is idle): release every Vulkan object and the device reference.
+    fn shutdown(&self);
+}
+
 /// What the renderer is running on, for the log line and the tests.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RendererInfo {
@@ -85,6 +121,8 @@ pub struct Stats {
 struct Slot {
     pool: vk::CommandPool,
     cmd: vk::CommandBuffer,
+    /// Texture uploads of a client's frame, submitted before `cmd`.
+    upload_cmd: vk::CommandBuffer,
     fence: vk::Fence,
     acquire: vk::Semaphore,
     depth: Target,
@@ -138,6 +176,9 @@ pub struct Renderer {
     gpu_acc_us: u64,
     coherent_atom: u64,
     stats: Stats,
+    client: Option<Arc<dyn FrameClient>>,
+    /// Frames begun for the client.
+    serial: u64,
 }
 
 impl Renderer {
@@ -212,6 +253,8 @@ impl Renderer {
             gpu_acc_us: 0,
             coherent_atom,
             stats: Stats::default(),
+            client: None,
+            serial: 0,
         }
     }
 
@@ -236,21 +279,24 @@ impl Renderer {
             self.slots.push(Slot {
                 pool,
                 cmd: vk::CommandBuffer::null(),
+                upload_cmd: vk::CommandBuffer::null(),
                 fence: vk::Fence::null(),
                 acquire: vk::Semaphore::null(),
                 depth: Target::null(),
                 query_pending: false,
             });
             let slot = self.slots.last_mut().expect("just pushed");
-            slot.cmd = unsafe {
+            let bufs = unsafe {
                 d.raw().allocate_command_buffers(
                     &vk::CommandBufferAllocateInfo::default()
                         .command_pool(pool)
                         .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
+                        .command_buffer_count(2),
                 )
             }
-            .ctx("vkAllocateCommandBuffers")?[0];
+            .ctx("vkAllocateCommandBuffers")?;
+            slot.cmd = bufs[0];
+            slot.upload_cmd = bufs[1];
             slot.fence = unsafe {
                 d.raw().create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None)
             }
@@ -276,6 +322,24 @@ impl Renderer {
 
     pub fn device(&self) -> &Arc<Device> {
         &self.device
+    }
+
+    /// Installs the client that records into the frames from now on (the GL emulator). Call between frames.
+    pub fn set_client(&mut self, client: Arc<dyn FrameClient>) {
+        self.client = Some(client);
+    }
+
+    /// The offscreen / swapchain colour format and the extent (the client's pipelines depend on the format).
+    pub fn color_format(&self) -> vk::Format {
+        self.format
+    }
+
+    pub fn extent(&self) -> (u32, u32) {
+        (self.extent.width, self.extent.height)
+    }
+
+    pub fn frames_in_flight(&self) -> usize {
+        self.slots.len()
     }
 
     /// The clear colour handle for the GL stub.
@@ -519,6 +583,7 @@ impl Renderer {
                 self.rebuild()?;
             }
             self.state = State::Acquired { image: 0, waited: true };
+            self.client_begin(0)?;
             return Ok(true);
         }
         for attempt in 0..2 {
@@ -538,6 +603,7 @@ impl Renderer {
                         self.dirty = true;
                     }
                     self.state = State::Acquired { image: image as usize, waited: false };
+                    self.client_begin(image as usize)?;
                     return Ok(true);
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => self.dirty = true,
@@ -555,7 +621,12 @@ impl Renderer {
     /// Finishes the frame: clears it, submits and presents. A no-op when `begin_frame` gave no frame.
     pub fn end_frame(&mut self) -> Result<(), VkError> {
         let State::Acquired { image, .. } = self.state else { return Ok(()) };
-        self.submit(image, false)?;
+        if let Some(client) = self.client.clone() {
+            client.end_frame();
+            self.submit_client(image, false)?;
+        } else {
+            self.submit(image, false)?;
+        }
         self.state = State::Idle;
         self.cur = (self.cur + 1) % self.slots.len();
         self.stats.frames += 1;
@@ -805,6 +876,218 @@ impl Renderer {
         Ok(())
     }
 
+    /// A client's frame starts: both command buffers begin and the targets go to their attachment layouts, then the client is told.
+    fn client_begin(&mut self, image: usize) -> Result<(), VkError> {
+        let Some(client) = self.client.clone() else { return Ok(()) };
+        self.record_start(image, false)?;
+        self.serial += 1;
+        let slot = &self.slots[self.cur];
+        let (color_image, color_view) = self.color(image);
+        let ctx = FrameCtx {
+            cmd: slot.cmd,
+            upload_cmd: slot.upload_cmd,
+            slot: self.cur,
+            frames_in_flight: self.slots.len(),
+            serial: self.serial,
+            extent: self.extent,
+            color_format: self.format,
+            color_view,
+            depth_view: slot.depth.view,
+            color_image,
+            depth_image: slot.depth.image,
+        };
+        client.begin_frame(&ctx);
+        Ok(())
+    }
+
+    /// Resets and begins the slot's two command buffers. `resume`: after a readback (the colour image is in `TRANSFER_SRC_OPTIMAL`, the
+    /// depth image already in its attachment layout, no timestamps); else the frame's first start (both targets `UNDEFINED`).
+    fn record_start(&mut self, image: usize, resume: bool) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let slot = self.cur;
+        let (cmd, upload_cmd, depth_image) = {
+            let s = &self.slots[slot];
+            (s.cmd, s.upload_cmd, s.depth.image)
+        };
+        let (color_image, _) = self.color(image);
+        let color_range =
+            vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let depth_range = color_range.aspect_mask(vk::ImageAspectFlags::DEPTH);
+        let timestamps = self.query_pool != vk::QueryPool::null() && !resume;
+        unsafe {
+            let raw = d.raw();
+            for c in [upload_cmd, cmd] {
+                raw.reset_command_buffer(c, vk::CommandBufferResetFlags::empty()).ctx("vkResetCommandBuffer")?;
+                raw.begin_command_buffer(c, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                    .ctx("vkBeginCommandBuffer")?;
+            }
+            if timestamps {
+                raw.cmd_reset_query_pool(cmd, self.query_pool, 2 * slot as u32, 2);
+                raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.query_pool, 2 * slot as u32);
+            }
+            let to_color = vk::ImageMemoryBarrier::default()
+                .old_layout(if resume { vk::ImageLayout::TRANSFER_SRC_OPTIMAL } else { vk::ImageLayout::UNDEFINED })
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .src_access_mask(if resume { vk::AccessFlags::TRANSFER_READ } else { vk::AccessFlags::empty() })
+                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::COLOR_ATTACHMENT_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(color_image)
+                .subresource_range(color_range);
+            // (the source stage matches the acquire semaphore's wait stage; TRANSFER: an earlier readback of this image)
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_color],
+            );
+            if !resume {
+                let to_depth = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .dst_access_mask(
+                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(depth_image)
+                    .subresource_range(depth_range);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                    vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_depth],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends and submits a client's frame so far (`upload_cmd`, then `cmd`): `readback` copies the colour image into the readback buffer
+    /// and waits (the caller then resumes with [`Renderer::record_start`]); else the image goes to the present layout and the slot's fence
+    /// is signalled.
+    fn submit_client(&mut self, image: usize, readback: bool) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let slot = self.cur;
+        let (cmd, upload_cmd) = {
+            let s = &self.slots[slot];
+            (s.cmd, s.upload_cmd)
+        };
+        let (color_image, _) = self.color(image);
+        let windowed = self.windowed();
+        let extent = self.extent;
+        let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
+        let color_range =
+            vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        if readback {
+            self.ensure_readback()?;
+        }
+        unsafe {
+            let raw = d.raw();
+            if readback {
+                let to_src = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(color_image)
+                    .subresource_range(color_range);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_src],
+                );
+                let region = vk::BufferImageCopy::default()
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1),
+                    )
+                    .image_extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+                raw.cmd_copy_image_to_buffer(cmd, color_image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, self.readback.buffer, &[region]);
+                let to_host = vk::BufferMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .buffer(self.readback.buffer)
+                    .size(vk::WHOLE_SIZE);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[to_host],
+                    &[],
+                );
+            } else if windowed {
+                let to_present = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(color_image)
+                    .subresource_range(color_range);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_present],
+                );
+            }
+            if timestamps {
+                raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.query_pool, 2 * slot as u32 + 1);
+            }
+            raw.end_command_buffer(upload_cmd).ctx("vkEndCommandBuffer")?;
+            raw.end_command_buffer(cmd).ctx("vkEndCommandBuffer")?;
+
+            // the first submission of a windowed frame waits for the image; the final one signals the present's semaphore
+            let wait_acquire = windowed && matches!(self.state, State::Acquired { waited: false, .. });
+            let wait = [self.slots[slot].acquire];
+            let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+            let cmds = [upload_cmd, cmd];
+            let signal = match &self.swapchain {
+                Some(sc) if !readback => [sc.finished[image]],
+                _ => [vk::Semaphore::null()],
+            };
+            let mut submit = vk::SubmitInfo::default().command_buffers(&cmds);
+            if wait_acquire {
+                submit = submit.wait_semaphores(&wait).wait_dst_stage_mask(&stages);
+            }
+            if windowed && !readback {
+                submit = submit.signal_semaphores(&signal);
+            }
+            let fence = if readback { self.readback_fence } else { self.slots[slot].fence };
+            raw.reset_fences(&[fence]).ctx("vkResetFences")?;
+            raw.queue_submit(d.queue(), &[submit], fence).ctx("vkQueueSubmit")?;
+            if wait_acquire {
+                self.state = State::Acquired { image, waited: true };
+            }
+            if readback {
+                raw.wait_for_fences(&[fence], true, u64::MAX).ctx("vkWaitForFences")?;
+            }
+        }
+        if timestamps {
+            self.slots[slot].query_pending = true;
+        }
+        Ok(())
+    }
+
     fn ensure_readback(&mut self) -> Result<(), VkError> {
         let size = u64::from(self.extent.width) * u64::from(self.extent.height) * 4;
         if self.readback.buffer != vk::Buffer::null() && self.readback.size == size {
@@ -852,7 +1135,12 @@ impl Renderer {
         if self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
             return Err(VkError::Missing("copies from the window's swapchain images"));
         }
-        self.submit(image, true)?;
+        if self.client.is_some() {
+            // (the client has ended its rendering scope: the draws so far are copied out, then the frame resumes with LOAD ops)
+            self.submit_client(image, true)?;
+        } else {
+            self.submit(image, true)?;
+        }
         let alloc = self.readback.alloc.as_ref().ok_or_else(|| VkError::Alloc("no readback buffer".into()))?;
         if !alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
             let off = alloc.offset() / self.coherent_atom * self.coherent_atom;
@@ -869,6 +1157,9 @@ impl Renderer {
         if self.format == vk::Format::B8G8R8A8_UNORM {
             present::bgra_to_rgba(&mut rgba);
         }
+        if self.client.is_some() {
+            self.record_start(image, true)?;
+        }
         Ok(Frame { width: self.extent.width, height: self.extent.height, rgba })
     }
 }
@@ -878,6 +1169,10 @@ impl Drop for Renderer {
         let d = self.device.clone();
         unsafe {
             let _ = d.raw().device_wait_idle();
+        }
+        // (the client's buffers, images and pipelines go before the device does)
+        if let Some(client) = self.client.take() {
+            client.shutdown();
         }
         self.destroy_readback();
         unsafe {
