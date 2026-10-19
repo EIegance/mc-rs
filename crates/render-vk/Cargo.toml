@@ -24,6 +24,8 @@ serde_json = "1"
 [dev-dependencies]
 # examples/vk_window.rs: a scripted window run of the frame loop
 winit = "0.30.13"
+# examples/part_replay.rs: the side-by-side pictures
+png = "0.18.1"
 
 [build-dependencies]
 # WGSL -> SPIR-V in build.rs (pure Rust; the shader toolchain verdict is in docs/decisions/pending/vk3-render-vk-skeleton.md)
