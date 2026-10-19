@@ -24,4 +24,29 @@
 chunked staging (rejected: uploads between two passes of one frame do not happen in `render_world`; the skip costs one frame at most); calling `WorldPass` from `submit_client`
 (the emulator owns the scope, see `vk-merge-four-branches`).
 
-**Evidence.** See the report of the slice: GLTRACE, look table, live run, FPS, profile, device tests `render-vk/tests/native_frame.rs` (5, lavapipe, validation 0 / 0).
+**Found by the live run (windowed, validation on) and fixed.** (1) 10 validation errors `vkDestroyBuffer ... in use by VkCommandBuffer`: a buffer the terrain retires while a frame
+records (arena growth, index buffer) is read by that frame too, but VK9 freed it as for a free between two frames, one frame early (offscreen runs read back every frame and never
+showed it): `retire_tag` adds one while `record_transfers` runs. (2) `view_water` 90 % of pixels off: `GL_FOG_DISTANCE_MODE_NV` is context state that only the non-liquid branches of
+`setupFog` set; a world that starts under water has the driver's default (plain depth), the sink had reported radial from the first frame. Now a process-wide flag set by the first
+non-liquid `setupFog` (and `MC_VK_FOG_RADIAL=0` still forces planar).
+
+**Evidence.**
+- GLTRACE (GCP, Xvfb + llvmpipe, base main 40adecee `gl-trace` vs this `gl-trace,vulkan` with GL selected, 40 scenes): first pass 34 identical, 6 differ (ents_end, forest, plains, rain, sunset,
+  water: the known wall-clock frame-count flakes; base vs base differs in 8 of 40, the same kind). Re-recorded on the quiet VM, 3 rounds, those scenes plus explore / occl_zoo / occl_open:
+  `GLTRACE OK 9/9` in all 3 base-vs-new rounds and in all 3 base-vs-base pairs. (Recorded at bc0a8443; the later edits touch no GL call: an atomic flag in `setup_fog`, render-vk.)
+- Look gate: `docs/reports/vk-choices/vk7b-look/README.md`: 276 scenes, validation 0 errors / 0 warnings in all; terrain scenes 0.4-0.6 % of pixels (mean 0.03), water 4.5 % (one level), the
+  entity classes as VK7 (one level of per-vertex light). Against the GL renderer on the 64 scenes above 2.5 %: the same except the entity scenes (GL 0.000 %, Vulkan 3-28 %, mean <= 0.3).
+- Live (PC, bench world, window 854 x 480, view 10, 59 s scripted: walk, jump, look round, dig, inventory, F3 on / off): 14061 frames, validation 0 / 0 (10 errors before the fix above).
+- FPS (`perf_ab.py`, spin / fly, view 10, 3 interleaved rounds, medians; the PC swings 570-1170 between rounds): GL 764 / 636, Vulkan native 1294 / 967, Vulkan emulated paths 812 / 688.
+  1 % low: 198 / 167 (GL), 298 / 257 (native), 269 / 236 (emulated); main-thread CPU 0.94 / 1.19, 0.76 / 1.02, 1.22 / 1.44 ms.
+- `MC_EMU_PROFILE`: fly 0.21 ms / frame in the emulator (VK7: 0.78; terrain 0.47 is gone): sky + clouds 0.15 (1726 calls for 300 draws), other 0.04, the rest < 0.02; the native passes cost
+  0.09 ms CPU (3 / frame). `occl_zoo2`: 1.80 ms, entities 1.51 (84 %, 3621 draws); `part_storm`: 0.21 ms, sky 0.13, particles 0.003 (+ 0.04 native).
+- Tests: `render-vk/tests/native_frame.rs` 6 (lavapipe, validation 0 / 0 incl. leaks), `renderer::tests` 2, `emu::profile` 1; `-p render-vk -p client --features client/vulkan,render-vk/gl-stub`
+  1082 passed; default features `-p client -p render-gl -p launcher -p render-vk` 1088 passed. Clippy: `remote.py clippy --vm gcp` CLIPPY OK; the `--features client/vulkan,render-vk/gl-stub
+  --all-targets` pass clean (-D warnings).
+- Mutants (`tests/mutants/vk7b.py`, 12, Oracle VM, lavapipe): 11 killed. Survivor: `self.recording = true` -> `false` (the retire tag only differs by one frame; observable by GPU timing only, which is
+  how the live run found it; `retire_tag` / `release_threshold` themselves are covered by the unit tests, and the mutant of `retire_tag` is killed). The client glue (`vk_sink.rs`, `vk_backend.rs`,
+  `set_view`) has no unit seam without a device and a GL context; the look gate over the particle / terrain scenes covers it.
+
+**Open.** The items atlas of the particle pass is the first frames (compass / clock sprites do not animate in item-break particles); the footprint's lightmap coordinate is read from the emulator at
+`flush`; `terrain_path=emulated` is not in the launcher (env / options file only); the three native passes are at most `MAX_PASSES` (32) per frame.
