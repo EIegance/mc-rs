@@ -76,7 +76,7 @@ options, a fix that changes the look, a default value):
 - **Q1** (answered 2026-10-18 23:45): Vulkan will be the user's primary renderer, and GL is the 1:1 parity reference. GL stays
   the default of the oracle, screens and tests. The coordinator flips the default of the personal builds once VK7 passes the look gate.
 - **Q2**: defaults not stated by the user: dynamic lighting (assumed off), anisotropic filtering (assumed off),
-  fishing-rod fix (assumed on in Vulkan).
+  fishing-rod fix (DECIDED by the user 2026-10-19 from the VK-R screenshots: off in GL, on in Vulkan).
 - **What "relight" means (user 2026-10-18: it must not change the vanilla look):** the same vanilla light model, levels and
   shading; only light values vanilla left stale (dark patches it failed to update) become what vanilla itself shows after a
   block update fixes them. No new lighting style.
@@ -223,7 +223,7 @@ and falls back on baseline hardware.
 | `renderer` | `gl`, `vulkan` | VK5 | - |
 | `particle_culling` | `on` (pixel-identical), `off` | VK1 | both |
 | `client_relight` | `off`, `on` | VK-L | both renderers (Q3, user 2026-10-18) |
-| `rod_fix` | `off` in GL, `on` in Vulkan (Q2) | VK-R | both |
+| `rod_fix` | `off` in GL, `on` in Vulkan (user decided 2026-10-19) | VK-R | both |
 | `slab_shading_fix` | `off`, `on` (default off) | VK-S | both |
 | `fog_scale`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` | vanilla | VK-D | both |
 | `particle_amount_<kind>` (0..100 %), `potion_particles`, `far_block_particles` | 100, on, on | VK-P | both |

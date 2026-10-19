@@ -99,3 +99,6 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
   may already have merged (it conflicts at land).
 - 2026-10-18 (user): several agents may use the PC GPU at the same time if their instances do not conflict (own processes,
   ports, output dirs; kill only their own). Benches interleave A/B rounds in one session and state what else ran on the GPU.
+- 2026-10-19: mutation runs fill GCP (each `-n` worker target is 15-30 GB, more with `--testpar` over several crates):
+  agents run `remote.py mutate` on the **Oracle VM** by default (`--vm oracle`, `-n 1`), with only the tests that can kill
+  the mutants, and delete their mutation targets after. `land.py`'s clean-merged step does not touch `target0..4`.

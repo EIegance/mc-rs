@@ -32,9 +32,10 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK2 | GL call trace (= S0) | S-M | Sonnet | landed 2747047e (GLTRACE OK 40/40 on GCP llvmpipe) |
 | VK3 | render-vk skeleton (headless) + vk_info on the PC | S-M | Sonnet | landed 2747047e (render-vk headless, 0 validation errors; PC RTX 4060 Ti: all M0-M4 paths present) |
 | VK-L | Light origin probe (server vs client) + client relight option (both renderers, off) | M | Sonnet | running |
-| VK-R | Fishing-line fix (rod_fix: off GL, on Vulkan) | S | Sonnet | running |
+| VK-R | Fishing-line fix (rod_fix: off GL, on Vulkan) | S | Sonnet | landed 0972f868 (user: off GL, on Vulkan) |
 | VK4 | GL dispatch layer (GlApi, feature vulkan, ForwardApi) | M | Sonnet | running |
 | VK-S | Optional slab corner-shading fix (`slab_shading_fix`, off; user screenshot .gib/vk-reports/slab-corner-shadow.png) | S-M | Sonnet | after VK-L |
+| VK8 | Terrain sink (GL byte-identical) | S | Sonnet | done 66446175, to land |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
