@@ -35,6 +35,8 @@ pub struct Bound {
     pub(crate) tex: [vk::DescriptorSet; 2],
     /// Set 3, the entity instances (N1).
     pub(crate) inst: vk::DescriptorSet,
+    /// Set 4, the frame's bindless texture table (N1c, modern tier).
+    pub(crate) bindless: vk::DescriptorSet,
     pub(crate) vbuf: vk::Buffer,
     pub(crate) ibuf: vk::Buffer,
     dynst: Option<DynState>,
@@ -86,23 +88,29 @@ impl FrameState {
 
     /// Binds the images of texture unit 0 and the lightmap on unit 1 (the white texel where a unit is off: name 0).
     pub(crate) fn bind_textures(&mut self, gpu: &mut Gpu, prof: &mut Profile, tex: [u32; 2]) -> Result<(), VkError> {
+        for (unit, &name) in tex.iter().enumerate() {
+            self.bind_texture_unit(gpu, prof, unit, name)?;
+        }
+        Ok(())
+    }
+
+    /// Binds the image of texture `name` on unit `unit` (0 or 1).
+    pub(crate) fn bind_texture_unit(&mut self, gpu: &mut Gpu, prof: &mut Profile, unit: usize, name: u32) -> Result<(), VkError> {
         let dev = Arc::clone(&gpu.device);
         let (serial, cmd) = (self.ctx.serial, self.ctx.cmd);
-        for (unit, &name) in tex.iter().enumerate() {
-            let set = gpu.texture_set(name)?;
-            if name != 0 {
-                if let Some(t) = gpu.textures.get_mut(&name) {
-                    t.last_used = serial;
-                }
+        let set = gpu.texture_set(name)?;
+        if name != 0 {
+            if let Some(t) = gpu.textures.get_mut(&name) {
+                t.last_used = serial;
             }
-            if self.bound.tex[unit] != set {
-                // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
-                unsafe {
-                    dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 1 + unit as u32, &[set], &[]);
-                }
-                self.bound.tex[unit] = set;
-                prof.totals_mut().texture_binds += 1;
+        }
+        if self.bound.tex[unit] != set {
+            // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
+            unsafe {
+                dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 1 + unit as u32, &[set], &[]);
             }
+            self.bound.tex[unit] = set;
+            prof.totals_mut().texture_binds += 1;
         }
         Ok(())
     }

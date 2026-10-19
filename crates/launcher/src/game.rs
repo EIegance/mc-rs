@@ -487,6 +487,9 @@ pub struct GraphicsSettings {
     /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
     /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
     pub gpu_culling: bool,
+    /// `vk_tier` (M0, Vulkan renderer): `auto` uses the modern paths (bindless entity textures: model parts with different textures share a batch) where the
+    /// graphics card has descriptor indexing; `baseline` never; `modern` insists (and says so when the card cannot).
+    pub vk_tier: VkTier,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -642,6 +645,26 @@ impl FrameLimiter {
     }
 }
 
+/// The `vk_tier` choices (the client's `gfx_options::VkTier`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VkTier {
+    #[default]
+    Auto,
+    Baseline,
+    Modern,
+}
+
+impl VkTier {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Baseline => "baseline",
+            Self::Modern => "modern",
+        }
+    }
+}
+
 /// The `limiter_point` choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -677,7 +700,8 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 8] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling"];
+pub const GRAPHICS_KEYS: [&str; 9] =
+    ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_tier"];
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
@@ -721,6 +745,7 @@ impl Default for GraphicsSettings {
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
+            vk_tier: VkTier::default(),
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
@@ -746,6 +771,7 @@ impl GraphicsSettings {
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
+        v.push(("vk_tier", self.vk_tier.key().to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
@@ -1217,7 +1243,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nvk_tier=auto\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
@@ -1245,6 +1271,20 @@ mod tests {
         let s = Settings { graphics: vulkan.clone(), ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert_eq!(back.graphics.renderer, "vulkan");
+    }
+
+    #[test]
+    fn vk_tier_is_written_after_gpu_culling_and_round_trips() {
+        for (tier, word) in [(VkTier::Auto, "auto"), (VkTier::Baseline, "baseline"), (VkTier::Modern, "modern")] {
+            let g = GraphicsSettings { vk_tier: tier, ..GraphicsSettings::default() };
+            assert!(g.file_text().contains(&format!("vk_tier={word}\n")), "{word}");
+            let s = Settings { graphics: g, ..Settings::default() };
+            let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+            assert_eq!(back.graphics.vk_tier, tier);
+        }
+        // a launcher.json from before the key has auto
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.vk_tier, VkTier::Auto);
     }
 
     #[test]

@@ -404,7 +404,7 @@ fn blending_mixes_with_what_is_there() {
 #[test]
 fn the_colour_mask_keeps_the_channels_it_masks() {
     for static_blend in [false, true] {
-        let Some(rig) = Rig::with(8, 8, EmuOptions { static_blend, profile_every: None }) else { return };
+        let Some(rig) = Rig::with(8, 8, EmuOptions { static_blend, profile_every: None, ..EmuOptions::default() }) else { return };
         let e = &rig.emu;
         rig.begin();
         rig.setup_2d();
@@ -1650,7 +1650,7 @@ fn what_is_still_not_drawn_is_counted_and_ignored() {
 #[test]
 fn many_draws_share_pipelines_and_a_new_blend_makes_a_new_one_only_without_dynamic_blend() {
     for static_blend in [false, true] {
-        let Some(rig) = Rig::with(32, 32, EmuOptions { static_blend, profile_every: Some(1000) }) else { return };
+        let Some(rig) = Rig::with(32, 32, EmuOptions { static_blend, profile_every: Some(1000), ..EmuOptions::default() }) else { return };
         let e = &rig.emu;
         rig.begin();
         rig.setup_2d();
@@ -1784,7 +1784,7 @@ fn read_pixels_pads_rows_to_the_pack_alignment_and_reads_sub_rectangles() {
 
 #[test]
 fn the_profile_charges_calls_and_draws_to_the_tag_in_force() {
-    let Some(rig) = Rig::with(16, 16, EmuOptions { static_blend: false, profile_every: Some(1000) }) else { return };
+    let Some(rig) = Rig::with(16, 16, EmuOptions { static_blend: false, profile_every: Some(1000), ..EmuOptions::default() }) else { return };
     rig.begin();
     rig.setup_2d();
     rig.color([1.0, 1.0, 1.0, 1.0]);

@@ -41,6 +41,9 @@ pub struct PipelineKey {
     pub write_mask: u8,
     /// The vertex stage is `vs_inst` (the native entity path, N1: one record per instance in a storage buffer) instead of `vs_main`.
     pub instanced: bool,
+    /// With `instanced`: the texture of a part is an index in the instance into the bindless arrays of set 4 (N1c, modern tier): the entry points
+    /// `vs_inst_b` / `fs_inst_b` of the `emu_bindless` module.
+    pub bindless: bool,
 }
 
 impl PipelineKey {
@@ -52,15 +55,22 @@ impl PipelineKey {
     /// The key for a blend function and colour write mask (neither is part of it with dynamic blend state).
     pub fn for_parts(color_format: vk::Format, blend: BlendKey, write_mask: u8, dynamic_blend: bool) -> PipelineKey {
         if dynamic_blend {
-            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false };
+            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false, bindless: false };
         }
         let blend = if blend.enabled { blend } else { BlendKey { enabled: false, src: 0, dst: 0 } };
-        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false }
+        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false, bindless: false }
     }
 
     /// The same key for the instanced vertex stage.
     pub fn instanced(mut self) -> PipelineKey {
         self.instanced = true;
+        self
+    }
+
+    /// The same key for the instanced vertex stage with the bindless texture lookup.
+    pub fn bindless(mut self) -> PipelineKey {
+        self.instanced = true;
+        self.bindless = true;
         self
     }
 }
@@ -318,8 +328,16 @@ pub fn create_pipeline(
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(module)
-            .name(if key.instanced { c"vs_inst" } else { c"vs_main" }),
-        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(c"fs_main"),
+            .name(match (key.instanced, key.bindless) {
+                (true, true) => c"vs_inst_b",
+                (true, false) => c"vs_inst",
+                (false, _) => c"vs_main",
+            }),
+        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(if key.bindless && key.instanced {
+            c"fs_inst_b"
+        } else {
+            c"fs_main"
+        }),
     ];
     let bindings = [vk::VertexInputBindingDescription { binding: 0, stride: 32, input_rate: vk::VertexInputRate::VERTEX }];
     // (the instanced stage reads the position, texture coordinate and normal only: the colour and lightmap coordinate are the instance's)

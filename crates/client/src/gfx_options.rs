@@ -78,6 +78,8 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
     pub gpu_culling: bool,
+    /// `vk_tier` (M0; only the Vulkan renderer reads it).
+    pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
     /// `client_relight`.
@@ -105,6 +107,7 @@ impl Default for GfxOptions {
             entity_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
+            vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
             fps_limit: None,
@@ -160,7 +163,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && k != "gpu_culling" && k != "entity_path" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -207,6 +210,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     }
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
+    o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
@@ -459,6 +463,42 @@ fn set_detail(key: &str, value: bool) -> bool {
 /// The default of `gpu_culling`: on, because the bench showed a gain (the bench world at view 10 and 16: +9 to +14 % fps over the CPU draw lists, see
 /// `docs/decisions/pending/vk11-gpu-culling.md`). The picture is the same either way; a device without `drawIndirectCount` uses the CPU lists.
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+// ---- M0: the tier of the Vulkan renderer (a separate block; docs/decisions/pending/n1c-bindless-entities.md) ----
+
+/// `vk_tier`: how much of the hardware the Vulkan renderer's native paths may use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VkTier {
+    /// The modern paths wherever the device has what they use (descriptor indexing for the bindless entity textures), else the baseline.
+    #[default]
+    Auto,
+    /// Never the modern paths: one batch per texture, as on a device without descriptor indexing (A/B, debugging).
+    Baseline,
+    /// The modern paths; a device that cannot says so and uses the baseline.
+    Modern,
+}
+
+impl VkTier {
+    pub fn parse(v: &str) -> Option<VkTier> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(VkTier::Auto),
+            "baseline" => Some(VkTier::Baseline),
+            "modern" => Some(VkTier::Modern),
+            _ => None,
+        }
+    }
+}
+
+/// `vk_tier` from the file / environment value: a bad value warns and keeps auto.
+fn resolve_vk_tier(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> VkTier {
+    match value("vk_tier") {
+        None => VkTier::Auto,
+        Some(v) => VkTier::parse(&v).unwrap_or_else(|| {
+            warnings.push(format!("vk_tier '{v}' is not auto, baseline or modern, using auto"));
+            VkTier::Auto
+        }),
+    }
+}
 
 /// `entity_path=native|emulated` (N1, `renderer=vulkan` only): `native` (default) draws the model parts of the entities and block entities as
 /// instances of device meshes batched by GL state (`render-vk`'s `entities`); `emulated` keeps one display list per part through the emulator
@@ -1059,6 +1099,38 @@ potion_particles=off", &mut Vec::new()), &env_of(&[]), &mut Vec::new());
         assert_eq!(o.particles.amounts[6], 10);
         assert!(!o.particles.potion_particles);
         assert_eq!(o.rod_fix, default_rod_fix("gl"));
+    }
+}
+
+#[cfg(test)]
+mod vk_tier_tests {
+    use super::*;
+
+    fn options(file: &str, env: &[(&str, &str)]) -> (GfxOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let o = resolve(&map, &|name| env.get(name).cloned(), &mut warnings);
+        (o, warnings)
+    }
+
+    #[test]
+    fn vk_tier_is_auto_unless_the_file_or_the_environment_says_otherwise() {
+        assert_eq!(options("", &[]).0.vk_tier, VkTier::Auto);
+        for (text, want) in [("auto", VkTier::Auto), ("baseline", VkTier::Baseline), (" Modern ", VkTier::Modern)] {
+            let (o, w) = options(&format!("vk_tier={text}"), &[]);
+            assert_eq!((o.vk_tier, w.len()), (want, 0), "{text}");
+        }
+        // the environment wins
+        assert_eq!(options("vk_tier=modern", &[("MC_GFX_VK_TIER", "baseline")]).0.vk_tier, VkTier::Baseline);
+        assert_eq!(options("", &[("MC_GFX_VK_TIER", "modern")]).0.vk_tier, VkTier::Modern);
+        // a bad value warns once and keeps auto; the key is known
+        let (o, w) = options("vk_tier=fast", &[]);
+        assert_eq!(o.vk_tier, VkTier::Auto);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("vk_tier"), "{w:?}");
+        // it does not touch the entity path
+        assert_eq!(options("vk_tier=baseline", &[]).0.entity_path, DrawPath::Native);
     }
 }
 

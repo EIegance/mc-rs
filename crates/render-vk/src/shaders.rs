@@ -14,6 +14,12 @@ pub fn emu_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/emu.spv")))
 }
 
+/// The modern tier's module: `emu.wgsl` and the bindless entity entry points `vs_inst_b` / `fs_inst_b` (`shaders/parts/emu_bindless.wgsl`). It
+/// declares descriptor-indexing capabilities, so only a device that has them (`Device::has_bindless`) may be given it.
+pub fn emu_bindless_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/emu_bindless.spv")))
+}
+
 /// The terrain shader: entry points `vs_main` and `fs_main` (`terrain.wgsl`).
 pub fn terrain_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
@@ -78,6 +84,40 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("vs_main"));
         assert!(text.contains("fs_main"));
+    }
+
+    /// The `OpCapability` values of a SPIR-V module.
+    fn capabilities(words: &[u32]) -> Vec<u32> {
+        let mut caps = Vec::new();
+        let mut at = 5;
+        while at < words.len() {
+            let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+            assert!(count > 0, "a broken instruction at word {at}");
+            if op == 17 {
+                caps.push(words[at + 1]);
+            }
+            at += count;
+        }
+        caps
+    }
+
+    #[test]
+    fn the_bindless_module_needs_the_indexing_capabilities_and_the_baseline_one_does_not() {
+        // 5301: ShaderNonUniform, 5302: RuntimeDescriptorArray, 5307: SampledImageArrayNonUniformIndexing
+        let indexing = [5301u32, 5302, 5307];
+        let base = capabilities(&emu_spirv());
+        assert!(!base.iter().any(|c| indexing.contains(c)), "the baseline pipelines must not need descriptor indexing: {base:?}");
+        let modern_words = emu_bindless_spirv();
+        let modern = capabilities(&modern_words);
+        assert!(modern.contains(&5301), "the non-uniform texture index must be decorated: {modern:?}");
+        let bytes: Vec<u8> = modern_words.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let text = String::from_utf8_lossy(&bytes);
+        for entry in ["vs_main", "fs_main", "vs_inst", "vs_inst_b", "fs_inst_b"] {
+            assert!(text.contains(entry), "{entry}");
+        }
+        // (the baseline module has no bindless entry points)
+        let base_bytes: Vec<u8> = emu_spirv().iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert!(!String::from_utf8_lossy(&base_bytes).contains("fs_inst_b"));
     }
 
     #[test]

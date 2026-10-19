@@ -327,6 +327,23 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.gpu_culling, "GPU-driven terrain culling (Vulkan)")
                     .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the native terrain's frustum and facing tests run in a compute shader, which writes the draw commands the opaque terrain is drawn with (vkCmdDrawIndexedIndirectCount); the CPU only hands over the list of sections. Every frame is pixel-identical to the CPU draw lists. It needs a graphics card with drawIndirectCount (Vulkan 1.2); otherwise the CPU lists are used. The translucent (water, glass) pass keeps the game's back-to-front order on the CPU. On by default. Written to rust-graphics.txt (gpu_culling=on|off). Takes effect at the next start.");
+                ui.horizontal(|ui| {
+                    ui.label("Vulkan tier:");
+                    let g = &mut self.settings.graphics;
+                    egui::ComboBox::from_id_salt("vk_tier")
+                        .selected_text(match g.vk_tier {
+                            game::VkTier::Auto => "Auto",
+                            game::VkTier::Baseline => "Baseline",
+                            game::VkTier::Modern => "Modern",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut g.vk_tier, game::VkTier::Auto, "Auto (modern where the card can)");
+                            ui.selectable_value(&mut g.vk_tier, game::VkTier::Baseline, "Baseline (one batch per texture)");
+                            ui.selectable_value(&mut g.vk_tier, game::VkTier::Modern, "Modern (bindless textures)");
+                        })
+                        .response
+                        .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the modern tier draws the model parts of mobs, players and block entities from one table of all their textures (descriptor indexing), so parts with different textures share a batch, instead of one batch per texture; every frame is pixel-identical to the baseline tier. Auto uses it wherever the graphics card has descriptor indexing (nearly every card since 2017) and falls back to the baseline otherwise; Baseline never uses it (comparison, debugging); Modern says so on the console when the card cannot. Written to rust-graphics.txt (vk_tier=auto|baseline|modern). Takes effect at the next start.");
+                });
                 ui.checkbox(&mut self.settings.graphics.client_relight, "Client relight (lights the dark patches)")
                     .on_hover_text("Not vanilla: vanilla leaves some light values stale after the world is generated (unlit lava lakes and caves, shadows under overhangs, trees that grew after their chunk was sent) until a block change nearby makes the game recompute them. With this on the client recomputes the light of the loaded chunks from the blocks with vanilla's own rule, for drawing only (terrain, mobs, particles); the server and the game's own light are untouched, and levels and shading are vanilla's. Works with every renderer, in servers and single-player. Written to rust-graphics.txt (client_relight=on|off). Takes effect at the next start. Off: the vanilla look.");
                 ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")

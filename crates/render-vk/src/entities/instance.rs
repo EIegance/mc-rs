@@ -5,7 +5,9 @@
 //!   whose modelview is not affine is drawn by the emulator's own path instead);
 //! - `nrm`: the rows of the inverse of the modelview's 3x3 (the normal matrix) with the `GL_RESCALE_NORMAL` factor in `nrm[0][3]`, as the
 //!   emulator's uniform block holds them (`lighting::normal_matrix`); zero while lighting is off (the shader does not read them then);
-//! - `color`: the current colour at the draw (`glColor`), `uv1`: the current unit-1 texture coordinate (the lightmap).
+//! - `color`: the current colour at the draw (`glColor`), `uv1`: the current unit-1 texture coordinate (the lightmap);
+//! - `tex` (N1c, bindless batches): the part's texture as an image index and a sampler index into the frame's bindless tables, in the last two
+//!   floats of the record (`uv1.zw` in the shader; the bits of two `u32`). Zero in the batches of the baseline tier.
 
 use crate::emu::lighting::normal_matrix;
 use crate::emu::matrix::Mat4;
@@ -20,6 +22,7 @@ pub struct Instance {
     pub nrm: [[f32; 4]; 3],
     pub color: [f32; 4],
     pub uv1: [f32; 2],
+    pub tex: [u32; 2],
 }
 
 /// Whether `mv` is an affine transform (its fourth row is exactly `0 0 0 1`), the only kind an instance can hold. The matrix is
@@ -40,7 +43,7 @@ impl Instance {
         } else {
             [[0.0; 4]; 3]
         };
-        Instance { rows: [row(0), row(1), row(2)], nrm, color, uv1 }
+        Instance { rows: [row(0), row(1), row(2)], nrm, color, uv1, tex: [0; 2] }
     }
 
     /// The record's 128 bytes (little endian, the shader's layout).
@@ -57,6 +60,8 @@ impl Instance {
         }
         put(96, &self.color);
         put(112, &self.uv1);
+        out[120..124].copy_from_slice(&self.tex[0].to_le_bytes());
+        out[124..128].copy_from_slice(&self.tex[1].to_le_bytes());
         out
     }
 }
@@ -86,6 +91,20 @@ mod tests {
         assert_eq!([f32_at(&b, 96), f32_at(&b, 100), f32_at(&b, 104), f32_at(&b, 108)], [0.25, 0.5, 0.75, 1.0]);
         assert_eq!([f32_at(&b, 112), f32_at(&b, 116)], [240.0, 16.0]);
         assert_eq!([f32_at(&b, 120), f32_at(&b, 124)], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_texture_indices_are_the_last_two_words_as_integers() {
+        let mut i = Instance::new(&Mat4::IDENTITY, false, [1.0; 4], [240.0, 16.0]);
+        // (not set: the baseline tier's batches read nothing there)
+        assert_eq!(&i.to_bytes()[120..128], &[0u8; 8]);
+        i.tex = [7, 0x0102_0304];
+        let b = i.to_bytes();
+        assert_eq!(u32::from_le_bytes(b[120..124].try_into().unwrap()), 7);
+        assert_eq!(u32::from_le_bytes(b[124..128].try_into().unwrap()), 0x0102_0304);
+        // nothing else moved
+        assert_eq!([f32_at(&b, 112), f32_at(&b, 116)], [240.0, 16.0]);
+        assert_eq!(f32_at(&b, 96), 1.0);
     }
 
     #[test]
