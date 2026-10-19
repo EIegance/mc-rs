@@ -30,7 +30,6 @@ pub enum Page {
     Details,
     Lighting,
     Fog,
-    RenderDistance,
 }
 
 /// Where a button that is not a row leads.
@@ -52,7 +51,6 @@ impl Page {
             Page::Details => "Details",
             Page::Lighting => "Lighting",
             Page::Fog => "Fog",
-            Page::RenderDistance => "Render Distance",
         }
     }
 
@@ -66,7 +64,6 @@ impl Page {
             "details" => Page::Details,
             "lighting" => Page::Lighting,
             "fog" => Page::Fog,
-            "distance" | "renderdistance" => Page::RenderDistance,
             _ => return None,
         })
     }
@@ -80,7 +77,6 @@ impl Page {
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
             Page::Fog => rows::FOG,
-            Page::RenderDistance => rows::RENDER_DISTANCE,
         }
     }
 
@@ -93,7 +89,6 @@ impl Page {
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "Light recomputed from the blocks for drawing."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
-                ("Render Distance...", Target::Page(Page::RenderDistance), "The render distance in chunks, any number from 2 to 32 (Vulkan renderer)."),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
             Page::Fog => &[("Edit Fog Curve...", Target::Curve, "A graph of the fog against the distance: click to add a point, drag to move it, right-click to remove it. Vulkan renderer only.")],
@@ -104,13 +99,12 @@ impl Page {
     /// The text under the buttons.
     fn notes(self) -> &'static [&'static str] {
         match self {
-            Page::Hub => &["These settings belong to the Rust client; vanilla Minecraft has none of them."],
+            Page::Hub => &["These settings belong to the Rust client; vanilla Minecraft has none of them. The render distance and the frame rate limit are sliders on Video Settings."],
             Page::Renderer => &["The renderer and the paths take effect after the next start of the game."],
             Page::Lighting => &[
                 "Client Relight draws with the light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. The server and the game's own light are not touched.",
             ],
             Page::Fog => &["Custom Curve is drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in that mode. Only the fog over the render distance changes."],
-            Page::RenderDistance => &["Single player: the integrated server sends as many chunks as you draw. On a server the game draws what the server sends and never asks for more. Larger values need more memory and a faster graphics card."],
             _ => &[],
         }
     }
@@ -134,23 +128,17 @@ impl RustGraphicsScreen {
         Self { base: Base::default(), page, items: Vec::new(), notes: Vec::new() }
     }
 
-    /// The render distance (in chunks) Video Settings' own option stands for: what a row shows while the file has no value.
-    fn preset_chunks(ctx: &Ctx) -> i32 {
-        gfx_options::preset_chunks(ctx.options.view_distance)
-    }
-
     /// Texts, states and knobs of the buttons from the options now.
-    fn refresh(&mut self, ctx: &Ctx) {
+    fn refresh(&mut self) {
         let cur = gfx_options::current();
         let running = gfx_options::vulkan_running();
         let built = gfx_options::vulkan_built();
-        let preset = Self::preset_chunks(ctx);
         for (i, row) in self.page.rows().iter().enumerate() {
             let b = self.base.button(ROW_ID + i as i32);
-            b.message = row.text(&cur, preset);
+            b.message = row.text(&cur);
             b.active = row.enabled(running, built);
             if row.is_slider() && !b.dragging {
-                b.slider = Some(row.slider_pos(&cur, preset));
+                b.slider = Some(row.slider_pos(&cur));
             }
         }
         for (j, nav) in self.page.navs().iter().enumerate() {
@@ -165,23 +153,23 @@ impl RustGraphicsScreen {
     }
 
     /// A slider row's knob moved: its value is set.
-    fn slider_moved(&mut self, ctx: &Ctx, i: usize) {
+    fn slider_moved(&mut self, i: usize) {
         let row = &self.page.rows()[i];
         let Some(pos) = self.base.button(ROW_ID + i as i32).slider else { return };
         let Some(edit) = row.slider_edit(pos) else { return };
         if row.value(&gfx_options::current()) != edit.value().map(str::to_string) {
             Self::apply(row.key, &edit);
-            self.refresh(ctx);
+            self.refresh();
         }
     }
 
     /// The sliders being dragged follow the pointer (before they draw, so their text is the new value's).
-    fn drive_sliders(&mut self, ctx: &Ctx, mouse_x: i32) {
+    fn drive_sliders(&mut self, mouse_x: i32) {
         for i in 0..self.page.rows().len() {
             let b = self.base.button(ROW_ID + i as i32);
             if b.slider.is_some() && b.dragging {
                 b.slider = Some(((mouse_x - (b.x + 4)) as f32 / (b.width - 8) as f32).clamp(0.0, 1.0));
-                self.slider_moved(ctx, i);
+                self.slider_moved(i);
             }
         }
     }
@@ -257,13 +245,13 @@ impl Screen for RustGraphicsScreen {
         }
         self.base.buttons.push(Button::new(DONE, width / 2 - 100, height / 6 + 168, &ctx.lang.translate("gui.done")));
         self.notes = page.notes().iter().flat_map(|n| wrap(&ctx.font, n, width - 60)).collect();
-        self.refresh(ctx);
+        self.refresh();
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
         render_background(ctx, self.base.width, self.base.height);
         gui::draw_centered_string(ctx, self.page.title(), self.base.width / 2, 20, 16777215);
-        self.drive_sliders(ctx, mouse_x);
+        self.drive_sliders(mouse_x);
         self.base.render_buttons(ctx, mouse_x, mouse_y);
         // the notes, under the last button
         let rows = (self.items.len() as i32 + 1) / 2;
@@ -301,10 +289,10 @@ impl Screen for RustGraphicsScreen {
                 let i = (id - ROW_ID) as usize;
                 let row = &self.page.rows()[i];
                 if row.is_slider() {
-                    self.slider_moved(ctx, i);
+                    self.slider_moved(i);
                 } else if let Some(edit) = row.click(&gfx_options::current(), gfx_options::vulkan_built()) {
                     Self::apply(row.key, &edit);
-                    self.refresh(ctx);
+                    self.refresh();
                 }
             }
         }
@@ -332,7 +320,7 @@ impl Screen for RustGraphicsScreen {
         };
         if let (Some(pos), true) = (pos, (ROW_ID..NAV_ID).contains(&id)) {
             self.base.button(id).slider = Some(pos);
-            self.slider_moved(ctx, (id - ROW_ID) as usize);
+            self.slider_moved((id - ROW_ID) as usize);
             return Some(Action::None);
         }
         let action = self.mouse_clicked(ctx, cx, cy, 0);
@@ -397,14 +385,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 8] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::RenderDistance];
+    const PAGES: [Page; 7] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("distance", Page::RenderDistance), ("renderdistance", Page::RenderDistance)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
@@ -415,7 +403,7 @@ mod tests {
     fn the_hub_leads_to_every_group_and_nothing_else_has_a_row_on_it() {
         let hub = Page::Hub.navs();
         let targets: Vec<Page> = hub.iter().filter_map(|n| if let Target::Page(p) = n.1 { Some(p) } else { None }).collect();
-        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog, Page::RenderDistance]);
+        assert_eq!(targets, [Page::Renderer, Page::Performance, Page::Details, Page::Lighting, Page::Fog]);
         assert!(Page::Hub.rows().is_empty());
         // the particle amounts are one level below Performance, the curve editor below Fog
         assert_eq!(Page::Performance.navs().len(), 1);

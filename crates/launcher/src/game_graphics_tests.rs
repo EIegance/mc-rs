@@ -22,6 +22,7 @@ fn sample_settings() -> GraphicsSettings {
         limiter_point: LimiterPoint::AfterPresent,
         gpu_culling: false,
         render_distance: 24,
+        render_distance_gl: Some(12),
         vk_tier: VkTier::Baseline,
         terrain_path: DrawPath::Emulated,
         particle_path: DrawPath::Emulated,
@@ -83,6 +84,9 @@ fn what_the_launcher_writes_it_reads_back() {
     for rd in [2, 12, 32] {
         settings.push(GraphicsSettings { render_distance: rd, ..GraphicsSettings::default() });
     }
+    for gl in [None, Some(2), Some(12), Some(16)] {
+        settings.push(GraphicsSettings { render_distance_gl: gl, ..GraphicsSettings::default() });
+    }
     for (i, s) in settings.iter().enumerate() {
         assert_eq!(&GraphicsSettings::from_file_text(&s.file_text()), s, "#{i}");
     }
@@ -97,10 +101,10 @@ fn a_missing_key_or_a_value_the_launcher_does_not_know_keeps_its_default() {
                particle_amount_smoke=200\nfog_scale=big\nsky=2\nfog_mode=thick\nfog_start=0.5\nfog_curve=1:1,0:0\n";
     assert_eq!(GraphicsSettings::from_file_text(bad), d);
     // a value out of range is limited, as the client does
-    let g = GraphicsSettings::from_file_text("render_distance=99\nfog_scale=9\nfps_limit=1000\n");
-    assert_eq!((g.render_distance, g.details.fog_scale_percent, g.fps_limit), (32, 400, Some(260)));
-    let g = GraphicsSettings::from_file_text("render_distance=-3\nfog_scale=0.01\nfps_limit=3\n");
-    assert_eq!((g.render_distance, g.details.fog_scale_percent, g.fps_limit), (2, 25, Some(10)));
+    let g = GraphicsSettings::from_file_text("render_distance=99\nfog_scale=9\nfps_limit=1000\nrender_distance_gl=40\n");
+    assert_eq!((g.render_distance, g.details.fog_scale_percent, g.fps_limit, g.render_distance_gl), (32, 400, Some(260), Some(16)));
+    let g = GraphicsSettings::from_file_text("render_distance=-3\nfog_scale=0.01\nfps_limit=3\nrender_distance_gl=1\n");
+    assert_eq!((g.render_distance, g.details.fog_scale_percent, g.fps_limit, g.render_distance_gl), (2, 25, Some(10), Some(2)));
 }
 
 #[test]
@@ -179,7 +183,7 @@ fn the_vulkan_paths_default_to_native_survive_the_settings_file_and_have_no_envi
     assert_eq!(back.graphics, sample_settings());
     let layout = scratch_layout("paths-env");
     let cmd = layout.client_command(Build::Rust, &s, None, None).expect("command");
-    for key in ["MC_GFX_TERRAIN_PATH", "MC_GFX_PARTICLE_PATH", "MC_GFX_ENTITY_PATH"] {
+    for key in ["MC_GFX_TERRAIN_PATH", "MC_GFX_PARTICLE_PATH", "MC_GFX_ENTITY_PATH", "MC_GFX_RENDER_DISTANCE_GL"] {
         assert!(cmd.get_envs().any(|(k, v)| k == key && v.is_none()), "{key}");
     }
     let _ = std::fs::remove_dir_all(&layout.root);

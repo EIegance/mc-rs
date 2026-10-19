@@ -354,6 +354,17 @@ impl eframe::App for App {
                     });
                 });
                 ui.horizontal(|ui| {
+                    // (VK-UI: the OpenGL renderer's own number of chunks; the in-game Render Distance slider writes it)
+                    let mut follow = self.settings.graphics.render_distance_gl.is_none();
+                    let hint = "The OpenGL renderer's render distance in chunks, 2 to 16 (16 is the game's Far), for a number that is not one of Far / Normal / Short / Tiny (16 / 8 / 4 / 2); a preset's number is the game's own Render Distance option in options.txt. On: the game's option decides (nothing is written). The in-game Render Distance slider (Options > Video Settings) sets this too. Written to rust-graphics.txt (render_distance_gl). Takes effect at the next start.";
+                    if ui.checkbox(&mut follow, "OpenGL render distance: the game's option").on_hover_text(hint).changed() {
+                        self.settings.graphics.render_distance_gl = if follow { None } else { Some(12) };
+                    }
+                    if let Some(gl) = self.settings.graphics.render_distance_gl.as_mut() {
+                        ui.add(egui::Slider::new(gl, game::GL_RENDER_DISTANCE_RANGE).custom_formatter(|v, _| format!("{} chunks", v as u32))).on_hover_text(hint);
+                    }
+                });
+                ui.horizontal(|ui| {
                     ui.label("Vulkan tier:");
                     let g = &mut self.settings.graphics;
                     egui::ComboBox::from_id_salt("vk_tier")

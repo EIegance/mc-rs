@@ -1,4 +1,4 @@
-# VK-UI: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): Render Distance (the mouse is on the slider).
+# VK-UI: a Rust-only scene (no oracle capture; `rustonly=1` keeps it out of the oracle / diff runs): Video Settings with the frame rate slider where Advanced OpenGL was (the mouse is on it).
 # It renders the saved world of `explore` with the screen open over it, the mouse pinned (tools/scripts/vk_ui_shots.py makes the pictures).
 golden=explore
 rustonly=1
@@ -13,4 +13,4 @@ weather=clear
 wait=100
 opt.clouds=false
 opt.viewDistance=0
-rustgfx=distance:120:38
+rustgfx=video:290:116

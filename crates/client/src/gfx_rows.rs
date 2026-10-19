@@ -17,8 +17,6 @@ pub enum Control {
     Fps,
     /// A slider: the fog's reach, 25 to 400 per cent in steps of 5.
     FogScale,
-    /// A slider: the render distance, 2 to 32 chunks.
-    Chunks,
 }
 
 /// One button of a settings screen.
@@ -135,20 +133,10 @@ pub const FOG: &[Row] = &[
     row("fog_start", "Fog Start", Control::Choice(FOG_STARTS), false, false, "Preset mode: where the fog begins as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest). Off draws no fog over the render distance."),
 ];
 
-/// Render distance (Vulkan).
-pub const RENDER_DISTANCE: &[Row] = &[row(
-    "render_distance",
-    "Render Distance",
-    Control::Chunks,
-    true,
-    false,
-    "Any number of chunks from 2 to 32, instead of Far / Normal / Short / Tiny. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.",
-)];
-
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, RENDER_DISTANCE].into_iter().flatten()
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
@@ -182,8 +170,8 @@ impl Row {
         }
     }
 
-    /// The button text: `Label: Value`. `preset_chunks` is the render distance the game's own option stands for (shown while the file has none).
-    pub fn text(&self, o: &GfxOptions, preset_chunks: i32) -> String {
+    /// The button text: `Label: Value`.
+    pub fn text(&self, o: &GfxOptions) -> String {
         let value = self.value(o);
         let shown = match self.control {
             Control::Toggle => if value.as_deref().is_some_and(on) { "ON" } else { "OFF" }.to_string(),
@@ -195,7 +183,6 @@ impl Row {
                 n => (n * 10).to_string(),
             },
             Control::FogScale => format!("{}%", self.fog_scale_percent(value.as_deref())),
-            Control::Chunks => format!("{} chunks", value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(preset_chunks)),
         };
         format!("{}: {shown}", self.label)
     }
@@ -207,11 +194,11 @@ impl Row {
     }
 
     pub fn is_slider(&self) -> bool {
-        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale | Control::Chunks)
+        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale)
     }
 
-    /// The knob position (0 to 1) of a slider row. `preset_chunks`: see [`Row::text`].
-    pub fn slider_pos(&self, o: &GfxOptions, preset_chunks: i32) -> f32 {
+    /// The knob position (0 to 1) of a slider row. 
+    pub fn slider_pos(&self, o: &GfxOptions) -> f32 {
         let value = self.value(o);
         match self.control {
             Control::Percent => value.as_deref().and_then(|v| v.parse::<f32>().ok()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0,
@@ -219,11 +206,6 @@ impl Row {
             Control::FogScale => {
                 let (lo, hi, _) = FOG_SCALE_PERCENT;
                 (self.fog_scale_percent(value.as_deref()) - lo) as f32 / (hi - lo) as f32
-            }
-            Control::Chunks => {
-                let (lo, hi) = gfx_options::RENDER_DISTANCE_RANGE;
-                let n = value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(preset_chunks);
-                (n.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
             }
             Control::Toggle | Control::Choice(_) => 0.0,
         }
@@ -243,10 +225,6 @@ impl Row {
                 let (lo, hi, step) = FOG_SCALE_PERCENT;
                 let pct = lo + ((pos * (hi - lo) as f32) / step as f32).round() as i32 * step;
                 Edit::Set(gfx_options::fog_scale_text(pct.min(hi) as f32 / 100.0))
-            }
-            Control::Chunks => {
-                let (lo, hi) = gfx_options::RENDER_DISTANCE_RANGE;
-                Edit::Set((lo + (pos * (hi - lo) as f32).round() as i32).to_string())
             }
             Control::Toggle | Control::Choice(_) => return None,
         })
@@ -308,20 +286,20 @@ mod tests {
             assert!(seen.insert(r.key), "{} twice", r.key);
             assert!(!r.hint.is_empty() && !r.label.is_empty());
         }
-        // (the keys without a row: fog_curve has the editor; everything else of the file has a button)
+        // (the keys without a row: fog_curve has the editor, the render distances the sliders of Video Settings)
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
-        assert_eq!(missing, ["fog_curve"], "keys without a button");
+        assert_eq!(missing, ["render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
     }
 
     #[test]
     fn every_row_has_a_value_in_the_default_options() {
         let o = GfxOptions::default();
         for r in all_rows() {
-            // (fps_limit and render_distance are absent by default: the game's own options decide)
-            if r.key != "fps_limit" && r.key != "render_distance" {
+            // (fps_limit is absent by default: the game's own option decides)
+            if r.key != "fps_limit" {
                 assert!(r.value(&o).is_some(), "{}", r.key);
             }
-            assert!(r.text(&o, 16).starts_with(&format!("{}: ", r.label)));
+            assert!(r.text(&o).starts_with(&format!("{}: ", r.label)));
         }
     }
 
@@ -329,10 +307,10 @@ mod tests {
     fn a_toggle_reads_on_and_off_and_clicks_to_the_other() {
         let r = row(PERFORMANCE, "particle_culling");
         let o = GfxOptions::default();
-        assert_eq!(r.text(&o, 16), "Particle Culling: ON");
+        assert_eq!(r.text(&o), "Particle Culling: ON");
         assert_eq!(r.click(&o, true), Some(Edit::Set("off".into())));
         let off = opts("particle_culling=off");
-        assert_eq!(r.text(&off, 16), "Particle Culling: OFF");
+        assert_eq!(r.text(&off), "Particle Culling: OFF");
         assert_eq!(r.click(&off, true), Some(Edit::Set("on".into())));
     }
 
@@ -343,21 +321,21 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..5 {
             let o = opts(&file);
-            seen.push(r.text(&o, 16));
+            seen.push(r.text(&o));
             let Some(Edit::Set(v)) = r.click(&o, true) else { panic!() };
             file = format!("fog_start={v}");
         }
         assert_eq!(seen, ["Fog Start: 0.8", "Fog Start: 0.6", "Fog Start: 0.4", "Fog Start: 0.2", "Fog Start: Off"]);
         assert_eq!(opts(&file).fog.start.key(), "0.8", "the fifth click is back at the first");
         let mode = row(FOG, "fog_mode");
-        assert_eq!(mode.text(&opts("fog_mode=curve"), 16), "Fog Mode: Custom Curve");
+        assert_eq!(mode.text(&opts("fog_mode=curve")), "Fog Mode: Custom Curve");
     }
 
     #[test]
     fn the_renderer_row_skips_vulkan_in_a_build_without_it() {
         let r = row(RENDERER, "renderer");
         let o = GfxOptions::default();
-        assert_eq!(r.text(&o, 16), "Renderer: OpenGL");
+        assert_eq!(r.text(&o), "Renderer: OpenGL");
         assert_eq!(r.click(&o, true), Some(Edit::Set("vulkan".into())));
         assert_eq!(r.click(&o, false), Some(Edit::Set("gl".into())));
         assert!(!r.enabled(false, false) && r.enabled(false, true));
@@ -380,8 +358,8 @@ mod tests {
     fn the_frame_rate_slider_has_game_setting_10_to_260_and_unlimited() {
         let r = row(PERFORMANCE, "fps_limit");
         let o = GfxOptions::default();
-        assert_eq!(r.text(&o, 16), "Max FPS: Game Setting");
-        assert_eq!(r.slider_pos(&o, 16), 0.0);
+        assert_eq!(r.text(&o), "Max FPS: Game Setting");
+        assert_eq!(r.slider_pos(&o), 0.0);
         assert_eq!(r.slider_edit(0.0), Some(Edit::Remove));
         assert_eq!(r.slider_edit(1.0), Some(Edit::Set("unlimited".into())));
         assert_eq!(r.slider_edit(1.0 / 27.0), Some(Edit::Set("10".into())));
@@ -391,30 +369,30 @@ mod tests {
             let edit = r.slider_edit(pos).unwrap();
             let file = edit.value().map(|v| format!("fps_limit={v}")).unwrap_or_default();
             let back = opts(&file);
-            assert_eq!(r.slider_pos(&back, 16), pos, "notch {n}");
+            assert_eq!(r.slider_pos(&back), pos, "notch {n}");
         }
-        assert_eq!(r.text(&opts("fps_limit=144"), 16), "Max FPS: 140", "a value off the notches shows the nearest");
-        assert_eq!(r.text(&opts("fps_limit=unlimited"), 16), "Max FPS: Unlimited");
-        assert_eq!(r.text(&opts("fps_limit=60"), 16), "Max FPS: 60");
+        assert_eq!(r.text(&opts("fps_limit=144")), "Max FPS: 140", "a value off the notches shows the nearest");
+        assert_eq!(r.text(&opts("fps_limit=unlimited")), "Max FPS: Unlimited");
+        assert_eq!(r.text(&opts("fps_limit=60")), "Max FPS: 60");
     }
 
     #[test]
     fn the_percent_sliders_run_from_0_to_100() {
         let r = row(PARTICLES, "particle_amount_smoke");
-        assert_eq!(r.text(&GfxOptions::default(), 16), "Smoke: 100%");
+        assert_eq!(r.text(&GfxOptions::default()), "Smoke: 100%");
         assert_eq!(r.slider_edit(0.0), Some(Edit::Set("0".into())));
         assert_eq!(r.slider_edit(0.5), Some(Edit::Set("50".into())));
         assert_eq!(r.slider_edit(1.0), Some(Edit::Set("100".into())));
         assert_eq!(r.slider_edit(7.0), Some(Edit::Set("100".into())), "limited");
         let o = opts("particle_amount_smoke=35");
-        assert_eq!(r.text(&o, 16), "Smoke: 35%");
-        assert_eq!(r.slider_pos(&o, 16), 0.35);
+        assert_eq!(r.text(&o), "Smoke: 35%");
+        assert_eq!(r.slider_pos(&o), 0.35);
     }
 
     #[test]
     fn the_fog_scale_slider_runs_from_25_to_400_in_steps_of_5() {
         let r = row(DETAILS, "fog_scale");
-        assert_eq!(r.text(&GfxOptions::default(), 16), "Fog Scale: 100%");
+        assert_eq!(r.text(&GfxOptions::default()), "Fog Scale: 100%");
         assert_eq!(r.slider_edit(0.0), Some(Edit::Set("0.25".into())));
         assert_eq!(r.slider_edit(1.0), Some(Edit::Set("4".into())));
         for pct in (25..=400).step_by(5) {
@@ -422,23 +400,10 @@ mod tests {
             let Some(Edit::Set(v)) = r.slider_edit(pos) else { panic!() };
             assert_eq!(v, gfx_options::fog_scale_text(pct as f32 / 100.0), "{pct}");
             let o = opts(&format!("fog_scale={v}"));
-            assert_eq!(r.text(&o, 16), format!("Fog Scale: {pct}%"));
-            assert!((r.slider_pos(&o, 16) - pos).abs() < 1e-4, "{pct}");
+            assert_eq!(r.text(&o), format!("Fog Scale: {pct}%"));
+            assert!((r.slider_pos(&o) - pos).abs() < 1e-4, "{pct}");
         }
         assert_eq!(r.slider_edit(0.2), Some(Edit::Set("1".into())), "100%: the text vanilla's 1.0 reads as");
-    }
-
-    #[test]
-    fn the_render_distance_slider_runs_from_2_to_32_chunks_and_shows_the_preset_without_a_value() {
-        let r = row(RENDER_DISTANCE, "render_distance");
-        let o = GfxOptions::default();
-        assert_eq!(r.text(&o, 8), "Render Distance: 8 chunks");
-        assert_eq!(r.slider_edit(0.0), Some(Edit::Set("2".into())));
-        assert_eq!(r.slider_edit(1.0), Some(Edit::Set("32".into())));
-        assert_eq!(r.slider_edit(0.2), Some(Edit::Set("8".into())));
-        let o = opts("render_distance=20");
-        assert_eq!(r.text(&o, 8), "Render Distance: 20 chunks");
-        assert!((r.slider_pos(&o, 8) - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -456,7 +421,7 @@ mod tests {
             let now = store.effective_with(&|_| None, false);
             let after = entries(&now).into_iter().find(|(k, _)| k == r.key).map(|(_, v)| v);
             assert_eq!(after.as_deref(), edit.value(), "{}", r.key);
-            assert_ne!(r.text(&now, 16), r.text(&o, 16), "{}", r.key);
+            assert_ne!(r.text(&now), r.text(&o), "{}", r.key);
         }
         let sky = store.effective_with(&|_| None, false);
         assert!(!sky.details.flags[0], "sky is off");
@@ -466,14 +431,13 @@ mod tests {
     #[test]
     fn the_sliders_end_to_end_set_the_options() {
         let mut store = Store::new(Default::default(), None);
-        for (rows, key, pos) in [(PARTICLES, "particle_amount_crit", 0.4), (RENDER_DISTANCE, "render_distance", 0.5), (PERFORMANCE, "fps_limit", 6.0 / 27.0), (DETAILS, "fog_scale", 0.2)] {
+        for (rows, key, pos) in [(PARTICLES, "particle_amount_crit", 0.4), (PERFORMANCE, "fps_limit", 6.0 / 27.0), (DETAILS, "fog_scale", 0.2)] {
             let r = row(rows, key);
             let edit = r.slider_edit(pos).unwrap();
             store.set(key, edit.value());
         }
         let o = store.effective_with(&|_| None, false);
         assert_eq!(o.particles.amounts[5], 40);
-        assert_eq!(o.render_distance, Some(17));
         assert_eq!(o.fps_limit.and_then(|l| l.target()), Some(60));
         assert_eq!(o.details.fog_scale, 1.0);
         // fps_limit back to Game Setting removes the key again

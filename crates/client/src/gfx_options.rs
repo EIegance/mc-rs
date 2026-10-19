@@ -45,8 +45,8 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 10] =
-    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "render_distance"];
+const KNOWN_KEYS: [&str; 11] =
+    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "render_distance", "render_distance_gl"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,9 @@ pub struct GfxOptions {
     pub details: Details,
     /// `render_distance` (VK-RD): chunks, 2..=32; none = the game's presets decide.
     pub render_distance: Option<i32>,
+    /// `render_distance_gl` (VK-UI): the render distance in chunks, 2..=16, of the OpenGL renderer when it is not one of the presets (16 / 8 / 4 / 2 chunks
+    /// are the presets: no key, `viewDistance` of options.txt says it); none = the preset of options.txt decides.
+    pub render_distance_gl: Option<i32>,
     /// The fog presets and curve (VK-FOG).
     pub fog: crate::fog_options::FogOptions,
 }
@@ -122,6 +125,7 @@ impl Default for GfxOptions {
             particles: ParticleOptions::default(),
             details: Details::default(),
             render_distance: None,
+            render_distance_gl: None,
             fog: crate::fog_options::FogOptions::default(),
         }
     }
@@ -221,7 +225,8 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
-    o.render_distance = resolve_render_distance(&value, warnings);
+    o.render_distance = resolve_render_distance(&value, "render_distance", RENDER_DISTANCE_RANGE, warnings);
+    o.render_distance_gl = resolve_render_distance(&value, "render_distance_gl", GL_RENDER_DISTANCE_RANGE, warnings);
     o.fog = crate::fog_options::resolve(&value, warnings);
     o
 }
@@ -297,6 +302,7 @@ fn apply_live(o: &GfxOptions) {
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
     seed_details(&o.details);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
+    RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
 }
 
 fn install(o: GfxOptions, file: HashMap<String, String>, path: Option<std::path::PathBuf>) -> &'static GfxOptions {
@@ -692,6 +698,8 @@ pub fn fps_overlay() -> bool {
 
 /// The smallest and largest `render_distance`, in chunks. 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
 pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 32);
+/// The same for the OpenGL renderer (`render_distance_gl`): vanilla's Far, 16 chunks, is the most.
+pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 16);
 
 /// The chunks a Far / Normal / Short / Tiny preset (`GameOptions.viewDistance` 0..=3) stands for: `256 >> preset` blocks.
 pub fn preset_chunks(preset: i32) -> i32 {
@@ -709,21 +717,32 @@ pub fn preset_of(chunks: i32) -> i32 {
     }
 }
 
-/// `render_distance` from the file / environment value: a number from 2 to 32 (a number outside it is limited, with a warning); anything
-/// else warns and means no value.
-fn resolve_render_distance(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> Option<i32> {
-    let v = value("render_distance")?;
-    let (lo, hi) = RENDER_DISTANCE_RANGE;
+/// The preset (0 Far .. 3 Tiny) whose distance (16 / 8 / 4 / 2 chunks) is nearest to `chunks`; halfway between two, the farther one. This is what the in-game
+/// slider writes to `viewDistance` of options.txt, so a vanilla game reads a sensible value from it.
+pub fn nearest_preset(chunks: i32) -> i32 {
+    (0..=3).min_by_key(|&p| ((preset_chunks(p) - chunks).abs(), p)).unwrap_or(0)
+}
+
+/// Whether `chunks` is exactly one of the presets' distances (16, 8, 4, 2).
+pub fn is_preset_chunks(chunks: i32) -> bool {
+    preset_chunks(nearest_preset(chunks)) == chunks
+}
+
+/// The `key` (`render_distance`, `render_distance_gl`) from the file / environment value: a number in `range` (a number outside it is limited, with a
+/// warning); anything else warns and means no value.
+fn resolve_render_distance(value: &dyn Fn(&str) -> Option<String>, key: &str, range: (i32, i32), warnings: &mut Vec<String>) -> Option<i32> {
+    let v = value(key)?;
+    let (lo, hi) = range;
     match v.trim().parse::<i64>() {
         Ok(n) => {
             let c = n.clamp(lo as i64, hi as i64) as i32;
             if c as i64 != n {
-                warnings.push(format!("render_distance '{v}' is outside {lo} to {hi}, using {c}"));
+                warnings.push(format!("{key} '{v}' is outside {lo} to {hi}, using {c}"));
             }
             Some(c)
         }
         Err(_) => {
-            warnings.push(format!("render_distance '{v}' is not a number from {lo} to {hi}, using the game's render distance option"));
+            warnings.push(format!("{key} '{v}' is not a number from {lo} to {hi}, using the game's render distance option"));
             None
         }
     }
@@ -733,26 +752,51 @@ fn resolve_render_distance(value: &dyn Fn(&str) -> Option<String>, warnings: &mu
 static RD_VULKAN: AtomicBool = AtomicBool::new(false);
 /// The live render distance in chunks (0 = none: the presets decide); the file's value, changed by [`set_render_distance`].
 static RD_LIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The same for the OpenGL renderer (`render_distance_gl`).
+static RD_GL_LIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// The render distance in chunks when the Vulkan renderer runs with one (the file's `render_distance`, or the in-game slider moved):
-/// none means the game's Far / Normal / Short / Tiny preset decides, and so does every GL run.
+/// The render distance in chunks when there is one besides the presets: the Vulkan renderer's `render_distance`, or with OpenGL the `render_distance_gl` of a
+/// distance that is not a preset (the in-game slider moved). None means the game's Far / Normal / Short / Tiny preset decides.
 pub fn render_distance() -> Option<i32> {
     get();
-    let live = RD_LIVE.load(Ordering::Relaxed);
-    (RD_VULKAN.load(Ordering::Relaxed) && live != 0).then_some(live)
+    let live = if RD_VULKAN.load(Ordering::Relaxed) { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
+    (live != 0).then_some(live)
 }
 
-/// Whether the render distance is a slider (the Vulkan renderer runs).
-pub fn render_distance_is_slider() -> bool {
+/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer, 2 to 16 (vanilla's Far) with OpenGL.
+pub fn render_distance_range() -> (i32, i32) {
     get();
-    RD_VULKAN.load(Ordering::Relaxed)
+    range_for(RD_VULKAN.load(Ordering::Relaxed))
 }
 
-/// Sets the render distance (the in-game slider), limited to 2..=32, and writes it to the options file the next time the game saves
-/// ([`save_if_dirty`]; the launcher takes the value over, VK-UI).
+fn range_for(vulkan: bool) -> (i32, i32) {
+    if vulkan {
+        RENDER_DISTANCE_RANGE
+    } else {
+        GL_RENDER_DISTANCE_RANGE
+    }
+}
+
+/// What the render distance slider at `chunks` writes: the distance limited to the renderer's range, the key and its value (none: the key is removed).
+/// With OpenGL a preset's distance (16 / 8 / 4 / 2 chunks) removes `render_distance_gl`; the game then runs the preset `viewDistance` of options.txt says.
+pub fn render_distance_edit(chunks: i32, vulkan: bool) -> (i32, &'static str, Option<String>) {
+    let (lo, hi) = range_for(vulkan);
+    let c = chunks.clamp(lo, hi);
+    if vulkan {
+        (c, "render_distance", Some(c.to_string()))
+    } else if is_preset_chunks(c) {
+        (c, "render_distance_gl", None)
+    } else {
+        (c, "render_distance_gl", Some(c.to_string()))
+    }
+}
+
+/// Sets the render distance (the in-game slider), limited to [`render_distance_range`], and returns it. The file is written the next time the game saves
+/// ([`save_if_dirty`]; the launcher takes the value over, VK-UI): `render_distance` with Vulkan; with OpenGL `render_distance_gl`, removed for a preset's
+/// distance (16 / 8 / 4 / 2 chunks), which the caller stores in `viewDistance` of options.txt ([`nearest_preset`]) and the game then runs as vanilla does.
 pub fn set_render_distance(chunks: i32) -> i32 {
-    let c = chunks.clamp(RENDER_DISTANCE_RANGE.0, RENDER_DISTANCE_RANGE.1);
-    edit("render_distance", Some(&c.to_string()));
+    let (c, key, value) = render_distance_edit(chunks, vulkan_running());
+    edit(key, value.as_deref());
     c
 }
 
@@ -765,7 +809,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "vk_tier", "terrain_path", "particle_path", "entity_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -835,6 +879,9 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
+    }
+    if let Some(rd) = o.render_distance_gl {
+        v.push(("render_distance_gl".into(), rd.to_string()));
     }
     v.push(("vk_tier".into(), o.vk_tier.key().into()));
     v.push(("terrain_path".into(), o.terrain_path.key().into()));

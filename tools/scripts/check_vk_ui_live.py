@@ -2,13 +2,14 @@
 
     python -I tools/scripts/check_vk_ui_live.py [--exe EXE] [--keep]
 
-Runs the Rust client (default: `target-vk/release/mc-client.exe`, a build with `--features vulkan`, so nothing is greyed) three times on one game
+Runs the Rust client (default: `target-vk/release/mc-client.exe`, a build with `--features vulkan`, so nothing is greyed) several times on one game
 folder with a launcher-style `rust-graphics.txt`:
 
-  1. `--open video` with `MC_MENU_DO` steps that click through Video Settings > Rust Graphics... > Renderer, Performance (Max FPS, Particle Amounts),
-     Details (Sky, Clouds, Fog Scale), Fog (mode, start, the curve editor: add, move, remove a point) and Render Distance, then Done all the way back;
+  1. `--open video` with `MC_MENU_DO` steps: the render distance and frame rate sliders of Video Settings, then Rust Graphics... > Renderer, Performance
+     (Frame Limiter, Particle Amounts), Details (Sky, Clouds, Fog Scale) and Fog (mode, start, the curve editor: add, move, remove a point), Done all the way back;
   2. a second start on the same file, `--open rustgfx:details` / `fog` / `distance` / `curve`, one picture each (`--screenshot`): the screens show what step 1 set;
-  3. the file the game wrote is checked line by line, and read back like the launcher does (its marker line first).
+  3. the file the game wrote is checked line by line (and options.txt's `viewDistance`: the preset nearest to the slider), then the same with the OpenGL
+     client (`--gl-exe`, default `target/release/mc-client.exe`): the slider's range is 2 to 16, a preset's distance writes no `render_distance_gl`.
 
 Prints `LIVE CHECK OK` (exit 0) or what differs. The pictures stay in the temporary folder printed first (`--keep` keeps the folder).
 """
@@ -24,18 +25,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_reference as s  # noqa: E402
 
 STEPS = [
+    # Video Settings: the render distance slider (Vulkan: 2 + round(0.5 * 30) = 17 chunks) and the frame rate slider (notch 8 = 80)
+    "screen:rd=0.5", "screen:fps=0.3",
     "screen:rust",
     # Renderer: a restart-only key
     "screen:Renderer...", "screen:Vulkan Tier", "screen:Done",
-    # Performance: the frame rate slider (notch 8 = 80), the particle amounts
-    "screen:Performance...", "screen:Max FPS=0.3", "screen:Particle Amounts...", "screen:Smoke=0.35", "screen:Done", "screen:Done",
+    # Performance: a restart-only key, the particle amounts
+    "screen:Performance...", "screen:Frame Limiter", "screen:Particle Amounts...", "screen:Smoke=0.35", "screen:Done", "screen:Done",
     # Details
     "screen:Details...", "screen:Sky", "screen:Clouds", "screen:Fog Scale=0.4", "screen:Done",
     # Fog: preset start, then the curve editor (its first edit makes the mode a custom curve)
     "screen:Fog...", "screen:Fog Mode", "screen:Fog Start", "screen:Edit Fog Curve...",
     "screen:add:0.5,0.9", "screen:add:0.8,0.2", "screen:move:1,0.3,0.5", "screen:remove:2", "screen:done", "screen:Done",
-    # Render distance: 17 chunks
-    "screen:Render Distance...", "screen:Render Distance=0.5", "screen:Done",
     "screen:Done",  # the hub
     "screen:Done",  # Video Settings
 ]
@@ -45,6 +46,7 @@ WANT = {
     "renderer": "vulkan",
     "vk_tier": "baseline",
     "fps_limit": "80",
+    "frame_limiter": "vanilla",
     "particle_amount_smoke": "35",
     "sky": "off",
     "clouds": "off",
@@ -55,7 +57,7 @@ WANT = {
     "render_distance": "17",
 }
 # keys the run must leave alone
-SAME = {"particle_culling": "on", "stars": "on", "gpu_culling": "on", "frame_limiter": "smooth", "particle_amount_crit": "100"}
+SAME = {"particle_culling": "on", "stars": "on", "gpu_culling": "on", "particle_amount_crit": "100"}
 
 LAUNCHER_FILE = """# written by the launcher before each start; edit the options in the launcher
 renderer=vulkan
@@ -117,9 +119,43 @@ def parse(text):
     return out
 
 
+def view_distance(game):
+    """`viewDistance` of options.txt (vanilla's preset, 0 Far .. 3 Tiny)."""
+    for line in (game / "options.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("viewDistance:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def gl_run(exe, tmp, problems):
+    """The OpenGL client: the slider runs 2 to 16, a preset's distance writes no key, the others write `render_distance_gl`."""
+    game = tmp / "game-gl"
+    game.mkdir()
+    (game / "rust-graphics.txt").write_text(LAUNCHER_FILE.replace("renderer=vulkan", "renderer=gl"), encoding="utf-8")
+    # 0.6 of 2..16 = 2 + round(8.4) = 10 chunks (not a preset: the key; the nearest preset is Normal, 1)
+    run(exe, game, ["--open", "video", "--screenshot", str(tmp / "gl1.png")], menu_do=["screen:rd=0.6", "screen:done"], frames=150)
+    got = parse((game / "rust-graphics.txt").read_text(encoding="utf-8"))
+    if got.get("render_distance_gl") != "10" or got.get("render_distance") != "12":
+        problems.append(f"GL 10 chunks: render_distance_gl={got.get('render_distance_gl')!r} render_distance={got.get('render_distance')!r}")
+    if view_distance(game) != "1":
+        problems.append(f"GL 10 chunks: viewDistance {view_distance(game)!r}, wanted 1 (Normal)")
+    # 0.43 of 2..16 = 2 + round(6.02) = 8 chunks: a preset (Normal): no key any more
+    run(exe, game, ["--open", "video", "--screenshot", str(tmp / "gl2.png")], menu_do=["screen:rd=0.43", "screen:done"], frames=150)
+    got = parse((game / "rust-graphics.txt").read_text(encoding="utf-8"))
+    if "render_distance_gl" in got:
+        problems.append(f"GL 8 chunks (Normal) still has render_distance_gl={got['render_distance_gl']}")
+    if view_distance(game) != "1":
+        problems.append(f"GL 8 chunks: viewDistance {view_distance(game)!r}, wanted 1")
+    # 1.0 = 16 chunks = Far
+    run(exe, game, ["--open", "video", "--screenshot", str(tmp / "gl3.png")], menu_do=["screen:rd=1.0", "screen:done"], frames=150)
+    if view_distance(game) != "0" or "render_distance_gl" in parse((game / "rust-graphics.txt").read_text(encoding="utf-8")):
+        problems.append("GL 16 chunks is not Far without a key")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=str(s.ROOT / "target-vk" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")))
+    ap.add_argument("--gl-exe", default=str(s.ROOT / "target" / "release" / ("mc-client.exe" if os.name == "nt" else "mc-client")))
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="vkui-live-"))
@@ -145,6 +181,9 @@ def main():
             log = run(a.exe, game, ["--open", f"rustgfx:{page}", "--screenshot", str(tmp / f"step2_{page}.png")], frames=40)
             if "panicked" in log:
                 problems.append(f"step 2 {page}: panicked")
+        if view_distance(game) != "0":
+            problems.append(f"Vulkan 17 chunks: viewDistance {view_distance(game)!r}, wanted 0 (Far, the nearest preset)")
+        gl_run(a.gl_exe, tmp, problems)
         # a second start that changes nothing leaves the file alone (no second write)
         before = (game / "rust-graphics.txt").read_text(encoding="utf-8")
         if parse(before) != got:

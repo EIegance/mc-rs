@@ -26,7 +26,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
-    assert_eq!(o.render_distance, Some(24));
+    assert_eq!((o.render_distance, o.render_distance_gl), (Some(24), Some(12)));
     assert_eq!(o.particles.amounts, [50, 0, 10, 20, 30, 40, 60, 70, 80, 90]);
     assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
     assert_eq!(o.details.fog_scale, 1.5);
@@ -216,6 +216,60 @@ fn the_fog_scale_text_has_at_most_two_places() {
     for (scale, text) in [(1.0, "1"), (0.25, "0.25"), (0.85, "0.85"), (2.5, "2.5"), (4.0, "4"), (1.05, "1.05"), (3.15, "3.15")] {
         assert_eq!(fog_scale_text(scale), text);
     }
+}
+
+#[test]
+fn the_slider_at_a_preset_distance_is_that_preset_and_in_between_the_nearest() {
+    for (chunks, preset) in [(16, 0), (8, 1), (4, 2), (2, 3)] {
+        assert_eq!(nearest_preset(chunks), preset);
+        assert!(is_preset_chunks(chunks));
+        assert_eq!(preset_chunks(preset), chunks);
+    }
+    // every other number goes to the nearest preset, halfway to the farther one
+    for (chunks, preset) in [(3, 2), (5, 2), (6, 1), (7, 1), (9, 1), (11, 1), (12, 0), (13, 0), (15, 0), (24, 0), (32, 0)] {
+        assert_eq!(nearest_preset(chunks), preset, "{chunks}");
+        assert!(!is_preset_chunks(chunks) || [16, 8, 4, 2].contains(&chunks), "{chunks}");
+    }
+    assert!(!is_preset_chunks(3) && !is_preset_chunks(12) && !is_preset_chunks(32));
+}
+
+#[test]
+fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_opengl() {
+    // Vulkan: 2 to 32, every value kept (also a preset's number)
+    assert_eq!(render_distance_edit(20, true), (20, "render_distance", Some("20".to_string())));
+    assert_eq!(render_distance_edit(16, true), (16, "render_distance", Some("16".to_string())));
+    assert_eq!(render_distance_edit(99, true), (32, "render_distance", Some("32".to_string())));
+    assert_eq!(render_distance_edit(0, true), (2, "render_distance", Some("2".to_string())));
+    // OpenGL: 2 to 16; a preset's distance removes the key (options.txt has the preset), the others keep it
+    assert_eq!(render_distance_edit(12, false), (12, "render_distance_gl", Some("12".to_string())));
+    assert_eq!(render_distance_edit(3, false), (3, "render_distance_gl", Some("3".to_string())));
+    for c in [16, 8, 4, 2] {
+        assert_eq!(render_distance_edit(c, false), (c, "render_distance_gl", None), "{c}");
+    }
+    assert_eq!(render_distance_edit(30, false), (16, "render_distance_gl", None), "limited to Far");
+    assert_eq!(range_for(true), (2, 32));
+    assert_eq!(range_for(false), (2, 16));
+}
+
+#[test]
+fn render_distance_gl_is_limited_to_2_to_16_and_only_a_distance_not_the_vulkan_key() {
+    let (o, w) = options_of("render_distance_gl=12\nrender_distance=24\n");
+    assert_eq!((o.render_distance_gl, o.render_distance, w.len()), (Some(12), Some(24), 0));
+    let (o, w) = options_of("render_distance_gl=40\n");
+    assert_eq!((o.render_distance_gl, w.len()), (Some(16), 1));
+    assert!(w[0].contains("render_distance_gl") && w[0].contains("using 16"), "{w:?}");
+    let (o, w) = options_of("render_distance_gl=1\n");
+    assert_eq!((o.render_distance_gl, w.len()), (Some(2), 1));
+    let (o, w) = options_of("render_distance_gl=far\n");
+    assert_eq!((o.render_distance_gl, w.len()), (None, 1));
+    assert_eq!(options_of("").0.render_distance_gl, None);
+}
+
+fn options_of(file: &str) -> (GfxOptions, Vec<String>) {
+    let mut warnings = Vec::new();
+    let map = parse_file(file, &mut warnings);
+    let o = resolve(&map, &no_env, &mut warnings);
+    (o, warnings)
 }
 
 #[test]

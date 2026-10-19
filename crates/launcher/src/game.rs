@@ -262,7 +262,7 @@ impl Layout {
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
-                .chain(["potion_particles", "far_block_particles"])
+                .chain(["potion_particles", "far_block_particles", "render_distance_gl"])
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
             {
@@ -518,6 +518,9 @@ pub struct GraphicsSettings {
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
     pub render_distance: u32,
+    /// `render_distance_gl` (VK-UI): the OpenGL renderer's render distance in chunks, 2 to 16 ([`GL_RENDER_DISTANCE_RANGE`]), for a distance that is not one of the
+    /// presets (16 / 8 / 4 / 2); none (the default, not written) = the game's own Render Distance option decides. The in-game slider writes it.
+    pub render_distance_gl: Option<u32>,
     /// `vk_tier` (M0, Vulkan renderer): `auto` uses the modern paths (bindless entity textures: model parts with different textures share a batch) where the
     /// graphics card has descriptor indexing; `baseline` never; `modern` insists (and says so when the card cannot).
     pub vk_tier: VkTier,
@@ -775,6 +778,8 @@ pub const GRAPHICS_KEYS: [&str; 13] = [
 /// and the default, 12 (modern Minecraft's).
 pub const RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=32;
 pub const RENDER_DISTANCE_DEFAULT: u32 = 12;
+/// The range of `render_distance_gl` (the client's `gfx_options::GL_RENDER_DISTANCE_RANGE`): vanilla's Far, 16 chunks, is the most.
+pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
@@ -819,6 +824,7 @@ impl Default for GraphicsSettings {
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
+            render_distance_gl: None,
             vk_tier: VkTier::default(),
             terrain_path: DrawPath::default(),
             particle_path: DrawPath::default(),
@@ -849,6 +855,9 @@ impl GraphicsSettings {
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
+        if let Some(gl) = self.render_distance_gl {
+            v.push(("render_distance_gl", gl.clamp(*GL_RENDER_DISTANCE_RANGE.start(), *GL_RENDER_DISTANCE_RANGE.end()).to_string()));
+        }
         v.push(("vk_tier", self.vk_tier.key().to_string()));
         v.push(("terrain_path", self.terrain_path.key().to_string()));
         v.push(("particle_path", self.particle_path.key().to_string()));
@@ -907,6 +916,9 @@ impl GraphicsSettings {
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
         }
+        g.render_distance_gl = get("render_distance_gl")
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|n| n.clamp(i64::from(*GL_RENDER_DISTANCE_RANGE.start()), i64::from(*GL_RENDER_DISTANCE_RANGE.end())) as u32);
         if let Some(i) = choice("vk_tier", &["auto", "baseline", "modern"]) {
             g.vk_tier = [VkTier::Auto, VkTier::Baseline, VkTier::Modern][i];
         }

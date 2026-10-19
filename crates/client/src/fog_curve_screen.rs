@@ -49,7 +49,7 @@ impl FogCurveScreen {
     }
 
     fn mode_text() -> String {
-        rows::FOG[0].text(&gfx_options::current(), 0)
+        rows::FOG[0].text(&gfx_options::current())
     }
 
     fn pixel_of(&self) -> impl Fn(f32, f32) -> (f32, f32) {
