@@ -28,9 +28,12 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
 | VK0 | Plan: revise the item-2 seam spec for the new requirements (perf-first Vulkan, look deviations allowed, LOD-ready, launcher settings), write section 6 slices + first briefs | M | Opus | landed 75ecf85c (plan: doc section 6; emulator = bootstrap N1-N6; modern tier M0-M4 only; Q1-Q4 answered) |
-| VK1 | Graphics options file + particle frustum culling (brief: doc 6.5) | S-M | Sonnet | running |
-| VK2 | GL call trace (= S0) | S-M | Sonnet | running |
-| VK3 | render-vk skeleton (headless) + vk_info on the PC | S-M | Sonnet | next window |
+| VK1 | Graphics options file + particle frustum culling (brief: doc 6.5) | S-M | Sonnet | landed 7486adb2 (culling pixel-identical; part_storm 0.53 -> 0.50 ms) |
+| VK2 | GL call trace (= S0) | S-M | Sonnet | landed 2747047e (GLTRACE OK 40/40 on GCP llvmpipe) |
+| VK3 | render-vk skeleton (headless) + vk_info on the PC | S-M | Sonnet | landed 2747047e (render-vk headless, 0 validation errors; PC RTX 4060 Ti: all M0-M4 paths present) |
+| VK-L | Light origin probe (server vs client) + client relight option (both renderers, off) | M | Sonnet | running |
+| VK-R | Fishing-line fix (rod_fix: off GL, on Vulkan) | S | Sonnet | running |
+| VK4 | GL dispatch layer (GlApi, feature vulkan, ForwardApi) | M | Sonnet | running |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
@@ -39,6 +42,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | T2 | G2 slice: the actor leaves (pearl / TNT igniter / score credit / trade / horse / cart menus after the owner quits or dies; docs/COVERAGE_GAPS2.md T2) | M | Sonnet | landed 2bff545a |
 | T3 | G2 slice: the loaded edge (view distance 3/5/6/8, maps / mobs / fluids / projectiles at the chunk border; docs/COVERAGE_GAPS2.md T3) | M-L | Sonnet | landed 14bec0ab (horses never despawn; edge probes identical) |
 | P7-7 | Achievement hint `%1$s` (openInventory key name) | S | Haiku | landed 14bec0ab |
+| T6 | G2 slice: free-running dragon / endermen / biome AI | M | Sonnet | landed 2747047e (all identical, no port change) |
 | P7-1 | Creative nether portal still NOT instant (P6-9 found the original's oracle arrives at tick 17 and called it vanilla) - compare side by side with the original CLIENT live (client-side portal timer from Q8 `portal_tick`, the server's `getMaxInPortalTime` for creative, cooldown after arrival) | S | Sonnet | running 13ee4fc9: NARROWED (user 21:10): only the no-Downloading-terrain option (default on) + Respawn flush; portal timing set aside |
 | P7-2 | Hard POP when a sound is cut off (minecart rolling sound stops as the cart leaves the track); vanilla just ends. Mixer needs vanilla's stop behaviour (paulscode / OpenAL: `MovingSoundMinecart` volume -> 0 then stop; source stop without a click: ramp / end at a zero crossing / OpenAL's own smoothing) | S-M | Sonnet | landed bc52bef3 (mixer gain ramps 20 ms; screens pending) |
 | P7-3 | Eating / drinking sounds layered (heard several times at once): likely the eater gets its own sound twice (vanilla `EntityPlayer.playSound` -> `playSoundToNearExcept(this, ...)`: the server must NOT send the eater its own eat / drink sound; the client plays it locally) | S | Sonnet | landed bc52bef3 (client ticked the use twice; server routing was vanilla) |

@@ -58,11 +58,11 @@ Pending decision notes are appended to `docs/DECISIONS.md` with their number (`c
 Agents wait for their own jobs in the foreground and report once. Answer an interim notification with one line and no
 tool calls. When several agents of a batch are still running, land the batch together rather than one by one.
 
-## Handing off (automatic)
-When the coordinator's context passes ~250k tokens and no agent or background command is running: update
-`docs/PROGRESS.md` (the index, < 50 lines) and `docs/QUEUE.md`, land / push, append any session detail to
-`docs/history/PROGRESS_LOG.md`, then start a fresh session (`mcp__ccd_session__start_session`, context "fresh") whose
-prompt is: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md." Tell the user in one line.
+## Handing off (only when the user asks)
+User, 2026-10-19: the coordinator continues in the same session indefinitely; no automatic handoff at any context size.
+Keep PROGRESS.md / QUEUE.md current as you go. On `/handoff` (or the user asking): update `docs/PROGRESS.md` (< 50 lines)
+and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRESS_LOG.md`, then start a fresh session
+(`mcp__ccd_session__start_session`, context "fresh") with: "Read CLAUDE.md and docs/PROGRESS.md, then work the top of docs/QUEUE.md."
 
 ## Lessons (2026-10-15/16 overnight run)
 - 2026-10-17: goldens an agent captured only on the Oracle VM fail the GCP land verify ("cannot read golden"): briefs say
