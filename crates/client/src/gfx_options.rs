@@ -25,6 +25,8 @@
 //! - `limiter_point=before_present` (default) | `before_input` | `after_present`: where the smooth limiter waits.
 //! - `fog_scale=1`, `sky`, `stars`, `sun_moon`, `clouds`, `animated_textures`, `name_tags`, `beacon_beam`, `fps_overlay` (VK-D, the "Details" block at
 //!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
+//! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
+//!   custom fog curve (Vulkan only); vanilla's fog by default.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -90,6 +92,8 @@ pub struct GfxOptions {
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
     pub details: Details,
+    /// The fog presets and curve (VK-FOG).
+    pub fog: crate::fog_options::FogOptions,
 }
 
 impl Default for GfxOptions {
@@ -108,6 +112,7 @@ impl Default for GfxOptions {
             limiter_point: LimiterPoint::BeforePresent,
             particles: ParticleOptions::default(),
             details: Details::default(),
+            fog: crate::fog_options::FogOptions::default(),
         }
     }
 }
@@ -155,7 +160,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && k != "gpu_culling" && k != "entity_path" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && k != "gpu_culling" && k != "entity_path" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -205,6 +210,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
+    o.fog = crate::fog_options::resolve(&value, warnings);
     o
 }
 
@@ -565,6 +571,11 @@ pub fn scaled_fog(distance: f32, scale: f32) -> f32 {
     } else {
         distance * scale
     }
+}
+
+/// The fog presets and curve (VK-FOG) as read at start-up.
+pub fn fog() -> &'static crate::fog_options::FogOptions {
+    &get().fog
 }
 
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.

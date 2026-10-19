@@ -397,6 +397,50 @@ impl eframe::App for App {
                     ui.checkbox(&mut self.settings.graphics.far_block_particles, "Block-break particles beyond 8 blocks")
                         .on_hover_text("Not vanilla: off draws no block-break or mining chips farther than 8 blocks from the camera (far_block_particles=on|off). On is vanilla. Takes effect at the next start.");
                 });
+                ui.collapsing("Fog (Rust client, not vanilla)", |ui| {
+                    let f = &mut self.settings.graphics.fog;
+                    ui.horizontal(|ui| {
+                        ui.label("Fog mode");
+                        let label = game::FOG_MODES.iter().find(|(k, _)| *k == f.mode).map_or(game::FOG_MODES[0].1, |(_, l)| *l);
+                        egui::ComboBox::from_id_salt("fog_mode")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (key, label) in game::FOG_MODES {
+                                    ui.selectable_value(&mut f.mode, key.to_string(), label);
+                                }
+                            })
+                            .response
+                            .on_hover_text("Vanilla (default): the original's fog, linear from a quarter of the render distance to its end. Preset: OptiFine's Fog Start, see below. Custom curve: your own fog curve, drawn by the Vulkan renderer only (the GL renderer draws vanilla fog in this mode). Only the fog over the render distance of the overworld changes (clouds included); the fog in water, lava, under Blindness, in the Nether and in the End is the game's. fog_mode in rust-graphics.txt. Takes effect at the next start.");
+                    });
+                    ui.add_enabled_ui(f.mode == "preset", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Fog start");
+                            let label = game::FOG_STARTS.iter().find(|(k, _)| *k == f.start).map_or(game::FOG_STARTS[1].1, |(_, l)| *l);
+                            egui::ComboBox::from_id_salt("fog_start")
+                                .selected_text(label)
+                                .show_ui(ui, |ui| {
+                                    for (key, label) in game::FOG_STARTS {
+                                        ui.selectable_value(&mut f.start, key.to_string(), label);
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Preset mode, as OptiFine 1.6.4's Fog Start: where the fog begins, as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest fog); Off draws no fog over the render distance. Works with both renderers. fog_start in rust-graphics.txt. Takes effect at the next start.");
+                        });
+                    });
+                    ui.add_enabled_ui(f.mode == "curve", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Fog curve");
+                            ui.add(egui::TextEdit::singleline(&mut f.curve).desired_width(260.0))
+                                .on_hover_text("Vulkan renderer only. Points x:y separated by commas: x is the distance from the player as a share of the end of the render distance (0 to 1), y the fog amount (0 none, 1 full thickness). 2 to 16 points, x increasing, straight lines between them; before the first point the amount of the first, after the last that of the last. 0.25:0,1:1 is vanilla's fog; 0.5:0,0.9:0.2,1:1 is thick only near the edge. A graphical editor comes later. fog_curve in rust-graphics.txt. Takes effect at the next start.");
+                            if ui.small_button("Vanilla").on_hover_text("Reset to vanilla's linear fog (0.25:0,1:1).").clicked() {
+                                f.curve = game::FOG_CURVE_DEFAULT.to_string();
+                            }
+                        });
+                        if let Some(e) = game::fog_curve_error(&f.curve) {
+                            ui.colored_label(egui::Color32::LIGHT_RED, format!("Not a valid curve ({e}); vanilla's fog curve is used instead."));
+                        }
+                    });
+                });
                 ui.collapsing("Details (Rust client)", |ui| {
                     let d = &mut self.settings.graphics.details;
                     ui.horizontal(|ui| {

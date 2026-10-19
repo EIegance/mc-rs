@@ -44,7 +44,7 @@ pub fn cap_not_drawn(cap: u32) -> Option<&'static str> {
 /// The fog state (`glFog*`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
-    /// `GL_LINEAR`, `GL_EXP` or `GL_EXP2`.
+    /// `GL_LINEAR`, `GL_EXP`, `GL_EXP2` or [`g::FOG_CURVE`].
     pub mode: u32,
     pub density: f32,
     pub start: f32,
@@ -61,13 +61,13 @@ impl Default for Fog {
 }
 
 impl Fog {
-    /// The shader's fog mode: 0 off, 1 linear, 2 exp, 3 exp2.
+    /// The shader's fog mode: 0 off, 1 linear, 2 exp, 3 exp2 (the curve is linear with `FLAG_FOG_CURVE`, see [`GlState::flags`]).
     pub fn shader_mode(&self, enabled: bool) -> u32 {
         if !enabled {
             return 0;
         }
         match self.mode {
-            g::LINEAR => 1,
+            g::LINEAR | g::FOG_CURVE => 1,
             g::EXP => 2,
             g::EXP2 => 3,
             _ => 0,
@@ -83,6 +83,7 @@ impl Fog {
                 let x = self.density * dist;
                 (-(x * x)).exp()
             }
+            g::FOG_CURVE => crate::fog_curve::current().factor(dist / self.end),
             _ => 1.0,
         };
         f.clamp(0.0, 1.0)
@@ -373,6 +374,9 @@ impl GlState {
         if self.fog.radial {
             f |= FLAG_RADIAL;
         }
+        if self.fog_enabled() && self.fog.mode == g::FOG_CURVE {
+            f |= FLAG_FOG_CURVE;
+        }
         f |= alpha_code(self.alpha_test(), self.alpha_func) << FLAG_ALPHA_SHIFT;
         if from_vertex.color {
             f |= FLAG_VERTEX_COLOR;
@@ -416,8 +420,11 @@ pub const FLAG_TEXGEN_S: u32 = 1 << 16;
 pub const FLAG_TEXGEN_EYE_S: u32 = 1 << 20;
 /// The fragment is plain white (the logic-op passes): no texture, no fog, no alpha test.
 pub const FLAG_SOLID: u32 = 1 << 24;
+/// With the linear fog mode: the fog amount is the custom curve's at distance / end (VK-FOG).
+pub const FLAG_FOG_CURVE: u32 = 1 << 25;
 /// What a draw whose vertices are already in clip space (the expanded lines) leaves out: fog, lighting, texture-coordinate generation.
 pub const FLAGS_NOT_IN_CLIP_SPACE: u32 = 3
+    | FLAG_FOG_CURVE
     | FLAG_RADIAL
     | FLAG_LIGHTING
     | FLAG_CM_AMBIENT
@@ -562,6 +569,23 @@ mod tests {
         assert_eq!(Fog { mode: g::EXP, ..f }.shader_mode(true), 2);
         assert_eq!(Fog { mode: g::EXP2, ..f }.shader_mode(true), 3);
         assert_eq!(Fog { mode: 0x1234, ..f }.shader_mode(true), 0);
+        // the curve is the linear mode with a flag of its own
+        assert_eq!(Fog { mode: g::FOG_CURVE, ..f }.shader_mode(true), 1);
+        assert_eq!(Fog { mode: g::FOG_CURVE, ..f }.shader_mode(false), 0);
+    }
+
+    #[test]
+    fn the_curve_flag_is_set_only_for_the_curve_mode_with_fog_on() {
+        let mut s = GlState::default();
+        s.fog.mode = g::FOG_CURVE;
+        assert_eq!(s.flags(VertexInputs::default()) & FLAG_FOG_CURVE, 0, "fog is off");
+        s.set_cap(g::FOG, true);
+        let f = s.flags(VertexInputs::default());
+        assert_eq!((f & 3, f & FLAG_FOG_CURVE), (1, FLAG_FOG_CURVE));
+        s.fog.mode = g::LINEAR;
+        assert_eq!(s.flags(VertexInputs::default()) & FLAG_FOG_CURVE, 0);
+        // the expanded lines leave it out with the rest of the fog
+        assert_eq!(FLAGS_NOT_IN_CLIP_SPACE & FLAG_FOG_CURVE, FLAG_FOG_CURVE);
     }
 
     #[test]

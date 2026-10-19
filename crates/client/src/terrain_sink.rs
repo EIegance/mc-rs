@@ -53,6 +53,8 @@ pub enum FogKind {
     Off,
     Linear,
     Exp,
+    /// VK-FOG (not vanilla, the Vulkan renderer only): linear from 0 to `end`, the amount from the custom fog curve.
+    Curve,
 }
 
 /// The fog the game set up (`GameRenderer.setupFog`).

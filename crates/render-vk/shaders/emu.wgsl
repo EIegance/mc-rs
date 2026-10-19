@@ -35,6 +35,8 @@ struct Ub {
     light1_dif: vec4<f32>,
     tg_obj: array<vec4<f32>, 4>,
     tg_eye: array<vec4<f32>, 4>,
+    // the custom fog curve's 16 points (x, y, x, y per vec4), used with FLAG_FOG_CURVE (VK-FOG)
+    fog_curve: array<vec4<f32>, 8>,
 }
 
 struct Pc {
@@ -69,6 +71,8 @@ const FLAG_RESCALE: u32 = 32768u;
 const FLAG_TEXGEN: u32 = 65536u;
 const FLAG_TEXGEN_EYE: u32 = 1048576u;
 const FLAG_SOLID: u32 = 16777216u;
+// bit 25: with fog mode 1 (linear), the fog amount is the custom curve's at distance / end (VK-FOG)
+const FLAG_FOG_CURVE: u32 = 33554432u;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -226,9 +230,31 @@ fn vs_inst(
     return o;
 }
 
+// The custom fog curve (VK-FOG, not vanilla; render-vk/src/fog_curve.rs `Curve::amount` is this loop): the fog amount at x = distance / far,
+// piecewise linear through the 16 packed points (x, y), the last real point repeated after the real ones.
+fn fog_curve_pt(i: u32) -> vec2<f32> {
+    let v = ub.fog_curve[i / 2u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+fn fog_curve_amount(x: f32) -> f32 {
+    var y = fog_curve_pt(0u).y;
+    for (var i = 0u; i < 15u; i = i + 1u) {
+        let a = fog_curve_pt(i);
+        let b = fog_curve_pt(i + 1u);
+        if x >= a.x && b.x > a.x {
+            let t = clamp((x - a.x) / (b.x - a.x), 0.0, 1.0);
+            y = a.y * (1.0 - t) + b.y * t;
+        }
+    }
+    return y;
+}
+
 fn fog_factor(mode: u32, d: f32) -> f32 {
     var f = 1.0;
-    if mode == 1u {
+    if mode == 1u && (pc.flags & FLAG_FOG_CURVE) != 0u {
+        f = 1.0 - fog_curve_amount(d / ub.fog.y);
+    } else if mode == 1u {
         f = (ub.fog.y - d) * ub.fog.w;
     } else if mode == 2u {
         f = exp(-ub.fog.z * d);

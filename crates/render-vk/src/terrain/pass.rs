@@ -10,6 +10,8 @@ pub enum FogMode {
     Linear,
     Exp,
     Exp2,
+    /// VK-FOG (not vanilla): linear from 0 to `end`, the amount from the custom curve (`fog_curve`) at distance / end.
+    Curve,
 }
 
 impl FogMode {
@@ -19,6 +21,7 @@ impl FogMode {
             FogMode::Linear => 1.0,
             FogMode::Exp => 2.0,
             FogMode::Exp2 => 3.0,
+            FogMode::Curve => 4.0,
         }
     }
 }
@@ -44,6 +47,7 @@ impl Fog {
             FogMode::Linear => (self.end - c) / (self.end - self.start),
             FogMode::Exp => (-self.density * c).exp(),
             FogMode::Exp2 => (-(self.density * c) * (self.density * c)).exp(),
+            FogMode::Curve => crate::fog_curve::current().factor(c / self.end),
         };
         f.clamp(0.0, 1.0)
     }
@@ -139,11 +143,23 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
     ([f[0] as i32, f[1] as i32, f[2] as i32], [(cam.0 - f[0]) as f32, (cam.1 - f[1]) as f32, (cam.2 - f[2]) as f32])
 }
 
-/// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes).
-pub const UNIFORM_SIZE: usize = 192;
+/// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4).
+pub const UNIFORM_SIZE: usize = 192 + crate::fog_curve::PACKED_BYTES;
+/// Where the fog curve's points start in the block.
+pub const UNIFORM_OFF_CURVE: usize = 192;
 
+/// The bytes of the pass uniform block; the fog curve's points are [`crate::fog_curve::current`] when the fog mode is the curve.
 pub fn uniform_bytes(p: &PassParams) -> [u8; UNIFORM_SIZE] {
+    let curve = if p.fog.mode == FogMode::Curve { crate::fog_curve::current() } else { crate::fog_curve::Curve::default() };
+    uniform_bytes_with(p, &curve)
+}
+
+/// [`uniform_bytes`] with the fog curve given (written only when the fog mode is the curve; the block is zero there otherwise).
+pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u8; UNIFORM_SIZE] {
     let mut out = [0u8; UNIFORM_SIZE];
+    if p.fog.mode == FogMode::Curve {
+        out[UNIFORM_OFF_CURVE..].copy_from_slice(&curve.pack_bytes());
+    }
     let mut put = |at: usize, vals: &[f32]| {
         for (i, v) in vals.iter().enumerate() {
             out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
