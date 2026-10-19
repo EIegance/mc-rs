@@ -138,8 +138,10 @@ mod tests {
     fn a_rider_who_goes_to_sleep_leaves_the_vehicle() {
         let (mut w, mut b) = world_with_bed();
         b.base.vehicle = Some(12345);
+        b.base.riding_pitch_delta = 1.5;
+        b.base.riding_yaw_delta = 2.5;
         w.player_try_sleep_client(&mut b, 8, 64, 9);
-        assert_eq!(b.base.vehicle, None);
+        assert_eq!((b.base.vehicle, b.base.riding_pitch_delta, b.base.riding_yaw_delta), (None, 0.0, 0.0));
         assert!(b.living.sleeping);
     }
 
