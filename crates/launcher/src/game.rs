@@ -235,7 +235,7 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
-            for (key, _) in settings.graphics.entries() {
+            for key in GRAPHICS_KEYS {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
             return Ok(cmd);
@@ -467,7 +467,68 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// `fps_limit` (VK-F): none = the game's own Performance option decides (the key is not written); `Some(0)` = unlimited; otherwise 10 to 260
+    /// frames per second in steps of 10 ([`FPS_LIMIT_RANGE`]).
+    pub fps_limit: Option<u32>,
+    /// `frame_limiter` (VK-F): the smooth limiter (the default; no pixel changes) or vanilla's `Display.sync`.
+    pub frame_limiter: FrameLimiter,
+    /// `limiter_point` (VK-F): where the smooth limiter waits.
+    pub limiter_point: LimiterPoint,
 }
+
+/// The `frame_limiter` choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FrameLimiter {
+    #[default]
+    Smooth,
+    Vanilla,
+}
+
+impl FrameLimiter {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Vanilla => "vanilla",
+        }
+    }
+}
+
+/// The `limiter_point` choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimiterPoint {
+    BeforeInput,
+    AfterPresent,
+    #[default]
+    BeforePresent,
+}
+
+impl LimiterPoint {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::BeforeInput => "before_input",
+            Self::AfterPresent => "after_present",
+            Self::BeforePresent => "before_present",
+        }
+    }
+}
+
+/// The launcher's FPS slider: 10 to 260 in steps of 10 (the slider's last notch, [`FPS_LIMIT_UNLIMITED_NOTCH`], is Unlimited).
+pub const FPS_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 10..=260;
+pub const FPS_LIMIT_UNLIMITED_NOTCH: u32 = 270;
+
+/// The `fps_limit` value of the file for a setting (`Some(0)` is `unlimited`; other values are clamped to the slider's range and step).
+pub fn fps_limit_text(limit: u32) -> String {
+    if limit == 0 {
+        return "unlimited".to_string();
+    }
+    let n = (limit.clamp(*FPS_LIMIT_RANGE.start(), *FPS_LIMIT_RANGE.end()) + 5) / 10 * 10;
+    n.min(*FPS_LIMIT_RANGE.end()).to_string()
+}
+
+/// The keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each).
+pub const GRAPHICS_KEYS: [&str; 7] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point"];
 
 /// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
 pub const GRAPHICS_RENDERER: &str = "gl";
@@ -479,19 +540,33 @@ pub fn rod_fix_default(renderer: &str) -> bool {
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { particle_culling: true, client_relight: false, rod_fix: rod_fix_default(GRAPHICS_RENDERER) }
+        Self {
+            particle_culling: true,
+            client_relight: false,
+            rod_fix: rod_fix_default(GRAPHICS_RENDERER),
+            fps_limit: None,
+            frame_limiter: FrameLimiter::default(),
+            limiter_point: LimiterPoint::default(),
+        }
     }
 }
 
 impl GraphicsSettings {
-    /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
+    /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults; `fps_limit` only
+    /// when the launcher sets one: absent, the game's Performance option decides).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut v = vec![
             ("renderer", GRAPHICS_RENDERER.to_string()),
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
-        ]
+        ];
+        if let Some(limit) = self.fps_limit {
+            v.push(("fps_limit", fps_limit_text(limit)));
+        }
+        v.push(("frame_limiter", self.frame_limiter.key().to_string()));
+        v.push(("limiter_point", self.limiter_point.key().to_string()));
+        v
     }
 
     /// The text of `rust-graphics.txt`.
@@ -865,18 +940,52 @@ mod tests {
         let s = Settings { graphics: GraphicsSettings { rod_fix: true, ..GraphicsSettings::default() }, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(back.graphics.rod_fix);
-        assert!(s.graphics.file_text().ends_with("rod_fix=on\n"));
-        assert!(GraphicsSettings::default().file_text().ends_with("rod_fix=off\n"));
+        assert!(s.graphics.file_text().contains("rod_fix=on\n"));
+        assert!(GraphicsSettings::default().file_text().contains("rod_fix=off\n"));
     }
 
     #[test]
     fn the_graphics_file_lists_every_key() {
         assert_eq!(
             GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"
+            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\nframe_limiter=smooth\nlimiter_point=before_present\n"
         );
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
+    }
+
+    #[test]
+    fn the_fps_slider_writes_a_number_unlimited_or_nothing() {
+        // none: the key is absent (the game's Performance option decides)
+        assert!(!GraphicsSettings::default().file_text().contains("fps_limit"));
+        for (limit, want) in [(60, "fps_limit=60\n"), (260, "fps_limit=260\n"), (0, "fps_limit=unlimited\n"), (10, "fps_limit=10\n"), (144, "fps_limit=140\n"), (145, "fps_limit=150\n"), (5, "fps_limit=10\n"), (999, "fps_limit=260\n")] {
+            let g = GraphicsSettings { fps_limit: Some(limit), ..GraphicsSettings::default() };
+            let text = g.file_text();
+            assert!(text.contains(want), "{limit}: {text}");
+            // (after rod_fix, before the limiter choice: the order of GRAPHICS_KEYS)
+            assert!(text.find("rod_fix").unwrap() < text.find("fps_limit").unwrap() && text.find("fps_limit").unwrap() < text.find("frame_limiter").unwrap());
+        }
+        let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, GRAPHICS_KEYS);
+    }
+
+    #[test]
+    fn the_limiter_choices_round_trip_and_default_to_smooth_before_present() {
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"rod_fix":true}}"#).unwrap();
+        assert_eq!((old.graphics.fps_limit, old.graphics.frame_limiter, old.graphics.limiter_point), (None, FrameLimiter::Smooth, LimiterPoint::BeforePresent));
+        let s = Settings {
+            graphics: GraphicsSettings { fps_limit: Some(144), frame_limiter: FrameLimiter::Vanilla, limiter_point: LimiterPoint::AfterPresent, ..GraphicsSettings::default() },
+            ..Settings::default()
+        };
+        let text = serde_json::to_string_pretty(&s).unwrap();
+        assert!(text.contains("\"after_present\"") && text.contains("\"vanilla\""), "{text}");
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.graphics, s.graphics);
+        let file = back.graphics.file_text();
+        assert!(file.contains("frame_limiter=vanilla\nlimiter_point=after_present\n"), "{file}");
+        for (point, want) in [(LimiterPoint::BeforeInput, "limiter_point=before_input\n"), (LimiterPoint::BeforePresent, "limiter_point=before_present\n")] {
+            assert!(GraphicsSettings { limiter_point: point, ..GraphicsSettings::default() }.file_text().contains(want), "{want}");
+        }
     }
 
     #[test]
@@ -897,6 +1006,9 @@ mod tests {
             assert_eq!(env_of(&cmd, "MC_GFX_CLIENT_RELIGHT"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_RENDERER"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_ROD_FIX"), vec![None]);
+            for key in ["MC_GFX_FPS_LIMIT", "MC_GFX_FRAME_LIMITER", "MC_GFX_LIMITER_POINT"] {
+                assert_eq!(env_of(&cmd, key), vec![None], "{key}");
+            }
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }
         let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
