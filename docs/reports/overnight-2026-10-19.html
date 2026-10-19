@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overnight 2026-10-19</title>
+<style>
+:root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#5d5d57; --line:#d8d8d0; --head:#ecece4; --ok:#1d6b2e; --warn:#8a5a00; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+}
+:root[data-theme="dark"] { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; margin:0; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+h1 { font-size:24px; margin:0 0 4px; }
+h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+p.sub { color:var(--muted); margin:0 0 16px; }
+ul { margin:6px 0; padding-left:22px; }
+li { margin:2px 0; }
+.wrap { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:14px; }
+th, td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+th { background:var(--head); }
+code { font:13px ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
+.ok { color:var(--ok); font-weight:600; }
+.warn { color:var(--warn); font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+<h1>Overnight 2026-10-19</h1>
+<p class="sub">Minecraft 1.6.4 Rust port. Work since 2026-10-18 18:00 UTC. Source: git log (97 commits on main, 59 without merges), docs/QUEUE.md, the Vulkan, server performance and not-ported plans.</p>
+
+<h2>Summary</h2>
+<ul>
+  <li>Vulkan is playable and now faster than OpenGL (about 1.5x in the spin test).</li>
+  <li>Terrain and particles run natively in Vulkan; indirect draws and GPU culling cut the CPU cost a lot.</li>
+  <li>Launcher options landed: smooth frame limiter, FPS slider, particle culling and amounts, detail toggles, client relight, rod fix.</li>
+  <li>Two plans written: server performance (SP0) and clearing the not-ported list (NP0). NP1-NP3 already ran: 7 crash fixes.</li>
+  <li class="ok">Nothing is blocking you.</li>
+</ul>
+
+<h2>Vulkan</h2>
+<p>Path: VK7 playable, VK7b native terrain and particles, VK10 indirect draws, VK11 GPU culling.</p>
+<div class="wrap">
+<table>
+<tr><th>Test (FPS, spin / fly)</th><th>OpenGL</th><th>Vulkan</th></tr>
+<tr><td>view distance 10</td><td>1046 / 816</td><td>1560 / 1183</td></tr>
+<tr><td>view distance 16</td><td>640 / 533</td><td>1224 / 941</td></tr>
+</table>
+</div>
+<ul>
+  <li>Dense scene (8405 sections): frame 1.74 &rarr; 0.76 ms (VK10). Terrain CPU 525 &rarr; 157 &micro;s (VK11).</li>
+  <li>Validation layers: 0 errors in 255-276 scenes and in live runs on the RTX 4060 Ti.</li>
+  <li>Emulator cost per frame: 0.78 &rarr; 0.21 ms.</li>
+  <li>N1 instanced entities: zoo scene entity CPU 3.11 &rarr; 1.25 ms (OpenGL 0.80). Next: N1b, a native part-matrix stack.</li>
+  <li>Decisions you gave earlier: Vulkan is your primary renderer, GL stays the 1:1 parity reference and the default of oracle and tests. Two tiers: Vulkan 1.2 baseline, modern tier detected at start and overridable in the launcher.</li>
+</ul>
+
+<h2>Launcher and client options (both renderers)</h2>
+<div class="wrap">
+<table>
+<tr><th>Item</th><th>Result</th></tr>
+<tr><td>Smooth frame limiter (144 cap)</td><td>frame-time stddev 1.58 &rarr; 0.05 ms, 1 % low 78 &rarr; 139 FPS. Default: the flattest (your decision).</td></tr>
+<tr><td>FPS slider</td><td>landed</td></tr>
+<tr><td>Particle culling, particle amounts</td><td>landed</td></tr>
+<tr><td>Detail toggles</td><td>landed (sky, clouds, stars, sun/moon, fog scale, name tags, beacon beam, animated textures, FPS overlay)</td></tr>
+<tr><td>Client relight option</td><td>The dark-lighting bug is proven SERVER-side. The client option is off by default (vanilla look). A server mod is queued (SL).</td></tr>
+<tr><td>Fishing-rod fix</td><td>off in GL, on in Vulkan (your decision)</td></tr>
+<tr><td>No Downloading-terrain screen</td><td>on any dimension change (option, default on)</td></tr>
+<tr><td>Allocation audit</td><td>about 140 &rarr; 3-4 allocations per frame</td></tr>
+<tr><td>P8-1 bone meal sparkles</td><td>closed, test landed</td></tr>
+</table>
+</div>
+
+<h2>Server performance (SP0, plan only, not started)</h2>
+<p>Plan: <code>docs/SERVER_PERF.md</code>. Ideas from Lithium, Phosphor and KryptonReno, only where every oracle golden stays identical.</p>
+<ul>
+  <li>Measured busy server: entity AI 64 % of the tick, tracker 14 %.</li>
+  <li>Measured exploring server: chunk population 40 %, lighting 16.5 %.</li>
+  <li>Slices SPB and SP1-SP8, about 3-7 % each.</li>
+  <li>Rejected for the core, moved to mods: Phosphor light fixes, Krypton packet skipping, compression level.</li>
+  <li class="warn">Not started because of the usage budget.</li>
+</ul>
+
+<h2>Not-ported plan (NP0)</h2>
+<p>Plan: <code>docs/NOT_PORTED_PLAN.md</code>. 127 live sites, 8 batches, about 28 agent-hours.</p>
+<div class="wrap">
+<table>
+<tr><th>Batch</th><th>Result</th></tr>
+<tr><td>NP1 audit</td><td>18 sites unreachable, 2 left</td></tr>
+<tr><td>NP2</td><td>3 crash fixes (one was a 1 % spider-jockey panic), 9 unreachable, 6 left</td></tr>
+<tr><td>NP3</td><td>4 crash fixes, 16 unreachable, 3 left. Iron golem and snow golem against 14 mob kinds: identical to the original with no change.</td></tr>
+</table>
+</div>
+<ul><li>New leads: NP2b skeleton pickup divergence, NP3b idle wither wandering.</li></ul>
+
+<h2>Decisions taken alone overnight</h2>
+<ul>
+  <li>Radial fog default on NVIDIA (vanilla does that).</li>
+  <li>Accepted known wall-clock GLTRACE flakes (ents_end and similar).</li>
+  <li>Mutation runs moved to the Oracle VM.</li>
+  <li>Agents delete their VM build dirs after merge.</li>
+  <li>Killed a stalled 8.5-hour wait loop.</li>
+</ul>
+
+<h2>Problems</h2>
+<ul>
+  <li>The GCP disk filled several times. Fixed with cleanup rules and <code>land.py clean-merged</code>.</li>
+  <li>The PC lost power twice. All work was recovered.</li>
+</ul>
+
+<h2>Usage</h2>
+<ul>
+  <li>Weekly limit 65 % (reset Tue 03:00 UTC, target 95 %).</li>
+  <li>The 06:20-11:20 window stayed within its 10 % cap. The current window is at about 8 % of 15 %.</li>
+</ul>
+
+<h2>Open for you</h2>
+<p>Nothing blocking. Optional look at the screenshots in <code>.gib/vk-reports/</code>:</p>
+<ul>
+  <li><code>relight</code> (cave A and B, vanilla vs relight)</li>
+  <li><code>rod-fix</code> (17 scene folders)</li>
+  <li><code>details</code> (10 detail toggle folders)</li>
+  <li><code>frame-limiter</code> (charts for 60 / 120 / 144, fixed and moving)</li>
+  <li><code>vk6-gui</code>, <code>vk7-look</code>, <code>vk7b-look</code> (Vulkan screenshots)</li>
+</ul>
+</main>
+</body>
+</html>
