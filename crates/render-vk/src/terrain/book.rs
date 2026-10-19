@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::alloc::RangeAlloc;
+use super::vertex::{CompactLayer, BUCKETS};
 
 /// Section coordinates (chunk x, section y, chunk z).
 pub type SectionKey = (i32, i32, i32);
@@ -27,12 +28,35 @@ pub struct Place {
     pub count: u32,
 }
 
+/// What the draw path needs to know about one layer of a section besides where its vertices are (VK10): the quads per facing bucket, the
+/// plane bounds of the buckets (the back-face test) and the bounds of the vertices (the frustum test). See `vertex::CompactLayer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayerShape {
+    pub facing_mask: u8,
+    pub bucket_quads: [u32; BUCKETS],
+    pub planes: [i16; 6],
+    pub bounds_min: [i16; 3],
+    pub bounds_max: [i16; 3],
+}
+
+impl LayerShape {
+    pub fn of(l: &CompactLayer) -> LayerShape {
+        LayerShape { facing_mask: l.facing_mask, bucket_quads: l.bucket_quads, planes: l.planes, bounds_min: l.bounds_min, bounds_max: l.bounds_max }
+    }
+
+    /// Quads in all buckets.
+    pub fn quads(&self) -> u32 {
+        self.bucket_quads.iter().sum()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectionRec {
     pub key: SectionKey,
     pub lod: u8,
     pub region: RegionKey,
     pub places: [Option<Place>; LAYERS],
+    pub shapes: [LayerShape; LAYERS],
     pub facing_mask: [u8; LAYERS],
     /// Seconds since the terrain was made, when the section was made drawable (the fade of VK-F1 reads it).
     pub first_drawn: f32,
@@ -110,7 +134,7 @@ impl Book {
 
     /// Makes `key` drawable with `counts` vertices per layer (None: the layer draws nothing). A section already there is removed first.
     /// Arenas that are full grow (the caller makes the buffer behind them match: `Region::arenas[l].capacity()`).
-    pub fn insert(&mut self, key: SectionKey, lod: u8, counts: [Option<u32>; LAYERS], facing_mask: [u8; LAYERS], first_drawn: f32, tag: u64) -> Inserted {
+    pub fn insert(&mut self, key: SectionKey, lod: u8, counts: [Option<u32>; LAYERS], shapes: [LayerShape; LAYERS], first_drawn: f32, tag: u64) -> Inserted {
         if let Some(old) = self.by_key.get(&key).copied() {
             self.remove(old, tag);
         }
@@ -131,7 +155,8 @@ impl Book {
             places[l] = Some(Place { first, count });
         }
         region.sections += 1;
-        let rec = SectionRec { key, lod, region: region_key, places, facing_mask, first_drawn };
+        let facing_mask = shapes.map(|s| s.facing_mask);
+        let rec = SectionRec { key, lod, region: region_key, places, shapes, facing_mask, first_drawn };
         let slot = match self.free_slots.pop() {
             Some(s) => {
                 self.slots[s as usize] = Some(rec);
@@ -193,7 +218,7 @@ mod tests {
     use super::*;
 
     fn one(book: &mut Book, key: SectionKey, n0: Option<u32>, n1: Option<u32>, tag: u64) -> Inserted {
-        book.insert(key, 0, [n0, n1], [0, 0], 0.0, tag)
+        book.insert(key, 0, [n0, n1], [LayerShape::default(); LAYERS], 0.0, tag)
     }
 
     #[test]
@@ -264,7 +289,7 @@ mod tests {
     fn replacing_a_key_removes_the_old_section_first() {
         let mut b = Book::new();
         let a = one(&mut b, (0, 0, 0), Some(100), Some(10), 0);
-        let again = b.insert((0, 0, 0), 0, [Some(30), None], [0, 0], 0.0, 1);
+        let again = b.insert((0, 0, 0), 0, [Some(30), None], [LayerShape::default(); LAYERS], 0.0, 1);
         assert_ne!(again.slot, a.slot, "the old slot is held back");
         assert_eq!(b.section_count(), 1);
         assert_eq!(b.section(a.slot), None);

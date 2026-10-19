@@ -64,6 +64,14 @@ mod real {
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
 
+    /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
+    pub fn terrain_f3_lines() -> Vec<String> {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => t.stats().f3_lines().to_vec(),
+            None => Vec::new(),
+        }
+    }
+
     /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
@@ -228,7 +236,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{init, particle_sink, resources_reloaded, terrain_sink, VkState};
+pub use real::{init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -254,6 +262,11 @@ mod none {
 
     /// No Vulkan in this build: nothing to forget.
     pub fn resources_reloaded() {}
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn terrain_f3_lines() -> Vec<String> {
+        Vec::new()
+    }
 
     /// No Vulkan in this build: no native particles.
     #[allow(dead_code)]
@@ -284,7 +297,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{init, resources_reloaded, terrain_sink, VkState};
+pub use none::{init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

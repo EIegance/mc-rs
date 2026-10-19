@@ -11,8 +11,13 @@
 //! | 12..16 | r, g, b, a as `u8` |
 //!
 //! Quads stay in the mesher's order (a layer's quads are drawn in the order vanilla's display list draws them: translucent blending and
-//! equal-depth ties depend on it); each quad is classified by its facing, and the layer keeps the mask of facings it has (VK10 buckets
-//! by it).
+//! equal-depth ties depend on it); each quad is classified by its facing, and the layer keeps the mask of facings it has.
+//!
+//! **Facing buckets (VK10).** The opaque / cut-out layer (0) is stored sorted by facing, stable inside a facing: `+X +Y +Z -X -Y -Z`, then
+//! the quads that are not axis-aligned. A bucket is one contiguous range, so a section's back-facing buckets are skipped by not drawing their
+//! range (GL culls those quads anyway: exact). The translucent layer keeps the mesher's order (blending depends on it) and lives whole in
+//! the last bucket. Each layer also keeps its vertices' bounds (the frustum test) and, per axis-aligned facing, the nearest plane of its
+//! quads (the back-face test).
 
 /// Bytes per vertex.
 pub const VERTEX_SIZE: usize = 16;
@@ -53,7 +58,20 @@ pub struct CompactLayer {
     pub facing_mask: u8,
     /// Vertices whose position left the `i16` range and were clamped (should stay 0).
     pub clamped: u32,
+    /// Quads per bucket, in memory order: [`Facing`] `PosX .. NegZ`, then `Undefined`. A layer that is not bucketed (the translucent
+    /// one, or one made by [`compact`]) holds all its quads in the last bucket.
+    pub bucket_quads: [u32; BUCKETS],
+    /// Per axis-aligned facing the plane bound of its quads along the facing's axis, in 1/1024 block: the smallest plane for a positive
+    /// facing, the largest for a negative one (0 for a bucket with no quad). A positive bucket is back-facing for an eye below its
+    /// plane bound, a negative one for an eye above it.
+    pub planes: [i16; 6],
+    /// The smallest and the largest position of the layer's vertices, per axis, in 1/1024 block (0 for an empty layer).
+    pub bounds_min: [i16; 3],
+    pub bounds_max: [i16; 3],
 }
+
+/// Buckets of a bucketed layer: the six axis-aligned facings and the rest.
+pub const BUCKETS: usize = Facing::COUNT;
 
 impl CompactLayer {
     pub fn vertex_count(&self) -> u32 {
@@ -109,6 +127,15 @@ pub fn facing_of(p: &[[i32; 3]; 4]) -> Facing {
             if p[3][axis] != p[0][axis] {
                 return Facing::Undefined;
             }
+            // (and both triangles the pipeline draws, (0 1 2) and (2 3 0), must face the same way: a bow-tie or a quad with a collapsed
+            // second triangle is not classified, so that skipping its bucket never drops a triangle GL would draw)
+            let c = [p[3][0] - p[2][0], p[3][1] - p[2][1], p[3][2] - p[2][2]];
+            let d = [p[0][0] - p[2][0], p[0][1] - p[2][1], p[0][2] - p[2][2]];
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let second = i64::from(c[u]) * i64::from(d[v]) - i64::from(c[v]) * i64::from(d[u]);
+            if second == 0 || (second > 0) != (n[axis] > 0) {
+                return Facing::Undefined;
+            }
             return match (axis, n[axis] > 0) {
                 (0, true) => Facing::PosX,
                 (0, false) => Facing::NegX,
@@ -122,23 +149,45 @@ pub fn facing_of(p: &[[i32; 3]; 4]) -> Facing {
     Facing::Undefined
 }
 
+/// Converts a terrain batch, quads in the mesher's order (the translucent layer; see [`compact_with`]).
+pub fn compact(data: &[u32], vertex_count: i32, mode: u32, textured: bool, colored: bool, has_brightness: bool) -> CompactLayer {
+    compact_with(data, vertex_count, mode, textured, colored, has_brightness, false)
+}
+
+/// Converts the batch of terrain layer `layer` (0 opaque and cut-out: bucketed by facing; 1 translucent: the mesher's order).
+pub fn compact_layer(layer: usize, data: &[u32], vertex_count: i32, mode: u32, textured: bool, colored: bool, has_brightness: bool) -> CompactLayer {
+    compact_with(data, vertex_count, mode, textured, colored, has_brightness, layer == 0)
+}
+
 /// Converts a terrain batch. `data` is vanilla's interleaved layout, 8 words a vertex: position (3 floats), u, v (floats), colour
 /// (r, g, b, a bytes), normal (3 signed bytes), the lightmap coordinate (two shorts: block, sky). A flag that is false means the batch
 /// never set that attribute, and GL then uses its current value: texture coordinate (0, 0), colour white, lightmap coordinate (0, 0).
 ///
+/// With `bucket` the quads are stored by facing (stable inside a facing, see the module doc), else in the mesher's order.
+///
 /// Panics on a mode other than `GL_QUADS` (a terrain batch has no other; nothing else is ported).
-pub fn compact(data: &[u32], vertex_count: i32, mode: u32, textured: bool, colored: bool, has_brightness: bool) -> CompactLayer {
+pub fn compact_with(data: &[u32], vertex_count: i32, mode: u32, textured: bool, colored: bool, has_brightness: bool, bucket: bool) -> CompactLayer {
     assert!(mode == GL_QUADS, "a terrain batch of GL mode {mode} is not ported (only GL_QUADS)");
     let n = vertex_count.max(0) as usize;
     assert!(n.is_multiple_of(4), "a quad batch of {n} vertices is not whole quads");
     assert!(data.len() >= n * 8, "a batch of {n} vertices has {} words", data.len());
-    let mut out = CompactLayer { bytes: Vec::with_capacity(n * VERTEX_SIZE), quads: (n / 4) as u32, facing_mask: 0, clamped: 0 };
+    let quads = n / 4;
+    let mut out = CompactLayer { bytes: Vec::with_capacity(n * VERTEX_SIZE), quads: quads as u32, ..CompactLayer::default() };
+    let mut facings: Vec<u8> = Vec::with_capacity(if bucket { quads } else { 0 });
     let mut corners = [[0i32; 3]; 4];
+    let (mut lo, mut hi) = ([i16::MAX; 3], [i16::MIN; 3]);
+    // the nearest plane per axis-aligned facing (smallest for a positive facing, largest for a negative one)
+    let mut planes = [0i32; 6];
+    let mut seen = [false; 6];
     for quad in data[..n * 8].as_chunks::<32>().0 {
         for (i, v) in quad.as_chunks::<8>().0.iter().enumerate() {
             let pos = [f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[2])];
             let qp = pos.map(|c| quantise_pos(c, &mut out.clamped));
             corners[i] = qp.map(i32::from);
+            for a in 0..3 {
+                lo[a] = lo[a].min(qp[a]);
+                hi[a] = hi[a].max(qp[a]);
+            }
             let (u, w) = if textured { (f32::from_bits(v[3]), f32::from_bits(v[4])) } else { (0.0, 0.0) };
             let rgba = if colored { v[5].to_le_bytes() } else { [255; 4] };
             let (bl, sky) = if has_brightness { ((v[7] & 0xFFFF).min(255) as u8, (v[7] >> 16).min(255) as u8) } else { (0, 0) };
@@ -151,8 +200,49 @@ pub fn compact(data: &[u32], vertex_count: i32, mode: u32, textured: bool, color
             out.bytes.extend_from_slice(&quantise_uv(w).to_le_bytes());
             out.bytes.extend_from_slice(&rgba);
         }
-        out.facing_mask |= facing_of(&corners).bit();
+        let facing = facing_of(&corners);
+        out.facing_mask |= facing.bit();
+        if bucket {
+            facings.push(facing as u8);
+            let f = facing as usize;
+            if f < 6 {
+                let plane = corners[0][f % 3];
+                planes[f] = match (seen[f], f < 3) {
+                    (false, _) => plane,
+                    (true, true) => planes[f].min(plane),
+                    (true, false) => planes[f].max(plane),
+                };
+                seen[f] = true;
+            }
+        }
     }
+    if quads > 0 {
+        out.bounds_min = lo;
+        out.bounds_max = hi;
+    }
+    if !bucket {
+        out.bucket_quads[BUCKETS - 1] = quads as u32;
+        return out;
+    }
+    out.planes = planes.map(|p| p as i16);
+    for &f in &facings {
+        out.bucket_quads[f as usize] += 1;
+    }
+    // a stable counting sort of the 64-byte quads by bucket
+    let mut next = [0usize; BUCKETS];
+    let mut at = 0;
+    for (b, c) in out.bucket_quads.iter().enumerate() {
+        next[b] = at;
+        at += *c as usize;
+    }
+    let mut sorted = vec![0u8; out.bytes.len()];
+    const QUAD_BYTES: usize = 4 * VERTEX_SIZE;
+    for (q, &f) in facings.iter().enumerate() {
+        let dst = next[f as usize];
+        next[f as usize] += 1;
+        sorted[dst * QUAD_BYTES..(dst + 1) * QUAD_BYTES].copy_from_slice(&out.bytes[q * QUAD_BYTES..(q + 1) * QUAD_BYTES]);
+    }
+    out.bytes = sorted;
     out
 }
 
@@ -316,5 +406,78 @@ mod tests {
     fn an_empty_batch_is_an_empty_layer() {
         let c = compact(&[], 0, GL_QUADS, true, true, true);
         assert!(c.is_empty() && c.bytes.is_empty() && c.facing_mask == 0);
+        assert_eq!((c.bucket_quads, c.bounds_min, c.bounds_max), ([0; BUCKETS], [0; 3], [0; 3]));
+        let c = compact_with(&[], 0, GL_QUADS, true, true, true, true);
+        assert!(c.is_empty() && c.bucket_quads == [0; BUCKETS]);
+    }
+
+    /// A quad whose first vertex has the colour `tag`, so that the order after the sort can be read back.
+    fn tagged(p: [[f32; 3]; 4], tag: u8) -> Vec<u32> {
+        quad(p, [[0.0; 2]; 4], [tag, 0, 0, 255], (0, 0))
+    }
+
+    fn tags(c: &CompactLayer) -> Vec<u8> {
+        decode(&c.bytes).chunks(4).map(|q| q[0].rgba[0]).collect()
+    }
+
+    fn up(x: f32, y: f32) -> [[f32; 3]; 4] {
+        [[x + 1.0, y, 1.0], [x + 1.0, y, 0.0], [x, y, 0.0], [x, y, 1.0]]
+    }
+
+    fn down(x: f32, y: f32) -> [[f32; 3]; 4] {
+        [[x, y, 1.0], [x, y, 0.0], [x + 1.0, y, 0.0], [x + 1.0, y, 1.0]]
+    }
+
+    fn plant() -> [[f32; 3]; 4] {
+        [[0., 0., 0.], [1., 0., 1.], [1., 1., 1.], [0., 1., 0.]]
+    }
+
+    #[test]
+    fn a_bucketed_layer_is_sorted_by_facing_and_keeps_the_mesher_order_inside_a_facing() {
+        // mesher order: up(1), up(2), down(3), plant(4), up(5), down(6)
+        let data: Vec<u32> =
+            [tagged(up(0., 5.), 1), tagged(up(4., 3.), 2), tagged(down(0., 0.), 3), tagged(plant(), 4), tagged(up(8., 7.), 5), tagged(down(2., 1.), 6)].concat();
+        let c = compact_with(&data, 24, GL_QUADS, true, true, true, true);
+        assert_eq!(c.quads, 6);
+        // +Y first (1, 2, 5), then -Y (3, 6), then the unaligned plant
+        assert_eq!(tags(&c), vec![1, 2, 5, 3, 6, 4]);
+        assert_eq!(c.bucket_quads, [0, 3, 0, 0, 2, 0, 1]);
+        assert_eq!(c.bucket_quads.iter().sum::<u32>(), c.quads);
+        // the planes: the smallest y of the +Y quads (3), the largest y of the -Y ones (1)
+        assert_eq!(c.planes[Facing::PosY as usize], 3 * 1024);
+        assert_eq!(c.planes[Facing::NegY as usize], 1024);
+        assert_eq!(c.planes[Facing::PosX as usize], 0, "no +X quad");
+        // the bounds cover every vertex
+        assert_eq!((c.bounds_min, c.bounds_max), ([0, 0, 0], [9 * 1024, 7 * 1024, 1024]));
+        // the same quads unbucketed: the mesher's order, everything in the last bucket
+        let m = compact(&data, 24, GL_QUADS, true, true, true);
+        assert_eq!(tags(&m), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(m.bucket_quads, [0, 0, 0, 0, 0, 0, 6]);
+        assert_eq!((m.facing_mask, m.bounds_min, m.bounds_max), (c.facing_mask, c.bounds_min, c.bounds_max));
+        // and compact_layer picks by the layer
+        assert_eq!(compact_layer(0, &data, 24, GL_QUADS, true, true, true), c);
+        assert_eq!(compact_layer(1, &data, 24, GL_QUADS, true, true, true), m);
+    }
+
+    #[test]
+    fn the_sorted_vertices_are_the_same_vertices() {
+        let data: Vec<u32> = [tagged(up(0., 5.), 1), tagged(down(0., 0.), 2), tagged(up(4., 3.), 3)].concat();
+        let a = compact_with(&data, 12, GL_QUADS, true, true, true, true);
+        let b = compact_with(&data, 12, GL_QUADS, true, true, true, false);
+        let mut qa: Vec<&[u8]> = a.bytes.chunks(64).collect();
+        let mut qb: Vec<&[u8]> = b.bytes.chunks(64).collect();
+        qa.sort();
+        qb.sort();
+        assert_eq!(qa, qb);
+        assert_eq!(a.bytes.len(), b.bytes.len());
+    }
+
+    #[test]
+    fn a_bow_tie_or_collapsed_second_triangle_is_not_axis_aligned() {
+        // a plain rectangle, then a bow-tie: the first triangle faces -y, the second (2 3 0) faces +y
+        assert_eq!(facing_of(&corners([[0., 0., 1.], [1., 0., 1.], [1., 0., 0.], [0., 0., 0.]])), Facing::PosY);
+        assert_eq!(facing_of(&corners([[0., 0., 0.], [1., 0., 0.], [0., 0., 1.], [1., 0., 1.]])), Facing::Undefined);
+        // the second triangle has no area (the fourth corner is on the first and third)
+        assert_eq!(facing_of(&corners([[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [1., 0., 1.]])), Facing::Undefined);
     }
 }

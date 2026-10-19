@@ -47,6 +47,8 @@ pub struct Device {
     allocator: Mutex<Option<Allocator>>,
     timestamp_valid_bits: u32,
     timestamp_period_ns: f32,
+    /// `multiDrawIndirect` and `drawIndirectFirstInstance` are enabled (the native terrain's indirect multi-draw, VK10).
+    indirect_draws: bool,
 }
 
 impl Device {
@@ -121,7 +123,10 @@ impl Device {
             .extended_dynamic_state3_color_blend_enable(true)
             .extended_dynamic_state3_color_blend_equation(true)
             .extended_dynamic_state3_color_write_mask(true);
-        let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&extensions);
+        // the terrain's indirect multi-draw (VK10) needs both: many commands in one call, each with its own first instance (the section's slot)
+        let indirect_draws = caps.features.multi_draw_indirect && caps.features.draw_indirect_first_instance;
+        let core_features = vk::PhysicalDeviceFeatures::default().multi_draw_indirect(indirect_draws).draw_indirect_first_instance(indirect_draws);
+        let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&queue_info).enabled_extension_names(&extensions).enabled_features(&core_features);
         dci = if use_khr { dci.push_next(&mut fdr) } else { dci.push_next(&mut f13) };
         if use_eds1_ext {
             dci = dci.push_next(&mut feds1);
@@ -158,6 +163,7 @@ impl Device {
             allocator: Mutex::new(Some(allocator)),
             timestamp_valid_bits,
             timestamp_period_ns: period,
+            indirect_draws,
         }))
     }
 
@@ -193,6 +199,12 @@ impl Device {
 
     pub fn timestamp_period_ns(&self) -> f32 {
         self.timestamp_period_ns
+    }
+
+    /// True when `vkCmdDrawIndexedIndirect` may take many commands, each with a first instance (`multiDrawIndirect` +
+    /// `drawIndirectFirstInstance` are enabled).
+    pub fn has_indirect_draws(&self) -> bool {
+        self.indirect_draws
     }
 
     /// True when colour blend enable / equation and colour write mask are dynamic (extended dynamic state 3).

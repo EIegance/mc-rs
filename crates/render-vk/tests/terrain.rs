@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use render_vk::terrain::{compact, Fog, FogMode, PassParams, Terrain};
+use render_vk::terrain::{compact, compact_layer, DrawOptions, Fog, FogMode, PassParams, Terrain};
 use render_vk::{PresentWant, Renderer, RendererOptions, VkError};
 
 const W: u32 = 128;
@@ -395,4 +395,261 @@ fn nothing_is_drawn_without_an_atlas_and_nothing_breaks() {
     let f = frame(&mut r, &t, vec![(params(0, CAM, NO_FOG, [WHITE; 256]), vec![h[0]])]);
     assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0));
     finish(r, t, "no atlas");
+}
+
+// ---- VK10: the draw list (facing buckets, the region octree, indirect commands)
+
+/// A small deterministic generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * ((self.next() >> 40) as f32 / (1u64 << 24) as f32)
+    }
+
+    fn int(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.next() % (hi - lo + 1)
+    }
+}
+
+/// The model-view of a camera with yaw and pitch (rotation only; the terrain pass is camera-relative), column-major.
+fn look(yaw: f32, pitch: f32) -> [f32; 16] {
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let rx = [[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]];
+    let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let mut out = [0f32; 16];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[c * 4 + r] = (0..3).map(|k| rx[r][k] * ry[k][c]).sum();
+        }
+    }
+    out[15] = 1.0;
+    out
+}
+
+/// An axis-aligned quad facing `f` (0 +X, 1 +Y, 2 +Z, 3 -X, 4 -Y, 5 -Z), counter-clockwise seen from the side it faces, on the plane `c` of
+/// its axis, over the box `b` = x0 x1 y0 y1 z0 z1 on the other two.
+fn axis_quad(f: usize, b: [f32; 6], c: f32, uv: [f32; 2], rgba: [u8; 4]) -> Vec<u32> {
+    let [x0, x1, y0, y1, z0, z1] = b;
+    let p: [[f32; 3]; 4] = match f {
+        0 => [[c, y0, z1], [c, y0, z0], [c, y1, z0], [c, y1, z1]],
+        3 => [[c, y1, z1], [c, y1, z0], [c, y0, z0], [c, y0, z1]],
+        1 => [[x1, c, z1], [x1, c, z0], [x0, c, z0], [x0, c, z1]],
+        4 => [[x0, c, z1], [x0, c, z0], [x1, c, z0], [x1, c, z1]],
+        2 => [[x0, y1, c], [x0, y0, c], [x1, y0, c], [x1, y1, c]],
+        _ => [[x0, y1, c], [x1, y1, c], [x1, y0, c], [x0, y0, c]],
+    };
+    p.iter().flat_map(|c| vert(*c, uv, rgba, (0, 0))).collect()
+}
+
+/// `quads` random axis-aligned quads inside a section.
+fn random_quads(rng: &mut Rng, quads: usize, alpha: u8) -> Vec<u32> {
+    let uvs = [RED_UV, GREEN_UV, BLUE_UV];
+    (0..quads)
+        .flat_map(|_| {
+            let f = rng.int(0, 5) as usize;
+            let span = |rng: &mut Rng| {
+                let lo = rng.range(1.0, 10.0);
+                (lo, lo + rng.range(0.5, 5.0))
+            };
+            let (x, y, z) = (span(rng), span(rng), span(rng));
+            let c = rng.range(1.0, 15.0);
+            axis_quad(f, [x.0, x.1, y.0, y.1, z.0, z.1], c, uvs[rng.int(0, 2) as usize], [255, 255, 255, alpha])
+        })
+        .collect()
+}
+
+fn layer_of(index: usize, words: Vec<u32>) -> Option<Arc<render_vk::terrain::CompactLayer>> {
+    let n = words.len() / 8;
+    Some(Arc::new(compact_layer(index, &words, n as i32, 7, true, true, true)))
+}
+
+const ALL_OFF: DrawOptions = DrawOptions { indirect: false, bucket_skip: false, cull: false, group: false };
+
+type Scene = Vec<((i32, i32, i32), [u32; 2])>;
+
+/// The sections of a random scene: x in two regions (2..8 and 8..11), y 0, z 2..5.
+fn random_scene(t: &Terrain, rng: &mut Rng) -> Scene {
+    let mut out = Vec::new();
+    for x in [2, 3, 4, 7, 8, 9, 10] {
+        for z in 2..5 {
+            let opaque = random_quads(rng, 60, 255);
+            let translucent = random_quads(rng, 12, 140);
+            let key = (x, 0, z);
+            out.push((key, t.upload_section(key, 0, [layer_of(0, opaque), layer_of(1, translucent)])));
+        }
+    }
+    out
+}
+
+fn pass_params(layer: usize, depth_only: bool, cam: (f64, f64, f64), mv: [f32; 16]) -> PassParams {
+    let mut p = params(layer, cam, NO_FOG, [WHITE; 256]);
+    p.depth_only = depth_only;
+    p.model_view = mv;
+    p
+}
+
+/// A frame with the three passes of the game's translucent flow: opaque, depth-only water, water.
+fn world_frame(r: &mut Renderer, t: &Terrain, scene: &Scene, cam: (f64, f64, f64), mv: [f32; 16]) -> render_vk::Frame {
+    // nearest first (the game's order)
+    let mut order: Vec<usize> = (0..scene.len()).collect();
+    let dist = |i: usize| {
+        let k = scene[i].0;
+        let (dx, dz) = (f64::from(k.0 * 16 + 8) - cam.0, f64::from(k.2 * 16 + 8) - cam.2);
+        dx * dx + dz * dz
+    };
+    order.sort_by(|&a, &b| dist(a).partial_cmp(&dist(b)).unwrap());
+    let opaque: Vec<u32> = order.iter().map(|&i| scene[i].1[0]).collect();
+    let water: Vec<u32> = order.iter().map(|&i| scene[i].1[1]).collect();
+    frame(r, t, vec![(pass_params(0, false, cam, mv), opaque), (pass_params(1, true, cam, mv), water.clone()), (pass_params(1, false, cam, mv), water)])
+}
+
+#[test]
+fn the_draw_list_options_never_change_the_picture() {
+    let Some((mut r, t)) = setup() else { return };
+    let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+    let scene = random_scene(&t, &mut rng);
+    let variants = [
+        ("all on", DrawOptions::default()),
+        ("indirect only", DrawOptions { indirect: true, ..ALL_OFF }),
+        ("buckets only", DrawOptions { bucket_skip: true, ..ALL_OFF }),
+        ("cull only", DrawOptions { cull: true, ..ALL_OFF }),
+        ("group only", DrawOptions { group: true, ..ALL_OFF }),
+    ];
+    let (mut skipped, mut culled, mut calls, mut commands, mut coloured) = (0u64, 0u64, 0u64, 0u64, 0usize);
+    for pose in 0..24 {
+        // some cameras inside the scene (x 32..176, z 32..80), some outside, looking everywhere
+        let cam = (f64::from(rng.range(-20.0, 200.0)), f64::from(rng.range(-6.0, 30.0)), f64::from(rng.range(10.0, 130.0)));
+        let mv = look(rng.range(-3.2, 3.2), rng.range(-1.3, 1.3));
+        t.set_draw_options(ALL_OFF);
+        let want = world_frame(&mut r, &t, &scene, cam, mv);
+        coloured += usize::from(want.rgba.chunks(4).filter(|p| p[0] != 0 || p[1] != 0 || p[2] != 0).count() > 200);
+        for (name, opts) in variants {
+            t.set_draw_options(opts);
+            let got = world_frame(&mut r, &t, &scene, cam, mv);
+            assert!(got.rgba == want.rgba, "pose {pose} ({cam:?}), {name}: the picture changed");
+            if name == "all on" {
+                let f = t.stats().frame;
+                skipped += u64::from(f.buckets_skipped);
+                culled += u64::from(f.culled);
+                calls += u64::from(f.calls);
+                commands += u64::from(f.commands);
+            }
+        }
+    }
+    // the poses saw something, and the optimisations had something to do
+    assert!(coloured >= 8, "only {coloured} of 24 poses show geometry");
+    assert!(skipped > 0 && culled > 0, "skipped {skipped}, culled {culled}");
+    assert!(calls * 2 < commands, "indirect calls {calls} for {commands} commands");
+    finish(r, t, "options");
+}
+
+#[test]
+fn a_bucket_that_faces_away_is_skipped_and_a_section_out_of_view_is_culled() {
+    let Some((mut r, t)) = setup() else { return };
+    // one +Z quad at z 8 in section (0,0,0), covering the middle of the view from z 30
+    let h = t.upload_section((0, 0, 0), 0, [layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255; 4])), None]);
+    let scene: Scene = vec![((0, 0, 0), h)];
+    t.set_draw_options(DrawOptions::default());
+    let f = world_frame(&mut r, &t, &scene, (8.0, 8.0, 30.0), look(0.0, 0.0));
+    assert!(near(f.pixel(W / 2, H / 2), [255, 0, 0], 2), "{:?}", f.pixel(W / 2, H / 2));
+    let st = t.stats().frame;
+    assert_eq!((st.listed, st.drawn, st.culled, st.buckets_skipped, st.quads_drawn), (1, 1, 0, 0, 1), "{st:?}");
+    // the camera behind the quad (z -30), turned round to look at it: the quad faces away, the bucket is not drawn, the picture is black
+    let f = world_frame(&mut r, &t, &scene, (8.0, 8.0, -30.0), look(std::f32::consts::PI, 0.0));
+    assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0), "{:?}", f.pixel(W / 2, H / 2));
+    let st = t.stats().frame;
+    assert_eq!((st.listed, st.drawn, st.buckets_skipped, st.quads_skipped, st.quads_drawn), (1, 0, 1, 1, 0), "{st:?}");
+    // the same view with the skip off: the pipeline culls the face (the same picture), one command is drawn
+    t.set_draw_options(DrawOptions { bucket_skip: false, ..DrawOptions::default() });
+    let f2 = world_frame(&mut r, &t, &scene, (8.0, 8.0, -30.0), look(std::f32::consts::PI, 0.0));
+    assert!(f2.rgba == f.rgba);
+    assert_eq!(t.stats().frame.quads_drawn, 1);
+    // looking the other way, the section is behind the camera: culled before any draw
+    t.set_draw_options(DrawOptions::default());
+    let f = world_frame(&mut r, &t, &scene, (8.0, 8.0, 400.0), look(std::f32::consts::PI, 0.0));
+    assert!(near(f.pixel(W / 2, H / 2), [0, 0, 0], 0));
+    let st = t.stats().frame;
+    assert_eq!((st.listed, st.culled, st.drawn, st.commands), (1, 1, 0, 0), "{st:?}");
+    assert_eq!((st.regions, st.regions_culled, st.node_tests, st.section_tests), (1, 1, 1, 0), "the region is one box test: {st:?}");
+    finish(r, t, "bucket skip");
+}
+
+#[test]
+fn many_commands_fill_more_than_one_ring_buffer_and_the_next_frame_reuses_them() {
+    let Some((mut r, t)) = setup() else { return };
+    t.set_draw_options(DrawOptions { cull: false, ..DrawOptions::default() });
+    // 14 000 sections of one +Z quad each, 1000 to a region: 14 regions, 14 000 commands of 20 bytes, over the 256 KiB a chunk starts with
+    let quad = || layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255; 4]));
+    let mut handles = Vec::new();
+    for i in 0..14_000u32 {
+        let (region, j) = (i / 1000, i % 1000);
+        let key = ((region * 8 + j % 8) as i32, ((j / 64) % 16) as i32, ((j / 8) % 8) as i32);
+        handles.push(t.upload_section(key, 0, [quad(), None])[0]);
+    }
+    for _ in 0..3 {
+        let f = frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+        assert_eq!(f.width, W);
+        let st = t.stats().frame;
+        assert_eq!((st.listed, st.commands, st.quads_drawn, st.regions), (14_000, 14_000, 14_000, 14), "{st:?}");
+        assert_eq!(st.calls, 14, "one call per region");
+    }
+    assert_eq!(t.stats().draws, 14);
+    // the ring starts over each frame: many more frames do not make it grow
+    let first = t.stats().indirect_bytes;
+    assert!(first >= 14_000 * 20, "{first}");
+    for _ in 0..12 {
+        frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+    }
+    let later = t.stats().indirect_bytes;
+    assert!(later <= first * 2, "the ring grew from {first} to {later} bytes in 12 more frames");
+    finish(r, t, "ring");
+}
+
+#[test]
+fn the_translucent_pass_keeps_the_games_order_across_regions() {
+    let Some((mut r, t)) = setup() else { return };
+    // three wide quads over the middle of the frame, alpha 128, far to near: red in region 0 (section x 7), green in region 1 (x 8), blue in
+    // region 0 again (x 6). The order of the list decides the blend, so the runs of one arena must not be reordered or joined.
+    let mk = |key: (i32, i32, i32), uv: [f32; 2], z: f32, x: (f32, f32)| {
+        t.upload_section(key, 0, [None, layer_of(1, axis_quad(2, [x.0, x.1, 4.0, 12.0, 0.0, 0.0], z, uv, [255, 255, 255, 128]))])
+    };
+    let red = mk((7, 0, 0), RED_UV, 6.0, (-20.0, 28.0));
+    let green = mk((8, 0, 0), GREEN_UV, 7.0, (-20.0, 28.0));
+    let blue = mk((6, 0, 0), BLUE_UV, 8.0, (10.0, 30.0));
+    let cam = (118.0, 8.0, 200.0);
+    let mut results = Vec::new();
+    for opts in [DrawOptions::default(), ALL_OFF] {
+        t.set_draw_options(opts);
+        let f = frame(&mut r, &t, vec![(params(1, cam, NO_FOG, [WHITE; 256]), vec![red[1], green[1], blue[1]])]);
+        results.push(f.pixel(W / 2, H / 2));
+    }
+    assert_eq!(results[0], results[1], "group / indirect change nothing for the translucent layer");
+    // blue (nearest) over green over red: 0.5 blue + 0.25 green + 0.125 red
+    assert!(near(results[0], [32, 64, 128], 6), "{:?}", results[0]);
+    finish(r, t, "translucent order");
+}
+
+#[test]
+fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
+    let Some((mut r, t)) = setup() else { return };
+    // a layer 1 made the way layer 0 is (by facing): the translucent pass has no face culling, so a quad seen from behind is drawn
+    let back = layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255, 255, 255, 200]));
+    let h = t.upload_section((0, 0, 0), 0, [None, back]);
+    t.set_draw_options(DrawOptions::default());
+    // the camera behind the +Z quad (z -30), looking at it
+    let cam = (8.0, 8.0, -30.0);
+    let f = frame(&mut r, &t, vec![(pass_params(1, false, cam, look(std::f32::consts::PI, 0.0)), vec![h[1]])]);
+    assert!(f.pixel(W / 2, H / 2)[0] > 100, "{:?}", f.pixel(W / 2, H / 2));
+    let st = t.stats().frame;
+    assert_eq!((st.buckets_skipped, st.quads_drawn), (0, 1), "{st:?}");
+    finish(r, t, "translucent backs");
 }
