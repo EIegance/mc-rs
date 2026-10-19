@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::equipment_render::{item_in_hand, wielded};
+use crate::rod_fix::{self, Mat};
 use mc_core::math_helper::{cos, sin};
 
 /// `UseAction` of an item (`getUseAction`).
@@ -37,6 +38,84 @@ pub(super) fn use_duration(stack: &ItemStack) -> i32 {
         UseAction::Block | UseAction::Bow => 72000,
         UseAction::None => 0,
     }
+}
+
+/// What `ItemInHandRenderer.renderHand` reads: `(swing, use_timer, invisible, pitch, yaw, eased_pitch, eased_yaw)`.
+type HandInputs = (f32, i32, bool, f32, f32, f32, f32);
+
+/// The numbers of the hand pass's matrix chain up to a held fishing rod (`rod_fix`): `GameRenderer.renderItemInHand`'s hurt tilt and view
+/// bobbing, then `ItemInHandRenderer.renderHand`'s lag and the held item's swing, equip and scale.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RodHand {
+    pub hurt: Option<HurtCam>,
+    /// `applyViewBobbing`'s walk phase (`-(walkDistance + ..)`), bob and tilt at `partial`; None with the option off (or no body).
+    pub bobbing: Option<(f32, f32, f32)>,
+    /// The player's current pitch and yaw and the eased ones at `partial` (the hand lags the head by a tenth of the difference).
+    pub pitch: f32,
+    pub yaw: f32,
+    pub eased_pitch: f32,
+    pub eased_yaw: f32,
+    /// `getAttackAnimationProgress(tickDelta)`, the equip height at `partial`, the item use timer.
+    pub swing: f32,
+    pub height: f32,
+    pub use_timer: i32,
+}
+
+/// The hand pass's model-view matrix at the held fishing rod, where `item_in_hand` starts (`renderHand` for a rod: no use action, the
+/// 180 degree turn of `isFlippedWhenWielded`). The same calls `render_hand` makes, on the CPU.
+pub(super) fn rod_hand_matrix(h: &RodHand) -> Mat {
+    let pi = std::f32::consts::PI;
+    let mut m = rod_fix::IDENTITY;
+    // applyHurtCam
+    if let Some(cam) = h.hurt {
+        if let Some(roll) = cam.death_roll {
+            m = rod_fix::rotate(&m, roll, 0.0, 0.0, 1.0);
+        }
+        if let Some((dir, tilt)) = cam.tilt {
+            m = rod_fix::rotate(&m, -dir, 0.0, 1.0, 0.0);
+            m = rod_fix::rotate(&m, tilt, 0.0, 0.0, 1.0);
+            m = rod_fix::rotate(&m, dir, 0.0, 1.0, 0.0);
+        }
+    }
+    // applyViewBobbing
+    if let Some((var4, var5, var6)) = h.bobbing {
+        m = rod_fix::translate(&m, sin(var4 * pi) * var5 * 0.5, -(cos(var4 * pi) * var5).abs(), 0.0);
+        m = rod_fix::rotate(&m, sin(var4 * pi) * var5 * 3.0, 0.0, 0.0, 1.0);
+        m = rod_fix::rotate(&m, (cos(var4 * pi - 0.2) * var5).abs() * 5.0, 1.0, 0.0, 0.0);
+        m = rod_fix::rotate(&m, var6, 1.0, 0.0, 0.0);
+    }
+    // renderHand: the lag, then the item
+    m = rod_fix::rotate(&m, (h.pitch - h.eased_pitch) * 0.1, 1.0, 0.0, 0.0);
+    m = rod_fix::rotate(&m, (h.yaw - h.eased_yaw) * 0.1, 0.0, 1.0, 0.0);
+    let var22 = 0.8f32;
+    // (a rod has no use action: with the timer running neither the eating nor the swing translation applies)
+    if h.use_timer <= 0 {
+        let var35 = sin(h.swing * pi);
+        let var43 = sin(sqrt(h.swing) * pi);
+        m = rod_fix::translate(&m, -var43 * 0.4, sin(sqrt(h.swing) * pi * 2.0) * 0.2, -var35 * 0.2);
+    }
+    m = rod_fix::translate(&m, 0.7 * var22, -0.65 * var22 - (1.0 - h.height) * 0.6, -0.9 * var22);
+    m = rod_fix::rotate(&m, 45.0, 0.0, 1.0, 0.0);
+    let var37 = sin(h.swing * h.swing * pi);
+    let var45 = sin(sqrt(h.swing) * pi);
+    m = rod_fix::rotate(&m, -var37 * 20.0, 0.0, 1.0, 0.0);
+    m = rod_fix::rotate(&m, -var45 * 20.0, 0.0, 0.0, 1.0);
+    m = rod_fix::rotate(&m, -var45 * 80.0, 1.0, 0.0, 0.0);
+    let var54 = 0.4f32;
+    m = rod_fix::scale(&m, var54, var54, var54);
+    rod_fix::rotate(&m, 180.0, 0.0, 1.0, 0.0)
+}
+
+/// The rod's tip as a point of the hand pass's view space, as a point of the world pass's (`hand_fov` and `fov` as `renderItemInHand` and
+/// `renderWorld` project): the same place on the screen and the same depth.
+pub(super) fn rod_tip_in_world_view(eye: [f64; 3], hand_fov: f32, fov: f32) -> [f64; 3] {
+    rod_fix::hand_to_world_view(eye, hand_fov, fov)
+}
+
+/// `MC_ROD_FIX_CHECK`: compares the CPU chain with the GL matrix at the held rod, once per frame, and prints the difference.
+fn rod_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_ROD_FIX_CHECK").is_some())
 }
 
 /// `MathHelper.sqrt(float)`.
@@ -126,14 +205,71 @@ impl Game {
         }
     }
 
+    /// The numbers of `applyHurtCam` for the body, or for a scene's pinned fields of a living player (None: no hurt camera).
+    fn hurt_cam_now(&self, partial: f32) -> Option<HurtCam> {
+        match (self.body.as_ref(), self.scene_hand.and_then(|h| h.hurt)) {
+            (Some(b), _) => Some(hurt_cam(&b.living, partial)),
+            // a scene: the pinned fields of a living player
+            (None, Some((timer, time, dir))) => Some(hurt_cam_of(timer, time, dir, 20.0, 0, partial)),
+            (None, None) => None,
+        }
+    }
+
+    /// The chain's numbers of the held rod at `partial` (`rod_fix`); None when the hand pass would not draw a hand (a viewed scene
+    /// without a body, a sleeper, the third person view) or the item in hand is not a fishing rod.
+    fn rod_hand(&self, ctx: &Ctx, partial: f32) -> Option<RodHand> {
+        if (self.body.is_none() && self.world.is_some()) || self.sleeping() || self.perspective != 0 {
+            return None;
+        }
+        self.hand.item.as_ref().filter(|s| s.id == 346)?;
+        let (swing, use_timer, _, _, _, eased_pitch, eased_yaw) = self.hand_inputs(partial)?;
+        let bobbing = (ctx.options.view_bobbing && self.body.is_some()).then(|| {
+            let b = self.body.as_ref().expect("checked");
+            let var3 = b.base.walk_distance - self.last_walk_distance;
+            (-(b.base.walk_distance + var3 * partial), b.last_bob + (b.bob - b.last_bob) * partial, b.living.last_tilt + (b.living.tilt - b.living.last_tilt) * partial)
+        });
+        Some(RodHand {
+            hurt: self.hurt_cam_now(partial),
+            bobbing,
+            pitch: self.pitch,
+            yaw: self.yaw,
+            eased_pitch,
+            eased_yaw,
+            swing,
+            height: self.hand.last_height + (self.hand.height - self.hand.last_height) * partial,
+            use_timer,
+        })
+    }
+
+    /// `rod_fix`: the tip of the rod in the first person hand, as a point of the world pass's view space (the hand's own projection
+    /// carried into the world's: the same place on the screen and the same depth). None when no rod is drawn in the hand.
+    pub(super) fn first_person_rod_tip(&self, ctx: &Ctx, partial: f32, fov: f32, hand_fov: f32) -> Option<[f64; 3]> {
+        let h = self.rod_hand(ctx, partial)?;
+        let eye = rod_fix::point(&rod_hand_matrix(&h), rod_fix::item_tip(rod_fix::ROD)?);
+        if rod_check() {
+            // (the tip's place on the screen, to compare with the picture)
+            let px = |p: [f64; 3]| {
+                let f = 1.0 / (hand_fov as f64 * std::f64::consts::PI / 360.0).tan();
+                let a = ctx.display_width as f64 / ctx.display_height.max(1) as f64;
+                ((p[0] * f / a / -p[2] + 1.0) * 0.5 * ctx.display_width as f64, (1.0 - (p[1] * f / -p[2] + 1.0) * 0.5) * ctx.display_height as f64)
+            };
+            eprintln!("[rod-fix] tip eye {eye:?} px {:?} fov {fov} hand {hand_fov} origin px {:?}", px(eye), px(rod_fix::point(&rod_hand_matrix(&h), [0.0, 0.0, 0.0])));
+        }
+        Some(rod_tip_in_world_view(eye, hand_fov, fov))
+    }
+
+    /// `MC_ROD_FIX_CHECK`: the GL matrix at the rod against the CPU chain `rod_fix` uses for the tip.
+    fn check_rod_hand_matrix(&self, ctx: &Ctx, partial: f32) {
+        let Some(h) = self.rod_hand(ctx, partial) else { return };
+        let cpu = rod_hand_matrix(&h);
+        let (_, gl_mv) = crate::cam_matrix::read_gl();
+        let worst = (0..16).map(|i| (cpu[i] - gl_mv[i] as f64).abs()).fold(0.0, f64::max);
+        eprintln!("[rod-fix] hand matrix: CPU chain vs GL, largest difference {worst:e}");
+    }
+
     /// `GameRenderer.applyHurtCam(tickDelta)`: the roll of a dying player and the tilt after a hit, away from where it came from.
     pub(super) fn apply_hurt_cam(&self, partial: f32) {
-        let cam = match (self.body.as_ref(), self.scene_hand.and_then(|h| h.hurt)) {
-            (Some(b), _) => hurt_cam(&b.living, partial),
-            // a scene: the pinned fields of a living player
-            (None, Some((timer, time, dir))) => hurt_cam_of(timer, time, dir, 20.0, 0, partial),
-            (None, None) => return,
-        };
+        let Some(cam) = self.hurt_cam_now(partial) else { return };
         if let Some(roll) = cam.death_roll {
             crate::cam_matrix::rotatef(roll, 0.0, 0.0, 1.0);
         }
@@ -219,10 +355,10 @@ impl Game {
         }
     }
 
-    /// `ItemInHandRenderer.renderHand(tickDelta)`.
-    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32) {
-        let stack = self.hand.item.clone();
-        let (swing, use_timer, invisible, var4, yaw, eased_pitch, eased_yaw) = match (self.body.as_ref(), self.scene_hand.as_ref()) {
+    /// The numbers `renderHand` starts from: the swing, the item use timer, whether the body is invisible, the pitch and the yaw at
+    /// `partial`, and the eased pitch and yaw (the hand lags the head). None for a viewed scene without a hand.
+    fn hand_inputs(&self, partial: f32) -> Option<HandInputs> {
+        Some(match (self.body.as_ref(), self.scene_hand.as_ref()) {
             (Some(b), _) => {
                 let (last, cur) = (b.living.last_attack_animation_progress, b.living.attack_animation_progress);
                 let mut diff = cur - last;
@@ -250,8 +386,14 @@ impl Game {
                 self.pitch,
                 self.yaw,
             ),
-            (None, None) => return,
-        };
+            (None, None) => return None,
+        })
+    }
+
+    /// `ItemInHandRenderer.renderHand(tickDelta)`.
+    fn render_hand(&mut self, ctx: &mut Ctx, partial: f32) {
+        let stack = self.hand.item.clone();
+        let Some((swing, use_timer, invisible, var4, yaw, eased_pitch, eased_yaw)) = self.hand_inputs(partial) else { return };
         let var2 = self.hand.last_height + (self.hand.height - self.hand.last_height) * partial;
         let pi = std::f32::consts::PI;
         self.lightmap.enable();
@@ -353,6 +495,9 @@ impl Game {
                 if wielded(s.id).1 {
                     gl::Rotatef(180.0, 0.0, 1.0, 0.0);
                 }
+            }
+            if s.id == 346 && rod_check() {
+                self.check_rod_hand_matrix(ctx, partial);
             }
             // PlayerEntity.getItemSprite: the rod with a bobber out is the cast one; an item in use that is the bow is its pulled sprite
             let cast = s.id == 346 && self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.cast), |b| b.fish_hook.is_some());
@@ -578,6 +723,93 @@ mod tests {
     use super::*;
     use crate::survival;
     use mc_core::chunk::Chunk;
+
+    /// A hand at rest: no hurt tilt, no bobbing, the head still, the rod fully raised, no swing.
+    fn rod_rest() -> RodHand {
+        RodHand { hurt: None, bobbing: None, pitch: 0.0, yaw: 0.0, eased_pitch: 0.0, eased_yaw: 0.0, swing: 0.0, height: 1.0, use_timer: 0 }
+    }
+
+    fn rod_tip(h: &RodHand) -> [f64; 3] {
+        rod_fix::point(&rod_hand_matrix(h), rod_fix::item_tip(rod_fix::ROD).expect("the rod has a tip"))
+    }
+
+    #[test]
+    fn the_rod_tip_of_a_hand_at_rest_is_to_the_right_and_ahead_of_the_eye() {
+        // by hand: the tip (-0.402, 1.362, 0.406) turned 180 degrees about y, scaled 0.4, turned 45 degrees about y, then moved by
+        // (0.56, -0.52, -0.72): to the right (+x), a little below the eye, about one block ahead (-z in the view space)
+        let t = rod_tip(&rod_rest());
+        assert!((t[0] - 0.5589).abs() < 2e-3 && (t[1] - 0.0248).abs() < 2e-3 && (t[2] + 0.9485).abs() < 2e-3, "{t:?}");
+        // vanilla's fixed origin of the first person line is 0.5 to the right and 0.8 ahead: the same corner of the view
+        assert!(t[0] > 0.0 && t[2] < 0.0);
+    }
+
+    #[test]
+    fn the_rod_tip_matches_the_gl_matrix_of_the_fish_scenes() {
+        // the values the client printed for fish_cast_fp / fish_move_fp (rest pose) and fish_cast_fp_swing (swing 0.45) with
+        // `MC_ROD_FIX_CHECK=1`, where the CPU chain agreed with GL's matrix at the rod to 5e-8
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(near(rod_tip(&rod_rest()), [0.5588180771949228, 0.024844742209828907, -0.9486415622988402]), "{:?}", rod_tip(&rod_rest()));
+        let swing = rod_tip(&RodHand { swing: 0.45, ..rod_rest() });
+        assert!(near(swing, [0.04665644767026722, -0.6993780735859281, -1.4835473428520536]), "{swing:?}");
+    }
+
+    #[test]
+    fn the_rod_tip_follows_the_equip_height_the_swing_the_bobbing_the_lag_and_the_hurt_tilt() {
+        let rest = rod_tip(&rod_rest());
+        // a lowered rod (the equip animation) sits 0.6 lower per unit of height
+        let low = rod_tip(&RodHand { height: 0.5, ..rod_rest() });
+        assert!((rest[1] - low[1] - 0.3).abs() < 1e-6 && (rest[0] - low[0]).abs() < 1e-9 && (rest[2] - low[2]).abs() < 1e-9, "{low:?}");
+        // the swing carries it away from the rest pose
+        let swing = rod_tip(&RodHand { swing: 0.5, ..rod_rest() });
+        assert!((0..3).any(|i| (swing[i] - rest[i]).abs() > 0.1), "{swing:?}");
+        // a running timer applies no swing translation to a rod: only the rotations differ
+        let timer = rod_tip(&RodHand { swing: 0.5, use_timer: 5, ..rod_rest() });
+        assert!((0..3).any(|i| (timer[i] - swing[i]).abs() > 0.05), "{timer:?}");
+        // the bobbing moves the whole hand pass: a bob of 0.1 at the phase where the sine is 1 pushes it 0.05 sideways and tilts it
+        let bob = rod_tip(&RodHand { bobbing: Some((0.5, 0.1, 0.0)), ..rod_rest() });
+        assert!(bob[0] > rest[0] + 0.03, "{bob:?} {rest:?}");
+        // the head ahead of the lagging hand turns the hand a tenth of the difference (the whole pose turns about the eye: 3 degrees)
+        let (c, s) = (3f64.to_radians().cos(), 3f64.to_radians().sin());
+        let near = |a: [f64; 3], b: [f64; 3], eps: f64| (0..3).all(|i| (a[i] - b[i]).abs() < eps);
+        let by_yaw = rod_tip(&RodHand { yaw: 30.0, ..rod_rest() });
+        assert!(near(by_yaw, [rest[0] * c + rest[2] * s, rest[1], -rest[0] * s + rest[2] * c], 1e-6), "{by_yaw:?}");
+        let by_pitch = rod_tip(&RodHand { pitch: 30.0, ..rod_rest() });
+        assert!(near(by_pitch, [rest[0], rest[1] * c - rest[2] * s, rest[1] * s + rest[2] * c], 1e-6), "{by_pitch:?}");
+        let lag = rod_tip(&RodHand { yaw: 30.0, ..rod_rest() });
+        assert!((lag[0] - rest[0]).abs() > 0.01 && (lag[1] - rest[1]).abs() < 1e-6, "{lag:?}");
+        let lag = rod_tip(&RodHand { pitch: 30.0, ..rod_rest() });
+        assert!((lag[1] - rest[1]).abs() > 0.01 && (lag[0] - rest[0]).abs() < 1e-6, "{lag:?}");
+        // a hurt tilt about the view axis turns the tip about it (its distance from the axis in the view plane stays)
+        let hurt = rod_tip(&RodHand { hurt: Some(HurtCam { death_roll: None, tilt: Some((0.0, 10.0)) }), ..rod_rest() });
+        let r = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        assert!((r(hurt) - r(rest)).abs() < 1e-9 && (hurt[0] - rest[0]).abs() > 0.01 && (hurt[2] - rest[2]).abs() < 1e-9, "{hurt:?}");
+        // a dying player's roll turns it about the view axis: 20 degrees, counter-clockwise
+        let roll = rod_tip(&RodHand { hurt: Some(HurtCam { death_roll: Some(20.0), tilt: None }), ..rod_rest() });
+        assert!((r(roll) - r(rest)).abs() < 1e-9 && (roll[0] - rest[0]).abs() > 0.01, "{roll:?}");
+        let (c, s) = (20f64.to_radians().cos(), 20f64.to_radians().sin());
+        assert!(near(roll, [rest[0] * c - rest[1] * s, rest[0] * s + rest[1] * c, rest[2]], 1e-6), "{roll:?}");
+        // the hit's tilt: 10 degrees about the view axis in the direction `dir` = 0 (the same sense)
+        let (c, s) = (10f64.to_radians().cos(), 10f64.to_radians().sin());
+        assert!(near(hurt, [rest[0] * c - rest[1] * s, rest[0] * s + rest[1] * c, rest[2]], 1e-6), "{hurt:?}");
+        // the bobbing (phase 0.5 pi, bob 1, tilt 4 degrees): a sideways step of sin * bob * 0.5, a roll of sin * bob * 3 degrees, a nod of
+        // |cos(phase - 0.2)| * bob * 5 degrees and the tilt (the sine tables are good to 1e-4)
+        let bob = rod_tip(&RodHand { bobbing: Some((0.5, 1.0, 4.0)), ..rod_rest() });
+        let nod = ((std::f64::consts::FRAC_PI_2 - 0.2).cos() * 5.0 + 4.0).to_radians();
+        let p = [rest[0], rest[1] * nod.cos() - rest[2] * nod.sin(), rest[1] * nod.sin() + rest[2] * nod.cos()];
+        let (c, s) = (3f64.to_radians().cos(), 3f64.to_radians().sin());
+        let p = [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+        assert!(near(bob, [p[0] + 0.5, p[1], p[2]], 2e-3), "{bob:?} vs {p:?}");
+    }
+
+    #[test]
+    fn the_rod_tip_crosses_from_the_hand_projection_into_the_world_projection() {
+        let eye = [0.3, -0.2, -0.8];
+        // the same FOV: unchanged; a narrower world FOV carries it out by the ratio of the tangents; the depth stays
+        assert_eq!(rod_tip_in_world_view(eye, 70.0, 70.0), eye);
+        let w = rod_tip_in_world_view(eye, 70.0, 30.0);
+        let k = (15f64).to_radians().tan() / (35f64).to_radians().tan();
+        assert!((w[0] - eye[0] * k).abs() < 1e-12 && (w[1] - eye[1] * k).abs() < 1e-12 && w[2] == eye[2], "{w:?}");
+    }
 
     fn body() -> Box<PlayerEntity> {
         let mut w = World::new(true);

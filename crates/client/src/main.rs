@@ -16,6 +16,7 @@ mod atlas;
 mod bench;
 mod cam_matrix;
 mod gfx_options;
+mod rod_fix;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;

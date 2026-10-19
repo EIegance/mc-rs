@@ -1,0 +1,18 @@
+# VK-R: a Rust-only scene (no oracle capture) for the fishing-line fix (rod_fix on / off): third person from behind (the model holds the stick while the bobber is out), the bobber close
+# it renders the saved world of fish_cast_fp; `rustonly=1` keeps it out of the oracle / diff runs of screens.py
+world=pond
+golden=fish_cast_fp
+rustonly=1
+seed=1
+x=16.5
+y=5.62
+z=1.5
+yaw=0
+pitch=20
+time=6000
+weather=clear
+wait=200
+partial=0.35
+view=1
+hand=346
+e1=bobber 14.6 3.75 3.4 thrower=me px=14.65 py=3.76 pz=3.3

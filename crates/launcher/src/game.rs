@@ -461,18 +461,33 @@ pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
 pub struct GraphicsSettings {
     /// `particle_culling`: a particle wholly outside the view is not built. Changes no pixel; on by default.
     pub particle_culling: bool,
+    /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
+    /// with the Vulkan one ([`rod_fix_default`]).
+    pub rod_fix: bool,
+}
+
+/// The renderer the Rust client uses (`renderer` in the file): the Vulkan one is not built yet.
+pub const GRAPHICS_RENDERER: &str = "gl";
+
+/// The default of `rod_fix` for a renderer (the client's `gfx_options::default_rod_fix`): off for `gl`, on for `vulkan`.
+pub fn rod_fix_default(renderer: &str) -> bool {
+    renderer == "vulkan"
 }
 
 impl Default for GraphicsSettings {
     fn default() -> Self {
-        Self { particle_culling: true }
+        Self { particle_culling: true, rod_fix: rod_fix_default(GRAPHICS_RENDERER) }
     }
 }
 
 impl GraphicsSettings {
     /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
     pub fn entries(&self) -> Vec<(&'static str, String)> {
-        vec![("renderer", "gl".to_string()), ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string())]
+        vec![
+            ("renderer", GRAPHICS_RENDERER.to_string()),
+            ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
+            ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
+        ]
     }
 
     /// The text of `rust-graphics.txt`.
@@ -829,26 +844,40 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"graphics":{}}"#).unwrap();
         assert!(partial.graphics.particle_culling);
         // off survives a save and a load
-        let s = Settings { graphics: GraphicsSettings { particle_culling: false }, ..Settings::default() };
+        let s = Settings { graphics: GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.graphics.particle_culling);
         assert_eq!(back.graphics, s.graphics);
     }
 
     #[test]
+    fn the_rod_fix_is_off_for_gl_on_for_vulkan_and_round_trips() {
+        assert!(!rod_fix_default("gl") && rod_fix_default("vulkan"));
+        assert!(!GraphicsSettings::default().rod_fix);
+        // (a launcher.json from before the key has it off)
+        let partial: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert!(!partial.graphics.rod_fix && !partial.graphics.particle_culling);
+        let s = Settings { graphics: GraphicsSettings { rod_fix: true, ..GraphicsSettings::default() }, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.graphics.rod_fix);
+        assert!(s.graphics.file_text().ends_with("rod_fix=on\n"));
+        assert!(GraphicsSettings::default().file_text().ends_with("rod_fix=off\n"));
+    }
+
+    #[test]
     fn the_graphics_file_lists_every_key() {
         assert_eq!(
             GraphicsSettings::default().file_text(),
-            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\n"
+            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nrod_fix=off\n"
         );
-        assert!(GraphicsSettings { particle_culling: false }.file_text().ends_with("particle_culling=off\n"));
+        assert!(GraphicsSettings { particle_culling: false, rod_fix: false }.file_text().contains("particle_culling=off\nrod_fix=off\n"));
     }
 
     #[test]
     fn the_rust_client_gets_the_graphics_file_and_the_java_builds_do_not() {
         let layout = scratch_layout("graphics");
         for (on, want) in [(true, "particle_culling=on"), (false, "particle_culling=off")] {
-            let settings = Settings { graphics: GraphicsSettings { particle_culling: on }, ..Settings::default() };
+            let settings = Settings { graphics: GraphicsSettings { particle_culling: on, ..GraphicsSettings::default() }, ..Settings::default() };
             let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
             let args = args_of(&cmd);
             let at = args.iter().position(|a| a == "--graphics").expect("flag");
@@ -860,6 +889,7 @@ mod tests {
             // the launcher's own environment must not override a key of the file
             assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_CULLING"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GFX_RENDERER"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_ROD_FIX"), vec![None]);
             assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
         }
         let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
