@@ -52,6 +52,8 @@ struct App {
     store: ProfileStore,
     /// The settings as last written, so only changes are saved.
     saved_settings: String,
+    /// When the game's graphics file was last looked at (seconds of the egui clock).
+    graphics_polled: f64,
     client: Option<Running>,
     server: Option<Running>,
     show_server_log: bool,
@@ -86,10 +88,23 @@ impl App {
             settings,
             store,
             saved_settings,
+            graphics_polled: f64::NEG_INFINITY,
             client: None,
             server: None,
             show_server_log: false,
             error: None,
+        }
+    }
+
+    /// What the game's Rust Graphics screens saved in `rust-graphics.txt` becomes the launcher's graphics settings (at most twice a second).
+    fn read_back_graphics(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if now - self.graphics_polled < 0.5 {
+            return;
+        }
+        self.graphics_polled = now;
+        if let Ok(layout) = &self.layout {
+            layout.adopt_game_graphics(&mut self.settings);
         }
     }
 
@@ -113,6 +128,7 @@ impl App {
 
     fn play(&mut self, ctx: &egui::Context) {
         let Ok(layout) = &self.layout else { return };
+        layout.adopt_game_graphics(&mut self.settings);
         let server_up = self.server.as_mut().is_some_and(|s| s.is_running());
         let connect = (self.settings.join_local_server && server_up).then(|| format!("localhost:{}", self.settings.server_port));
         let ctx2 = ctx.clone();
@@ -132,6 +148,7 @@ impl App {
     /// Starts the Rust port on a save in its saves folder (`open` is `play:<folder>`).
     fn open_in_rust(&mut self, ctx: &egui::Context, open: &str) {
         let Ok(layout) = &self.layout else { return };
+        layout.adopt_game_graphics(&mut self.settings);
         let ctx2 = ctx.clone();
         let title = format!("Client - Rust port ({})", open.trim_start_matches("play:"));
         let result = layout
@@ -183,6 +200,7 @@ impl eframe::App for App {
         let ctx = &ctx;
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
+        self.read_back_graphics(ctx);
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(6.0);
@@ -306,6 +324,7 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
                 ui.separator();
                 ui.label("Graphics (Rust client)");
+                ui.label("The game edits these too (Options > Video Settings > Rust Graphics...); what it saves comes back here.");
                 ui.horizontal(|ui| {
                     ui.label("Renderer");
                     let before = self.settings.graphics.renderer.clone();
@@ -350,6 +369,24 @@ impl eframe::App for App {
                         })
                         .response
                         .on_hover_text("Not vanilla, but you cannot see it: with the Vulkan renderer the modern tier draws the model parts of mobs, players and block entities from one table of all their textures (descriptor indexing), so parts with different textures share a batch, instead of one batch per texture; every frame is pixel-identical to the baseline tier. Auto uses it wherever the graphics card has descriptor indexing (nearly every card since 2017) and falls back to the baseline otherwise; Baseline never uses it (comparison, debugging); Modern says so on the console when the card cannot. Written to rust-graphics.txt (vk_tier=auto|baseline|modern). Takes effect at the next start.");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Vulkan paths:");
+                    let g = &mut self.settings.graphics;
+                    for (id, label, slot, hint) in [
+                        ("terrain_path", "Terrain", &mut g.terrain_path, "Native: the Vulkan renderer's own terrain pass. Emulated: the game's display lists through the GL emulator (debugging, comparison). The picture is the same. terrain_path in rust-graphics.txt. Takes effect at the next start."),
+                        ("particle_path", "Particles", &mut g.particle_path, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same. particle_path in rust-graphics.txt. Takes effect at the next start."),
+                        ("entity_path", "Entities", &mut g.entity_path, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same. entity_path in rust-graphics.txt. Takes effect at the next start."),
+                    ] {
+                        egui::ComboBox::from_id_salt(id)
+                            .selected_text(format!("{label}: {}", slot.key()))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(slot, game::DrawPath::Native, "Native");
+                                ui.selectable_value(slot, game::DrawPath::Emulated, "Emulated (debug)");
+                            })
+                            .response
+                            .on_hover_text(hint);
+                    }
                 });
                 ui.checkbox(&mut self.settings.graphics.client_relight, "Client relight (lights the dark patches)")
                     .on_hover_text("Not vanilla: vanilla leaves some light values stale after the world is generated (unlit lava lakes and caves, shadows under overhangs, trees that grew after their chunk was sent) until a block change nearby makes the game recompute them. With this on the client recomputes the light of the loaded chunks from the blocks with vanilla's own rule, for drawing only (terrain, mobs, particles); the server and the game's own light are untouched, and levels and shading are vanilla's. Works with every renderer, in servers and single-player. Written to rust-graphics.txt (client_relight=on|off). Takes effect at the next start. Off: the vanilla look.");
@@ -455,7 +492,7 @@ impl eframe::App for App {
                         ui.horizontal(|ui| {
                             ui.label("Fog curve");
                             ui.add(egui::TextEdit::singleline(&mut f.curve).desired_width(260.0))
-                                .on_hover_text("Vulkan renderer only. Points x:y separated by commas: x is the distance from the player as a share of the end of the render distance (0 to 1), y the fog amount (0 none, 1 full thickness). 2 to 16 points, x increasing, straight lines between them; before the first point the amount of the first, after the last that of the last. 0.25:0,1:1 is vanilla's fog; 0.5:0,0.9:0.2,1:1 is thick only near the edge. A graphical editor comes later. fog_curve in rust-graphics.txt. Takes effect at the next start.");
+                                .on_hover_text("Vulkan renderer only. Points x:y separated by commas: x is the distance from the player as a share of the end of the render distance (0 to 1), y the fog amount (0 none, 1 full thickness). 2 to 16 points, x increasing, straight lines between them; before the first point the amount of the first, after the last that of the last. 0.25:0,1:1 is vanilla's fog; 0.5:0,0.9:0.2,1:1 is thick only near the edge. The game has a graphical editor for it: Options > Video Settings > Rust Graphics... > Fog > Edit Fog Curve... (the values come back here). fog_curve in rust-graphics.txt. Takes effect at the next start.");
                             if ui.small_button("Vanilla").on_hover_text("Reset to vanilla's linear fog (0.25:0,1:1).").clicked() {
                                 f.curve = game::FOG_CURVE_DEFAULT.to_string();
                             }

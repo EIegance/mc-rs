@@ -1,0 +1,483 @@
+//! The rows of the in-game Rust graphics screens (slice VK-UI; **not vanilla**, an extension): which option each button edits, how its
+//! text reads, what a click or a slider position sets, and the hover text. No drawing and no game state here: a row reads the options
+//! (`gfx_options::GfxOptions`) and answers with an [`Edit`] the screen hands to `gfx_options::edit_many`.
+
+use crate::gfx_options::{self, GfxOptions};
+
+/// What a row's button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// ON / OFF.
+    Toggle,
+    /// One of these (file value, label) in turn.
+    Choice(&'static [(&'static str, &'static str)]),
+    /// A slider, 0 to 100 per cent.
+    Percent,
+    /// A slider: Game Setting (no `fps_limit` key), 10 to 260 frames per second in steps of 10, Unlimited.
+    Fps,
+    /// A slider: the fog's reach, 25 to 400 per cent in steps of 5.
+    FogScale,
+    /// A slider: the render distance, 2 to 32 chunks.
+    Chunks,
+}
+
+/// One button of a settings screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    /// The key in the options file.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub control: Control,
+    /// Only the Vulkan renderer has it: greyed while OpenGL runs.
+    pub vulkan_only: bool,
+    /// A change applies after the next start (the screen says so).
+    pub restart: bool,
+    /// The hover text.
+    pub hint: &'static str,
+}
+
+/// What a click or a slider sets: a value, or the removal of the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Set(String),
+    Remove,
+}
+
+impl Edit {
+    pub fn value(&self) -> Option<&str> {
+        match self {
+            Edit::Set(v) => Some(v),
+            Edit::Remove => None,
+        }
+    }
+}
+
+/// The notches of the frame rate slider: 0 is Game Setting, 1 to 26 are 10 to 260, 27 is Unlimited.
+pub const FPS_NOTCHES: i32 = 27;
+/// The range of the Fog Scale slider, in per cent, and its step.
+pub const FOG_SCALE_PERCENT: (i32, i32, i32) = (25, 400, 5);
+
+const fn row(key: &'static str, label: &'static str, control: Control, vulkan_only: bool, restart: bool, hint: &'static str) -> Row {
+    Row { key, label, control, vulkan_only, restart, hint }
+}
+
+const AUTO_BASELINE_MODERN: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
+const NATIVE_EMULATED: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
+const FRAME_LIMITERS: &[(&str, &str)] = &[("smooth", "Smooth"), ("vanilla", "Vanilla")];
+const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), ("before_input", "Before Input"), ("after_present", "After Present")];
+const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
+const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
+const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
+
+/// Renderer: the renderer and the Vulkan paths.
+pub const RENDERER: &[Row] = &[
+    row("renderer", "Renderer", Control::Choice(RENDERERS), false, true, "OpenGL is the original-exact renderer. Vulkan is the performance renderer; it needs a graphics card with Vulkan 1.2, otherwise the game says why in its log and starts OpenGL."),
+    row("vk_tier", "Vulkan Tier", Control::Choice(AUTO_BASELINE_MODERN), true, true, "Auto uses the modern paths (bindless entity textures) where the card has descriptor indexing. Baseline never does (for comparison). Modern insists and says so when the card cannot. The picture is the same."),
+    row("terrain_path", "Terrain", Control::Choice(NATIVE_EMULATED), true, true, "Native: the Vulkan renderer's own terrain pass. Emulated: the game's display lists through the GL emulator (debugging, comparison). The picture is the same."),
+    row("particle_path", "Particles", Control::Choice(NATIVE_EMULATED), true, true, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same."),
+    row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, true, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
+    row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
+];
+
+/// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
+pub const PERFORMANCE: &[Row] = &[
+    row("particle_culling", "Particle Culling", Control::Toggle, false, false, "Particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles."),
+    row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),
+    row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, true, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
+    row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, true, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
+];
+
+/// The particle amounts: ten groups and two switches.
+pub const PARTICLES: &[Row] = &[
+    row("particle_amount_block_break", "Block Break", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_explosion", "Explosion", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_smoke", "Smoke", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_water", "Water and Rain", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_potion", "Potion Swirl", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_crit", "Crit", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_portal", "Portal", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_redstone", "Redstone Dust", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_flame", "Flame and Lava", Control::Percent, false, false, PARTICLE_HINT),
+    row("particle_amount_other", "Other", Control::Percent, false, false, PARTICLE_HINT),
+    row("potion_particles", "Potion Swirls", Control::Toggle, false, false, "Off drops the swirls of mobs and witches that have a potion effect."),
+    row("far_block_particles", "Far Block Chips", Control::Toggle, false, false, "Off drops the block-break chips farther than 8 blocks from the camera."),
+];
+
+const PARTICLE_HINT: &str = "The share of this group's particles that are kept (100% is vanilla). A dropped particle is still made, so the game's random numbers stay vanilla's; it is only not drawn.";
+
+/// Details: what to leave out of the picture.
+pub const DETAILS: &[Row] = &[
+    row("sky", "Sky", Control::Toggle, false, false, "Off: no sky planes, no dark disc at the horizon, no sunrise glow (the fog colour fills the background)."),
+    row("stars", "Stars", Control::Toggle, false, false, "Off: the stars are not drawn."),
+    row("sun_moon", "Sun and Moon", Control::Toggle, false, false, "Off: the sun and the moon are not drawn."),
+    row("clouds", "Clouds", Control::Toggle, false, false, "Off: the clouds are not drawn (whatever the Clouds option of Video Settings says)."),
+    row("animated_textures", "Animated Textures", Control::Toggle, false, false, "Off: water, lava, fire, the portal, the compass and the clock keep their first frame."),
+    row("name_tags", "Name Tags", Control::Toggle, false, false, "Off: no name tags above players and named mobs."),
+    row("beacon_beam", "Beacon Beams", Control::Toggle, false, false, "Off: the beam above a beacon is not drawn."),
+    row("fps_overlay", "FPS Counter", Control::Toggle, false, false, "A small frame-rate counter at the top left (not in vanilla)."),
+    row("fog_scale", "Fog Scale", Control::FogScale, false, false, "Where the fog over the render distance starts and ends, as a share of the game's own (100% is vanilla). Below 100% the world fades out nearer. The fog in water, lava and under Blindness is not changed."),
+    row("rod_fix", "Fishing Line Fix", Control::Toggle, false, false, "The fishing line leaves the tip of the rod as it is drawn (first and third person, any FOV, sneaking, riding) instead of vanilla's approximate place. Off is exactly the original."),
+];
+
+/// Lighting.
+pub const LIGHTING: &[Row] = &[row(
+    "client_relight",
+    "Client Relight",
+    Control::Toggle,
+    false,
+    true,
+    "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
+)];
+
+/// Fog: the mode and the preset start (the curve has its own editor).
+pub const FOG: &[Row] = &[
+    row("fog_mode", "Fog Mode", Control::Choice(FOG_MODES), false, false, "Vanilla: the original's fog. Preset: OptiFine's Fog Start. Custom Curve: your own curve (Edit Fog Curve), drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in this mode."),
+    row("fog_start", "Fog Start", Control::Choice(FOG_STARTS), false, false, "Preset mode: where the fog begins as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest). Off draws no fog over the render distance."),
+];
+
+/// Render distance (Vulkan).
+pub const RENDER_DISTANCE: &[Row] = &[row(
+    "render_distance",
+    "Render Distance",
+    Control::Chunks,
+    true,
+    false,
+    "Any number of chunks from 2 to 32, instead of Far / Normal / Short / Tiny. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.",
+)];
+
+/// Every row of every screen.
+#[cfg(test)]
+pub fn all_rows() -> impl Iterator<Item = &'static Row> {
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, RENDER_DISTANCE].into_iter().flatten()
+}
+
+fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
+    choices.iter().find(|(v, _)| *v == value).map(|(_, l)| *l)
+}
+
+fn on(value: &str) -> bool {
+    value == "on"
+}
+
+impl Row {
+    /// Whether the button can be used: a Vulkan-only row waits for the Vulkan renderer to run, the renderer row for a build that has it.
+    pub fn enabled(&self, vulkan_running: bool, vulkan_built: bool) -> bool {
+        if self.key == "renderer" {
+            return vulkan_built;
+        }
+        !self.vulkan_only || vulkan_running
+    }
+
+    /// The row's value in the file's own words.
+    pub fn value(&self, o: &GfxOptions) -> Option<String> {
+        gfx_options::entry(o, self.key)
+    }
+
+    /// The notch of a frame rate value: 0 Game Setting, 1 to 26 for 10 to 260, 27 Unlimited.
+    pub fn fps_notch(value: Option<&str>) -> i32 {
+        match value {
+            None => 0,
+            Some("unlimited") => FPS_NOTCHES,
+            Some(v) => (v.parse::<i32>().unwrap_or(10).clamp(10, 260) + 5) / 10,
+        }
+    }
+
+    /// The button text: `Label: Value`. `preset_chunks` is the render distance the game's own option stands for (shown while the file has none).
+    pub fn text(&self, o: &GfxOptions, preset_chunks: i32) -> String {
+        let value = self.value(o);
+        let shown = match self.control {
+            Control::Toggle => if value.as_deref().is_some_and(on) { "ON" } else { "OFF" }.to_string(),
+            Control::Choice(choices) => value.as_deref().map(|v| choice_label(choices, v).unwrap_or("?").to_string()).unwrap_or_default(),
+            Control::Percent => format!("{}%", value.as_deref().unwrap_or("100")),
+            Control::Fps => match Row::fps_notch(value.as_deref()) {
+                0 => "Game Setting".to_string(),
+                FPS_NOTCHES => "Unlimited".to_string(),
+                n => (n * 10).to_string(),
+            },
+            Control::FogScale => format!("{}%", self.fog_scale_percent(value.as_deref())),
+            Control::Chunks => format!("{} chunks", value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(preset_chunks)),
+        };
+        format!("{}: {shown}", self.label)
+    }
+
+    fn fog_scale_percent(&self, value: Option<&str>) -> i32 {
+        let (lo, hi, step) = FOG_SCALE_PERCENT;
+        let pct = (value.and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * 100.0).round() as i32;
+        ((pct.clamp(lo, hi) - lo + step / 2) / step * step + lo).min(hi)
+    }
+
+    pub fn is_slider(&self) -> bool {
+        matches!(self.control, Control::Percent | Control::Fps | Control::FogScale | Control::Chunks)
+    }
+
+    /// The knob position (0 to 1) of a slider row. `preset_chunks`: see [`Row::text`].
+    pub fn slider_pos(&self, o: &GfxOptions, preset_chunks: i32) -> f32 {
+        let value = self.value(o);
+        match self.control {
+            Control::Percent => value.as_deref().and_then(|v| v.parse::<f32>().ok()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0,
+            Control::Fps => Row::fps_notch(value.as_deref()) as f32 / FPS_NOTCHES as f32,
+            Control::FogScale => {
+                let (lo, hi, _) = FOG_SCALE_PERCENT;
+                (self.fog_scale_percent(value.as_deref()) - lo) as f32 / (hi - lo) as f32
+            }
+            Control::Chunks => {
+                let (lo, hi) = gfx_options::RENDER_DISTANCE_RANGE;
+                let n = value.as_deref().and_then(|v| v.parse::<i32>().ok()).unwrap_or(preset_chunks);
+                (n.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
+            }
+            Control::Toggle | Control::Choice(_) => 0.0,
+        }
+    }
+
+    /// What the knob at `pos` (0 to 1) sets, for a slider row.
+    pub fn slider_edit(&self, pos: f32) -> Option<Edit> {
+        let pos = pos.clamp(0.0, 1.0);
+        Some(match self.control {
+            Control::Percent => Edit::Set(((pos * 100.0).round() as i32).to_string()),
+            Control::Fps => match (pos * FPS_NOTCHES as f32).round() as i32 {
+                0 => Edit::Remove,
+                FPS_NOTCHES => Edit::Set("unlimited".to_string()),
+                n => Edit::Set((n * 10).to_string()),
+            },
+            Control::FogScale => {
+                let (lo, hi, step) = FOG_SCALE_PERCENT;
+                let pct = lo + ((pos * (hi - lo) as f32) / step as f32).round() as i32 * step;
+                Edit::Set(gfx_options::fog_scale_text(pct.min(hi) as f32 / 100.0))
+            }
+            Control::Chunks => {
+                let (lo, hi) = gfx_options::RENDER_DISTANCE_RANGE;
+                Edit::Set((lo + (pos * (hi - lo) as f32).round() as i32).to_string())
+            }
+            Control::Toggle | Control::Choice(_) => return None,
+        })
+    }
+
+    /// What a click on a toggle or choice button sets: the other state, or the next choice (the first after the last). The renderer skips Vulkan
+    /// in a build that does not have it.
+    pub fn click(&self, o: &GfxOptions, vulkan_built: bool) -> Option<Edit> {
+        let value = self.value(o);
+        match self.control {
+            Control::Toggle => Some(Edit::Set(if value.as_deref().is_some_and(on) { "off" } else { "on" }.to_string())),
+            Control::Choice(choices) => {
+                let at = choices.iter().position(|(v, _)| Some(*v) == value.as_deref()).unwrap_or(0);
+                let mut next = (at + 1) % choices.len();
+                if self.key == "renderer" && !vulkan_built && choices[next].0 == "vulkan" {
+                    next = 0;
+                }
+                Some(Edit::Set(choices[next].0.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The hover text: the row's, and what is true of it now.
+    pub fn tooltip(&self, vulkan_running: bool, vulkan_built: bool) -> String {
+        let mut t = self.hint.to_string();
+        if self.key == "renderer" && !vulkan_built {
+            t.push_str("\n\u{a7}cThis build has no Vulkan renderer.");
+        } else if self.vulkan_only && !vulkan_running {
+            t.push_str("\n\u{a7}cNeeds the Vulkan renderer; the OpenGL renderer is running.");
+        }
+        if self.restart {
+            t.push_str("\n\u{a7}eTakes effect after the next start of the game.");
+        }
+        t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx_options::{entries, file_order, parse_file, resolve, Store};
+
+    fn opts(file: &str) -> GfxOptions {
+        let mut w = Vec::new();
+        resolve(&parse_file(file, &mut w), &|_| None, &mut w)
+    }
+
+    fn row(rows: &'static [Row], key: &str) -> &'static Row {
+        rows.iter().find(|r| r.key == key).unwrap()
+    }
+
+    #[test]
+    fn every_row_edits_a_key_the_file_lists_and_no_key_twice() {
+        let order = file_order();
+        let mut seen = std::collections::HashSet::new();
+        for r in all_rows() {
+            assert!(order.iter().any(|k| k == r.key), "{} is not in the file order", r.key);
+            assert!(seen.insert(r.key), "{} twice", r.key);
+            assert!(!r.hint.is_empty() && !r.label.is_empty());
+        }
+        // (the keys without a row: fog_curve has the editor; everything else of the file has a button)
+        let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
+        assert_eq!(missing, ["fog_curve"], "keys without a button");
+    }
+
+    #[test]
+    fn every_row_has_a_value_in_the_default_options() {
+        let o = GfxOptions::default();
+        for r in all_rows() {
+            // (fps_limit and render_distance are absent by default: the game's own options decide)
+            if r.key != "fps_limit" && r.key != "render_distance" {
+                assert!(r.value(&o).is_some(), "{}", r.key);
+            }
+            assert!(r.text(&o, 16).starts_with(&format!("{}: ", r.label)));
+        }
+    }
+
+    #[test]
+    fn a_toggle_reads_on_and_off_and_clicks_to_the_other() {
+        let r = row(PERFORMANCE, "particle_culling");
+        let o = GfxOptions::default();
+        assert_eq!(r.text(&o, 16), "Particle Culling: ON");
+        assert_eq!(r.click(&o, true), Some(Edit::Set("off".into())));
+        let off = opts("particle_culling=off");
+        assert_eq!(r.text(&off, 16), "Particle Culling: OFF");
+        assert_eq!(r.click(&off, true), Some(Edit::Set("on".into())));
+    }
+
+    #[test]
+    fn a_choice_cycles_through_its_values_and_back() {
+        let r = row(FOG, "fog_start");
+        let mut file = String::new();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let o = opts(&file);
+            seen.push(r.text(&o, 16));
+            let Some(Edit::Set(v)) = r.click(&o, true) else { panic!() };
+            file = format!("fog_start={v}");
+        }
+        assert_eq!(seen, ["Fog Start: 0.8", "Fog Start: 0.6", "Fog Start: 0.4", "Fog Start: 0.2", "Fog Start: Off"]);
+        assert_eq!(opts(&file).fog.start.key(), "0.8", "the fifth click is back at the first");
+        let mode = row(FOG, "fog_mode");
+        assert_eq!(mode.text(&opts("fog_mode=curve"), 16), "Fog Mode: Custom Curve");
+    }
+
+    #[test]
+    fn the_renderer_row_skips_vulkan_in_a_build_without_it() {
+        let r = row(RENDERER, "renderer");
+        let o = GfxOptions::default();
+        assert_eq!(r.text(&o, 16), "Renderer: OpenGL");
+        assert_eq!(r.click(&o, true), Some(Edit::Set("vulkan".into())));
+        assert_eq!(r.click(&o, false), Some(Edit::Set("gl".into())));
+        assert!(!r.enabled(false, false) && r.enabled(false, true));
+    }
+
+    #[test]
+    fn vulkan_only_rows_wait_for_the_vulkan_renderer() {
+        let tier = row(RENDERER, "vk_tier");
+        assert!(!tier.enabled(false, true) && tier.enabled(true, true));
+        let culling = row(PERFORMANCE, "particle_culling");
+        assert!(culling.enabled(false, false));
+        assert!(tier.tooltip(false, true).contains("Needs the Vulkan renderer"));
+        assert!(!tier.tooltip(true, true).contains("Needs the Vulkan renderer"));
+        assert!(tier.tooltip(true, true).contains("next start"));
+        assert!(!culling.tooltip(false, false).contains("next start"));
+        assert!(row(RENDERER, "renderer").tooltip(false, false).contains("no Vulkan"));
+    }
+
+    #[test]
+    fn the_frame_rate_slider_has_game_setting_10_to_260_and_unlimited() {
+        let r = row(PERFORMANCE, "fps_limit");
+        let o = GfxOptions::default();
+        assert_eq!(r.text(&o, 16), "Max FPS: Game Setting");
+        assert_eq!(r.slider_pos(&o, 16), 0.0);
+        assert_eq!(r.slider_edit(0.0), Some(Edit::Remove));
+        assert_eq!(r.slider_edit(1.0), Some(Edit::Set("unlimited".into())));
+        assert_eq!(r.slider_edit(1.0 / 27.0), Some(Edit::Set("10".into())));
+        assert_eq!(r.slider_edit(26.0 / 27.0), Some(Edit::Set("260".into())));
+        for n in 0..=FPS_NOTCHES {
+            let pos = n as f32 / FPS_NOTCHES as f32;
+            let edit = r.slider_edit(pos).unwrap();
+            let file = edit.value().map(|v| format!("fps_limit={v}")).unwrap_or_default();
+            let back = opts(&file);
+            assert_eq!(r.slider_pos(&back, 16), pos, "notch {n}");
+        }
+        assert_eq!(r.text(&opts("fps_limit=144"), 16), "Max FPS: 140", "a value off the notches shows the nearest");
+        assert_eq!(r.text(&opts("fps_limit=unlimited"), 16), "Max FPS: Unlimited");
+        assert_eq!(r.text(&opts("fps_limit=60"), 16), "Max FPS: 60");
+    }
+
+    #[test]
+    fn the_percent_sliders_run_from_0_to_100() {
+        let r = row(PARTICLES, "particle_amount_smoke");
+        assert_eq!(r.text(&GfxOptions::default(), 16), "Smoke: 100%");
+        assert_eq!(r.slider_edit(0.0), Some(Edit::Set("0".into())));
+        assert_eq!(r.slider_edit(0.5), Some(Edit::Set("50".into())));
+        assert_eq!(r.slider_edit(1.0), Some(Edit::Set("100".into())));
+        assert_eq!(r.slider_edit(7.0), Some(Edit::Set("100".into())), "limited");
+        let o = opts("particle_amount_smoke=35");
+        assert_eq!(r.text(&o, 16), "Smoke: 35%");
+        assert_eq!(r.slider_pos(&o, 16), 0.35);
+    }
+
+    #[test]
+    fn the_fog_scale_slider_runs_from_25_to_400_in_steps_of_5() {
+        let r = row(DETAILS, "fog_scale");
+        assert_eq!(r.text(&GfxOptions::default(), 16), "Fog Scale: 100%");
+        assert_eq!(r.slider_edit(0.0), Some(Edit::Set("0.25".into())));
+        assert_eq!(r.slider_edit(1.0), Some(Edit::Set("4".into())));
+        for pct in (25..=400).step_by(5) {
+            let pos = (pct - 25) as f32 / 375.0;
+            let Some(Edit::Set(v)) = r.slider_edit(pos) else { panic!() };
+            assert_eq!(v, gfx_options::fog_scale_text(pct as f32 / 100.0), "{pct}");
+            let o = opts(&format!("fog_scale={v}"));
+            assert_eq!(r.text(&o, 16), format!("Fog Scale: {pct}%"));
+            assert!((r.slider_pos(&o, 16) - pos).abs() < 1e-4, "{pct}");
+        }
+        assert_eq!(r.slider_edit(0.2), Some(Edit::Set("1".into())), "100%: the text vanilla's 1.0 reads as");
+    }
+
+    #[test]
+    fn the_render_distance_slider_runs_from_2_to_32_chunks_and_shows_the_preset_without_a_value() {
+        let r = row(RENDER_DISTANCE, "render_distance");
+        let o = GfxOptions::default();
+        assert_eq!(r.text(&o, 8), "Render Distance: 8 chunks");
+        assert_eq!(r.slider_edit(0.0), Some(Edit::Set("2".into())));
+        assert_eq!(r.slider_edit(1.0), Some(Edit::Set("32".into())));
+        assert_eq!(r.slider_edit(0.2), Some(Edit::Set("8".into())));
+        let o = opts("render_distance=20");
+        assert_eq!(r.text(&o, 8), "Render Distance: 20 chunks");
+        assert!((r.slider_pos(&o, 8) - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_click_on_every_row_changes_the_options_in_the_store() {
+        // the bindings end to end: a row's edit goes into the file map and the options the map gives show it
+        let mut store = Store::new(Default::default(), None);
+        let o = GfxOptions::default();
+        for r in all_rows() {
+            // (the renderer: a build without Vulkan resolves "vulkan" to "gl"; its click is tested above)
+            if r.is_slider() || r.key == "renderer" {
+                continue;
+            }
+            let edit = r.click(&o, true).unwrap();
+            assert!(store.set(r.key, edit.value()), "{}", r.key);
+            let now = store.effective_with(&|_| None, false);
+            let after = entries(&now).into_iter().find(|(k, _)| k == r.key).map(|(_, v)| v);
+            assert_eq!(after.as_deref(), edit.value(), "{}", r.key);
+            assert_ne!(r.text(&now, 16), r.text(&o, 16), "{}", r.key);
+        }
+        let sky = store.effective_with(&|_| None, false);
+        assert!(!sky.details.flags[0], "sky is off");
+        assert!(store.dirty());
+    }
+
+    #[test]
+    fn the_sliders_end_to_end_set_the_options() {
+        let mut store = Store::new(Default::default(), None);
+        for (rows, key, pos) in [(PARTICLES, "particle_amount_crit", 0.4), (RENDER_DISTANCE, "render_distance", 0.5), (PERFORMANCE, "fps_limit", 6.0 / 27.0), (DETAILS, "fog_scale", 0.2)] {
+            let r = row(rows, key);
+            let edit = r.slider_edit(pos).unwrap();
+            store.set(key, edit.value());
+        }
+        let o = store.effective_with(&|_| None, false);
+        assert_eq!(o.particles.amounts[5], 40);
+        assert_eq!(o.render_distance, Some(17));
+        assert_eq!(o.fps_limit.and_then(|l| l.target()), Some(60));
+        assert_eq!(o.details.fog_scale, 1.0);
+        // fps_limit back to Game Setting removes the key again
+        store.set("fps_limit", row(PERFORMANCE, "fps_limit").slider_edit(0.0).unwrap().value());
+        assert_eq!(store.effective_with(&|_| None, false).fps_limit, None);
+    }
+}

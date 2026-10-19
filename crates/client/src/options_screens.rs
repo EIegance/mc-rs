@@ -131,6 +131,15 @@ impl VideoOptionsScreen {
     pub fn new() -> Self {
         Self { base: Base::default(), title: "Video Settings".into() }
     }
+
+    /// The id of the "Rust Graphics..." button (VK-UI: the entry to the Rust client's own graphics screens, `gfx_screens.rs`).
+    const RUST_GRAPHICS: i32 = 300;
+
+    /// Where the button sits: left edge and width, to the right of Done (which is 200 wide and centred), 4 pixels from the screen's edge at most.
+    fn rust_graphics_button(width: i32) -> (i32, i32) {
+        let x = width / 2 + 104;
+        (x, (width - x - 4).clamp(40, 100))
+    }
 }
 
 impl Screen for VideoOptionsScreen {
@@ -143,6 +152,10 @@ impl Screen for VideoOptionsScreen {
             let i = i as i32;
             self.base.buttons.push(option_widget(ctx, o, width / 2 - 155 + i % 2 * 160, height / 7 + 24 * (i >> 1)));
         }
+        // the one new entry (VK-UI, not vanilla): right of Done, so every vanilla button stays where it is
+        let (x, w) = Self::rust_graphics_button(width);
+        let label = if w < 96 { "Rust..." } else { "Rust Graphics..." };
+        self.base.buttons.push(Button::sized(Self::RUST_GRAPHICS, x, height / 6 + 168, w, 20, label));
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
@@ -159,6 +172,10 @@ impl Screen for VideoOptionsScreen {
                 ctx.options.save();
                 return Action::Back;
             }
+            if id == Self::RUST_GRAPHICS {
+                ctx.options.save();
+                return Action::Open(Box::new(crate::gfx_screens::RustGraphicsScreen::new(crate::gfx_screens::Page::Hub)));
+            }
             if ctx.options.gui_scale != scale {
                 return Action::Reinit; // init again with the new scaled size
             }
@@ -168,6 +185,17 @@ impl Screen for VideoOptionsScreen {
 
     fn mouse_released(&mut self, _ctx: &mut Ctx, _x: i32, _y: i32, button: i32) {
         self.base.released(button);
+    }
+
+    /// `screen:rust` (`MC_MENU_DO`, scripted runs): a click on "Rust Graphics..." (VK-UI).
+    fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
+        if !what.eq_ignore_ascii_case("rust") {
+            eprintln!("[client] screen:{what}: Video Settings has only the step `rust`");
+            return Some(Action::None);
+        }
+        let b = self.base.button(Self::RUST_GRAPHICS);
+        let (x, y) = (b.x + 1, b.y + 1);
+        Some(self.mouse_clicked(ctx, x, y, 0))
     }
 }
 

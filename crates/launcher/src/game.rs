@@ -98,6 +98,29 @@ impl Layout {
         self.root.join("run").join(format!("{}-{}", side.name(), build.dir_name()))
     }
 
+    /// The graphics options file of the Rust client.
+    pub fn graphics_file(&self) -> PathBuf {
+        self.game_dir(Build::Rust, Side::Client).join(GRAPHICS_FILE)
+    }
+
+    /// The game's Rust Graphics screens (VK-UI) write `rust-graphics.txt` under a header of their own ([`GAME_MARKER`]). When the file has it, its
+    /// values become the launcher's graphics settings and the file is written again under the launcher's header (so the next look finds nothing new,
+    /// and a launcher edit made after this is not undone). True when the settings changed.
+    pub fn adopt_game_graphics(&self, settings: &mut Settings) -> bool {
+        let path = self.graphics_file();
+        let Ok(text) = std::fs::read_to_string(&path) else { return false };
+        if !text.starts_with(GAME_MARKER) {
+            return false;
+        }
+        let adopted = GraphicsSettings::from_file_text(&text);
+        let changed = adopted != settings.graphics;
+        settings.graphics = adopted;
+        if let Err(e) = std::fs::write(&path, settings.graphics.file_text()) {
+            eprintln!("{}: {e}", path.display());
+        }
+        changed
+    }
+
     /// The launcher's data folder: settings, profiles, texture packs and the game folders.
     pub fn run_dir(&self) -> PathBuf {
         self.root.join("run")
@@ -461,6 +484,10 @@ pub struct Settings {
 /// The graphics options file the launcher writes into the Rust client's game folder, and passes as `--graphics`.
 pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
 
+/// The first line of a `rust-graphics.txt` the game wrote (its in-game Rust Graphics screens, VK-UI; the client's `gfx_options::GAME_MARKER`).
+/// The launcher takes the values of such a file over ([`Layout::adopt_game_graphics`]) and writes its own header back.
+pub const GAME_MARKER: &str = "# written by the game";
+
 /// The Rust client's graphics options (decision D6 of `docs/CLIENT_PERF_VULKAN.md`). Nested in [`Settings`] with serde defaults, so a
 /// `launcher.json` from before loads with the defaults. The in-game sub-screen will edit the same file later.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -494,6 +521,12 @@ pub struct GraphicsSettings {
     /// `vk_tier` (M0, Vulkan renderer): `auto` uses the modern paths (bindless entity textures: model parts with different textures share a batch) where the
     /// graphics card has descriptor indexing; `baseline` never; `modern` insists (and says so when the card cannot).
     pub vk_tier: VkTier,
+    /// `terrain_path` (VK7b, Vulkan renderer): the native terrain pass, or the game's display lists through the GL emulator (debugging, comparison).
+    pub terrain_path: DrawPath,
+    /// `particle_path` (VK7b, Vulkan renderer): instanced billboards, or the emulator's immediate mode.
+    pub particle_path: DrawPath,
+    /// `entity_path` (N1, Vulkan renderer): instanced model parts, or one display list per part through the emulator.
+    pub entity_path: DrawPath,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -669,6 +702,24 @@ impl VkTier {
     }
 }
 
+/// The `terrain_path` / `particle_path` / `entity_path` choices (the client's `gfx_options::DrawPath`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawPath {
+    #[default]
+    Native,
+    Emulated,
+}
+
+impl DrawPath {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Emulated => "emulated",
+        }
+    }
+}
+
 /// The `limiter_point` choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -704,8 +755,21 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 10] =
-    ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "vk_tier"];
+pub const GRAPHICS_KEYS: [&str; 13] = [
+    "renderer",
+    "particle_culling",
+    "client_relight",
+    "rod_fix",
+    "fps_limit",
+    "frame_limiter",
+    "limiter_point",
+    "gpu_culling",
+    "render_distance",
+    "vk_tier",
+    "terrain_path",
+    "particle_path",
+    "entity_path",
+];
 
 /// The Vulkan renderer's render distance in chunks (`render_distance`, VK-RD): the accepted range (the client's `gfx_options::RENDER_DISTANCE_RANGE`)
 /// and the default, 12 (modern Minecraft's).
@@ -756,6 +820,9 @@ impl Default for GraphicsSettings {
             gpu_culling: GPU_CULLING_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             vk_tier: VkTier::default(),
+            terrain_path: DrawPath::default(),
+            particle_path: DrawPath::default(),
+            entity_path: DrawPath::default(),
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
@@ -783,12 +850,104 @@ impl GraphicsSettings {
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         v.push(("vk_tier", self.vk_tier.key().to_string()));
+        v.push(("terrain_path", self.terrain_path.key().to_string()));
+        v.push(("particle_path", self.particle_path.key().to_string()));
+        v.push(("entity_path", self.entity_path.key().to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v
+    }
+
+    /// The options a `rust-graphics.txt` holds (the game writes one from its Rust Graphics screens, VK-UI): every key of the file in its own words,
+    /// a key that is missing or has a value the launcher does not know takes the launcher's default. The rules are the client's: `on` / `off` (and
+    /// `true`, `1`, `yes` ...), `fps_limit` is a number or `unlimited` (limited to the slider's 10 to 260 in steps of 10), `render_distance` 2 to 32,
+    /// the amounts 0 to 100 (a `%` is fine), `fog_scale` a factor from 0.25 to 4, `fog_curve` only a valid curve.
+    pub fn from_file_text(text: &str) -> GraphicsSettings {
+        let mut map = std::collections::HashMap::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let get = |key: &str| map.get(key).map(String::as_str);
+        let flag = |key: &str| {
+            get(key).and_then(|v| match v.to_ascii_lowercase().as_str() {
+                "on" | "true" | "1" | "yes" => Some(true),
+                "off" | "false" | "0" | "no" => Some(false),
+                _ => None,
+            })
+        };
+        let mut g = GraphicsSettings::default();
+        if let Some(r) = get("renderer").map(|v| v.to_ascii_lowercase()).and_then(|v| GRAPHICS_RENDERERS.into_iter().find(|r| *r == v)) {
+            g.renderer = r.to_string();
+        }
+        // (the default of rod_fix follows the renderer chosen above)
+        g.rod_fix = flag("rod_fix").unwrap_or_else(|| rod_fix_default(&g.renderer));
+        g.particle_culling = flag("particle_culling").unwrap_or(g.particle_culling);
+        g.client_relight = flag("client_relight").unwrap_or(g.client_relight);
+        g.fps_limit = get("fps_limit").and_then(|v| match v.to_ascii_lowercase().as_str() {
+            "unlimited" | "off" | "none" | "0" => Some(0),
+            n => n.parse::<u32>().ok().map(|n| n.clamp(*FPS_LIMIT_RANGE.start(), *FPS_LIMIT_RANGE.end())),
+        });
+        let choice = |key: &str, options: &[&'static str]| get(key).map(|v| v.to_ascii_lowercase()).and_then(|v| options.iter().position(|o| *o == v));
+        if let Some(i) = choice("frame_limiter", &["smooth", "vanilla"]) {
+            g.frame_limiter = [FrameLimiter::Smooth, FrameLimiter::Vanilla][i];
+        }
+        if let Some(i) = choice("limiter_point", &["before_present", "before_input", "after_present"]) {
+            g.limiter_point = [LimiterPoint::BeforePresent, LimiterPoint::BeforeInput, LimiterPoint::AfterPresent][i];
+        }
+        g.gpu_culling = flag("gpu_culling").unwrap_or(g.gpu_culling);
+        if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
+            g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
+        }
+        if let Some(i) = choice("vk_tier", &["auto", "baseline", "modern"]) {
+            g.vk_tier = [VkTier::Auto, VkTier::Baseline, VkTier::Modern][i];
+        }
+        for (key, slot) in [("terrain_path", &mut g.terrain_path), ("particle_path", &mut g.particle_path), ("entity_path", &mut g.entity_path)] {
+            if let Some(i) = choice(key, &["native", "emulated"]) {
+                *slot = [DrawPath::Native, DrawPath::Emulated][i];
+            }
+        }
+        for ((key, _), slot) in PARTICLE_AMOUNTS.iter().zip(g.particle_amounts.iter_mut()) {
+            if let Some(p) = get(key).and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
+                *slot = p;
+            }
+        }
+        g.potion_particles = flag("potion_particles").unwrap_or(g.potion_particles);
+        g.far_block_particles = flag("far_block_particles").unwrap_or(g.far_block_particles);
+        if let Some(x) = get("fog_scale").and_then(|v| v.parse::<f32>().ok()).filter(|x| x.is_finite()) {
+            g.details.fog_scale_percent = ((x * 100.0).round() as i64).clamp(i64::from(*FOG_SCALE_PERCENT_RANGE.start()), i64::from(*FOG_SCALE_PERCENT_RANGE.end())) as u32;
+        }
+        let d = &mut g.details;
+        for (key, slot) in [
+            ("sky", &mut d.sky),
+            ("stars", &mut d.stars),
+            ("sun_moon", &mut d.sun_moon),
+            ("clouds", &mut d.clouds),
+            ("animated_textures", &mut d.animated_textures),
+            ("name_tags", &mut d.name_tags),
+            ("beacon_beam", &mut d.beacon_beam),
+            ("fps_overlay", &mut d.fps_overlay),
+        ] {
+            *slot = flag(key).unwrap_or(*slot);
+        }
+        if let Some(m) = get("fog_mode").map(|v| v.to_ascii_lowercase()).and_then(|v| FOG_MODES.iter().find(|(k, _)| *k == v)) {
+            g.fog.mode = m.0.to_string();
+        }
+        if let Some(st) = get("fog_start").map(|v| v.to_ascii_lowercase()).and_then(|v| FOG_STARTS.iter().find(|(k, _)| *k == v)) {
+            g.fog.start = st.0.to_string();
+        }
+        if let Some(c) = get("fog_curve").filter(|c| fog_curve_error(c).is_none()) {
+            g.fog.curve = c.to_string();
+        }
+        g
     }
 
     /// The text of `rust-graphics.txt`.
@@ -968,7 +1127,7 @@ mod tests {
 
     /// A throwaway project folder holding the few files the command lines look for: the jars, the version JSON and a
     /// stand-in `mc-client.exe` (the command is only built, never run). Lets the tests run without the game files.
-    fn scratch_layout(tag: &str) -> Layout {
+    pub(super) fn scratch_layout(tag: &str) -> Layout {
         let root = std::env::temp_dir().join(format!("mc-launcher-{tag}-{}", std::process::id()));
         let game = root.join("vendor-private").join("1.6.4");
         std::fs::create_dir_all(&game).unwrap();
@@ -1269,7 +1428,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
@@ -1551,3 +1710,7 @@ mod tests {
         panic!("server did not stop after `stop`");
     }
 }
+
+#[cfg(test)]
+#[path = "game_graphics_tests.rs"]
+mod graphics_readback_tests;

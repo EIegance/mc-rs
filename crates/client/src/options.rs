@@ -445,6 +445,8 @@ impl GameOptions {
         if let Err(e) = std::fs::write(&self.file, cp1252_encode(&s)) {
             eprintln!("[client] Failed to save options: {e}");
         }
+        // (VK-UI: the Rust graphics file when the in-game screens or the render distance slider changed it)
+        crate::gfx_options::save_if_dirty();
     }
 
     /// `set(option, float)` (sound and chat side effects are not ported).

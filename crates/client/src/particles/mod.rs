@@ -171,6 +171,8 @@ pub struct ParticleManager {
     pub emit_boxes: std::collections::HashMap<i32, (f64, f64, f64, f32, f32)>,
     /// VK-P: `particle_amount_<group>`, `potion_particles`, `far_block_particles` as the client started (a snapshot).
     pub opts: crate::gfx_options::ParticleOptions,
+    /// VK-UI: the `gfx_options::epoch` `opts` was read at (the in-game screens change the amounts; the manager looks again when it moved).
+    opts_epoch: u64,
     /// VK-P: the keep / drop draws of the amounts. Its own Random: the world's and the particles' streams are vanilla's whatever it does.
     keep_rnd: JavaRandom,
     /// VK12: where the particles are drawn (the GL tesselator path unless the renderer installs another).
@@ -213,6 +215,7 @@ impl ParticleManager {
             starters: Vec::new(),
             emit_boxes: std::collections::HashMap::new(),
             opts: crate::gfx_options::particle_options(),
+            opts_epoch: crate::gfx_options::epoch(),
             keep_rnd: JavaRandom::new(seed ^ 0x6B65_6570),
             sink: sink::default_sink(),
             light_epoch: 0,
@@ -291,6 +294,11 @@ impl ParticleManager {
     /// from a tick) are ticked in the same pass when they land in the layer that is running, as the list grows.
     pub fn tick(&mut self, world: &mut World, player: Option<PlayerView>) {
         self.light_epoch = self.light_epoch.wrapping_add(1);
+        let epoch = crate::gfx_options::epoch();
+        if epoch != self.opts_epoch {
+            self.opts_epoch = epoch;
+            self.opts = crate::gfx_options::particle_options();
+        }
         self.tick_starters();
         for l in 0..4 {
             let mut i = 0;
