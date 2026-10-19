@@ -24,6 +24,7 @@ use crate::atlas::Atlas;
 use crate::block_renderer::ViewBound;
 use crate::mesh_queue::{Key, MeshQueue};
 use crate::render_world::{self, Colormaps, CompiledChunk};
+use crate::terrain_sink::SectionPreparer;
 use mc_core::chunk::{Chunk, Section};
 use mc_core::perf::pool::Pool;
 use mc_core::pos_hash::ChunkMap;
@@ -37,6 +38,8 @@ pub struct MeshEnv {
     pub fancy: bool,
     pub ao: i32,
     pub has_sky: bool,
+    /// The sink's converter (the native terrain's compact vertices), run on the worker that made the mesh.
+    pub preparer: Option<Arc<dyn SectionPreparer>>,
 }
 
 impl MeshEnv {
@@ -156,7 +159,10 @@ impl MeshAhead {
         let pool = Pool::new("mesh-ahead", workers, 4 * workers + 64, jitter, below_normal_priority, |_, key: Key, job: Job| {
             let bound = ViewBound { lo: job.input.lo, hi: job.input.hi, escaped: std::cell::Cell::new(false) };
             let e = &job.env;
-            let mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound), job.input.light.as_ref());
+            let mut mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound), job.input.light.as_ref());
+            if let (Some(p), Some(m)) = (e.preparer.as_ref(), mesh.as_mut()) {
+                m.prepared = p.prepare([m.layers[0].as_ref(), m.layers[1].as_ref()]);
+            }
             Done { env: job.env, input: job.input, mesh: (!bound.escaped.get()).then_some(mesh) }
         });
         Self { pool, workers, used: 0, refused: 0, late: 0 }

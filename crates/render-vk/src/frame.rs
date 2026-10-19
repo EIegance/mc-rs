@@ -49,6 +49,31 @@ impl ClearColor {
     }
 }
 
+/// What a [`WorldPass`] draws into.
+#[derive(Debug, Clone, Copy)]
+pub struct PassTarget {
+    pub extent: vk::Extent2D,
+    pub color_format: vk::Format,
+    /// The frame slot (0..frames in flight): per-frame resources are kept per slot.
+    pub slot: usize,
+}
+
+/// Native drawing in the frame's rendering scope (VK9: the terrain), before the GL emulator exists. The renderer calls it from the thread
+/// that drives it: `begin_frame` once the slot's earlier frame is known to be done, `record_transfers` outside any rendering scope (uploads),
+/// `record_draws` inside the scope (colour cleared, reverse-Z depth cleared to 0, nothing else drawn yet), `end_frame` after the submission.
+/// A frame that is read back mid-frame (`read_frame`) records both again; the pass keeps what it was asked to draw until `end_frame`.
+///
+/// VK6's emulator brackets the frame itself (`FrameClient`) and draws a native pass at the position of its call in the GL stream; it
+/// takes this trait's two `record_*` calls as the hook.
+pub trait WorldPass: Send + Sync {
+    /// A frame starts. `submitted` frames have been submitted so far, and all but the last `frames_in_flight - 1` of them are complete.
+    fn begin_frame(&self, submitted: u64, frames_in_flight: usize);
+    fn record_transfers(&self, cmd: vk::CommandBuffer, slot: usize);
+    fn record_draws(&self, cmd: vk::CommandBuffer, target: &PassTarget);
+    /// The frame was submitted (and presented).
+    fn end_frame(&self);
+}
+
 #[derive(Debug, Clone)]
 pub struct RendererOptions {
     /// Enable `VK_LAYER_KHRONOS_validation` and count its messages (`Renderer::validation_errors`).
@@ -138,6 +163,9 @@ pub struct Renderer {
     gpu_acc_us: u64,
     coherent_atom: u64,
     stats: Stats,
+    world_pass: Option<Arc<dyn WorldPass>>,
+    /// Clears to this colour whatever the GL stub's `glClearColor` says (`MC_VK_CLEAR`: tests that tell the drawn pixels from the clear).
+    clear_override: Option<[f32; 4]>,
 }
 
 impl Renderer {
@@ -212,6 +240,8 @@ impl Renderer {
             gpu_acc_us: 0,
             coherent_atom,
             stats: Stats::default(),
+            world_pass: None,
+            clear_override: None,
         }
     }
 
@@ -281,6 +311,16 @@ impl Renderer {
     /// The clear colour handle for the GL stub.
     pub fn clear_color(&self) -> Arc<ClearColor> {
         self.clear.clone()
+    }
+
+    /// Installs the native pass drawn into every frame (the terrain). Replaces an earlier one.
+    pub fn set_world_pass(&mut self, pass: Arc<dyn WorldPass>) {
+        self.world_pass = Some(pass);
+    }
+
+    /// Clears every frame to `color` instead of the colour the GL stub saw (a test tool: the drawn pixels are those that differ).
+    pub fn set_clear_override(&mut self, color: Option<[f32; 4]>) {
+        self.clear_override = color;
     }
 
     pub fn info(&self) -> RendererInfo {
@@ -514,6 +554,9 @@ impl Renderer {
         let slot = self.cur;
         unsafe { d.raw().wait_for_fences(&[self.slots[slot].fence], true, u64::MAX) }.ctx("vkWaitForFences")?;
         self.collect_timestamps(slot)?;
+        if let Some(p) = &self.world_pass {
+            p.begin_frame(self.stats.frames, self.slots.len());
+        }
         if !self.windowed() {
             if self.dirty {
                 self.rebuild()?;
@@ -556,6 +599,9 @@ impl Renderer {
     pub fn end_frame(&mut self) -> Result<(), VkError> {
         let State::Acquired { image, .. } = self.state else { return Ok(()) };
         self.submit(image, false)?;
+        if let Some(p) = &self.world_pass {
+            p.end_frame();
+        }
         self.state = State::Idle;
         self.cur = (self.cur + 1) % self.slots.len();
         self.stats.frames += 1;
@@ -625,7 +671,7 @@ impl Renderer {
         let extent = self.extent;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
-        let clear = self.clear.get();
+        let clear = self.clear_override.unwrap_or_else(|| self.clear.get());
         let color_range =
             vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
         let depth_range = color_range.aspect_mask(vk::ImageAspectFlags::DEPTH);
@@ -643,6 +689,9 @@ impl Renderer {
             if timestamps {
                 raw.cmd_reset_query_pool(cmd, self.query_pool, 2 * slot as u32, 2);
                 raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.query_pool, 2 * slot as u32);
+            }
+            if let Some(p) = &self.world_pass {
+                p.record_transfers(cmd, slot);
             }
             let to_color = vk::ImageMemoryBarrier::default()
                 .old_layout(vk::ImageLayout::UNDEFINED)
@@ -700,6 +749,9 @@ impl Renderer {
                 .color_attachments(&color_att)
                 .depth_attachment(&depth_att);
             d.cmd_begin_rendering(cmd, &rendering);
+            if let Some(p) = &self.world_pass {
+                p.record_draws(cmd, &PassTarget { extent, color_format: self.format, slot });
+            }
             d.cmd_end_rendering(cmd);
 
             if readback {

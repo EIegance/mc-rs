@@ -9,6 +9,8 @@
 //! lets a sink derive the region (8 x 8 columns x 16 sections) itself.
 
 use render_gl::{gl, TessBuffer, Texture};
+use std::any::Any;
+use std::sync::Arc;
 
 /// Section coordinates (chunk x, section y, chunk z).
 pub type SectionKey = (i32, i32, i32);
@@ -22,13 +24,58 @@ pub const LAYERS: usize = 2;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionHandle(pub [u32; LAYERS]);
 
+/// What a sink made of a batch on a meshing worker (the native sink's compact vertices): opaque to the renderer, handed back in
+/// [`SectionUpload::prepared`].
+pub type Prepared = Arc<dyn Any + Send + Sync>;
+
+/// Converts the batches of a compiled section on the meshing worker that made them (`mesh_ahead`), so the main thread only copies the
+/// result. Pure: it must not touch any GL or Vulkan state.
+#[allow(dead_code)] // used by the performance layer's workers and the native sink
+pub trait SectionPreparer: Send + Sync {
+    fn prepare(&self, layers: [Option<&TessBuffer>; LAYERS]) -> [Option<Prepared>; LAYERS];
+}
+
 /// One section to upload: the tesselated batch of each layer that drew something.
 pub struct SectionUpload<'a> {
     pub key: SectionKey,
     /// The level of detail of this mesh (0: the vanilla one).
-    #[allow(dead_code)] // reserved for the native sink (VK9)
+    #[allow(dead_code)] // read by the native sink
     pub lod: u8,
     pub layers: [Option<&'a TessBuffer>; LAYERS],
+    /// What the sink's [`SectionPreparer`] made of the layers on a worker, if it did.
+    #[allow(dead_code)] // read by the native sink
+    pub prepared: [Option<&'a Prepared>; LAYERS],
+}
+
+/// `glFogi(GL_FOG_MODE, ..)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FogKind {
+    Off,
+    Linear,
+    Exp,
+}
+
+/// The fog the game set up (`GameRenderer.setupFog`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogState {
+    pub kind: FogKind,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+    pub color: [f32; 3],
+    /// `GL_NV_fog_distance`'s `GL_EYE_RADIAL_NV`: the fog distance is the distance from the eye, not the depth.
+    pub radial: bool,
+}
+
+/// The GL state of a terrain pass that a sink without a GL context cannot read back: the world camera's matrices, the fog and the
+/// lightmap. Only built for a sink that [`wants_view`](TerrainSink::wants_view).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewState {
+    pub proj: [f32; 16],
+    pub model_view: [f32; 16],
+    pub fog: FogState,
+    /// 16 x 16 ARGB, row = sky light, column = block light.
+    pub lightmap: [u32; 256],
 }
 
 /// One visible section of a pass.
@@ -38,14 +85,20 @@ pub struct SectionDraw {
     pub handle: u32,
     /// The section's origin in blocks, as its window slot holds it now.
     pub origin: (i32, i32, i32),
-    #[allow(dead_code)] // reserved for the native sink (VK9)
+    #[allow(dead_code)] // reserved for the LOD sections of the native sink (VK11)
     pub lod: u8,
 }
 
 /// One pass: a layer of the visible sections in the order `WorldRenderer.sortedChunks` gives (nearest first).
 pub struct PassDraw<'a> {
-    #[allow(dead_code)] // the native sink picks its pipeline by it (VK9)
+    #[allow(dead_code)] // read by the native sink (the pipeline is picked by it)
     pub layer: usize,
+    /// Colour writes are off (`glColorMask(false, ..)`): the depth-only pass of fancy graphics' water.
+    #[allow(dead_code)] // read by the native sink
+    pub depth_only: bool,
+    /// The camera's matrices, fog and lightmap, for a sink that wants them.
+    #[allow(dead_code)] // read by the native sink
+    pub view: Option<&'a ViewState>,
     /// The camera drawn at (`prevX + (x - prevX) * tickDelta`).
     pub cam: (f64, f64, f64),
     /// The blocks atlas the sections sample.
@@ -60,6 +113,21 @@ pub trait TerrainSink {
     fn remove_section(&mut self, key: SectionKey, handle: SectionHandle);
     /// Draws one pass with the GL state the caller set up (`WorldRenderer.render` / `renderChunks`). Binds the atlas first.
     fn draw_pass(&mut self, pass: &PassDraw);
+
+    /// Whether the sink needs [`PassDraw::view`] and the atlas pixels (the game then reads them from its own state: nothing is read
+    /// back from GL). False for the GL sink.
+    fn wants_view(&self) -> bool {
+        false
+    }
+    /// The blocks atlas, whole (RGBA, row 0 at the top), at its first frames or a new stitch. Only for a sink that `wants_view`.
+    fn atlas_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) {}
+    /// A rectangle of the atlas changed (an animated sprite's next frame). Only for a sink that `wants_view`.
+    fn atlas_region(&mut self, _x: u32, _y: u32, _width: u32, _height: u32, _rgba: &[u8]) {}
+    /// The converter the meshing workers run on their results, if the sink has one.
+    #[allow(dead_code)] // asked for by the performance layer's workers
+    fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
+        None
+    }
 }
 
 /// The vanilla path: a display list per section and layer.

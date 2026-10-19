@@ -4,10 +4,23 @@
 //!
 //! Without the cargo feature `vulkan` this module is a stub: `init` says why there is no Vulkan and the client starts GL.
 //! Environment: `MC_VK_VALIDATION=1` turns the Khronos validation layer on and prints its totals at exit (`[render-vk] validation: ...`),
-//! `MC_GPU_TIMER=1` writes GPU timestamps (`#gpu_us` of the frame log), `MC_VK_DEVICE=<index>` picks the physical device.
+//! `MC_GPU_TIMER=1` writes GPU timestamps (`#gpu_us` of the frame log), `MC_VK_DEVICE=<index>` picks the physical device,
+//! `MC_VK_FOG_RADIAL=0` measures the fog by depth instead of from the eye (the default is the `GL_NV_fog_distance` look).
+//!
+//! VK9: the renderer also owns the native terrain (`render_vk::terrain::Terrain`, drawn by the frame loop); `terrain_sink` gives the world
+//! renderer the `TerrainSink` that feeds it.
 
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
+
+/// Whether the fog is measured from the eye rather than by depth when the GL context cannot say. On by default (`MC_VK_FOG_RADIAL=0` turns it
+/// off): the original asks for `GL_EYE_RADIAL_NV` where the driver has `GL_NV_fog_distance`, which NVIDIA's do, and the oracle's screens were
+/// captured on one (VK9: planar fog differs in the far third of the picture, radial matches at a mean of 0.12).
+pub fn radial_fog() -> bool {
+    use std::sync::OnceLock;
+    static RADIAL: OnceLock<bool> = OnceLock::new();
+    *RADIAL.get_or_init(|| std::env::var("MC_VK_FOG_RADIAL").map_or(true, |v| v.trim() != "0"))
+}
 
 /// Whether the Vulkan renderer draws into an offscreen target of exactly the asked size instead of the window's swapchain: a screenshot
 /// run (`--screenshot`) or `MC_SCENE_FBO` (the oracle capture drew that scene offscreen), unless `MC_VK_WINDOW=1` asks for the swapchain
@@ -39,8 +52,18 @@ mod tests {
 mod real {
     use super::*;
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+    use render_vk::terrain::Terrain;
     use render_vk::{PresentWant, Renderer, RendererOptions};
     use std::sync::{Arc, Mutex, MutexGuard};
+
+    /// The native terrain of the running Vulkan renderer (`init` makes it; `VkState::drop` lets go of it).
+    static TERRAIN: Mutex<Option<Arc<Terrain>>> = Mutex::new(None);
+
+    /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs.
+    pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
+        let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        Some(Box::new(crate::vk_terrain::VkTerrainSink::new(t)))
+    }
 
     pub struct VkState {
         window: Window,
@@ -90,6 +113,14 @@ mod real {
             info.present_mode.map_or(String::new(), |m| format!(", present mode {m:?}, {} images", info.image_count)),
             if options.validation { ", validation on" } else { "" },
         );
+        let mut renderer = renderer;
+        // `MC_VK_CLEAR=rrggbb`: clear to this colour whatever the game asks for, so a test can tell the drawn pixels from the clear
+        if let Some(c) = std::env::var("MC_VK_CLEAR").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {
+            renderer.set_clear_override(Some([(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0]));
+        }
+        let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
+        renderer.set_world_pass(terrain.clone());
+        *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
@@ -155,6 +186,7 @@ mod real {
             let stats = self.lock().stats();
             // the renderer goes first: the validation layer reports leaks while the instance is destroyed
             drop(self.renderer.take());
+            drop(TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).take());
             eprintln!("[render-vk] frames: {} submitted, {} skipped, {} swapchains", stats.frames, stats.skipped, stats.swapchains);
             if self.validation {
                 eprintln!("[render-vk] validation: {} errors, {} warnings", self.counters.errors(), self.counters.warnings());
@@ -167,7 +199,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{init, VkState};
+pub use real::{init, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -184,6 +216,11 @@ mod none {
         _uncapped: bool,
     ) -> Result<VkState, String> {
         Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
+    }
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
+        None
     }
 
     impl VkState {
@@ -209,4 +246,4 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{init, VkState};
+pub use none::{init, terrain_sink, VkState};

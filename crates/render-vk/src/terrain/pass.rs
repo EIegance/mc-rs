@@ -1,0 +1,296 @@
+//! What one terrain pass needs from the GL state the game set up (the matrices, the fog, the lightmap) and the matrix maths that turns
+//! it into Vulkan's clip space: reverse-Z depth (D3) and a flipped y, so the picture is the GL one.
+//!
+//! Matrices are GL's: column major, `m[col * 4 + row]`.
+
+/// `glFogi(GL_FOG_MODE, ..)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FogMode {
+    Off,
+    Linear,
+    Exp,
+    Exp2,
+}
+
+impl FogMode {
+    pub fn code(self) -> f32 {
+        match self {
+            FogMode::Off => 0.0,
+            FogMode::Linear => 1.0,
+            FogMode::Exp => 2.0,
+            FogMode::Exp2 => 3.0,
+        }
+    }
+}
+
+/// The fixed-function fog: `Linear` is `(end - c) / (end - start)`, `Exp` is `e^(-density * c)`, `Exp2` is `e^(-(density * c)^2)`, all
+/// clamped to 0..1, where `c` is the eye-space depth `|z|` (or the distance from the eye with `radial`, `GL_NV_fog_distance`'s
+/// `GL_EYE_RADIAL_NV`, which the original asks for where the driver has it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    pub mode: FogMode,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+    pub color: [f32; 3],
+    pub radial: bool,
+}
+
+impl Fog {
+    /// The factor of the unfogged colour (`f` of the GL specification), for the tests and the CPU side.
+    pub fn factor(&self, c: f32) -> f32 {
+        let f = match self.mode {
+            FogMode::Off => 1.0,
+            FogMode::Linear => (self.end - c) / (self.end - self.start),
+            FogMode::Exp => (-self.density * c).exp(),
+            FogMode::Exp2 => (-(self.density * c) * (self.density * c)).exp(),
+        };
+        f.clamp(0.0, 1.0)
+    }
+}
+
+/// The state of one pass.
+#[derive(Debug, Clone)]
+pub struct PassParams {
+    /// 0 opaque and cut-out (blend off, back faces culled), 1 translucent (blend on, no culling).
+    pub layer: usize,
+    /// Colour writes off, depth only (the first translucent pass of fancy graphics).
+    pub depth_only: bool,
+    /// The camera the sections are drawn relative to (`prevX + (x - prevX) * tickDelta`).
+    pub cam: (f64, f64, f64),
+    /// The GL projection and model-view matrices of the world camera.
+    pub proj: [f32; 16],
+    pub model_view: [f32; 16],
+    pub fog: Fog,
+    /// The alpha test reference (`glAlphaFunc(GL_GREATER, ref)`): a fragment passes when its alpha is above it.
+    pub alpha_ref: f32,
+    /// The lightmap, 16 x 16 ARGB, row = sky light, column = block light.
+    pub lightmap: [u32; 256],
+}
+
+fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut r = [0f64; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            r[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
+        }
+    }
+    r
+}
+
+/// The projection with its clip z mapped for reverse-Z depth: `z' = (w - z) / 2`, so the near plane is 1 and the far plane 0
+/// (`ndc_vk = (1 - ndc_gl) / 2`). It is a row operation, so it is exact in `f64`.
+pub fn reverse_z(proj: &[f32; 16]) -> [f64; 16] {
+    let mut p = proj.map(f64::from);
+    for col in 0..4 {
+        p[col * 4 + 2] = (p[col * 4 + 3] - p[col * 4 + 2]) / 2.0;
+    }
+    p
+}
+
+/// `projection * model-view` in clip space of the Vulkan pipelines: reverse-Z depth. (The y flip is the viewport's: a negative height.)
+pub fn clip_matrix(proj: &[f32; 16], model_view: &[f32; 16]) -> [f32; 16] {
+    mul(&reverse_z(proj), &model_view.map(f64::from)).map(|v| v as f32)
+}
+
+/// The first three rows of the model-view matrix (row `r` is `m[r], m[4 + r], m[8 + r], m[12 + r]`): the eye-space position of a point
+/// is the dot product of each with `(x, y, z, 1)`.
+pub fn eye_rows(model_view: &[f32; 16]) -> [[f32; 4]; 3] {
+    [0, 1, 2].map(|r| [model_view[r], model_view[4 + r], model_view[8 + r], model_view[12 + r]])
+}
+
+/// The camera split into the integer part (blocks, exact) and the fraction, so that `section origin - cam` is computed as an exact
+/// integer difference minus a small fraction.
+pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
+    let f = [cam.0.floor(), cam.1.floor(), cam.2.floor()];
+    // (as saturates; a camera beyond i32 is outside the world)
+    ([f[0] as i32, f[1] as i32, f[2] as i32], [(cam.0 - f[0]) as f32, (cam.1 - f[1]) as f32, (cam.2 - f[2]) as f32])
+}
+
+/// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes).
+pub const UNIFORM_SIZE: usize = 192;
+
+pub fn uniform_bytes(p: &PassParams) -> [u8; UNIFORM_SIZE] {
+    let mut out = [0u8; UNIFORM_SIZE];
+    let mut put = |at: usize, vals: &[f32]| {
+        for (i, v) in vals.iter().enumerate() {
+            out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    put(0, &clip_matrix(&p.proj, &p.model_view));
+    let rows = eye_rows(&p.model_view);
+    put(64, &rows[0]);
+    put(80, &rows[1]);
+    put(96, &rows[2]);
+    let (ci, cf) = split_camera(p.cam);
+    // cam_floor: ivec4 (xyz, 0)
+    for (i, v) in ci.iter().enumerate() {
+        out[112 + i * 4..112 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let mut put = |at: usize, vals: &[f32]| {
+        for (i, v) in vals.iter().enumerate() {
+            out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    put(128, &[cf[0], cf[1], cf[2], 0.0]);
+    put(144, &[p.fog.color[0], p.fog.color[1], p.fog.color[2], 1.0]);
+    put(160, &[p.fog.start, p.fog.end, p.fog.density, p.fog.mode.code()]);
+    put(176, &[p.alpha_ref, if p.fog.radial { 1.0 } else { 0.0 }, 0.0, 0.0]);
+    out
+}
+
+/// The lightmap's pixels as RGBA bytes (the game's are ARGB words).
+pub fn lightmap_rgba(argb: &[u32; 256]) -> [u8; 1024] {
+    let mut out = [0u8; 1024];
+    for (i, p) in argb.iter().enumerate() {
+        out[i * 4] = (p >> 16) as u8;
+        out[i * 4 + 1] = (p >> 8) as u8;
+        out[i * 4 + 2] = *p as u8;
+        out[i * 4 + 3] = (p >> 24) as u8;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `gluPerspective(fov, aspect, near, far)`.
+    fn perspective(fov_deg: f32, aspect: f32, n: f32, f: f32) -> [f32; 16] {
+        let t = 1.0 / (fov_deg.to_radians() / 2.0).tan();
+        let mut m = [0f32; 16];
+        m[0] = t / aspect;
+        m[5] = t;
+        m[10] = (f + n) / (n - f);
+        m[11] = -1.0;
+        m[14] = 2.0 * f * n / (n - f);
+        m
+    }
+
+    const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+    fn transform(m: &[f32; 16], p: [f32; 3]) -> [f32; 4] {
+        let v = [p[0], p[1], p[2], 1.0];
+        [0, 1, 2, 3].map(|r| (0..4).map(|k| m[k * 4 + r] * v[k]).sum())
+    }
+
+    #[test]
+    fn the_near_plane_is_depth_one_and_the_far_plane_depth_zero() {
+        let (n, f) = (0.05f32, 512.0f32);
+        let m = clip_matrix(&perspective(70.0, 16.0 / 9.0, n, f), &IDENTITY);
+        let depth = |z: f32| {
+            let c = transform(&m, [0.0, 0.0, -z]);
+            c[2] / c[3]
+        };
+        assert!((depth(n) - 1.0).abs() < 1e-4, "{}", depth(n));
+        assert!(depth(f).abs() < 1e-6, "{}", depth(f));
+        // nearer is larger, everywhere in between
+        let mut last = f32::MAX;
+        for z in [0.06f32, 0.5, 1.0, 5.0, 20.0, 100.0, 300.0, 500.0] {
+            let d = depth(z);
+            assert!(d < last && (0.0..=1.0).contains(&d), "z {z}: {d}");
+            last = d;
+        }
+        // the clip w is still the eye distance: the perspective divide is unchanged
+        assert!((transform(&m, [0.0, 0.0, -7.0])[3] - 7.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn x_and_y_are_the_gl_clip_coordinates() {
+        let p = perspective(70.0, 2.0, 0.05, 256.0);
+        let m = clip_matrix(&p, &IDENTITY);
+        let gl = transform(&p, [1.0, 2.0, -5.0]);
+        let vk = transform(&m, [1.0, 2.0, -5.0]);
+        assert_eq!((vk[0], vk[1], vk[3]), (gl[0], gl[1], gl[3]));
+        // only z changed: (w - z) / 2
+        assert!((vk[2] - (gl[3] - gl[2]) / 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_model_view_is_applied_before_the_projection() {
+        // the camera turned 90 degrees about y: a point on the -x axis is straight ahead
+        let rot_y = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let m = clip_matrix(&perspective(70.0, 1.0, 0.05, 256.0), &rot_y);
+        let c = transform(&m, [-10.0, 0.0, 0.0]);
+        assert!(c[0].abs() < 1e-4 && c[1].abs() < 1e-4 && (c[3] - 10.0).abs() < 1e-4, "{c:?}");
+    }
+
+    #[test]
+    fn the_eye_rows_give_the_eye_space_position() {
+        // translate (1, 2, 3) after a rotation about y by 90 degrees (column-major)
+        let mv = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 1.0];
+        let rows = eye_rows(&mv);
+        let p = [4.0f32, 5.0, 6.0, 1.0];
+        let eye: Vec<f32> = rows.iter().map(|r| r.iter().zip(&p).map(|(a, b)| a * b).sum()).collect();
+        let want = transform(&mv, [4.0, 5.0, 6.0]);
+        assert_eq!(eye, want[..3].to_vec());
+    }
+
+    #[test]
+    fn the_camera_splits_into_an_exact_integer_and_a_fraction() {
+        assert_eq!(split_camera((156.5, 71.0, -300.25)), ([156, 71, -301], [0.5, 0.0, 0.75]));
+        assert_eq!(split_camera((-0.5, 0.0, 1.0e7 + 0.125)), ([-1, 0, 10_000_000], [0.5, 0.0, 0.125]));
+        let (i, f) = split_camera((12345.678, 64.9, -9876.54321));
+        assert!((f64::from(i[0]) + f64::from(f[0]) - 12345.678).abs() < 1e-3);
+        assert!(f.iter().all(|v| (0.0..1.0).contains(v)));
+    }
+
+    #[test]
+    fn fog_factors_follow_the_gl_formulas() {
+        let lin = Fog { mode: FogMode::Linear, start: 20.0, end: 80.0, density: 0.0, color: [0.0; 3], radial: false };
+        assert_eq!(lin.factor(0.0), 1.0, "clamped above");
+        assert_eq!(lin.factor(20.0), 1.0);
+        assert_eq!(lin.factor(50.0), 0.5);
+        assert_eq!(lin.factor(80.0), 0.0);
+        assert_eq!(lin.factor(500.0), 0.0, "clamped below");
+        let exp = Fog { mode: FogMode::Exp, density: 0.1, ..lin };
+        assert!((exp.factor(10.0) - (-1.0f32).exp()).abs() < 1e-6);
+        let exp2 = Fog { mode: FogMode::Exp2, density: 0.1, ..lin };
+        assert!((exp2.factor(10.0) - (-1.0f32).exp()).abs() < 1e-6);
+        assert!((exp2.factor(20.0) - (-4.0f32).exp()).abs() < 1e-6, "squared");
+        assert_eq!(Fog { mode: FogMode::Off, ..lin }.factor(1e9), 1.0);
+    }
+
+    #[test]
+    fn the_uniform_block_has_the_layout_the_shader_reads() {
+        let fog = Fog { mode: FogMode::Linear, start: 10.0, end: 40.0, density: 0.5, color: [0.25, 0.5, 0.75], radial: true };
+        let mut mv = IDENTITY;
+        mv[12] = 9.0;
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam: (156.5, 71.25, -300.5),
+            proj: perspective(70.0, 1.0, 0.05, 128.0),
+            model_view: mv,
+            fog,
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let b = uniform_bytes(&p);
+        assert_eq!(b.len(), UNIFORM_SIZE);
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let i = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let want = clip_matrix(&p.proj, &p.model_view);
+        for (k, w) in want.iter().enumerate() {
+            assert_eq!(f(k * 4), *w, "mvp[{k}]");
+        }
+        assert_eq!([f(64), f(68), f(72), f(76)], [1.0, 0.0, 0.0, 9.0], "mv row 0 carries the translation");
+        assert_eq!([f(80), f(84), f(88), f(92)], [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!([f(96), f(100), f(104), f(108)], [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!([i(112), i(116), i(120)], [156, 71, -301]);
+        assert_eq!([f(128), f(132), f(136)], [0.5, 0.25, 0.5]);
+        assert_eq!([f(144), f(148), f(152), f(156)], [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!([f(160), f(164), f(168), f(172)], [10.0, 40.0, 0.5, 1.0]);
+        assert_eq!([f(176), f(180)], [0.1, 1.0]);
+    }
+
+    #[test]
+    fn the_lightmap_words_become_rgba_bytes() {
+        let mut px = [0u32; 256];
+        px[0] = 0xFF11_2233;
+        px[255] = 0x8040_2010;
+        let b = lightmap_rgba(&px);
+        assert_eq!(&b[..4], &[0x11, 0x22, 0x33, 0xFF]);
+        assert_eq!(&b[1020..], &[0x40, 0x20, 0x10, 0x80]);
+    }
+}
