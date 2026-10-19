@@ -37,6 +37,26 @@ pub struct TextRenderer {
     strikethrough: bool,
 }
 
+thread_local! {
+    /// The characters of the text being drawn or wrapped (slice VK-A: one buffer instead of a vector per call).
+    static CHARS: std::cell::RefCell<Vec<char>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` over the characters of `text` in a reused buffer (a nested call finds the buffer taken and makes its own).
+fn with_chars<R>(text: &str, f: impl FnOnce(&[char]) -> R) -> R {
+    let mut buf = CHARS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    buf.clear();
+    buf.extend(text.chars());
+    let r = f(&buf);
+    CHARS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.capacity() < buf.capacity() {
+            *c = buf;
+        }
+    });
+    r
+}
+
 impl TextRenderer {
     pub fn new(res: &mut Resources, seed: i64) -> Result<Self, String> {
         Self::new_from(res, seed, "textures/font/ascii.png")
@@ -271,7 +291,11 @@ impl TextRenderer {
     }
 
     fn draw_layer(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, shadow: bool) {
-        let chars: Vec<char> = text.chars().collect();
+        with_chars(text, |chars| self.draw_chars(res, tess, chars, shadow));
+    }
+
+    /// `draw_layer` over the text's characters.
+    fn draw_chars(&mut self, res: &mut Resources, tess: &mut Tesselator, chars: &[char], shadow: bool) {
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
@@ -403,15 +427,24 @@ impl TextRenderer {
 
     /// `insertLineBreaks(text, width)` for text without formatting codes.
     fn insert_line_breaks(&self, text: &str, width: i32) -> String {
-        let chars: Vec<char> = text.chars().collect();
-        let at = self.index_at_width(&chars, width);
-        if chars.len() <= at {
-            return text.to_string();
-        }
-        let head: String = chars[..at].iter().collect();
-        let breaker = chars[at] == ' ' || chars[at] == '\n';
-        let rest: String = chars[at + usize::from(breaker)..].iter().collect();
-        format!("{head}\n{}", self.insert_line_breaks(&rest, width))
+        with_chars(text, |chars| {
+            // (the original recurses on the rest of the text; the lines are appended in the same order)
+            let mut out = String::with_capacity(text.len() + 4);
+            let mut from = 0;
+            loop {
+                let rest = &chars[from..];
+                let at = self.index_at_width(rest, width);
+                if rest.len() <= at {
+                    out.extend(rest.iter());
+                    return out;
+                }
+                let breaker = rest[at] == ' ' || rest[at] == '\n';
+                assert!(at > 0 || breaker, "insertLineBreaks does not advance: the original recurses until its stack overflows");
+                out.extend(rest[..at].iter());
+                out.push('\n');
+                from += at + usize::from(breaker);
+            }
+        })
     }
 
     /// `indexAtWidth(text, width)` for text without formatting codes.
@@ -450,28 +483,26 @@ impl TextRenderer {
 
     /// `getWidth(text)`: formatting codes count 0; bold (`§l`) adds 1 per character until `§r`.
     pub fn width(&self, text: &str) -> i32 {
-        let chars: Vec<char> = text.chars().collect();
         let mut total = 0;
         let mut bold = false;
-        let mut i = 0;
-        while i < chars.len() {
-            let mut c = chars[i];
+        let mut it = text.chars();
+        while let Some(c) = it.next() {
             let mut w = self.char_width(c);
-            if w < 0 && i < chars.len() - 1 {
-                i += 1;
-                c = chars[i];
-                if c == 'l' || c == 'L' {
-                    bold = true;
-                } else if c == 'r' || c == 'R' {
-                    bold = false;
+            if w < 0 {
+                // a formatting code takes the next character (none after the last)
+                if let Some(c) = it.next() {
+                    if c == 'l' || c == 'L' {
+                        bold = true;
+                    } else if c == 'r' || c == 'R' {
+                        bold = false;
+                    }
+                    w = 0;
                 }
-                w = 0;
             }
             total += w;
             if bold {
                 total += 1;
             }
-            i += 1;
         }
         total
     }

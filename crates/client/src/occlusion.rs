@@ -206,7 +206,9 @@ impl FaceMasks {
             }
             let positive = n > 0.0;
             // the texture rectangle must be opaque
-            let (u, tv): (Vec<f32>, Vec<f32>) = (0..4).map(|i| (f(q[i * 8 + 3]), f(q[i * 8 + 4]))).unzip();
+            // (arrays: two vectors per quad were allocated here)
+            let u: [f32; 4] = [0, 1, 2, 3].map(|i| f(q[i * 8 + 3]));
+            let tv: [f32; 4] = [0, 1, 2, 3].map(|i| f(q[i * 8 + 4]));
             let min = |s: &[f32]| s.iter().copied().fold(f32::INFINITY, f32::min);
             let max = |s: &[f32]| s.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             if !opaque.rect_opaque(min(&u), max(&u), min(&tv), max(&tv)) {

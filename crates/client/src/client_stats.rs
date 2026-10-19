@@ -174,6 +174,9 @@ impl ClientStats {
     }
 }
 
+/// What the tutorial toast's text was built from: the language (`Lang::id`), the achievement and the inventory key.
+type TextKey = (u64, usize, i32);
+
 /// `ToastGui.render()` after the whole frame: `sw` x `sh` is the scaled window.
 pub fn render_toast(ctx: &mut Ctx, sw: i32, sh: i32) {
     let hub = ctx.stats.clone();
@@ -212,8 +215,15 @@ pub fn render_toast(ctx: &mut Ctx, sw: i32, sh: i32) {
     unsafe { gl::Disable(gl::LIGHTING) };
     crate::gui::draw_texture(&mut ctx.tess, 0.0, x, y, 96, 202, 160, 32);
     if tutorial {
-        let text = achievement_description(ach, &ctx.lang, &ctx.options);
-        ctx.font.split_and_draw(&mut ctx.res, &mut ctx.tess, &text, x + 30, y + 7, 120, -1);
+        // (the hint stays up until the inventory is opened: its text is built once per language and key, not every frame)
+        thread_local! {
+            static TEXT: std::cell::RefCell<Option<(TextKey, String)>> = const { std::cell::RefCell::new(None) };
+        }
+        let key = (ctx.lang.id(), a, ctx.options.keys[INVENTORY_KEY].code);
+        let mut slot = TEXT.with(|t| t.borrow_mut().take()).filter(|(k, _)| *k == key);
+        let (_, text) = slot.get_or_insert_with(|| (key, achievement_description(ach, &ctx.lang, &ctx.options)));
+        ctx.font.split_and_draw(&mut ctx.res, &mut ctx.tess, text, x + 30, y + 7, 120, -1);
+        TEXT.with(|t| *t.borrow_mut() = slot);
     } else {
         let title = ctx.lang.translate("achievement.get");
         let name = ctx.lang.translate(&ach.key());

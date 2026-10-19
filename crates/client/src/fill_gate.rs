@@ -68,13 +68,23 @@ pub struct Scan {
     pub extent: i32,
 }
 
+type Missing = Vec<(i32, f64, i32, i32)>;
+type Candidates = Vec<(f64, i32, i32)>;
+
+thread_local! {
+    /// The lists `scan` fills, kept between calls.
+    static SCRATCH: std::cell::RefCell<(Missing, Candidates)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
 /// Scans the square of `radius` chunks round the camera's chunk. `confirmed`: the radius the server was last seen to send
 /// (0 = never). `loaded(x, z)`: the column has arrived. `visible(x, z)`: the frustum sees the column's box.
 pub fn scan(cam: (f64, f64, f64), radius: i32, confirmed: i32, flow: bool, loaded: impl Fn(i32, i32) -> bool, visible: impl Fn(i32, i32) -> bool) -> Scan {
     let (cx, cz) = ((cam.0 / 16.0).floor() as i32, (cam.2 / 16.0).floor() as i32);
     let mut extent = 0;
-    // (Chebyshev distance, squared horizontal distance in blocks, x, z) of the columns that are not there
-    let mut missing: Vec<(i32, f64, i32, i32)> = Vec::new();
+    // (Chebyshev distance, squared horizontal distance in blocks, x, z) of the columns that are not there (the two lists are kept from
+    // frame to frame: slice VK-A)
+    let (mut missing, mut cand) = SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    missing.clear();
     for z in cz - radius..=cz + radius {
         for x in cx - radius..=cx + radius {
             let cheb = (x - cx).abs().max((z - cz).abs());
@@ -88,10 +98,12 @@ pub fn scan(cam: (f64, f64, f64), radius: i32, confirmed: i32, flow: bool, loade
     }
     // the window to come: what the server sends, or one ring more than has come while that is still growing
     let expect = if extent > confirmed { extent + 1 } else { confirmed }.min(radius);
-    let mut cand: Vec<(f64, i32, i32)> = missing.into_iter().filter(|m| m.0 <= expect).map(|m| (m.1, m.2, m.3)).collect();
+    cand.clear();
+    cand.extend(missing.iter().filter(|m| m.0 <= expect).map(|m| (m.1, m.2, m.3)));
     cand.sort_by(|a, b| a.0.total_cmp(&b.0));
     let g_all = cand.first().map_or(f64::INFINITY, |c| c.0.sqrt());
     let g_vis = cand.iter().find(|c| visible(c.1, c.2)).map_or(f64::INFINITY, |c| c.0.sqrt());
+    SCRATCH.with(|c| *c.borrow_mut() = (missing, cand));
     Scan { limits: Limits { flow, g_vis, g_all, slack: 1.0 }, extent }
 }
 

@@ -374,7 +374,7 @@ impl MeshQueue {
             // the visible ones round the camera's column, ring by ring, until the n nearest are certain (the same stop as
             // `far_pick`: no column of the next ring holds a section nearer than the n-th)
             let (cx, cz) = ((cam.0 / 16.0).floor() as i32, (cam.2 / 16.0).floor() as i32);
-            let mut v: Vec<Item> = Vec::new();
+            let mut v: Vec<Item> = Vec::with_capacity(4 * n);
             let offer = |col: (i32, i32), v: &mut Vec<Item>| {
                 let Some(&i) = self.col_index.get(&col) else { return };
                 let c = &self.cols[i as usize];
@@ -505,8 +505,16 @@ impl MeshQueue {
     }
 
     /// The columns whose sections have flags here but whose chunk `loaded` says is not there (the render chunks of a chunk that was unloaded).
+    #[cfg(test)]
     pub fn columns_without(&self, loaded: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32)> {
-        self.state.keys().filter(|&&(x, z)| !loaded(x, z)).copied().collect()
+        let mut out = Vec::new();
+        self.extend_columns_without(loaded, &mut out);
+        out
+    }
+
+    /// [`MeshQueue::columns_without`], appended to `out` (the frame's culling keeps one buffer).
+    pub fn extend_columns_without(&self, loaded: impl Fn(i32, i32) -> bool, out: &mut Vec<(i32, i32)>) {
+        out.extend(self.state.keys().filter(|&&(x, z)| !loaded(x, z)).copied());
     }
 
     /// `RenderChunk.setOrigin` for a slot that moved to this section: `reset()` (not visible, not compiled, layers empty), then

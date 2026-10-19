@@ -11,9 +11,11 @@
 //! chosen in the game (Options > Resource Packs..., `<gameDir>/resourcepacks`, `skin:` in options.txt). The skin is also shared with the
 //! other Rust players of a server (`MCRS|Skin`, an extension) unless `--no-share-skin` is given.
 
+mod alloc_count;
 mod animal_models;
 mod atlas;
 mod bench;
+mod buf_pool;
 mod cam_matrix;
 mod gfx_options;
 mod rod_fix;
@@ -3056,9 +3058,14 @@ fn fatal(msg: &str) -> ! {
 }
 
 /// Slice M1: `cargo build --features memstat` counts the live heap bytes (`MC_MEMSTAT=1` prints them).
-#[cfg(feature = "memstat")]
+#[cfg(all(feature = "memstat", not(feature = "alloc-count")))]
 #[global_allocator]
 static ALLOC: mc_core::memstat::CountingAlloc = mc_core::memstat::CountingAlloc;
+
+/// Slice VK-A: `--features alloc-count` counts the allocations of the render thread (`MC_ALLOC_COUNT=1`, src/alloc_count.rs).
+#[cfg(feature = "alloc-count")]
+#[global_allocator]
+static ALLOC_COUNT: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
 
 fn main() {
     eprintln!("[client] mc164 Rust port v{}", env!("MC_VERSION"));

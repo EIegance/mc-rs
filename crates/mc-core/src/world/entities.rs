@@ -1235,7 +1235,8 @@ impl World {
         let (x0, x1) = (floor_d(b.min_x), floor_d(b.max_x + 1.0));
         let (y0, y1) = (floor_d(b.min_y), floor_d(b.max_y + 1.0));
         let (z0, z1) = (floor_d(b.min_z), floor_d(b.max_z + 1.0));
-        let mut out = Vec::new();
+        // (room for the usual few boxes: the list grew by doubling from nothing, every call)
+        let mut out = Vec::with_capacity(8);
         for x in x0..x1 {
             for z in z0..z1 {
                 if self.is_chunk_loaded_at(x >> 4, z >> 4) {

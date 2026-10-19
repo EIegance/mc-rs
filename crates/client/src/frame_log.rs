@@ -74,6 +74,7 @@ pub fn timed<R>(what: &str, f: impl FnOnce() -> R) -> R {
 
 /// Starts logging if `MC_FRAME_LOG` is set (call once, on the main thread).
 pub fn init() {
+    crate::alloc_count::init();
     let Some(path) = std::env::var_os("MC_FRAME_LOG") else { return };
     let hz = rate();
     LOG.with(|l| {
@@ -103,6 +104,7 @@ pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
 
 fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let on = LOG.with(|l| {
+        let _untracked = crate::alloc_count::untracked();
         let mut l = l.borrow_mut();
         match l.as_mut() {
             Some(log) => {
@@ -119,6 +121,7 @@ fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let r = f();
     let dc = cycles() - c0;
     LOG.with(|l| {
+        let _untracked = crate::alloc_count::untracked();
         if let Some(log) = l.borrow_mut().as_mut() {
             log.depth -= 1;
             let i = match log.names.iter().position(|n| *n == name) {
@@ -140,6 +143,7 @@ fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
 /// Adds the thread's CPU time since the previous `lap` (or the start of the frame) to span `name`: a sequence of laps splits a
 /// stretch of code without wrapping it in closures (Q19). Nothing when the log is off.
 pub fn lap(name: &'static str) {
+    let _untracked = crate::alloc_count::untracked();
     LOG.with(|l| {
         if let Some(log) = l.borrow_mut().as_mut() {
             let now = cycles();
@@ -162,6 +166,7 @@ pub fn lap(name: &'static str) {
 
 /// Adds `n` to the counter `name` of the current frame (a name starting with `#`: reported as a count, not as time).
 pub fn count(name: &'static str, n: u64) {
+    let _untracked = crate::alloc_count::untracked();
     LOG.with(|l| {
         if let Some(log) = l.borrow_mut().as_mut() {
             let i = match log.names.iter().position(|x| *x == name) {
@@ -181,6 +186,8 @@ pub fn count(name: &'static str, n: u64) {
 
 /// Closes the frame's row (its wall time is from the previous call).
 pub fn end_frame() {
+    let _untracked = crate::alloc_count::untracked();
+    crate::alloc_count::frame();
     crate::mesh_order_log::frame();
     lap("cpu_other");
     LOG.with(|l| {
@@ -210,6 +217,7 @@ pub fn end_frame() {
 
 /// Writes the summary and the rows (at exit).
 pub fn finish() {
+    crate::alloc_count::finish();
     LOG.with(|l| {
         let Some(log) = l.borrow_mut().take() else { return };
         let ms = |c: u64| c as f64 * 1000.0 / log.hz;

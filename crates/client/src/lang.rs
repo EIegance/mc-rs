@@ -4,6 +4,13 @@ use std::collections::HashMap;
 
 pub struct Lang {
     map: HashMap<String, String>,
+    /// Names this set of translations: a new one for every load and every overlay (a text built from it can be kept while the id is the same).
+    id: u64,
+}
+
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Lang {
@@ -17,13 +24,18 @@ impl Lang {
                 map.insert(k.to_string(), mc_server::commands::text::replace_illegal_format(v));
             }
         }
-        Self { map }
+        Self { map, id: next_id() }
+    }
+
+    /// The id of the current translations (it changes when they do).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// `Locale.loadFromResources(resourceManager.getResources(...))`: the copies of one language file, the default pack's first; a
     /// later copy's line replaces an earlier one's (`translations.put`).
     pub fn load_many(files: &[Vec<u8>]) -> Self {
-        let mut lang = Self { map: HashMap::new() };
+        let mut lang = Self { map: HashMap::new(), id: next_id() };
         for f in files {
             lang.overlay(f);
         }
@@ -84,6 +96,7 @@ impl Lang {
     pub fn overlay(&mut self, bytes: &[u8]) {
         let other = Self::load(bytes);
         self.map.extend(other.map);
+        self.id = next_id();
     }
 }
 
@@ -93,6 +106,19 @@ mod tests {
 
     /// 1.6.4 en_US: `commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f`; `Locale.loadFrom` turns the `%.2f` into `%s`
     /// and the chat's arguments are `Double.toString` texts, so the line reads `Teleported Player to 100000.0,64.0,-1.0E7`.
+    #[test]
+    fn the_id_changes_with_every_load_and_overlay() {
+        let mut a = Lang::load(b"k=v\n");
+        let b = Lang::load(b"k=v\n");
+        assert_ne!(a.id(), b.id());
+        let before = a.id();
+        assert_eq!(a.id(), before, "stable while nothing changes");
+        a.overlay(b"k=w\n");
+        assert_ne!(a.id(), before);
+        assert_eq!(a.translate("k"), "w");
+        assert_ne!(Lang::load_many(&[]).id(), Lang::load_many(&[]).id());
+    }
+
     #[test]
     fn tp_coordinates_line() {
         let l = Lang::load(b"commands.tp.success.coordinates=Teleported %s to %.2f,%.2f,%.2f\nattribute.modifier.plus.1=+%d%% %s\n");

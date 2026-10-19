@@ -793,7 +793,8 @@ impl Game {
         let last = now;
         now += (fov - now) * 0.5f32;
         now = now.clamp(0.1f32, 1.5f32);
-        if std::env::var_os("MC_TRACE_FOV").is_some() {
+        static TRACE_FOV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE_FOV.get_or_init(|| std::env::var_os("MC_TRACE_FOV").is_some()) {
             eprintln!("[trace] fov multiplier {last} -> {now} (target {fov})");
         }
         ctx.movement_fov.set((last, now));
@@ -1178,9 +1179,16 @@ impl Game {
                 // `cullChunks` walks every slot of the window: the sections of chunks that are gone too (their flags are tested, so a
                 // mesh that is still there is drawn only where the frustum sees it, and sorts by the true flag in `DirtyChunkSorter`)
                 let chunks = w.chunk_map();
-                let mut cols: Vec<(i32, i32)> = chunks.keys().copied().collect();
-                cols.extend(self.mesh.columns_without(|x, z| chunks.contains_key(&(x, z))));
-                self.mesh.cull(cols.into_iter().flat_map(|(x, z)| (0..16).map(move |sy| (x, sy, z))), visible)
+                // (the column list is a buffer kept from frame to frame: slice VK-A)
+                thread_local! {
+                    static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                }
+                let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+                cols.clear();
+                cols.extend(chunks.keys().copied());
+                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                self.mesh.cull(cols.iter().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible);
+                COLS.with(|c| *c.borrow_mut() = cols);
             }
             None => self.mesh.cull(self.view_chunks.keys().flat_map(|&(x, z)| (0..16).map(move |sy| (x, sy, z))), visible),
         }
@@ -1193,9 +1201,8 @@ impl Game {
         let mut c = self.renderer.chunk_counts(|key| self.mesh.is_visible(key));
         let camera = 1; // the camera's own player is in the entity list (`LocalClientPlayerEntity`), not drawn
         let (total, rendered) = if let Some(r) = self.remote.as_ref() {
-            let list: Vec<&Entity> = r.net.entities.iter().collect();
-            let rendered = self.with_culler(cam, frustum, true, |cull| list.iter().filter(|e| cull.is_drawn(e)).count());
-            (list.len() as i32 + camera, rendered as i32)
+            let rendered = self.with_culler(cam, frustum, true, |cull| r.net.entities.iter().filter(|e| cull.is_drawn(e)).count());
+            (r.net.entities.iter().count() as i32 + camera, rendered as i32)
         } else {
             // a viewed scene: its frozen entities (the camera's own player is in the scene, not drawn)
             let rendered = self.with_culler(cam, frustum, false, |cull| self.scene_entities.iter().filter(|e| cull.is_drawn(e)).count());
@@ -1759,7 +1766,8 @@ impl Game {
         }
         self.setup_clear_color(ctx, &env, cam, partial);
         crate::frame_log::lap("l_clear");
-        if std::env::var_os("MC_NORMAL_TEST").is_some() { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
+        static NORMAL_TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *NORMAL_TEST.get_or_init(|| std::env::var_os("MC_NORMAL_TEST").is_some()) { unsafe { gl::Normal3f(0.0, 0.0, 1.0) }; }
         unsafe {
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
             gl::Enable(gl::CULL_FACE);
@@ -3076,16 +3084,17 @@ impl Game {
         // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
         // holds nothing; the sandbox's kit is not in a scene)
         // (a `hotbar=` scene, D209, draws its own stacks)
-        let hotbar: Vec<_> = if self.world.is_none() && !self.scene_hud {
-            let mut v: Vec<Option<ItemStack>> = vec![None; 9];
+        // (arrays: the HUD copied these into two vectors every frame)
+        let hotbar: [Option<ItemStack>; 9] = if self.world.is_none() && !self.scene_hud {
+            let mut v: [Option<ItemStack>; 9] = std::array::from_fn(|_| None);
             if self.scene_hand.is_some() {
                 v[0] = self.hand.item.clone();
             }
             v
         } else {
-            p.inv.items[..9].to_vec()
+            std::array::from_fn(|i| p.inv.items[i].clone())
         };
-        let pops: Vec<i32> = p.inv.pop[..9].to_vec();
+        let pops: [i32; 9] = std::array::from_fn(|i| p.inv.pop[i]);
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
         let tool = if p.item_selected_timer > 0 && self.world.is_some() && !self.scene_hud { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
@@ -3250,7 +3259,6 @@ impl Game {
         let white = 16777215;
         let grey = 14737632;
         let counts = self.render_counts;
-        let fps_info = ctx.perf.fps_info.clone();
         let particles: usize = self.particles.counts()[..3].iter().sum();
         let chunks_loaded = match self.world.as_ref() {
             Some(w) => w.chunk_map().len(),
@@ -3276,7 +3284,7 @@ impl Game {
         }
         let entities = counts.entities;
         let top = [
-            format!("Minecraft 1.6.4 ({})", fps_info),
+            format!("Minecraft 1.6.4 ({})", ctx.perf.fps_info),
             format!("C: {}/{}. F: {}, O: {}, E: {}", counts.compiled, counts.chunks, counts.invisible, counts.occluded, counts.empty),
             format!("E: {}/{}. B: 0, I: {}", counts.rendered_entities, entities, entities - counts.rendered_entities),
             format!("P: {}. T: All: {}", particles, entities),
