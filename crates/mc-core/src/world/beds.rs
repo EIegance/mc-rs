@@ -256,12 +256,44 @@ impl World {
                 }
             }
         }
+        self.player_sleep_core(p, x, y, z);
+        self.update_players_sleeping_status(Some(p));
+        // the PlayerSleepPacket to the trackers, the teleport (the entity is put where it already is), the packet again
+        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
+        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
+        self.sync_player_pos(p.base.id, (px, py, pz));
+        self.entity_notify(EntityEvent::Sleep { player: p.base.id, x, y, z, px, py, pz, yaw: p.base.yaw, pitch: p.living.pitch });
+        SleepStatus::Ok
+    }
+
+    /// `ClientNetworkHandler.handlePlayerSleep` -> `PlayerEntity.trySleep(x, y, z)` on a client (`world.isMultiplayer`: none of the
+    /// checks, no `updatePlayersSleepingStatus`): the player lies in the bed, the box 0.2 x 0.2.
+    pub fn player_try_sleep_client(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) {
+        assert!(self.is_multiplayer, "a client's trySleep is for a client world");
+        self.player_sleep_core(p, x, y, z);
+    }
+
+    /// `PlayerEntity.trySleep` after its checks: off the vehicle, the size and eye height of a sleeper, the place on the pillow.
+    fn player_sleep_core(&mut self, p: &mut PlayerEntity, x: i32, y: i32, z: i32) {
         if p.base.vehicle.is_some() {
-            self.player_start_riding(p, None);
+            if self.is_multiplayer {
+                // PlayerEntity.startRiding(null) on a client: the vehicle forgets its rider (no dismount)
+                if let Some(v) = p.base.vehicle {
+                    if let Some(ve) = self.entity_map.get_mut(&v) {
+                        ve.base_mut().rider = None;
+                    }
+                }
+                p.base.riding_pitch_delta = 0.0;
+                p.base.riding_yaw_delta = 0.0;
+                p.base.vehicle = None;
+            } else {
+                self.player_start_riding(p, None);
+            }
         }
         p.base.set_size(0.2f32, 0.2f32);
         p.base.eye_height = 0.2f32;
-        if self.is_chunk_loaded_at(x >> 4, z >> 4) {
+        // (`ClientChunkCache.hasChunk` is always true)
+        if self.is_multiplayer || self.is_chunk_loaded_at(x >> 4, z >> 4) {
             let meta = self.get_block_metadata(x, y, z);
             let facing = meta & 3;
             let mut fx = 0.5f32;
@@ -283,13 +315,6 @@ impl World {
         p.base.velocity_x = 0.0;
         p.base.velocity_y = 0.0;
         p.base.velocity_z = 0.0;
-        self.update_players_sleeping_status(Some(p));
-        // the PlayerSleepPacket to the trackers, the teleport (the entity is put where it already is), the packet again
-        let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
-        Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
-        self.sync_player_pos(p.base.id, (px, py, pz));
-        self.entity_notify(EntityEvent::Sleep { player: p.base.id, x, y, z, px, py, pz, yaw: p.base.yaw, pitch: p.living.pitch });
-        SleepStatus::Ok
     }
 
     /// `ServerPlayerEntity.wakeUp(resetSleepTimer, updateAllPlayersSleeping, setSpawnPoint)`.
@@ -297,7 +322,7 @@ impl World {
         if p.living.sleeping {
             self.entity_notify(EntityEvent::Animation { entity: p.base.network_id, action: 3 });
         }
-        self.player_wake_up_core(p, reset_timer, update_all, set_spawn);
+        self.player_wake_up_core(p, reset_timer, update_all, set_spawn, 0.0f32);
         // networkHandler.teleport(x, y, z, yaw, pitch)
         let (px, py, pz, yaw, pitch) = (p.base.x, p.base.y, p.base.z, p.base.yaw, p.living.pitch);
         Self::update_position_and_angles(&mut p.base, &mut p.living, px, py, pz, yaw, pitch);
@@ -313,20 +338,28 @@ impl World {
             return;
         }
         p.sleeping_pos = Some((p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32));
-        self.player_wake_up_core(p, true, true, false);
+        self.player_wake_up_core(p, true, true, false, 0.0f32);
     }
 
-    /// `PlayerEntity.wakeUp(resetSleepTimer, updateAllPlayersSleeping, setSpawnPoint)`.
-    fn player_wake_up_core(&mut self, p: &mut PlayerEntity, reset_timer: bool, update_all: bool, set_spawn: bool) {
+    /// `ClientNetworkHandler.handleEntityAnimation` 3 -> `PlayerEntity.wakeUp(false, false, false)` on a client. `own`: the local
+    /// player (`setEyeHeight` 1.62); a `RemoteClientPlayerEntity` has 0.
+    pub fn player_wake_up_client(&mut self, p: &mut PlayerEntity, own: bool) {
+        assert!(self.is_multiplayer, "a client's wakeUp is for a client world");
+        self.player_wake_up_core(p, false, false, false, if own { 1.62f32 } else { 0.0f32 });
+    }
+
+    /// `PlayerEntity.wakeUp(resetSleepTimer, updateAllPlayersSleeping, setSpawnPoint)`; `eye_height` is what the class's
+    /// `setEyeHeight()` gives (the server's player and a remote player 0, a client's own player 1.62).
+    fn player_wake_up_core(&mut self, p: &mut PlayerEntity, reset_timer: bool, update_all: bool, set_spawn: bool, eye_height: f32) {
         // PlayerEntity.wakeUp: back to 0.6 x 1.8 (growing moves the box back by the width gained, after the first tick)
         let old = p.base.width;
         p.base.set_size(0.6f32, 1.8f32);
-        if p.base.width > old && !p.base.first_tick {
+        if p.base.width > old && !p.base.first_tick && !self.is_multiplayer {
             let d = (old - p.base.width) as f64;
             self.player_move(p, d, 0.0, d);
         }
-        // ServerPlayerEntity.setEyeHeight: 0
-        p.base.eye_height = 0.0f32;
+        // setEyeHeight()
+        p.base.eye_height = eye_height;
         if let Some((bx, by, bz)) = p.sleeping_pos {
             if self.get_block(bx, by, bz) == 26 {
                 self.bed_update_state(bx, by, bz, false);
@@ -336,7 +369,7 @@ impl World {
             }
         }
         p.living.sleeping = false;
-        if update_all {
+        if update_all && !self.is_multiplayer {
             self.update_players_sleeping_status(Some(p));
         }
         p.sleeping_time = if reset_timer { 0 } else { 100 };

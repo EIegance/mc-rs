@@ -513,7 +513,7 @@ impl Game {
         let dim = self.world.as_ref().map_or(0, |w| w.dimension);
         let (health, xp) = self.body.as_ref().map_or((0.0, 0), |b| (b.living.health, b.xp_level));
         format!(
-            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {}",
+            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {} sleeping {} stime {} box {:.2}",
             self.pos.0,
             self.pos.1 - 1.62,
             self.pos.2,
@@ -521,7 +521,10 @@ impl Game {
             self.pitch,
             self.player.borrow().creative,
             hot.join(" "),
-            self.player.borrow().selected
+            self.player.borrow().selected,
+            self.sleeping(),
+            self.sleeping_time(),
+            self.body.as_ref().map_or(0.0, |b| b.base.height)
         )
     }
 
@@ -1647,6 +1650,10 @@ impl Game {
                     self.particles.try_add(w, &name, x, y, z, vx, vy, vz);
                 }
             }
+            // `handlePlayerSleep` / `handleEntityAnimation` 3: the player (the own body, or another player the client has) lies down
+            // in the bed the server named / gets up
+            Event::Sleep { id, x, y, z } => self.sleep_event(r, id, (x, y, z)),
+            Event::WakeUp { id } => self.wake_event(r, id),
             Event::Emitter { id, magic } => {
                 // `new EmitterParticle(world, entity[, "magicCrit"])`: the entity is the server's, or the local player's own body
                 self.fill_emit_boxes(r);
