@@ -16,6 +16,13 @@
 //! the removal. `get_mut` returns a `&mut Chunk`: the borrow of `&mut self` keeps it exclusive for as long as it is
 //! used, so a cached address is never read while it is written. Debug builds (the `checked` test profile) verify every
 //! cache hit against the map.
+//!
+//! **The area memo** (SERVER_PERF SP2; Phosphor's chunk cache, Lithium `util.chunk_access`). `isAreaLoaded` asks for up
+//! to 25 chunks of a range, from `update_light` (radius 17) and every entity tick (a +-32 box); the 64 slots miss when
+//! the callers jump between distant chunks, and a miss on an unloaded chunk is never cached. The answer is a pure
+//! function of the chunk range and the loaded set, so [`ChunkLookup::area_loaded`] remembers it per range together with
+//! a generation counter that `insert`, `remove` and [`ChunkLookup::invalidate_area_memo`] (the world's assumed-loaded
+//! set) bump: an entry is valid only for the generation it was computed in. Debug builds recompute every hit.
 
 use crate::chunk::Chunk;
 use crate::pos_hash::ChunkMap;
@@ -37,10 +44,37 @@ struct Slot {
 
 const EMPTY: Slot = Slot { x: 0, z: 0, chunk: std::ptr::null_mut(), writable: false };
 
-#[derive(Default)]
+/// One remembered `isAreaLoaded` answer: the chunk range, the generation it holds for (0 = empty) and the answer.
+#[derive(Clone, Copy)]
+struct AreaEntry {
+    range: [i32; 4],
+    generation: u64,
+    loaded: bool,
+}
+
+const AREA_ENTRIES: usize = 16;
+const NO_AREA: AreaEntry = AreaEntry { range: [0; 4], generation: 0, loaded: false };
+
 pub struct ChunkLookup {
     map: ChunkMap<Chunk>,
     cache: Slots,
+    /// Bumped by every change of the loaded set; starts at 1 (an entry with generation 0 is empty).
+    generation: u64,
+    areas: Areas,
+}
+
+impl Default for ChunkLookup {
+    fn default() -> Self {
+        ChunkLookup { map: Default::default(), cache: Default::default(), generation: 1, areas: Default::default() }
+    }
+}
+
+struct Areas([Cell<AreaEntry>; AREA_ENTRIES]);
+
+impl Default for Areas {
+    fn default() -> Self {
+        Areas([const { Cell::new(NO_AREA) }; AREA_ENTRIES])
+    }
 }
 
 struct Slots([Cell<Slot>; SLOTS]);
@@ -134,16 +168,52 @@ impl ChunkLookup {
         Some(unsafe { &mut *p })
     }
 
-    /// `HashMap::insert` (clears the cache: the table may move its elements).
+    /// `HashMap::insert` (clears the cache: the table may move its elements; bumps the area generation).
     pub fn insert(&mut self, k: (i32, i32), c: Chunk) -> Option<Chunk> {
         self.clear();
+        self.generation += 1;
         self.map.insert(k, c)
     }
 
-    /// `HashMap::remove` (clears the cache).
+    /// `HashMap::remove` (clears the cache; bumps the area generation).
     pub fn remove(&mut self, k: &(i32, i32)) -> Option<Chunk> {
         self.clear();
+        self.generation += 1;
         self.map.remove(k)
+    }
+
+    /// Forgets every remembered area answer: the loaded set the callers see changed outside the map (`assumed`).
+    pub fn invalidate_area_memo(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Whether every chunk `cx0..=cx1` x `cz0..=cz1` is in the map or in `assumed` (the scan of `isAreaLoaded`, in its
+    /// order: x outer, z inner, stopping at the first miss), answered from the memo when the range was asked in this
+    /// generation.
+    pub fn area_loaded(&self, cx0: i32, cz0: i32, cx1: i32, cz1: i32, assumed: &crate::pos_hash::PosSet<(i32, i32)>) -> bool {
+        let range = [cx0, cz0, cx1, cz1];
+        let h = (cx0.wrapping_mul(31) ^ cz0.wrapping_mul(17) ^ cx1.wrapping_mul(7) ^ cz1) as u32 as usize;
+        let cell = &self.areas.0[(h ^ (h >> 4)) % AREA_ENTRIES];
+        let e = cell.get();
+        if e.generation == self.generation && e.range == range {
+            #[cfg(debug_assertions)]
+            debug_assert_eq!(e.loaded, self.scan_area(cx0, cz0, cx1, cz1, assumed), "area memo {range:?}");
+            return e.loaded;
+        }
+        let loaded = self.scan_area(cx0, cz0, cx1, cz1, assumed);
+        cell.set(AreaEntry { range, generation: self.generation, loaded });
+        loaded
+    }
+
+    fn scan_area(&self, cx0: i32, cz0: i32, cx1: i32, cz1: i32, assumed: &crate::pos_hash::PosSet<(i32, i32)>) -> bool {
+        for cx in cx0..=cx1 {
+            for cz in cz0..=cz1 {
+                if !(self.contains_key(&(cx, cz)) || assumed.contains(&(cx, cz))) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The map itself (the client reads it).
@@ -194,5 +264,46 @@ mod tests {
         }
         assert_eq!(l.len(), model.len());
         assert!(l.map().keys().all(|k| model.contains_key(k)));
+    }
+
+    /// Random inserts, removals, assumed-loaded additions and area queries (a few ranges repeated, so the memo hits,
+    /// while their chunks become loaded and unloaded in between): every answer equals the scan over a plain set.
+    #[test]
+    fn area_memo_equals_the_scan() {
+        let r = JavaRandom::new(5);
+        let mut l = ChunkLookup::default();
+        let mut model: std::collections::HashSet<(i32, i32)> = Default::default();
+        let mut assumed: crate::pos_hash::PosSet<(i32, i32)> = Default::default();
+        let mut ranges: Vec<[i32; 4]> = Vec::new();
+        for step in 0..100_000 {
+            let k = (r.next_int_bounded(8) - 4, r.next_int_bounded(8) - 4);
+            match r.next_int_bounded(12) {
+                0 => {
+                    l.insert(k, Chunk::empty(k.0, k.1));
+                    model.insert(k);
+                }
+                1 => {
+                    l.remove(&k);
+                    // (a chunk both removed and assumed stays loaded for the callers)
+                    if !assumed.contains(&k) {
+                        model.remove(&k);
+                    }
+                }
+                2 if r.next_int_bounded(8) == 0 => {
+                    assumed.insert(k);
+                    l.invalidate_area_memo();
+                    model.insert(k);
+                }
+                _ => {
+                    if ranges.len() < 12 || r.next_int_bounded(4) == 0 {
+                        let (x, z) = (r.next_int_bounded(8) - 4, r.next_int_bounded(8) - 4);
+                        ranges.push([x, z, x + r.next_int_bounded(3) - 1, z + r.next_int_bounded(3)]);
+                    }
+                    let g = ranges[r.next_int_bounded(ranges.len() as i32) as usize];
+                    let want = (g[0]..=g[2]).all(|x| (g[1]..=g[3]).all(|z| model.contains(&(x, z))));
+                    assert_eq!(l.area_loaded(g[0], g[1], g[2], g[3], &assumed), want, "area {g:?} at {step}");
+                }
+            }
+        }
     }
 }
