@@ -77,6 +77,7 @@ mod pick_block;
 mod pickup_fx;
 mod player;
 mod render_world;
+mod terrain_sink;
 mod pack_meta;
 mod resource_pack_screen;
 mod resource_packs;
