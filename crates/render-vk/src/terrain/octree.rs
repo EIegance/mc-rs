@@ -66,6 +66,11 @@ impl Frustum {
         Frustum { planes: [combo(r3, r0, 1.0), combo(r3, r0, -1.0), combo(r3, r1, 1.0), combo(r3, r1, -1.0), combo(r3, r2, 1.0), combo(r3, r2, -1.0)] }
     }
 
+    /// The six planes (inward, normalised): `n . p + d >= 0` is inside. The GPU culling (VK11) gets the same ones.
+    pub fn planes(&self) -> &[[f64; 4]; 6] {
+        &self.planes
+    }
+
     /// Where the box `min..max` is.
     pub fn classify(&self, min: [f64; 3], max: [f64; 3]) -> Class {
         let mut part = false;

@@ -483,6 +483,9 @@ pub struct GraphicsSettings {
     pub frame_limiter: FrameLimiter,
     /// `limiter_point` (VK-F): where the smooth limiter waits.
     pub limiter_point: LimiterPoint,
+    /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
+    /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
+    pub gpu_culling: bool,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -605,7 +608,10 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 7] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point"];
+pub const GRAPHICS_KEYS: [&str; 8] = ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling"];
+
+/// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
+pub const GPU_CULLING_DEFAULT: bool = false;
 
 /// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
 /// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
@@ -645,6 +651,7 @@ impl Default for GraphicsSettings {
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
+            gpu_culling: GPU_CULLING_DEFAULT,
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
@@ -668,6 +675,7 @@ impl GraphicsSettings {
         }
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
+        v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
@@ -1082,6 +1090,20 @@ mod tests {
         assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
+    }
+
+    #[test]
+    fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
+        let off = GraphicsSettings::default().file_text();
+        assert!(off.contains("limiter_point=before_present\ngpu_culling=off\nparticle_amount_block_break=100\n"), "{off}");
+        let on = GraphicsSettings { gpu_culling: true, ..GraphicsSettings::default() };
+        assert!(on.file_text().contains("gpu_culling=on\n"));
+        let s = Settings { graphics: on, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.graphics.gpu_culling);
+        // a launcher.json from before the key has the default
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.gpu_culling, GPU_CULLING_DEFAULT);
     }
 
     #[test]

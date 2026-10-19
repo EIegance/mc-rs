@@ -13,6 +13,13 @@
 //! (the order of opaque sections is not visible), the translucent layer keeps the game's order, where only the runs of one arena are
 //! one call. Without `multiDrawIndirect` the same commands are plain `vkCmdDrawIndexed` calls.
 //!
+//! **GPU culling (VK11, `gpucull`).** With `DrawOptions::gpu_cull` (and `drawIndirectCount` on the device) the opaque and the depth-only pass skip all
+//! of that: the game's list is copied (filtered to the live sections that have the layer) into a buffer, a compute pass tests the frustum and
+//! the facing buckets and writes the commands and a count per region into buffers of its own, and each region is one
+//! `vkCmdDrawIndexedIndirectCount`. The compute pass is recorded outside the rendering scope (`record_transfers`, or the emulator's
+//! `upload_cmd`), the draws where the game draws the pass. The blended translucent pass keeps the game's back-to-front order, so it stays on the
+//! CPU path above.
+//!
 //! Two ways to draw. As the frame's [`WorldPass`] (no emulator: tests, the VK9 frame) the renderer calls `record_transfers` and then
 //! `record_draws` once with every queued pass. Inside the GL emulator's frame (VK7b, [`Terrain::draw_pass_in_frame`]) each pass is
 //! recorded where the game draws it, among the emulated passes: the first pass of the frame also records the transfers into the frame's
@@ -28,7 +35,8 @@ use gpu_allocator::MemoryLocation;
 use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, LAYERS};
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
-use super::octree::{Frustum, PassCull};
+use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
+use super::octree::{Class, Frustum, PassCull};
 use super::pass::{self, PassParams};
 use super::vertex::{CompactLayer, VERTEX_SIZE};
 use crate::device::{Device, Target};
@@ -42,6 +50,8 @@ const UNIFORM_STRIDE: u64 = 256;
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
 const INITIAL_TABLE_ENTRIES: usize = 4096;
+/// Bytes of a section's cull entry (`gpucull`), one per table slot.
+const CULL_ENTRY_BYTES: usize = gpucull::ENTRY_BYTES;
 const INITIAL_INDEX_QUADS: u32 = 16384;
 const LIGHTMAP_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const ATLAS_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -74,7 +84,11 @@ impl TerrainStats {
     pub fn f3_lines(&self) -> [String; 3] {
         let f = &self.frame;
         [
-            format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions),
+            if f.gpu_passes > 0 {
+                format!("VK terrain: {} listed ({} GPU culled passes, {} regions drawn, {} out)", f.listed, f.gpu_passes, f.gpu_regions, f.regions_culled)
+            } else {
+                format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions)
+            },
             format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
         ]
@@ -103,8 +117,13 @@ pub struct DrawStats {
     /// Indirect commands (or plain draws) and draw calls (`vkCmdDrawIndexed*`).
     pub commands: u32,
     pub calls: u32,
-    /// Microseconds the CPU spent recording the frame's terrain passes (uniforms, binds, the draw lists, the draw commands).
+    /// Microseconds the CPU spent recording the frame's terrain passes (uniforms, binds, the draw lists, the draw commands, the culling dispatches).
     pub record_us: u32,
+    /// Passes whose commands the GPU made (VK11), the sections it was given, and the region draws (`vkCmdDrawIndexedIndirectCount`) recorded for them.
+    /// The GPU does not report how many sections it drew or culled.
+    pub gpu_passes: u32,
+    pub gpu_listed: u32,
+    pub gpu_regions: u32,
 }
 
 impl DrawStats {
@@ -122,6 +141,9 @@ impl DrawStats {
         self.commands += o.commands;
         self.calls += o.calls;
         self.record_us += o.record_us;
+        self.gpu_passes += o.gpu_passes;
+        self.gpu_listed += o.gpu_listed;
+        self.gpu_regions += o.gpu_regions;
     }
 }
 
@@ -136,19 +158,29 @@ pub struct DrawOptions {
     pub cull: bool,
     /// Draw the opaque layer region by region instead of in the game's order.
     pub group: bool,
+    /// Make the commands of the opaque and the depth-only pass on the GPU (VK11, `gpucull`) and draw them with `vkCmdDrawIndexedIndirectCount`.
+    /// Needs `drawIndirectCount`; `bucket_skip` and `cull` then switch the shader's tests, `indirect` and `group` do not matter to those passes.
+    pub gpu_cull: bool,
 }
 
 impl Default for DrawOptions {
     fn default() -> Self {
-        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true }
+        DrawOptions { indirect: true, bucket_skip: true, cull: true, group: true, gpu_cull: false }
     }
 }
 
 impl DrawOptions {
-    /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off.
+    /// The defaults, with `MC_VK_TERRAIN_INDIRECT`, `_BUCKETS`, `_CULL` and `_GROUP` set to `0` turning the switch off, and
+    /// `MC_VK_TERRAIN_GPU=1` turning the GPU culling on (the client's `gpu_culling` key does that too: `Terrain::set_gpu_culling`).
     pub fn from_env() -> DrawOptions {
         let on = |name: &str| std::env::var(name).map_or(true, |v| v.trim() != "0");
-        DrawOptions { indirect: on("MC_VK_TERRAIN_INDIRECT"), bucket_skip: on("MC_VK_TERRAIN_BUCKETS"), cull: on("MC_VK_TERRAIN_CULL"), group: on("MC_VK_TERRAIN_GROUP") }
+        DrawOptions {
+            indirect: on("MC_VK_TERRAIN_INDIRECT"),
+            bucket_skip: on("MC_VK_TERRAIN_BUCKETS"),
+            cull: on("MC_VK_TERRAIN_CULL"),
+            group: on("MC_VK_TERRAIN_GROUP"),
+            gpu_cull: std::env::var("MC_VK_TERRAIN_GPU").is_ok_and(|v| v.trim() == "1"),
+        }
     }
 }
 
@@ -166,6 +198,9 @@ struct Scratch {
     groups: Vec<Group>,
     active: usize,
     run: Vec<DrawCmd>,
+    /// The GPU culling's list (table slots) and the room per region slot.
+    list: Vec<u32>,
+    room: Vec<u32>,
 }
 
 struct Pending {
@@ -178,6 +213,8 @@ struct Pending {
 struct QueuedPass {
     params: PassParams,
     draws: Vec<u32>,
+    /// The GPU culling recorded for this pass (VK11): its draws replace the CPU draw list.
+    plan: Option<PassPlan>,
 }
 
 struct AtlasState {
@@ -234,6 +271,19 @@ struct Inner {
     light_ready: bool,
     table: Buf,
     table_entries: usize,
+    /// The cull entries (`gpucull`), one per table slot: what the compute pass reads (host-visible, written when a section is uploaded).
+    cull_table: Buf,
+    /// The GPU culling's pipeline and buffers, made at the first pass that uses it.
+    gpu: Option<GpuCull>,
+    /// The GPU culling failed once (a buffer could not be made): the CPU path draws from then on.
+    gpu_failed: bool,
+    /// Microseconds spent recording the frame's culling dispatches (added to `DrawStats::record_us`).
+    gpu_record_us: u32,
+    gpu_readback: bool,
+    /// The frame slot the last culling was recorded for (the tests read the commands back from it).
+    last_slot: usize,
+    /// The plans of the last frame's passes (the tests read the commands back with them).
+    last_plans: Vec<Option<PassPlan>>,
     index_buf: Option<Buf>,
     index_quads: u32,
     /// The most quads in one layer of any section, uploaded or not yet.
@@ -359,6 +409,43 @@ impl Terrain {
         self.lock().opts = opts;
     }
 
+    /// Turns the GPU culling (VK11) on or off, from the next pass on. It needs `drawIndirectCount`; without it the CPU path draws.
+    pub fn set_gpu_culling(&self, on: bool) {
+        self.lock().opts.gpu_cull = on;
+    }
+
+    /// Whether the GPU culling is on, usable and has not failed: the opaque and the depth-only passes are made by it.
+    pub fn gpu_culling_active(&self) -> bool {
+        let g = self.lock();
+        g.opts.gpu_cull && !g.gpu_failed && g.dev.has_indirect_count()
+    }
+
+    /// Keeps the GPU culling's counters and commands in host-visible memory (from the next buffers made on) so [`Terrain::gpu_commands`] can read
+    /// them. For the tests; it slows the draw on a discrete card.
+    pub fn set_gpu_readback(&self, on: bool) {
+        let mut g = self.lock();
+        g.gpu_readback = on;
+        if let Some(c) = g.gpu.as_mut() {
+            c.set_readback(on);
+        }
+    }
+
+    /// The commands the GPU made for pass `pass` of the last frame, per region (keyed by the region), in the buffer's order. Needs
+    /// [`Terrain::set_gpu_readback`] set before the frame, and the frame done (a readback).
+    pub fn gpu_commands(&self, pass: usize) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+        let mut g = self.lock();
+        let g = &mut *g;
+        let slot = g.last_slot;
+        let (Some(Some(plan)), Some(gpu)) = (g.last_plans.get(pass), g.gpu.as_mut()) else { return Vec::new() };
+        let per_region = gpu.read_back(slot, pass, &plan.infos);
+        per_region.into_iter().enumerate().filter_map(|(rs, cmds)| plan.keys.get(rs).copied().flatten().map(|k| (k, cmds))).collect()
+    }
+
+    /// What the GPU culling should make for a pass over `handles`, computed on the CPU by the shader's Rust twin (tests): per region the commands.
+    pub fn reference_commands(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+        self.lock().reference_commands(params, handles)
+    }
+
     /// The table slot of a section (tests and tools).
     pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
         self.lock().book.slot_of(key)
@@ -394,6 +481,13 @@ impl Inner {
             light_ready: false,
             table: Buf::new(&dev, "terrain section table", (INITIAL_TABLE_ENTRIES * TABLE_ENTRY_SIZE) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             table_entries: INITIAL_TABLE_ENTRIES,
+            cull_table: Buf::new(&dev, "terrain cull table", (INITIAL_TABLE_ENTRIES * CULL_ENTRY_BYTES) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
+            gpu: None,
+            gpu_failed: false,
+            gpu_record_us: 0,
+            gpu_readback: false,
+            last_slot: 0,
+            last_plans: Vec::new(),
             index_buf: None,
             index_quads: 0,
             max_quads: 0,
@@ -429,6 +523,9 @@ impl Inner {
         let dev = self.dev.clone();
         let d = dev.raw();
         if let Some(m) = self.table.mapped() {
+            m.fill(0);
+        }
+        if let Some(m) = self.cull_table.mapped() {
             m.fill(0);
         }
         self.lightmap = dev.create_target(
@@ -510,9 +607,40 @@ impl Inner {
             new[..old.len()].copy_from_slice(old);
             new[old.len()..].fill(0);
         }
+        let mut next_cull = match Buf::new(&self.dev, "terrain cull table", (want * CULL_ENTRY_BYTES) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[render-vk] terrain: the cull table cannot grow: {e}");
+                next.destroy(&self.dev);
+                return;
+            }
+        };
+        if let (Some(old), Some(new)) = (self.cull_table.mapped(), next_cull.mapped()) {
+            new[..old.len()].copy_from_slice(old);
+            new[old.len()..].fill(0);
+        }
         let old = std::mem::replace(&mut self.table, next);
+        let old_cull = std::mem::replace(&mut self.cull_table, next_cull);
         self.table_entries = want;
         self.retire(Retired::Buf(old));
+        self.retire(Retired::Buf(old_cull));
+    }
+
+    /// The compute culling's entry of the section in `slot` (36 words, `gpucull`).
+    fn cull_entry_of(&self, slot: u32, region_slot: u32) -> Option<[u32; gpucull::ENTRY_WORDS]> {
+        let rec = self.book.section(slot)?;
+        let layers: [Option<LayerEntry>; LAYERS] = std::array::from_fn(|l| rec.places[l].map(|p| LayerEntry::of(&rec.shapes[l], p, region_slot)));
+        let origin = [rec.key.0.wrapping_mul(16), rec.key.1.wrapping_mul(16), rec.key.2.wrapping_mul(16)];
+        Some(gpucull::pack_entry(origin, rec.lod, [layers[0].as_ref(), layers[1].as_ref()]))
+    }
+
+    fn write_cull_entry(&mut self, slot: u32, region_slot: u32) {
+        let Some(entry) = self.cull_entry_of(slot, region_slot) else { return };
+        let bytes = gpucull::entry_bytes(&entry);
+        let at = slot as usize * CULL_ENTRY_BYTES;
+        if let Some(dst) = self.cull_table.mapped().and_then(|m| m.get_mut(at..at + CULL_ENTRY_BYTES)) {
+            dst.copy_from_slice(&bytes);
+        }
     }
 
     fn write_entry(&mut self, slot: u32, key: SectionKey, lod: u8, first_drawn: f32, facing: [u8; LAYERS]) {
@@ -548,6 +676,7 @@ impl Inner {
         let ins = self.book.insert(key, lod, counts, shapes, first_drawn, tag);
         self.ensure_table(self.book.slot_count());
         self.write_entry(ins.slot, key, lod, first_drawn, facing);
+        self.write_cull_entry(ins.slot, ins.region_slot);
         let mut handles = [0; LAYERS];
         for (l, data) in layers.into_iter().enumerate() {
             let Some(data) = data else { continue };
@@ -623,7 +752,7 @@ impl Inner {
             }
             return;
         }
-        self.passes.push(QueuedPass { params, draws: draws.to_vec() });
+        self.passes.push(QueuedPass { params, draws: draws.to_vec(), plan: None });
     }
 
     // ---- the frame
@@ -652,6 +781,7 @@ impl Inner {
             }
         }
         self.stats.uploaded_bytes = 0;
+        self.gpu_record_us = 0;
         // (a frame that began but never ended, a minimised window: nothing of it was submitted)
         self.passes.clear();
         self.drawn = 0;
@@ -663,7 +793,7 @@ impl Inner {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
         }
         self.stats.total_draws += u64::from(self.stats.draws);
-        self.passes.clear();
+        self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;
         self.transferred = false;
         self.submitted += 1;
@@ -677,6 +807,8 @@ impl Inner {
         }
         let from = self.drawn;
         self.drawn = self.passes.len();
+        // (the culling is compute work: it goes before the rendering scope, into the buffer that runs before the draws)
+        self.cull_passes(nf.upload_cmd, nf.target.slot, from..self.passes.len());
         self.record_range(nf.cmd, &nf.target, from)
     }
 
@@ -741,6 +873,14 @@ impl Inner {
         let r = self.record_transfers_inner(cmd, slot);
         self.recording = false;
         r
+    }
+
+    /// The WorldPass flow: the transfers, then the GPU culling of every pass queued so far (the passes are queued before the frame is submitted).
+    fn record_transfers_and_cull(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
+        self.gpu_record_us = 0;
+        self.record_transfers(cmd, slot)?;
+        self.cull_passes(cmd, slot, 0..self.passes.len());
+        Ok(())
     }
 
     fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
@@ -978,6 +1118,123 @@ impl Inner {
         self.record_range(cmd, target, 0)
     }
 
+    /// What the compute pass should write for a pass over `handles`, by the Rust reference (`gpucull::reference_section`): per region the commands in the
+    /// order of the list. The tests compare it with what the device made.
+    fn reference_commands(&self, params: &PassParams, handles: &[u32]) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+        let layer = params.layer;
+        let frustum = Frustum::new(&params.proj, &params.model_view);
+        let mut cull = CullPass::new(params, &frustum, self.opts.bucket_skip && layer == 0, handles.len() as u32, self.index_quads);
+        if !self.opts.cull {
+            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        }
+        let mut out: std::collections::BTreeMap<RegionKey, Vec<DrawCmd>> = std::collections::BTreeMap::new();
+        for &h in handles {
+            let Some(slot) = h.checked_sub(1) else { continue };
+            if self.book.layer_mask(slot) & (1 << layer) == 0 {
+                continue;
+            }
+            let Some(rec) = self.book.section(slot) else { continue };
+            let Some(region) = self.book.region(rec.region) else { continue };
+            let Some(entry) = self.cull_entry_of(slot, region.slot) else { continue };
+            if let Some((_, cmds)) = gpucull::reference_section(&cull, slot, &entry) {
+                out.entry(rec.region).or_default().extend(cmds);
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Whether this pass is made on the GPU: the opaque layer and the depth-only pass, whose picture does not depend on the draw order. The
+    /// blended translucent pass keeps the game's order (CPU path).
+    fn gpu_pass(&self, params: &PassParams) -> bool {
+        self.opts.gpu_cull && !self.gpu_failed && self.dev.has_indirect_count() && (params.layer == 0 || params.depth_only)
+    }
+
+    /// Records the compute culling of the passes `range` into `cmd` (outside the rendering scope) and keeps what their draws need.
+    fn cull_passes(&mut self, cmd: vk::CommandBuffer, slot: usize, range: std::ops::Range<usize>) {
+        let started = Instant::now();
+        self.last_slot = slot;
+        for i in range {
+            self.passes[i].plan = None;
+            if !self.gpu_pass(&self.passes[i].params) {
+                continue;
+            }
+            match self.cull_pass(cmd, slot, i) {
+                Ok(plan) => self.passes[i].plan = plan,
+                Err(e) => {
+                    eprintln!("[render-vk] terrain: the GPU culling failed, the CPU draws from now on: {e}");
+                    self.gpu_failed = true;
+                }
+            }
+        }
+        self.gpu_record_us = self.gpu_record_us.saturating_add(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
+    }
+
+    /// One pass' culling: the list, the regions' room, the compute pass, and the region draws that follow.
+    fn cull_pass(&mut self, cmd: vk::CommandBuffer, slot: usize, i: usize) -> Result<Option<PassPlan>, VkError> {
+        if self.index_buf.is_none() {
+            return Ok(None);
+        }
+        if self.gpu.is_none() {
+            let mut g = GpuCull::new(&self.dev)?;
+            g.set_readback(self.gpu_readback);
+            self.gpu = Some(g);
+        }
+        let layer = self.passes[i].params.layer;
+        // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        let list = &mut self.scratch.list;
+        list.clear();
+        let bit = 1u8 << layer;
+        for &handle in &self.passes[i].draws {
+            let Some(s) = handle.checked_sub(1) else { continue };
+            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
+                continue;
+            }
+            list.push(s);
+        }
+        if list.is_empty() {
+            return Ok(Some(PassPlan::default()));
+        }
+        let params = &self.passes[i].params;
+        let bucket_test = self.opts.bucket_skip && layer == 0;
+        let frustum = Frustum::new(&params.proj, &params.model_view);
+        let mut cull = CullPass::new(params, &frustum, bucket_test, list.len() as u32, self.index_quads);
+        if !self.opts.cull {
+            // (every plane lets everything through)
+            cull.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        }
+        // each region's segment of the commands: a section makes up to four with the bucket test, else one
+        let runs = if cull.eye.is_some() { gpucull::MAX_RUNS } else { 1 };
+        let regions = self.book.region_slot_count();
+        let room = &mut self.scratch.room;
+        room.clear();
+        room.extend((0..regions as u32).map(|rs| self.book.region_in_slot(rs).and_then(|k| self.book.region(k)).map_or(0, |r| r.layer_sections[layer] * runs)));
+        let (infos, total) = gpucull::layout_regions(room);
+        let gpu = self.gpu.as_mut().expect("the culling was made above");
+        let (cmds, counts) = gpu.record(&self.dev, cmd, slot, i, self.cull_table.buffer, &cull, list, &infos, total)?;
+        // the draws: every region that has room for commands and whose box the frustum does not rule out (a section's vertices stay within 32 blocks of its origin)
+        let cam = params.cam;
+        let keys = (0..regions as u32).map(|rs| self.book.region_in_slot(rs)).collect();
+        let mut plan = PassPlan { cmds, counts, regions: Vec::new(), listed: list.len() as u32, regions_out: 0, infos: infos.clone(), keys };
+        for (rs, info) in infos.iter().enumerate() {
+            if info.cap == 0 {
+                continue;
+            }
+            let Some(key) = self.book.region_in_slot(rs as u32) else { continue };
+            let Some(arena) = self.phys.get(&(key, layer)) else { continue };
+            if self.opts.cull {
+                let lo = [f64::from(key.0 * 128) - cam.0 - 33.0, -cam.1 - 33.0, f64::from(key.1 * 128) - cam.2 - 33.0];
+                let hi = [lo[0] + 128.0 + 66.0, lo[1] + 256.0 + 66.0, lo[2] + 128.0 + 66.0];
+                if frustum.classify(lo, hi) == Class::Out {
+                    plan.regions_out += 1;
+                    continue;
+                }
+            }
+            plan.regions.push(RegionDraw { arena: arena.buf.buffer, cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
+        }
+        Ok(Some(plan))
+    }
+
     /// Draws the queued passes from index `from` on.
     fn record_range(&mut self, cmd: vk::CommandBuffer, target: &PassTarget, from: usize) -> Result<(), VkError> {
         if self.passes.len() <= from {
@@ -1016,6 +1273,8 @@ impl Inner {
         let tag = self.submitted;
         self.slots[slot].ring.begin(&dev, tag);
         let indirect = self.opts.indirect && dev.has_indirect_draws();
+        // (with the GPU culling on, the passes made on the CPU draw with `vkCmdDrawIndexedIndirectCount` too: see `emit`)
+        let counted = indirect && self.opts.gpu_cull && !self.gpu_failed && dev.has_indirect_count();
         let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
@@ -1027,15 +1286,22 @@ impl Inner {
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline_layout, 0, &[set], &[(i as u64 * UNIFORM_STRIDE) as u32]);
                 d.cmd_bind_index_buffer(cmd, index_buffer, 0, vk::IndexType::UINT32);
             }
+            if let Some(plan) = self.passes[i].plan.take() {
+                let r = draw_pass_gpu(&dev, cmd, &plan);
+                self.passes[i].plan = Some(plan);
+                total.add(&r);
+                continue;
+            }
             // (the handles leave the pass while it is drawn: the draw borrows the rest of the renderer)
             let draws = std::mem::take(&mut self.passes[i].draws);
-            let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect };
+            let env = PassEnv { dev: &dev, cmd, book: &self.book, phys: &self.phys, waiting: &waiting, index_quads: self.index_quads, opts: self.opts, indirect, counted };
             let r = draw_pass(&env, &self.passes[i].params, &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
             total.add(&r?);
         }
         self.slots[slot].ring.flush(&dev);
-        total.record_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+        total.record_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX).saturating_add(self.gpu_record_us);
+        self.gpu_record_us = 0;
         // (a frame read back mid-frame records twice: the figures are the last recording's; in the emulator's frame the passes add up)
         if from == 0 {
             self.stats.frame = total;
@@ -1059,6 +1325,8 @@ struct PassEnv<'a> {
     opts: DrawOptions,
     /// The commands go through the ring and `vkCmdDrawIndexedIndirect`.
     indirect: bool,
+    /// ... as `vkCmdDrawIndexedIndirectCount` (the GPU culling is on, so the frame's other draws are of that kind too).
+    counted: bool,
 }
 
 /// Binds `buffer` (when it is not bound) and draws `cmds`: indirect calls from the ring, or one draw per command.
@@ -1071,7 +1339,16 @@ fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd]
         *bound = buffer;
         unsafe { d.cmd_bind_vertex_buffers(env.cmd, 0, &[buffer], &[0]) };
     }
-    if env.indirect {
+    if env.counted {
+        // One kind of indirect draw in a frame. On Mesa's lavapipe a plain indirect draw that follows an indirect-count draw lost quads (the
+        // translucent pass after a GPU-culled opaque pass: 211 pixels of 12288; cause not found, validation clean, the PC's NVIDIA driver is
+        // fine); a plain `vkCmdDrawIndexed` or another count draw after it is right. The count sits in the ring before the commands.
+        for chunk in cmds.chunks(draw::MAX_COUNT) {
+            let (buf, offset, count_offset) = ring.push_counted(env.dev, chunk)?;
+            unsafe { d.cmd_draw_indexed_indirect_count(env.cmd, buf, offset, buf, count_offset, chunk.len() as u32, draw::CMD_SIZE as u32) };
+            st.calls += 1;
+        }
+    } else if env.indirect {
         for chunk in cmds.chunks(draw::MAX_COUNT) {
             let (buf, offset) = ring.push(env.dev, chunk)?;
             unsafe { d.cmd_draw_indexed_indirect(env.cmd, buf, offset, chunk.len() as u32, draw::CMD_SIZE as u32) };
@@ -1086,6 +1363,25 @@ fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd]
     st.commands += cmds.len() as u32;
     st.quads_drawn += cmds.iter().map(DrawCmd::quads).sum::<u32>();
     Ok(())
+}
+
+/// The draws of a pass the GPU made the commands of: one `vkCmdDrawIndexedIndirectCount` per region, over the region's segment. The pipeline,
+/// the descriptors and the index buffer are bound by the caller.
+fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawStats {
+    let d = dev.raw();
+    let mut st = DrawStats { gpu_passes: 1, gpu_listed: plan.listed, listed: plan.listed, regions_culled: plan.regions_out, ..DrawStats::default() };
+    let mut bound = vk::Buffer::null();
+    for r in &plan.regions {
+        if bound != r.arena {
+            bound = r.arena;
+            unsafe { d.cmd_bind_vertex_buffers(cmd, 0, &[r.arena], &[0]) };
+        }
+        unsafe { d.cmd_draw_indexed_indirect_count(cmd, plan.cmds, r.cmd_offset, plan.counts, r.count_offset, r.cap, draw::CMD_SIZE as u32) };
+        st.calls += 1;
+        st.gpu_regions += 1;
+    }
+    st.regions = plan.regions.len() as u32 + plan.regions_out;
+    st
 }
 
 /// The draws of one pass: `handles` are the game's list (section slot + 1), in the order it gave them. The pipeline, the descriptors and the
@@ -1113,6 +1409,10 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
         }
         let Some(rec) = env.book.section(slot) else { continue };
         let Some(Place { first, count }) = rec.places[layer] else { continue };
+        // (LOD 0 only today, as the compute culling)
+        if rec.lod != gpucull::DRAWN_LOD {
+            continue;
+        }
         // (the list runs through a region's sections mostly one after another: its arena is looked up once for them)
         let buffer = match arena_of {
             Some((region, buffer)) if region == rec.region => buffer,
@@ -1226,6 +1526,10 @@ impl Drop for Inner {
             b.destroy(&dev);
         }
         self.table.destroy(&dev);
+        self.cull_table.destroy(&dev);
+        if let Some(mut g) = self.gpu.take() {
+            g.destroy(&dev);
+        }
         if let Some(mut a) = self.atlas.take() {
             dev.destroy_target(&mut a.target);
         }
@@ -1259,7 +1563,7 @@ impl WorldPass for Terrain {
     }
 
     fn record_transfers(&self, cmd: vk::CommandBuffer, slot: usize) {
-        if let Err(e) = self.lock().record_transfers(cmd, slot) {
+        if let Err(e) = self.lock().record_transfers_and_cull(cmd, slot) {
             eprintln!("[render-vk] terrain: uploads failed: {e}");
         }
     }

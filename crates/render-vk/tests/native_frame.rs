@@ -47,6 +47,11 @@ const GREEN_UV: [f32; 2] = [0.75, 0.25];
 
 impl Rig {
     fn new() -> Option<Rig> {
+        Rig::new_with(false)
+    }
+
+    /// `gpu`: the terrain makes its opaque draw lists on the GPU (VK11); None (skipped) on a device without `drawIndirectCount`.
+    fn new_with(gpu: bool) -> Option<Rig> {
         let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
         let mut r = match Renderer::new_offscreen(W, H, &opts) {
             Ok(r) => r,
@@ -59,6 +64,12 @@ impl Rig {
         };
         let counters = r.device().instance().counters();
         let terrain = Arc::new(Terrain::new(r.device().clone()).expect("terrain"));
+        terrain.set_gpu_culling(gpu);
+        if gpu && !terrain.gpu_culling_active() {
+            assert!(!vulkan_required(), "drawIndirectCount is required here but missing");
+            eprintln!("SKIPPED: no drawIndirectCount");
+            return None;
+        }
         r.set_world_pass(terrain.clone());
         // the atlas: 32 x 32, quadrants red, green (top row), blue, transparent (bottom row)
         let mut rgba = vec![0u8; 32 * 32 * 4];
@@ -226,9 +237,8 @@ fn check_scene_around_a_terrain_pass(p: &[u8]) {
     expect_px(p, 1, 1, [0, 0, 0]);
 }
 
-#[test]
-fn a_terrain_pass_sits_among_the_emulated_draws_with_their_depth() {
-    let Some(rig) = Rig::new() else { return };
+fn a_terrain_pass_sits_among_the_emulated_draws_with_their_depth_body(gpu: bool) {
+    let Some(rig) = Rig::new_with(gpu) else { return };
     let h = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
     assert!(h[0] != 0, "{h:?}");
     rig.begin();
@@ -246,8 +256,17 @@ fn a_terrain_pass_sits_among_the_emulated_draws_with_their_depth() {
 }
 
 #[test]
-fn passes_after_a_mid_frame_readback_draw_over_what_was_read() {
-    let Some(rig) = Rig::new() else { return };
+fn a_terrain_pass_sits_among_the_emulated_draws_with_their_depth() {
+    a_terrain_pass_sits_among_the_emulated_draws_with_their_depth_body(false);
+}
+
+#[test]
+fn a_terrain_pass_sits_among_the_emulated_draws_with_their_depth_with_the_gpu_culling() {
+    a_terrain_pass_sits_among_the_emulated_draws_with_their_depth_body(true);
+}
+
+fn passes_after_a_mid_frame_readback_draw_over_what_was_read_body(gpu: bool) {
+    let Some(rig) = Rig::new_with(gpu) else { return };
     let a = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
     // a second section to the right, nearer
     let b = rig.terrain.upload_section((1, 0, 0), 0, [rect_quad((0.5, 2.5), (4.0, 12.0), 12.0, GREEN_UV), None]);
@@ -271,8 +290,17 @@ fn passes_after_a_mid_frame_readback_draw_over_what_was_read() {
 }
 
 #[test]
-fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame() {
-    let Some(rig) = Rig::new() else { return };
+fn passes_after_a_mid_frame_readback_draw_over_what_was_read() {
+    passes_after_a_mid_frame_readback_draw_over_what_was_read_body(false);
+}
+
+#[test]
+fn passes_after_a_mid_frame_readback_draw_over_what_was_read_with_the_gpu_culling() {
+    passes_after_a_mid_frame_readback_draw_over_what_was_read_body(true);
+}
+
+fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_body(gpu: bool) {
+    let Some(rig) = Rig::new_with(gpu) else { return };
     let a = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
     rig.begin();
     rig.setup_3d();
@@ -299,8 +327,17 @@ fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame(
 }
 
 #[test]
-fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it() {
-    let Some(rig) = Rig::new() else { return };
+fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame() {
+    a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_body(false);
+}
+
+#[test]
+fn a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_with_the_gpu_culling() {
+    a_section_uploaded_after_the_first_pass_of_the_frame_is_drawn_the_next_frame_body(true);
+}
+
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(gpu: bool) {
+    let Some(rig) = Rig::new_with(gpu) else { return };
     let a = rig.terrain.upload_section((0, 0, 0), 0, [rect_quad((4.0, 12.0), (4.0, 12.0), 8.0, RED_UV), None]);
     // a red quad at half alpha in the translucent layer, to the right
     let t = rig.terrain.upload_section((1, 0, 0), 0, [None, rect_quad_rgba((0.5, 2.5), (4.0, 12.0), 12.0, RED_UV, [255, 255, 255, 128])]);
@@ -317,6 +354,16 @@ fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it() {
     expect_px(&p, 100, 48, [128, 0, 0]);
     rig.end();
     rig.finish();
+}
+
+#[test]
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it() {
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(false);
+}
+
+#[test]
+fn a_translucent_pass_is_blended_once_whatever_passes_come_after_it_with_the_gpu_culling() {
+    a_translucent_pass_is_blended_once_whatever_passes_come_after_it_body(true);
 }
 
 #[test]

@@ -11,6 +11,8 @@
 //! - `terrain_path=native|emulated` (VK7b, `renderer=vulkan` only): `native` (default) draws the terrain with `render-vk`'s own pass at the
 //!   terrain passes' places in the frame; `emulated` keeps the display lists through the GL emulator (debug / comparison).
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
+//! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
+//!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -70,6 +72,8 @@ pub struct GfxOptions {
     pub particle_path: DrawPath,
     /// `particle_culling`.
     pub particle_culling: bool,
+    /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
+    pub gpu_culling: bool,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
     /// `client_relight`.
@@ -93,6 +97,7 @@ impl Default for GfxOptions {
             terrain_path: DrawPath::Native,
             particle_path: DrawPath::Native,
             particle_culling: true,
+            gpu_culling: GPU_CULLING_DEFAULT,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
             fps_limit: None,
@@ -147,7 +152,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && k != "gpu_culling" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -192,6 +197,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("client_relight '{v}' is not on or off, using off")),
         }
     }
+    o.gpu_culling = resolve_gpu_culling(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
     o.particles = resolve_particles(file, env, warnings);
     o.details = resolve_details(&value, warnings);
@@ -435,6 +441,22 @@ fn set_detail(key: &str, value: bool) -> bool {
             true
         }
         None => false,
+    }
+}
+
+// ---- VK11: GPU-driven culling of the native terrain (a separate block; docs/decisions/pending/vk11-gpu-culling.md) ----
+
+/// The default of `gpu_culling`: on where the bench showed a gain (see the note), else off. Either way the picture is the same.
+pub const GPU_CULLING_DEFAULT: bool = false;
+
+/// `gpu_culling` from the file / environment value: a bad value warns and keeps the default.
+fn resolve_gpu_culling(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> bool {
+    match value("gpu_culling") {
+        None => GPU_CULLING_DEFAULT,
+        Some(v) => parse_bool(&v).unwrap_or_else(|| {
+            warnings.push(format!("gpu_culling '{v}' is not on or off, using {}", if GPU_CULLING_DEFAULT { "on" } else { "off" }));
+            GPU_CULLING_DEFAULT
+        }),
     }
 }
 
@@ -805,6 +827,26 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert_eq!(all(), [true, true, true, true, true, true, true, false]);
         assert_eq!(fog_scale(), 1.0);
+    }
+
+    #[test]
+    fn gpu_culling_takes_its_default_the_file_and_the_environment() {
+        let (o, w) = options("", &[]);
+        assert_eq!(o.gpu_culling, GPU_CULLING_DEFAULT);
+        assert!(w.is_empty());
+        for (text, want) in [("on", true), ("off", false), ("1", true), ("No", false)] {
+            let (o, w) = options(&format!("gpu_culling={text}"), &[]);
+            assert_eq!((o.gpu_culling, w.len()), (want, 0), "{text}");
+        }
+        // the environment wins over the file; the key is known (no 'unknown key' warning)
+        assert!(!options("gpu_culling=on", &[("MC_GFX_GPU_CULLING", "0")]).0.gpu_culling);
+        assert!(options("gpu_culling=off", &[("MC_GFX_GPU_CULLING", "on")]).0.gpu_culling);
+        // a bad value warns once and keeps the default
+        let (o, w) = options("gpu_culling=maybe", &[]);
+        assert_eq!((o.gpu_culling, w.len()), (GPU_CULLING_DEFAULT, 1));
+        // it changes nothing else
+        let (o, _) = options("gpu_culling=on", &[]);
+        assert_eq!(GfxOptions { gpu_culling: GPU_CULLING_DEFAULT, ..o }, GfxOptions::default());
     }
 
     #[test]

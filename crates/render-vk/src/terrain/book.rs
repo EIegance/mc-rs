@@ -66,11 +66,15 @@ pub struct SectionRec {
 pub struct Region {
     pub arenas: [RangeAlloc; LAYERS],
     pub sections: u32,
+    /// The region's number in the GPU culling's tables (`Book::region_slots`): dense, reused once the region is gone (VK11).
+    pub slot: u32,
+    /// Sections that have a layer, per layer (the room the GPU culling gives the region's commands).
+    pub layer_sections: [u32; LAYERS],
 }
 
 impl Region {
-    fn new() -> Region {
-        Region { arenas: [RangeAlloc::new(INITIAL_ARENA_VERTICES), RangeAlloc::new(INITIAL_ARENA_VERTICES)], sections: 0 }
+    fn new(slot: u32) -> Region {
+        Region { arenas: [RangeAlloc::new(INITIAL_ARENA_VERTICES), RangeAlloc::new(INITIAL_ARENA_VERTICES)], sections: 0, slot, layer_sections: [0; LAYERS] }
     }
 }
 
@@ -80,6 +84,8 @@ pub struct Inserted {
     /// The section's table slot.
     pub slot: u32,
     pub region: RegionKey,
+    /// The region's slot in the GPU culling's tables.
+    pub region_slot: u32,
 }
 
 #[derive(Default)]
@@ -91,6 +97,11 @@ pub struct Book {
     held_slots: VecDeque<(u64, u32)>,
     by_key: HashMap<SectionKey, u32>,
     regions: HashMap<RegionKey, Region>,
+    /// The region of each region slot (VK11): the number of slots is the length, free ones are `None`.
+    region_slots: Vec<Option<RegionKey>>,
+    free_region_slots: Vec<u32>,
+    /// Per table slot, bit `l` set while the section has layer `l` (the GPU culling's list filter; a read of one byte).
+    layer_masks: Vec<u8>,
 }
 
 /// The new capacity of an arena that cannot hold `need` more vertices: at least half as much again.
@@ -116,6 +127,21 @@ impl Book {
         self.regions.len()
     }
 
+    /// The layers (bit `l` = layer `l`) the section in table slot `slot` has; 0 for a free slot.
+    pub fn layer_mask(&self, slot: u32) -> u8 {
+        self.layer_masks.get(slot as usize).copied().unwrap_or(0)
+    }
+
+    /// The number of region slots ever made (the length of the GPU culling's per-region tables).
+    pub fn region_slot_count(&self) -> usize {
+        self.region_slots.len()
+    }
+
+    /// The region in a region slot, if the slot is in use.
+    pub fn region_in_slot(&self, slot: u32) -> Option<RegionKey> {
+        self.region_slots.get(slot as usize).copied().flatten()
+    }
+
     pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
         self.by_key.get(&key).copied()
     }
@@ -139,7 +165,20 @@ impl Book {
             self.remove(old, tag);
         }
         let region_key = region_of(key);
-        let region = self.regions.entry(region_key).or_insert_with(Region::new);
+        if !self.regions.contains_key(&region_key) {
+            let rs = match self.free_region_slots.pop() {
+                Some(s) => {
+                    self.region_slots[s as usize] = Some(region_key);
+                    s
+                }
+                None => {
+                    self.region_slots.push(Some(region_key));
+                    (self.region_slots.len() - 1) as u32
+                }
+            };
+            self.regions.insert(region_key, Region::new(rs));
+        }
+        let region = self.regions.get_mut(&region_key).expect("the region was just made");
         let mut places = [None; LAYERS];
         for (l, count) in counts.iter().enumerate() {
             let Some(count) = *count else { continue };
@@ -153,8 +192,11 @@ impl Book {
                 }
             };
             places[l] = Some(Place { first, count });
+            region.layer_sections[l] += 1;
         }
         region.sections += 1;
+        let region_slot = region.slot;
+        let mask = places.iter().enumerate().fold(0u8, |m, (l, p)| m | u8::from(p.is_some()) << l);
         let facing_mask = shapes.map(|s| s.facing_mask);
         let rec = SectionRec { key, lod, region: region_key, places, shapes, facing_mask, first_drawn };
         let slot = match self.free_slots.pop() {
@@ -164,22 +206,26 @@ impl Book {
             }
             None => {
                 self.slots.push(Some(rec));
+                self.layer_masks.push(0);
                 (self.slots.len() - 1) as u32
             }
         };
+        self.layer_masks[slot as usize] = mask;
         self.by_key.insert(key, slot);
-        Inserted { slot, region: region_key }
+        Inserted { slot, region: region_key, region_slot }
     }
 
     /// Removes the section in `slot`: its ranges and its slot come back once the frames up to `tag` are done. Returns the record.
     pub fn remove(&mut self, slot: u32, tag: u64) -> Option<SectionRec> {
         let rec = self.slots.get_mut(slot as usize)?.take()?;
+        self.layer_masks[slot as usize] = 0;
         self.by_key.remove(&rec.key);
         if let Some(region) = self.regions.get_mut(&rec.region) {
             region.sections -= 1;
             for (l, place) in rec.places.iter().enumerate() {
                 if let Some(p) = place {
                     region.arenas[l].free_after(p.first, p.count, tag);
+                    region.layer_sections[l] -= 1;
                 }
             }
         }
@@ -207,7 +253,10 @@ impl Book {
             }
         }
         for k in &gone {
-            self.regions.remove(k);
+            if let Some(r) = self.regions.remove(k) {
+                self.region_slots[r.slot as usize] = None;
+                self.free_region_slots.push(r.slot);
+            }
         }
         gone
     }
@@ -338,6 +387,51 @@ mod tests {
         // the key can be inserted again in a fresh region
         let n = one(&mut b, (0, 0, 0), Some(7), None, 6);
         assert_eq!(b.section(n.slot).unwrap().places[0], Some(Place { first: 0, count: 7 }));
+    }
+
+    #[test]
+    fn regions_get_dense_slots_and_a_gone_regions_slot_is_reused() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(10), None, 0);
+        let c = one(&mut b, (8, 0, 0), Some(10), None, 0);
+        let d = one(&mut b, (0, 0, 8), Some(10), None, 0);
+        assert_eq!((a.region_slot, c.region_slot, d.region_slot), (0, 1, 2));
+        assert_eq!(b.region_slot_count(), 3);
+        // a second section of a region keeps the region's slot
+        assert_eq!(one(&mut b, (1, 0, 1), Some(10), None, 0).region_slot, 0);
+        assert_eq!((b.region_in_slot(1), b.region_in_slot(5)), (Some((1, 0)), None));
+        // region 1 empties: its slot is free once the frames that may read it are done, then the next new region takes it
+        b.remove(c.slot, 4);
+        assert_eq!(b.region_in_slot(1), Some((1, 0)), "still held for the frames in flight");
+        b.release_upto(4);
+        assert_eq!(b.region_in_slot(1), None);
+        assert_eq!(b.region_slot_count(), 3, "the length does not shrink");
+        let e = one(&mut b, (16, 0, 0), Some(10), None, 5);
+        assert_eq!(e.region_slot, 1);
+        assert_eq!(b.region_in_slot(1), Some((2, 0)));
+        assert_eq!(b.region((2, 0)).unwrap().slot, 1);
+    }
+
+    #[test]
+    fn the_layer_mask_and_the_layer_counts_follow_the_sections() {
+        let mut b = Book::new();
+        let a = one(&mut b, (0, 0, 0), Some(10), Some(4), 0);
+        let c = one(&mut b, (1, 0, 0), None, Some(4), 0);
+        let d = one(&mut b, (2, 0, 0), Some(10), None, 0);
+        assert_eq!((b.layer_mask(a.slot), b.layer_mask(c.slot), b.layer_mask(d.slot)), (0b11, 0b10, 0b01));
+        assert_eq!(b.layer_mask(99), 0, "a slot that was never made has no layer");
+        assert_eq!(b.region((0, 0)).unwrap().layer_sections, [2, 2]);
+        b.remove(c.slot, 1);
+        assert_eq!(b.layer_mask(c.slot), 0, "a removed section has no layer, whatever the frames in flight hold");
+        assert_eq!(b.region((0, 0)).unwrap().layer_sections, [2, 1]);
+        // a replaced key: the new slot has the new layers, the old one none
+        let again = b.insert((0, 0, 0), 0, [None, Some(5)], [LayerShape::default(); LAYERS], 0.0, 2);
+        assert_eq!((b.layer_mask(a.slot), b.layer_mask(again.slot)), (0, 0b10));
+        assert_eq!(b.region((0, 0)).unwrap().layer_sections, [1, 1]);
+        // a reused slot gets its mask afresh
+        b.release_upto(2);
+        let n = one(&mut b, (3, 0, 0), Some(1), None, 3);
+        assert_eq!(b.layer_mask(n.slot), 0b01);
     }
 
     #[test]
