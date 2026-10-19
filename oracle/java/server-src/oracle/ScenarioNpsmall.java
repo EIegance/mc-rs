@@ -13,6 +13,7 @@ import net.minecraft.util.math.MathHelper;
  */
 final class ScenarioNpsmall extends StageBase {
     int cartId;
+    int chestCartId;
 
     boolean secondPlayer() {
         return false;
@@ -54,6 +55,16 @@ final class ScenarioNpsmall extends StageBase {
                     + Long.toHexString(Double.doubleToRawLongBits((double) py)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(pz - 1.5)));
         }
         if (c.i == 12) interact(c, cartId, 0);
+        // a chest minecart about 3 blocks away, right-clicked while the hopper's window is open: openChestMenu closes that window
+        // first (CloseInventoryMenu 2), then opens window 3
+        if (c.i == 16) {
+            net.minecraft.entity.vehicle.ChestMinecartEntity chest = new net.minecraft.entity.vehicle.ChestMinecartEntity(c.world, px - 1.5, py, pz - 1.5);
+            c.world.addEntity(chest);
+            chestCartId = chest.networkId;
+            c.lines.add("addmc i:" + c.i + " i:1 d:" + Long.toHexString(Double.doubleToRawLongBits(px - 1.5)) + " d:"
+                    + Long.toHexString(Double.doubleToRawLongBits((double) py)) + " d:" + Long.toHexString(Double.doubleToRawLongBits(pz - 1.5)));
+        }
+        if (c.i == 18) interact(c, chestCartId, 0);
         // a spider's spawn egg (383, damage 52) used on the floor: the jockey roll (nextInt(100) == 0) pinned on, then off
         if (c.i == 19) give(c, 0, 383, 1, 52);
         if (c.i == 20) {
