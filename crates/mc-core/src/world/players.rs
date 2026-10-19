@@ -227,11 +227,14 @@ impl World {
             if p.sleeping_time > 100 {
                 p.sleeping_time = 100;
             }
-            let (bx, by, bz) = p.sleeping_pos.expect("the bed it sleeps in");
-            if self.get_block(bx, by, bz) != 26 {
-                self.player_wake_up(p, true, true, false);
-            } else if self.ambient_darkness < 4 {
-                self.player_wake_up(p, false, true, true);
+            // (a client waits for the server's animation 3: `!world.isMultiplayer`)
+            if !self.is_multiplayer {
+                let (bx, by, bz) = p.sleeping_pos.expect("the bed it sleeps in");
+                if self.get_block(bx, by, bz) != 26 {
+                    self.player_wake_up(p, true, true, false);
+                } else if self.ambient_darkness < 4 {
+                    self.player_wake_up(p, false, true, true);
+                }
             }
         } else if p.sleeping_time > 0 {
             p.sleeping_time += 1;

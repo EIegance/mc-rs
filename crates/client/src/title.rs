@@ -4,7 +4,7 @@
 //!
 //! Not ported: Realms (the button stays hidden: vanilla shows it only after a network check against Mojang's
 //! servers, which the remake must not contact), the demo-mode buttons, the old-PowerPC/Java 1.5 warning (never
-//! shown on Java 8), sounds (the click sound), and the screens the buttons open.
+//! shown on Java 8), the click sound, and the screens the buttons open.
 
 use crate::gui::{self, Button};
 use crate::screen::{Action, MessageScreen, Screen};
@@ -277,12 +277,14 @@ impl TitleScreen {
         self.buttons = buttons;
     }
 
-    /// `Screen.mouseClicked` -> `buttonClicked`: the id of the button hit (the click sound is not ported).
+    /// `Screen.mouseClicked` -> `buttonClicked`: the id of the button hit; each hit plays
+    /// the click first (`soundEngine.play("random.click", 1.0F, 1.0F)`).
     fn clicked_ids(&mut self, mouse_x: i32, mouse_y: i32, button: i32) -> Vec<i32> {
         let mut hit = Vec::new();
         if button == 0 {
             for b in &self.buttons {
                 if b.clicked(mouse_x, mouse_y) {
+                    crate::sound::click();
                     hit.push(b.id);
                 }
             }
@@ -334,4 +336,59 @@ impl Screen for TitleScreen {
 /// `MathHelper.sin` (the 65,536-entry sine table).
 fn mc_core_sin(x: f32) -> f32 {
     mc_core::math_helper::sin(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A title screen with the buttons of `init` (as a 427x240 GUI lays them out), without a `Ctx`.
+    fn screen() -> TitleScreen {
+        let (width, height) = (427, 240);
+        let y = height / 4 + 48;
+        let mut realms = Button::new(14, width / 2 - 100, y + 48, "Minecraft Realms");
+        realms.visible = false;
+        let buttons = vec![
+            Button::new(1, width / 2 - 100, y, "Singleplayer"),
+            Button::new(2, width / 2 - 100, y + 24, "Multiplayer"),
+            realms,
+            Button::sized(0, width / 2 - 100, y + 84, 98, 20, "Options"),
+            Button::sized(4, width / 2 + 2, y + 84, 98, 20, "Quit"),
+            Button::language(5, width / 2 - 124, y + 84),
+        ];
+        TitleScreen { ticks: 0.5, splash: String::new(), time: 0, background: None, buttons, width, height, draw_offset: 0.0 }
+    }
+
+    /// `Screen.mouseClicked`: every button hit by a left click plays `random.click` once, then runs its action.
+    #[test]
+    fn a_click_on_each_title_button_queues_random_click_once() {
+        crate::sound::install_test_engine();
+        let mut s = screen();
+        let centres: Vec<(i32, i32, i32)> = s.buttons.iter().map(|b| (b.id, b.x + b.width / 2, b.y + b.height / 2)).collect();
+        let mut clicks = 0;
+        for (id, x, y) in centres {
+            let hit = s.clicked_ids(x, y, 0);
+            if id == 14 {
+                // the invisible Realms button is not hit and plays nothing
+                assert!(hit.is_empty());
+            } else {
+                assert_eq!(hit, vec![id]);
+                clicks += 1;
+            }
+            assert_eq!(crate::sound::test_played("random.click"), clicks, "button {id}");
+        }
+        assert_eq!(clicks, 5);
+    }
+
+    #[test]
+    fn a_miss_or_a_right_click_plays_no_click() {
+        crate::sound::install_test_engine();
+        let mut s = screen();
+        assert!(s.clicked_ids(0, 0, 0).is_empty());
+        let b = &s.buttons[0];
+        let (x, y) = (b.x + 5, b.y + 5);
+        assert!(s.clicked_ids(x, y, 1).is_empty());
+        assert!(s.clicked_ids(x, y, 2).is_empty());
+        assert_eq!(crate::sound::test_played("random.click"), 0);
+    }
 }
