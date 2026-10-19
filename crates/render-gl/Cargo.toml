@@ -9,6 +9,9 @@ publish.workspace = true
 # The GL call trace (docs/decisions/pending/s0-gl-trace.md): every GL command the sources call is recorded to `MC_GL_TRACE=<file>`.
 # Off by default; the default build's bindings are unchanged.
 gl-trace = []
+# The GL dispatch layer (docs/CLIENT_PERF_VULKAN.md D1, docs/decisions/pending/vk4-gl-dispatch.md): a `GlApi` trait of the used commands,
+# every `gl::X` dispatches to the registered backend (the Vulkan emulator), else to raw GL. Off by default; composes with `gl-trace`.
+vulkan = []
 
 [dependencies]
 png = "0.18.1"

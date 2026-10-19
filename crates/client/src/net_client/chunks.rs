@@ -137,6 +137,8 @@ pub fn apply_chunk(world: &mut World, p: &WorldChunk) -> Result<ChunkEvent, Stri
     if !p.full || dimension != 0 {
         chunk.next_border_light_check = 0;
     }
+    // (the client relight for drawing: the overlay light of the chunk and what flows between it and its neighbours)
+    crate::client_light::on_chunk_loaded(world, cx, cz);
     Ok(ChunkEvent::Loaded(cx, cz))
 }
 
@@ -162,6 +164,7 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
         if dimension != 0 {
             chunk.next_border_light_check = 0;
         }
+        crate::client_light::on_chunk_loaded(world, cx, cz);
         out.push(ChunkEvent::Loaded(cx, cz));
     }
     Ok(out)
@@ -170,6 +173,7 @@ pub fn apply_chunks(world: &mut World, p: &WorldChunks) -> Result<Vec<ChunkEvent
 /// `ClientWorld.updateChunk(x, z, false)`: the chunk goes.
 pub fn unload(world: &mut World, cx: i32, cz: i32) -> ChunkEvent {
     if world.remove_chunk(cx, cz) {
+        crate::client_light::on_chunk_unloaded(world, cx, cz);
         ChunkEvent::Unloaded(cx, cz)
     } else {
         ChunkEvent::Ignored
@@ -194,6 +198,9 @@ pub fn set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) 
     }
     let changed = set_block_in_chunk(world, x, y, z, id, meta);
     world.check_light(x, y, z);
+    if changed {
+        crate::client_light::on_block_changed(world, x, y, z);
+    }
     if changed && world.track_dirty {
         world.dirty.push((x, y, z));
     }

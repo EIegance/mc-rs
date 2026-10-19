@@ -41,6 +41,7 @@ pub mod pending_ticks;
 pub mod pos_hash;
 pub mod potion;
 pub mod region;
+pub mod relight;
 pub mod scoreboard;
 pub mod server;
 pub mod stats;
