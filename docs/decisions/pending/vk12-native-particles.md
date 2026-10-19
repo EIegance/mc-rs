@@ -26,6 +26,9 @@ fog and lightmap, and gives the pass the atlas / sheet views (`set_external_text
 all identical; base vs base and new vs new differ in the same scenes under load). `screens` part_* x14 on the PC GPU 0.000 % (vulkan build, GL selected). Look gate, bench,
 unit tests: `docs/reports/vk-choices/vk12-particles/results.txt`: native vs GL 0.000 to 0.030 % of the pixels over 15 scenes (edge pixels), validation 0 / 0 on lavapipe and
 the RTX 4060 Ti; part_storm CPU 0.157 ms (GL) vs 0.109 ms (export + record), uncull 0.249 vs 0.112.
+Mutants (`tests/mutants/vk12.py`, 34, Oracle VM, lavapipe): 30 killed, 2 compile errors, 2 survive: `cmd_draw(.., 6, ..)` -> 7 (the 7th vertex reads a clamped corner: equivalent) and the
+`|| default` closure mutant (a compile error the harness misreads as a survivor, the render-vk lib tests that ran first printed `ok`). GL-state calls of the sink and the Vulkan sink are not mutated (trace gate / feature).
+Tests: client + render-vk + render-gl + launcher + mc-server + mc-core release 1670 passed; `--features client/vulkan,render-vk/gl-stub` 856 passed; clippy OK (default, perf, `vulkan` features on Linux).
 
 **Alternatives.** Per-vertex dynamic buffers (the emulator's way): 128 B per particle and the draw order kept, no gain. Culling on the GPU: the CPU test (VK1) is cheap and shrinks
 the upload. Compute simulation: out of scope (Randoms must stay vanilla's). `NOT_PORTED` row: VK12 frame integration (Vulkan particle pass drawn by the frame) waits for VK6 / VK7.
