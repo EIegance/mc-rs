@@ -202,6 +202,16 @@ impl ParticlePass {
         Ok(())
     }
 
+    /// Waits for the device when `slot` holds a texture that is about to be replaced (the frames in flight may sample it).
+    fn wait_if_held(&self, slot: TextureSlot) {
+        if self.textures[slot.index()].is_some() {
+            // SAFETY: the device is alive; the call only waits
+            unsafe {
+                let _ = self.device.raw().device_wait_idle();
+            }
+        }
+    }
+
     fn free_entry(&self, entry: TexEntry) {
         unsafe {
             let _ = self.device.raw().free_descriptor_sets(self.pool, &[entry.set]);
@@ -226,8 +236,10 @@ impl ParticlePass {
         Ok(set)
     }
 
-    /// Uploads `rgba` as the texture of `slot` (the pass owns it; a texture it held is freed: no frame that uses it may be in flight).
+    /// Uploads `rgba` as the texture of `slot` (the pass owns it). A texture the slot held is freed; when the slot had one the device is
+    /// waited for first (a frame in flight may still sample it: the replacement happens on a resource reload, not every frame).
     pub fn upload_texture(&mut self, slot: TextureSlot, width: u32, height: u32, rgba: &[u8], linear: bool) -> Result<(), VkError> {
+        self.wait_if_held(slot);
         let image = SampledImage::from_rgba(&self.device, width, height, rgba, linear)?;
         let set = self.write_texture_set(image.view(), image.sampler)?;
         if let Some(old) = self.textures[slot.index()].replace(TexEntry { set, owned: Some(image), own_sampler: vk::Sampler::null() }) {
@@ -239,6 +251,7 @@ impl ParticlePass {
     /// Uses an image of the caller's as the texture of `slot` (the emulator's atlas, for instance): `view` must be a 2D RGBA view in
     /// `SHADER_READ_ONLY_OPTIMAL` whenever a frame that draws `slot` runs, and outlive those frames.
     pub fn set_external_texture(&mut self, slot: TextureSlot, view: vk::ImageView, linear: bool) -> Result<(), VkError> {
+        self.wait_if_held(slot);
         let sampler = make_sampler(&self.device, linear)?;
         let set = match self.write_texture_set(view, sampler) {
             Ok(s) => s,

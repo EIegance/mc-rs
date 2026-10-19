@@ -1,22 +1,34 @@
 //! Turning GL draws into bytes the shader reads: the tesselator-layout vertex (32 bytes) that immediate mode writes, the quad index
-//! pattern (`GL_QUADS` -> two triangles), the uniform block (matrices and fog) and the push constants (current colour, current
-//! texture coordinates, flag word). Pure: the layouts here are the ones `emu.wgsl` declares, and the tests pin them.
+//! pattern (`GL_QUADS` -> two triangles), the uniform block (matrices, fog, lighting, texture-coordinate generation) and the push constants
+//! (current colour, texture coordinates and normal, flag word). Pure: the layouts here are the ones `emu.wgsl` declares, and the tests pin them.
 
 use super::glenum as g;
+use super::matrix::Mat4;
 use super::pipeline::Prim;
 use super::state::{GlState, VertexInputs, VERTEX_STRIDE};
 
-/// The uniform block `Ub` of `emu.wgsl`: `proj`, `mv`, `tex0`, `tex1` (4 x 64 bytes), `fog_color` (vec4), `fog` (start, end, density, 1 / (end - start)).
-pub const UB_SIZE: usize = 288;
+/// The uniform block `Ub` of `emu.wgsl`: `proj`, `mv`, `tex0`, `tex1` (4 x 64 bytes), `fog_color` (vec4), `fog` (start, end, density, 1 / (end - start)),
+/// then the lighting block (`nrm` 3 x vec4 with the rescale factor in `nrm[0].w`, `lit_amb`, `mat_amb`, `mat_dif`, `mat_emis`, two lights of
+/// position + diffuse) and the texgen planes (4 object, 4 eye).
+pub const UB_SIZE: usize = 592;
 pub const UB_OFF_PROJ: usize = 0;
 pub const UB_OFF_MV: usize = 64;
 pub const UB_OFF_TEX0: usize = 128;
 pub const UB_OFF_TEX1: usize = 192;
 pub const UB_OFF_FOG_COLOR: usize = 256;
 pub const UB_OFF_FOG: usize = 272;
+pub const UB_OFF_NRM: usize = 288;
+pub const UB_OFF_LIT_AMB: usize = 336;
+pub const UB_OFF_MAT_AMB: usize = 352;
+pub const UB_OFF_MAT_DIF: usize = 368;
+pub const UB_OFF_MAT_EMIS: usize = 384;
+pub const UB_OFF_LIGHTS: usize = 400;
+pub const UB_OFF_TG_OBJ: usize = 464;
+pub const UB_OFF_TG_EYE: usize = 528;
 
-/// The push-constant block `Pc` of `emu.wgsl`: `color` vec4 @ 0, `uv0` vec2 @ 16, `uv1` vec2 @ 24, `flags` u32 @ 32, `alpha_ref` f32 @ 36.
-pub const PUSH_SIZE: usize = 48;
+/// The push-constant block `Pc` of `emu.wgsl`: `color` vec4 @ 0, `uv0` vec2 @ 16, `uv1` vec2 @ 24, `normal` vec4 @ 32, `flags` u32 @ 48,
+/// `alpha_ref` f32 @ 52 (the struct is 64 bytes).
+pub const PUSH_SIZE: usize = 64;
 
 fn put_f32s(out: &mut [u8], off: usize, vals: &[f32]) {
     for (i, v) in vals.iter().enumerate() {
@@ -24,16 +36,42 @@ fn put_f32s(out: &mut [u8], off: usize, vals: &[f32]) {
     }
 }
 
-/// The uniform block for the current state (matrices as GL holds them, fog parameters).
+/// The uniform block for the current state (matrices as GL holds them, fog parameters; the lighting and texgen blocks only while they are on,
+/// so that turning them on or off does not by itself make a new block).
 pub fn build_uniform(st: &GlState) -> [u8; UB_SIZE] {
+    build_uniform_with(st, st.matrices())
+}
+
+/// [`build_uniform`] with other matrices `[projection, modelview, texture 0, texture 1]` (the expanded lines are already in clip space).
+pub fn build_uniform_with(st: &GlState, matrices: [Mat4; 4]) -> [u8; UB_SIZE] {
     let mut out = [0u8; UB_SIZE];
-    let [proj, mv, t0, t1] = st.matrices();
+    let [proj, mv, t0, t1] = matrices;
     put_f32s(&mut out, UB_OFF_PROJ, &proj.0);
     put_f32s(&mut out, UB_OFF_MV, &mv.0);
     put_f32s(&mut out, UB_OFF_TEX0, &t0.0);
     put_f32s(&mut out, UB_OFF_TEX1, &t1.0);
     put_f32s(&mut out, UB_OFF_FOG_COLOR, &st.fog.color);
     put_f32s(&mut out, UB_OFF_FOG, &[st.fog.start, st.fog.end, st.fog.density, st.fog.inv_range()]);
+    if st.cap(g::LIGHTING) {
+        let u = st.light.uniform(st.lights_on(), &mv);
+        for (i, row) in u.nrm.iter().enumerate() {
+            put_f32s(&mut out, UB_OFF_NRM + i * 16, row);
+        }
+        put_f32s(&mut out, UB_OFF_LIT_AMB, &u.lit_amb);
+        put_f32s(&mut out, UB_OFF_MAT_AMB, &u.mat_amb);
+        put_f32s(&mut out, UB_OFF_MAT_DIF, &u.mat_dif);
+        put_f32s(&mut out, UB_OFF_MAT_EMIS, &u.mat_emis);
+        for (i, l) in u.lights.iter().enumerate() {
+            put_f32s(&mut out, UB_OFF_LIGHTS + i * 32, &l[0]);
+            put_f32s(&mut out, UB_OFF_LIGHTS + i * 32 + 16, &l[1]);
+        }
+    }
+    for (i, on) in st.texgen_on().into_iter().enumerate() {
+        if on {
+            put_f32s(&mut out, UB_OFF_TG_OBJ + i * 16, &st.texgen.object_plane[i]);
+            put_f32s(&mut out, UB_OFF_TG_EYE + i * 16, &st.texgen.eye_plane[i]);
+        }
+    }
     out
 }
 
@@ -43,6 +81,7 @@ pub struct Push {
     pub color: [f32; 4],
     pub uv0: [f32; 2],
     pub uv1: [f32; 2],
+    pub normal: [f32; 3],
     pub flags: u32,
     pub alpha_ref: f32,
 }
@@ -54,6 +93,7 @@ impl Push {
             color: st.color,
             uv0: st.texcoord[0],
             uv1: st.texcoord[1],
+            normal: st.normal,
             flags: st.flags(from_vertex),
             alpha_ref: st.alpha_ref.clamp(0.0, 1.0),
         }
@@ -64,8 +104,9 @@ impl Push {
         put_f32s(&mut out, 0, &self.color);
         put_f32s(&mut out, 16, &self.uv0);
         put_f32s(&mut out, 24, &self.uv1);
-        out[32..36].copy_from_slice(&self.flags.to_le_bytes());
-        put_f32s(&mut out, 36, &[self.alpha_ref]);
+        put_f32s(&mut out, 32, &self.normal);
+        out[48..52].copy_from_slice(&self.flags.to_le_bytes());
+        put_f32s(&mut out, 52, &[self.alpha_ref]);
         out
     }
 }
@@ -189,7 +230,7 @@ impl Immediate {
             mode: self.mode,
             vertices: std::mem::take(&mut self.bytes),
             count: self.count,
-            inputs: VertexInputs { color: self.color_varies, uv0: true, uv1: self.uv1_varies },
+            inputs: VertexInputs { color: self.color_varies, uv0: true, uv1: self.uv1_varies, normal: true },
             color: self.first_color,
             uv1: self.first_uv1,
         }
@@ -207,7 +248,7 @@ impl Immediate {
             mode: self.mode,
             vertices: &self.bytes,
             count: self.count,
-            inputs: VertexInputs { color: self.color_varies, uv0: true, uv1: self.uv1_varies },
+            inputs: VertexInputs { color: self.color_varies, uv0: true, uv1: self.uv1_varies, normal: true },
             color: self.first_color,
             uv1: self.first_uv1,
         }
@@ -267,7 +308,7 @@ mod tests {
         st.fog.density = 0.5;
         st.fog.color = [0.1, 0.2, 0.3, 1.0];
         let b = build_uniform(&st);
-        assert_eq!(b.len(), 288);
+        assert_eq!(b.len(), UB_SIZE);
         // column-major: the translation is the fourth column
         assert_eq!(f32_at(&b, UB_OFF_PROJ + 12 * 4), 1.0);
         assert_eq!(f32_at(&b, UB_OFF_PROJ + 14 * 4), 3.0);
@@ -282,12 +323,68 @@ mod tests {
         assert_eq!(f32_at(&b, UB_OFF_FOG + 4), 30.0);
         assert_eq!(f32_at(&b, UB_OFF_FOG + 8), 0.5);
         assert_eq!(f32_at(&b, UB_OFF_FOG + 12), 0.05);
-        assert_eq!(UB_OFF_FOG + 16, UB_SIZE);
+        assert_eq!(UB_OFF_FOG + 16, UB_OFF_NRM);
+        assert_eq!(UB_OFF_NRM + 48, UB_OFF_LIT_AMB);
+        assert_eq!(UB_OFF_LIT_AMB + 16, UB_OFF_MAT_AMB);
+        assert_eq!(UB_OFF_MAT_EMIS + 16, UB_OFF_LIGHTS);
+        assert_eq!(UB_OFF_LIGHTS + 64, UB_OFF_TG_OBJ);
+        assert_eq!(UB_OFF_TG_OBJ + 64, UB_OFF_TG_EYE);
+        assert_eq!(UB_OFF_TG_EYE + 64, UB_SIZE);
+        // nothing is lit or generated: those blocks are zero
+        assert!(b[UB_OFF_NRM..].iter().all(|x| *x == 0));
+    }
+
+    #[test]
+    fn the_lighting_block_is_filled_only_while_lighting_is_on() {
+        let mut st = GlState::default();
+        st.set_cap(g::LIGHT0, true);
+        let off = build_uniform(&st);
+        assert!(off[UB_OFF_NRM..].iter().all(|x| *x == 0), "lights without lighting change nothing");
+        st.set_cap(g::LIGHTING, true);
+        let on = build_uniform(&st);
+        assert_ne!(on, off);
+        // the identity modelview: the normal rows are the identity and the rescale factor is 1
+        assert_eq!(f32_at(&on, UB_OFF_NRM), 1.0);
+        assert_eq!(f32_at(&on, UB_OFF_NRM + 12), 1.0);
+        assert_eq!(f32_at(&on, UB_OFF_NRM + 16 + 4), 1.0);
+        assert_eq!(f32_at(&on, UB_OFF_NRM + 32 + 8), 1.0);
+        // model ambient 0.2 + light 0 ambient 0
+        assert!((f32_at(&on, UB_OFF_LIT_AMB) - 0.2).abs() < 1e-6);
+        assert_eq!(f32_at(&on, UB_OFF_MAT_DIF), 0.8);
+        // light 0: the default direction (0, 0, 1, 0) and white diffuse; light 1 is off
+        assert_eq!(f32_at(&on, UB_OFF_LIGHTS + 8), 1.0);
+        assert_eq!(f32_at(&on, UB_OFF_LIGHTS + 16), 1.0);
+        assert_eq!(f32_at(&on, UB_OFF_LIGHTS + 32 + 16), 0.0);
+    }
+
+    #[test]
+    fn the_texgen_planes_are_written_only_for_the_coordinates_that_are_on() {
+        let mut st = GlState::default();
+        st.texgen.object_plane[1] = [0.0, 0.0, 1.0, 0.0];
+        st.texgen.eye_plane[3] = [0.0, 1.0, 0.0, 0.5];
+        assert!(build_uniform(&st)[UB_OFF_TG_OBJ..].iter().all(|x| *x == 0));
+        st.set_cap(g::TEXTURE_GEN_T, true);
+        st.set_cap(g::TEXTURE_GEN_Q, true);
+        let b = build_uniform(&st);
+        assert_eq!(f32_at(&b, UB_OFF_TG_OBJ + 16 + 8), 1.0);
+        assert_eq!(f32_at(&b, UB_OFF_TG_EYE + 48 + 4), 1.0);
+        assert_eq!(f32_at(&b, UB_OFF_TG_EYE + 48 + 12), 0.5);
+        // S is off: its planes (the default (1, 0, 0, 0)) are not written
+        assert_eq!(f32_at(&b, UB_OFF_TG_OBJ), 0.0);
+    }
+
+    #[test]
+    fn other_matrices_replace_the_states_in_the_block() {
+        let mut st = GlState::default();
+        st.modelview.mult(&Mat4::scale(3.0, 3.0, 3.0));
+        let b = build_uniform_with(&st, [Mat4::IDENTITY; 4]);
+        assert_eq!(f32_at(&b, UB_OFF_MV), 1.0);
+        assert_eq!(build_uniform(&st)[UB_OFF_MV..UB_OFF_MV + 4], 3.0f32.to_le_bytes());
     }
 
     #[test]
     fn the_push_constants_layout_matches_the_shader() {
-        let p = Push { color: [1.0, 2.0, 3.0, 4.0], uv0: [5.0, 6.0], uv1: [7.0, 8.0], flags: 0xA5, alpha_ref: 0.5 };
+        let p = Push { color: [1.0, 2.0, 3.0, 4.0], uv0: [5.0, 6.0], uv1: [7.0, 8.0], normal: [9.0, 10.0, 11.0], flags: 0xA5, alpha_ref: 0.5 };
         let b = p.to_bytes();
         assert_eq!(b.len(), PUSH_SIZE);
         assert_eq!(f32_at(&b, 0), 1.0);
@@ -296,9 +393,10 @@ mod tests {
         assert_eq!(f32_at(&b, 20), 6.0);
         assert_eq!(f32_at(&b, 24), 7.0);
         assert_eq!(f32_at(&b, 28), 8.0);
-        assert_eq!(u32::from_le_bytes(b[32..36].try_into().unwrap()), 0xA5);
-        assert_eq!(f32_at(&b, 36), 0.5);
-        assert_eq!(&b[40..], &[0u8; 8]);
+        assert_eq!((f32_at(&b, 32), f32_at(&b, 36), f32_at(&b, 40)), (9.0, 10.0, 11.0));
+        assert_eq!(u32::from_le_bytes(b[48..52].try_into().unwrap()), 0xA5);
+        assert_eq!(f32_at(&b, 52), 0.5);
+        assert_eq!(&b[56..], &[0u8; 8]);
     }
 
     #[test]
@@ -307,7 +405,9 @@ mod tests {
         st.color = [0.25, 0.5, 0.75, 1.0];
         st.texcoord = [[0.5, 0.25], [240.0, 16.0]];
         st.alpha_ref = 1.5;
-        let p = Push::of(&st, VertexInputs { color: true, uv0: false, uv1: false });
+        st.normal = [0.0, 1.0, 0.0];
+        let p = Push::of(&st, VertexInputs { color: true, uv0: false, uv1: false, normal: false });
+        assert_eq!(p.normal, [0.0, 1.0, 0.0]);
         assert_eq!(p.color, [0.25, 0.5, 0.75, 1.0]);
         assert_eq!(p.uv1, [240.0, 16.0]);
         assert_eq!(p.alpha_ref, 1.0);
@@ -336,7 +436,7 @@ mod tests {
         assert_eq!(i16::from_le_bytes([v[28], v[29]]), 240);
         assert_eq!(i16::from_le_bytes([v[30], v[31]]), 16);
         // a batch whose colour never changed takes it from the push constants
-        assert!(!b.inputs.color && b.inputs.uv0 && !b.inputs.uv1);
+        assert!(!b.inputs.color && b.inputs.uv0 && !b.inputs.uv1 && b.inputs.normal);
         assert_eq!(b.color, [1.0, 0.5, 0.0, 0.25]);
         assert_eq!(b.uv1, [240.0, 16.0]);
     }

@@ -126,6 +126,15 @@ pub trait ParticleSink: Send {
 
     /// The end of the frame's particles (`render` ran, whether it drew anything or not): a sink that collects a frame hands it on here.
     fn flush(&mut self, _ctx: &mut Ctx) {}
+
+    /// Whether the sink draws without reading the GL state (the native Vulkan pass): it then gets the camera, fog and lightmap with
+    /// [`set_view`](Self::set_view) before the frame's particles.
+    fn wants_view(&self) -> bool {
+        false
+    }
+
+    /// The world camera's matrices, the fog and the lightmap of the frame's particle pass (a sink that [`wants_view`](Self::wants_view)).
+    fn set_view(&mut self, _view: &crate::terrain_sink::ViewState) {}
 }
 
 /// The sink a new manager starts with: the vanilla GL path, or with `MC_PART_DUMP=<dir>` (a `vulkan` build) the GL path that also writes the
@@ -139,6 +148,10 @@ pub fn default_sink() -> Box<dyn ParticleSink> {
         // `MC_PART_SINK=export` (the bench): the Vulkan sink's export work with nothing drawn, to time it
         if std::env::var_os("MC_PART_SINK").is_some_and(|v| v == "export") {
             return Box::new(super::vk_sink::VkParticleSink::new().0);
+        }
+        // `renderer=vulkan` with `particle_path=native`: the instanced pass of `render-vk`, recorded in the emulator's frame
+        if let Some(sink) = crate::vk_backend::particle_sink() {
+            return sink;
         }
     }
     Box::<GlParticleSink>::default()

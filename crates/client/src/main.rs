@@ -443,6 +443,7 @@ impl Ctx {
         self.font.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
         self.galactic.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
         self.resources_reloaded = true;
+        vk_backend::resources_reloaded();
     }
 }
 
@@ -657,7 +658,11 @@ impl App {
             return None;
         }
         match vk_backend::init(event_loop, attrs.clone(), self.size, self.vk_offscreen(), self.uncapped) {
-            Ok(v) => Some(v),
+            Ok(v) => {
+                // the GL state `Minecraft.startGame` sets, as the GL path sets it on its fresh context (the calls go to the emulator)
+                Self::init_gl_state();
+                Some(v)
+            }
             Err(e) => {
                 eprintln!("[client] the Vulkan renderer cannot start ({e}); using OpenGL");
                 gfx_options::fall_back_to_gl();

@@ -53,16 +53,35 @@ mod real {
     use super::*;
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
     use render_vk::terrain::Terrain;
+    use crate::gfx_options::DrawPath;
+    use crate::particles::vk_sink::{NativeParticleSink, NativeShared, SharedNative};
+    use render_vk::particles::ParticlePass;
     use render_vk::{PresentWant, Renderer, RendererOptions};
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    /// The native terrain of the running Vulkan renderer (`init` makes it; `VkState::drop` lets go of it).
+    /// The native terrain of the running Vulkan renderer (`init` makes it with `terrain_path=native`; `VkState::drop` lets go of it).
     static TERRAIN: Mutex<Option<Arc<Terrain>>> = Mutex::new(None);
+    /// The native particle pass (`particle_path=native`).
+    static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
 
-    /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs.
+    /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         Some(Box::new(crate::vk_terrain::VkTerrainSink::new(t)))
+    }
+
+    /// `Ctx::reload_resources` ran: the particle textures of the packs are loaded again at their next use.
+    pub fn resources_reloaded() {
+        if let Some(p) = PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            p.lock().unwrap_or_else(|e| e.into_inner()).forget_textures();
+        }
+    }
+
+    /// The `ParticleSink` of the Vulkan renderer, or None while the GL renderer runs or `particle_path=emulated`.
+    pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
+        let shared = PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let terrain = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(Box::new(NativeParticleSink::new(shared, terrain)))
     }
 
     pub struct VkState {
@@ -118,9 +137,18 @@ mod real {
         if let Some(c) = std::env::var("MC_VK_CLEAR").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {
             renderer.set_clear_override(Some([(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0]));
         }
-        let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
-        renderer.set_world_pass(terrain.clone());
-        *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
+        // the native paths (VK7b): their sinks draw inside the emulator's frame; the renderer's world pass only brackets the terrain's frames
+        let paths = crate::gfx_options::get();
+        if paths.terrain_path == DrawPath::Native {
+            let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
+            renderer.set_world_pass(terrain.clone());
+            *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
+        }
+        if paths.particle_path == DrawPath::Native {
+            let pass = ParticlePass::new(renderer.device(), renderer.color_format(), render_vk::frame::DEPTH_FORMAT, renderer.frames_in_flight())
+                .map_err(|e| format!("the native particles: {e}"))?;
+            *PARTICLES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Mutex::new(NativeShared::new(pass))));
+        }
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
@@ -187,6 +215,7 @@ mod real {
             // the renderer goes first: the validation layer reports leaks while the instance is destroyed
             drop(self.renderer.take());
             drop(TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).take());
+            drop(PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).take());
             eprintln!("[render-vk] frames: {} submitted, {} skipped, {} swapchains", stats.frames, stats.skipped, stats.swapchains);
             if self.validation {
                 eprintln!("[render-vk] validation: {} errors, {} warnings", self.counters.errors(), self.counters.warnings());
@@ -199,7 +228,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{init, terrain_sink, VkState};
+pub use real::{init, particle_sink, resources_reloaded, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -220,6 +249,15 @@ mod none {
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
+        None
+    }
+
+    /// No Vulkan in this build: nothing to forget.
+    pub fn resources_reloaded() {}
+
+    /// No Vulkan in this build: no native particles.
+    #[allow(dead_code)]
+    pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
         None
     }
 
@@ -246,4 +284,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{init, terrain_sink, VkState};
+pub use none::{init, resources_reloaded, terrain_sink, VkState};
+#[cfg(not(feature = "vulkan"))]
+#[allow(unused_imports)]
+pub use none::particle_sink;

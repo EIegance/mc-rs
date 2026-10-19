@@ -43,6 +43,15 @@ unsafe fn read<'a, T>(p: *const T, n: usize) -> &'a [T] {
     }
 }
 
+/// Up to four values, padded with zeros.
+fn padded4(v: &[f32]) -> [f32; 4] {
+    let mut out = [0.0f32; 4];
+    for (o, x) in out.iter_mut().zip(v) {
+        *o = *x;
+    }
+    out
+}
+
 /// Writes `vals` to the out-pointer of a `glGet*` (`n` entries; the rest stay zero).
 ///
 /// # Safety
@@ -97,12 +106,16 @@ impl GlApi for Emu {
         self.call(|i| i.c_blend_func(sfactor, dfactor));
     }
 
-    unsafe fn CallList(&self, _list: types::GLuint) {
-        self.unsupported("glCallList");
+    unsafe fn CallList(&self, list: types::GLuint) {
+        self.call(|i| i.c_call_list(list));
     }
 
-    unsafe fn CallLists(&self, _n: types::GLsizei, _type_: types::GLenum, _lists: *const c_void) {
-        self.unsupported("glCallLists");
+    unsafe fn CallLists(&self, n: types::GLsizei, type_: types::GLenum, lists: *const c_void) {
+        // SAFETY: GL's contract: `lists` has `n` values of `type_`
+        match unsafe { super::list::read_list_ids(n, type_, lists) } {
+            Some(ids) => self.call(|i| i.c_call_lists(&ids)),
+            None => self.unsupported("a glCallLists type other than integers and floats"),
+        }
     }
 
     unsafe fn CheckFramebufferStatusEXT(&self, _target: types::GLenum) -> types::GLenum {
@@ -141,8 +154,8 @@ impl GlApi for Emu {
         self.call(|i| i.c_color_mask(red, green, blue, alpha));
     }
 
-    unsafe fn ColorMaterial(&self, _face: types::GLenum, _mode: types::GLenum) {
-        self.unsupported("glColorMaterial");
+    unsafe fn ColorMaterial(&self, face: types::GLenum, mode: types::GLenum) {
+        self.call(|i| i.c_color_material(face, mode));
     }
 
     unsafe fn ColorPointer(&self, size: types::GLint, type_: types::GLenum, stride: types::GLsizei, pointer: *const c_void) {
@@ -151,24 +164,24 @@ impl GlApi for Emu {
 
     unsafe fn CopyTexSubImage2D(
         &self,
-        _target: types::GLenum,
-        _level: types::GLint,
-        _xoffset: types::GLint,
-        _yoffset: types::GLint,
-        _x: types::GLint,
-        _y: types::GLint,
-        _width: types::GLsizei,
-        _height: types::GLsizei,
+        target: types::GLenum,
+        level: types::GLint,
+        xoffset: types::GLint,
+        yoffset: types::GLint,
+        x: types::GLint,
+        y: types::GLint,
+        width: types::GLsizei,
+        height: types::GLsizei,
     ) {
-        self.unsupported("glCopyTexSubImage2D");
+        self.call(|i| i.c_copy_tex_sub_image2d(target, level, xoffset, yoffset, x, y, width, height));
     }
 
     unsafe fn CullFace(&self, mode: types::GLenum) {
         self.call(|i| i.c_cull_face(mode));
     }
 
-    unsafe fn DeleteLists(&self, _list: types::GLuint, _range: types::GLsizei) {
-        // (list names are never reused, and no list holds anything yet)
+    unsafe fn DeleteLists(&self, list: types::GLuint, range: types::GLsizei) {
+        self.call(|i| i.c_delete_lists(list, range));
     }
 
     unsafe fn DeleteTextures(&self, n: types::GLsizei, textures: *const types::GLuint) {
@@ -307,12 +320,28 @@ impl GlApi for Emu {
         }
     }
 
-    unsafe fn GetLightfv(&self, _light: types::GLenum, _pname: types::GLenum, _params: *mut types::GLfloat) {
-        self.unsupported("glGetLightfv");
+    unsafe fn GetLightfv(&self, light: types::GLenum, pname: types::GLenum, params: *mut types::GLfloat) {
+        let n = lens::light_len(pname);
+        match self.call(|i| i.c_get_light(light, pname)) {
+            // SAFETY: GL's contract: `params` has room for the parameter's values
+            Some(v) => unsafe { write_out(params, n, v.into_iter()) },
+            None => {
+                self.unsupported("a glGetLightfv parameter other than ambient, diffuse, specular, position");
+                unsafe { write_out(params, n, std::iter::empty()) };
+            }
+        }
     }
 
-    unsafe fn GetMaterialfv(&self, _face: types::GLenum, _pname: types::GLenum, _params: *mut types::GLfloat) {
-        self.unsupported("glGetMaterialfv");
+    unsafe fn GetMaterialfv(&self, _face: types::GLenum, pname: types::GLenum, params: *mut types::GLfloat) {
+        let n = lens::material_len(pname);
+        match self.call(|i| i.c_get_material(pname)) {
+            // SAFETY: GL's contract: `params` has room for the parameter's values
+            Some(v) => unsafe { write_out(params, n, v.into_iter()) },
+            None => {
+                self.unsupported("a glGetMaterialfv parameter other than ambient, diffuse, specular, emission, shininess");
+                unsafe { write_out(params, n, std::iter::empty()) };
+            }
+        }
     }
 
     unsafe fn GetQueryObjectiv(&self, _id: types::GLuint, pname: types::GLenum, params: *mut types::GLint) {
@@ -330,10 +359,16 @@ impl GlApi for Emu {
         unsafe { write_out(params, 1, std::iter::once(v)) };
     }
 
-    unsafe fn GetString(&self, _name: types::GLenum) -> *const types::GLubyte {
-        // an empty, NUL-terminated string: no extensions, no vendor (so the game asks for nothing the emulator lacks)
+    unsafe fn GetString(&self, name: types::GLenum) -> *const types::GLubyte {
+        // the one extension the game asks about is `GL_NV_fog_distance`: the emulator measures fog from the eye (radial) when told to,
+        // so the game gets the same fog as vanilla gets on a driver that has it; every other string is empty
+        static EXTENSIONS: &[u8] = b"GL_NV_fog_distance ";
         static EMPTY: [u8; 1] = [0];
-        EMPTY.as_ptr()
+        if name == g::EXTENSIONS {
+            EXTENSIONS.as_ptr()
+        } else {
+            EMPTY.as_ptr()
+        }
     }
 
     unsafe fn GetTexEnviv(&self, _target: types::GLenum, pname: types::GLenum, params: *mut types::GLint) {
@@ -354,24 +389,28 @@ impl GlApi for Emu {
         self.call(|i| i.c_is_enabled(cap))
     }
 
-    unsafe fn LightModelfv(&self, _pname: types::GLenum, _params: *const types::GLfloat) {
-        self.unsupported("glLightModelfv");
+    unsafe fn LightModelfv(&self, pname: types::GLenum, params: *const types::GLfloat) {
+        // SAFETY: GL's contract: the parameter count is the one the pname defines
+        let v = padded4(unsafe { read(params, lens::light_model_len(pname)) });
+        self.call(|i| i.c_light_model(pname, v));
     }
 
-    unsafe fn Lightfv(&self, _light: types::GLenum, _pname: types::GLenum, _params: *const types::GLfloat) {
-        self.unsupported("glLightfv");
+    unsafe fn Lightfv(&self, light: types::GLenum, pname: types::GLenum, params: *const types::GLfloat) {
+        // SAFETY: GL's contract: the parameter count is the one the pname defines
+        let v = padded4(unsafe { read(params, lens::light_len(pname)) });
+        self.call(|i| i.c_light(light, pname, v));
     }
 
-    unsafe fn LineWidth(&self, _width: types::GLfloat) {
-        self.unsupported("glLineWidth");
+    unsafe fn LineWidth(&self, width: types::GLfloat) {
+        self.call(|i| i.c_line_width(width));
     }
 
     unsafe fn LoadIdentity(&self) {
         self.call(|i| i.c_load_identity());
     }
 
-    unsafe fn LogicOp(&self, _opcode: types::GLenum) {
-        self.unsupported("glLogicOp");
+    unsafe fn LogicOp(&self, opcode: types::GLenum) {
+        self.call(|i| i.c_logic_op(opcode));
     }
 
     unsafe fn MatrixMode(&self, mode: types::GLenum) {
@@ -387,8 +426,8 @@ impl GlApi for Emu {
         self.call(|i| i.c_multi_tex_coord2f(target, s, t));
     }
 
-    unsafe fn NewList(&self, _list: types::GLuint, mode: types::GLenum) {
-        self.call(|i| i.c_new_list(mode));
+    unsafe fn NewList(&self, list: types::GLuint, mode: types::GLenum) {
+        self.call(|i| i.c_new_list(list, mode));
     }
 
     unsafe fn Normal3b(&self, nx: types::GLbyte, ny: types::GLbyte, nz: types::GLbyte) {
@@ -411,8 +450,8 @@ impl GlApi for Emu {
         self.call(|i| i.c_pixel_store(pname, param));
     }
 
-    unsafe fn PolygonOffset(&self, _factor: types::GLfloat, _units: types::GLfloat) {
-        self.unsupported("glPolygonOffset");
+    unsafe fn PolygonOffset(&self, factor: types::GLfloat, units: types::GLfloat) {
+        self.call(|i| i.c_polygon_offset(factor, units));
     }
 
     unsafe fn PopMatrix(&self) {
@@ -478,12 +517,14 @@ impl GlApi for Emu {
         self.call(|i| i.c_tex_coord_pointer(size, type_, stride, pointer as usize));
     }
 
-    unsafe fn TexGenfv(&self, _coord: types::GLenum, _pname: types::GLenum, _params: *const types::GLfloat) {
-        self.unsupported("glTexGenfv");
+    unsafe fn TexGenfv(&self, coord: types::GLenum, pname: types::GLenum, params: *const types::GLfloat) {
+        // SAFETY: GL's contract: the parameter count is the one the pname defines
+        let v = padded4(unsafe { read(params, lens::texgen_len(pname)) });
+        self.call(|i| i.c_tex_genfv(coord, pname, v));
     }
 
-    unsafe fn TexGeni(&self, _coord: types::GLenum, _pname: types::GLenum, _param: types::GLint) {
-        self.unsupported("glTexGeni");
+    unsafe fn TexGeni(&self, coord: types::GLenum, pname: types::GLenum, param: types::GLint) {
+        self.call(|i| i.c_tex_geni(coord, pname, param));
     }
 
     unsafe fn TexImage2D(
@@ -557,14 +598,13 @@ pub fn register(renderer: Arc<Mutex<Renderer>>) -> bool {
             return false;
         }
     };
-    // the game's start-up GL state (the GL path sets it on its context in `init_gl_state`)
-    emu.run(|| 0, |i| i.st = super::state::GlState::game_start());
     // (kept for the whole process: the dispatch layer wants a `'static` backend; `Renderer::drop` shuts it down)
     let leaked: &'static Arc<Emu> = Box::leak(Box::new(Arc::clone(&emu)));
     if !gl::register_api(&**leaked) {
         emu.run(|| 0, |i| i.shutdown_now());
         return false;
     }
+    super::set_active(Arc::clone(&emu));
     match renderer.lock() {
         Ok(mut r) => r.set_client(emu),
         Err(_) => return false,
@@ -725,6 +765,43 @@ mod tests {
             (g::RENDERER, gl::RENDERER),
             (g::VERSION, gl::VERSION),
             (g::EXTENSIONS, gl::EXTENSIONS),
+            (g::AMBIENT, gl::AMBIENT),
+            (g::DIFFUSE, gl::DIFFUSE),
+            (g::SPECULAR, gl::SPECULAR),
+            (g::POSITION, gl::POSITION),
+            (g::SPOT_DIRECTION, gl::SPOT_DIRECTION),
+            (g::SPOT_EXPONENT, gl::SPOT_EXPONENT),
+            (g::SPOT_CUTOFF, gl::SPOT_CUTOFF),
+            (g::CONSTANT_ATTENUATION, gl::CONSTANT_ATTENUATION),
+            (g::LINEAR_ATTENUATION, gl::LINEAR_ATTENUATION),
+            (g::QUADRATIC_ATTENUATION, gl::QUADRATIC_ATTENUATION),
+            (g::EMISSION, gl::EMISSION),
+            (g::SHININESS, gl::SHININESS),
+            (g::AMBIENT_AND_DIFFUSE, gl::AMBIENT_AND_DIFFUSE),
+            (g::LIGHT_MODEL_LOCAL_VIEWER, gl::LIGHT_MODEL_LOCAL_VIEWER),
+            (g::LIGHT_MODEL_TWO_SIDE, gl::LIGHT_MODEL_TWO_SIDE),
+            (g::LIGHT_MODEL_AMBIENT, gl::LIGHT_MODEL_AMBIENT),
+            (g::SHADE_MODEL, gl::SHADE_MODEL),
+            (g::COLOR_MATERIAL_FACE, gl::COLOR_MATERIAL_FACE),
+            (g::COLOR_MATERIAL_PARAMETER, gl::COLOR_MATERIAL_PARAMETER),
+            (g::S, gl::S),
+            (g::T, gl::T),
+            (g::R, gl::R),
+            (g::Q, gl::Q),
+            (g::TEXTURE_GEN_MODE, gl::TEXTURE_GEN_MODE),
+            (g::OBJECT_PLANE, gl::OBJECT_PLANE),
+            (g::EYE_PLANE, gl::EYE_PLANE),
+            (g::EYE_LINEAR, gl::EYE_LINEAR),
+            (g::OBJECT_LINEAR, gl::OBJECT_LINEAR),
+            (g::SPHERE_MAP, gl::SPHERE_MAP),
+            (g::LOGIC_OP_MODE, gl::LOGIC_OP_MODE),
+            (g::CLEAR, gl::CLEAR),
+            (g::COPY, gl::COPY),
+            (g::INVERT, gl::INVERT),
+            (g::OR_REVERSE, gl::OR_REVERSE),
+            (g::POLYGON_OFFSET_FACTOR, gl::POLYGON_OFFSET_FACTOR),
+            (g::POLYGON_OFFSET_UNITS, gl::POLYGON_OFFSET_UNITS),
+            (g::LINE_WIDTH, gl::LINE_WIDTH),
         ];
         for (mine, theirs) in pairs {
             assert_eq!(mine, theirs, "{mine:#x} != {theirs:#x}");
@@ -780,7 +857,8 @@ mod tests {
             assert_eq!(e.CheckFramebufferStatusEXT(gl::FRAMEBUFFER_EXT), gl::FRAMEBUFFER_COMPLETE_EXT);
             let p = e.GetString(gl::EXTENSIONS);
             assert!(!p.is_null());
-            assert_eq!(*p, 0);
+            assert_eq!(std::ffi::CStr::from_ptr(p as *const _).to_str().unwrap(), "GL_NV_fog_distance");
+            assert_eq!(*e.GetString(gl::VENDOR), 0);
             let mut avail = [0i32; 1];
             e.GetQueryObjectiv(1, 0x8867, avail.as_mut_ptr());
             assert_eq!(avail, [1]);
@@ -802,16 +880,72 @@ mod tests {
     }
 
     #[test]
-    fn the_unsupported_commands_are_counted_and_ignored() {
+    fn the_commands_that_are_not_drawn_are_counted_and_ignored() {
         let e = Emu::detached();
         unsafe {
-            e.Lightfv(gl::LIGHT0, gl::POSITION, std::ptr::null());
-            e.LineWidth(2.0);
-            e.CallList(3);
-            e.CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 0, 0, 16, 16);
+            e.BeginQuery(0x8914, 1);
+            e.BindFramebufferEXT(gl::FRAMEBUFFER_EXT, 3);
+            e.GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, std::ptr::null_mut());
+            let z = [0u8; 2];
+            e.CallLists(1, 0x1407, z.as_ptr() as *const _);
         }
-        let n = e.run(|| 0, |i| (i.unsup.total(), i.unsup.count("glCallList")));
+        let n = e.run(|| 0, |i| (i.unsup.total(), i.unsup.count("glBeginQuery")));
         assert_eq!(n, (4, 1));
+    }
+
+    #[test]
+    fn the_light_commands_read_their_parameters_and_the_gets_give_them_back() {
+        let e = Emu::detached();
+        unsafe {
+            e.Lightfv(gl::LIGHT0, gl::DIFFUSE, [0.1f32, 0.2, 0.3, 1.0].as_ptr());
+            e.Lightfv(gl::LIGHT0, gl::POSITION, [0.0f32, 1.0, 0.0, 0.0].as_ptr());
+            e.LightModelfv(gl::LIGHT_MODEL_AMBIENT, [0.4f32, 0.4, 0.4, 1.0].as_ptr());
+            let mut v = [9.0f32; 4];
+            e.GetLightfv(gl::LIGHT0, gl::DIFFUSE, v.as_mut_ptr());
+            assert_eq!(v, [0.1, 0.2, 0.3, 1.0]);
+            e.GetLightfv(gl::LIGHT0, gl::POSITION, v.as_mut_ptr());
+            assert_eq!(v, [0.0, 1.0, 0.0, 0.0]);
+            e.GetMaterialfv(gl::FRONT, gl::DIFFUSE, v.as_mut_ptr());
+            assert_eq!(v, [0.8, 0.8, 0.8, 1.0]);
+            let mut a = [0.0f32; 4];
+            e.GetFloatv(gl::LIGHT_MODEL_AMBIENT, a.as_mut_ptr());
+            assert_eq!(a, [0.4, 0.4, 0.4, 1.0]);
+            // an unknown parameter is zeros and counted
+            e.GetLightfv(gl::LIGHT0, 0x1234, v.as_mut_ptr());
+            assert_eq!(v[0], 0.0);
+            e.TexGeni(gl::S, gl::TEXTURE_GEN_MODE, gl::OBJECT_LINEAR as i32);
+            e.TexGenfv(gl::S, gl::OBJECT_PLANE, [0.0f32, 1.0, 0.0, 0.0].as_ptr());
+            e.PolygonOffset(-3.0, -3.0);
+            e.LineWidth(2.0);
+            e.LogicOp(gl::OR_REVERSE);
+        }
+        let (total, st) = e.run(|| 0, |i| (i.unsup.total(), (i.st.polygon_offset, i.st.line_width, i.st.logic_op, i.st.texgen.object_plane[0])));
+        assert_eq!(total, 1);
+        assert_eq!(st, ([-3.0, -3.0], 2.0, gl::OR_REVERSE, [0.0, 1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn lists_made_through_the_api_replay_through_it() {
+        let e = Emu::detached();
+        unsafe {
+            let id = e.GenLists(2);
+            e.NewList(id, gl::COMPILE);
+            e.Translatef(1.0, 0.0, 0.0);
+            e.EndList();
+            e.NewList(id + 1, gl::COMPILE);
+            e.CallList(id);
+            e.Translatef(0.0, 1.0, 0.0);
+            e.EndList();
+            let ids = [id + 1, id];
+            e.CallLists(2, gl::UNSIGNED_INT, ids.as_ptr() as *const _);
+            let mut m = [0.0f32; 16];
+            e.GetFloatv(gl::MODELVIEW_MATRIX, m.as_mut_ptr());
+            assert_eq!((m[12], m[13]), (2.0, 1.0));
+            e.DeleteLists(id, 2);
+            e.CallList(id);
+            e.GetFloatv(gl::MODELVIEW_MATRIX, m.as_mut_ptr());
+            assert_eq!((m[12], m[13]), (2.0, 1.0));
+        }
     }
 
     #[test]

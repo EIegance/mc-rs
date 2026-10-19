@@ -21,6 +21,17 @@ pub struct BlendKey {
     pub dst: u32,
 }
 
+impl BlendKey {
+    /// The blend of the state: a disabled blend is one key whatever `glBlendFunc` holds.
+    pub fn of(st: &GlState) -> BlendKey {
+        if st.blend() {
+            BlendKey { enabled: true, src: st.blend_src, dst: st.blend_dst }
+        } else {
+            BlendKey { enabled: false, src: 0, dst: 0 }
+        }
+    }
+}
+
 /// What makes two draws need two pipelines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
@@ -33,15 +44,16 @@ pub struct PipelineKey {
 impl PipelineKey {
     /// `dynamic_blend`: the device has extended dynamic state 3 for blend and colour mask, so neither is part of the pipeline.
     pub fn derive(st: &GlState, color_format: vk::Format, dynamic_blend: bool) -> PipelineKey {
+        PipelineKey::for_parts(color_format, BlendKey::of(st), write_mask_bits(&st.color_mask), dynamic_blend)
+    }
+
+    /// The key for a blend function and colour write mask (neither is part of it with dynamic blend state).
+    pub fn for_parts(color_format: vk::Format, blend: BlendKey, write_mask: u8, dynamic_blend: bool) -> PipelineKey {
         if dynamic_blend {
             return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF };
         }
-        let blend = if st.blend() {
-            BlendKey { enabled: true, src: st.blend_src, dst: st.blend_dst }
-        } else {
-            BlendKey { enabled: false, src: 0, dst: 0 }
-        };
-        PipelineKey { color_format: color_format.as_raw(), blend, write_mask: write_mask_bits(&st.color_mask) }
+        let blend = if blend.enabled { blend } else { BlendKey { enabled: false, src: 0, dst: 0 } };
+        PipelineKey { color_format: color_format.as_raw(), blend, write_mask }
     }
 }
 
@@ -168,6 +180,18 @@ pub struct DynState {
     /// With extended dynamic state 3 only: blend enable, equation (from the key's blend) and colour write mask.
     pub blend: BlendKey,
     pub write_mask: u8,
+    /// `glPolygonOffset` under reverse-Z: the depth bias `(constant factor, slope factor)`, both zero without `GL_POLYGON_OFFSET_FILL`.
+    pub bias: [f32; 2],
+}
+
+/// GL's offset moves a polygon towards the viewer for negative values (smaller depth); under reverse-Z nearer is larger, so Vulkan's bias is
+/// the negated pair: `units` become the constant factor, `factor` the slope factor.
+pub fn depth_bias(enabled: bool, factor: f32, units: f32) -> [f32; 2] {
+    if enabled {
+        [-units, -factor]
+    } else {
+        [0.0, 0.0]
+    }
 }
 
 impl DynState {
@@ -178,12 +202,9 @@ impl DynState {
             depth_write: st.depth_mask,
             depth_op: depth_compare(st.depth_func),
             topology: prim.topology(),
-            blend: if st.blend() {
-                BlendKey { enabled: true, src: st.blend_src, dst: st.blend_dst }
-            } else {
-                BlendKey { enabled: false, src: 0, dst: 0 }
-            },
+            blend: BlendKey::of(st),
             write_mask: write_mask_bits(&st.color_mask),
+            bias: depth_bias(st.cap(g::POLYGON_OFFSET_FILL), st.polygon_offset[0], st.polygon_offset[1]),
         }
     }
 }
@@ -300,6 +321,8 @@ pub fn create_pipeline(
         .polygon_mode(vk::PolygonMode::FILL)
         .cull_mode(vk::CullModeFlags::NONE)
         .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        // (the bias is dynamic; zero values are no offset)
+        .depth_bias_enable(true)
         .line_width(1.0);
     let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
     let depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
@@ -325,6 +348,7 @@ pub fn create_pipeline(
         vk::DynamicState::DEPTH_WRITE_ENABLE,
         vk::DynamicState::DEPTH_COMPARE_OP,
         vk::DynamicState::PRIMITIVE_TOPOLOGY,
+        vk::DynamicState::DEPTH_BIAS,
     ];
     if dynamic_blend {
         states.extend([
@@ -455,6 +479,19 @@ mod tests {
         assert_eq!(d.topology, vk::PrimitiveTopology::TRIANGLE_FAN);
         assert_eq!(d.blend, BlendKey { enabled: true, src: g::SRC_ALPHA, dst: g::ONE_MINUS_SRC_ALPHA });
         assert_eq!(d.write_mask, 0b1101);
+        assert_eq!(d.bias, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn polygon_offset_becomes_a_negated_depth_bias_only_while_enabled() {
+        let mut s = GlState::default();
+        s.polygon_offset = [-3.0, -3.0];
+        assert_eq!(DynState::derive(&s, Prim::Quads).bias, [0.0, 0.0]);
+        s.set_cap(g::POLYGON_OFFSET_FILL, true);
+        assert_eq!(DynState::derive(&s, Prim::Quads).bias, [3.0, 3.0]);
+        s.polygon_offset = [1.0, 2.0];
+        assert_eq!(DynState::derive(&s, Prim::Quads).bias, [-2.0, -1.0]);
+        assert_eq!(depth_bias(false, 5.0, 5.0), [0.0, 0.0]);
     }
 
     #[test]

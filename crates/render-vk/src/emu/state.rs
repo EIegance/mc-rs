@@ -3,6 +3,7 @@
 //! `draw.rs` into the uniform block and push constants.
 
 use super::glenum as g;
+use super::lighting::{light_flags, Lighting, TexGen, SHADER_LIGHTS};
 use super::matrix::{Mat4, MatrixStack};
 
 /// The index of a capability in the bit set (`None`: not tracked, `glIsEnabled` says off). `GL_TEXTURE_2D` is per texture unit and not here.
@@ -30,21 +31,14 @@ pub fn cap_bit(cap: u32) -> Option<u32> {
     })
 }
 
-/// True for a capability whose effect the emulator does not draw yet (VK7): turning it on is reported as unsupported.
-pub fn cap_needs_vk7(cap: u32) -> bool {
-    matches!(
-        cap,
-        g::LIGHTING
-            | g::COLOR_MATERIAL
-            | g::POLYGON_OFFSET_FILL
-            | g::STENCIL_TEST
-            | g::COLOR_LOGIC_OP
-            | g::TEXTURE_GEN_S
-            | g::TEXTURE_GEN_T
-            | g::TEXTURE_GEN_R
-            | g::TEXTURE_GEN_Q
-            | g::LIGHT0..=g::LIGHT7
-    )
+/// What turning a capability on cannot do in the emulator, for the capabilities that are tracked but not drawn: the stencil test (the game
+/// never uses one) and the lights the shader does not evaluate (`GL_LIGHT2` .. `GL_LIGHT7`; the game uses two).
+pub fn cap_not_drawn(cap: u32) -> Option<&'static str> {
+    match cap {
+        g::STENCIL_TEST => Some("glEnable(GL_STENCIL_TEST)"),
+        c if (g::LIGHT0 + SHADER_LIGHTS as u32..=g::LIGHT7).contains(&c) => Some("glEnable(GL_LIGHT2 .. GL_LIGHT7)"),
+        _ => None,
+    }
 }
 
 /// The fog state (`glFog*`).
@@ -233,8 +227,15 @@ pub struct GlState {
     pub unpack_row_length: i32,
     pub pack_alignment: i32,
     pub shade_flat: bool,
-    /// Inside `glNewList .. glEndList`: the commands are recorded, not executed (the emulator swallows them until VK7 records lists).
-    pub compiling: bool,
+    /// `glLight*`, `glLightModel*`, `glMaterial` (with `glColorMaterial`).
+    pub light: Lighting,
+    /// `glTexGen*` of texture unit 0.
+    pub texgen: TexGen,
+    /// `glPolygonOffset(factor, units)`.
+    pub polygon_offset: [f32; 2],
+    pub line_width: f32,
+    /// `glLogicOp` (`GL_COPY` until set).
+    pub logic_op: u32,
 }
 
 impl Default for GlState {
@@ -269,29 +270,16 @@ impl Default for GlState {
             unpack_row_length: 0,
             pack_alignment: 4,
             shade_flat: false,
-            compiling: false,
+            light: Lighting::default(),
+            texgen: TexGen::default(),
+            polygon_offset: [0.0, 0.0],
+            line_width: 1.0,
+            logic_op: g::COPY,
         }
     }
 }
 
 impl GlState {
-    /// The state `Minecraft.startGame` leaves (the client's `App::init_gl_state`): texturing on, depth test with `GL_LEQUAL`, alpha test
-    /// `GL_GREATER 0.1`, back-face culling mode, smooth shading. The GL path runs those calls on its fresh context; the Vulkan path has no
-    /// such call, so the emulator starts in this state (registered by `emu::register`), not in the driver's defaults.
-    pub fn game_start() -> GlState {
-        let mut s = GlState::default();
-        s.set_cap(g::TEXTURE_2D, true);
-        s.set_cap(g::DEPTH_TEST, true);
-        s.depth_func = g::LEQUAL;
-        s.clear_depth = 1.0;
-        s.set_cap(g::ALPHA_TEST, true);
-        s.alpha_func = g::GREATER;
-        s.alpha_ref = 0.1;
-        s.cull_mode = g::BACK;
-        s.shade_flat = false;
-        s
-    }
-
     /// `glEnable` / `glDisable`. A texture unit above 1 is not tracked.
     pub fn set_cap(&mut self, cap: u32, on: bool) {
         if cap == g::TEXTURE_2D {
@@ -369,7 +357,17 @@ impl GlState {
         }
     }
 
-    /// The shader flag word of a draw (see `emu.wgsl`): fog mode, radial fog, alpha-test code, and which attributes come from the vertices.
+    /// Bit `i` set when `GL_LIGHTi` is on.
+    pub fn lights_on(&self) -> u8 {
+        (0..8).fold(0u8, |m, i| if self.cap(g::LIGHT0 + i) { m | 1 << i } else { m })
+    }
+
+    pub fn texgen_on(&self) -> [bool; 4] {
+        [self.cap(g::TEXTURE_GEN_S), self.cap(g::TEXTURE_GEN_T), self.cap(g::TEXTURE_GEN_R), self.cap(g::TEXTURE_GEN_Q)]
+    }
+
+    /// The shader flag word of a draw (see `emu.wgsl`): fog mode, radial fog, alpha-test code, which attributes come from the vertices,
+    /// lighting and texture-coordinate generation.
     pub fn flags(&self, from_vertex: VertexInputs) -> u32 {
         let mut f = self.fog.shader_mode(self.fog_enabled());
         if self.fog.radial {
@@ -385,6 +383,11 @@ impl GlState {
         if from_vertex.uv1 {
             f |= FLAG_VERTEX_UV1;
         }
+        if from_vertex.normal {
+            f |= FLAG_VERTEX_NORMAL;
+        }
+        f |= light_flags(self.cap(g::LIGHTING), self.light.tracks(), self.cap(g::COLOR_MATERIAL), self.cap(g::NORMALIZE), self.cap(g::RESCALE_NORMAL));
+        f |= self.texgen.flags(self.texgen_on());
         f
     }
 
@@ -399,6 +402,31 @@ pub const FLAG_ALPHA_SHIFT: u32 = 3;
 pub const FLAG_VERTEX_COLOR: u32 = 1 << 6;
 pub const FLAG_VERTEX_UV0: u32 = 1 << 7;
 pub const FLAG_VERTEX_UV1: u32 = 1 << 8;
+/// The normal comes from the vertices (else the current normal, in the push constants).
+pub const FLAG_VERTEX_NORMAL: u32 = 1 << 9;
+pub const FLAG_LIGHTING: u32 = 1 << 10;
+/// `GL_COLOR_MATERIAL` ties the ambient / diffuse / emission material to the colour.
+pub const FLAG_CM_AMBIENT: u32 = 1 << 11;
+pub const FLAG_CM_DIFFUSE: u32 = 1 << 12;
+pub const FLAG_CM_EMISSION: u32 = 1 << 13;
+pub const FLAG_NORMALIZE: u32 = 1 << 14;
+pub const FLAG_RESCALE: u32 = 1 << 15;
+/// `GL_TEXTURE_GEN_S` .. `_Q` are on: bits 16..19; the coordinate is eye-linear (else object-linear): bits 20..23.
+pub const FLAG_TEXGEN_S: u32 = 1 << 16;
+pub const FLAG_TEXGEN_EYE_S: u32 = 1 << 20;
+/// The fragment is plain white (the logic-op passes): no texture, no fog, no alpha test.
+pub const FLAG_SOLID: u32 = 1 << 24;
+/// What a draw whose vertices are already in clip space (the expanded lines) leaves out: fog, lighting, texture-coordinate generation.
+pub const FLAGS_NOT_IN_CLIP_SPACE: u32 = 3
+    | FLAG_RADIAL
+    | FLAG_LIGHTING
+    | FLAG_CM_AMBIENT
+    | FLAG_CM_DIFFUSE
+    | FLAG_CM_EMISSION
+    | FLAG_NORMALIZE
+    | FLAG_RESCALE
+    | (15 * FLAG_TEXGEN_S)
+    | (15 * FLAG_TEXGEN_EYE_S);
 
 /// Which attributes a draw takes from its vertices (the rest come from the current values in the push constants).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -406,6 +434,7 @@ pub struct VertexInputs {
     pub color: bool,
     pub uv0: bool,
     pub uv1: bool,
+    pub normal: bool,
 }
 
 #[cfg(test)]
@@ -424,18 +453,6 @@ mod tests {
         assert_eq!(s.fog.mode, g::EXP);
         assert_eq!(s.fog.density, 1.0);
         assert_eq!(s.matrix_mode, g::MODELVIEW);
-    }
-
-    #[test]
-    fn the_games_start_state_is_what_init_gl_state_sets() {
-        let s = GlState::game_start();
-        assert!(s.tex2d[0] && !s.tex2d[1]);
-        assert!(s.depth_test() && s.alpha_test() && !s.blend() && !s.cull() && !s.fog_enabled());
-        assert_eq!((s.depth_func, s.alpha_func), (g::LEQUAL, g::GREATER));
-        assert_eq!(s.alpha_ref, 0.1);
-        assert_eq!(s.cull_mode, g::BACK);
-        assert_eq!(s.matrix_mode, g::MODELVIEW);
-        assert_eq!(s.modelview.top(), &Mat4::IDENTITY);
     }
 
     #[test]
@@ -569,7 +586,7 @@ mod tests {
         s.fog.radial = true;
         s.set_cap(g::ALPHA_TEST, true);
         s.alpha_func = g::GREATER;
-        let f = s.flags(VertexInputs { color: true, uv0: false, uv1: true });
+        let f = s.flags(VertexInputs { color: true, uv0: false, uv1: true, normal: false });
         assert_eq!(f & 3, 1);
         assert_ne!(f & FLAG_RADIAL, 0);
         assert_eq!((f >> FLAG_ALPHA_SHIFT) & 7, 5);
@@ -635,12 +652,58 @@ mod tests {
     }
 
     #[test]
-    fn needs_vk7_lists_what_is_not_drawn_yet() {
-        for c in [g::LIGHTING, g::COLOR_MATERIAL, g::POLYGON_OFFSET_FILL, g::STENCIL_TEST, g::COLOR_LOGIC_OP, g::TEXTURE_GEN_S, g::TEXTURE_GEN_Q, 0x4000, 0x4007] {
-            assert!(cap_needs_vk7(c), "{c:#x}");
+    fn only_the_stencil_and_the_lights_beyond_two_are_not_drawn() {
+        for c in [g::STENCIL_TEST, 0x4002, 0x4007] {
+            assert!(cap_not_drawn(c).is_some(), "{c:#x}");
+        }
+        for c in [g::LIGHTING, g::COLOR_MATERIAL, g::POLYGON_OFFSET_FILL, g::COLOR_LOGIC_OP, g::TEXTURE_GEN_S, g::TEXTURE_GEN_Q, 0x4000, 0x4001] {
+            assert!(cap_not_drawn(c).is_none(), "{c:#x}");
         }
         for c in [g::BLEND, g::ALPHA_TEST, g::DEPTH_TEST, g::CULL_FACE, g::FOG, g::TEXTURE_2D, g::NORMALIZE, g::RESCALE_NORMAL, g::SCISSOR_TEST] {
-            assert!(!cap_needs_vk7(c), "{c:#x}");
+            assert!(cap_not_drawn(c).is_none(), "{c:#x}");
+        }
+    }
+
+    #[test]
+    fn lighting_and_texgen_set_their_flag_bits() {
+        let mut s = GlState::default();
+        s.set_cap(g::LIGHTING, true);
+        s.set_cap(g::COLOR_MATERIAL, true);
+        s.set_cap(g::RESCALE_NORMAL, true);
+        s.set_cap(g::TEXTURE_GEN_T, true);
+        s.set_cap(g::TEXTURE_GEN_Q, true);
+        let f = s.flags(VertexInputs { normal: true, ..VertexInputs::default() });
+        assert_eq!(f, FLAG_VERTEX_NORMAL | FLAG_LIGHTING | FLAG_CM_AMBIENT | FLAG_CM_DIFFUSE | FLAG_RESCALE | (FLAG_TEXGEN_S << 1) | (FLAG_TEXGEN_EYE_S << 1) | (FLAG_TEXGEN_S << 3) | (FLAG_TEXGEN_EYE_S << 3));
+        s.set_cap(g::LIGHT0, true);
+        s.set_cap(g::LIGHT0 + 1, true);
+        assert_eq!(s.lights_on(), 0b11);
+        assert_eq!(s.texgen_on(), [false, true, false, true]);
+    }
+
+    #[test]
+    fn the_flag_bits_do_not_overlap() {
+        let all = [
+            3,
+            FLAG_RADIAL,
+            7 << FLAG_ALPHA_SHIFT,
+            FLAG_VERTEX_COLOR,
+            FLAG_VERTEX_UV0,
+            FLAG_VERTEX_UV1,
+            FLAG_VERTEX_NORMAL,
+            FLAG_LIGHTING,
+            FLAG_CM_AMBIENT,
+            FLAG_CM_DIFFUSE,
+            FLAG_CM_EMISSION,
+            FLAG_NORMALIZE,
+            FLAG_RESCALE,
+            15 * FLAG_TEXGEN_S,
+            15 * FLAG_TEXGEN_EYE_S,
+            FLAG_SOLID,
+        ];
+        let mut seen = 0u32;
+        for f in all {
+            assert_eq!(seen & f, 0, "{f:#x} overlaps");
+            seen |= f;
         }
     }
 }

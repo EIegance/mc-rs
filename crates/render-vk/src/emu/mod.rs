@@ -5,13 +5,15 @@
 //!
 //! What it draws (VK6): immediate mode and `glDrawArrays` of the tesselator's interleaved vertices (quads become indexed triangles), textures
 //! (RGBA / BGRA / RGB uploads, `GL_CLAMP` as clamp-to-edge), blending, alpha test, depth test with reverse-Z, culling, fog (linear, exp,
-//! exp2, radial), the two texture units (the second is the lightmap), colour mask, viewport, mid-frame clears and `glReadPixels`. What it
-//! counts and ignores (`unsupported`; logged once each): display lists (the commands inside `glNewList .. glEndList` are swallowed so
-//! nothing is drawn twice), lighting, texgen, polygon offset, lines, `glCopyTexSubImage2D`, framebuffer objects, queries, stencil,
-//! mipmaps. Those are VK7.
+//! exp2, radial), the two texture units (the second is the lightmap), colour mask, viewport, mid-frame clears and `glReadPixels`.
+//! And (VK7) display lists (recorded, replayed, their vertices a static device mesh), lighting with colour material, `GL_NORMALIZE` /
+//! `GL_RESCALE_NORMAL`, texture matrices and texture-coordinate generation, polygon offset, lines (as quads), `GL_FLAT` shading, the
+//! `GL_OR_REVERSE` logic op, `glCopyTexSubImage2D`, and the `glGet*` state the game reads. What it still counts and ignores
+//! (`unsupported`; logged once each): framebuffer objects, queries, stencil, mipmap levels, lights 2 to 7, spot lights, sphere-map texgen.
 //!
-//! Layout: `state` (the GL state, pure), `matrix`, `pipeline` (state -> pipeline key / dynamic state, pure), `draw` (vertex bytes, uniform
-//! block, push constants: pure), `texture` (sampler keys, pixel conversion: pure), `ring` (host-visible per-frame buffers), `gpu` (the
+//! Layout: `state` (the GL state, pure), `lighting` (lights, material, texgen: pure), `matrix`, `pipeline` (state -> pipeline key / dynamic
+//! state, pure), `draw` (vertex bytes, uniform block, push constants: pure), `flat` and `lines` (CPU work for flat shading and lines: pure),
+//! `list` (display lists: pure), `texture` (sampler keys, pixel conversion: pure), `ring` (host-visible per-frame buffers), `gpu` (the
 //! Vulkan objects), `rec` (recording into the frame), `calls` (each GL command's meaning), `api` (the `GlApi` impl, feature `gl-stub`),
 //! `profile` (`MC_EMU_PROFILE`).
 
@@ -19,8 +21,12 @@
 #![cfg_attr(not(feature = "gl-stub"), allow(dead_code))]
 
 pub mod draw;
+pub mod flat;
 pub mod glenum;
 pub mod gpu;
+pub mod lighting;
+pub mod lines;
+pub mod list;
 pub mod matrix;
 pub mod pipeline;
 pub mod profile;
@@ -39,10 +45,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::VkError;
-use crate::frame::{FrameClient, FrameCtx, Renderer};
+use crate::frame::{FrameClient, FrameCtx, PassTarget, Renderer};
 
 use self::draw::Immediate;
 use self::gpu::Gpu;
+use self::list::{Compiling, DisplayList};
+use self::pipeline::FxMap;
 use self::profile::Profile;
 use self::rec::FrameState;
 use self::state::GlState;
@@ -79,7 +87,7 @@ pub struct Unsupported {
     warned: Vec<String>,
     /// Draws and clears made while no frame was in progress (a minimised window).
     pub dropped_without_frame: u64,
-    /// Commands swallowed inside `glNewList .. glEndList`.
+    /// Commands inside `glNewList .. glEndList` that a list cannot hold here (texture uploads) and were dropped.
     pub swallowed_in_lists: u64,
     pub errors: u64,
 }
@@ -140,6 +148,10 @@ pub struct Inner {
     pub last_serial: u64,
     pub next_name: u32,
     pub next_list: u32,
+    /// The compiled display lists, by GL name.
+    pub lists: FxMap<u32, DisplayList>,
+    /// The list being compiled between `glNewList` and `glEndList`.
+    pub comp: Option<Compiling>,
 }
 
 impl Inner {
@@ -157,6 +169,8 @@ impl Inner {
             last_serial: 0,
             next_name: 1,
             next_list: 1,
+            lists: FxMap::default(),
+            comp: None,
         }
     }
 
@@ -164,7 +178,7 @@ impl Inner {
     pub fn unsupported(&mut self, what: &'static str) {
         self.prof.totals_mut().unsupported_calls += 1;
         if self.unsup.note(what) {
-            eprintln!("[render-vk] emulator: {what} is not supported yet (VK7); it is ignored");
+            eprintln!("[render-vk] emulator: {what} is not supported; it is ignored");
         }
     }
 
@@ -215,7 +229,7 @@ impl Inner {
         if !summary.is_empty() || self.unsup.dropped_without_frame > 0 || self.unsup.swallowed_in_lists > 0 || self.unsup.errors > 0 {
             let list: Vec<String> = summary.iter().map(|(k, c)| format!("{k} x{c}")).collect();
             eprintln!(
-                "[render-vk] emulator: {} unsupported calls ({}), {} commands swallowed inside display lists, {} draws without a frame, {} errors",
+                "[render-vk] emulator: {} unsupported calls ({}), {} commands a display list could not hold, {} draws without a frame, {} errors",
                 self.unsup.total(),
                 list.join(", "),
                 self.unsup.swallowed_in_lists,
@@ -225,15 +239,50 @@ impl Inner {
         }
         self.frame = None;
         self.pending.clear();
+        self.comp = None;
         if let Some(mut g) = self.gpu.take() {
+            for (_, mut l) in self.lists.drain() {
+                if let Some(mut mesh) = l.mesh.take() {
+                    mesh.destroy(&g.device);
+                }
+            }
             g.destroy();
         }
+        self.lists.clear();
     }
+}
+
+/// The frame as a native pass sees it (VK7b): the command buffers of the emulator's frame, with the rendering scope open on `cmd`.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeFrame<'a> {
+    /// The draws: inside the rendering scope (colour and depth attachments, reverse-Z depth), with whatever the emulated passes drew before.
+    pub cmd: ash::vk::CommandBuffer,
+    /// Executed before `cmd`, outside any scope: the pass' uploads. A pass records its transfers here at most once per frame
+    /// (it must not rewrite a staging buffer an earlier recording of the frame reads).
+    pub upload_cmd: ash::vk::CommandBuffer,
+    pub target: PassTarget,
+    /// The frame's number (the first is 1).
+    pub serial: u64,
+    _marker: std::marker::PhantomData<&'a ()>,
 }
 
 /// The GL emulator: a `GlApi` (feature `gl-stub`) and the `FrameClient` of the renderer.
 pub struct Emu {
     inner: Mutex<Inner>,
+}
+
+/// The emulator `register` made, for [`native_pass`].
+static ACTIVE: Mutex<Option<Arc<Emu>>> = Mutex::new(None);
+
+/// Remembers `emu` as the process' emulator (`register`).
+pub(crate) fn set_active(emu: Arc<Emu>) {
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu);
+}
+
+/// [`Emu::native_pass`] on the registered emulator; None when there is none, or no frame is in progress.
+pub fn native_pass<R>(f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
+    let emu = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    emu.native_pass(f)
 }
 
 /// What can be chosen when the emulator is made (tests choose; the client reads the environment).
@@ -294,6 +343,36 @@ impl Emu {
         } else {
             f(&mut g)
         }
+    }
+
+    /// Runs a native pass (VK7b) at this point of the GL stream: the rendering scope is open (begun with `LOAD` ops if an upload ended it) and
+    /// `f` records into the frame's command buffers; afterwards the emulator forgets what it had bound, so its next draw sets every piece of
+    /// state again. `f` must not make GL calls. None when no frame is in progress (a minimised window, the emulator is shut down).
+    pub fn native_pass<R>(&self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Inner { gpu, frame, prof, .. } = &mut *g;
+        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return None };
+        if !frame.rendering {
+            frame.begin_rendering(&gpu.device, true);
+        }
+        let ctx = frame.ctx;
+        let nf = NativeFrame {
+            cmd: ctx.cmd,
+            upload_cmd: ctx.upload_cmd,
+            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot },
+            serial: ctx.serial,
+            _marker: std::marker::PhantomData,
+        };
+        let t0 = prof.enabled.then(std::time::Instant::now);
+        let r = f(&nf);
+        // (the pass bound its own pipeline, sets and dynamic state)
+        frame.reset_bound();
+        if let Some(t0) = t0 {
+            let t = prof.totals_mut();
+            t.native_passes += 1;
+            t.native_ns += t0.elapsed().as_nanos() as u64;
+        }
+        Some(r)
     }
 
     /// Whether the profile is on (the API layer reads the tag only then).

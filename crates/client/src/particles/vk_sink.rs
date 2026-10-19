@@ -5,12 +5,19 @@
 //!
 //! Install: `let (sink, queue) = VkParticleSink::new(); manager.sink = Box::new(sink);` once the renderer is Vulkan. The sink looks up the
 //! cell light once per tick (`caches_light`).
+//!
+//! VK7b: [`NativeParticleSink`] is the frame integration. It keeps the same batch, and at `flush` (where vanilla's `render` ends: after the
+//! entities, before the block entities) records `render_vk::particles::ParticlePass` into the GL emulator's frame with the camera, fog and
+//! lightmap the game gives it (`set_view`).
 
 use super::fx::ViewVectors;
 use super::sink::{LayerBatch, ParticleInstance, ParticleSink, Shape};
 use crate::atlas::Atlas;
+use crate::terrain_sink::{FogKind, FogState, ViewState};
 use crate::Ctx;
-use render_vk::particles::{Batch, Instance, Shape as VkShape, TextureSlot, View};
+use render_gl::gl;
+use render_vk::particles::{Batch, Fog, FogMode, FrameState, Instance, ParticlePass, Shape as VkShape, TextureSlot, View};
+use render_vk::terrain::Terrain;
 use std::sync::{Arc, Mutex};
 
 /// What the sink hands to the frame: the particles of the last complete pass, and the billboard vectors they were built with.
@@ -25,7 +32,9 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The complete pass' batch and view, leaving the queue empty; None while no pass is complete.
+    /// The complete pass' batch and view, leaving the queue empty; None while no pass is complete (the export sink's consumer; the native
+    /// sink keeps its own batch).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take(&mut self) -> Option<(Batch, View)> {
         if !self.complete {
             return None;
@@ -132,9 +141,233 @@ impl ParticleSink for VkParticleSink {
     }
 }
 
+/// The pass and what it holds, shared by the sinks of successive managers (a world closes and another opens; the pass lives as long as the
+/// renderer).
+pub struct NativeShared {
+    pub pass: ParticlePass,
+    /// What each slot's texture was made from; None: no texture yet. A changed key makes it again.
+    uploaded: [Option<u64>; TextureSlot::COUNT],
+}
+
+impl NativeShared {
+    pub fn new(pass: ParticlePass) -> NativeShared {
+        NativeShared { pass, uploaded: [None; TextureSlot::COUNT] }
+    }
+
+    /// The resources were reloaded (a pack was switched): every texture is made again at its next use.
+    pub fn forget_textures(&mut self) {
+        self.uploaded = [None; TextureSlot::COUNT];
+    }
+}
+
+pub type SharedNative = Arc<Mutex<NativeShared>>;
+
+/// The particle pass' fog from the game's.
+pub fn fog_of(f: &FogState) -> Fog {
+    Fog {
+        mode: match f.kind {
+            FogKind::Off => FogMode::Off,
+            FogKind::Linear => FogMode::Linear,
+            FogKind::Exp => FogMode::Exp,
+        },
+        start: f.start,
+        end: f.end,
+        density: f.density,
+        color: [f.color[0], f.color[1], f.color[2], 1.0],
+        radial: f.radial,
+    }
+}
+
+/// The lightmap coordinate a vertex without its own takes, from the unit's current texture coordinate: `(sky << 16) | block` in the
+/// `Tesselator.brightness` packing (the footprint).
+pub fn current_light_of(c: [f32; 4]) -> u32 {
+    ((c[1] as i32 as u32 & 0xFFFF) << 16) | (c[0] as i32 as u32 & 0xFFFF)
+}
+
+/// Reads unit 1's current texture coordinate through the GL calls (the emulator holds them as the driver would).
+fn current_light() -> u32 {
+    let mut c = [0f32; 4];
+    // SAFETY: `c` holds the four floats `GL_CURRENT_TEXTURE_COORDS` writes
+    unsafe {
+        gl::ClientActiveTexture(gl::TEXTURE1);
+        gl::GetFloatv(gl::CURRENT_TEXTURE_COORDS, c.as_mut_ptr());
+        gl::ClientActiveTexture(gl::TEXTURE0);
+    }
+    current_light_of(c)
+}
+
+/// The Vulkan sink of the frame integration (VK7b; `particle_path=native`).
+pub struct NativeParticleSink {
+    shared: SharedNative,
+    /// The native terrain, whose atlas the block particles sample (None: the sink uploads its own copy).
+    terrain: Option<Arc<Terrain>>,
+    batch: Batch,
+    vectors: Option<View>,
+    view: Option<ViewState>,
+    /// Texture paths already reported as missing.
+    reported: Vec<String>,
+    failed: bool,
+}
+
+impl NativeParticleSink {
+    pub fn new(shared: SharedNative, terrain: Option<Arc<Terrain>>) -> NativeParticleSink {
+        NativeParticleSink { shared, terrain, batch: Batch::default(), vectors: None, view: None, reported: Vec::new(), failed: false }
+    }
+
+    fn push(&mut self, slot: TextureSlot, view: ViewVectors, inst: &ParticleInstance) {
+        self.vectors = Some(view_of(view));
+        self.batch.push(slot, convert(inst));
+    }
+
+    fn report(&mut self, what: &str) {
+        if !self.reported.iter().any(|r| r == what) {
+            eprintln!("[client] particle texture {what}: not available, its particles are not drawn");
+            self.reported.push(what.to_string());
+        }
+    }
+
+    /// `slot`'s texture from the PNG at `path` (once).
+    fn ensure_png(&mut self, ctx: &mut Ctx, slot: TextureSlot, path: &str) {
+        if self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[slot.index()].is_some() {
+            return;
+        }
+        let Some(img) = ctx.res.get(path).ok().and_then(|b| render_gl::Image::decode_png(&b).ok()) else {
+            self.report(path);
+            return;
+        };
+        self.upload(slot, img.width, img.height, &img.rgba, 0);
+    }
+
+    fn upload(&mut self, slot: TextureSlot, width: u32, height: u32, rgba: &[u8], key: u64) {
+        let mut n = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        match n.pass.upload_texture(slot, width, height, rgba, false) {
+            Ok(()) => n.uploaded[slot.index()] = Some(key),
+            Err(e) => {
+                drop(n);
+                self.report(&format!("{slot:?} ({e})"));
+            }
+        }
+    }
+
+    /// The blocks atlas: the terrain's own image where there is one (it follows the animated sprites), else the first frames.
+    fn ensure_blocks(&mut self, atlas: &Atlas) {
+        if let Some((view, generation)) = self.terrain.as_ref().and_then(|t| t.atlas_view()) {
+            let key = 1 << 32 | generation;
+            let mut n = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if n.uploaded[TextureSlot::Blocks.index()] != Some(key) {
+                match n.pass.set_external_texture(TextureSlot::Blocks, view, false) {
+                    Ok(()) => n.uploaded[TextureSlot::Blocks.index()] = Some(key),
+                    Err(e) => {
+                        drop(n);
+                        self.report(&format!("the blocks atlas ({e})"));
+                    }
+                }
+            }
+            return;
+        }
+        if self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[TextureSlot::Blocks.index()].is_none() {
+            let img = atlas.first_frames_image();
+            self.upload(TextureSlot::Blocks, img.width, img.height, &img.rgba, 0);
+        }
+    }
+}
+
+impl ParticleSink for NativeParticleSink {
+    fn caches_light(&self) -> bool {
+        true
+    }
+
+    fn wants_view(&self) -> bool {
+        true
+    }
+
+    fn set_view(&mut self, view: &ViewState) {
+        self.view = Some(view.clone());
+    }
+
+    fn begin_layer(&mut self, ctx: &mut Ctx, layer: usize, _atlas_tex: u32, atlas: &Atlas) {
+        match layer {
+            0 => self.ensure_png(ctx, TextureSlot::Sheet, "textures/particle/particles.png"),
+            1 => self.ensure_blocks(atlas),
+            _ => {}
+        }
+    }
+
+    fn draw_layer(&mut self, ctx: &mut Ctx, batch: &LayerBatch) {
+        let slot = layer_slot(batch.layer);
+        if slot == TextureSlot::Items && self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[slot.index()].is_none() {
+            // (built by `bind_atlas_sprite` just before)
+            if let Some(img) = ctx.atlases[1].as_ref().map(|(a, _)| a.first_frames_image()) {
+                self.upload(slot, img.width, img.height, &img.rgba, 0);
+            }
+        }
+        for inst in batch.instances {
+            self.push(slot, batch.view, inst);
+        }
+    }
+
+    fn end_layer(&mut self, _ctx: &mut Ctx, _layer: usize) {}
+
+    fn draw_lit(&mut self, ctx: &mut Ctx, texture: Option<&'static str>, view: ViewVectors, inst: Option<&ParticleInstance>) {
+        let (Some(path), Some(inst)) = (texture, inst) else { return };
+        match own_slot(path) {
+            Some(slot) => {
+                self.ensure_png(ctx, slot, path);
+                self.push(slot, view, inst);
+            }
+            None => self.report(path),
+        }
+    }
+
+    fn flush(&mut self, _ctx: &mut Ctx) {
+        let (vectors, view) = (self.vectors.take(), self.view.take());
+        let (Some(vectors), Some(vs)) = (vectors, view) else {
+            self.batch.clear();
+            return;
+        };
+        if self.batch.is_empty() {
+            return;
+        }
+        let state = FrameState {
+            modelview: vs.model_view,
+            projection: vs.proj,
+            view: vectors,
+            fog: fog_of(&vs.fog),
+            lightmap: vs.lightmap,
+            current_light: current_light(),
+        };
+        let (shared, batch) = (&self.shared, &self.batch);
+        let r = render_vk::emu::native_pass(|nf| shared.lock().unwrap_or_else(|e| e.into_inner()).pass.record(nf.cmd, nf.target.slot, nf.target.extent, &state, batch));
+        if let Some(Err(e)) = r {
+            if !self.failed {
+                eprintln!("[client] the particle pass failed: {e}");
+                self.failed = true;
+            }
+        }
+        self.batch.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fog_of_the_game_maps_to_the_particle_pass() {
+        let f = FogState { kind: FogKind::Linear, start: 10.0, end: 40.0, density: 0.0, color: [0.1, 0.2, 0.3], radial: true };
+        let g = fog_of(&f);
+        assert_eq!((g.mode, g.start, g.end, g.color, g.radial), (FogMode::Linear, 10.0, 40.0, [0.1, 0.2, 0.3, 1.0], true));
+        assert_eq!(fog_of(&FogState { kind: FogKind::Exp, density: 0.1, ..f }).mode, FogMode::Exp);
+        assert_eq!(fog_of(&FogState { kind: FogKind::Off, ..f }).mode, FogMode::Off);
+    }
+
+    #[test]
+    fn the_current_texture_coordinate_packs_as_the_tesselators_brightness() {
+        // block light 5 * 16 = 80 in x, sky light 12 * 16 = 192 in y (`set_lightmap_coords`)
+        assert_eq!(current_light_of([80.0, 192.0, 0.0, 1.0]), 192 << 16 | 80);
+        assert_eq!(current_light_of([0.0, 0.0, 0.0, 1.0]), 0);
+        assert_eq!(current_light_of([240.0, 240.0, 0.0, 1.0]), 240 << 16 | 240);
+    }
 
     fn inst(x: f32, light: Option<i32>, shape: Shape) -> ParticleInstance {
         ParticleInstance { pos: [x, 2.0, 3.0], half: 0.2, uv: [0.1, 0.2, 0.3, 0.4], color: [1, 2, 3, 4], light, shape, normal_up: false }

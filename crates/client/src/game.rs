@@ -55,6 +55,9 @@ const MESH_GROUP_MS: f64 = 4.0;
 /// How often (ticks) `prune_render_window` runs.
 const PRUNE_TICKS: i32 = 20;
 
+/// A `setupFog` call has set `GL_FOG_DISTANCE_MODE_NV` to `GL_EYE_RADIAL_NV` (GL context state: it outlives the world that set it).
+static NV_RADIAL_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether the client's half of the performance layer (meshes made ahead, groups of `compileChunks` calls, the fill gate) is on:
 /// the layer is, and `MC_CLIENT_MESH=vanilla` (a measuring aid: the server keeps its layer) is not set.
 #[cfg(feature = "perf-layer")]
@@ -2009,6 +2012,11 @@ impl Game {
         // taken out while the light of the cells is read from the game
         let mut pm = std::mem::take(&mut self.particles);
         pm.settings.camera = cam;
+        if pm.sink.wants_view() {
+            // the native Vulkan pass cannot read the GL state: it gets the world camera, the fog and the lightmap as the terrain does
+            let (proj, model_view) = crate::cam_matrix::matrices();
+            pm.sink.set_view(&crate::terrain_sink::ViewState { proj, model_view, fog: self.fog_state.get(), lightmap: self.lightmap_pixels });
+        }
         {
             let this = &*self;
             let light = |x: i32, y: i32, z: i32| -> Option<(i32, f32)> {
@@ -2233,7 +2241,14 @@ impl Game {
             end: rec.2,
             density: rec.3,
             color: [r, g, b],
-            radial: nv_radial || crate::vk_backend::radial_fog(),
+            // `GL_FOG_DISTANCE_MODE_NV` is context state: once a call has set `GL_EYE_RADIAL_NV` it stays (the liquid branches above do not
+            // set it, and a world that starts under water has never set it: the driver's default, the plain depth `|z|`, applies)
+            radial: {
+                if nv_radial {
+                    NV_RADIAL_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                NV_RADIAL_SET.load(std::sync::atomic::Ordering::Relaxed) && crate::vk_backend::radial_fog()
+            },
         });
         unsafe {
             gl::Enable(gl::COLOR_MATERIAL);
@@ -3075,6 +3090,7 @@ impl Game {
     /// pumpkin overlay, the hotbar and its items, the crosshair, the status bars and the experience bar in survival,
     /// the held item's name), then the F3 lines and the sandbox's messages (not vanilla).
     pub fn render_hud(&self, ctx: &mut Ctx, width: i32, height: i32, partial: f32) {
+        let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Hud);
         if self.scene_vignette_pin {
             self.vignette_brightness.set(0.0);
         }

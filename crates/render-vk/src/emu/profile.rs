@@ -41,6 +41,14 @@ pub struct Totals {
     pub uploaded_bytes: u64,
     pub pass_breaks: u64,
     pub unsupported_calls: u64,
+    /// Display lists made static device meshes.
+    pub mesh_uploads: u64,
+    /// Recorded commands replayed by `glCallList(s)` (they are GL calls the game did not make one by one).
+    pub list_ops: u64,
+    /// Native passes recorded inside the frame (VK7b: the terrain, the particles) and the CPU time they took: they are not emulator work,
+    /// listed so a frame's total can be told from the emulator's share.
+    pub native_passes: u64,
+    pub native_ns: u64,
 }
 
 pub struct Profile {
@@ -132,7 +140,7 @@ impl Profile {
         });
         let t = &self.totals;
         let mut s = format!(
-            "[emu-profile] {} frames: {:.3} ms/frame in the emulator, {:.0} calls, {:.0} draws, {:.0} pipeline binds, {:.0} texture binds, {:.0} uniform binds, {} uploads ({:.1} KiB/frame), {:.1} pass breaks/frame, {} pipelines built, {} unsupported calls, {} pipelines, {:.1} MiB rings\n",
+            "[emu-profile] {} frames: {:.3} ms/frame in the emulator, {:.0} calls, {:.0} draws, {:.0} pipeline binds, {:.0} texture binds, {:.0} uniform binds, {} uploads ({:.1} KiB/frame), {:.1} pass breaks/frame, {} pipelines built, {} unsupported calls, {} pipelines, {:.1} MiB rings, {} mesh uploads, {:.0} replayed list commands/frame\n",
             self.frames,
             sum.ns as f64 / 1e6 / n,
             sum.calls as f64 / n,
@@ -147,7 +155,16 @@ impl Profile {
             t.unsupported_calls,
             extra.pipelines,
             extra.ring_bytes as f64 / 1048576.0,
+            t.mesh_uploads,
+            t.list_ops as f64 / n,
         );
+        if t.native_passes > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   native passes outside the emulator: {:.1}/frame, {:.3} ms/frame\n",
+                t.native_passes as f64 / n,
+                t.native_ns as f64 / 1e6 / n
+            ));
+        }
         s.push_str("[emu-profile]   subsystem        ms/frame   calls/frame  draws/frame  vertices/frame\n");
         for (tag, name) in TAG_NAMES.iter().enumerate() {
             let c = self.by_tag[tag];
@@ -213,6 +230,18 @@ mod tests {
         assert_eq!(p.counters(HUD), TagCounters::default());
         assert!(p.end_frame(&extra).is_none());
         assert_eq!(p.all_frames, 3);
+    }
+
+    #[test]
+    fn native_passes_are_listed_apart_from_the_emulator_when_there_were_any() {
+        let mut p = Profile::new(Some(2));
+        p.call(HUD, 1_000_000);
+        assert!(!p.report(&Counts::default()).contains("native passes"), "none made, none listed");
+        p.totals_mut().native_passes += 4;
+        p.totals_mut().native_ns += 2_000_000;
+        p.end_frame(&Counts::default());
+        let r = p.end_frame(&Counts::default()).expect("the window is full");
+        assert!(r.contains("native passes outside the emulator: 2.0/frame, 1.000 ms/frame"), "{r}");
     }
 
     #[test]

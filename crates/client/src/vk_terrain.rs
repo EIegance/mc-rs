@@ -1,7 +1,8 @@
 //! `VkTerrainSink`: the native Vulkan terrain behind the `TerrainSink` of VK8 (slice VK9, `docs/CLIENT_PERF_VULKAN.md` D4; **not vanilla**,
 //! an extension). `render_vk::terrain::Terrain` keeps the arenas and does the drawing in the frame loop; this adapter converts the
 //! mesher's batches to compact vertices (on the meshing workers when the performance layer is on, else here), hands over the atlas pixels
-//! and queues each pass with the camera, fog and lightmap the game set up.
+//! and draws each pass with the camera, fog and lightmap the game set up: inside the GL emulator's frame, at the place where the game draws
+//! the pass (VK7b), between the emulated passes of the sky, the entities and the rest.
 //!
 //! Only built with the cargo feature `vulkan`.
 
@@ -96,7 +97,9 @@ impl TerrainSink for VkTerrainSink {
             alpha_ref: 0.1,
             lightmap: view.lightmap,
         };
-        self.terrain.queue_pass(params, &self.handles);
+        // (no frame in progress, a minimised window: the pass is not drawn, and nothing is queued for a later frame)
+        let (terrain, handles) = (&self.terrain, &self.handles);
+        render_vk::emu::native_pass(|nf| terrain.draw_pass_in_frame(nf, params, handles));
     }
 
     fn wants_view(&self) -> bool {
