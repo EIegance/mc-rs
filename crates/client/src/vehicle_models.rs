@@ -5,6 +5,8 @@
 use crate::entity_model::Part;
 use render_gl::gl;
 
+use crate::entity_sink::mx;
+
 const PI: f32 = std::f32::consts::PI;
 const HALF_PI: f32 = (std::f64::consts::PI / 2.0) as f32;
 const TEX64X32: (i32, i32) = (64, 32);
@@ -54,6 +56,8 @@ impl MinecartModel {
 
     /// `render`: the inner floor at `4 - bob`, then the six parts.
     pub fn render(&mut self, bob: f32, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.parts[5].y = 4.0 - bob;
         for p in &self.parts {
             p.render(scale);
@@ -92,6 +96,8 @@ impl BoatModel {
     }
 
     pub fn render(&self, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         for p in &self.parts {
             p.render(scale);
         }
@@ -130,26 +136,25 @@ impl CrystalModel {
     /// `render(entity, 0, spin, bob, 0, 0, scale)`.
     #[allow(clippy::approx_constant)] // (the axis is the literal `0.7071F`)
     pub fn render(&self, spin: f32, bob: f32, scale: f32) {
-        unsafe {
-            gl::PushMatrix();
-            gl::Scalef(2.0, 2.0, 2.0);
-            gl::Translatef(0.0, -0.5, 0.0);
-            self.base.render(scale);
-            gl::Rotatef(spin, 0.0, 1.0, 0.0);
-            gl::Translatef(0.0, 0.8 + bob, 0.0);
-            gl::Rotatef(60.0, 0.7071, 0.0, 0.7071);
-            self.glass.render(scale);
-            let var8 = 0.875f32;
-            gl::Scalef(var8, var8, var8);
-            gl::Rotatef(60.0, 0.7071, 0.0, 0.7071);
-            gl::Rotatef(spin, 0.0, 1.0, 0.0);
-            self.glass.render(scale);
-            gl::Scalef(var8, var8, var8);
-            gl::Rotatef(60.0, 0.7071, 0.0, 0.7071);
-            gl::Rotatef(spin, 0.0, 1.0, 0.0);
-            self.cube.render(scale);
-            gl::PopMatrix();
-        }
+        let _region = mx::region();
+        mx::push();
+        mx::scale(2.0, 2.0, 2.0);
+        mx::translate(0.0, -0.5, 0.0);
+        self.base.render(scale);
+        mx::rotate(spin, 0.0, 1.0, 0.0);
+        mx::translate(0.0, 0.8 + bob, 0.0);
+        mx::rotate(60.0, 0.7071, 0.0, 0.7071);
+        self.glass.render(scale);
+        let var8 = 0.875f32;
+        mx::scale(var8, var8, var8);
+        mx::rotate(60.0, 0.7071, 0.0, 0.7071);
+        mx::rotate(spin, 0.0, 1.0, 0.0);
+        self.glass.render(scale);
+        mx::scale(var8, var8, var8);
+        mx::rotate(60.0, 0.7071, 0.0, 0.7071);
+        mx::rotate(spin, 0.0, 1.0, 0.0);
+        self.cube.render(scale);
+        mx::pop();
     }
 }
 
@@ -287,16 +292,15 @@ impl DragonModel {
     /// `render(entity, ..., scale)`: the dragon from its segment history.
     pub fn render(&mut self, pose: &DragonPose, scale: f32) {
         let seg = |i: i32| (pose.segment)(i);
-        unsafe { gl::PushMatrix() };
+        let _region = mx::region();
+        mx::push();
         let var9 = pose.wing_position;
         // (the lower jaw opens with the wing beat)
         self.head.children[0].rotation_x = ((dsin((var9 * PI * 2.0) as f64) + 1.0) as f32) * 0.2;
         let var10 = (dsin((var9 * PI * 2.0 - 1.0f32) as f64) + 1.0) as f32;
         let var22 = (var10 * var10 * 1.0 + var10 * 2.0) * 0.05;
-        unsafe {
-            gl::Translatef(0.0, var22 - 2.0, -3.0);
-            gl::Rotatef(var22 * 2.0, 1.0, 0.0, 0.0);
-        }
+        mx::translate(0.0, var22 - 2.0, -3.0);
+        mx::rotate(var22 * 2.0, 1.0, 0.0, 0.0);
         let mut var13 = 0.0f32;
         let var14 = 1.5f32;
         let var15 = seg(6);
@@ -326,12 +330,10 @@ impl DragonModel {
         self.head.rotation_y = Self::tick_rotation(var30[0] - var15[0]) * PI / 180.0 * 1.0;
         self.head.rotation_z = -Self::tick_rotation(var30[0] - var17 as f64) * PI / 180.0 * 1.0;
         self.head.render(scale);
-        unsafe {
-            gl::PushMatrix();
-            gl::Translatef(0.0, 1.0, 0.0);
-            gl::Rotatef(-var16 * var14 * 1.0, 0.0, 0.0, 1.0);
-            gl::Translatef(0.0, -1.0, 0.0);
-        }
+        mx::push();
+        mx::translate(0.0, 1.0, 0.0);
+        mx::rotate(-var16 * var14 * 1.0, 0.0, 0.0, 1.0);
+        mx::translate(0.0, -1.0, 0.0);
         self.body.rotation_z = 0.0;
         self.body.render(scale);
         for var32 in 0..2 {
@@ -350,15 +352,13 @@ impl DragonModel {
             self.wing.render(scale);
             self.front_leg.render(scale);
             self.rear_leg.render(scale);
-            unsafe {
-                gl::Scalef(-1.0, 1.0, 1.0);
-                if var32 == 0 {
-                    gl::CullFace(gl::FRONT);
-                }
+            mx::scale(-1.0, 1.0, 1.0);
+            if var32 == 0 {
+                unsafe { gl::CullFace(gl::FRONT) };
             }
         }
+        mx::pop();
         unsafe {
-            gl::PopMatrix();
             gl::CullFace(gl::BACK);
             gl::Disable(gl::CULL_FACE);
         }
@@ -382,7 +382,7 @@ impl DragonModel {
             var27 = (var27 as f64 - dsin(self.neck.rotation_y as f64) * dcos(self.neck.rotation_x as f64) * 10.0) as f32;
             self.neck.render(scale);
         }
-        unsafe { gl::PopMatrix() };
+        mx::pop();
     }
 }
 
