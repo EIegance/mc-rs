@@ -145,7 +145,11 @@ impl ParticleManager {
         let mut h: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
         for p in self.layers.iter().flatten() {
             let n = format!("{:?}", p.kind);
-            let n = n.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string();
+            let mut n = n.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string();
+            // (a depth-suspended particle with the happy villager's cell, row 2 column 5, is named for it: the bone meal's sparkles)
+            if n == "DepthSuspend" && p.sprite_row == 2 && p.sprite_column == 5 {
+                n = "HappyVillager".to_string();
+            }
             *h.entry(n).or_default() += 1;
         }
         h.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(",")
