@@ -83,7 +83,10 @@ what proves it. Model = who ports it (Haiku for small, well-specified S items; S
 - KryptonReno's `serverEntityMoveOpt` (drops zero-velocity packets), `particlePacketOpt` and server-side entity and
   particle culling: each one sends different packets.
 
-**Rejected outright:**
+**Not in the core, but planned as a customizable extension (user 2026-10-19):** every behaviour-changing optimisation in this
+section and the list below becomes a server extension (a mod on the item-3 mod system, one toggle per feature in the server
+config / launcher, all OFF by default so a default server stays vanilla). Row SPX in docs/QUEUE.md; it starts when the mod
+runtime (item 3 M2) exists. The items below were rejected only for the core:
 - KryptonReno's compression level 4 and libdeflate: the bytes differ from Java's zlib at level 6, and our packet and
   region bytes are compared.
 - Parallel or threaded lighting and entity ticks: they cannot keep the order of the single `World.random`, the entity
@@ -215,3 +218,17 @@ cache). This is 13 % of busy and 19 % of tnt.
 - Probe digest identical; bench A/B (busy, tnt).
 - A unit test: random searches in a generated world, comparing the path with the window and without it.
 **Files you own:** `crates/mc-core/src/world/ai.rs`.
+
+## Worldgen noise and LOD (user question 2026-10-19: FastNoise, Noisium, voxy-style LODs)
+- 1.6.4 terrain comes from `ChunkProviderGenerate` with `NoiseGeneratorOctaves` (improved Perlin, doubles). The core must give
+  the same terrain bit for bit, so a different noise algorithm (FastNoise's own noise types) cannot replace it in the core.
+- What can come in: the techniques (Noisium-style caching of samples the generator computes twice, skipping recomputation
+  of the same octave inputs, vectorised loops that do exactly the same double operations in the same order: no FMA, no
+  reassociation). Each must keep the terrain goldens (`terrain.golden`, world suites) identical.
+- For LOD (voxy-style: LOD built from real chunks, far terrain pre-generated): the gain is in generation throughput and
+  in generating on worker threads. Generation of a chunk itself is order-independent only up to population (population reads
+  `World.random`), so threaded terrain noise is possible in the core, threaded population is not (extension only).
+- Slice SP9 (research first, then port): measure the generator's share (exploring phase), port exact-result caching / SIMD,
+  and design the off-thread terrain-noise pass that LOD pre-generation will use. A non-vanilla fast-noise generator for LOD
+  only (distant terrain that is never played) would be an extension.
+

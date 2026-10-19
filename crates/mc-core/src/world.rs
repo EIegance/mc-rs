@@ -1318,6 +1318,7 @@ impl World {
     /// captured). Loaded-area checks see it; reading it panics, so nothing silently diverges.
     pub fn assume_loaded(&mut self, cx: i32, cz: i32) {
         self.assumed_loaded.insert((cx, cz));
+        self.chunks.invalidate_area_memo();
     }
 
     /// `getChunkAt` for a chunk that must be loaded (see the module docs).
@@ -1615,14 +1616,8 @@ impl World {
     /// `isAreaLoaded(minX, minY, minZ, maxX, maxY, maxZ)`.
     pub fn is_area_loaded_box(&self, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> bool {
         if max_y >= 0 && min_y < 256 {
-            for cx in (min_x >> 4)..=(max_x >> 4) {
-                for cz in (min_z >> 4)..=(max_z >> 4) {
-                    if !self.is_chunk_loaded_at(cx, cz) {
-                        return false;
-                    }
-                }
-            }
-            true
+            // (the scan over the chunk range, memoised per range and loaded-set generation: `ChunkLookup::area_loaded`)
+            self.chunks.area_loaded(min_x >> 4, min_z >> 4, max_x >> 4, max_z >> 4, &self.assumed_loaded)
         } else {
             false
         }

@@ -68,11 +68,16 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | NP1 | Not-ported batch: block arms (20 sites) | M | Haiku | landed 01054c36: audit only, 18 D, 2 left (drops.rs:187 MovingBlock, explosion.rs:941) for a later probe |
 | NP2 | Not-ported batch: closed-set arms, guards (18 sites) | M | Haiku | landed b9e0a6d2: 3 cleared (spider jockey 1 % panic, hopper cart window, enchant button), 9 D, 6 left |
 | NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | landed 48e9295d: 4 fixed (lightning on crystal, thorns on own shooter, wither damage arms), 16 D, 3 left; golems vs 14 mob kinds identical with no change |
-| SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | SP1 landed 31f2aac5 (gain to measure with SPB); SPB running; SP2, SP3 next |
+| SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | SP1 landed 31f2aac5 (busy +6.2 %), SPB landed 1348447b (remote.py perf), SP2 landed ff270c38 (exploring +8.3 %), SP3 DROPPED (8 quiet rounds: +0.3 % / -0.2 %, noise; branch worktree-agent-aa1d54e377a0f53f6 kept). Profile: crowd VeinFeature::place 14 % (SP8), busy entities_in_box 10 % (SP5) -> next |
 | NP2b | Skeleton item pickup bypasses mob_set_equipment (silent divergence found by NP2, mobs.rs:2338) | S | Sonnet | todo |
 | N1b | Native part-matrix stack for entities (~7.6k GL matrix/state calls per frame left in the emulator) | M | Sonnet | done e84cf34b, landing: only 2-4 % (an emulated matrix call is ~13 ns); real cost = per-entity texture batches |
 | NP3b | Idle wither in a 5x5 chamber wanders to the other side in the port at tick 162, not in the original (NP3 lead; see np3-damage-matrix note) | S-M | Sonnet | todo |
 | N1c | Entities: per-instance texture index (M1 bindless / descriptor indexing) + one indirect draw per batch (N1b: batch recording ~250 cycles/part is the cost; zoo2 1.02 ms vs GL 0.66) | M | Sonnet | next (Vulkan) |
+| SP9 | Worldgen noise speed (Noisium-style exact caching / SIMD, off-thread terrain noise for LOD pre-generation; FastNoise only as a non-vanilla LOD extension): research + port (docs/SERVER_PERF.md last section) | M | Sonnet | after SP3 |
+| SPX | Server perf EXTENSION (user 2026-10-19): every behaviour-changing optimisation from SP0 (Phosphor lazy lighting + fixes, Lithium non-vanilla options, Krypton packet skipping / culling, compression level 4, threaded lighting / ticks) as a mod with one toggle each, all off by default | L | Sonnet | after item 3 M2 |
+| VK-FOG | Fog presets (off / 0.8 / 0.6 / 0.4 / 0.2) + custom fog curve (Vulkan shaders, LUT); curve editor page in VK-UI | M | Sonnet | running |
+| VK-RD | Render distance slider 2..32 (Vulkan; never more than the server sends) | M | Sonnet | running (with SRV-RD) |
+| SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | running (with VK-RD) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
