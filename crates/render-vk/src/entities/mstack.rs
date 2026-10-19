@@ -529,6 +529,20 @@ mod tests {
             assert!(a[i].to_bits() == b[i].to_bits() || (a[i].is_nan() && b[i].is_nan()), "element {i}: {} vs {}", a[i], b[i]);
         }
         let _ = s.leave();
+        // a rotation by a NaN angle fills the matrix with NaN; what follows is the generic product's (a 0 times a NaN is a NaN there)
+        let mut s = PartMatrices::new();
+        s.enter(Mat4::translate(1.0, 2.0, 3.0));
+        s.rotate(f32::NAN, 0.0, 0.0, 1.0);
+        s.translate(1.0, 2.0, 3.0);
+        let mut emu = MatrixStack::new(LIMIT);
+        emu.mult(&Mat4::translate(1.0, 2.0, 3.0));
+        emu.mult(&Mat4::rotate(f32::NAN, 0.0, 0.0, 1.0));
+        emu.mult(&Mat4::translate(1.0, 2.0, 3.0));
+        let (a, b) = (s.top().0, emu.top().0);
+        for i in 0..16 {
+            assert!(a[i].to_bits() == b[i].to_bits() || (a[i].is_nan() && b[i].is_nan()), "element {i}: {} vs {}", a[i], b[i]);
+        }
+        let _ = s.leave();
         // a perspective-like base: the fourth row is not 0 0 0 1
         let mut p = Mat4::IDENTITY;
         p.0[11] = -1.0;
