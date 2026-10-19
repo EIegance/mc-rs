@@ -308,6 +308,8 @@ impl eframe::App for App {
                 ui.label("Graphics (Rust client)");
                 ui.checkbox(&mut self.settings.graphics.particle_culling, "Particle frustum culling")
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
+                ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")
+                    .on_hover_text("Not vanilla (off = exactly the original): the fishing line leaves the tip of the rod as it is drawn - first person (any FOV, view bobbing, swing), third person (sneaking, riding, swing) and other players' rods - instead of vanilla's approximate place. Written to rust-graphics.txt (rod_fix=on|off); the default is off with the OpenGL renderer and on with the Vulkan one. Takes effect at the next start.");
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Simulation distance");
