@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn the_curve_flag_is_set_only_for_the_curve_mode_with_fog_on() {
+    fn the_fog_curve_flag_is_set_only_for_the_curve_mode_with_fog_on() {
         let mut s = GlState::default();
         s.fog.mode = g::FOG_CURVE;
         assert_eq!(s.flags(VertexInputs::default()) & FLAG_FOG_CURVE, 0, "fog is off");

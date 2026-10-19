@@ -1094,3 +1094,34 @@ mod entity_path_tests {
         assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
     }
 }
+
+#[cfg(test)]
+mod fog_option_tests {
+    use super::*;
+    use crate::fog_options::{FogMode, FogStart};
+
+    fn options(file: &str, env: &[(&str, &str)]) -> (GfxOptions, Vec<String>) {
+        let mut warnings = Vec::new();
+        let map = parse_file(file, &mut warnings);
+        let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let o = resolve(&map, &|name| env.get(name).cloned(), &mut warnings);
+        (o, warnings)
+    }
+
+    #[test]
+    fn the_fog_keys_come_from_the_file_and_the_environment_without_an_unknown_key_warning() {
+        let (o, w) = options("", &[]);
+        assert_eq!(o.fog, crate::fog_options::FogOptions::default());
+        assert!(w.is_empty());
+        let (o, w) = options("fog_mode=preset\nfog_start=0.4\nfog_curve=0:0,1:0.5\n", &[]);
+        assert_eq!((o.fog.mode, o.fog.start, o.fog.curve.to_string()), (FogMode::Preset, FogStart::P04, "0:0,1:0.5".to_string()));
+        assert!(w.is_empty(), "{w:?}");
+        // the environment wins over the file
+        let (o, _) = options("fog_mode=preset\nfog_start=0.4", &[("MC_GFX_FOG_MODE", "curve"), ("MC_GFX_FOG_START", "off")]);
+        assert_eq!((o.fog.mode, o.fog.start), (FogMode::Curve, FogStart::Off));
+        // a bad value warns once; the other keys are untouched
+        let (o, w) = options("fog_mode=curve\nfog_curve=1:1,0:0", &[]);
+        assert_eq!((o.fog.mode, w.len()), (FogMode::Curve, 1));
+        assert_eq!(o.fog.curve, crate::fog_options::FogCurve::default());
+    }
+}
