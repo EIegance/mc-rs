@@ -102,3 +102,5 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
 - 2026-10-19: mutation runs fill GCP (each `-n` worker target is 15-30 GB, more with `--testpar` over several crates):
   agents run `remote.py mutate` on the **Oracle VM** by default (`--vm oracle`, `-n 1`), with only the tests that can kill
   the mutants, and delete their mutation targets after. `land.py`'s clean-merged step does not touch `target0..4`.
+- 2026-10-19: a land's worktree cleanup deleted an agent worktree created seconds earlier (not yet locked, no commits:
+  looked merged). `clean_worktrees.py` now keeps a worktree < 3 h old whose branch tip is on main's first-parent line.
