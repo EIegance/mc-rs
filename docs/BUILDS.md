@@ -9,3 +9,4 @@ To start a new milestone, edit `VERSION` by hand to `0.N+1.0`.
 |---|---|---|---|---|
 | 0.6.0 | 2026-10-18 | 879323cf | personal | playtest-6 fixes, crash sweep, stats + achievements, resource packs, command blocks |
 | 0.6.1 | 2026-10-19 | 01a19453 | personal | - |
+| 0.6.2 | 2026-10-19 | ef6ccf81 | personal | Vulkan renderer (native terrain/particles/entities, GPU culling), fog presets + curve, render distance to 32, smooth frame limiter + FPS slider, detail toggles, relight option, bed + menu-sound fixes |
