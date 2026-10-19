@@ -93,6 +93,8 @@ fn save_id(e: &Entity) -> &'static str {
             2 => "MinecartFurnace",
             3 => "MinecartTNT",
             5 => "MinecartHopper",
+            // (NP4, unreachable: a `MinecartSpawner` (type 4) is kept as opaque NBT by the chunk reader, never an `Entity::Minecart`;
+            // the five minecart items make 0, 1, 2, 3 and 5, and `Entities` has no other cart the port reads)
             v => panic!("minecart variant {v} is not ported"),
         },
         Entity::Boat(_) => "Boat",

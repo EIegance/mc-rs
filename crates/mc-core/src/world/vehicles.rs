@@ -118,6 +118,8 @@ impl World {
                     None => (m.base.x, m.base.y + mount + ride, m.base.z),
                 }
             }
+            // (NP4: the vehicles of vanilla play are a minecart, a boat, a pig, a horse and a spider; only a crafted `Riding` compound
+            // of a spawner or a chunk mounts anything on a bat, an item, an arrow ...)
             other => panic!("riding {:?} is not ported", std::mem::discriminant(other)),
         }
     }
@@ -245,6 +247,7 @@ impl World {
                     Entity::Minecart(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
                     Entity::Boat(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
                     Entity::PathMob(m) => (m.base.yaw, m.living.last_yaw, m.living.pitch, m.living.last_pitch),
+                    // (NP4: see `vehicle_rider_position`)
                     _ => panic!("a mob riding that entity is not ported"),
                 };
                 let b = &mut c.base;
@@ -325,6 +328,7 @@ impl World {
                         Entity::Minecart(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
                         Entity::Boat(m) => (m.base.yaw, m.last_yaw, m.pitch, m.last_pitch),
                         Entity::PathMob(m) => (m.base.yaw, m.living.last_yaw, m.living.pitch, m.living.last_pitch),
+                        // (NP4: a player mounts a minecart (`RideableMinecartEntity.interact`), a boat, a pig or a horse only)
                         _ => panic!("riding that entity is not ported"),
                     }
                 };
@@ -551,6 +555,7 @@ impl World {
                 crate::entity::HazardOp::Fire => {
                     self.minecart_take_damage_src(m, 1.0, None, CartHit { fire: true, explosive: false });
                 }
+                // (NP4, unreachable: see `boat_move_after`)
                 other => panic!("a minecart meeting {other:?} is not ported"),
             }
         }
@@ -814,6 +819,7 @@ impl World {
         }
         let mut hz = Vec::new();
         self.check_block_collisions(&mut m.base, &mut hz);
+        // (NP4, unreachable: `check_block_collisions` pushes only these three)
         assert!(hz.iter().all(|h| matches!(h, crate::entity::HazardOp::Cactus | crate::entity::HazardOp::Portal | crate::entity::HazardOp::EndPortal)), "a minecart meeting {hz:?} is not ported");
         for h in hz {
             match h {
@@ -1324,6 +1330,7 @@ impl World {
             // Entity.interact: false
             3 => return false,
             0 => {}
+            // (NP4, unreachable: a cart is made with variant 0, 1, 2, 3 or 5 - the loader and `minecart_item_variant` - and 5 is above)
             other => panic!("minecart variant {other} is not ported"),
         }
         if let Some(r) = rider {
@@ -1371,6 +1378,7 @@ impl World {
             343 => 2,
             407 => 3,
             408 => 5,
+            // (NP4, unreachable: `block_item_use_on` routes exactly the five minecart items here)
             other => panic!("the minecart item {other} is not ported"),
         }
     }
