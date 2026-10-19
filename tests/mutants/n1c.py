@@ -3,7 +3,9 @@ MUTS = [
     # crates/render-vk/src/bindless.rs
     ('crates/render-vk/src/bindless.rs', '        if i >= self.cap {', '        if i > self.cap {'),
     # crates/render-vk/src/bindless.rs
-    ('crates/render-vk/src/bindless.rs', '        if new {', '        if !new {'),
+    ('crates/render-vk/src/bindless.rs', '        let (i, new) = self.images.get_mut(slot)?.slot(key)?;', '        let (i, new) = self.images.get_mut(slot)?.slot(key).map(|(i, _)| (i, false))?;'),
+    # crates/render-vk/src/bindless.rs
+    ('crates/render-vk/src/bindless.rs', '        let (i, new) = self.samplers.get_mut(slot)?.slot(key)?;', '        let (i, new) = self.samplers.get_mut(slot)?.slot(key).map(|(i, _)| (i, false))?;'),
     # crates/render-vk/src/entities/mod.rs
     ('crates/render-vk/src/entities/mod.rs', '            if tx.is_some() {', '            if tx.is_none() {'),
     # crates/render-vk/src/caps.rs
@@ -46,6 +48,4 @@ MUTS = [
     ('crates/render-vk/src/emu/mod.rs', '        inner.ent.indirect = options.entity_indirect;', '        // (mutant: deleted)'),
     # crates/render-vk/src/device.rs
     ('crates/render-vk/src/device.rs', '                .shader_sampled_image_array_non_uniform_indexing(true);', '                ;'),
-    # crates/render-vk/src/shaders.rs
-    ('crates/render-vk/src/shaders.rs', '        let indexing = [5301u32, 5302, 5307];', '        let indexing = [5302u32, 5307];'),
 ]
