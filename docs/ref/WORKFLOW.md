@@ -104,3 +104,5 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
   the mutants, and delete their mutation targets after. `land.py`'s clean-merged step does not touch `target0..4`.
 - 2026-10-19: a land's worktree cleanup deleted an agent worktree created seconds earlier (not yet locked, no commits:
   looked merged). `clean_worktrees.py` now keeps a worktree < 3 h old whose branch tip is on main's first-parent line.
+- 2026-10-19: read the land's result line BEFORE committing / pushing on top of it: a coordinator push after a failed verify
+  publishes the unverified merge (T8: harmless, a 600 s testpar timeout under VM load; re-verified OK afterwards).
