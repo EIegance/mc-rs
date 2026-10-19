@@ -1,0 +1,246 @@
+//! `MC_EMU_PROFILE`: what the fixed-function emulator costs, per frame and per subsystem (`docs/CLIENT_PERF_VULKAN.md` 6.1a). The emulator is
+//! a bootstrap; each native path (entities, GUI, sky ...) retires the share it covers, and this counter says which share is largest. The
+//! caller tags what it draws (`render_gl::emu_tag`); every GL call the emulator handles is charged to the tag in force: its CPU time,
+//! one call, and for a draw its vertices.
+//!
+//! `MC_EMU_PROFILE=1` prints a report every 120 frames, `=N` every N frames, unset / `0` / empty is off (no clock is read then).
+
+use super::Counts;
+
+/// The subsystem tags, by index: the same order as `render_gl::emu_tag::Tag` (a test with the `gl-stub` feature compares them).
+pub const TAG_NAMES: [&str; COUNT] = ["other", "gui", "text", "hud", "sky", "terrain", "entities", "block_entities", "hand", "particles"];
+pub const COUNT: usize = 10;
+
+/// A tag as an index into [`TAG_NAMES`] (an out-of-range index counts as `other`).
+pub type Tag = usize;
+
+pub const OTHER: Tag = 0;
+pub const GUI: Tag = 1;
+pub const HUD: Tag = 3;
+pub const TERRAIN: Tag = 5;
+pub const ENTITIES: Tag = 6;
+pub const SKY: Tag = 4;
+
+/// What one tag was charged over the reporting window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TagCounters {
+    pub calls: u64,
+    pub draws: u64,
+    pub vertices: u64,
+    pub ns: u64,
+}
+
+/// Counters that are not per tag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub pipeline_binds: u64,
+    pub pipelines_built: u64,
+    pub texture_binds: u64,
+    pub uniform_binds: u64,
+    pub uploads: u64,
+    pub uploaded_bytes: u64,
+    pub pass_breaks: u64,
+    pub unsupported_calls: u64,
+}
+
+pub struct Profile {
+    pub enabled: bool,
+    every: u32,
+    frames: u32,
+    by_tag: [TagCounters; COUNT],
+    totals: Totals,
+    /// Frames since the start (for the exit summary).
+    pub all_frames: u64,
+}
+
+/// `MC_EMU_PROFILE`'s value: the frames between reports. `None` when it is off.
+pub fn parse_every(v: Option<&str>) -> Option<u32> {
+    let v = v?.trim();
+    if v.is_empty() || v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") {
+        return None;
+    }
+    match v.parse::<u32>() {
+        Ok(n) if n > 0 => Some(if n == 1 { 120 } else { n }),
+        // any other text ("on", "true") means the default window
+        _ => Some(120),
+    }
+}
+
+impl Profile {
+    pub fn new(every: Option<u32>) -> Profile {
+        Profile {
+            enabled: every.is_some(),
+            every: every.unwrap_or(120),
+            frames: 0,
+            by_tag: [TagCounters::default(); COUNT],
+            totals: Totals::default(),
+            all_frames: 0,
+        }
+    }
+
+    pub fn from_env() -> Profile {
+        Profile::new(parse_every(std::env::var("MC_EMU_PROFILE").ok().as_deref()))
+    }
+
+    /// One GL call took `ns` of CPU time in the emulator.
+    pub fn call(&mut self, tag: Tag, ns: u64) {
+        let c = &mut self.by_tag[tag.min(COUNT - 1)];
+        c.calls += 1;
+        c.ns += ns;
+    }
+
+    /// A draw of `vertices` vertices was issued.
+    pub fn draw(&mut self, tag: Tag, vertices: u64) {
+        let c = &mut self.by_tag[tag.min(COUNT - 1)];
+        c.draws += 1;
+        c.vertices += vertices;
+    }
+
+    pub fn totals_mut(&mut self) -> &mut Totals {
+        &mut self.totals
+    }
+
+    pub fn counters(&self, tag: Tag) -> TagCounters {
+        self.by_tag[tag.min(COUNT - 1)]
+    }
+
+    /// The frame ended. Returns the report text when the window is full (and starts the next window).
+    pub fn end_frame(&mut self, extra: &Counts) -> Option<String> {
+        self.all_frames += 1;
+        if !self.enabled {
+            return None;
+        }
+        self.frames += 1;
+        if self.frames < self.every {
+            return None;
+        }
+        let text = self.report(extra);
+        self.frames = 0;
+        self.by_tag = [TagCounters::default(); COUNT];
+        self.totals = Totals::default();
+        Some(text)
+    }
+
+    /// The report for the window so far (per-frame averages).
+    pub fn report(&self, extra: &Counts) -> String {
+        let n = f64::from(self.frames.max(1));
+        let sum: TagCounters = self.by_tag.iter().fold(TagCounters::default(), |a, c| TagCounters {
+            calls: a.calls + c.calls,
+            draws: a.draws + c.draws,
+            vertices: a.vertices + c.vertices,
+            ns: a.ns + c.ns,
+        });
+        let t = &self.totals;
+        let mut s = format!(
+            "[emu-profile] {} frames: {:.3} ms/frame in the emulator, {:.0} calls, {:.0} draws, {:.0} pipeline binds, {:.0} texture binds, {:.0} uniform binds, {} uploads ({:.1} KiB/frame), {:.1} pass breaks/frame, {} pipelines built, {} unsupported calls, {} pipelines, {:.1} MiB rings\n",
+            self.frames,
+            sum.ns as f64 / 1e6 / n,
+            sum.calls as f64 / n,
+            sum.draws as f64 / n,
+            t.pipeline_binds as f64 / n,
+            t.texture_binds as f64 / n,
+            t.uniform_binds as f64 / n,
+            t.uploads,
+            t.uploaded_bytes as f64 / 1024.0 / n,
+            t.pass_breaks as f64 / n,
+            t.pipelines_built,
+            t.unsupported_calls,
+            extra.pipelines,
+            extra.ring_bytes as f64 / 1048576.0,
+        );
+        s.push_str("[emu-profile]   subsystem        ms/frame   calls/frame  draws/frame  vertices/frame\n");
+        for (tag, name) in TAG_NAMES.iter().enumerate() {
+            let c = self.by_tag[tag];
+            if c.calls == 0 && c.draws == 0 {
+                continue;
+            }
+            s.push_str(&format!(
+                "[emu-profile]   {:<14} {:>9.3} {:>13.0} {:>12.0} {:>15.0}\n",
+                name,
+                c.ns as f64 / 1e6 / n,
+                c.calls as f64 / n,
+                c.draws as f64 / n,
+                c.vertices as f64 / n,
+            ));
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_variable_turns_it_on_with_a_window() {
+        assert_eq!(parse_every(None), None);
+        assert_eq!(parse_every(Some("")), None);
+        assert_eq!(parse_every(Some("0")), None);
+        assert_eq!(parse_every(Some("off")), None);
+        assert_eq!(parse_every(Some("1")), Some(120));
+        assert_eq!(parse_every(Some("30")), Some(30));
+        assert_eq!(parse_every(Some(" 60 ")), Some(60));
+        assert_eq!(parse_every(Some("on")), Some(120));
+    }
+
+    #[test]
+    fn calls_and_draws_are_charged_to_their_tag() {
+        let mut p = Profile::new(Some(2));
+        p.call(GUI, 1000);
+        p.call(GUI, 500);
+        p.call(ENTITIES, 200);
+        p.draw(GUI, 24);
+        p.draw(GUI, 8);
+        assert_eq!(p.counters(GUI), TagCounters { calls: 2, draws: 2, vertices: 32, ns: 1500 });
+        assert_eq!(p.counters(ENTITIES), TagCounters { calls: 1, draws: 0, vertices: 0, ns: 200 });
+        assert_eq!(p.counters(SKY), TagCounters::default());
+    }
+
+    #[test]
+    fn a_report_comes_every_n_frames_and_resets() {
+        let extra = Counts { pipelines: 3, ring_bytes: 2 * 1048576 };
+        let mut p = Profile::new(Some(2));
+        p.call(HUD, 2_000_000);
+        p.draw(HUD, 12);
+        assert!(p.end_frame(&extra).is_none());
+        p.call(HUD, 2_000_000);
+        let r = p.end_frame(&extra).expect("the second frame fills the window");
+        assert!(r.contains("2 frames: 2.000 ms/frame"), "{r}");
+        assert!(r.contains("hud"), "{r}");
+        assert!(!r.contains("terrain"), "tags with nothing are left out: {r}");
+        assert!(r.contains("3 pipelines, 2.0 MiB rings"), "{r}");
+        // the window starts over
+        assert_eq!(p.counters(HUD), TagCounters::default());
+        assert!(p.end_frame(&extra).is_none());
+        assert_eq!(p.all_frames, 3);
+    }
+
+    #[test]
+    fn off_never_reports() {
+        let mut p = Profile::new(None);
+        assert!(!p.enabled);
+        for _ in 0..500 {
+            assert!(p.end_frame(&Counts::default()).is_none());
+        }
+        assert_eq!(p.all_frames, 500);
+    }
+
+    #[test]
+    fn the_report_averages_over_the_frames() {
+        let mut p = Profile::new(Some(4));
+        let mut report = None;
+        for _ in 0..4 {
+            p.call(TERRAIN, 1_000_000);
+            p.draw(TERRAIN, 100);
+            p.totals_mut().uploaded_bytes += 2048;
+            p.totals_mut().pass_breaks += 2;
+            report = p.end_frame(&Counts::default());
+        }
+        // (the 4th frame completes the window)
+        let r = report.expect("report");
+        assert!(r.contains("1.000 ms/frame"), "{r}");
+        assert!(r.contains("2.0 KiB/frame"), "{r}");
+        assert!(r.contains("2.0 pass breaks/frame"), "{r}");
+        assert!(r.contains("terrain"), "{r}");
+    }
+}

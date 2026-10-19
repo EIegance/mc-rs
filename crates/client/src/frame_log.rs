@@ -92,8 +92,16 @@ pub fn init() {
 }
 
 /// Runs `f`, adding its CPU time to span `name` of the current frame. Nested spans count in both (the outer one is
-/// inclusive).
+/// inclusive). A span that names a subsystem (`gui`, `terrain`, `entities`, `particles`) also tags the emulator's profile
+/// (`render_gl::emu_tag`, `MC_EMU_PROFILE`) with that subsystem while `f` runs; nothing else changes with or without the log.
 pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let tag = render_gl::emu_tag::enter_span(name);
+    let r = span_timed(name, f);
+    render_gl::emu_tag::restore(tag);
+    r
+}
+
+fn span_timed<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     let on = LOG.with(|l| {
         let mut l = l.borrow_mut();
         match l.as_mut() {

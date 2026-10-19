@@ -1,0 +1,153 @@
+//! The subsystem tag of the Vulkan emulator's profile (`MC_EMU_PROFILE=1`, docs/CLIENT_PERF_VULKAN.md 6.1a): the caller says which part of
+//! the frame it is drawing, and `render-vk`'s emulator charges the CPU time, draws and calls it spends to that tag. One relaxed
+//! atomic store per change; nothing reads it unless the emulator's profile is on, and the GL path never looks at it.
+//!
+//! The client sets it in two ways: `frame_log::span` (the spans of `MC_FRAME_LOG`: `gui`, `terrain`, `entities`, `particles`) tags
+//! what runs inside, and a call site may tag itself with [`Scope::new`] (text, hud, sky, block entities, hand ...). A tag lasts until
+//! the scope ends, then the previous one comes back.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// What is being drawn. `Other` is everything not tagged (the retirement plan's "leftovers").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Tag {
+    Other = 0,
+    Gui,
+    Text,
+    Hud,
+    Sky,
+    /// Terrain through the emulator (until the native terrain path of VK9 exists).
+    Terrain,
+    Entities,
+    BlockEntities,
+    Hand,
+    Particles,
+}
+
+/// The number of tags (the profile's table size).
+pub const COUNT: usize = 10;
+
+impl Tag {
+    pub const ALL: [Tag; COUNT] =
+        [Tag::Other, Tag::Gui, Tag::Text, Tag::Hud, Tag::Sky, Tag::Terrain, Tag::Entities, Tag::BlockEntities, Tag::Hand, Tag::Particles];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tag::Other => "other",
+            Tag::Gui => "gui",
+            Tag::Text => "text",
+            Tag::Hud => "hud",
+            Tag::Sky => "sky",
+            Tag::Terrain => "terrain",
+            Tag::Entities => "entities",
+            Tag::BlockEntities => "block_entities",
+            Tag::Hand => "hand",
+            Tag::Particles => "particles",
+        }
+    }
+
+    fn from_u8(v: u8) -> Tag {
+        Tag::ALL.get(v as usize).copied().unwrap_or(Tag::Other)
+    }
+
+    /// The tag of a frame-log span name (`frame_log::span`), if that span names a subsystem.
+    pub fn from_span(name: &str) -> Option<Tag> {
+        Some(match name {
+            "gui" => Tag::Gui,
+            "terrain" => Tag::Terrain,
+            "entities" => Tag::Entities,
+            "particles" => Tag::Particles,
+            _ => return None,
+        })
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+/// The tag in force now.
+#[inline]
+pub fn get() -> Tag {
+    Tag::from_u8(CURRENT.load(Ordering::Relaxed))
+}
+
+/// Sets the tag and returns the one it replaces.
+#[inline]
+pub fn set(tag: Tag) -> Tag {
+    Tag::from_u8(CURRENT.swap(tag as u8, Ordering::Relaxed))
+}
+
+/// A span of the frame log enters: the tag of that span name if it has one (else the tag stays). Returns what to give [`restore`].
+#[inline]
+pub fn enter_span(name: &str) -> Tag {
+    match Tag::from_span(name) {
+        Some(t) => set(t),
+        None => get(),
+    }
+}
+
+/// Puts a tag back (the value [`enter_span`] or [`set`] returned).
+#[inline]
+pub fn restore(prev: Tag) {
+    CURRENT.store(prev as u8, Ordering::Relaxed);
+}
+
+/// Tags the draws made while it lives; the previous tag comes back when it is dropped.
+pub struct Scope(Tag);
+
+impl Scope {
+    #[inline]
+    pub fn new(tag: Tag) -> Scope {
+        Scope(set(tag))
+    }
+}
+
+impl Drop for Scope {
+    #[inline]
+    fn drop(&mut self) {
+        restore(self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_restores_the_previous_tag() {
+        // (one test touches the global: the others in this crate never read it)
+        set(Tag::Other);
+        {
+            let _a = Scope::new(Tag::Gui);
+            assert_eq!(get(), Tag::Gui);
+            {
+                let _b = Scope::new(Tag::Text);
+                assert_eq!(get(), Tag::Text);
+            }
+            assert_eq!(get(), Tag::Gui);
+        }
+        assert_eq!(get(), Tag::Other);
+        let prev = enter_span("entities");
+        assert_eq!((prev, get()), (Tag::Other, Tag::Entities));
+        // a span without a tag leaves it alone
+        let prev2 = enter_span("remesh");
+        assert_eq!((prev2, get()), (Tag::Entities, Tag::Entities));
+        restore(prev2);
+        restore(prev);
+        assert_eq!(get(), Tag::Other);
+    }
+
+    #[test]
+    fn every_tag_has_a_distinct_name_and_index() {
+        for (i, t) in Tag::ALL.iter().enumerate() {
+            assert_eq!(*t as usize, i);
+            for u in &Tag::ALL[i + 1..] {
+                assert_ne!(t.name(), u.name());
+            }
+        }
+        assert_eq!(Tag::ALL.len(), COUNT);
+        assert_eq!(Tag::from_u8(200), Tag::Other);
+        assert_eq!(Tag::from_span("gui"), Some(Tag::Gui));
+        assert_eq!(Tag::from_span("swap"), None);
+    }
+}

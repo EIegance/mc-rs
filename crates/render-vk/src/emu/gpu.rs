@@ -1,0 +1,539 @@
+//! The Vulkan objects the emulator keeps for the whole run: descriptor layouts and pools, the pipeline layout and cache, samplers, the
+//! textures, the shared quad index buffer, the per-frame rings and the graveyard of objects that frames in flight may still use.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ash::vk;
+use gpu_allocator::MemoryLocation;
+
+use super::draw::{quad_indices, PUSH_SIZE, UB_SIZE};
+use super::pipeline::{create_pipeline, create_shader_module, FxMap, PipelineCache, PipelineKey};
+use super::ring::{align_up, Buffer, Ring};
+use super::texture::{SamplerKey, TexImage, Texture};
+use crate::device::{Device, Target};
+use crate::error::{VkCtx, VkError};
+use crate::shaders::emu_spirv;
+
+/// The texture format of every emulated texture.
+pub const TEX_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+
+/// Quads the shared index buffer holds at first (grown by doubling when a draw needs more).
+const FIRST_QUAD_CAPACITY: usize = 16384;
+
+/// What a frame slot owns.
+pub struct SlotRings {
+    pub vertex: Ring,
+    pub uniform: Ring,
+    pub staging: Ring,
+}
+
+/// Something retired while frames that may still use it are in flight.
+pub enum Dead {
+    Target(Target),
+    Buffer(Buffer),
+    Sets(Vec<vk::DescriptorSet>),
+}
+
+pub struct Gpu {
+    pub device: Arc<Device>,
+    /// Blend enable / equation and colour write mask are dynamic (extended dynamic state 3).
+    pub dyn_blend: bool,
+    /// The distance between two uniform blocks in the ring (`UB_SIZE` rounded up to `minUniformBufferOffsetAlignment`).
+    pub ubo_stride: u64,
+    pub max_image_dimension: u32,
+    pub set_layout_ubo: vk::DescriptorSetLayout,
+    pub set_layout_tex: vk::DescriptorSetLayout,
+    pub layout: vk::PipelineLayout,
+    module: vk::ShaderModule,
+    pub pipelines: PipelineCache,
+    samplers: FxMap<SamplerKey, vk::Sampler>,
+    pools: Vec<vk::DescriptorPool>,
+    /// The pool each descriptor set came from (a set is freed against its own pool).
+    set_pool: HashMap<u64, usize>,
+    pub textures: FxMap<u32, Texture>,
+    /// The 1x1 white texture drawn with when `GL_TEXTURE_2D` is off or the bound name has no image.
+    pub white: Texture,
+    /// The uniform ring chunks' descriptor sets, by chunk buffer.
+    ubo_sets: HashMap<u64, vk::DescriptorSet>,
+    pub quad_ib: Buffer,
+    pub quad_capacity: usize,
+    pub slots: Vec<SlotRings>,
+    oneshot_pool: vk::CommandPool,
+    pub dead: Vec<(u64, Dead)>,
+    next_generation: u64,
+}
+
+impl Gpu {
+    pub fn new(device: Arc<Device>, frames_in_flight: usize, allow_dynamic_blend: bool) -> Result<Gpu, VkError> {
+        let props = unsafe { device.instance().raw().get_physical_device_properties(device.instance().physical_device()) };
+        let ubo_align = props.limits.min_uniform_buffer_offset_alignment.max(1);
+        if (props.limits.max_push_constants_size as usize) < PUSH_SIZE {
+            return Err(VkError::Missing("48 bytes of push constants"));
+        }
+        let raw = device.raw();
+        let set_layout_ubo = unsafe {
+            raw.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)]),
+                None,
+            )
+        }
+        .ctx("vkCreateDescriptorSetLayout")?;
+        let tex_bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
+        let set_layout_tex =
+            unsafe { raw.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&tex_bindings), None) }
+                .ctx("vkCreateDescriptorSetLayout")?;
+        let layouts = [set_layout_ubo, set_layout_tex, set_layout_tex];
+        let ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+            .offset(0)
+            .size(PUSH_SIZE as u32)];
+        let layout = unsafe {
+            raw.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&ranges), None)
+        }
+        .ctx("vkCreatePipelineLayout")?;
+        let module = create_shader_module(&device, &emu_spirv())?;
+        let oneshot_pool = unsafe {
+            raw.create_command_pool(
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(device.family())
+                    .flags(vk::CommandPoolCreateFlags::TRANSIENT | vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                None,
+            )
+        }
+        .ctx("vkCreateCommandPool")?;
+        let quad_ib = Buffer::new(
+            &device,
+            "emulator quad indices",
+            (FIRST_QUAD_CAPACITY * 6 * 4) as u64,
+            vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuOnly,
+        )?;
+        let slots = (0..frames_in_flight)
+            .map(|_| SlotRings {
+                vertex: Ring::new("emulator vertices", vk::BufferUsageFlags::VERTEX_BUFFER, 4 << 20),
+                uniform: Ring::new("emulator uniforms", vk::BufferUsageFlags::UNIFORM_BUFFER, 1 << 20),
+                staging: Ring::new("emulator staging", vk::BufferUsageFlags::TRANSFER_SRC, 4 << 20),
+            })
+            .collect();
+        let mut gpu = Gpu {
+            dyn_blend: allow_dynamic_blend && device.has_dynamic_blend(),
+            ubo_stride: align_up(UB_SIZE as u64, ubo_align),
+            max_image_dimension: props.limits.max_image_dimension2_d,
+            device,
+            set_layout_ubo,
+            set_layout_tex,
+            layout,
+            module,
+            pipelines: PipelineCache::default(),
+            samplers: FxMap::default(),
+            pools: Vec::new(),
+            set_pool: HashMap::new(),
+            textures: FxMap::default(),
+            white: Texture::new(),
+            ubo_sets: HashMap::new(),
+            quad_ib,
+            quad_capacity: FIRST_QUAD_CAPACITY,
+            slots,
+            oneshot_pool,
+            dead: Vec::new(),
+            next_generation: 1,
+        };
+        gpu.fill_quad_indices(FIRST_QUAD_CAPACITY)?;
+        // the white texel
+        let mut image = gpu.new_image(1, 1)?;
+        gpu.upload_now(&mut image, &[255, 255, 255, 255], (0, 0, 1, 1))?;
+        gpu.white.image = Some(image);
+        Ok(gpu)
+    }
+
+    // ---- one-shot work (startup: the index buffer and the white texel) ----
+
+    /// Runs `f` on a command buffer that is submitted and waited for. Only used while the emulator starts up.
+    fn oneshot(&self, f: impl FnOnce(vk::CommandBuffer)) -> Result<(), VkError> {
+        let d = &self.device;
+        let raw = d.raw();
+        let cmd = unsafe {
+            raw.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(self.oneshot_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )
+        }
+        .ctx("vkAllocateCommandBuffers")?[0];
+        let result = (|| {
+            unsafe {
+                raw.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
+                    .ctx("vkBeginCommandBuffer")?;
+            }
+            f(cmd);
+            unsafe {
+                raw.end_command_buffer(cmd).ctx("vkEndCommandBuffer")?;
+                let cmds = [cmd];
+                raw.queue_submit(d.queue(), &[vk::SubmitInfo::default().command_buffers(&cmds)], vk::Fence::null()).ctx("vkQueueSubmit")?;
+                raw.queue_wait_idle(d.queue()).ctx("vkQueueWaitIdle")
+            }
+        })();
+        unsafe { raw.free_command_buffers(self.oneshot_pool, &[cmd]) };
+        result
+    }
+
+    fn fill_quad_indices(&mut self, quads: usize) -> Result<(), VkError> {
+        let idx = quad_indices(quads);
+        let bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let mut staging = Buffer::new(&self.device, "emulator index staging", bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu)?;
+        let dst = staging.mapped();
+        if dst.is_null() {
+            staging.destroy(&self.device);
+            return Err(VkError::Alloc("the index staging buffer is not mapped".into()));
+        }
+        // SAFETY: the staging buffer is mapped for `bytes.len()` bytes
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        let (src, dstb, size) = (staging.buffer, self.quad_ib.buffer, bytes.len() as u64);
+        let r = self.oneshot(|cmd| unsafe {
+            self.device.raw().cmd_copy_buffer(cmd, src, dstb, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size }]);
+            let barrier = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::INDEX_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(dstb)
+                .size(vk::WHOLE_SIZE);
+            self.device.raw().cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::VERTEX_INPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[barrier],
+                &[],
+            );
+        });
+        staging.destroy(&self.device);
+        r
+    }
+
+    /// The index buffer covers `quads` quads (grown by doubling; the old buffer is retired).
+    pub fn ensure_quads(&mut self, quads: usize, serial: u64) -> Result<(), VkError> {
+        if quads <= self.quad_capacity {
+            return Ok(());
+        }
+        let mut cap = self.quad_capacity;
+        while cap < quads {
+            cap *= 2;
+        }
+        let new = Buffer::new(
+            &self.device,
+            "emulator quad indices",
+            (cap * 6 * 4) as u64,
+            vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuOnly,
+        )?;
+        let old = std::mem::replace(&mut self.quad_ib, new);
+        self.dead.push((serial, Dead::Buffer(old)));
+        self.quad_capacity = cap;
+        self.fill_quad_indices(cap)
+    }
+
+    // ---- textures ----
+
+    pub fn next_generation(&mut self) -> u64 {
+        let g = self.next_generation;
+        self.next_generation += 1;
+        g
+    }
+
+    /// A new `width x height` RGBA image (undefined contents, `UNDEFINED` layout).
+    pub fn new_image(&mut self, width: u32, height: u32) -> Result<TexImage, VkError> {
+        let target = self.device.create_target(
+            vk::Extent2D { width, height },
+            TEX_FORMAT,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+            "emulator texture",
+        )?;
+        Ok(TexImage { target, width, height, initialized: false, generation: self.next_generation() })
+    }
+
+    /// Writes `rgba` (tightly packed, `rect` = x, y, w, h) into `img` and waits (startup only: the white texel).
+    fn upload_now(&self, img: &mut TexImage, rgba: &[u8], rect: (u32, u32, u32, u32)) -> Result<(), VkError> {
+        let mut staging = Buffer::new(&self.device, "emulator upload staging", rgba.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu)?;
+        let dst = staging.mapped();
+        if dst.is_null() {
+            staging.destroy(&self.device);
+            return Err(VkError::Alloc("the upload staging buffer is not mapped".into()));
+        }
+        // SAFETY: the staging buffer is mapped for `rgba.len()` bytes
+        unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), dst, rgba.len()) };
+        let buffer = staging.buffer;
+        let r = self.oneshot(|cmd| Self::record_copy(&self.device, cmd, img, rect, buffer, 0));
+        staging.destroy(&self.device);
+        r
+    }
+
+    /// Records the copy of `rect` (x, y, w, h) of tightly packed RGBA from `buffer` at `offset` into the image, with the layout transitions
+    /// (`SHADER_READ_ONLY_OPTIMAL` -> `TRANSFER_DST_OPTIMAL` -> back). `cmd` must be outside a rendering scope.
+    pub fn record_copy(device: &Device, cmd: vk::CommandBuffer, img: &mut TexImage, rect: (u32, u32, u32, u32), buffer: vk::Buffer, offset: u64) {
+        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let first = !img.initialized;
+        let to_dst = vk::ImageMemoryBarrier::default()
+            .old_layout(if first { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL })
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_access_mask(if first { vk::AccessFlags::empty() } else { vk::AccessFlags::SHADER_READ })
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(img.target.image)
+            .subresource_range(range);
+        let to_read = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::SHADER_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(img.target.image)
+            .subresource_range(range);
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(offset)
+            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+            .image_offset(vk::Offset3D { x: rect.0 as i32, y: rect.1 as i32, z: 0 })
+            .image_extent(vk::Extent3D { width: rect.2, height: rect.3, depth: 1 });
+        // SAFETY: `cmd` is recording outside a rendering scope; the image and buffer are alive until the frame that uses them is done
+        unsafe {
+            let raw = device.raw();
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_dst],
+            );
+            raw.cmd_copy_buffer_to_image(cmd, buffer, img.target.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_read],
+            );
+        }
+        img.initialized = true;
+    }
+
+    // ---- samplers, descriptor sets ----
+
+    fn sampler(&mut self, key: SamplerKey) -> Result<vk::Sampler, VkError> {
+        if let Some(s) = self.samplers.get(&key) {
+            return Ok(*s);
+        }
+        let filter = |linear: bool| if linear { vk::Filter::LINEAR } else { vk::Filter::NEAREST };
+        let info = vk::SamplerCreateInfo::default()
+            .min_filter(filter(key.min_linear))
+            .mag_filter(filter(key.mag_linear))
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(key.wrap_s.vk())
+            .address_mode_v(key.wrap_t.vk())
+            .address_mode_w(vk::SamplerAddressMode::REPEAT)
+            .min_lod(0.0)
+            .max_lod(0.0)
+            .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK);
+        let s = unsafe { self.device.raw().create_sampler(&info, None) }.ctx("vkCreateSampler")?;
+        self.samplers.insert(key, s);
+        Ok(s)
+    }
+
+    fn alloc_set(&mut self, layout: vk::DescriptorSetLayout) -> Result<vk::DescriptorSet, VkError> {
+        use ash::vk::Handle;
+        let layouts = [layout];
+        for attempt in 0..2 {
+            if let Some(pool) = self.pools.last() {
+                let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(*pool).set_layouts(&layouts);
+                match unsafe { self.device.raw().allocate_descriptor_sets(&info) } {
+                    Ok(v) => {
+                        self.set_pool.insert(v[0].as_raw(), self.pools.len() - 1);
+                        return Ok(v[0]);
+                    }
+                    Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) if attempt == 0 => {}
+                    Err(e) => return Err(VkError::Vk("vkAllocateDescriptorSets", e)),
+                }
+            }
+            let sizes = [
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: 512 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 512 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC, descriptor_count: 64 },
+            ];
+            let pool = unsafe {
+                self.device.raw().create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
+                        .max_sets(512)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+            }
+            .ctx("vkCreateDescriptorPool")?;
+            self.pools.push(pool);
+        }
+        Err(VkError::Alloc("no descriptor set could be allocated".into()))
+    }
+
+    /// The descriptor set (image + sampler) for texture `name` (0, or one without an image: the white texel) with its current parameters.
+    pub fn texture_set(&mut self, name: u32) -> Result<vk::DescriptorSet, VkError> {
+        let use_white = !matches!(self.textures.get(&name), Some(t) if t.image.is_some());
+        let tex: &Texture = if use_white { &self.white } else { &self.textures[&name] };
+        let key = tex.params.sampler_key();
+        if let Some((_, s)) = tex.sets.iter().find(|(k, _)| *k == key) {
+            return Ok(*s);
+        }
+        let view = tex.image.as_ref().map(|i| i.target.view).ok_or_else(|| VkError::Alloc("the texture has no image".into()))?;
+        let sampler = self.sampler(key)?;
+        let set = self.alloc_set(self.set_layout_tex)?;
+        let image_info = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let sampler_info = [vk::DescriptorImageInfo::default().sampler(sampler)];
+        let writes = [
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1).descriptor_type(vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+        ];
+        unsafe { self.device.raw().update_descriptor_sets(&writes, &[]) };
+        let tex = if use_white { &mut self.white } else { self.textures.get_mut(&name).expect("checked above") };
+        tex.sets.push((key, set));
+        Ok(set)
+    }
+
+    /// The descriptor set of a uniform ring chunk (made on first use).
+    pub fn ubo_set(&mut self, buffer: vk::Buffer) -> Result<vk::DescriptorSet, VkError> {
+        use ash::vk::Handle;
+        if let Some(s) = self.ubo_sets.get(&buffer.as_raw()) {
+            return Ok(*s);
+        }
+        let set = self.alloc_set(self.set_layout_ubo)?;
+        let info = [vk::DescriptorBufferInfo::default().buffer(buffer).offset(0).range(UB_SIZE as u64)];
+        let write = vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&info);
+        unsafe { self.device.raw().update_descriptor_sets(&[write], &[]) };
+        self.ubo_sets.insert(buffer.as_raw(), set);
+        Ok(set)
+    }
+
+    // ---- pipelines ----
+
+    pub fn pipeline(&mut self, key: &PipelineKey) -> Result<vk::Pipeline, VkError> {
+        if let Some(p) = self.pipelines.get(key) {
+            return Ok(p);
+        }
+        let p = create_pipeline(&self.device, self.layout, self.module, key, self.dyn_blend)?;
+        self.pipelines.insert(*key, p);
+        Ok(p)
+    }
+
+    // ---- retiring ----
+
+    /// Something a frame up to `serial` may still use is gone from the GL side; it is destroyed once that frame is done.
+    pub fn retire(&mut self, serial: u64, what: Dead) {
+        self.dead.push((serial, what));
+    }
+
+    /// Frame `serial` begins: everything retired by a frame that has finished (`retired + frames in flight <= serial`) is destroyed.
+    pub fn collect(&mut self, serial: u64, frames_in_flight: usize) {
+        let keep_from = serial.saturating_sub(frames_in_flight as u64);
+        let mut i = 0;
+        while i < self.dead.len() {
+            if self.dead[i].0 <= keep_from {
+                let (_, d) = self.dead.swap_remove(i);
+                self.destroy_dead(d);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn destroy_dead(&mut self, d: Dead) {
+        match d {
+            Dead::Target(mut t) => self.device.destroy_target(&mut t),
+            Dead::Buffer(mut b) => b.destroy(&self.device),
+            Dead::Sets(sets) => self.free_sets(&sets),
+        }
+    }
+
+    fn free_sets(&mut self, sets: &[vk::DescriptorSet]) {
+        use ash::vk::Handle;
+        let mut by_pool: HashMap<usize, Vec<vk::DescriptorSet>> = HashMap::new();
+        for s in sets {
+            if let Some(p) = self.set_pool.remove(&s.as_raw()) {
+                by_pool.entry(p).or_default().push(*s);
+            }
+        }
+        for (p, group) in by_pool {
+            if let Some(pool) = self.pools.get(p) {
+                // (the pool was made with FREE_DESCRIPTOR_SET; a failure leaves the sets to the pool's destruction)
+                let _ = unsafe { self.device.raw().free_descriptor_sets(*pool, &group) };
+            }
+        }
+    }
+
+    /// Releases every Vulkan object (the device is idle).
+    pub fn destroy(&mut self) {
+        for (_, d) in std::mem::take(&mut self.dead) {
+            match d {
+                Dead::Target(mut t) => self.device.destroy_target(&mut t),
+                Dead::Buffer(mut b) => b.destroy(&self.device),
+                Dead::Sets(_) => {}
+            }
+        }
+        let names: Vec<u32> = self.textures.keys().copied().collect();
+        for n in names {
+            if let Some(mut t) = self.textures.remove(&n) {
+                if let Some(mut i) = t.image.take() {
+                    self.device.destroy_target(&mut i.target);
+                }
+            }
+        }
+        if let Some(mut i) = self.white.image.take() {
+            self.device.destroy_target(&mut i.target);
+        }
+        for s in &mut self.slots {
+            s.vertex.destroy(&self.device);
+            s.uniform.destroy(&self.device);
+            s.staging.destroy(&self.device);
+        }
+        self.quad_ib.destroy(&self.device);
+        self.pipelines.destroy(&self.device);
+        let raw = self.device.raw();
+        unsafe {
+            for (_, s) in self.samplers.drain() {
+                raw.destroy_sampler(s, None);
+            }
+            // (destroying a pool frees its sets)
+            for p in self.pools.drain(..) {
+                raw.destroy_descriptor_pool(p, None);
+            }
+            raw.destroy_command_pool(self.oneshot_pool, None);
+            raw.destroy_shader_module(self.module, None);
+            raw.destroy_pipeline_layout(self.layout, None);
+            raw.destroy_descriptor_set_layout(self.set_layout_ubo, None);
+            raw.destroy_descriptor_set_layout(self.set_layout_tex, None);
+        }
+        self.ubo_sets.clear();
+        self.set_pool.clear();
+    }
+}
