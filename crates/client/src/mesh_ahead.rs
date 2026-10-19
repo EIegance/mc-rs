@@ -52,6 +52,8 @@ pub struct MeshInput {
     hi: i32,
     /// The columns that are there, trimmed to the copied sections, height map and biomes.
     chunks: ChunkMap<Chunk>,
+    /// The client relight's light of the same window (`None`: the option was off).
+    light: Option<crate::client_light::LightMap>,
 }
 
 fn same_section(a: &Option<Box<Section>>, b: &Option<Box<Section>>) -> bool {
@@ -82,12 +84,15 @@ impl MeshInput {
                 }
             }
         }
-        Self { key, lo, hi, chunks }
+        Self { key, lo, hi, chunks, light: crate::client_light::window(cx, cz, lo, hi) }
     }
 
     /// Whether the copy still equals the world `live` (everything the mesh may read).
     pub fn matches(&self, live: &ChunkMap<Chunk>) -> bool {
         let (cx, _, cz) = self.key;
+        if !crate::client_light::window_matches(&self.light, cx, cz, self.lo, self.hi) {
+            return false;
+        }
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let pos = (cx.wrapping_add(dx), cz.wrapping_add(dz));
@@ -151,7 +156,7 @@ impl MeshAhead {
         let pool = Pool::new("mesh-ahead", workers, 4 * workers + 64, jitter, below_normal_priority, |_, key: Key, job: Job| {
             let bound = ViewBound { lo: job.input.lo, hi: job.input.hi, escaped: std::cell::Cell::new(false) };
             let e = &job.env;
-            let mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound));
+            let mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound), job.input.light.as_ref());
             Done { env: job.env, input: job.input, mesh: (!bound.escaped.get()).then_some(mesh) }
         });
         Self { pool, workers, used: 0, refused: 0, late: 0 }
@@ -290,7 +295,7 @@ mod tests {
                 let input = MeshInput::capture(&live, key);
                 assert!(input.matches(&live));
                 let bound = ViewBound { lo: input.lo, hi: input.hi, escaped: std::cell::Cell::new(false) };
-                let copy = render_world::compile_chunk_in(&input.chunks, &atlas, &colors, fancy, ao, true, key, Some(&bound));
+                let copy = render_world::compile_chunk_in(&input.chunks, &atlas, &colors, fancy, ao, true, key, Some(&bound), input.light.as_ref());
                 if bound.escaped.get() {
                     escaped += 1;
                     continue;

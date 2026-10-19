@@ -88,7 +88,7 @@ pub fn compile_chunk(
     has_sky: bool,
     key: (i32, i32, i32),
 ) -> Option<CompiledChunk> {
-    compile_chunk_in(chunks, atlas, colors, fancy, ao, has_sky, key, None)
+    compile_chunk_in(chunks, atlas, colors, fancy, ao, has_sky, key, None, None)
 }
 
 /// [`compile_chunk`] over a view that may be bounded (a copy of part of the world: `mesh_ahead`; a read outside it is
@@ -103,6 +103,7 @@ pub fn compile_chunk_in(
     has_sky: bool,
     key: (i32, i32, i32),
     bound: Option<&crate::block_renderer::ViewBound>,
+    overlay: Option<&crate::client_light::LightMap>,
 ) -> Option<CompiledChunk> {
     let (cx, sy, cz) = key;
     if !(0..16).contains(&sy) {
@@ -114,7 +115,12 @@ pub fn compile_chunk_in(
     }
     // (`has_sky`: the dimension has sky light; the Nether's and the End's sections store none)
     // the section's column and its eight neighbours, looked up once (every block the compile reads is in them)
-    let mut view = ChunkMapView::around(chunks, has_sky, cx, cz);
+    // (a bounded view is a worker's: it reads the copy of the client relight's light it was given, not the live overlay)
+    let light = match bound {
+        Some(_) => overlay.map(crate::client_light::OverlayRef::Copy),
+        None => crate::client_light::read(),
+    };
+    let mut view = ChunkMapView::around_with(chunks, has_sky, cx, cz, light);
     view.bound = bound;
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);

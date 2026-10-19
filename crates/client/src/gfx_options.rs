@@ -10,6 +10,8 @@
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
+//! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
+//!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -19,10 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
-pub const BOOL_KEYS: [(&str, bool); 2] = [("particle_culling", true), ("rod_fix", false)];
+pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 3] = ["renderer", "particle_culling", "rod_fix"];
+const KNOWN_KEYS: [&str; 4] = ["renderer", "particle_culling", "rod_fix", "client_relight"];
 
 /// The parsed options, as read at start-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +35,13 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `rod_fix` (the default follows `renderer`).
     pub rod_fix: bool,
+    /// `client_relight`.
+    pub client_relight: bool,
 }
 
 impl Default for GfxOptions {
     fn default() -> Self {
-        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl") }
+        Self { renderer: "gl".into(), particle_culling: true, rod_fix: default_rod_fix("gl"), client_relight: false }
     }
 }
 
@@ -47,7 +51,7 @@ pub fn default_rod_fix(renderer: &str) -> bool {
 }
 
 /// The live values of the boolean keys (what the render code reads); seeded from the parsed options, changed by [`set_bool`].
-static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }, const { AtomicBool::new(false) }];
+static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }, const { AtomicBool::new(false) }, const { AtomicBool::new(false) }];
 static OPTIONS: OnceLock<GfxOptions> = OnceLock::new();
 
 /// A boolean value: `on` / `off`, `true` / `false`, `1` / `0`, `yes` / `no`, any case.
@@ -113,6 +117,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("rod_fix '{v}' is not on or off, using {}", if o.rod_fix { "on" } else { "off" })),
         }
     }
+    if let Some(v) = value("client_relight") {
+        match parse_bool(&v) {
+            Some(b) => o.client_relight = b,
+            None => warnings.push(format!("client_relight '{v}' is not on or off, using off")),
+        }
+    }
     o
 }
 
@@ -149,6 +159,7 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 fn seed_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
+    LIVE[2].store(o.client_relight, Ordering::Relaxed);
 }
 
 fn install(o: GfxOptions) -> &'static GfxOptions {
@@ -182,6 +193,12 @@ pub fn particle_culling() -> bool {
 pub fn rod_fix() -> bool {
     get();
     LIVE[1].load(Ordering::Relaxed)
+}
+
+/// Whether the client relight is on (the live value): drawing reads the overlay light of `client_light.rs`.
+pub fn client_relight() -> bool {
+    get();
+    LIVE[2].load(Ordering::Relaxed)
 }
 
 /// The index of a boolean key.
@@ -220,7 +237,7 @@ mod tests {
     fn no_file_gives_the_defaults() {
         let (o, w) = options("", &[]);
         assert_eq!(o, GfxOptions::default());
-        assert_eq!((o.renderer.as_str(), o.particle_culling), ("gl", true));
+        assert_eq!((o.renderer.as_str(), o.particle_culling, o.client_relight), ("gl", true, false));
         assert!(w.is_empty());
     }
 
@@ -233,6 +250,18 @@ mod tests {
         for (text, want) in [("on", true), ("TRUE", true), ("1", true), ("yes", true), ("off", false), ("False", false), ("0", false), ("no", false)] {
             assert_eq!(options(&format!("particle_culling={text}"), &[]).0.particle_culling, want, "{text}");
         }
+    }
+
+    #[test]
+    fn client_relight_is_off_unless_asked_for_and_has_its_own_switch() {
+        assert!(!options("", &[]).0.client_relight);
+        assert!(options("client_relight=on", &[]).0.client_relight);
+        assert!(!options("client_relight=on", &[("MC_GFX_CLIENT_RELIGHT", "0")]).0.client_relight);
+        assert!(options("", &[("MC_GFX_CLIENT_RELIGHT", "yes")]).0.client_relight);
+        let (o, w) = options("client_relight=sometimes", &[]);
+        assert!(!o.client_relight && w.len() == 1, "{w:?}");
+        // (the file's other keys do not touch it)
+        assert!(!options("particle_culling=off", &[]).0.client_relight);
     }
 
     #[test]
@@ -326,6 +355,11 @@ mod tests {
         assert!(!particle_culling());
         seed_live(&GfxOptions::default());
         assert!(particle_culling());
+        // (the relight's own live value)
+        seed_live(&GfxOptions { client_relight: true, ..GfxOptions::default() });
+        assert!(client_relight() && particle_culling());
+        seed_live(&GfxOptions::default());
+        assert!(!client_relight());
         set_bool("particle_culling", before);
         // the second boolean key is `rod_fix`; the two do not share a slot
         let rod = rod_fix();

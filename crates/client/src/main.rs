@@ -28,6 +28,7 @@ mod block_render_table;
 mod block_entity_render;
 mod block_renderer;
 mod chat;
+mod client_light;
 mod client_stats;
 mod stats_screens;
 mod clipboard;

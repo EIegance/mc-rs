@@ -274,6 +274,8 @@ pub(super) fn tick_riding(r: &mut RemoteGame, w: &mut World, b: &mut PlayerEntit
 /// The `ClientWorld` of a login: `new ClientWorld(handler, settings, dimension, difficulty)` with the spawn point at (8, 64, 8).
 pub fn client_world(info: &LoginInfo) -> World {
     let mut w = World::new(info.dimension != -1 && info.dimension != 1);
+    // (the client relight's overlay belongs to one world: a login or a dimension change starts it over)
+    crate::client_light::reset(w.has_sky_light);
     w.dimension = info.dimension;
     w.difficulty = info.difficulty;
     w.spawn_point = (8, 64, 8);
