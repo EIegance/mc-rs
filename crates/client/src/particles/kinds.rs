@@ -1050,57 +1050,118 @@ pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
 
 // ------------------------------------------------------------------------------------------------------------- render
 
-/// `Particle.render` with the subclass's size (`size = baseScale or initialSize * factor`) set first, as the
-/// overrides do; the others draw as the base.
-fn sized_base(p: &mut Particle, factor: f32, initial: f32, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64)) {
-    p.size = initial * factor;
-    p.render_base(t, atlas, tick, view, cam);
-}
-
-/// The render of one particle (`render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)`), with the subclass's
-/// size changes. Footsteps and explosions bind their own textures (the lit pass).
-pub fn render(p: &mut Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64), light: &LightFn) {
+/// The size a kind's `render` sets before it draws (`size = baseScale or initialSize * factor`, per kind). The size is state of the
+/// particle, so a culled particle gets it too.
+pub fn prepare(p: &mut Particle, tick: f32) {
     match p.kind.clone() {
-        Kind::Block => p.render_fragment(t, atlas, tick, view, cam),
-        Kind::Item => p.render_fragment(t, atlas, tick, view, cam),
-        Kind::Cloud { base_scale } => {
+        Kind::Cloud { base_scale } | Kind::Crit { base_scale } | Kind::Emotion { base_scale } => {
             let v = fade32(p.age, tick, p.lifetime);
             p.size = base_scale * v;
-            p.render_base(t, atlas, tick, view, cam);
-        }
-        Kind::Crit { base_scale } | Kind::Emotion { base_scale } => {
-            let v = fade32(p.age, tick, p.lifetime);
-            p.size = base_scale * v;
-            p.render_base(t, atlas, tick, view, cam);
-        }
-        Kind::Enchanting { .. } | Kind::Explosion | Kind::RainSplash | Kind::WaterSplash | Kind::DepthSuspend | Kind::Suspended | Kind::WaterBubble | Kind::Spell { .. } => {
-            p.render_base(t, atlas, tick, view, cam);
         }
         Kind::Flame { initial_size } => {
             let var8 = (p.age as f32 + tick) / p.lifetime as f32;
             p.size = initial_size * (1.0 - var8 * var8 * 0.5);
-            p.render_base(t, atlas, tick, view, cam);
         }
         Kind::Lava { initial_size } => {
             let var8 = (p.age as f32 + tick) / p.lifetime as f32;
             p.size = initial_size * (1.0 - var8 * var8);
-            p.render_base(t, atlas, tick, view, cam);
         }
         Kind::Note { initial_size } | Kind::Redstone { initial_size } | Kind::Smoke { initial_size } | Kind::SnowShovel { initial_size } => {
             let v = fade32(p.age, tick, p.lifetime);
-            sized_base(p, v, initial_size, t, atlas, tick, view, cam);
+            p.size = initial_size * v;
         }
         Kind::Portal { initial_size, .. } => {
             let mut var8 = progress(p.age, tick, p.lifetime);
             var8 = 1.0 - var8;
             var8 *= var8;
             var8 = 1.0 - var8;
-            sized_base(p, var8, initial_size, t, atlas, tick, view, cam);
+            p.size = initial_size * var8;
         }
-        Kind::Footstep { max_age } => footstep_render(p, t, tick, view, cam, light, max_age),
+        _ => {}
+    }
+}
+
+/// The render of one particle (`render(tesselator, tickDelta, dx, dy, dz, forwards, sideways)`), with the subclass's
+/// size changes ([`prepare`], then [`draw`]). Footsteps and explosions bind their own textures (the lit pass).
+pub fn render(p: &mut Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64), light: &LightFn) {
+    prepare(p, tick);
+    draw(p, t, atlas, tick, view, cam, light);
+}
+
+/// The vertices of one particle whose size [`prepare`] has set.
+pub fn draw(p: &Particle, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick: f32, view: ViewVectors, cam: (f64, f64, f64), light: &LightFn) {
+    match &p.kind {
+        Kind::Block | Kind::Item => p.render_fragment(t, atlas, tick, view, cam),
+        Kind::Cloud { .. }
+        | Kind::Crit { .. }
+        | Kind::Emotion { .. }
+        | Kind::Enchanting { .. }
+        | Kind::Explosion
+        | Kind::RainSplash
+        | Kind::WaterSplash
+        | Kind::DepthSuspend
+        | Kind::Suspended
+        | Kind::WaterBubble
+        | Kind::Spell { .. }
+        | Kind::Flame { .. }
+        | Kind::Lava { .. }
+        | Kind::Note { .. }
+        | Kind::Redstone { .. }
+        | Kind::Smoke { .. }
+        | Kind::SnowShovel { .. }
+        | Kind::Portal { .. }
+        | Kind::LiquidDrip { .. } => p.render_base(t, atlas, tick, view, cam),
+        Kind::Footstep { max_age } => footstep_render(p, t, tick, view, cam, light, *max_age),
         Kind::HugeExplosion { .. } | Kind::Emitter { .. } => {}
-        Kind::LargeExplosion { max_age, scale_factor } => large_explosion_render(p, t, tick, view, cam, max_age, scale_factor),
-        Kind::LiquidDrip { .. } => p.render_base(t, atlas, tick, view, cam),
+        Kind::LargeExplosion { max_age, scale_factor } => large_explosion_render(p, t, tick, view, cam, *max_age, *scale_factor),
+    }
+}
+
+/// Whether a kind's `render` is one camera-facing quad (`Particle.render`, `BlockParticle.render`, `ItemParticle.render`) and nothing else,
+/// so that a particle wholly outside the view can be skipped. The footprint, the large explosion and the emitters (the lit pass, own
+/// textures, several or no vertices) are not.
+pub fn is_billboard(kind: &Kind) -> bool {
+    !matches!(kind, Kind::Footstep { .. } | Kind::HugeExplosion { .. } | Kind::LargeExplosion { .. } | Kind::Emitter { .. })
+}
+
+/// The margin round a billboard's bounds, in blocks.
+pub const CULL_MARGIN: f64 = 1.0 / 16.0;
+
+/// The box (relative to the camera, min and max) that holds the four corners `render_base` / `render_fragment` build for a particle whose
+/// size is set (`Particle::corners`: the interpolated position `+- (dx, dy, dz) * 0.1 * size`), with [`CULL_MARGIN`] on every side. None for
+/// a kind that is not a [`is_billboard`].
+pub fn billboard_bounds(p: &Particle, tick: f32, view: ViewVectors, cam: (f64, f64, f64)) -> Option<([f64; 3], [f64; 3])> {
+    if !is_billboard(&p.kind) {
+        return None;
+    }
+    let corners = p.corners(tick, view, cam);
+    let mut min = corners[0];
+    let mut max = corners[0];
+    for c in &corners[1..] {
+        for i in 0..3 {
+            min[i] = min[i].min(c[i]);
+            max[i] = max[i].max(c[i]);
+        }
+    }
+    Some(([min[0] - CULL_MARGIN, min[1] - CULL_MARGIN, min[2] - CULL_MARGIN], [max[0] + CULL_MARGIN, max[1] + CULL_MARGIN, max[2] + CULL_MARGIN]))
+}
+
+/// One particle of layer 0 to 2 before its draw: its size is set ([`prepare`], which a skipped particle keeps) and, with a frustum
+/// (particle culling on), whether the particle is skipped ([`outside_view`]).
+pub fn prepare_and_cull(p: &mut Particle, tick: f32, view: ViewVectors, cam: (f64, f64, f64), frustum: Option<&crate::frustum::Frustum>) -> bool {
+    prepare(p, tick);
+    match frustum {
+        Some(f) => outside_view(p, tick, view, cam, f),
+        None => false,
+    }
+}
+
+/// Whether the particle's quad lies wholly outside the frustum (`FrustumData.contains` of its [`billboard_bounds`] is false), so that
+/// drawing it changes no pixel. The particle's size must have been set by [`prepare`].
+pub fn outside_view(p: &Particle, tick: f32, view: ViewVectors, cam: (f64, f64, f64), frustum: &crate::frustum::Frustum) -> bool {
+    match billboard_bounds(p, tick, view, cam) {
+        Some((min, max)) => !frustum.contains(min, max),
+        None => false,
     }
 }
 

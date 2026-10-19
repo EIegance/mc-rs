@@ -15,6 +15,7 @@ mod animal_models;
 mod atlas;
 mod bench;
 mod cam_matrix;
+mod gfx_options;
 mod gpu_timer;
 mod bg_fps;
 mod ctrl_sprint;
@@ -1933,19 +1934,20 @@ impl App {
                 if let Some(summary) = self.game.as_ref().and_then(|g| g.remote_summary()) {
                     eprintln!("[client] summary: {summary}");
                 }
-                // `MC_OCC_DIFF=N[:seed[:radius]]`: N random cameras round the scene's, each drawn without and with the occlusion culling
-                if let (Some(spec), Some(s)) = (std::env::var("MC_OCC_DIFF").ok(), self.scene.clone()) {
+                // `MC_GFX_DIFF=<key>:N[:seed[:radius[:vertical radius]]]`: N random cameras round the scene's, each drawn with the boolean graphics key off and on
+                // (`MC_OCC_DIFF=N[...]` is the same for the occlusion culling)
+                if let (Some((toggle, spec)), Some(s)) = (gfx_toggle_env("MC_GFX_DIFF", "MC_OCC_DIFF"), self.scene.clone()) {
                     let ok = match self.game.as_mut() {
-                        Some(g) => occlusion_diff(self.ctx.as_mut().unwrap(), g, &s, &spec),
+                        Some(g) => gfx_diff(self.ctx.as_mut().unwrap(), g, &s, &toggle, &spec),
                         None => false,
                     };
                     event_loop.exit();
                     std::process::exit(if ok { 0 } else { 1 });
                 }
-                // `MC_OCC_BENCH=N`: the frame time of the scene's own view with and without the occlusion culling
-                if let (Some(spec), Some(s)) = (std::env::var("MC_OCC_BENCH").ok(), self.scene.clone()) {
+                // `MC_GFX_BENCH=<key>:N[:rounds]`: the frame time of the scene's own view with the key off and on (`MC_OCC_BENCH=N[...]`: the occlusion culling)
+                if let (Some((toggle, spec)), Some(s)) = (gfx_toggle_env("MC_GFX_BENCH", "MC_OCC_BENCH"), self.scene.clone()) {
                     if let Some(g) = self.game.as_mut() {
-                        occlusion_bench(self.ctx.as_mut().unwrap(), g, &s, &spec);
+                        gfx_bench(self.ctx.as_mut().unwrap(), g, &s, &toggle, &spec);
                     }
                     event_loop.exit();
                     std::process::exit(0);
@@ -2352,12 +2354,59 @@ fn bind_offscreen_framebuffer(w: i32, h: i32) {
     }
 }
 
-/// `MC_OCC_DIFF`: the proof that the occlusion culling changes no pixel. `spec` is `N[:seed[:radius[:vertical radius]]]`. Draws the world from N random
-/// cameras (the scene's position moved by up to `radius` blocks, 12 by default, any yaw and pitch) twice, with the culling held back and with it
-/// working, and compares the two frames byte for byte. Prints the result and returns whether all were identical (and the culling
-/// really hid something).
-fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec: &str) -> bool {
+/// A boolean graphics key that `MC_GFX_DIFF` / `MC_GFX_BENCH` can switch: how to set it, and the (tested, skipped) counts that prove it did something.
+struct GfxToggle {
+    key: String,
+    /// The log tag: `occ` for the occlusion culling (its old name), `gfx` for the others.
+    tag: &'static str,
+    /// What the counts count.
+    what: &'static str,
+    set: fn(bool),
+    counts: fn() -> (u64, u64),
+}
+
+/// The switch of a boolean graphics key (None: no such key, or one that has no switch).
+fn gfx_toggle(key: &str) -> Option<GfxToggle> {
     use std::sync::atomic::Ordering;
+    match key {
+        "occlusion_culling" => Some(GfxToggle {
+            key: key.into(),
+            tag: "occ",
+            what: "objects",
+            set: |on| occlusion::set_suspended(!on),
+            counts: || (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed)),
+        }),
+        "particle_culling" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "particles",
+            set: |on| {
+                gfx_options::set_bool("particle_culling", on);
+            },
+            counts: || (particles::CULL_TESTED.load(Ordering::Relaxed), particles::CULL_CULLED.load(Ordering::Relaxed)),
+        }),
+        _ => None,
+    }
+}
+
+/// `<gfx var>=<key>:<spec>` (or the old `<occ var>=<spec>`, the occlusion culling): the switch and the rest of the value. An unknown key stops the client.
+fn gfx_toggle_env(gfx_var: &str, occ_var: &str) -> Option<(GfxToggle, String)> {
+    if let Ok(v) = std::env::var(gfx_var) {
+        let (key, spec) = v.split_once(':').unwrap_or((v.as_str(), ""));
+        match gfx_toggle(key.trim()) {
+            Some(t) => return Some((t, spec.to_string())),
+            None => fatal(&format!("{gfx_var}={v}: '{key}' is not a graphics key with a switch (occlusion_culling, particle_culling)")),
+        }
+    }
+    let spec = std::env::var(occ_var).ok()?;
+    Some((gfx_toggle("occlusion_culling")?, spec))
+}
+
+/// `MC_GFX_DIFF`: the proof that a graphics key changes no pixel. `spec` is `N[:seed[:radius[:vertical radius]]]`. Draws the world from N random
+/// cameras (the scene's position moved by up to `radius` blocks, 12 by default, any yaw and pitch) twice, with the key off and on, and compares
+/// the two frames byte for byte. Prints the result and returns whether all were identical (and the key really skipped something).
+fn gfx_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str) -> bool {
+    let tag = format!("{}-diff", toggle.tag);
     let mut it = spec.split(':');
     let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(100);
     let seed: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -2381,8 +2430,8 @@ fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec
         }
         px
     };
-    let frame = |g: &mut game::Game, ctx: &mut Ctx, suspended: bool| {
-        occlusion::set_suspended(suspended);
+    let frame = |g: &mut game::Game, ctx: &mut Ctx, on: bool| {
+        (toggle.set)(on);
         unsafe {
             gl::Viewport(0, 0, dw, dh);
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -2391,7 +2440,7 @@ fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec
         read()
     };
     let (mut same, mut differ) = (0u32, 0u32);
-    let t0 = (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed));
+    let t0 = (toggle.counts)();
     for i in 0..n {
         let mut cam = (
             s.camera.0 + (next() * 2.0 - 1.0) * radius,
@@ -2405,15 +2454,15 @@ fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec
             cam = s.camera;
         }
         g.pin_camera(cam, cam);
-        let plain = frame(g, ctx, true);
-        let culled = frame(g, ctx, false);
+        let plain = frame(g, ctx, false);
+        let culled = frame(g, ctx, true);
         if plain == culled {
             same += 1;
         } else {
             differ += 1;
             let at = plain.iter().zip(&culled).position(|(a, b)| a != b).unwrap_or(0) / 3;
             let bad = plain.chunks(3).zip(culled.chunks(3)).filter(|(a, b)| a != b).count();
-            eprintln!("[occ-diff] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
+            eprintln!("[{tag}] camera {i} {cam:?}: {bad} pixels differ, the first at ({}, {})", at as i32 % dw, at as i32 / dw);
             if differ <= 3 {
                 // the frames and where they differ (red on the plain one), next to the game dir
                 let mut marked = plain.clone();
@@ -2423,7 +2472,7 @@ fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec
                     }
                 }
                 for (name, px) in [("plain", &plain), ("culled", &culled), ("marked", &marked)] {
-                    let path = format!("occ-diff-{i}-{name}.png");
+                    let path = format!("{tag}-{i}-{name}.png");
                     let mut flipped = Vec::with_capacity(px.len());
                     for row in (0..dh).rev() {
                         flipped.extend_from_slice(&px[(row * dw * 3) as usize..((row + 1) * dw * 3) as usize]);
@@ -2440,24 +2489,24 @@ fn occlusion_diff(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec
             }
         }
     }
-    occlusion::set_suspended(false);
-    let (tested, culled) = (occlusion::TESTED.load(Ordering::Relaxed) - t0.0, occlusion::CULLED.load(Ordering::Relaxed) - t0.1);
-    eprintln!("[occ-diff] {n} cameras: {same} identical, {differ} differ; {culled} of {tested} objects culled");
+    (toggle.set)(true);
+    let now = (toggle.counts)();
+    let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
+    eprintln!("[{tag}] {} {n} cameras: {same} identical, {differ} differ; {culled} of {tested} {} skipped", toggle.key, toggle.what);
     differ == 0 && culled > 0
 }
 
-/// `MC_OCC_BENCH=N[:rounds]`: draws the scene's frame N times (after a warm-up) with the culling held back and N times with it working,
+/// `MC_GFX_BENCH=<key>:N[:rounds]`: draws the scene's frame N times (after a warm-up) with the key off and N times with it on,
 /// `rounds` times alternating (5 by default), and prints the median milliseconds per frame of each: the time the calls take (the CPU's
 /// side: draw calls and the test) and the time until the GPU has finished them (`glFinish`).
-fn occlusion_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spec: &str) {
-    use std::sync::atomic::Ordering;
+fn gfx_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, toggle: &GfxToggle, spec: &str) {
     let mut it = spec.split(':');
     let n: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(200);
     let rounds: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(5);
     let (dw, dh) = (ctx.display_width, ctx.display_height);
     g.pin_camera(s.camera, s.last_camera);
-    let run = |g: &mut game::Game, ctx: &mut Ctx, suspended: bool, frames: u32| -> (f64, f64) {
-        occlusion::set_suspended(suspended);
+    let run = |g: &mut game::Game, ctx: &mut Ctx, on: bool, frames: u32| -> (f64, f64) {
+        (toggle.set)(on);
         let (mut calls, mut total) = (0.0f64, 0.0f64);
         for _ in 0..frames {
             let t = std::time::Instant::now();
@@ -2474,16 +2523,17 @@ fn occlusion_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spe
         (calls * 1000.0 / frames as f64, total * 1000.0 / frames as f64)
     };
     // warm-up (display lists, textures, the compile queue)
-    run(g, ctx, true, 30);
     run(g, ctx, false, 30);
+    run(g, ctx, true, 30);
     let (mut off, mut on) = (Vec::new(), Vec::new());
-    let t0 = (occlusion::TESTED.load(Ordering::Relaxed), occlusion::CULLED.load(Ordering::Relaxed));
+    let t0 = (toggle.counts)();
     for _ in 0..rounds {
-        off.push(run(g, ctx, true, n));
-        on.push(run(g, ctx, false, n));
+        off.push(run(g, ctx, false, n));
+        on.push(run(g, ctx, true, n));
     }
-    let tested = occlusion::TESTED.load(Ordering::Relaxed) - t0.0;
-    let culled = occlusion::CULLED.load(Ordering::Relaxed) - t0.1;
+    let now = (toggle.counts)();
+    let (tested, culled) = (now.0 - t0.0, now.1 - t0.1);
+    (toggle.set)(true);
     let median = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.total_cmp(b));
         v[v.len() / 2]
@@ -2492,13 +2542,16 @@ fn occlusion_bench(ctx: &mut Ctx, g: &mut game::Game, s: &worlds::SceneSpec, spe
     let (mut c, mut d): (Vec<f64>, Vec<f64>) = on.iter().copied().unzip();
     let per_frame = (n * rounds) as f64;
     eprintln!(
-        "[occ-bench] {n} frames x {rounds} rounds: culling off {:.3} ms calls / {:.3} ms to GPU idle; on {:.3} ms calls / {:.3} ms to GPU idle; {:.1} objects tested and {:.1} culled per frame",
+        "[{}-bench] {} {n} frames x {rounds} rounds: off {:.3} ms calls / {:.3} ms to GPU idle; on {:.3} ms calls / {:.3} ms to GPU idle; {:.1} {what} tested and {:.1} skipped per frame",
+        toggle.tag,
+        toggle.key,
         median(&mut a),
         median(&mut b),
         median(&mut c),
         median(&mut d),
         tested as f64 / per_frame,
-        culled as f64 / per_frame
+        culled as f64 / per_frame,
+        what = toggle.what
     );
 }
 
@@ -2852,6 +2905,8 @@ fn main() {
     if ctrl_sprint {
         eprintln!("[client] Ctrl to sprint (not vanilla; --ctrl-sprint / MC_CTRL_SPRINT=1)");
     }
+    // the graphics options file (`--graphics <path>` / `MC_GRAPHICS`, the launcher's `rust-graphics.txt`) and its `MC_GFX_<KEY>` overrides
+    gfx_options::init_from_args(&args);
     let uncapped = uncapped::parse(args.iter().any(|a| a == "--uncapped-fps"), std::env::var("MC_UNCAPPED_FPS").ok().as_deref());
     if uncapped {
         eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");

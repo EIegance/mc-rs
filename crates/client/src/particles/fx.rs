@@ -339,6 +339,20 @@ impl Particle {
         (x, y, z)
     }
 
+    /// The four corners of the camera-facing quad `render` builds, in vertex order, relative to the camera: the interpolated position
+    /// `+- (dx, dy, dz) * 0.1 * size` along the view vectors (`size` is the particle's, as `prepare` set it).
+    pub fn corners(&self, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) -> [[f64; 3]; 4] {
+        let var12 = 0.1 * self.size;
+        let (var13, var14, var15) = self.view_pos(tick_delta, cam);
+        let ViewVectors { dx, dy, dz, forwards, sideways } = view;
+        [
+            [(var13 - dx * var12 - forwards * var12) as f64, (var14 - dy * var12) as f64, (var15 - dz * var12 - sideways * var12) as f64],
+            [(var13 - dx * var12 + forwards * var12) as f64, (var14 + dy * var12) as f64, (var15 - dz * var12 + sideways * var12) as f64],
+            [(var13 + dx * var12 + forwards * var12) as f64, (var14 + dy * var12) as f64, (var15 + dz * var12 + sideways * var12) as f64],
+            [(var13 + dx * var12 - forwards * var12) as f64, (var14 - dy * var12) as f64, (var15 + dz * var12 - sideways * var12) as f64],
+        ]
+    }
+
     /// The uv rectangle of the texture the particle draws from: `(u0, u1, v0, v1)` as `Particle.render` takes them.
     pub fn uv(&self, atlas: &crate::atlas::Atlas) -> (f32, f32, f32, f32) {
         match &self.surface {
@@ -359,38 +373,12 @@ impl Particle {
     /// `0.1 * size` at the interpolated position, with the particle's colour and alpha.
     pub fn render_base(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
         let (u0, u1, v0, v1) = self.uv(atlas);
-        let var12 = 0.1 * self.size;
-        let (var13, var14, var15) = self.view_pos(tick_delta, cam);
+        let c = self.corners(tick_delta, view, cam);
         t.color_f(self.red, self.green, self.blue, self.alpha);
-        let ViewVectors { dx, dy, dz, forwards, sideways } = view;
-        t.vertex_uv(
-            (var13 - dx * var12 - forwards * var12) as f64,
-            (var14 - dy * var12) as f64,
-            (var15 - dz * var12 - sideways * var12) as f64,
-            u1 as f64,
-            v1 as f64,
-        );
-        t.vertex_uv(
-            (var13 - dx * var12 + forwards * var12) as f64,
-            (var14 + dy * var12) as f64,
-            (var15 - dz * var12 + sideways * var12) as f64,
-            u1 as f64,
-            v0 as f64,
-        );
-        t.vertex_uv(
-            (var13 + dx * var12 + forwards * var12) as f64,
-            (var14 + dy * var12) as f64,
-            (var15 + dz * var12 + sideways * var12) as f64,
-            u0 as f64,
-            v0 as f64,
-        );
-        t.vertex_uv(
-            (var13 + dx * var12 - forwards * var12) as f64,
-            (var14 - dy * var12) as f64,
-            (var15 + dz * var12 - sideways * var12) as f64,
-            u0 as f64,
-            v1 as f64,
-        );
+        t.vertex_uv(c[0][0], c[0][1], c[0][2], u1 as f64, v1 as f64);
+        t.vertex_uv(c[1][0], c[1][1], c[1][2], u1 as f64, v0 as f64);
+        t.vertex_uv(c[2][0], c[2][1], c[2][2], u0 as f64, v0 as f64);
+        t.vertex_uv(c[3][0], c[3][1], c[3][2], u0 as f64, v1 as f64);
     }
 
     /// The corners `(u0, u1, v0, v1)` of the particle's fragment of its sprite, as `BlockParticle.render` / `ItemParticle.render` take
@@ -428,38 +416,12 @@ impl Particle {
     /// random 1/4 of its 16 px, `offsetU` / `offsetV`), coloured without alpha.
     pub fn render_fragment(&self, t: &mut Tesselator, atlas: &crate::atlas::Atlas, tick_delta: f32, view: ViewVectors, cam: (f64, f64, f64)) {
         let (var8, var9, var10, var11) = self.fragment_uv(atlas);
-        let var12 = 0.1 * self.size;
-        let (var13, var14, var15) = self.view_pos(tick_delta, cam);
+        let c = self.corners(tick_delta, view, cam);
         t.color_f3(self.red, self.green, self.blue);
-        let ViewVectors { dx, dy, dz, forwards, sideways } = view;
-        t.vertex_uv(
-            (var13 - dx * var12 - forwards * var12) as f64,
-            (var14 - dy * var12) as f64,
-            (var15 - dz * var12 - sideways * var12) as f64,
-            var8 as f64,
-            var11 as f64,
-        );
-        t.vertex_uv(
-            (var13 - dx * var12 + forwards * var12) as f64,
-            (var14 + dy * var12) as f64,
-            (var15 - dz * var12 + sideways * var12) as f64,
-            var8 as f64,
-            var10 as f64,
-        );
-        t.vertex_uv(
-            (var13 + dx * var12 + forwards * var12) as f64,
-            (var14 + dy * var12) as f64,
-            (var15 + dz * var12 + sideways * var12) as f64,
-            var9 as f64,
-            var10 as f64,
-        );
-        t.vertex_uv(
-            (var13 + dx * var12 - forwards * var12) as f64,
-            (var14 - dy * var12) as f64,
-            (var15 + dz * var12 - sideways * var12) as f64,
-            var9 as f64,
-            var11 as f64,
-        );
+        t.vertex_uv(c[0][0], c[0][1], c[0][2], var8 as f64, var11 as f64);
+        t.vertex_uv(c[1][0], c[1][1], c[1][2], var8 as f64, var10 as f64);
+        t.vertex_uv(c[2][0], c[2][1], c[2][2], var9 as f64, var10 as f64);
+        t.vertex_uv(c[3][0], c[3][1], c[3][2], var9 as f64, var11 as f64);
     }
 }
 

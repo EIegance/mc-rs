@@ -230,6 +230,14 @@ impl Layout {
             // the chunk fill order of the performance layer (slice C2): always set, so the launcher's own environment never leaks in
             cmd.env("MC_FILL_ORDER", if settings.fast_chunk_fill { "fast" } else { "vanilla" });
             apply_perf_layer(&mut cmd, settings.perf_layer);
+            // the graphics options file (VK1, decision D6): written next to the game's other files, named by the flag; an `MC_GFX_<KEY>` variable of
+            // the launcher's own environment would override a key of the file, so those are removed
+            let graphics = game_dir.join(GRAPHICS_FILE);
+            std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
+            cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
+            for (key, _) in settings.graphics.entries() {
+                cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
+            }
             return Ok(cmd);
         }
         let pack_name = match &settings.texture_pack {
@@ -439,6 +447,42 @@ pub struct Settings {
     /// (`profiles/<profile>/stats/<scope>.dat`), and the profile's combined view leaves creative mode out. On by default; off is vanilla
     /// 1.6.4's one record per user in the game folder (`stats/stats_<user>_unsent.dat`).
     pub stats_per_world: bool,
+    /// The Rust client's graphics options (client performance / Vulkan track): written to `rust-graphics.txt` for each Rust launch.
+    pub graphics: GraphicsSettings,
+}
+
+/// The graphics options file the launcher writes into the Rust client's game folder, and passes as `--graphics`.
+pub const GRAPHICS_FILE: &str = "rust-graphics.txt";
+
+/// The Rust client's graphics options (decision D6 of `docs/CLIENT_PERF_VULKAN.md`). Nested in [`Settings`] with serde defaults, so a
+/// `launcher.json` from before loads with the defaults. The in-game sub-screen will edit the same file later.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct GraphicsSettings {
+    /// `particle_culling`: a particle wholly outside the view is not built. Changes no pixel; on by default.
+    pub particle_culling: bool,
+}
+
+impl Default for GraphicsSettings {
+    fn default() -> Self {
+        Self { particle_culling: true }
+    }
+}
+
+impl GraphicsSettings {
+    /// The `key=value` pairs of the file, in the file's order (every key, so the client never depends on its own defaults).
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        vec![("renderer", "gl".to_string()), ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string())]
+    }
+
+    /// The text of `rust-graphics.txt`.
+    pub fn file_text(&self) -> String {
+        let mut text = String::from("# written by the launcher before each start; edit the options in the launcher\n");
+        for (k, v) in self.entries() {
+            text.push_str(&format!("{k}={v}\n"));
+        }
+        text
+    }
 }
 
 /// The accepted simulation distances, and vanilla's.
@@ -481,6 +525,7 @@ impl Default for Settings {
             fast_chunk_fill: false,
             share_skin: true,
             stats_per_world: true,
+            graphics: GraphicsSettings::default(),
         }
     }
 }
@@ -773,6 +818,54 @@ mod tests {
         let s = Settings { occlusion_culling: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.occlusion_culling);
+    }
+
+    #[test]
+    fn the_graphics_options_default_to_particle_culling_on_and_round_trip() {
+        // a launcher.json from before the group loads with the defaults, and so does a group missing a key
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert_eq!(old.graphics, GraphicsSettings::default());
+        assert!(old.graphics.particle_culling);
+        let partial: Settings = serde_json::from_str(r#"{"graphics":{}}"#).unwrap();
+        assert!(partial.graphics.particle_culling);
+        // off survives a save and a load
+        let s = Settings { graphics: GraphicsSettings { particle_culling: false }, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.graphics.particle_culling);
+        assert_eq!(back.graphics, s.graphics);
+    }
+
+    #[test]
+    fn the_graphics_file_lists_every_key() {
+        assert_eq!(
+            GraphicsSettings::default().file_text(),
+            "# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\n"
+        );
+        assert!(GraphicsSettings { particle_culling: false }.file_text().ends_with("particle_culling=off\n"));
+    }
+
+    #[test]
+    fn the_rust_client_gets_the_graphics_file_and_the_java_builds_do_not() {
+        let layout = scratch_layout("graphics");
+        for (on, want) in [(true, "particle_culling=on"), (false, "particle_culling=off")] {
+            let settings = Settings { graphics: GraphicsSettings { particle_culling: on }, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            let args = args_of(&cmd);
+            let at = args.iter().position(|a| a == "--graphics").expect("flag");
+            let path = std::path::PathBuf::from(&args[at + 1]);
+            assert_eq!(path.file_name().unwrap(), GRAPHICS_FILE);
+            assert!(path.starts_with(layout.game_dir(Build::Rust, Side::Client)));
+            let text = std::fs::read_to_string(&path).expect("the file is written");
+            assert!(text.lines().any(|l| l == want) && text.lines().any(|l| l == "renderer=gl"), "{text}");
+            // the launcher's own environment must not override a key of the file
+            assert_eq!(env_of(&cmd, "MC_GFX_PARTICLE_CULLING"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GFX_RENDERER"), vec![None]);
+            assert_eq!(env_of(&cmd, "MC_GRAPHICS"), vec![None]);
+        }
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(!args_of(&java).iter().any(|a| a == "--graphics"));
+        assert!(!layout.game_dir(Build::Original, Side::Client).join(GRAPHICS_FILE).exists());
+        let _ = std::fs::remove_dir_all(&layout.root);
     }
 
     #[test]
