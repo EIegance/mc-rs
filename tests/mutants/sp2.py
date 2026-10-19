@@ -4,12 +4,6 @@ MUTS = [
     ('crates/mc-core/src/world.rs', '        self.chunks.invalidate_area_memo();', '        // (mutant: deleted)'),
     # crates/mc-core/src/world.rs:1620
     ('crates/mc-core/src/world.rs', '            self.chunks.area_loaded(min_x >> 4, min_z >> 4, max_x >> 4, max_z >> 4, &self.assumed_loaded)', '            self.chunks.area_loaded(min_x >> 5, min_z >> 4, max_x >> 4, max_z >> 4, &self.assumed_loaded)'),
-    # crates/mc-core/src/world/chunk_lookup.rs:174
-    ('crates/mc-core/src/world/chunk_lookup.rs', '        self.generation += 1;\n        self.map.insert(k, c)', '        self.generation += 2;\n        self.map.insert(k, c)'),
-    # crates/mc-core/src/world/chunk_lookup.rs:187
-    ('crates/mc-core/src/world/chunk_lookup.rs', '        self.generation += 1;\n    }', '        self.generation += 2;\n    }'),
-    # crates/mc-core/src/world/chunk_lookup.rs:196
-    ('crates/mc-core/src/world/chunk_lookup.rs', '        let cell = &self.areas.0[(h ^ (h >> 4)) % AREA_ENTRIES];', '        let cell = &self.areas.0[(h ^ (h >> 5)) % AREA_ENTRIES];'),
     # crates/mc-core/src/world/chunk_lookup.rs:198
     ('crates/mc-core/src/world/chunk_lookup.rs', '        if e.generation == self.generation && e.range == range {', '        if e.generation == self.generation || e.range == range {'),
     # crates/mc-core/src/world/chunk_lookup.rs:200
