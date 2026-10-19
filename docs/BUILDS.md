@@ -8,3 +8,4 @@ To start a new milestone, edit `VERSION` by hand to `0.N+1.0`.
 | version | date UTC | commit | type | highlights |
 |---|---|---|---|---|
 | 0.6.0 | 2026-10-18 | 879323cf | personal | playtest-6 fixes, crash sweep, stats + achievements, resource packs, command blocks |
+| 0.6.1 | 2026-10-19 | 01a19453 | personal | - |
