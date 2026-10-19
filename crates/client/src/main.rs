@@ -78,6 +78,7 @@ mod pickup_fx;
 mod player;
 mod render_world;
 mod terrain_sink;
+mod vk_backend;
 mod pack_meta;
 mod resource_pack_screen;
 mod resource_packs;
@@ -534,6 +535,8 @@ struct App {
     stats_per_scope: bool,
     size: (u32, u32),
     gl: Option<Gl>,
+    /// `renderer=vulkan` (the options file, VK5): the window and the Vulkan renderer; `gl` is `None` then.
+    vk: Option<vk_backend::VkState>,
     ctx: Option<Ctx>,
     /// The open screens, the current one last (vanilla keeps one screen, which holds its parent).
     stack: Vec<Box<dyn Screen>>,
@@ -631,6 +634,72 @@ impl App {
         }
     }
 
+    /// `renderer=vulkan`: the window and the Vulkan renderer, or `None` (GL, the default; or this build / machine has no Vulkan, said in the log).
+    fn create_vk(&self, event_loop: &ActiveEventLoop, attrs: &winit::window::WindowAttributes) -> Option<vk_backend::VkState> {
+        if gfx_options::get().renderer != "vulkan" {
+            return None;
+        }
+        match vk_backend::init(event_loop, attrs.clone(), self.size, self.vk_offscreen(), self.uncapped) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("[client] the Vulkan renderer cannot start ({e}); using OpenGL");
+                gfx_options::fall_back_to_gl();
+                None
+            }
+        }
+    }
+
+    /// A screenshot run draws into an offscreen target of exactly the asked size (the Vulkan counterpart of `MC_SCENE_FBO`'s framebuffer);
+    /// `MC_VK_WINDOW=1` (tests) keeps the window's swapchain instead, the screenshot is then read back from it.
+    fn vk_offscreen(&self) -> bool {
+        vk_backend::offscreen_wanted(
+            self.screenshot.is_some(),
+            std::env::var_os("MC_SCENE_FBO").is_some(),
+            std::env::var("MC_VK_WINDOW").ok().as_deref(),
+        )
+    }
+
+    /// The OpenGL 2.1 compatibility window and context, current, with the functions loaded and the start-up GL state set.
+    fn create_gl(&self, event_loop: &ActiveEventLoop, attrs: winit::window::WindowAttributes) -> (Window, Surface<WindowSurface>, PossiblyCurrentContext) {
+        let template = ConfigTemplateBuilder::new().with_depth_size(24).with_alpha_size(8);
+        let (window, config) = DisplayBuilder::new()
+            .with_window_attributes(Some(attrs))
+            // (LWJGL's `Display.create()` asks for no multisampling: the first config without any, as `PixelFormat()` gets; a driver that
+            // lists a multisampled one first would smooth the edges the original leaves hard)
+            .build(event_loop, template, |configs| {
+                use glutin::config::GlConfig as _;
+                configs.min_by_key(|c| c.num_samples()).expect("no OpenGL config")
+            })
+            .unwrap_or_else(|e| fatal(&format!("could not create the window: {e}")));
+        let window = window.unwrap_or_else(|| fatal("no window"));
+        let raw = window.window_handle().expect("window handle").as_raw();
+        let display = config.display();
+        let attributes = ContextAttributesBuilder::new()
+            .with_profile(GlProfile::Compatibility)
+            .with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1))))
+            .build(Some(raw));
+        let context = unsafe { display.create_context(&config, &attributes) }
+            .unwrap_or_else(|e| fatal(&format!("could not create an OpenGL 2.1 context: {e}")));
+        let surface_attrs = window.build_surface_attributes(Default::default()).expect("surface attributes");
+        let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }.expect("surface");
+        let context = context.make_current(&surface).expect("make current");
+        render_gl::load(|s| {
+            let c = CString::new(s).unwrap();
+            display.get_proc_address(&c) as *const _
+        });
+        Self::init_gl_state();
+        if std::env::var_os("MC_SCENE_FBO").is_some() {
+            // the oracle capture drew this scene offscreen (its window could not be that size): the same here, into a framebuffer object
+            bind_offscreen_framebuffer(self.size.0 as i32, self.size.1 as i32);
+        }
+        (window, surface, context)
+    }
+
+    /// The window, whichever renderer made it.
+    fn window(&self) -> Option<&Window> {
+        self.gl.as_ref().map(|g| &g.window).or_else(|| self.vk.as_ref().map(|v| v.window()))
+    }
+
     fn scaled_size(&self) -> (i32, i32, f64, f64) {
         let ctx = self.ctx.as_ref().unwrap();
         scaled(ctx.display_width, ctx.display_height, ctx.options.gui_scale)
@@ -664,21 +733,20 @@ impl App {
             return;
         }
         self.grabbed = grab;
-        if let Some(g) = self.gl.as_ref() {
+        if let Some(window) = self.window() {
             if grab {
-                let _ = g
-                    .window
+                let _ = window
                     .set_cursor_grab(CursorGrabMode::Locked)
-                    .or_else(|_| g.window.set_cursor_grab(CursorGrabMode::Confined));
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
-                let _ = g.window.set_cursor_grab(CursorGrabMode::None);
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
                 // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
                 if !(self.no_focus && !self.has_focus) {
-                    let size = g.window.inner_size();
-                    let _ = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+                    let size = window.inner_size();
+                    let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
                 }
             }
-            g.window.set_cursor_visible(!grab);
+            window.set_cursor_visible(!grab);
         }
     }
 
@@ -1169,9 +1237,20 @@ impl App {
 
     /// `Minecraft.resize`: the screen is initialised again for the new scaled size.
     fn resized(&mut self, width: u32, height: u32) {
-        let (Some(ctx), Some(g)) = (self.ctx.as_mut(), self.gl.as_ref()) else { return };
+        let offscreen = self.vk_offscreen();
+        let Some(ctx) = self.ctx.as_mut() else { return };
         let (w, h) = (width.max(1), height.max(1));
-        g.surface.resize(&g.context, NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
+        match (self.gl.as_ref(), self.vk.as_ref()) {
+            (Some(g), _) => g.surface.resize(&g.context, NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap()),
+            (None, Some(v)) => {
+                // a screenshot run's picture keeps its size
+                if offscreen {
+                    return;
+                }
+                v.resize(width, height);
+            }
+            (None, None) => return,
+        }
         ctx.display_width = w as i32;
         ctx.display_height = h as i32;
         self.init_top();
@@ -1180,8 +1259,8 @@ impl App {
     /// `Minecraft.toggleFullscreen` (borderless here); the option follows.
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
-        if let Some(g) = self.gl.as_ref() {
-            g.window.set_fullscreen(if self.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
+        if let Some(window) = self.window() {
+            window.set_fullscreen(if self.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
         }
         if let Some(ctx) = self.ctx.as_mut() {
             ctx.options.fullscreen = self.fullscreen;
@@ -1204,6 +1283,9 @@ impl App {
             if let Some(g) = self.gl.as_ref() {
                 let interval = if vs { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
                 let _ = g.surface.set_swap_interval(&g.context, interval);
+            }
+            if let Some(v) = self.vk.as_ref() {
+                v.set_present(vs, self.uncapped);
             }
         }
         let (w, h, _, _) = self.scaled_size();
@@ -1788,8 +1870,8 @@ impl App {
         if !self.bg.enabled() {
             return bg_fps::Pace::Full;
         }
-        let Some(g) = self.gl.as_ref() else { return bg_fps::Pace::Full };
-        let pace = self.bg.pace(g.window.has_focus(), g.window.is_minimized().unwrap_or(false));
+        let Some(window) = self.window() else { return bg_fps::Pace::Full };
+        let pace = self.bg.pace(window.has_focus(), window.is_minimized().unwrap_or(false));
         // a scripted run's `shot:` step draws its frame
         if pace == bg_fps::Pace::Hidden && self.script_shot.is_some() {
             return bg_fps::Pace::Full;
@@ -1864,6 +1946,9 @@ impl App {
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
         gpu_timer::begin();
+        if let Some(v) = self.vk.as_ref() {
+            v.begin_frame();
+        }
         unsafe {
             gl::PushMatrix();
             gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -1982,11 +2067,16 @@ impl App {
             eprintln!("[screenshot] {text}");
             ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
         }
-        frame_log::count("#gpu_us", gpu_timer::end());
-        let g = self.gl.as_ref().unwrap();
+        // (the Vulkan renderer's timestamps come from its own queries; the GL timer finds no GL functions loaded then)
+        let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
+        frame_log::count("#gpu_us", gpu_us);
         let swap_at = std::time::Instant::now();
-        frame_log::span("swap", || {
-            let _ = g.surface.swap_buffers(&g.context);
+        frame_log::span("swap", || match (self.gl.as_ref(), self.vk.as_ref()) {
+            (Some(g), _) => {
+                let _ = g.surface.swap_buffers(&g.context);
+            }
+            (None, Some(v)) => v.end_frame(),
+            (None, None) => {}
         });
         // the GL call trace (feature gl-trace): the frame mark, right after the swap
         render_gl::trace_frame();
@@ -2599,45 +2689,23 @@ fn event_char(key: KeyCode, text: Option<&str>, ctrl: bool) -> char {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gl.is_some() {
+        if self.gl.is_some() || self.vk.is_some() {
             return;
         }
         let attrs = Window::default_attributes()
             .with_title("Minecraft 1.6.4")
             .with_active(!self.no_focus)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
-        let template = ConfigTemplateBuilder::new().with_depth_size(24).with_alpha_size(8);
-        let (window, config) = DisplayBuilder::new()
-            .with_window_attributes(Some(attrs))
-            // (LWJGL's `Display.create()` asks for no multisampling: the first config without any, as `PixelFormat()` gets; a driver that
-            // lists a multisampled one first would smooth the edges the original leaves hard)
-            .build(event_loop, template, |configs| {
-                use glutin::config::GlConfig as _;
-                configs.min_by_key(|c| c.num_samples()).expect("no OpenGL config")
-            })
-            .unwrap_or_else(|e| fatal(&format!("could not create the window: {e}")));
-        let window = window.unwrap_or_else(|| fatal("no window"));
-        let raw = window.window_handle().expect("window handle").as_raw();
-        let display = config.display();
-        let attributes = ContextAttributesBuilder::new()
-            .with_profile(GlProfile::Compatibility)
-            .with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1))))
-            .build(Some(raw));
-        let context = unsafe { display.create_context(&config, &attributes) }
-            .unwrap_or_else(|e| fatal(&format!("could not create an OpenGL 2.1 context: {e}")));
-        let surface_attrs = window.build_surface_attributes(Default::default()).expect("surface attributes");
-        let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }.expect("surface");
-        let context = context.make_current(&surface).expect("make current");
-        render_gl::load(|s| {
-            let c = CString::new(s).unwrap();
-            display.get_proc_address(&c) as *const _
-        });
-        Self::init_gl_state();
-        if std::env::var_os("MC_SCENE_FBO").is_some() {
-            // the oracle capture drew this scene offscreen (its window could not be that size): the same here, into a framebuffer object
-            bind_offscreen_framebuffer(self.size.0 as i32, self.size.1 as i32);
-        }
-        let size = window.inner_size();
+        // `renderer=vulkan` (the options file): the Vulkan renderer when this build and this machine have one, else the log says why and GL starts
+        let vk = self.create_vk(event_loop, &attrs);
+        let gl = if vk.is_some() { None } else { Some(self.create_gl(event_loop, attrs)) };
+        let size = match (gl.as_ref(), vk.as_ref()) {
+            (Some((window, _, _)), _) => window.inner_size(),
+            // (a screenshot run's picture has the size that was asked for, whatever the window got)
+            (None, Some(_)) if self.vk_offscreen() => winit::dpi::PhysicalSize::new(self.size.0, self.size.1),
+            (None, Some(v)) => v.window().inner_size(),
+            (None, None) => fatal("no renderer"),
+        };
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
         let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let _ = std::fs::create_dir_all(&self.game_dir);
@@ -2653,7 +2721,12 @@ impl ApplicationHandler for App {
         let lang = lang::Lang::load_many(&res.get_all("lang/en_US.lang"));
         self.vsync = options.vsync && !self.uncapped;
         let interval = if self.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
-        let _ = surface.set_swap_interval(&context, interval);
+        if let Some((_, surface, context)) = gl.as_ref() {
+            let _ = surface.set_swap_interval(context, interval);
+        }
+        if let Some(v) = vk.as_ref() {
+            v.set_present(self.vsync, self.uncapped);
+        }
         let language = options.language.clone();
         let special = special_sprites::SpecialSprites::load(&mut res);
         // `new PlayerStats(session, gameDir)`: the statistics files, checked against `achievement/map.txt`
@@ -2713,7 +2786,8 @@ impl ApplicationHandler for App {
         }
         let fullscreen = ctx.options.fullscreen;
         self.ctx = Some(ctx);
-        self.gl = Some(Gl { window, surface, context });
+        self.gl = gl.map(|(window, surface, context)| Gl { window, surface, context });
+        self.vk = vk;
         if fullscreen {
             self.fullscreen = false;
             self.toggle_fullscreen();
@@ -2843,8 +2917,8 @@ impl ApplicationHandler for App {
             self.frame(event_loop);
             return;
         }
-        if let Some(g) = self.gl.as_ref() {
-            g.window.request_redraw();
+        if let Some(window) = self.window() {
+            window.request_redraw();
         }
     }
 }
@@ -2936,6 +3010,7 @@ fn main() {
         },
         size: (width, height),
         gl: None,
+        vk: None,
         ctx: None,
         stack: Vec::new(),
         game: None,

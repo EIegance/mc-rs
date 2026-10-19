@@ -6,7 +6,8 @@
 //! one warning on stderr. The options are read once, at the first use (`init_from_args` at start-up).
 //!
 //! Keys (the defaults keep the vanilla look):
-//! - `renderer=gl`: the only renderer there is; anything else warns and falls back to `gl`.
+//! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
+//!   device that meets the baseline, else the client says why and starts `gl` ([`fall_back_to_gl`]). Anything else warns and means `gl`.
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -93,8 +94,10 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut o = GfxOptions::default();
     if let Some(v) = value("renderer") {
         let v = v.trim().to_ascii_lowercase();
-        if v == "gl" {
+        if v == "gl" || (v == "vulkan" && cfg!(feature = "vulkan")) {
             o.renderer = v;
+        } else if v == "vulkan" {
+            warnings.push("renderer 'vulkan' needs a build with the cargo feature vulkan, using gl".to_string());
         } else {
             warnings.push(format!("renderer '{v}' is not available, using gl"));
         }
@@ -161,7 +164,26 @@ fn install(o: GfxOptions) -> &'static GfxOptions {
 /// Reads the options once, at start-up, from the command line and the environment.
 pub fn init_from_args(args: &[String]) -> &'static GfxOptions {
     let path = path_from(args, std::env::var("MC_GRAPHICS").ok().as_deref());
+    let _ = SOURCE.set(path.clone());
     install(load(path.as_deref()))
+}
+
+/// The options file `init_from_args` read (for [`fall_back_to_gl`]).
+static SOURCE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+
+/// The Vulkan renderer could not start and the client runs on GL: the live values whose default follows the renderer (`rod_fix`) take
+/// the GL defaults, as if the file had said `renderer=gl` (an explicit key of the file or the environment still wins).
+pub fn fall_back_to_gl() {
+    let text = SOURCE.get().cloned().flatten().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    seed_live(&gl_fallback(&text, &|name| std::env::var(name).ok()));
+}
+
+/// The options of the file `text` with `renderer=gl` forced over everything (the environment `env` included).
+fn gl_fallback(text: &str, env: &dyn Fn(&str) -> Option<String>) -> GfxOptions {
+    let mut ignored = Vec::new();
+    let file = parse_file(text, &mut ignored);
+    let env = |name: &str| if name == "MC_GFX_RENDERER" { Some("gl".to_string()) } else { env(name) };
+    resolve(&file, &env, &mut ignored)
 }
 
 /// The options as read at start-up (the file named by `MC_GRAPHICS` if `init_from_args` was not called).
@@ -264,8 +286,17 @@ mod tests {
         assert!(o.particle_culling);
         assert_eq!(w.len(), 1);
         let (o, w) = options("renderer=vulkan", &[]);
-        assert_eq!(o.renderer, "gl");
-        assert!(w[0].contains("'vulkan'"), "{w:?}");
+        if cfg!(feature = "vulkan") {
+            // (a build with Vulkan takes the request; the device check happens when the window is made)
+            assert_eq!(o.renderer, "vulkan");
+            assert!(w.is_empty(), "{w:?}");
+            // and the Vulkan renderer's default of rod_fix follows
+            assert!(o.rod_fix);
+        } else {
+            assert_eq!(o.renderer, "gl");
+            assert!(w[0].contains("'vulkan'"), "{w:?}");
+            assert!(!o.rod_fix);
+        }
         let (o, w) = options("renderer=gl", &[("MC_GFX_RENDERER", "metal")]);
         assert_eq!(o.renderer, "gl");
         assert_eq!(w.len(), 1);
@@ -287,6 +318,26 @@ mod tests {
         // (the other keys leave it alone)
         assert!(!options("particle_culling=off", &[]).0.rod_fix);
         assert!(options("rod_fix=on\nparticle_culling=off", &[]).0.rod_fix);
+    }
+
+    #[test]
+    fn the_fallback_to_gl_gives_the_gl_defaults_but_keeps_explicit_keys() {
+        // `fall_back_to_gl` resolves the file again with `MC_GFX_RENDERER=gl`
+        let none = |_: &str| None;
+        let o = gl_fallback("renderer=vulkan", &none);
+        assert_eq!(o.renderer, "gl");
+        assert!(!o.rod_fix);
+        assert!(gl_fallback("renderer=vulkan\nrod_fix=on", &none).rod_fix, "an explicit key of the file stays");
+        // the other environment variables still count, and a renderer in the environment does not
+        let env = |name: &str| match name {
+            "MC_GFX_ROD_FIX" => Some("yes".to_string()),
+            "MC_GFX_RENDERER" => Some("vulkan".to_string()),
+            _ => None,
+        };
+        let o = gl_fallback("", &env);
+        assert!(o.rod_fix && o.renderer == "gl");
+        // without a file: the plain defaults
+        assert_eq!(gl_fallback("", &none), GfxOptions::default());
     }
 
     #[test]

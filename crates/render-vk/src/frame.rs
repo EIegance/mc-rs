@@ -1,0 +1,929 @@
+//! The frame loop of the Vulkan renderer (VK5): a window surface and swapchain (or one offscreen target for screenshot runs), frames in
+//! flight, present modes, resize / minimise, readback and GPU timestamps. The frame is cleared to the colour the GL stub last saw in
+//! `glClearColor` (the fog colour); the GL emulator of VK6 draws between `begin_frame` and `end_frame`.
+//!
+//! A frame: `begin_frame` waits for the slot's previous use, acquires a swapchain image (`Ok(false)`: nothing to draw, minimised or the
+//! surface is not ready: skip the frame), then `end_frame` records the clear, the layout transitions and the optional timestamps, submits
+//! and presents. `read_frame` (a screenshot) submits what the frame has so far, waits and copies it out.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use ash::vk;
+use gpu_allocator::vulkan::Allocation;
+use gpu_allocator::MemoryLocation;
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
+use crate::device::{Device, Target};
+use crate::error::{VkCtx, VkError};
+use crate::headless::Frame;
+use crate::instance::Instance;
+use crate::present::{self, PresentWant};
+
+/// The depth format of every pass (reverse-Z, cleared to 0: `docs/CLIENT_PERF_VULKAN.md` D3).
+pub const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
+/// The colour format of the offscreen target (the swapchain prefers it too).
+pub const OFFSCREEN_FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
+/// How long `begin_frame` waits for a swapchain image before the frame is skipped.
+const ACQUIRE_TIMEOUT_NS: u64 = 500_000_000;
+
+/// The clear colour, shared between the GL stub (`glClearColor`) and the renderer. Lock-free: the stub is called from the game thread
+/// only, but the type must be `Sync`.
+pub struct ClearColor {
+    bits: [AtomicU32; 4],
+}
+
+impl ClearColor {
+    pub fn new(c: [f32; 4]) -> ClearColor {
+        ClearColor { bits: c.map(|v| AtomicU32::new(v.to_bits())) }
+    }
+
+    pub fn set(&self, c: [f32; 4]) {
+        for (b, v) in self.bits.iter().zip(c) {
+            b.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn get(&self) -> [f32; 4] {
+        [0, 1, 2, 3].map(|i| f32::from_bits(self.bits[i].load(Ordering::Relaxed)))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RendererOptions {
+    /// Enable `VK_LAYER_KHRONOS_validation` and count its messages (`Renderer::validation_errors`).
+    pub validation: bool,
+    /// Write GPU timestamps round each frame (`MC_GPU_TIMER`; `take_gpu_us`).
+    pub gpu_timer: bool,
+    /// The present mode request (windowed only).
+    pub want: PresentWant,
+}
+
+/// What the renderer is running on, for the log line and the tests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RendererInfo {
+    pub device_name: String,
+    pub windowed: bool,
+    pub extent: (u32, u32),
+    pub format: vk::Format,
+    pub present_mode: Option<vk::PresentModeKHR>,
+    pub image_count: usize,
+    pub frames_in_flight: usize,
+}
+
+/// Counters of the loop (tests and the exit log line).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Frames that were submitted.
+    pub frames: u64,
+    /// Frames `begin_frame` skipped (minimised, surface not ready).
+    pub skipped: u64,
+    /// Swapchains created (the first one included).
+    pub swapchains: u32,
+}
+
+struct Slot {
+    pool: vk::CommandPool,
+    cmd: vk::CommandBuffer,
+    fence: vk::Fence,
+    acquire: vk::Semaphore,
+    depth: Target,
+    /// Timestamps were written by the last submission of this slot and not read yet.
+    query_pending: bool,
+}
+
+struct Swapchain {
+    handle: vk::SwapchainKHR,
+    images: Vec<vk::Image>,
+    views: Vec<vk::ImageView>,
+    /// One per image: signalled by the frame's submission, waited by the present.
+    finished: Vec<vk::Semaphore>,
+    mode: vk::PresentModeKHR,
+    transfer_src: bool,
+}
+
+struct Readback {
+    buffer: vk::Buffer,
+    alloc: Option<Allocation>,
+    size: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Idle,
+    /// An image is acquired (`waited`: a submission has consumed the acquire semaphore already).
+    Acquired { image: usize, waited: bool },
+}
+
+pub struct Renderer {
+    device: Arc<Device>,
+    surface_fn: Option<ash::khr::surface::Instance>,
+    surface: vk::SurfaceKHR,
+    swapchain: Option<Swapchain>,
+    /// The offscreen colour target (no window).
+    offscreen: Target,
+    slots: Vec<Slot>,
+    cur: usize,
+    state: State,
+    want: PresentWant,
+    window_size: (u32, u32),
+    /// The swapchain (or the offscreen target) must be made again before the next frame.
+    dirty: bool,
+    extent: vk::Extent2D,
+    format: vk::Format,
+    clear: Arc<ClearColor>,
+    readback: Readback,
+    readback_fence: vk::Fence,
+    query_pool: vk::QueryPool,
+    gpu_acc_us: u64,
+    coherent_atom: u64,
+    stats: Stats,
+}
+
+impl Renderer {
+    /// A renderer for a window: creates the instance with the window system's surface extensions, the surface, the device and the
+    /// swapchain. `size` is the window's inner size in pixels. A machine that cannot run the renderer gives `Err` (the caller logs it
+    /// and starts GL): no loader, no device, a device below the baseline (`Unsupported` names what lacks), no presentable queue.
+    pub fn new_windowed(
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        size: (u32, u32),
+        options: &RendererOptions,
+    ) -> Result<Renderer, VkError> {
+        let extensions = ash_window::enumerate_required_extensions(display).ctx("the window system's surface extensions")?;
+        let instance = Arc::new(Instance::new_with_extensions(options.validation, extensions)?);
+        if let Some(why) = present::fallback_reason(instance.caps()) {
+            return Err(VkError::Unsupported(why));
+        }
+        let surface = unsafe { ash_window::create_surface(instance.entry(), instance.raw(), display, window, None) }
+            .ctx("vkCreateSurfaceKHR")?;
+        let surface_fn = ash::khr::surface::Instance::new(instance.entry(), instance.raw());
+        let device = match Device::new(instance, Some((&surface_fn, surface))) {
+            Ok(d) => d,
+            Err(e) => {
+                unsafe { surface_fn.destroy_surface(surface, None) };
+                return Err(e);
+            }
+        };
+        // (on an error from here `Renderer::drop` destroys the surface and what exists)
+        let mut me = Renderer::empty(device, Some(surface_fn), surface, size, options);
+        me.init(options)?;
+        Ok(me)
+    }
+
+    /// A renderer without a window: one offscreen colour target of `width x height` (a screenshot run). Same errors as the windowed one.
+    pub fn new_offscreen(width: u32, height: u32, options: &RendererOptions) -> Result<Renderer, VkError> {
+        let instance = Arc::new(Instance::new(options.validation)?);
+        if let Some(why) = present::fallback_reason(instance.caps()) {
+            return Err(VkError::Unsupported(why));
+        }
+        let device = Device::new(instance, None)?;
+        let mut me = Renderer::empty(device, None, vk::SurfaceKHR::null(), (width, height), options);
+        me.init(options)?;
+        Ok(me)
+    }
+
+    fn empty(
+        device: Arc<Device>,
+        surface_fn: Option<ash::khr::surface::Instance>,
+        surface: vk::SurfaceKHR,
+        size: (u32, u32),
+        options: &RendererOptions,
+    ) -> Renderer {
+        let coherent_atom = device.instance().caps().limits.non_coherent_atom_size.max(1);
+        Renderer {
+            device,
+            surface_fn,
+            surface,
+            swapchain: None,
+            offscreen: Target::null(),
+            slots: Vec::new(),
+            cur: 0,
+            state: State::Idle,
+            want: options.want,
+            window_size: size,
+            dirty: true,
+            extent: vk::Extent2D { width: 0, height: 0 },
+            format: OFFSCREEN_FORMAT,
+            clear: Arc::new(ClearColor::new([0.0, 0.0, 0.0, 1.0])),
+            readback: Readback { buffer: vk::Buffer::null(), alloc: None, size: 0 },
+            readback_fence: vk::Fence::null(),
+            query_pool: vk::QueryPool::null(),
+            gpu_acc_us: 0,
+            coherent_atom,
+            stats: Stats::default(),
+        }
+    }
+
+    fn windowed(&self) -> bool {
+        self.surface_fn.is_some()
+    }
+
+    fn init(&mut self, options: &RendererOptions) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let n = present::frames_in_flight(self.windowed());
+        for _ in 0..n {
+            let pool = unsafe {
+                d.raw().create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(d.family())
+                        .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                    None,
+                )
+            }
+            .ctx("vkCreateCommandPool")?;
+            // (pushed at once so that `Drop` destroys the pool if a later call fails)
+            self.slots.push(Slot {
+                pool,
+                cmd: vk::CommandBuffer::null(),
+                fence: vk::Fence::null(),
+                acquire: vk::Semaphore::null(),
+                depth: Target::null(),
+                query_pending: false,
+            });
+            let slot = self.slots.last_mut().expect("just pushed");
+            slot.cmd = unsafe {
+                d.raw().allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+            }
+            .ctx("vkAllocateCommandBuffers")?[0];
+            slot.fence = unsafe {
+                d.raw().create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None)
+            }
+            .ctx("vkCreateFence")?;
+            slot.acquire = unsafe { d.raw().create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.ctx("vkCreateSemaphore")?;
+        }
+        self.readback_fence = unsafe { d.raw().create_fence(&vk::FenceCreateInfo::default(), None) }.ctx("vkCreateFence")?;
+        if options.gpu_timer && d.timestamp_valid_bits() > 0 {
+            self.query_pool = unsafe {
+                d.raw().create_query_pool(
+                    &vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2 * n as u32),
+                    None,
+                )
+            }
+            .ctx("vkCreateQueryPool")?;
+        }
+        self.rebuild()?;
+        if self.windowed() && self.swapchain.is_none() && self.extent.width > 0 {
+            return Err(VkError::Missing("a swapchain for the window"));
+        }
+        Ok(())
+    }
+
+    pub fn device(&self) -> &Arc<Device> {
+        &self.device
+    }
+
+    /// The clear colour handle for the GL stub.
+    pub fn clear_color(&self) -> Arc<ClearColor> {
+        self.clear.clone()
+    }
+
+    pub fn info(&self) -> RendererInfo {
+        RendererInfo {
+            device_name: self.device.instance().caps().device_name.clone(),
+            windowed: self.windowed(),
+            extent: (self.extent.width, self.extent.height),
+            format: self.format,
+            present_mode: self.swapchain.as_ref().map(|s| s.mode),
+            image_count: self.swapchain.as_ref().map_or(1, |s| s.images.len()),
+            frames_in_flight: self.slots.len(),
+        }
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    pub fn validation_enabled(&self) -> bool {
+        self.device.instance().validation_enabled()
+    }
+
+    pub fn validation_errors(&self) -> u32 {
+        self.device.instance().validation_errors()
+    }
+
+    pub fn validation_warnings(&self) -> u32 {
+        self.device.instance().validation_warnings()
+    }
+
+    pub fn validation_messages(&self) -> Vec<String> {
+        self.device.instance().validation_messages()
+    }
+
+    /// The window's size changed (the pixel size; 0 x 0 while minimised). The swapchain is made again before the next frame.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if self.window_size != (width, height) {
+            self.window_size = (width, height);
+            self.dirty = true;
+        }
+    }
+
+    /// Changes the present mode request (vsync option, `--uncapped-fps`); the swapchain is made again before the next frame.
+    pub fn set_present(&mut self, want: PresentWant) {
+        if self.want != want {
+            self.want = want;
+            self.dirty = true;
+        }
+    }
+
+    pub fn present_want(&self) -> PresentWant {
+        self.want
+    }
+
+    /// The GPU time of the frames that finished since the last call, in microseconds (0 without `gpu_timer`).
+    pub fn take_gpu_us(&mut self) -> u64 {
+        std::mem::take(&mut self.gpu_acc_us)
+    }
+
+    /// Makes the swapchain (or the offscreen target) and the depth targets for the current size and request. A zero-sized window leaves
+    /// no swapchain (`dirty` stays set: the next frame asks the surface again).
+    fn rebuild(&mut self) -> Result<(), VkError> {
+        let d = self.device.clone();
+        unsafe { d.raw().device_wait_idle() }.ctx("vkDeviceWaitIdle")?;
+        if self.windowed() {
+            self.rebuild_swapchain()?;
+        } else {
+            d.destroy_target(&mut self.offscreen);
+            let extent = vk::Extent2D { width: self.window_size.0.max(1), height: self.window_size.1.max(1) };
+            self.offscreen = d.create_target(
+                extent,
+                OFFSCREEN_FORMAT,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+                vk::ImageAspectFlags::COLOR,
+                "offscreen color",
+            )?;
+            self.extent = extent;
+            self.format = OFFSCREEN_FORMAT;
+            self.rebuild_depth()?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn rebuild_depth(&mut self) -> Result<(), VkError> {
+        let d = self.device.clone();
+        for slot in &mut self.slots {
+            d.destroy_target(&mut slot.depth);
+            slot.depth = d.create_target(
+                self.extent,
+                DEPTH_FORMAT,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                vk::ImageAspectFlags::DEPTH,
+                "depth",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn destroy_swapchain_images(&mut self) {
+        let d = self.device.clone();
+        if let Some(sc) = self.swapchain.as_mut() {
+            unsafe {
+                for v in sc.views.drain(..) {
+                    d.raw().destroy_image_view(v, None);
+                }
+                for s in sc.finished.drain(..) {
+                    d.raw().destroy_semaphore(s, None);
+                }
+            }
+            sc.images.clear();
+        }
+    }
+
+    fn rebuild_swapchain(&mut self) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let (Some(surface_fn), Some(sc_fn)) = (self.surface_fn.clone(), d.swapchain()) else {
+            return Err(VkError::Missing("the swapchain extension"));
+        };
+        let pd = d.instance().physical_device();
+        let caps = unsafe { surface_fn.get_physical_device_surface_capabilities(pd, self.surface) }
+            .ctx("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+        let extent = present::choose_extent(caps.current_extent, caps.min_image_extent, caps.max_image_extent, self.window_size);
+        // the acquire semaphores are replaced: one may be signalled by an acquire whose frame was dropped
+        for slot in &mut self.slots {
+            unsafe { d.raw().destroy_semaphore(slot.acquire, None) };
+            slot.acquire = unsafe { d.raw().create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }.ctx("vkCreateSemaphore")?;
+        }
+        if extent.width == 0 || extent.height == 0 {
+            // minimised: no swapchain until the window has a size again
+            self.destroy_swapchain_images();
+            if let Some(sc) = self.swapchain.take() {
+                unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
+            }
+            self.extent = extent;
+            self.dirty = true;
+            return Ok(());
+        }
+        let formats = unsafe { surface_fn.get_physical_device_surface_formats(pd, self.surface) }
+            .ctx("vkGetPhysicalDeviceSurfaceFormatsKHR")?;
+        let format = present::choose_surface_format(&formats)
+            .ok_or_else(|| VkError::Unsupported("the window surface has no B8G8R8A8 / R8G8B8A8 UNORM format".into()))?;
+        let modes = unsafe { surface_fn.get_physical_device_surface_present_modes(pd, self.surface) }
+            .ctx("vkGetPhysicalDeviceSurfacePresentModesKHR")?;
+        let mode = present::choose_present_mode(self.want, &modes);
+        let count = present::choose_image_count(caps.min_image_count, caps.max_image_count, mode);
+        let transfer_src = caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+        let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        if transfer_src {
+            usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
+        let old = self.swapchain.as_ref().map_or(vk::SwapchainKHR::null(), |s| s.handle);
+        let info = vk::SwapchainCreateInfoKHR::default()
+            .surface(self.surface)
+            .min_image_count(count)
+            .image_format(format.format)
+            .image_color_space(format.color_space)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(usage)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(present::choose_composite_alpha(caps.supported_composite_alpha))
+            .present_mode(mode)
+            .clipped(true)
+            .old_swapchain(old);
+        let handle = unsafe { sc_fn.create_swapchain(&info, None) }.ctx("vkCreateSwapchainKHR")?;
+        self.destroy_swapchain_images();
+        if old != vk::SwapchainKHR::null() {
+            unsafe { sc_fn.destroy_swapchain(old, None) };
+        }
+        self.swapchain = None;
+        let images = unsafe { sc_fn.get_swapchain_images(handle) }.ctx("vkGetSwapchainImagesKHR");
+        let images = match images {
+            Ok(i) => i,
+            Err(e) => {
+                unsafe { sc_fn.destroy_swapchain(handle, None) };
+                return Err(e);
+            }
+        };
+        let mut sc = Swapchain { handle, images, views: Vec::new(), finished: Vec::new(), mode, transfer_src };
+        for &image in &sc.images {
+            let view = unsafe {
+                d.raw().create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(format.format)
+                        .subresource_range(
+                            vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1),
+                        ),
+                    None,
+                )
+            };
+            let sem = unsafe { d.raw().create_semaphore(&vk::SemaphoreCreateInfo::default(), None) };
+            match (view, sem) {
+                (Ok(v), Ok(s)) => {
+                    sc.views.push(v);
+                    sc.finished.push(s);
+                }
+                (v, s) => {
+                    unsafe {
+                        if let Ok(v) = v {
+                            d.raw().destroy_image_view(v, None);
+                        }
+                        if let Ok(s) = s {
+                            d.raw().destroy_semaphore(s, None);
+                        }
+                    }
+                    self.swapchain = Some(sc);
+                    return Err(VkError::Vk("creating the swapchain image views", vk::Result::ERROR_INITIALIZATION_FAILED));
+                }
+            }
+        }
+        self.swapchain = Some(sc);
+        self.extent = extent;
+        self.format = format.format;
+        self.stats.swapchains += 1;
+        self.rebuild_depth()?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Starts a frame. `Ok(false)`: nothing can be drawn this time (the window is minimised, or the surface gave no image in time): the
+    /// caller skips the frame's drawing and does not call `end_frame` (calling it is harmless).
+    pub fn begin_frame(&mut self) -> Result<bool, VkError> {
+        if self.state != State::Idle {
+            return Ok(true);
+        }
+        let d = self.device.clone();
+        let slot = self.cur;
+        unsafe { d.raw().wait_for_fences(&[self.slots[slot].fence], true, u64::MAX) }.ctx("vkWaitForFences")?;
+        self.collect_timestamps(slot)?;
+        if !self.windowed() {
+            if self.dirty {
+                self.rebuild()?;
+            }
+            self.state = State::Acquired { image: 0, waited: true };
+            return Ok(true);
+        }
+        for attempt in 0..2 {
+            if self.dirty || self.swapchain.is_none() {
+                self.rebuild()?;
+            }
+            let Some(sc) = self.swapchain.as_ref() else {
+                self.stats.skipped += 1;
+                return Ok(false);
+            };
+            let Some(sc_fn) = d.swapchain() else { return Err(VkError::Missing("the swapchain extension")) };
+            let acquired = unsafe { sc_fn.acquire_next_image(sc.handle, ACQUIRE_TIMEOUT_NS, self.slots[slot].acquire, vk::Fence::null()) };
+            match acquired {
+                Ok((image, suboptimal)) => {
+                    if suboptimal {
+                        // drawn this frame, made again for the next
+                        self.dirty = true;
+                    }
+                    self.state = State::Acquired { image: image as usize, waited: false };
+                    return Ok(true);
+                }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => self.dirty = true,
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                    self.stats.skipped += 1;
+                    return Ok(false);
+                }
+                Err(e) => return Err(VkError::Vk("vkAcquireNextImageKHR", e)),
+            }
+        }
+        self.stats.skipped += 1;
+        Ok(false)
+    }
+
+    /// Finishes the frame: clears it, submits and presents. A no-op when `begin_frame` gave no frame.
+    pub fn end_frame(&mut self) -> Result<(), VkError> {
+        let State::Acquired { image, .. } = self.state else { return Ok(()) };
+        self.submit(image, false)?;
+        self.state = State::Idle;
+        self.cur = (self.cur + 1) % self.slots.len();
+        self.stats.frames += 1;
+        if self.windowed() {
+            self.present(image)?;
+        }
+        Ok(())
+    }
+
+    fn present(&mut self, image: usize) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let (Some(sc), Some(sc_fn)) = (self.swapchain.as_ref(), d.swapchain()) else { return Ok(()) };
+        let waits = [sc.finished[image]];
+        let swapchains = [sc.handle];
+        let indices = [image as u32];
+        let info = vk::PresentInfoKHR::default().wait_semaphores(&waits).swapchains(&swapchains).image_indices(&indices);
+        match unsafe { sc_fn.queue_present(d.queue(), &info) } {
+            Ok(false) => Ok(()),
+            // suboptimal or out of date: made again before the next frame
+            Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                self.dirty = true;
+                Ok(())
+            }
+            Err(e) => Err(VkError::Vk("vkQueuePresentKHR", e)),
+        }
+    }
+
+    fn collect_timestamps(&mut self, slot: usize) -> Result<(), VkError> {
+        if self.query_pool == vk::QueryPool::null() || !self.slots[slot].query_pending {
+            return Ok(());
+        }
+        let d = &self.device;
+        let mut data = [0u64; 2];
+        let r = unsafe {
+            d.raw().get_query_pool_results(self.query_pool, 2 * slot as u32, &mut data, vk::QueryResultFlags::TYPE_64)
+        };
+        self.slots[slot].query_pending = false;
+        match r {
+            Ok(()) => {
+                self.gpu_acc_us += present::timestamp_us(data[0], data[1], d.timestamp_period_ns(), d.timestamp_valid_bits());
+                Ok(())
+            }
+            // (the fence is signalled, so the result is there; NOT_READY would be a driver quirk, the frame's time is dropped)
+            Err(vk::Result::NOT_READY) => Ok(()),
+            Err(e) => Err(VkError::Vk("vkGetQueryPoolResults", e)),
+        }
+    }
+
+    fn color(&self, image: usize) -> (vk::Image, vk::ImageView) {
+        match &self.swapchain {
+            Some(sc) => (sc.images[image], sc.views[image]),
+            None => (self.offscreen.image, self.offscreen.view),
+        }
+    }
+
+    /// Records and submits the frame so far for swapchain image `image`: the barriers in, the clear pass, then either the copy into the
+    /// readback buffer (`readback`: waits for it) or the transition to the present layout and the frame's fence.
+    fn submit(&mut self, image: usize, readback: bool) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let slot = self.cur;
+        let (cmd, depth_image, depth_view) = {
+            let s = &self.slots[slot];
+            (s.cmd, s.depth.image, s.depth.view)
+        };
+        let (color_image, color_view) = self.color(image);
+        let windowed = self.windowed();
+        let extent = self.extent;
+        let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
+        let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
+        let clear = self.clear.get();
+        let color_range =
+            vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let depth_range = color_range.aspect_mask(vk::ImageAspectFlags::DEPTH);
+        if readback {
+            self.ensure_readback()?;
+        }
+        unsafe {
+            let raw = d.raw();
+            raw.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).ctx("vkResetCommandBuffer")?;
+            raw.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .ctx("vkBeginCommandBuffer")?;
+            if timestamps {
+                raw.cmd_reset_query_pool(cmd, self.query_pool, 2 * slot as u32, 2);
+                raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.query_pool, 2 * slot as u32);
+            }
+            let to_color = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(color_image)
+                .subresource_range(color_range);
+            // (the source stage matches the acquire semaphore's wait stage; TRANSFER: an earlier readback of this image)
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_color],
+            );
+            let to_depth = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .dst_access_mask(
+                    vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(depth_image)
+                .subresource_range(depth_range);
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_depth],
+            );
+            let color_att = [vk::RenderingAttachmentInfo::default()
+                .image_view(color_view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: clear } })];
+            let depth_att = vk::RenderingAttachmentInfo::default()
+                .image_view(depth_view)
+                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                // reverse-Z: cleared to 0, nearer is larger
+                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+            let rendering = vk::RenderingInfo::default()
+                .render_area(full)
+                .layer_count(1)
+                .color_attachments(&color_att)
+                .depth_attachment(&depth_att);
+            d.cmd_begin_rendering(cmd, &rendering);
+            d.cmd_end_rendering(cmd);
+
+            if readback {
+                let to_src = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(color_image)
+                    .subresource_range(color_range);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_src],
+                );
+                let region = vk::BufferImageCopy::default()
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1),
+                    )
+                    .image_extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 });
+                raw.cmd_copy_image_to_buffer(
+                    cmd,
+                    color_image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    self.readback.buffer,
+                    &[region],
+                );
+                let to_host = vk::BufferMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .buffer(self.readback.buffer)
+                    .size(vk::WHOLE_SIZE);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[to_host],
+                    &[],
+                );
+            } else if windowed {
+                let to_present = vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(color_image)
+                    .subresource_range(color_range);
+                raw.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[to_present],
+                );
+            }
+            if timestamps {
+                raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.query_pool, 2 * slot as u32 + 1);
+            }
+            raw.end_command_buffer(cmd).ctx("vkEndCommandBuffer")?;
+
+            // the first submission of a windowed frame waits for the image; the final one signals the present's semaphore
+            let wait_acquire = windowed && matches!(self.state, State::Acquired { waited: false, .. });
+            let wait = [self.slots[slot].acquire];
+            let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+            let cmds = [cmd];
+            let signal = match &self.swapchain {
+                Some(sc) if !readback => [sc.finished[image]],
+                _ => [vk::Semaphore::null()],
+            };
+            let mut submit = vk::SubmitInfo::default().command_buffers(&cmds);
+            if wait_acquire {
+                submit = submit.wait_semaphores(&wait).wait_dst_stage_mask(&stages);
+            }
+            if windowed && !readback {
+                submit = submit.signal_semaphores(&signal);
+            }
+            let fence = if readback { self.readback_fence } else { self.slots[slot].fence };
+            raw.reset_fences(&[fence]).ctx("vkResetFences")?;
+            raw.queue_submit(d.queue(), &[submit], fence).ctx("vkQueueSubmit")?;
+            if wait_acquire {
+                self.state = State::Acquired { image, waited: true };
+            }
+            if readback {
+                raw.wait_for_fences(&[fence], true, u64::MAX).ctx("vkWaitForFences")?;
+            }
+        }
+        if timestamps {
+            self.slots[slot].query_pending = true;
+        }
+        Ok(())
+    }
+
+    fn ensure_readback(&mut self) -> Result<(), VkError> {
+        let size = u64::from(self.extent.width) * u64::from(self.extent.height) * 4;
+        if self.readback.buffer != vk::Buffer::null() && self.readback.size == size {
+            return Ok(());
+        }
+        let d = self.device.clone();
+        self.destroy_readback();
+        let buffer = unsafe {
+            d.raw().create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST), None)
+        }
+        .ctx("vkCreateBuffer")?;
+        let req = unsafe { d.raw().get_buffer_memory_requirements(buffer) };
+        let alloc = match d.allocate("readback", req, MemoryLocation::GpuToCpu, true) {
+            Ok(a) => a,
+            Err(e) => {
+                unsafe { d.raw().destroy_buffer(buffer, None) };
+                return Err(e);
+            }
+        };
+        if let Err(e) = unsafe { d.raw().bind_buffer_memory(buffer, alloc.memory(), alloc.offset()) } {
+            unsafe { d.raw().destroy_buffer(buffer, None) };
+            d.free(alloc);
+            return Err(VkError::Vk("vkBindBufferMemory", e));
+        }
+        self.readback = Readback { buffer, alloc: Some(alloc), size };
+        Ok(())
+    }
+
+    fn destroy_readback(&mut self) {
+        if self.readback.buffer != vk::Buffer::null() {
+            unsafe { self.device.raw().destroy_buffer(self.readback.buffer, None) };
+            self.readback.buffer = vk::Buffer::null();
+        }
+        if let Some(a) = self.readback.alloc.take() {
+            self.device.free(a);
+        }
+        self.readback.size = 0;
+    }
+
+    /// The frame so far, read back (a screenshot): RGBA, row 0 at the top. Needs a frame in progress (between `begin_frame` and
+    /// `end_frame`). The frame continues afterwards; `end_frame` presents it as usual. A window whose surface cannot be copied from
+    /// (no `TRANSFER_SRC` usage) is `Err(Missing)`.
+    pub fn read_frame(&mut self) -> Result<Frame, VkError> {
+        let State::Acquired { image, .. } = self.state else { return Err(VkError::Missing("a frame in progress to read")) };
+        if self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
+            return Err(VkError::Missing("copies from the window's swapchain images"));
+        }
+        self.submit(image, true)?;
+        let alloc = self.readback.alloc.as_ref().ok_or_else(|| VkError::Alloc("no readback buffer".into()))?;
+        if !alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            let off = alloc.offset() / self.coherent_atom * self.coherent_atom;
+            let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(off).size(vk::WHOLE_SIZE);
+            unsafe { self.device.raw().invalidate_mapped_memory_ranges(&[range]) }.ctx("vkInvalidateMappedMemoryRanges")?;
+        }
+        let len = (self.extent.width * self.extent.height * 4) as usize;
+        let mut rgba = alloc
+            .mapped_slice()
+            .ok_or_else(|| VkError::Alloc("the readback buffer is not mapped".into()))?
+            .get(..len)
+            .ok_or_else(|| VkError::Alloc("the readback buffer is too small".into()))?
+            .to_vec();
+        if self.format == vk::Format::B8G8R8A8_UNORM {
+            present::bgra_to_rgba(&mut rgba);
+        }
+        Ok(Frame { width: self.extent.width, height: self.extent.height, rgba })
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let d = self.device.clone();
+        unsafe {
+            let _ = d.raw().device_wait_idle();
+        }
+        self.destroy_readback();
+        unsafe {
+            if self.readback_fence != vk::Fence::null() {
+                d.raw().destroy_fence(self.readback_fence, None);
+            }
+            if self.query_pool != vk::QueryPool::null() {
+                d.raw().destroy_query_pool(self.query_pool, None);
+            }
+        }
+        self.destroy_swapchain_images();
+        if let (Some(sc), Some(sc_fn)) = (self.swapchain.take(), d.swapchain()) {
+            unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
+        }
+        d.destroy_target(&mut self.offscreen);
+        for slot in &mut self.slots {
+            d.destroy_target(&mut slot.depth);
+            unsafe {
+                if slot.acquire != vk::Semaphore::null() {
+                    d.raw().destroy_semaphore(slot.acquire, None);
+                }
+                if slot.fence != vk::Fence::null() {
+                    d.raw().destroy_fence(slot.fence, None);
+                }
+                // (frees the command buffer with it)
+                d.raw().destroy_command_pool(slot.pool, None);
+            }
+        }
+        if let Some(surface_fn) = self.surface_fn.take() {
+            unsafe { surface_fn.destroy_surface(self.surface, None) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clear_color_round_trips_exactly() {
+        let c = ClearColor::new([0.0, 0.25, 0.5, 1.0]);
+        assert_eq!(c.get(), [0.0, 0.25, 0.5, 1.0]);
+        c.set([0.7529412, 0.84705883, 1.0, 0.0]);
+        assert_eq!(c.get(), [0.7529412, 0.84705883, 1.0, 0.0]);
+        // (each channel on its own: a swapped index would show)
+        c.set([1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(c.get(), [1.0, 2.0, 3.0, 4.0]);
+    }
+}

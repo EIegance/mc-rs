@@ -306,6 +306,23 @@ impl eframe::App for App {
                     .on_hover_text("Not vanilla, but you cannot see it: entities and chests, signs and skulls that lie wholly behind terrain the frame draws are not drawn, which saves frame time with many mobs underground. Every frame is pixel-identical to rendering without it (--occlusion-culling on|off, MC_OCCLUSION_CULLING). Takes effect at the next start.");
                 ui.separator();
                 ui.label("Graphics (Rust client)");
+                ui.horizontal(|ui| {
+                    ui.label("Renderer");
+                    let before = self.settings.graphics.renderer.clone();
+                    egui::ComboBox::from_id_salt("graphics_renderer")
+                        .selected_text(if before == "vulkan" { "Vulkan" } else { "OpenGL (vanilla)" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.settings.graphics.renderer, "gl".to_string(), "OpenGL (vanilla)");
+                            ui.selectable_value(&mut self.settings.graphics.renderer, "vulkan".to_string(), "Vulkan");
+                        })
+                        .response
+                        .on_hover_text("Not vanilla. OpenGL is the original-exact renderer. Vulkan is the performance track's renderer: in this version it only opens a window that clears and presents (the game runs behind it, nothing is drawn yet). It needs a client build with Vulkan and a graphics card that supports Vulkan 1.2; otherwise the client says why in its log and starts OpenGL. Written to rust-graphics.txt (renderer=gl|vulkan). Takes effect at the next start.");
+                    let after = self.settings.graphics.renderer.clone();
+                    if after != before && self.settings.graphics.rod_fix == game::rod_fix_default(&before) {
+                        // (the fishing-line fix defaults per renderer: it follows the choice unless it was set on purpose)
+                        self.settings.graphics.rod_fix = game::rod_fix_default(&after);
+                    }
+                });
                 ui.checkbox(&mut self.settings.graphics.particle_culling, "Particle frustum culling")
                     .on_hover_text("Not vanilla, but you cannot see it: particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles (smoke, explosions, block chips). Written to rust-graphics.txt (particle_culling=on|off). Takes effect at the next start.");
                 ui.checkbox(&mut self.settings.graphics.rod_fix, "Fishing line from the rod's tip")
