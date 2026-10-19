@@ -445,3 +445,109 @@ fn a_texture_write_between_two_parts_is_seen_by_the_later_part_only() {
 fn register_mesh_empty(e: &Emu) -> u32 {
     e.entity_register(Vec::new(), render_vk::entities::Leaves { normal: [0.0; 3], uv: [0.0; 2] })
 }
+
+/// The modelview as `glGetFloatv` gives it.
+fn modelview(e: &Emu) -> [f32; 16] {
+    let mut m = [0f32; 16];
+    unsafe { e.GetFloatv(gl::MODELVIEW_MATRIX, m.as_mut_ptr()) };
+    m
+}
+
+#[test]
+fn a_native_matrix_region_gives_the_picture_and_the_matrix_of_the_gl_calls() {
+    use render_vk::entities::mstack::PartMatrices;
+    let Some(rig) = Rig::new(96, 96) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let quads = part_quads();
+    let mesh = register_mesh(e, &quads);
+    // the model code around a part: an entity matrix (GL calls), then a model-level region with nested pushes, rotations, a translate and its
+    // inverse (not exactly the identity in f32) and several parts, as `Quadruped.render` / `ModelPart.render` do
+    let entity = || unsafe {
+        e.Translatef(0.3, -0.7, 0.1);
+        e.Rotatef(33.0, 0.2, 1.0, 0.0);
+        e.Scalef(0.9, 0.9, 0.9);
+    };
+    let (x, y, z) = (0.37f32, 0.11, -0.29);
+    let emulated = || unsafe {
+        e.PushMatrix();
+        entity();
+        for i in 0..4 {
+            let f = i as f32;
+            e.PushMatrix();
+            e.Translatef(-5.0 + f * 3.0, 3.0, f * 0.25);
+            e.Rotatef(15.0 + f * 40.0, 0.0, 0.0, 1.0);
+            e.Rotatef(5.0 * f, 0.0, 1.0, 0.0);
+            e.Color4f(1.0 - 0.2 * f, 0.7, 0.9, 1.0);
+            e.entity_draw(mesh, 6);
+            e.PopMatrix();
+            e.Translatef(x * f, y, z);
+            e.Color4f(0.5, 0.5 + 0.1 * f, 1.0, 1.0);
+            e.entity_draw(mesh, 6);
+            e.Translatef(-x * f, -y, -z);
+        }
+        let left = modelview(e);
+        e.PopMatrix();
+        left
+    };
+    let native = || unsafe {
+        e.PushMatrix();
+        entity();
+        let mut m = PartMatrices::new();
+        m.enter(e.entity_region_begin(6).expect("a region on the modelview"));
+        for i in 0..4 {
+            let f = i as f32;
+            m.push();
+            m.translate(-5.0 + f * 3.0, 3.0, f * 0.25);
+            m.rotate(15.0 + f * 40.0, 0.0, 0.0, 1.0);
+            m.rotate(5.0 * f, 0.0, 1.0, 0.0);
+            e.Color4f(1.0 - 0.2 * f, 0.7, 0.9, 1.0);
+            e.entity_draw_at(mesh, 6, m.top());
+            m.pop();
+            m.translate(x * f, y, z);
+            e.Color4f(0.5, 0.5 + 0.1 * f, 1.0, 1.0);
+            e.entity_draw_at(mesh, 6, m.top());
+            m.translate(-x * f, -y, -z);
+        }
+        if let Some(back) = m.leave() {
+            e.entity_region_end(6, &back);
+        }
+        let left = modelview(e);
+        e.PopMatrix();
+        left
+    };
+    // the emulator's own matrices (the N1 path), then the native stack's
+    let left_emulated = emulated();
+    let first = rig.read();
+    unsafe { e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT) };
+    let left_native = native();
+    let second = rig.read();
+    let lit = first.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 800, "the scene must show the parts ({lit} pixels)");
+    assert_eq!(max_diff(&first, &second), (0, 0), "the native matrices give the emulator's picture bit for bit");
+    // what the region left in the emulator is what the GL calls left (translate and back is not the identity)
+    let bits = |m: &[f32; 16]| m.map(f32::to_bits);
+    assert_eq!(bits(&left_native), bits(&left_emulated));
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
+    let Some(rig) = Rig::new(32, 32) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    assert!(e.entity_region_begin(6).is_some());
+    unsafe { e.MatrixMode(gl::PROJECTION) };
+    assert!(e.entity_region_begin(6).is_none(), "the calls would change the projection");
+    unsafe {
+        e.MatrixMode(gl::MODELVIEW);
+        e.NewList(31, gl::COMPILE);
+    }
+    assert!(e.entity_region_begin(6).is_none(), "inside a display list the calls are recorded, not run");
+    unsafe { e.EndList() };
+    assert!(e.entity_region_begin(6).is_some());
+    rig.end();
+    rig.finish();
+}

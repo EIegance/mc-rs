@@ -70,8 +70,9 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | NP3 | Not-ported batch: damage matrix (23 sites; golem vs mob class) | M | Sonnet | landed 48e9295d: 4 fixed (lightning on crystal, thorns on own shooter, wither damage arms), 16 D, 3 left; golems vs 14 mob kinds identical with no change |
 | SPB / SP1-SP3 | Server perf: Linux probe; tracker clones; loaded-chunk cache; pathfinder chunk window | S-M | Haiku / Sonnet | SP1 landed 31f2aac5 (gain to measure with SPB); SPB running; SP2, SP3 next |
 | NP2b | Skeleton item pickup bypasses mob_set_equipment (silent divergence found by NP2, mobs.rs:2338) | S | Sonnet | todo |
-| N1b | Native part-matrix stack for entities (~7.6k GL matrix/state calls per frame left in the emulator) | M | Sonnet | todo (Vulkan) |
+| N1b | Native part-matrix stack for entities (~7.6k GL matrix/state calls per frame left in the emulator) | M | Sonnet | done e84cf34b, landing: only 2-4 % (an emulated matrix call is ~13 ns); real cost = per-entity texture batches |
 | NP3b | Idle wither in a 5x5 chamber wanders to the other side in the port at tick 162, not in the original (NP3 lead; see np3-damage-matrix note) | S-M | Sonnet | todo |
+| N1c | Entities: per-instance texture index (M1 bindless / descriptor indexing) + one indirect draw per batch (N1b: batch recording ~250 cycles/part is the cost; zoo2 1.02 ms vs GL 0.66) | M | Sonnet | next (Vulkan) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

@@ -9,6 +9,8 @@
 use mc_core::math_helper::{cos, sin};
 use render_gl::gl;
 
+use crate::entity_sink::mx;
+
 /// `180.0F / (float)Math.PI`.
 pub const DEG: f32 = 180.0f32 / std::f32::consts::PI;
 const PI: f32 = std::f32::consts::PI;
@@ -283,46 +285,54 @@ impl Part {
             }
             return;
         }
+        // (N1b: the matrix calls of the part and its children are the sink's, from one read of the modelview)
+        let _region = mx::region();
+        self.render_in(scale);
+    }
+
+    /// `ModelPart.render` below the region `render` opened (the children are drawn by this too).
+    fn render_in(&self, scale: f32) {
+        if !self.visible {
+            return;
+        }
         let [tx, ty, tz] = self.translate;
         let translated = tx != 0.0 || ty != 0.0 || tz != 0.0;
-        unsafe {
-            // (a zero translation is the identity: the original always issues it)
-            if translated {
-                gl::Translatef(tx, ty, tz);
+        // (a zero translation is the identity: the original always issues it)
+        if translated {
+            mx::translate(tx, ty, tz);
+        }
+        if self.rotation_x != 0.0 || self.rotation_y != 0.0 || self.rotation_z != 0.0 {
+            mx::push();
+            mx::translate(self.x * scale, self.y * scale, self.z * scale);
+            if self.rotation_z != 0.0 {
+                mx::rotate(self.rotation_z * DEG, 0.0, 0.0, 1.0);
             }
-            if self.rotation_x != 0.0 || self.rotation_y != 0.0 || self.rotation_z != 0.0 {
-                gl::PushMatrix();
-                gl::Translatef(self.x * scale, self.y * scale, self.z * scale);
-                if self.rotation_z != 0.0 {
-                    gl::Rotatef(self.rotation_z * DEG, 0.0, 0.0, 1.0);
-                }
-                if self.rotation_y != 0.0 {
-                    gl::Rotatef(self.rotation_y * DEG, 0.0, 1.0, 0.0);
-                }
-                if self.rotation_x != 0.0 {
-                    gl::Rotatef(self.rotation_x * DEG, 1.0, 0.0, 0.0);
-                }
-                self.call_list(scale);
-                for c in &self.children {
-                    c.render(scale);
-                }
-                gl::PopMatrix();
-            } else if self.x == 0.0 && self.y == 0.0 && self.z == 0.0 {
-                self.call_list(scale);
-                for c in &self.children {
-                    c.render(scale);
-                }
-            } else {
-                gl::Translatef(self.x * scale, self.y * scale, self.z * scale);
-                self.call_list(scale);
-                for c in &self.children {
-                    c.render(scale);
-                }
-                gl::Translatef(-self.x * scale, -self.y * scale, -self.z * scale);
+            if self.rotation_y != 0.0 {
+                mx::rotate(self.rotation_y * DEG, 0.0, 1.0, 0.0);
             }
-            if translated {
-                gl::Translatef(-tx, -ty, -tz);
+            if self.rotation_x != 0.0 {
+                mx::rotate(self.rotation_x * DEG, 1.0, 0.0, 0.0);
             }
+            self.call_list(scale);
+            for c in &self.children {
+                c.render_in(scale);
+            }
+            mx::pop();
+        } else if self.x == 0.0 && self.y == 0.0 && self.z == 0.0 {
+            self.call_list(scale);
+            for c in &self.children {
+                c.render_in(scale);
+            }
+        } else {
+            mx::translate(self.x * scale, self.y * scale, self.z * scale);
+            self.call_list(scale);
+            for c in &self.children {
+                c.render_in(scale);
+            }
+            mx::translate(-self.x * scale, -self.y * scale, -self.z * scale);
+        }
+        if translated {
+            mx::translate(-tx, -ty, -tz);
         }
     }
 
@@ -336,21 +346,20 @@ impl Part {
             self.leave_current_state();
             return;
         }
-        unsafe {
-            gl::PushMatrix();
-            gl::Translatef(self.x * scale, self.y * scale, self.z * scale);
-            if self.rotation_y != 0.0 {
-                gl::Rotatef(self.rotation_y * DEG, 0.0, 1.0, 0.0);
-            }
-            if self.rotation_x != 0.0 {
-                gl::Rotatef(self.rotation_x * DEG, 1.0, 0.0, 0.0);
-            }
-            if self.rotation_z != 0.0 {
-                gl::Rotatef(self.rotation_z * DEG, 0.0, 0.0, 1.0);
-            }
-            self.call_list(scale);
-            gl::PopMatrix();
+        let _region = mx::region();
+        mx::push();
+        mx::translate(self.x * scale, self.y * scale, self.z * scale);
+        if self.rotation_y != 0.0 {
+            mx::rotate(self.rotation_y * DEG, 0.0, 1.0, 0.0);
         }
+        if self.rotation_x != 0.0 {
+            mx::rotate(self.rotation_x * DEG, 1.0, 0.0, 0.0);
+        }
+        if self.rotation_z != 0.0 {
+            mx::rotate(self.rotation_z * DEG, 0.0, 0.0, 1.0);
+        }
+        self.call_list(scale);
+        mx::pop();
     }
 
     /// `ModelPart.transform(scale)`: only the pivot and rotation (held items, helmets).
@@ -548,31 +557,31 @@ impl Quadruped {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
-        unsafe {
-            if a.baby {
-                let s = 2.0f32;
-                gl::PushMatrix();
-                gl::Translatef(0.0, self.baby_head_height_offset * scale, self.baby_head_offset * scale);
-                self.head.render(scale);
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(1.0 / s, 1.0 / s, 1.0 / s);
-                gl::Translatef(0.0, 24.0 * scale, 0.0);
-                self.body.render(scale);
-                self.back_right.render(scale);
-                self.back_left.render(scale);
-                self.front_right.render(scale);
-                self.front_left.render(scale);
-                gl::PopMatrix();
-            } else {
-                self.head.render(scale);
-                self.body.render(scale);
-                self.back_right.render(scale);
-                self.back_left.render(scale);
-                self.front_right.render(scale);
-                self.front_left.render(scale);
-            }
+        if a.baby {
+            let s = 2.0f32;
+            mx::push();
+            mx::translate(0.0, self.baby_head_height_offset * scale, self.baby_head_offset * scale);
+            self.head.render(scale);
+            mx::pop();
+            mx::push();
+            mx::scale(1.0 / s, 1.0 / s, 1.0 / s);
+            mx::translate(0.0, 24.0 * scale, 0.0);
+            self.body.render(scale);
+            self.back_right.render(scale);
+            self.back_left.render(scale);
+            self.front_right.render(scale);
+            self.front_left.render(scale);
+            mx::pop();
+        } else {
+            self.head.render(scale);
+            self.body.render(scale);
+            self.back_right.render(scale);
+            self.back_left.render(scale);
+            self.front_right.render(scale);
+            self.front_left.render(scale);
         }
     }
 }
@@ -636,35 +645,35 @@ impl Chicken {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
-        unsafe {
-            if a.baby {
-                let s = 2.0f32;
-                gl::PushMatrix();
-                gl::Translatef(0.0, 5.0 * scale, 2.0 * scale);
-                self.head.render(scale);
-                self.beak.render(scale);
-                self.waddle.render(scale);
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(1.0 / s, 1.0 / s, 1.0 / s);
-                gl::Translatef(0.0, 24.0 * scale, 0.0);
-                self.body.render(scale);
-                self.right_leg.render(scale);
-                self.left_leg.render(scale);
-                self.right_wing.render(scale);
-                self.left_wing.render(scale);
-                gl::PopMatrix();
-            } else {
-                self.head.render(scale);
-                self.beak.render(scale);
-                self.waddle.render(scale);
-                self.body.render(scale);
-                self.right_leg.render(scale);
-                self.left_leg.render(scale);
-                self.right_wing.render(scale);
-                self.left_wing.render(scale);
-            }
+        if a.baby {
+            let s = 2.0f32;
+            mx::push();
+            mx::translate(0.0, 5.0 * scale, 2.0 * scale);
+            self.head.render(scale);
+            self.beak.render(scale);
+            self.waddle.render(scale);
+            mx::pop();
+            mx::push();
+            mx::scale(1.0 / s, 1.0 / s, 1.0 / s);
+            mx::translate(0.0, 24.0 * scale, 0.0);
+            self.body.render(scale);
+            self.right_leg.render(scale);
+            self.left_leg.render(scale);
+            self.right_wing.render(scale);
+            self.left_wing.render(scale);
+            mx::pop();
+        } else {
+            self.head.render(scale);
+            self.beak.render(scale);
+            self.waddle.render(scale);
+            self.body.render(scale);
+            self.right_leg.render(scale);
+            self.left_leg.render(scale);
+            self.right_wing.render(scale);
+            self.left_wing.render(scale);
         }
     }
 }
@@ -960,34 +969,34 @@ impl Humanoid {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
-        unsafe {
-            if a.baby {
-                let s = 2.0f32;
-                gl::PushMatrix();
-                gl::Scalef(1.5 / s, 1.5 / s, 1.5 / s);
-                gl::Translatef(0.0, 16.0 * scale, 0.0);
-                self.head.render(scale);
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(1.0 / s, 1.0 / s, 1.0 / s);
-                gl::Translatef(0.0, 24.0 * scale, 0.0);
-                self.body.render(scale);
-                self.right_arm.render(scale);
-                self.left_arm.render(scale);
-                self.right_leg.render(scale);
-                self.left_leg.render(scale);
-                self.hat.render(scale);
-                gl::PopMatrix();
-            } else {
-                self.head.render(scale);
-                self.body.render(scale);
-                self.right_arm.render(scale);
-                self.left_arm.render(scale);
-                self.right_leg.render(scale);
-                self.left_leg.render(scale);
-                self.hat.render(scale);
-            }
+        if a.baby {
+            let s = 2.0f32;
+            mx::push();
+            mx::scale(1.5 / s, 1.5 / s, 1.5 / s);
+            mx::translate(0.0, 16.0 * scale, 0.0);
+            self.head.render(scale);
+            mx::pop();
+            mx::push();
+            mx::scale(1.0 / s, 1.0 / s, 1.0 / s);
+            mx::translate(0.0, 24.0 * scale, 0.0);
+            self.body.render(scale);
+            self.right_arm.render(scale);
+            self.left_arm.render(scale);
+            self.right_leg.render(scale);
+            self.left_leg.render(scale);
+            self.hat.render(scale);
+            mx::pop();
+        } else {
+            self.head.render(scale);
+            self.body.render(scale);
+            self.right_arm.render(scale);
+            self.left_arm.render(scale);
+            self.right_leg.render(scale);
+            self.left_leg.render(scale);
+            self.hat.render(scale);
         }
     }
 }
@@ -1028,6 +1037,8 @@ impl Creeper {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.head.rotation_y = a.yaw / DEG;
         self.head.rotation_x = a.pitch / DEG;
         self.right_back.rotation_x = cos(a.walk * 0.6662) * 1.4 * a.speed;
@@ -1079,6 +1090,8 @@ impl Spider {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.head.rotation_y = a.yaw / DEG;
         self.head.rotation_x = a.pitch / DEG;
         let var8 = (std::f64::consts::PI / 4.0) as f32;
@@ -1155,6 +1168,8 @@ impl Slime {
     }
 
     pub fn render(&mut self, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.body.render(scale);
         if let Some((a, b, c)) = &self.eyes {
             a.render(scale);
@@ -1195,6 +1210,8 @@ impl Squid {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         for t in self.tentacles.iter_mut() {
             t.rotation_x = a.bob;
         }
@@ -1249,6 +1266,8 @@ impl Bat {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         let (rw, lw) = self.body.children.split_at_mut(1);
         let (rw, lw) = (&mut rw[0], &mut lw[0]);
         if a.roosting {

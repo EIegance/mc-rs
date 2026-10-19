@@ -8,7 +8,7 @@
 use crate::entity_model::{Anim, Humanoid, HumanoidKind, Part, DEG};
 use mc_core::math_helper::{cos, sin};
 use mc_jvm::JavaRandom;
-use render_gl::gl;
+use crate::entity_sink::mx;
 
 const PI: f32 = std::f32::consts::PI;
 const T64X32: (i32, i32) = (64, 32);
@@ -83,6 +83,8 @@ impl Villager {
 
     /// `VillagerModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
         self.head.render(scale);
         self.body.render(scale);
@@ -192,6 +194,8 @@ impl IronGolem {
 
     /// `IronGolemModel.render` (`prepare` has run).
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.prepare(a);
         self.setup(a);
         self.head.render(scale);
@@ -261,6 +265,8 @@ impl SnowGolem {
 
     /// `SnowGolemModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
         self.top.render(scale);
         self.bottom.render(scale);
@@ -315,16 +321,15 @@ impl Ghast {
 
     /// `GhastModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        let _region = mx::region();
         self.setup(a);
-        unsafe {
-            gl::PushMatrix();
-            gl::Translatef(0.0, 0.6, 0.0);
-        }
+        mx::push();
+        mx::translate(0.0, 0.6, 0.0);
         self.body.render(scale);
         for t in &self.tentacles {
             t.render(scale);
         }
-        unsafe { gl::PopMatrix() };
+        mx::pop();
     }
 }
 
@@ -376,6 +381,8 @@ impl MagmaCube {
 
     /// `MagmaCubeModel.render` (`prepare` first, as `LivingEntityRenderer` calls it).
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.prepare(a);
         self.body.render(scale);
         for s in &self.slices {
@@ -446,6 +453,8 @@ impl Wither {
 
     /// `WitherModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.prepare(a.wither_heads);
         self.setup(a);
         for s in &self.skulls {
@@ -507,6 +516,8 @@ impl Blaze {
 
     /// `BlazeModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
         self.head.render(scale);
         for r in &self.rods {
@@ -586,6 +597,8 @@ impl Witch {
 
     /// `VillagerModel.render` (through `WitchModel.setupAnimation`).
     pub fn render(&mut self, a: &Anim, item_in_hand: bool, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a, item_in_hand);
         let v = &self.villager;
         v.head.render(scale);
@@ -657,6 +670,8 @@ impl Silverfish {
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        // (N1b: the matrix calls here and in the parts are one native region)
+        let _region = mx::region();
         self.setup(a);
         for b in &self.body {
             b.render(scale);
@@ -819,22 +834,19 @@ impl Ocelot {
 
     /// `OcelotModel.render` (a kitten draws a smaller head and body).
     pub fn render(&mut self, a: &Anim, scale: f32) {
+        let _region = mx::region();
         self.prepare(a.sneaking, a.sprinting, a.sitting);
         self.setup(a);
         if a.baby {
             let var8 = 2.0f32;
-            unsafe {
-                gl::PushMatrix();
-                gl::Scalef(1.5 / var8, 1.5 / var8, 1.5 / var8);
-                gl::Translatef(0.0, 10.0 * scale, 4.0 * scale);
-            }
+            mx::push();
+            mx::scale(1.5 / var8, 1.5 / var8, 1.5 / var8);
+            mx::translate(0.0, 10.0 * scale, 4.0 * scale);
             self.head.render(scale);
-            unsafe {
-                gl::PopMatrix();
-                gl::PushMatrix();
-                gl::Scalef(1.0 / var8, 1.0 / var8, 1.0 / var8);
-                gl::Translatef(0.0, 24.0 * scale, 0.0);
-            }
+            mx::pop();
+            mx::push();
+            mx::scale(1.0 / var8, 1.0 / var8, 1.0 / var8);
+            mx::translate(0.0, 24.0 * scale, 0.0);
             self.body.render(scale);
             self.back_left_leg.render(scale);
             self.back_right_leg.render(scale);
@@ -842,7 +854,7 @@ impl Ocelot {
             self.front_right_leg.render(scale);
             self.upper_tail.render(scale);
             self.lower_tail.render(scale);
-            unsafe { gl::PopMatrix() };
+            mx::pop();
         } else {
             self.head.render(scale);
             self.body.render(scale);
