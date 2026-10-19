@@ -61,6 +61,8 @@ pub struct TerrainStats {
     /// The draw list of the last frame (VK10).
     pub frame: DrawStats,
     pub uploaded_bytes: u64,
+    /// The size of the indirect command buffers (all frame slots).
+    pub indirect_bytes: u64,
     /// Totals since the start.
     pub total_uploaded_bytes: u64,
     pub total_draws: u64,
@@ -73,7 +75,7 @@ impl TerrainStats {
         let f = &self.frame;
         [
             format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions),
-            format!("VK draws: {} calls, {} commands, {} passes", f.calls, f.commands, self.passes),
+            format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
         ]
     }
@@ -101,6 +103,8 @@ pub struct DrawStats {
     /// Indirect commands (or plain draws) and draw calls (`vkCmdDrawIndexed*`).
     pub commands: u32,
     pub calls: u32,
+    /// Microseconds the CPU spent recording the frame's terrain passes (uniforms, binds, the draw lists, the draw commands).
+    pub record_us: u32,
 }
 
 impl DrawStats {
@@ -117,6 +121,7 @@ impl DrawStats {
         self.quads_drawn += o.quads_drawn;
         self.commands += o.commands;
         self.calls += o.calls;
+        self.record_us += o.record_us;
     }
 }
 
@@ -243,6 +248,8 @@ struct Inner {
     recording: bool,
     opts: DrawOptions,
     scratch: Scratch,
+    /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
+    log: bool,
     pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
@@ -397,6 +404,7 @@ impl Inner {
             recording: false,
             opts: DrawOptions::from_env(),
             scratch: Scratch::default(),
+            log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
             pipelines: HashMap::new(),
             set_layout: vk::DescriptorSetLayout::null(),
             pipeline_layout: vk::PipelineLayout::null(),
@@ -465,6 +473,7 @@ impl Inner {
 
     fn stats(&self) -> TerrainStats {
         let mut s = self.stats;
+        s.indirect_bytes = self.slots.iter().map(|r| r.ring.bytes()).sum();
         s.sections = self.book.section_count();
         s.regions = self.book.region_count();
         s.live_vertices = 0;
@@ -650,6 +659,9 @@ impl Inner {
     }
 
     fn end_frame(&mut self) {
+        if self.log && self.submitted.is_multiple_of(100) {
+            eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
+        }
         self.stats.total_draws += u64::from(self.stats.draws);
         self.passes.clear();
         self.drawn = 0;
@@ -975,6 +987,7 @@ impl Inner {
         if !ready {
             return Ok(());
         }
+        let started = Instant::now();
         self.ensure_slot(target.slot)?;
         let dev = self.dev.clone();
         let d = dev.raw();
@@ -1022,6 +1035,7 @@ impl Inner {
             total.add(&r?);
         }
         self.slots[slot].ring.flush(&dev);
+        total.record_us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
         // (a frame read back mid-frame records twice: the figures are the last recording's; in the emulator's frame the passes add up)
         if from == 0 {
             self.stats.frame = total;
@@ -1091,6 +1105,7 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
     let mut run_region: Option<(RegionKey, vk::Buffer)> = None;
     let mut bound = vk::Buffer::null();
     let mut hint = 0usize;
+    let mut arena_of: Option<(RegionKey, vk::Buffer)> = None;
     for &handle in handles {
         let Some(slot) = handle.checked_sub(1) else { continue };
         if !env.waiting.is_empty() && env.waiting.contains(&(slot, layer)) {
@@ -1098,7 +1113,15 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
         }
         let Some(rec) = env.book.section(slot) else { continue };
         let Some(Place { first, count }) = rec.places[layer] else { continue };
-        let Some(arena) = env.phys.get(&(rec.region, layer)) else { continue };
+        // (the list runs through a region's sections mostly one after another: its arena is looked up once for them)
+        let buffer = match arena_of {
+            Some((region, buffer)) if region == rec.region => buffer,
+            _ => {
+                let Some(arena) = env.phys.get(&(rec.region, layer)) else { continue };
+                arena_of = Some((rec.region, arena.buf.buffer));
+                arena.buf.buffer
+            }
+        };
         if count / 4 > env.index_quads {
             continue;
         }
@@ -1114,7 +1137,6 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, handles: &[u32], ring: &mut
             let origin = [f64::from(rec.key.0.wrapping_mul(16)) - cam.0, f64::from(rec.key.1.wrapping_mul(16)) - cam.1, f64::from(rec.key.2.wrapping_mul(16)) - cam.2];
             draw::section_eye(e, origin)
         });
-        let buffer = arena.buf.buffer;
         if grouped {
             let n = scratch.active;
             let at = if scratch.groups.get(hint).is_some_and(|g| hint < n && g.region == rec.region) {

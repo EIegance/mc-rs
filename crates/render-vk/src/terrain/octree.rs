@@ -324,8 +324,9 @@ mod tests {
         let mut s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], ..LayerShape::default() };
         for a in 0..3 {
             let (lo, hi) = if nominal {
-                let lo = rng.int(0, 15 * 1024);
-                (lo, rng.int(lo, 16 * 1024))
+                // (up to the slack the tree accepts: a section whose geometry fills its cell's slack decides where the node boxes must end)
+                let lo = rng.int(-921, 15 * 1024);
+                (lo, rng.int(lo, 17_306))
             } else {
                 // some stick out of the cell, beyond what the tree accepts
                 let lo = rng.int(-6 * 1024, 15 * 1024);
@@ -405,6 +406,31 @@ mod tests {
         let mut cull = PassCull::new(Frustum::new(&perspective(120.0, 1.0, 0.05, 4096.0), &look(0.0, 0.0)), (64.0, 128.0, 700.0));
         assert!(cull.section_visible((3, 7, 3), &s));
         assert_eq!(cull.stats.regions_out, 0);
+    }
+
+    /// The clip matrix of an orthographic box (w = 1): `lo..hi` per axis.
+    fn ortho(lo: [f64; 3], hi: [f64; 3]) -> Frustum {
+        let mut m = [0f64; 16];
+        for a in 0..3 {
+            m[a * 5] = 2.0 / (hi[a] - lo[a]);
+            m[12 + a] = -(hi[a] + lo[a]) / (hi[a] - lo[a]);
+        }
+        m[15] = 1.0;
+        Frustum::from_clip(&m)
+    }
+
+    #[test]
+    fn the_node_boxes_are_grown_so_that_a_section_in_the_slack_is_not_lost() {
+        // the view starts at x = 0; the section (0, 0, 0) has its geometry in x -0.9 .. -0.5: outside by more than the margin
+        let f = ortho([0.0, -100.0, -100.0], [500.0, 100.0, 100.0]);
+        let mut s = LayerShape { bucket_quads: [0, 0, 0, 0, 0, 0, 1], bounds_min: [-921, 0, 0], bounds_max: [-512, 4096, 4096], ..LayerShape::default() };
+        assert!(fits(&s));
+        let mut tree = PassCull::new(f.clone(), (0.0, 0.0, 0.0));
+        assert!(!brute_force_visible(&f, (0.0, 0.0, 0.0), (0, 0, 0), &s));
+        assert!(!tree.section_visible((0, 0, 0), &s));
+        // and one that reaches into the view is seen, by the same cell
+        s.bounds_max[0] = 2048;
+        assert!(PassCull::new(f, (0.0, 0.0, 0.0)).section_visible((0, 0, 0), &s));
     }
 
     #[test]

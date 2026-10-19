@@ -166,6 +166,11 @@ impl Ring {
         Ok((buffer, at))
     }
 
+    /// The size of the buffers held.
+    pub fn bytes(&self) -> u64 {
+        self.chunks.iter().map(|c| c.size).sum()
+    }
+
     /// Makes the written commands visible to the device (memory that is not coherent).
     pub fn flush(&self, dev: &Device) {
         for c in &self.chunks {

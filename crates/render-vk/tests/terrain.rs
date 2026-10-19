@@ -603,6 +603,14 @@ fn many_commands_fill_more_than_one_ring_buffer_and_the_next_frame_reuses_them()
         assert_eq!(st.calls, 14, "one call per region");
     }
     assert_eq!(t.stats().draws, 14);
+    // the ring starts over each frame: many more frames do not make it grow
+    let first = t.stats().indirect_bytes;
+    assert!(first >= 14_000 * 20, "{first}");
+    for _ in 0..12 {
+        frame(&mut r, &t, vec![(params(0, (8.0, 8.0, 200.0), NO_FOG, [WHITE; 256]), handles.clone())]);
+    }
+    let later = t.stats().indirect_bytes;
+    assert!(later <= first * 2, "the ring grew from {first} to {later} bytes in 12 more frames");
     finish(r, t, "ring");
 }
 
@@ -628,4 +636,20 @@ fn the_translucent_pass_keeps_the_games_order_across_regions() {
     // blue (nearest) over green over red: 0.5 blue + 0.25 green + 0.125 red
     assert!(near(results[0], [32, 64, 128], 6), "{:?}", results[0]);
     finish(r, t, "translucent order");
+}
+
+#[test]
+fn a_bucketed_translucent_layer_is_never_skipped_for_facing_away() {
+    let Some((mut r, t)) = setup() else { return };
+    // a layer 1 made the way layer 0 is (by facing): the translucent pass has no face culling, so a quad seen from behind is drawn
+    let back = layer_of(0, axis_quad(2, [4.0, 12.0, 4.0, 12.0, 0.0, 0.0], 8.0, RED_UV, [255, 255, 255, 200]));
+    let h = t.upload_section((0, 0, 0), 0, [None, back]);
+    t.set_draw_options(DrawOptions::default());
+    // the camera behind the +Z quad (z -30), looking at it
+    let cam = (8.0, 8.0, -30.0);
+    let f = frame(&mut r, &t, vec![(pass_params(1, false, cam, look(std::f32::consts::PI, 0.0)), vec![h[1]])]);
+    assert!(f.pixel(W / 2, H / 2)[0] > 100, "{:?}", f.pixel(W / 2, H / 2));
+    let st = t.stats().frame;
+    assert_eq!((st.buckets_skipped, st.quads_drawn), (0, 1), "{st:?}");
+    finish(r, t, "translucent backs");
 }
