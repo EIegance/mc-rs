@@ -45,6 +45,10 @@ pub struct Totals {
     pub mesh_uploads: u64,
     /// Recorded commands replayed by `glCallList(s)` (they are GL calls the game did not make one by one).
     pub list_ops: u64,
+    /// Native passes recorded inside the frame (VK7b: the terrain, the particles) and the CPU time they took: they are not emulator work,
+    /// listed so a frame's total can be told from the emulator's share.
+    pub native_passes: u64,
+    pub native_ns: u64,
 }
 
 pub struct Profile {
@@ -154,6 +158,13 @@ impl Profile {
             t.mesh_uploads,
             t.list_ops as f64 / n,
         );
+        if t.native_passes > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   native passes outside the emulator: {:.1}/frame, {:.3} ms/frame\n",
+                t.native_passes as f64 / n,
+                t.native_ns as f64 / 1e6 / n
+            ));
+        }
         s.push_str("[emu-profile]   subsystem        ms/frame   calls/frame  draws/frame  vertices/frame\n");
         for (tag, name) in TAG_NAMES.iter().enumerate() {
             let c = self.by_tag[tag];

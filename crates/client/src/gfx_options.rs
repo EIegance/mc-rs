@@ -8,6 +8,9 @@
 //! Keys (the defaults keep the vanilla look):
 //! - `renderer=gl|vulkan`: `gl` (default) is the vanilla-exact renderer; `vulkan` needs a build with the cargo feature `vulkan` and a
 //!   device that meets the baseline, else the client says why and starts `gl` ([`fall_back_to_gl`]). Anything else warns and means `gl`.
+//! - `terrain_path=native|emulated` (VK7b, `renderer=vulkan` only): `native` (default) draws the terrain with `render-vk`'s own pass at the
+//!   terrain passes' places in the frame; `emulated` keeps the display lists through the GL emulator (debug / comparison).
+//! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -34,13 +37,37 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 7] = ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point"];
+const KNOWN_KEYS: [&str; 9] =
+    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path"];
+
+/// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawPath {
+    /// `render-vk`'s own pass, recorded among the emulated passes.
+    Native,
+    /// The GL calls of the vanilla code through the emulator.
+    Emulated,
+}
+
+impl DrawPath {
+    pub fn parse(v: &str) -> Option<DrawPath> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "native" => Some(DrawPath::Native),
+            "emulated" => Some(DrawPath::Emulated),
+            _ => None,
+        }
+    }
+}
 
 /// The parsed options, as read at start-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GfxOptions {
     /// `renderer`: always `gl` for now.
     pub renderer: String,
+    /// `terrain_path` (VK7b; only the Vulkan renderer reads it).
+    pub terrain_path: DrawPath,
+    /// `particle_path` (VK7b; only the Vulkan renderer reads it).
+    pub particle_path: DrawPath,
     /// `particle_culling`.
     pub particle_culling: bool,
     /// `rod_fix` (the default follows `renderer`).
@@ -63,6 +90,8 @@ impl Default for GfxOptions {
     fn default() -> Self {
         Self {
             renderer: "gl".into(),
+            terrain_path: DrawPath::Native,
+            particle_path: DrawPath::Native,
             particle_culling: true,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
@@ -133,6 +162,14 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             warnings.push("renderer 'vulkan' needs a build with the cargo feature vulkan, using gl".to_string());
         } else {
             warnings.push(format!("renderer '{v}' is not available, using gl"));
+        }
+    }
+    for (key, slot) in [("terrain_path", &mut o.terrain_path), ("particle_path", &mut o.particle_path)] {
+        if let Some(v) = value(key) {
+            match DrawPath::parse(&v) {
+                Some(p) => *slot = p,
+                None => warnings.push(format!("{key} '{v}' is not native or emulated, using native")),
+            }
         }
     }
     if let Some(v) = value("particle_culling") {
@@ -612,6 +649,21 @@ mod tests {
         let (o, w) = options("renderer=gl", &[("MC_GFX_RENDERER", "metal")]);
         assert_eq!(o.renderer, "gl");
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn the_vulkan_paths_default_to_native_and_follow_the_keys() {
+        let (o, w) = options("", &[]);
+        assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
+        assert!(w.is_empty());
+        let (o, w) = options("terrain_path=emulated\nparticle_path = Native", &[]);
+        assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Emulated, DrawPath::Native));
+        assert!(w.is_empty(), "{w:?}");
+        // the environment wins; a bad value warns once and keeps native
+        let (o, w) = options("terrain_path=emulated", &[("MC_GFX_TERRAIN_PATH", "native"), ("MC_GFX_PARTICLE_PATH", "both")]);
+        assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("particle_path"), "{w:?}");
     }
 
     #[test]

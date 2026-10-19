@@ -6,6 +6,11 @@
 //! the arenas (growing or creating them), updates the atlas and the lightmap and makes the index buffer big enough; `record_draws` draws
 //! every queued pass with one `vkCmdDrawIndexed` per section (`first_instance` = the section's table slot, which the vertex shader turns
 //! into the section's origin). Frees are deferred by the frames in flight.
+//!
+//! Two ways to draw. As the frame's [`WorldPass`] (no emulator: tests, the VK9 frame) the renderer calls `record_transfers` and then
+//! `record_draws` once with every queued pass. Inside the GL emulator's frame (VK7b, [`Terrain::draw_pass_in_frame`]) each pass is
+//! recorded where the game draws it, among the emulated passes: the first pass of the frame also records the transfers into the frame's
+//! `upload_cmd` (which runs before the draws), the later ones only draw. A section uploaded after that first pass waits for the next frame.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -70,6 +75,8 @@ struct AtlasState {
     regions: Vec<AtlasRegion>,
     /// The image has been uploaded once, so it is in `SHADER_READ_ONLY_OPTIMAL`.
     ready: bool,
+    /// Counts the images made (a new stitch of another size makes a new image).
+    generation: u64,
 }
 
 struct AtlasRegion {
@@ -105,6 +112,7 @@ struct Inner {
     phys: HashMap<(RegionKey, usize), PhysArena>,
     pending: Vec<Pending>,
     atlas: Option<AtlasState>,
+    atlas_generation: u64,
     lightmap: Target,
     light_pixels: [u32; 256],
     light_uploaded: Option<[u32; 256]>,
@@ -117,6 +125,12 @@ struct Inner {
     max_quads: u32,
     slots: Vec<SlotRes>,
     passes: Vec<QueuedPass>,
+    /// The passes of `passes` already recorded into the emulator's frame (`draw_pass_in_frame`).
+    drawn: usize,
+    /// The transfers of this frame are recorded (`draw_pass_in_frame` does them once, at the first pass).
+    transferred: bool,
+    /// `record_transfers` is running: what it retires is still read by the frame being recorded (see `retire`).
+    recording: bool,
     pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
@@ -130,6 +144,18 @@ struct Inner {
     started: Instant,
     stats: TerrainStats,
     warned: bool,
+}
+
+/// The newest tag released when a frame begins with `submitted` frames behind it: the begin has waited for the fence of the frame that used
+/// its slot, `frames_in_flight` frames before it (counting from 1: frame `submitted + 1`), so frames up to `submitted + 1 - F` are done.
+fn release_threshold(submitted: u64, frames_in_flight: usize) -> u64 {
+    (submitted + 1).saturating_sub(frames_in_flight as u64)
+}
+
+/// The tag of a free made when `submitted` frames were submitted: the frames up to that one may still read the thing, and when it is made
+/// while the next frame is being recorded (`recording`) that frame reads it too.
+fn retire_tag(submitted: u64, recording: bool) -> u64 {
+    submitted + u64::from(recording)
 }
 
 /// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only.
@@ -183,6 +209,23 @@ impl Terrain {
         self.lock().queue_pass(params, draws);
     }
 
+    /// Draws a pass now, inside the GL emulator's frame at `nf` (VK7b): queues it, records the frame's transfers if this is the first pass
+    /// of the frame, then the pass' draws into `nf.cmd`, which must be inside the rendering scope. The caller binds its own state again.
+    pub fn draw_pass_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, draws: &[u32]) {
+        let mut g = self.lock();
+        g.queue_pass(params, draws);
+        if let Err(e) = g.record_pass_in_frame(nf) {
+            eprintln!("[render-vk] terrain: the pass could not be recorded: {e}");
+        }
+    }
+
+    /// The atlas image's view and a number that changes when the image is replaced; None until the atlas has been uploaded (the view is in
+    /// `SHADER_READ_ONLY_OPTIMAL` whenever a frame draws, see `record_transfers`). The particle pass samples the same pixels.
+    pub fn atlas_view(&self) -> Option<(vk::ImageView, u64)> {
+        let g = self.lock();
+        g.atlas.as_ref().filter(|a| a.ready).map(|a| (a.target.view, a.generation))
+    }
+
     pub fn stats(&self) -> TerrainStats {
         self.lock().stats()
     }
@@ -215,6 +258,7 @@ impl Inner {
             phys: HashMap::new(),
             pending: Vec::new(),
             atlas: None,
+            atlas_generation: 0,
             lightmap: Target::null(),
             light_pixels: [0; 256],
             light_uploaded: None,
@@ -226,6 +270,9 @@ impl Inner {
             max_quads: 0,
             slots: Vec::new(),
             passes: Vec::new(),
+            drawn: 0,
+            transferred: false,
+            recording: false,
             pipelines: HashMap::new(),
             set_layout: vk::DescriptorSetLayout::null(),
             pipeline_layout: vk::PipelineLayout::null(),
@@ -308,7 +355,9 @@ impl Inner {
     }
 
     fn retire(&mut self, r: Retired) {
-        let tag = self.tag();
+        // (a buffer retired while the frame is being recorded is read by that frame too, the one after the `submitted` ones: it goes when
+        // that frame is done, one later than a free made between two frames)
+        let tag = retire_tag(self.tag(), self.recording);
         self.retired.push_back((tag, r));
     }
 
@@ -411,7 +460,8 @@ impl Inner {
         if let Some(old) = self.atlas.take() {
             self.retire(Retired::Target(old.target));
         }
-        self.atlas = Some(AtlasState { target, extent: (width, height), full: Some(rgba), regions: Vec::new(), ready: false });
+        self.atlas_generation += 1;
+        self.atlas = Some(AtlasState { target, extent: (width, height), full: Some(rgba), regions: Vec::new(), ready: false, generation: self.atlas_generation });
     }
 
     fn atlas_region(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
@@ -447,8 +497,7 @@ impl Inner {
     fn begin_frame(&mut self, submitted: u64, frames_in_flight: usize) {
         self.submitted = submitted;
         self.frames_in_flight = frames_in_flight.max(1);
-        // frames up to this one are done: a free made when `c` frames were submitted is safe from `c - 1 + F` on
-        let threshold = (submitted + 1).saturating_sub(self.frames_in_flight as u64);
+        let threshold = release_threshold(submitted, self.frames_in_flight);
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
                 if let Some(p) = self.phys.remove(&(region, l)) {
@@ -469,12 +518,29 @@ impl Inner {
             }
         }
         self.stats.uploaded_bytes = 0;
+        // (a frame that began but never ended, a minimised window: nothing of it was submitted)
+        self.passes.clear();
+        self.drawn = 0;
+        self.transferred = false;
     }
 
     fn end_frame(&mut self) {
         self.stats.total_draws += u64::from(self.stats.draws);
         self.passes.clear();
+        self.drawn = 0;
+        self.transferred = false;
         self.submitted += 1;
+    }
+
+    /// One pass inside the emulator's frame: the transfers once per frame, then the passes queued since the last call.
+    fn record_pass_in_frame(&mut self, nf: &crate::emu::NativeFrame<'_>) -> Result<(), VkError> {
+        if !self.transferred {
+            self.record_transfers(nf.upload_cmd, nf.target.slot)?;
+            self.transferred = true;
+        }
+        let from = self.drawn;
+        self.drawn = self.passes.len();
+        self.record_range(nf.cmd, &nf.target, from)
     }
 
     fn ensure_slot(&mut self, slot: usize) -> Result<(), VkError> {
@@ -534,6 +600,13 @@ impl Inner {
     }
 
     fn record_transfers(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
+        self.recording = true;
+        let r = self.record_transfers_inner(cmd, slot);
+        self.recording = false;
+        r
+    }
+
+    fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.ensure_slot(slot)?;
         let dev = self.dev.clone();
         let d = dev.raw();
@@ -765,7 +838,12 @@ impl Inner {
     }
 
     fn record_draws(&mut self, cmd: vk::CommandBuffer, target: &PassTarget) -> Result<(), VkError> {
-        if self.passes.is_empty() {
+        self.record_range(cmd, target, 0)
+    }
+
+    /// Draws the queued passes from index `from` on.
+    fn record_range(&mut self, cmd: vk::CommandBuffer, target: &PassTarget, from: usize) -> Result<(), VkError> {
+        if self.passes.len() <= from {
             return Ok(());
         }
         let ready = self.atlas.as_ref().is_some_and(|a| a.ready) && self.light_ready;
@@ -779,7 +857,7 @@ impl Inner {
         {
             let Some(u) = self.slots[target.slot].uniforms.as_mut() else { return Ok(()) };
             let mapped = u.mapped().ok_or(VkError::Missing("a mapped uniform buffer"))?;
-            for (i, p) in self.passes.iter().enumerate() {
+            for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&pass::uniform_bytes(&p.params));
             }
@@ -795,7 +873,9 @@ impl Inner {
             return Ok(());
         }
         let mut calls = 0u32;
-        for i in 0..self.passes.len() {
+        // sections whose vertices are not in the arena yet (uploaded after this frame's transfers): they are drawn next frame
+        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().map(|p| (p.slot, p.layer)).collect();
+        for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
             let pipeline = self.pipeline(variant(layer, depth_only), target.color_format)?;
             unsafe {
@@ -808,6 +888,9 @@ impl Inner {
             let mut bound = vk::Buffer::null();
             for &handle in &self.passes[i].draws {
                 let Some(slot) = handle.checked_sub(1) else { continue };
+                if !waiting.is_empty() && waiting.contains(&(slot, layer)) {
+                    continue;
+                }
                 let Some(rec) = self.book.section(slot) else { continue };
                 let Some(Place { first, count }) = rec.places[layer] else { continue };
                 let Some(arena) = self.phys.get(&(rec.region, layer)) else { continue };
@@ -823,9 +906,14 @@ impl Inner {
                 calls += 1;
             }
         }
-        // (a frame read back mid-frame records twice: the figures are the last recording's)
-        self.stats.passes = self.passes.len() as u32;
-        self.stats.draws = calls;
+        // (a frame read back mid-frame records twice: the figures are the last recording's; in the emulator's frame the passes add up)
+        if from == 0 {
+            self.stats.passes = self.passes.len() as u32;
+            self.stats.draws = calls;
+        } else {
+            self.stats.passes = self.passes.len() as u32;
+            self.stats.draws += calls;
+        }
         Ok(())
     }
 }
@@ -903,5 +991,39 @@ impl WorldPass for Terrain {
 
     fn end_frame(&self) {
         self.lock().end_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first frame number (counting submitted frames) at whose begin `tag` is released.
+    fn released_at(tag: u64, f: usize) -> u64 {
+        (0..).find(|&s| tag <= release_threshold(s, f)).unwrap()
+    }
+
+    #[test]
+    fn a_free_made_between_two_frames_waits_for_the_frames_that_may_read_it() {
+        for f in 1..=4usize {
+            for c in 5..12u64 {
+                // frame c (counting from 1) was the last submitted: it is done once the begin of frame s + 1 has waited for it, s + 1 - F >= c
+                let s = released_at(retire_tag(c, false), f);
+                assert!(s + 1 >= c + f as u64, "c {c}, F {f}: released at s = {s}");
+                assert!(s < c + f as u64, "c {c}, F {f}: released late, at s = {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_made_while_a_frame_records_waits_for_that_frame_too() {
+        for f in 1..=4usize {
+            for c in 5..12u64 {
+                // frame c + 1 is recording and reads the buffer: it is done once s + 1 - F >= c + 1
+                let s = released_at(retire_tag(c, true), f);
+                assert!(s + 1 >= c + 1 + f as u64, "c {c}, F {f}: released at s = {s}, before frame {} is done", c + 1);
+                assert_eq!(released_at(retire_tag(c, true), f), released_at(retire_tag(c, false), f) + 1);
+            }
+        }
     }
 }

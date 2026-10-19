@@ -443,6 +443,7 @@ impl Ctx {
         self.font.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
         self.galactic.reload(&mut self.res).unwrap_or_else(|e| fatal(&e));
         self.resources_reloaded = true;
+        vk_backend::resources_reloaded();
     }
 }
 

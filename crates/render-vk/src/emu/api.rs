@@ -604,6 +604,7 @@ pub fn register(renderer: Arc<Mutex<Renderer>>) -> bool {
         emu.run(|| 0, |i| i.shutdown_now());
         return false;
     }
+    super::set_active(Arc::clone(&emu));
     match renderer.lock() {
         Ok(mut r) => r.set_client(emu),
         Err(_) => return false,
