@@ -1,0 +1,132 @@
+//! The per-instance record of the native entity path (N1): what changes from one model part to the next under the same GL state. It is the
+//! `Inst` struct of `emu.wgsl` (std430: eight `vec4`, 128 bytes).
+//!
+//! - `rows`: the modelview's upper three rows (eye = rows . object; the fourth row is `0 0 0 1` for every modelview the game builds, and a part
+//!   whose modelview is not affine is drawn by the emulator's own path instead);
+//! - `nrm`: the rows of the inverse of the modelview's 3x3 (the normal matrix) with the `GL_RESCALE_NORMAL` factor in `nrm[0][3]`, as the
+//!   emulator's uniform block holds them (`lighting::normal_matrix`); zero while lighting is off (the shader does not read them then);
+//! - `color`: the current colour at the draw (`glColor`), `uv1`: the current unit-1 texture coordinate (the lightmap).
+
+use crate::emu::lighting::normal_matrix;
+use crate::emu::matrix::Mat4;
+
+/// Bytes of one instance in the storage buffer.
+pub const INSTANCE_SIZE: usize = 128;
+
+/// One instance (see the module comment).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Instance {
+    pub rows: [[f32; 4]; 3],
+    pub nrm: [[f32; 4]; 3],
+    pub color: [f32; 4],
+    pub uv1: [f32; 2],
+}
+
+/// Whether `mv` is an affine transform (its fourth row is exactly `0 0 0 1`), the only kind an instance can hold. The matrix is
+/// column-major: the fourth row is elements 3, 7, 11 and 15.
+pub fn is_affine(mv: &Mat4) -> bool {
+    mv.0[3] == 0.0 && mv.0[7] == 0.0 && mv.0[11] == 0.0 && mv.0[15] == 1.0
+}
+
+impl Instance {
+    /// The instance of a draw under `mv`. `lit`: lighting is on (the normal matrix is needed).
+    pub fn new(mv: &Mat4, lit: bool, color: [f32; 4], uv1: [f32; 2]) -> Instance {
+        let m = &mv.0;
+        let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
+        let nrm = if lit {
+            // (a singular modelview has no inverse: the emulator's block holds the identity then)
+            let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
+            [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
+        } else {
+            [[0.0; 4]; 3]
+        };
+        Instance { rows: [row(0), row(1), row(2)], nrm, color, uv1 }
+    }
+
+    /// The record's 128 bytes (little endian, the shader's layout).
+    pub fn to_bytes(&self) -> [u8; INSTANCE_SIZE] {
+        let mut out = [0u8; INSTANCE_SIZE];
+        let mut put = |at: usize, vals: &[f32]| {
+            for (i, v) in vals.iter().enumerate() {
+                out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        for r in 0..3 {
+            put(r * 16, &self.rows[r]);
+            put(48 + r * 16, &self.nrm[r]);
+        }
+        put(96, &self.color);
+        put(112, &self.uv1);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_record_is_128_bytes_in_the_shaders_order() {
+        let mv = Mat4::translate(1.0, 2.0, 3.0).mul(&Mat4::scale(2.0, 4.0, 8.0));
+        let b = Instance::new(&mv, true, [0.25, 0.5, 0.75, 1.0], [240.0, 16.0]).to_bytes();
+        assert_eq!(b.len(), INSTANCE_SIZE);
+        // rows: eye.x = 2 x + 1, eye.y = 4 y + 2, eye.z = 8 z + 3
+        assert_eq!([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8), f32_at(&b, 12)], [2.0, 0.0, 0.0, 1.0]);
+        assert_eq!([f32_at(&b, 16), f32_at(&b, 20), f32_at(&b, 24), f32_at(&b, 28)], [0.0, 4.0, 0.0, 2.0]);
+        assert_eq!([f32_at(&b, 32), f32_at(&b, 36), f32_at(&b, 40), f32_at(&b, 44)], [0.0, 0.0, 8.0, 3.0]);
+        // the normal matrix is the inverse of the 3x3: 1/2, 1/4, 1/8; the rescale factor is 1 / |third row of the inverse| = 8
+        assert_eq!([f32_at(&b, 48), f32_at(&b, 52), f32_at(&b, 56)], [0.5, 0.0, 0.0]);
+        assert_eq!(f32_at(&b, 60), 8.0);
+        assert_eq!([f32_at(&b, 64), f32_at(&b, 68), f32_at(&b, 72), f32_at(&b, 76)], [0.0, 0.25, 0.0, 0.0]);
+        assert_eq!([f32_at(&b, 80), f32_at(&b, 84), f32_at(&b, 88), f32_at(&b, 92)], [0.0, 0.0, 0.125, 0.0]);
+        assert_eq!([f32_at(&b, 96), f32_at(&b, 100), f32_at(&b, 104), f32_at(&b, 108)], [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!([f32_at(&b, 112), f32_at(&b, 116)], [240.0, 16.0]);
+        assert_eq!([f32_at(&b, 120), f32_at(&b, 124)], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_normal_matrix_is_the_emulators() {
+        // a rotation and a non-uniform scale: the instance holds exactly what the uniform block would
+        let mv = Mat4::rotate(37.0, 0.3, 1.0, -0.2).mul(&Mat4::scale(1.5, -1.0, 0.75));
+        let i = Instance::new(&mv, true, [1.0; 4], [0.0; 2]);
+        let (n, s) = normal_matrix(&mv).expect("invertible");
+        for (r, row) in n.iter().enumerate() {
+            assert_eq!(&i.nrm[r][..3], &row[..]);
+        }
+        assert_eq!(i.nrm[0][3], s);
+        assert_eq!((i.nrm[1][3], i.nrm[2][3]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn without_lighting_the_normal_matrix_is_left_zero() {
+        let i = Instance::new(&Mat4::scale(2.0, 2.0, 2.0), false, [1.0; 4], [0.0; 2]);
+        assert_eq!(i.nrm, [[0.0; 4]; 3]);
+        assert_eq!(i.rows[0][0], 2.0);
+    }
+
+    #[test]
+    fn a_singular_modelview_has_the_identity_normal_matrix() {
+        let i = Instance::new(&Mat4::scale(0.0, 1.0, 1.0), true, [1.0; 4], [0.0; 2]);
+        assert_eq!(i.nrm, [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    }
+
+    #[test]
+    fn only_a_matrix_with_the_last_row_0_0_0_1_is_affine() {
+        assert!(is_affine(&Mat4::IDENTITY));
+        assert!(is_affine(&Mat4::translate(1.0, 2.0, 3.0).mul(&Mat4::rotate(30.0, 1.0, 0.0, 0.0))));
+        for k in [3usize, 7, 11] {
+            let mut m = Mat4::IDENTITY;
+            m.0[k] = 0.5;
+            assert!(!is_affine(&m), "element {k}");
+        }
+        let mut m = Mat4::IDENTITY;
+        m.0[15] = 2.0;
+        assert!(!is_affine(&m));
+        // a perspective projection is not
+        assert!(!is_affine(&Mat4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0])));
+    }
+}

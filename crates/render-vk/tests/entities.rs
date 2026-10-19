@@ -1,0 +1,447 @@
+//! The native entity path (N1) on a device, offscreen: the same model parts drawn once as display lists through the emulator (what
+//! `entity_path=emulated` does) and once as instances of registered meshes must give the same picture, lit by the fixed-function lights with
+//! colour material, textured, with a lightmap on unit 1. The validation layer must see nothing (0 errors, 0 warnings, leaks at destruction
+//! included). Needs a Vulkan device: on the GCP VM that is Mesa lavapipe; a machine without Vulkan skips with a `SKIPPED` line unless it is
+//! expected to have one (`MC_VK_REQUIRE=1`, or a lavapipe ICD file installed).
+
+#![cfg(feature = "gl-stub")]
+#![allow(clippy::too_many_arguments)]
+
+use std::sync::{Arc, Mutex};
+
+use render_gl::gl::{self, GlApi};
+use render_vk::emu::{Emu, EmuOptions};
+use render_vk::entities::MeshBuilder;
+use render_vk::instance::Counters;
+use render_vk::{PresentWant, Renderer, RendererOptions, VkError};
+
+fn vulkan_required() -> bool {
+    std::env::var("MC_VK_REQUIRE").is_ok_and(|v| v == "1")
+        || ["/usr/share/vulkan/icd.d/lvp_icd.json", "/etc/vulkan/icd.d/lvp_icd.json"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
+struct Rig {
+    r: Arc<Mutex<Renderer>>,
+    emu: Arc<Emu>,
+    counters: Arc<Counters>,
+    w: usize,
+    h: usize,
+}
+
+impl Rig {
+    fn new(w: u32, h: u32) -> Option<Rig> {
+        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let r = match Renderer::new_offscreen(w, h, &opts) {
+            Ok(r) => r,
+            Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
+                assert!(!vulkan_required(), "Vulkan is required here but unusable: {e}");
+                eprintln!("SKIPPED: {e}");
+                return None;
+            }
+            Err(e) => panic!("renderer: {e}"),
+        };
+        let counters = r.device().instance().counters();
+        let r = Arc::new(Mutex::new(r));
+        let emu = Arc::new(Emu::with_options(&r, EmuOptions::default()).expect("the emulator"));
+        r.lock().unwrap().set_client(emu.clone());
+        Some(Rig { r, emu, counters, w: w as usize, h: h as usize })
+    }
+
+    fn begin(&self) {
+        assert!(self.r.lock().unwrap().begin_frame().expect("begin_frame"));
+    }
+
+    fn end(&self) {
+        self.r.lock().unwrap().end_frame().expect("end_frame");
+    }
+
+    fn read(&self) -> Vec<u8> {
+        let mut buf = vec![0u8; self.w * self.h * 4];
+        unsafe {
+            self.emu.PixelStorei(gl::PACK_ALIGNMENT, 1);
+            self.emu.ReadPixels(0, 0, self.w as i32, self.h as i32, gl::RGBA, gl::UNSIGNED_BYTE, buf.as_mut_ptr() as *mut _);
+        }
+        buf
+    }
+
+    fn stat(&self, f: impl FnOnce(&render_vk::emu::profile::Totals) -> u64) -> u64 {
+        self.emu.run(|| 0, |i| f(i.prof.totals_mut()))
+    }
+
+    fn finish(self) {
+        let Rig { r, emu, counters, .. } = self;
+        drop(r);
+        drop(emu);
+        assert_eq!((counters.errors(), counters.warnings()), (0, 0), "{:?}", counters.messages());
+    }
+}
+
+/// A texture of `w x h` RGBA pixels, nearest filtering, bound on the active unit.
+fn texture(e: &Emu, w: i32, h: i32, pixels: &[u8]) -> u32 {
+    let mut name = [0u32; 1];
+    unsafe {
+        e.GenTextures(1, name.as_mut_ptr());
+        e.BindTexture(gl::TEXTURE_2D, name[0]);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP as i32);
+        e.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP as i32);
+        e.PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_ptr() as *const _);
+    }
+    name[0]
+}
+
+type Quad = ([[f32; 3]; 4], [[f32; 2]; 4], [i8; 3]);
+
+/// A small "model part": three quads facing +z, +x and up, with texture coordinates over a 2 x 2 texture.
+fn part_quads() -> Vec<Quad> {
+    vec![
+        ([[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]], [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]], [0, 0, 127]),
+        ([[1.0, -1.0, 1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0]], [[0.5, 0.0], [1.0, 0.0], [1.0, 0.5], [0.5, 0.5]], [127, 0, 0]),
+        ([[-1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0]], [[0.0, 0.5], [0.5, 0.5], [0.5, 1.0], [0.0, 1.0]], [0, 127, 0]),
+    ]
+}
+
+/// Compiles the quads as the game's `ModelPart.compile` does (normal per quad, texture coordinate and vertex per corner).
+fn compile_list(e: &Emu, id: u32, quads: &[Quad]) {
+    unsafe {
+        e.NewList(id, gl::COMPILE);
+        for (pos, uv, n) in quads {
+            e.Begin(gl::QUADS);
+            e.Normal3b(n[0], n[1], n[2]);
+            for k in 0..4 {
+                e.TexCoord2f(uv[k][0], uv[k][1]);
+                e.Vertex3f(pos[k][0], pos[k][1], pos[k][2]);
+            }
+            e.End();
+        }
+        e.EndList();
+    }
+}
+
+fn register_mesh(e: &Emu, quads: &[Quad]) -> u32 {
+    let mut m = MeshBuilder::new();
+    for (pos, uv, n) in quads {
+        m.quad(*pos, *uv, *n);
+    }
+    let leaves = m.leaves();
+    let id = e.entity_register(m.finish(), leaves);
+    assert_ne!(id, u32::MAX);
+    id
+}
+
+/// The state of the game's entity pass, as far as these parts use it: a perspective-free view, depth test, two lights, colour material,
+/// the texture on unit 0, a lightmap on unit 1 through a texture matrix, alpha test.
+fn setup_scene(rig: &Rig) {
+    let e = &rig.emu;
+    let tex: Vec<u8> = (0..16)
+        .flat_map(|i| {
+            let (x, y) = (i % 4, i / 4);
+            let v = 80 + 40 * ((x + y) % 4) as u8;
+            [v, 255 - v, 128 + 20 * (x as u8), 255]
+        })
+        .collect();
+    // a lightmap with a gradient (the lightmap coordinate (block, sky) picks a texel through the matrix below)
+    let lm: Vec<u8> = (0..16 * 16).flat_map(|i| [(i % 16 * 16) as u8, (i / 16 * 16) as u8, 200, 255]).collect();
+    unsafe {
+        e.Viewport(0, 0, rig.w as i32, rig.h as i32);
+        e.MatrixMode(gl::PROJECTION);
+        e.LoadIdentity();
+        e.Ortho(-8.0, 8.0, -8.0, 8.0, -20.0, 20.0);
+        e.MatrixMode(gl::MODELVIEW);
+        e.LoadIdentity();
+        e.ClearColor(0.1, 0.2, 0.3, 1.0);
+        e.ClearDepth(1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Enable(gl::DEPTH_TEST);
+        e.DepthFunc(gl::LEQUAL);
+        e.Enable(gl::ALPHA_TEST);
+        e.AlphaFunc(gl::GREATER, 0.1);
+        // unit 1: the lightmap, 16 x 16 over the coordinates 8 .. 248 as the game's `enableLightmap` sets it up
+        e.ActiveTexture(gl::TEXTURE1);
+        texture(e, 16, 16, &lm);
+        e.Enable(gl::TEXTURE_2D);
+        e.MatrixMode(gl::TEXTURE);
+        e.LoadIdentity();
+        e.Scalef(0.003_906_25, 0.003_906_25, 0.003_906_25);
+        e.Translatef(8.0, 8.0, 8.0);
+        e.MatrixMode(gl::MODELVIEW);
+        e.ActiveTexture(gl::TEXTURE0);
+        texture(e, 4, 4, &tex);
+        e.Enable(gl::TEXTURE_2D);
+        // RenderHelper.enableStandardItemLighting
+        e.Enable(gl::LIGHTING);
+        e.Enable(gl::LIGHT0);
+        e.Enable(gl::LIGHT0 + 1);
+        e.Enable(gl::COLOR_MATERIAL);
+        e.ColorMaterial(gl::FRONT_AND_BACK, gl::AMBIENT_AND_DIFFUSE);
+        e.Enable(0x803A); // GL_RESCALE_NORMAL
+        e.PushMatrix();
+        e.Rotatef(-30.0, 0.0, 1.0, 0.0);
+        e.Rotatef(165.0, 1.0, 0.0, 0.0);
+        e.Lightfv(gl::LIGHT0, gl::POSITION, [0.2f32, 1.0, -0.7, 0.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::POSITION, [-0.2f32, 1.0, 0.7, 0.0].as_ptr());
+        e.PopMatrix();
+        e.Lightfv(gl::LIGHT0, gl::DIFFUSE, [0.6f32, 0.6, 0.6, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0, gl::AMBIENT, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0, gl::SPECULAR, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::DIFFUSE, [0.6f32, 0.6, 0.6, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::AMBIENT, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+        e.Lightfv(gl::LIGHT0 + 1, gl::SPECULAR, [0.0f32, 0.0, 0.0, 1.0].as_ptr());
+        e.LightModelfv(gl::LIGHT_MODEL_AMBIENT, [0.4f32, 0.4, 0.4, 1.0].as_ptr());
+    }
+}
+
+/// Draws the part six times at different places and turns, each with its own colour and lightmap coordinate; `draw` is the part's draw.
+fn six_parts(rig: &Rig, draw: &dyn Fn()) {
+    let e = &rig.emu;
+    for i in 0..6 {
+        let f = i as f32;
+        unsafe {
+            e.PushMatrix();
+            e.Translatef(-5.0 + (f % 3.0) * 5.0, 4.0 - (f / 3.0).floor() * 8.0, f * 0.5);
+            e.Rotatef(20.0 + f * 31.0, 0.3, 1.0, 0.1);
+            e.Scalef(1.0 + 0.1 * f, 1.0 + 0.1 * f, 1.0 + 0.1 * f);
+            e.Color4f(1.0 - 0.15 * f, 0.6 + 0.05 * f, 0.9, 1.0);
+            e.MultiTexCoord2f(gl::TEXTURE1, 16.0 * f + 20.0, 220.0 - 24.0 * f);
+        }
+        draw();
+        unsafe { e.PopMatrix() };
+    }
+}
+
+/// The current normal and texture coordinate, as `glGetFloatv` gives them.
+fn current(e: &Emu) -> ([f32; 3], [f32; 4]) {
+    let (mut n, mut t) = ([0f32; 3], [0f32; 4]);
+    unsafe {
+        e.GetFloatv(gl::CURRENT_NORMAL, n.as_mut_ptr());
+        e.GetFloatv(gl::CURRENT_TEXTURE_COORDS, t.as_mut_ptr());
+    }
+    (n, t)
+}
+
+fn max_diff(a: &[u8], b: &[u8]) -> (u8, usize) {
+    let mut worst = 0u8;
+    let mut differing = 0;
+    for (x, y) in a.iter().zip(b) {
+        let d = x.abs_diff(*y);
+        worst = worst.max(d);
+        differing += usize::from(d > 0);
+    }
+    (worst, differing)
+}
+
+#[test]
+fn instanced_parts_give_the_emulated_lists_picture() {
+    let Some(rig) = Rig::new(96, 96) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let quads = part_quads();
+    compile_list(e, 7, &quads);
+    let mesh = register_mesh(e, &quads);
+    // the emulated picture
+    six_parts(&rig, &|| unsafe { e.CallList(7) });
+    let emulated = rig.read();
+    let left_by_the_list = current(e);
+    // the same scene again with the instanced parts (a clear in between: the depth must start over)
+    unsafe {
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        // (the current normal and coordinate the emulated pass left must not be what the native one is checked against)
+        e.Normal3f(0.0, 0.0, 1.0);
+        e.TexCoord2f(0.0, 0.0);
+    }
+    let (b0, i0, d0) = (rig.stat(|t| t.entity_batches), rig.stat(|t| t.entity_instances), rig.stat(|t| t.entity_draws));
+    six_parts(&rig, &|| e.entity_draw(mesh, 6));
+    let native = rig.read();
+    // a part's list leaves the last quad's normal and the last vertex' coordinate as the current ones: the next draw that sets none is lit with them
+    assert_eq!(current(e), left_by_the_list);
+    assert_ne!(left_by_the_list.0, [0.0, 0.0, 1.0]);
+    let (batches, instances, draws) = (rig.stat(|t| t.entity_batches) - b0, rig.stat(|t| t.entity_instances) - i0, rig.stat(|t| t.entity_draws) - d0);
+    let lit = emulated.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 1500, "the scene must show the parts ({lit} pixels)");
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+    // one batch: nothing in between (colour, lightmap coordinate and the matrices do not end it), six parts of one mesh in six runs of one
+    assert_eq!((batches, instances), (1, 6), "the six parts are one batch");
+    assert_eq!(draws, 1, "the six instances of one mesh in a row are one instanced draw");
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_state_change_ends_a_batch_and_other_draws_keep_their_place() {
+    let Some(rig) = Rig::new(64, 64) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let quads = part_quads();
+    let mesh = register_mesh(e, &quads);
+    compile_list(e, 8, &quads);
+    let scene = |native: bool| {
+        let part = || {
+            if native {
+                e.entity_draw(mesh, 6);
+            } else {
+                unsafe { e.CallList(8) };
+            }
+        };
+        unsafe {
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.MatrixMode(gl::TEXTURE);
+            e.LoadIdentity();
+            e.MatrixMode(gl::MODELVIEW);
+            e.Color4f(1.0, 1.0, 1.0, 1.0);
+            e.PushMatrix();
+            e.Translatef(-3.0, 0.0, 0.0);
+            part();
+            e.PopMatrix();
+            // another texture binding is another batch
+            e.Disable(gl::TEXTURE_2D);
+            e.PushMatrix();
+            e.Translatef(3.0, 0.0, 0.0);
+            part();
+            e.PopMatrix();
+            e.Enable(gl::TEXTURE_2D);
+            // a plain draw between two parts: it comes after the first and before the second, and hides what lies behind it
+            e.Disable(gl::LIGHTING);
+            e.Disable(gl::TEXTURE_2D);
+            e.ActiveTexture(gl::TEXTURE1);
+            e.Disable(gl::TEXTURE_2D);
+            e.ActiveTexture(gl::TEXTURE0);
+            e.Color4f(0.0, 1.0, 0.0, 1.0);
+            // (no depth test: only the order of the draws decides what shows)
+            e.Disable(gl::DEPTH_TEST);
+            e.Begin(gl::QUADS);
+            e.Vertex3f(-8.0, -1.0, 8.0);
+            e.Vertex3f(8.0, -1.0, 8.0);
+            e.Vertex3f(8.0, 1.0, 8.0);
+            e.Vertex3f(-8.0, 1.0, 8.0);
+            e.End();
+            e.Enable(gl::DEPTH_TEST);
+            e.Enable(gl::TEXTURE_2D);
+            e.ActiveTexture(gl::TEXTURE1);
+            e.Enable(gl::TEXTURE_2D);
+            e.ActiveTexture(gl::TEXTURE0);
+            e.Enable(gl::LIGHTING);
+            e.Color4f(1.0, 0.5, 0.5, 1.0);
+            e.PushMatrix();
+            e.Translatef(0.0, 4.5, 0.0);
+            part();
+            // a texture matrix change (the enchantment glint) between two parts: the second one is another batch
+            e.MatrixMode(gl::TEXTURE);
+            e.Translatef(0.25, 0.25, 0.0);
+            e.MatrixMode(gl::MODELVIEW);
+            part();
+            e.PopMatrix();
+        }
+    };
+    scene(false);
+    let emulated = rig.read();
+    let b0 = rig.stat(|t| t.entity_batches);
+    scene(true);
+    let native = rig.read();
+    let batches = rig.stat(|t| t.entity_batches) - b0;
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+    // the green bar is in front of the parts: its pixels are green
+    let at = |x: usize, y: usize| &native[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    assert_eq!(at(32, 32), [0, 255, 0, 255], "the bar covers the middle");
+    // ... and it was drawn after the parts left and right of it, which it covers (they were recorded before it)
+    assert_eq!(at(20, 32), [0, 255, 0, 255], "the bar is drawn over the first part");
+    assert_eq!(at(44, 32), [0, 255, 0, 255], "the bar is drawn over the second part");
+    // part 1 | texture off: part 2 | the bar ends the batch; the part after it | a new texture matrix: the last part
+    assert_eq!(batches, 4, "a texture change, a plain draw and a texture matrix change each end a batch");
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn parts_drawn_between_frames_are_dropped_and_a_mesh_survives_frames() {
+    let Some(rig) = Rig::new(48, 48) else { return };
+    let e = &rig.emu;
+    let mesh = register_mesh(e, &part_quads());
+    // no frame in progress: nothing is drawn, nothing breaks
+    e.entity_draw(mesh, 6);
+    assert_eq!(rig.emu.run(|| 0, |i| i.unsup.dropped_without_frame), 1);
+    // the mesh is used in two frames: uploaded once
+    for _ in 0..2 {
+        rig.begin();
+        setup_scene(&rig);
+        six_parts(&rig, &|| e.entity_draw(mesh, 6));
+        rig.end();
+    }
+    assert_eq!(rig.stat(|t| t.mesh_uploads), 1);
+    // a handle that was never made draws nothing
+    rig.begin();
+    e.entity_draw(12345, 6);
+    assert_eq!(register_mesh_empty(e), u32::MAX);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn a_texture_write_between_two_parts_is_seen_by_the_later_part_only() {
+    let Some(rig) = Rig::new(64, 64) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    // plain white-lit parts over a 2 x 2 red texture, no lightmap
+    unsafe {
+        e.Disable(gl::LIGHTING);
+        e.ActiveTexture(gl::TEXTURE1);
+        e.Disable(gl::TEXTURE_2D);
+        e.ActiveTexture(gl::TEXTURE0);
+        e.Color4f(1.0, 1.0, 1.0, 1.0);
+    }
+    let red = texture(e, 2, 2, &[255, 0, 0, 255].repeat(4));
+    let quads = part_quads();
+    compile_list(e, 9, &quads);
+    let mesh = register_mesh(e, &quads);
+    let green = [0u8, 255, 0, 255].repeat(4);
+    let red_px = [255u8, 0, 0, 255].repeat(4);
+    let scene = |native: bool| {
+        let part = || {
+            if native {
+                e.entity_draw(mesh, 6);
+            } else {
+                unsafe { e.CallList(9) };
+            }
+        };
+        unsafe {
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.BindTexture(gl::TEXTURE_2D, red);
+            // the texture is red for the first part ...
+            e.PushMatrix();
+            e.Translatef(-4.0, 0.0, 0.0);
+            part();
+            e.PopMatrix();
+            // ... and green for the second: the write must not reach the first one's draw
+            e.TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, green.as_ptr() as *const _);
+            e.PushMatrix();
+            e.Translatef(4.0, 0.0, 0.0);
+            part();
+            e.PopMatrix();
+        }
+    };
+    scene(false);
+    let emulated = rig.read();
+    // (the texture is green now: the red back for the native pass)
+    unsafe { e.TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, red_px.as_ptr() as *const _) };
+    scene(true);
+    let native = rig.read();
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "the instanced picture differs from the emulated one by {worst} at {differing} bytes");
+    // left (x = 16 of 64) red, right (x = 48) green
+    let at = |x: usize, y: usize| &native[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+    let (l, r) = (at(16, 32), at(48, 32));
+    assert!(l[0] > 200 && l[1] < 40, "left {l:?}");
+    assert!(r[1] > 200 && r[0] < 40, "right {r:?}");
+    rig.end();
+    rig.finish();
+}
+
+fn register_mesh_empty(e: &Emu) -> u32 {
+    e.entity_register(Vec::new(), render_vk::entities::Leaves { normal: [0.0; 3], uv: [0.0; 2] })
+}

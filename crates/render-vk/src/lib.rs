@@ -8,6 +8,7 @@
 
 pub mod caps;
 pub mod device;
+pub mod entities;
 pub mod error;
 pub mod frame;
 pub mod emu;

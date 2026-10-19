@@ -152,6 +152,11 @@ pub struct Inner {
     pub lists: FxMap<u32, DisplayList>,
     /// The list being compiled between `glNewList` and `glEndList`.
     pub comp: Option<Compiling>,
+    /// Counts the commands that can change what a draw looks like (every one but the colour, normal, texture coordinate, vertex and modelview
+    /// commands): a native entity batch whose epoch is still the current one is under the same state.
+    pub epoch: u64,
+    /// The native entity path (N1).
+    pub ent: crate::entities::EntityState,
 }
 
 impl Inner {
@@ -171,6 +176,8 @@ impl Inner {
             next_list: 1,
             lists: FxMap::default(),
             comp: None,
+            epoch: 0,
+            ent: crate::entities::EntityState::new(),
         }
     }
 
@@ -199,6 +206,7 @@ impl Inner {
             s.vertex.reset();
             s.uniform.reset();
             s.staging.reset();
+            s.inst.reset();
         }
         self.last_serial = ctx.serial;
         let mut frame = FrameState::new(ctx);
@@ -210,6 +218,7 @@ impl Inner {
     }
 
     fn end_frame(&mut self) {
+        self.flush_entities();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
         }
@@ -237,6 +246,7 @@ impl Inner {
                 self.unsup.errors
             );
         }
+        self.ent.drop_batch();
         self.frame = None;
         self.pending.clear();
         self.comp = None;
@@ -246,6 +256,7 @@ impl Inner {
                     mesh.destroy(&g.device);
                 }
             }
+            self.ent.destroy(&g.device);
             g.destroy();
         }
         self.lists.clear();
@@ -277,6 +288,11 @@ static ACTIVE: Mutex<Option<Arc<Emu>>> = Mutex::new(None);
 /// Remembers `emu` as the process' emulator (`register`).
 pub(crate) fn set_active(emu: Arc<Emu>) {
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu);
+}
+
+/// The emulator `register` made (None before it, or after the process dropped it): what the native entity path draws through.
+pub fn active() -> Option<Arc<Emu>> {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// [`Emu::native_pass`] on the registered emulator; None when there is none, or no frame is in progress.
@@ -332,16 +348,30 @@ impl Emu {
     /// Runs `f` on the state. `tag` gives the subsystem tag of the call (only asked for when the profile is on).
     pub fn run<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // (a command that may change what a draw looks like ends the native entity batch's claim on "the same state")
+        g.epoch += 1;
+        Self::run_locked(&mut g, tag, f)
+    }
+
+    /// [`Emu::run`] for a command that changes nothing a native entity batch depends on: the current colour, normal and texture coordinates,
+    /// a vertex, the modelview matrix (its stack and its transforms), the queries. The batch goes on across it.
+    pub fn run_pure<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::run_locked(&mut g, tag, f)
+    }
+
+    fn run_locked<R>(g: &mut Inner, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
         if g.prof.enabled {
             let tag = tag();
             g.tag = tag;
+            g.prof.take_carve();
             let t0 = std::time::Instant::now();
-            let r = f(&mut g);
-            let ns = t0.elapsed().as_nanos() as u64;
+            let r = f(g);
+            let ns = (t0.elapsed().as_nanos() as u64).saturating_sub(g.prof.take_carve());
             g.prof.call(tag, ns);
             r
         } else {
-            f(&mut g)
+            f(g)
         }
     }
 
@@ -350,6 +380,8 @@ impl Emu {
     /// state again. `f` must not make GL calls. None when no frame is in progress (a minimised window, the emulator is shut down).
     pub fn native_pass<R>(&self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // (the entity parts drawn so far come first)
+        g.flush_entities();
         let Inner { gpu, frame, prof, .. } = &mut *g;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return None };
         if !frame.rendering {

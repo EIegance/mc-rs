@@ -42,6 +42,7 @@ mod creative;
 mod credits;
 mod death;
 mod entity_model;
+mod entity_sink;
 mod equipment_render;
 mod entity_render;
 mod font;
@@ -83,6 +84,8 @@ mod player;
 mod render_world;
 mod terrain_sink;
 mod vk_backend;
+#[cfg(feature = "vulkan")]
+mod vk_entity_sink;
 #[cfg(feature = "vulkan")]
 mod vk_terrain;
 mod pack_meta;

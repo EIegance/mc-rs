@@ -27,6 +27,8 @@ pub struct SlotRings {
     pub vertex: Ring,
     pub uniform: Ring,
     pub staging: Ring,
+    /// The instance records of the native entity path (N1), read as a dynamic storage buffer.
+    pub inst: Ring,
 }
 
 /// Something retired while frames that may still use it are in flight.
@@ -45,6 +47,8 @@ pub struct Gpu {
     pub max_image_dimension: u32,
     pub set_layout_ubo: vk::DescriptorSetLayout,
     pub set_layout_tex: vk::DescriptorSetLayout,
+    /// Set 3: the entity instances (one storage buffer, the whole chunk of the instance ring; a draw's `firstInstance` says where its records are).
+    pub set_layout_inst: vk::DescriptorSetLayout,
     pub layout: vk::PipelineLayout,
     module: vk::ShaderModule,
     pub pipelines: PipelineCache,
@@ -57,6 +61,8 @@ pub struct Gpu {
     pub white: Texture,
     /// The uniform ring chunks' descriptor sets, by chunk buffer.
     ubo_sets: HashMap<u64, vk::DescriptorSet>,
+    /// The same for the instance ring chunks (the range is the chunk's size).
+    inst_sets: HashMap<u64, vk::DescriptorSet>,
     pub quad_ib: Buffer,
     pub quad_capacity: usize,
     pub slots: Vec<SlotRings>,
@@ -99,7 +105,18 @@ impl Gpu {
         let set_layout_tex =
             unsafe { raw.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&tex_bindings), None) }
                 .ctx("vkCreateDescriptorSetLayout")?;
-        let layouts = [set_layout_ubo, set_layout_tex, set_layout_tex];
+        let set_layout_inst = unsafe {
+            raw.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::VERTEX)]),
+                None,
+            )
+        }
+        .ctx("vkCreateDescriptorSetLayout")?;
+        let layouts = [set_layout_ubo, set_layout_tex, set_layout_tex, set_layout_inst];
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
@@ -130,6 +147,7 @@ impl Gpu {
                 vertex: Ring::new("emulator vertices", vk::BufferUsageFlags::VERTEX_BUFFER, 4 << 20),
                 uniform: Ring::new("emulator uniforms", vk::BufferUsageFlags::UNIFORM_BUFFER, 1 << 20),
                 staging: Ring::new("emulator staging", vk::BufferUsageFlags::TRANSFER_SRC, 4 << 20),
+                inst: Ring::new("emulator entity instances", vk::BufferUsageFlags::STORAGE_BUFFER, 1 << 20),
             })
             .collect();
         let mut gpu = Gpu {
@@ -139,6 +157,7 @@ impl Gpu {
             device,
             set_layout_ubo,
             set_layout_tex,
+            set_layout_inst,
             layout,
             module,
             pipelines: PipelineCache::default(),
@@ -148,6 +167,7 @@ impl Gpu {
             textures: FxMap::default(),
             white: Texture::new(),
             ubo_sets: HashMap::new(),
+            inst_sets: HashMap::new(),
             quad_ib,
             quad_capacity: FIRST_QUAD_CAPACITY,
             slots,
@@ -471,6 +491,7 @@ impl Gpu {
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLED_IMAGE, descriptor_count: 512 },
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::SAMPLER, descriptor_count: 512 },
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC, descriptor_count: 64 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 16 },
             ];
             let pool = unsafe {
                 self.device.raw().create_descriptor_pool(
@@ -521,6 +542,20 @@ impl Gpu {
         let write = vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).buffer_info(&info);
         unsafe { self.device.raw().update_descriptor_sets(&[write], &[]) };
         self.ubo_sets.insert(buffer.as_raw(), set);
+        Ok(set)
+    }
+
+    /// The descriptor set of an instance ring chunk (made on first use): the whole chunk as a storage buffer.
+    pub fn inst_set(&mut self, buffer: vk::Buffer) -> Result<vk::DescriptorSet, VkError> {
+        use ash::vk::Handle;
+        if let Some(s) = self.inst_sets.get(&buffer.as_raw()) {
+            return Ok(*s);
+        }
+        let set = self.alloc_set(self.set_layout_inst)?;
+        let info = [vk::DescriptorBufferInfo::default().buffer(buffer).offset(0).range(vk::WHOLE_SIZE)];
+        let write = vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&info);
+        unsafe { self.device.raw().update_descriptor_sets(&[write], &[]) };
+        self.inst_sets.insert(buffer.as_raw(), set);
         Ok(set)
     }
 
@@ -604,6 +639,7 @@ impl Gpu {
             s.vertex.destroy(&self.device);
             s.uniform.destroy(&self.device);
             s.staging.destroy(&self.device);
+            s.inst.destroy(&self.device);
         }
         self.quad_ib.destroy(&self.device);
         self.pipelines.destroy(&self.device);
@@ -621,8 +657,10 @@ impl Gpu {
             raw.destroy_pipeline_layout(self.layout, None);
             raw.destroy_descriptor_set_layout(self.set_layout_ubo, None);
             raw.destroy_descriptor_set_layout(self.set_layout_tex, None);
+            raw.destroy_descriptor_set_layout(self.set_layout_inst, None);
         }
         self.ubo_sets.clear();
+        self.inst_sets.clear();
         self.set_pool.clear();
     }
 }

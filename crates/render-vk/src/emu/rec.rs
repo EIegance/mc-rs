@@ -30,15 +30,17 @@ use crate::frame::FrameCtx;
 /// What is bound on the command buffer right now (a new recording starts with nothing).
 #[derive(Default)]
 pub struct Bound {
-    pipeline: vk::Pipeline,
-    ubo: Option<(vk::DescriptorSet, u32)>,
-    tex: [vk::DescriptorSet; 2],
-    vbuf: vk::Buffer,
-    ibuf: vk::Buffer,
+    pub(crate) pipeline: vk::Pipeline,
+    pub(crate) ubo: Option<(vk::DescriptorSet, u32)>,
+    pub(crate) tex: [vk::DescriptorSet; 2],
+    /// Set 3, the entity instances (N1).
+    pub(crate) inst: vk::DescriptorSet,
+    pub(crate) vbuf: vk::Buffer,
+    pub(crate) ibuf: vk::Buffer,
     dynst: Option<DynState>,
     viewport: Option<[f32; 4]>,
     scissor: bool,
-    push: Option<[u8; PUSH_SIZE]>,
+    pub(crate) push: Option<[u8; PUSH_SIZE]>,
 }
 
 /// The frame between `begin_frame` and `end_frame`.
@@ -50,6 +52,69 @@ pub struct FrameState {
     /// The uniform block last written to the ring, and where.
     last_ub: Option<[u8; UB_SIZE]>,
     ub_loc: Option<(vk::Buffer, u32)>,
+}
+
+/// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
+impl FrameState {
+    /// Binds the uniform block `ub`: a new slice of the ring when it differs from the last one written.
+    pub(crate) fn bind_uniform(&mut self, gpu: &mut Gpu, prof: &mut Profile, ub: &[u8; UB_SIZE]) -> Result<(), VkError> {
+        let dev = Arc::clone(&gpu.device);
+        let (slot, cmd) = (self.ctx.slot, self.ctx.cmd);
+        if self.last_ub.as_ref() != Some(ub) || self.ub_loc.is_none() {
+            let sl = gpu.slots[slot].uniform.alloc(&dev, gpu.ubo_stride, gpu.ubo_stride)?;
+            if sl.ptr.is_null() {
+                return Err(VkError::Alloc("the uniform ring is not mapped".into()));
+            }
+            // SAFETY: the slice is `ubo_stride >= UB_SIZE` writable bytes
+            unsafe { std::ptr::copy_nonoverlapping(ub.as_ptr(), sl.ptr, UB_SIZE) };
+            self.last_ub = Some(*ub);
+            self.ub_loc = Some((sl.buffer, sl.offset as u32));
+        }
+        if let Some((buffer, offset)) = self.ub_loc {
+            let set = gpu.ubo_set(buffer)?;
+            if self.bound.ubo != Some((set, offset)) {
+                // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
+                unsafe {
+                    dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
+                }
+                self.bound.ubo = Some((set, offset));
+                prof.totals_mut().uniform_binds += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Binds the images of texture unit 0 and the lightmap on unit 1 (the white texel where a unit is off: name 0).
+    pub(crate) fn bind_textures(&mut self, gpu: &mut Gpu, prof: &mut Profile, tex: [u32; 2]) -> Result<(), VkError> {
+        let dev = Arc::clone(&gpu.device);
+        let (serial, cmd) = (self.ctx.serial, self.ctx.cmd);
+        for (unit, &name) in tex.iter().enumerate() {
+            let set = gpu.texture_set(name)?;
+            if name != 0 {
+                if let Some(t) = gpu.textures.get_mut(&name) {
+                    t.last_used = serial;
+                }
+            }
+            if self.bound.tex[unit] != set {
+                // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
+                unsafe {
+                    dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 1 + unit as u32, &[set], &[]);
+                }
+                self.bound.tex[unit] = set;
+                prof.totals_mut().texture_binds += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the push constants when they differ from what is set.
+    pub(crate) fn bind_push(&mut self, gpu: &Gpu, pb: [u8; PUSH_SIZE]) {
+        if self.bound.push != Some(pb) {
+            // SAFETY: `ctx.cmd` is recording and the layout has this range for both stages
+            unsafe { gpu.device.raw().cmd_push_constants(self.ctx.cmd, gpu.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pb) };
+            self.bound.push = Some(pb);
+        }
+    }
 }
 
 impl FrameState {
@@ -101,7 +166,7 @@ impl FrameState {
 
     /// Sets the viewport (GL's origin is bottom-left: the viewport is flipped with a negative height, which also keeps GL's winding) and
     /// the full-target scissor. `false` for an empty viewport (nothing can be drawn).
-    fn apply_viewport(&mut self, device: &Device, vp: Option<[i32; 4]>) -> bool {
+    pub(crate) fn apply_viewport(&mut self, device: &Device, vp: Option<[i32; 4]>) -> bool {
         let ext = self.ctx.extent;
         let [x, y, w, h] = vp.unwrap_or([0, 0, ext.width as i32, ext.height as i32]);
         if w <= 0 || h <= 0 {
@@ -127,7 +192,7 @@ impl FrameState {
     }
 
     /// Sets the dynamic state that differs from what the command buffer holds.
-    fn apply_dyn(&mut self, device: &Device, d: &DynState, dynamic_blend: bool) {
+    pub(crate) fn apply_dyn(&mut self, device: &Device, d: &DynState, dynamic_blend: bool) {
         let cmd = self.ctx.cmd;
         let old = self.bound.dynst;
         // SAFETY: `cmd` is recording and the bound pipeline has these states dynamic
@@ -268,50 +333,13 @@ fn draw_inner(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: us
     frame.apply_dyn(&dev, &p.dynst, gpu.dyn_blend);
 
     // uniform block: a new slice of the ring when the matrices or fog changed
-    if frame.last_ub.as_ref() != Some(&p.ub) || frame.ub_loc.is_none() {
-        let sl = gpu.slots[slot].uniform.alloc(&dev, gpu.ubo_stride, gpu.ubo_stride)?;
-        if sl.ptr.is_null() {
-            return Err(VkError::Alloc("the uniform ring is not mapped".into()));
-        }
-        // SAFETY: the slice is `ubo_stride >= UB_SIZE` writable bytes
-        unsafe { std::ptr::copy_nonoverlapping(p.ub.as_ptr(), sl.ptr, UB_SIZE) };
-        frame.last_ub = Some(p.ub);
-        frame.ub_loc = Some((sl.buffer, sl.offset as u32));
-    }
-    if let Some((buffer, offset)) = frame.ub_loc {
-        let set = gpu.ubo_set(buffer)?;
-        if frame.bound.ubo != Some((set, offset)) {
-            unsafe {
-                raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
-            }
-            frame.bound.ubo = Some((set, offset));
-            prof.totals_mut().uniform_binds += 1;
-        }
-    }
+    frame.bind_uniform(gpu, prof, &p.ub)?;
 
     // textures: unit 0 and the lightmap on unit 1 (the white texel where GL_TEXTURE_2D is off)
-    for (unit, &name) in p.tex.iter().enumerate() {
-        let set = gpu.texture_set(name)?;
-        if name != 0 {
-            if let Some(t) = gpu.textures.get_mut(&name) {
-                t.last_used = serial;
-            }
-        }
-        if frame.bound.tex[unit] != set {
-            unsafe {
-                raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 1 + unit as u32, &[set], &[]);
-            }
-            frame.bound.tex[unit] = set;
-            prof.totals_mut().texture_binds += 1;
-        }
-    }
+    frame.bind_textures(gpu, prof, p.tex)?;
 
     // push constants
-    let pb = p.push.to_bytes();
-    if frame.bound.push != Some(pb) {
-        unsafe { raw.cmd_push_constants(cmd, gpu.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &pb) };
-        frame.bound.push = Some(pb);
-    }
+    frame.bind_push(gpu, p.push.to_bytes());
 
     // the draw
     if frame.bound.vbuf != vbuf {
@@ -436,7 +464,7 @@ impl Inner {
     /// Draws with the logic op applied (`GL_OR_REVERSE`, the text field's selection: as two plain-white passes, `src | ~dst` per channel being
     /// "set" for the channels where the colour is on and "invert" for the others), or as the state says.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn submit(&mut self, prim: Prim, src: VertexSource<'_>, n: usize, inputs: VertexInputs, color: [f32; 4], uv1: [f32; 2], first_color: Option<[u8; 4]>) {
+    pub(crate) fn submit(&mut self, prim: Prim, src: VertexSource<'_>, n: usize, inputs: VertexInputs, color: [f32; 4], uv1: [f32; 2], first_color: Option<[u8; 4]>) {
         if self.st.cap(g::COLOR_LOGIC_OP) && self.st.logic_op != g::COPY {
             if self.st.logic_op == g::OR_REVERSE {
                 let c = first_color.map_or(color, |b| b.map(|v| f32::from(v) / 255.0));
@@ -459,6 +487,8 @@ impl Inner {
 
     /// Turns the state and `e` into a [`Prepared`] draw and records it.
     fn emit(&mut self, e: Emit<'_>) {
+        // (the model parts drawn so far come first)
+        self.flush_entities();
         let tag = self.tag;
         let Inner { st, gpu, frame, prof, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
@@ -558,6 +588,7 @@ impl Inner {
     /// `glCopyTexSubImage2D`: the frame so far into the texture `name`. The rendering scope ends for the blit (a flip: GL's rows start at the
     /// bottom) and the next draw begins another with `LOAD` ops.
     pub(super) fn copy_tex_sub_image(&mut self, name: u32, off: (i32, i32), rect: (i32, i32, i32, i32)) {
+        self.flush_entities();
         let Inner { gpu, frame, prof, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
             unsup.dropped_without_frame += 1;
@@ -575,6 +606,7 @@ impl Inner {
 
     /// `glClear`: the colour and depth of the whole target, in the middle of the frame (`vkCmdClearAttachments` inside the scope).
     pub(super) fn clear(&mut self, mask: u32) {
+        self.flush_entities();
         use super::glenum as g;
         if mask & g::STENCIL_BUFFER_BIT != 0 {
             self.unsupported("glClear of the stencil buffer");
@@ -627,6 +659,7 @@ impl Inner {
     /// Writes `w x h` pixels at (`x`, `y`) of texture `name`'s image (which exists). In a frame: staged and recorded (see the module docs);
     /// between frames: queued as RGBA until the next frame begins.
     pub(super) fn write_texture(&mut self, name: u32, rect: (u32, u32, u32, u32), data: TexData<'_>) {
+        self.flush_entities();
         let (x, y, w, h) = rect;
         let bytes = w as usize * h as usize * 4;
         if bytes == 0 {
@@ -678,6 +711,7 @@ impl Inner {
 
     /// The uploads queued between frames go to the new frame's `upload_cmd`, in order.
     pub(super) fn flush_pending(&mut self) {
+        self.flush_entities();
         let Inner { gpu, frame, prof, unsup, pending, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else { return };
         if pending.is_empty() {
@@ -710,6 +744,7 @@ impl Inner {
 
     /// A texture's image is replaced or the texture is deleted: the old image and its descriptor sets go once the frames that may use them are done.
     pub(super) fn retire_image(&mut self, name: u32, delete: bool) {
+        self.flush_entities();
         let serial = self.last_serial;
         self.pending.retain(|p| p.name != name);
         let Some(gpu) = self.gpu.as_mut() else { return };
@@ -731,6 +766,7 @@ impl Inner {
     /// `glReadPixels` of the frame so far (RGB or RGBA bytes, rows bottom-up as GL). The rendering scope ends, the frame is submitted and
     /// waited for, and the frame resumes with `LOAD` ops.
     pub(super) fn read_pixels(&mut self, rect: (i32, i32, i32, i32), bytes_per_pixel: usize, out: &mut [u8], row_bytes: usize) {
+        self.flush_entities();
         let (x, y, w, h) = rect;
         let Inner { gpu, frame, renderer, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {

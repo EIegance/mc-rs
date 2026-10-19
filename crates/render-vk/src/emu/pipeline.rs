@@ -39,6 +39,8 @@ pub struct PipelineKey {
     pub blend: BlendKey,
     /// Bit 0 red .. bit 3 alpha.
     pub write_mask: u8,
+    /// The vertex stage is `vs_inst` (the native entity path, N1: one record per instance in a storage buffer) instead of `vs_main`.
+    pub instanced: bool,
 }
 
 impl PipelineKey {
@@ -50,10 +52,16 @@ impl PipelineKey {
     /// The key for a blend function and colour write mask (neither is part of it with dynamic blend state).
     pub fn for_parts(color_format: vk::Format, blend: BlendKey, write_mask: u8, dynamic_blend: bool) -> PipelineKey {
         if dynamic_blend {
-            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF };
+            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false };
         }
         let blend = if blend.enabled { blend } else { BlendKey { enabled: false, src: 0, dst: 0 } };
-        PipelineKey { color_format: color_format.as_raw(), blend, write_mask }
+        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false }
+    }
+
+    /// The same key for the instanced vertex stage.
+    pub fn instanced(mut self) -> PipelineKey {
+        self.instanced = true;
+        self
     }
 }
 
@@ -307,11 +315,15 @@ pub fn create_pipeline(
     dynamic_blend: bool,
 ) -> Result<vk::Pipeline, VkError> {
     let stages = [
-        vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(module).name(c"vs_main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(module)
+            .name(if key.instanced { c"vs_inst" } else { c"vs_main" }),
         vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(c"fs_main"),
     ];
     let bindings = [vk::VertexInputBindingDescription { binding: 0, stride: 32, input_rate: vk::VertexInputRate::VERTEX }];
-    let attributes = vertex_attributes();
+    // (the instanced stage reads the position, texture coordinate and normal only: the colour and lightmap coordinate are the instance's)
+    let attributes: Vec<_> = vertex_attributes().into_iter().filter(|a| !key.instanced || matches!(a.location, 0 | 1 | 3)).collect();
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
         .vertex_attribute_descriptions(&attributes);

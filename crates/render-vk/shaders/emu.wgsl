@@ -5,6 +5,7 @@
 //   set 0: the uniform block (dynamic offset) - projection, modelview, the two texture matrices, fog, lighting, texgen planes
 //   set 1: texture unit 0 (image + sampler; a 1x1 white texture when GL_TEXTURE_2D is off)
 //   set 2: texture unit 1 (the same)
+//   set 3: the entity instances (a storage buffer; only `vs_inst` reads it, at `instance_index`)
 // push constants: the current colour, texture coordinates and normal, the flag word, the alpha reference.
 // Positions leave the vertex stage in GL clip space with z remapped to reverse-Z ((w - z) / 2: a nearer fragment is larger); the
 // viewport has a negative height, which flips y back to GL's orientation (build.rs writes the SPIR-V without naga's y flip).
@@ -92,15 +93,15 @@ fn light_dir(pos: vec4<f32>, eye: vec4<f32>) -> vec3<f32> {
 }
 
 // fixed-function lighting of one vertex: emission + model ambient x ambient + the lights' ambient and diffuse; one side, no specular
-fn lit(base: vec4<f32>, n_obj: vec3<f32>, eye: vec4<f32>) -> vec4<f32> {
-    var n = ub.nrm0.xyz * n_obj.x + ub.nrm1.xyz * n_obj.y + ub.nrm2.xyz * n_obj.z;
+fn lit(base: vec4<f32>, n_obj: vec3<f32>, eye: vec4<f32>, nrm0: vec4<f32>, nrm1: vec4<f32>, nrm2: vec4<f32>) -> vec4<f32> {
+    var n = nrm0.xyz * n_obj.x + nrm1.xyz * n_obj.y + nrm2.xyz * n_obj.z;
     if (pc.flags & FLAG_NORMALIZE) != 0u {
         let l = length(n);
         if l > 0.0 {
             n = n / l;
         }
     } else if (pc.flags & FLAG_RESCALE) != 0u {
-        n = n * ub.nrm0.w;
+        n = n * nrm0.w;
     }
     var amb = ub.mat_amb;
     if (pc.flags & FLAG_CM_AMBIENT) != 0u {
@@ -158,7 +159,7 @@ fn vs_main(
         if (pc.flags & FLAG_VERTEX_NORMAL) != 0u {
             n = normal.xyz;
         }
-        base = lit(base, n, eye);
+        base = lit(base, n, eye, ub.nrm0, ub.nrm1, ub.nrm2);
     }
     o.color = base;
     var st = pc.uv0;
@@ -171,6 +172,56 @@ fn vs_main(
         lm = vec2<f32>(light);
     }
     o.uv1 = ub.tex1 * vec4<f32>(lm, 0.0, 1.0);
+    o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
+    return o;
+}
+
+// One model part of an entity (N1): the part's mesh (tesselator vertices: position, texture coordinates, normal), drawn once per instance.
+// The instance carries what changes from part to part under the same state: the modelview (3 rows; the game's modelview is affine), the
+// normal matrix (rows of the inverse of its 3x3, the GL_RESCALE_NORMAL factor in n0.w), the current colour and the lightmap coordinate.
+// Everything else (projection, texture matrices, fog, lights, flags) is the batch's: the same block and push constants as `vs_main`.
+struct Inst {
+    m0: vec4<f32>,
+    m1: vec4<f32>,
+    m2: vec4<f32>,
+    n0: vec4<f32>,
+    n1: vec4<f32>,
+    n2: vec4<f32>,
+    color: vec4<f32>,
+    uv1: vec4<f32>,
+}
+
+@group(3) @binding(0) var<storage, read> insts: array<Inst>;
+
+@vertex
+fn vs_inst(
+    @builtin(instance_index) ii: u32,
+    @location(0) pos: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(3) normal: vec4<f32>,
+) -> VsOut {
+    let inst = insts[ii];
+    var o: VsOut;
+    let obj = vec4<f32>(pos, 1.0);
+    let eye = vec4<f32>(dot(inst.m0, obj), dot(inst.m1, obj), dot(inst.m2, obj), 1.0);
+    var clip = ub.proj * eye;
+    clip.z = (clip.w - clip.z) * 0.5;
+    o.pos = clip;
+    var base = inst.color;
+    if (pc.flags & FLAG_LIGHTING) != 0u {
+        var n = pc.normal.xyz;
+        if (pc.flags & FLAG_VERTEX_NORMAL) != 0u {
+            n = normal.xyz;
+        }
+        base = lit(base, n, eye, inst.n0, inst.n1, inst.n2);
+    }
+    o.color = base;
+    var st = pc.uv0;
+    if (pc.flags & FLAG_VERTEX_UV0) != 0u {
+        st = uv;
+    }
+    o.uv0 = ub.tex0 * texgen(vec4<f32>(st, 0.0, 1.0), obj, eye);
+    o.uv1 = ub.tex1 * vec4<f32>(inst.uv1.xy, 0.0, 1.0);
     o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
     return o;
 }
