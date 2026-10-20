@@ -672,7 +672,7 @@ pub(crate) fn get_boolean(c: &NbtCompound, k: &str) -> Result<bool, ChunkError> 
 }
 
 /// `MobSpawner.readNbt(nbt)` (the spawner logic of a `MobSpawnerBlockEntity`): what the tag holds replaces the fields.
-fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound) -> Result<(), ChunkError> {
+pub fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound) -> Result<(), ChunkError> {
     s.entity_type = get_string(t, "EntityId")?.to_string();
     s.delay = get_short(t, "Delay")? as i32;
     if t.contains("SpawnPotentials") {
