@@ -419,6 +419,8 @@ impl World {
                     }
                     _ => {}
                 }
+                // the writing itself: the equipment's modifiers come off the live attributes and go on again (marking them dirty)
+                crate::entity_nbt::save_effects(self, id, true);
             }
         }
     }
@@ -477,6 +479,10 @@ impl World {
                 }
                 _ => {}
             }
+            // (a player has no saved form as an entity: `getTypeId()` is null)
+            if !matches!(self.entity_map.get(&id), Some(Entity::Player(_))) {
+                crate::entity_nbt::save_effects(self, id, false);
+            }
         }
     }
 
@@ -494,6 +500,10 @@ impl World {
                     rename(s);
                 }
                 p.ender_items.iter_mut().for_each(rename);
+            }
+            // (`writeNbtWithoutId` takes the armour's modifiers off the live attributes and puts them on again)
+            if matches!(self.entity_map.get(&id), Some(Entity::Player(_))) {
+                crate::entity_nbt::save_effects(self, id, false);
             }
         }
     }
@@ -598,18 +608,7 @@ impl World {
     /// `followRange.addModifier(...)` and the value the navigation reads (`computeValue`, clamped to 0 .. 2048).
     pub(super) fn add_follow_modifier(m: &mut PathMob, name: &str, amount: f64, operation: i32) {
         m.living.follow_mods.push(AttrMod { name: mc_jvm::JString::from(name), amount, operation, id: (0, 0) });
-        let base = m.living.follow_base;
-        let mut v = base;
-        for md in m.living.follow_mods.iter().filter(|x| x.operation == 0) {
-            v += md.amount;
-        }
-        let v1 = v;
-        for md in m.living.follow_mods.iter().filter(|x| x.operation == 1) {
-            v += v1 * md.amount;
-        }
-        for md in m.living.follow_mods.iter().filter(|x| x.operation == 2) {
-            v *= 1.0 + md.amount;
-        }
+        let v = crate::entity::compute_value(m.living.follow_base, &m.living.follow_mods);
         m.nav.follow_range = v.clamp(0.0, 2048.0);
     }
 

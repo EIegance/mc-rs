@@ -182,7 +182,7 @@ impl LivingBase {
 
     /// `StatusEffect.addModifiers(entity, attributes, amplifier)` (and the subclasses'); a player's attack damage
     /// modifiers live in `PlayerEntity::attack_mods` (`attack`), a mob's in its own.
-    fn effect_add_modifiers(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut Vec<crate::entity::AttrMod>>) {
+    fn effect_add_modifiers(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut crate::entity::ModList>) {
         match id {
             ABSORPTION => {
                 let a = self.absorption + (4 * (amp + 1)) as f32;
@@ -237,7 +237,7 @@ impl LivingBase {
     }
 
     /// [`LivingBase::effect_remove_modifiers`] with a player's attack damage modifiers.
-    pub(crate) fn effect_remove_modifiers_to(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut Vec<crate::entity::AttrMod>>) {
+    pub(crate) fn effect_remove_modifiers_to(&mut self, id: i32, amp: i32, player: bool, attack: Option<&mut crate::entity::ModList>) {
         match id {
             ABSORPTION => {
                 let a = self.absorption - (4 * (amp + 1)) as f32;
@@ -276,7 +276,7 @@ impl LivingBase {
 
     /// `addStatusEffect`: what happened (for the player's packet): `Some((instance, applied))`, `applied` false for an
     /// upgrade of the one present.
-    fn add_effect(&mut self, undead: bool, inst: EffectInstance, player: bool, mut attack: Option<&mut Vec<crate::entity::AttrMod>>) -> Option<(EffectInstance, bool)> {
+    fn add_effect(&mut self, undead: bool, inst: EffectInstance, player: bool, mut attack: Option<&mut crate::entity::ModList>) -> Option<(EffectInstance, bool)> {
         if !Self::can_have_effect(undead, inst.id) {
             return None;
         }
