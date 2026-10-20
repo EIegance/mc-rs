@@ -690,7 +690,7 @@ impl LargeOakTreeFeature {
         } else if off.abs() >= half {
             0.0
         } else {
-            (sq(half.abs() as f64) - sq(off.abs() as f64)).sqrt() as f32
+            mc_jvm::java_math::sqrt(sq(half.abs() as f64) - sq(off.abs() as f64)) as f32
         };
         r * 0.5
     }
