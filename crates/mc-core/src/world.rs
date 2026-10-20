@@ -585,6 +585,9 @@ pub struct World {
     pub ticking_block_entities: bool,
     pub moving_list: Vec<crate::block_entity::MovingRef>,
     pub moving_pending: Vec<crate::block_entity::MovingRef>,
+    /// The positions of the (non-moving) block entities `setBlockEntity` put on `pendingBlockEntities` while the block entities ticked: the
+    /// loop's end calls `notifyBlockChanged` for each one that is still there.
+    pub be_pending_notify: Vec<(i32, i32, i32)>,
     /// Where the lightning bolts added since the last `tick_entities` struck (a log; the tests of the no-entity ticks
     /// read it).
     pub lightning_strikes: Vec<(i32, i32, i32)>,
@@ -906,6 +909,7 @@ impl World {
             ticking_block_entities: false,
             moving_list: Vec::new(),
             moving_pending: Vec::new(),
+            be_pending_notify: Vec::new(),
             lightning_strikes: Vec::new(),
             global_entities: Vec::new(),
             wire_should_signal: true,
