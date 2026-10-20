@@ -41,9 +41,10 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | P8-4 | VULKAN native terrain: in the distance, grouped garbage: stretched geometry (long thin triangles), missing faces / holes into the ground, odd cave parts; gone after a block update; also unloaded-chunk gaps when flying out. Not with OpenGL; present with relight and culling off. Screenshots .gib/vk-reports/p8-vk-bugs/ | M | Sonnet | done 290b3600, to land: arena-grow copy raced same-frame uploads (no barrier) + 3 timing bugs; 9 bad sections -> 0 |
 | P8-5 | VULKAN fog (curve at least) uses the loaded-chunk distance instead of the render distance (own setting or the server's), so it jumps as chunks load / while moving. Fog end must be the render distance (vanilla: from the setting, never the loaded set) | S | Sonnet | done with P8-4: fog = min(render distance, server view distance) |
 | P8-6 | CLIENT inside-block handling: Rust client pushes the player out hard / stutters when pillaring and placing around itself; vanilla InputClientPlayerEntity.pushAwayFrom (4 corners x 0.35, isSolidBlock y / y+1, velocity 0.1) + placement own-hitbox checks; prove with a trace diff vs the ORIGINAL client | M | Sonnet | landed d397467f (client block-placement prediction; 18 cases = original client) |
-| P8-6b | Client-side useOn prediction for non-block items (doors, signs, seeds, buckets, redstone, ...) + local ITEMS_USED stat, same trace-diff method vs the original client | M | Sonnet | PAUSED 2026-10-20 04:25 (usage): resume agent a45f645a41d44c650 (worktree kept); P8-8 included |
-| P8-7 | Fire does not render on yourself when burning (first-person overlay and F5 third person) | S | Sonnet | PAUSED (usage): resume agent abdb1dcab84d7cbe9 (worktree kept) |
-| P8-8 | Right-click on air with any block / item plays the swing / place animation (vanilla: only sendUseItem + re-equip bob, no swing) | S | Sonnet | running (inside P8-6b) |
+| P8-6b | Client-side useOn prediction for non-block items (doors, signs, seeds, buckets, redstone, ...) + local ITEMS_USED stat, same trace-diff method vs the original client | M | Sonnet | done 7f33191e, to land (with P8-8): 71/79 cases = original client; 8 known -> P8-6c |
+| P8-6c | SERVER: cake / repeater / comparator / pot / cauldron / brewing stand placeable into the own cell (vanilla refuses); vy drift 2.5e-5 in fire with flint / fire charge | S-M | Sonnet | done 8645197b, landing with P8-6b / P8-7: canPlace(null) blocked by the placer (slab / snow merge too); 79/79 harness cases = original |
+| P8-7 | Fire does not render on yourself when burning (first-person overlay and F5 third person) | S | Sonnet | done 70e3589a, to land (own entity flag 0 bit 0 never applied; scenes vs original 0.000 %); open: client-side void / fire damage run locally (vanilla false) |
+| P8-8 | Right-click on air with any block / item plays the swing / place animation (vanilla: only sendUseItem + re-equip bob, no swing) | S | Sonnet | done in P8-6b (7f33191e) |
 
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
@@ -101,6 +102,7 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP5b | Item AttributeModifiers NBT tag (not ported; NP5 note) | S | Haiku | landed 914b6d81 (oracle_attrmod identical); open: horse.jumpStrength modifier panics, re-add order after save approximated |
 | NP7 | Not-ported batch: dimension / portals | M | Sonnet | landed 053d0ea0: 9 cleared, 6 D, 1 -> NP8; divergence fixed (portal step ran before the bed check) |
 | NP6 | Not-ported batch: mob AI states | M | Sonnet | landed 914b6d81: 5 cleared, 5 D; fixed babies loaded from NBT shifted by half a width (missing second setPosition) |
+| NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | running |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

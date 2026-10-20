@@ -1211,6 +1211,25 @@ WORLDS["inblock"] = (world_inblock, (256, 4, 248))
 WORLDS["inblock_survival"] = (lambda: world_inblock(0), (256, 4, 248))
 
 
+def world_useon(game_type=0):
+    """P8-6b (check_p8_6b_useon.py): one spot per held item (tools/screens/useon_cases.py), each a floor block with what the case needs
+    around it, over the superflat grass at y 3; every x / z is shifted like `inblock`'s."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import useon_cases
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    for name in useon_cases.NAMES:
+        for x, y, z, bid, meta in useon_cases.blocks(name):
+            w.set(x, y, z, bid, meta)
+    return w
+
+
+WORLDS["useon"] = (world_useon, (256, 4, 248))
+WORLDS["useon_creative"] = (lambda: world_useon(1), (256, 4, 248))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

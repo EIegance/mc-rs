@@ -239,7 +239,10 @@ impl World {
             }
             self.living_check_water_pub(e, l);
         }
-        if p.base.on_fire_timer > 0 {
+        if self.is_multiplayer {
+            // (`Entity.baseTick`: a client's timer is 0, `isOnFire()` reads the synced flag 0 there)
+            p.base.on_fire_timer = 0;
+        } else if p.base.on_fire_timer > 0 {
             // not immune to fire: ON_FIRE 1 every 20 ticks
             if p.base.on_fire_timer % 20 == 0 {
                 self.player_take_damage(p, PlayerDamage::OnFire, 1.0);
@@ -248,7 +251,10 @@ impl World {
         }
         if self.is_in_lava(&p.base) {
             // takeLavaDamage: LAVA 4, on fire for 15 seconds; the fall halves
-            self.player_take_damage(p, PlayerDamage::Lava, 4.0);
+            // (a client's `LivingEntity.damage` is false: the server's hit comes as packets)
+            if !self.is_multiplayer {
+                self.player_take_damage(p, PlayerDamage::Lava, 4.0);
+            }
             // setOnFireFor(15): fire protection shortens it
             let ticks = super::protection::modify_on_fire_timer(&p.inventory.armor, 300);
             if p.base.on_fire_timer < ticks {
@@ -260,7 +266,10 @@ impl World {
             // voidTick (LivingEntity): OUT_OF_WORLD 4
             self.player_take_damage(p, PlayerDamage::OutOfWorld, 4.0);
         }
-        p.base.set_fire_flag(p.base.on_fire_timer > 0);
+        // (`if (!world.isMultiplayer) setFlag(0, onFireTimer > 0)`: a client's flag is the server's, from the synced data)
+        if !self.is_multiplayer {
+            p.base.set_fire_flag(p.base.on_fire_timer > 0);
+        }
         p.base.first_tick = false;
         // LivingEntity.baseTick
         // (PlayerEntity.isInWall: not while sleeping)

@@ -67,11 +67,18 @@ impl World {
                 pitch,
                 except: None,
             });
-            for _ in 0..24 {
-                self.math_random.next_double();
+            for _ in 0..8 {
+                let px = x as f64 + self.math_random.next_double();
+                let py = y as f64 + self.math_random.next_double();
+                let pz = z as f64 + self.math_random.next_double();
+                // (`world.addParticle` is the client world's own: the server makes none)
+                if self.is_multiplayer {
+                    self.client_particles.push(super::client_ticks::ClientParticle { name: "largesmoke".into(), pos: (px, py, pz), vel: (0.0, 0.0, 0.0) });
+                }
             }
         } else {
-            if non_solid && !m.props().liquid {
+            // (`!world.isMultiplayer &&`: the client's world drops nothing)
+            if !self.is_multiplayer && non_solid && !m.props().liquid {
                 self.break_block_with_drops(x, y, z);
             }
             self.set_block_with_metadata(x, y, z, liquid, 0, 3);
@@ -193,6 +200,10 @@ impl World {
     /// stack one fewer (not in creative). True on the server; false where the player may not build.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fire_charge_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, mut x: i32, mut y: i32, mut z: i32, face: i32) -> bool {
+        // (`if (world.isMultiplayer) return true;` comes first)
+        if self.is_multiplayer {
+            return true;
+        }
         match face {
             0 => y -= 1,
             1 => y += 1,
@@ -232,6 +243,10 @@ impl World {
                 pitch: s.pitch * 0.8f32,
                 except: None,
             });
+            // (the client's world: the sound only; the tilled earth comes from the server)
+            if self.is_multiplayer {
+                return true;
+            }
             self.set_block_with_metadata(x, y, z, 60, 0, 3);
             self.stack_take_damage_and_break(p, stack, 1);
             true
@@ -243,7 +258,10 @@ impl World {
     /// `DyeItem.useOn` with bone meal: `fertilize`, then the world event 2005 (the particles) for everyone.
     pub(super) fn bone_meal_use_on(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
         if self.fertilize(stack, x, y, z) {
-            self.do_event(None, 2005, x, y, z, 0);
+            // (the client's world: the server's event reaches it)
+            if !self.is_multiplayer {
+                self.do_event(None, 2005, x, y, z, 0);
+            }
             true
         } else {
             false

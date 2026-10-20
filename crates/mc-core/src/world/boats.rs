@@ -618,10 +618,16 @@ impl World {
     /// the player looks at within 5 blocks, unless an entity is at the eyes; a boat is put on it where nothing is in the
     /// way. True when the stack changed (the caller sends the menu).
     pub fn player_use_boat(&mut self, p: &mut PlayerEntity) -> bool {
+        self.player_use_boat_among(p, &[])
+    }
+
+    /// [`World::player_use_boat`] on a client world: `entities` are the shapes (and `hasCollision`) of the entities the server told about,
+    /// which are not in this world's table; the boat is not added there (`if (!world.isMultiplayer)`), the stack is used all the same.
+    pub fn player_use_boat_among(&mut self, p: &mut PlayerEntity, entities: &[(Aabb, bool)]) -> bool {
         let sel = p.selected_slot as usize;
         let mut stack = p.inventory.items[sel].take().expect("the held boat");
         let (old_size, old_damage) = (stack.size, stack.metadata);
-        self.boat_item_start_using(p, &mut stack);
+        self.boat_item_start_using(p, &mut stack, entities);
         let changed = stack.size != old_size;
         if p.abilities.creative_mode && changed {
             super::tools::creative_use_item_restore(&mut stack, old_size, old_damage);
@@ -630,7 +636,7 @@ impl World {
         changed
     }
 
-    fn boat_item_start_using(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack) {
+    fn boat_item_start_using(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, entities: &[(Aabb, bool)]) {
         let t = 1.0f32;
         let pitch = p.living.last_pitch + (p.living.pitch - p.living.last_pitch) * t;
         let yaw = p.living.last_yaw + (p.base.yaw - p.living.last_yaw) * t;
@@ -674,6 +680,15 @@ impl World {
                 }
             }
         }
+        for (shape, collides) in entities {
+            if *collides && area.intersects(shape) {
+                let r = 0.1f32 as f64;
+                let bx = shape.grown(r, r, r);
+                if x > bx.min_x && x < bx.max_x && y > bx.min_y && y < bx.max_y && z > bx.min_z && z < bx.max_z {
+                    inside = true;
+                }
+            }
+        }
         if inside {
             return;
         }
@@ -685,12 +700,19 @@ impl World {
         boat.base.yaw = (((crate::math_helper::floor_d((p.base.yaw * 4.0f32 / 360.0f32) as f64 + 0.5) & 3) - 1) * 90) as f32;
         let g = -0.1;
         let probe = boat.base.shape.grown(g, g, g);
-        if !self.get_collisions_as(None, Some(2), &probe).is_empty() {
+        // (`BoatEntity.getCollisionAgainstShape`: the shape of every entity in the grown box; a client world's are `entities` and the player's)
+        let g25 = 0.25;
+        let near = probe.grown(g25, g25, g25);
+        let outside = self.is_multiplayer
+            && (entities.iter().any(|(s, _)| near.intersects(s) && s.intersects(&probe)) || (near.intersects(&p.base.shape) && p.base.shape.intersects(&probe)));
+        if outside || !self.get_collisions_as(None, Some(2), &probe).is_empty() {
             // (constructed all the same: a network id and a Random seed were taken)
             self.entity_constructed_unused();
             return;
         }
-        self.add_entity(Entity::Boat(boat));
+        if !self.is_multiplayer {
+            self.add_entity(Entity::Boat(boat));
+        }
         if !p.abilities.creative_mode {
             stack.size -= 1;
         }

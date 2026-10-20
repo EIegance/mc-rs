@@ -109,6 +109,9 @@ impl World {
         if self.get_block(x, y, z) != 84 || self.get_block_metadata(x, y, z) != 0 {
             return false;
         }
+        if self.is_multiplayer {
+            return true;
+        }
         match self.get_block_entity(x, y, z) {
             Some(BlockEntity::RecordPlayer(r)) => {
                 *r = Some(stack.clone());

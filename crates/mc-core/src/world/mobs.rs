@@ -2345,14 +2345,47 @@ impl World {
     pub fn mob_set_equipment(m: &mut PathMob, slot: usize, item: Option<crate::item::ItemStack>) {
         m.living.equipment[slot] = item;
         if m.kind == MobKind::Skeleton && slot == 0 {
-            let g = &mut m.goals;
-            assert!(g.active.is_empty(), "a skeleton changing its weapon while its goals run is not ported");
-            g.goals.retain(|(_, goal)| !matches!(goal, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. }));
-            if m.living.equipment[0].as_ref().is_some_and(|s| s.id == 261) {
-                g.goals.push((4, Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 }));
-            } else {
-                g.goals.push((4, Goal::MeleeAttack { target_type: Some(TargetKind::Player), speed: 1.2, pause_when_idle: false, attack_cooldown: 0, update_countdown: 0, path: None }));
+            Self::skeleton_update_attack_type(&mut m.goals, &mut m.nav, m.living.equipment[0].as_ref());
+        }
+    }
+
+    /// `SkeletonEntity.updateAttackType`: `removeGoal(melee)` and `removeGoal(range)` (every entry of the goal; an active one
+    /// is stopped first, in list order: the melee goal clears the path, the projectile goal its target and timers), then
+    /// `addGoal(4, ...)` for the item in hand. The active list keeps its order, its indices follow the removals.
+    pub fn skeleton_update_attack_type(g: &mut crate::entity::GoalSelector, nav: &mut Navigation, hand: Option<&crate::item::ItemStack>) {
+        let mut removed = Vec::new();
+        for i in 0..g.goals.len() {
+            if matches!(g.goals[i].1, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. }) {
+                removed.push(i);
             }
+        }
+        for &i in &removed {
+            if g.active.contains(&i) {
+                match &mut g.goals[i].1 {
+                    Goal::MeleeAttack { .. } => nav.path = None,
+                    Goal::ProjectileAttack { target, ticks_until_next_attack, seen_target_ticks, .. } => {
+                        *target = None;
+                        *seen_target_ticks = 0;
+                        *ticks_until_next_attack = -1;
+                    }
+                    _ => unreachable!(),
+                }
+                g.active.retain(|&a| a != i);
+            }
+        }
+        for a in g.active.iter_mut() {
+            *a -= removed.iter().filter(|&&r| r < *a).count();
+        }
+        let mut idx = 0;
+        g.goals.retain(|_| {
+            let keep = !removed.contains(&idx);
+            idx += 1;
+            keep
+        });
+        if hand.is_some_and(|s| s.id == 261) {
+            g.goals.push((4, Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 }));
+        } else {
+            g.goals.push((4, Goal::MeleeAttack { target_type: Some(TargetKind::Player), speed: 1.2, pause_when_idle: false, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
     }
 
@@ -2601,7 +2634,7 @@ impl World {
             self.wither_mob_tick_post(c);
         }
         if c.living.pickup_loot {
-            self.mob_loot_pickup(&mut c.base, &mut c.living);
+            self.mob_loot_pickup(c);
         }
         if let Some(t) = c.living.push_attack_target.take() {
             // IronGolemEntity.pushAway: setAttackTarget(the monster)
@@ -3579,7 +3612,8 @@ impl World {
                 if l.random.next_int_bounded(120) != 0 {
                     return false;
                 }
-                let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::WitherSkeleton | Loot::Creeper | Loot::Witch);
+                // (the wither is a MonsterEntity too: 0.5F - brightness)
+                let monster = matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::WitherSkeleton | Loot::Creeper | Loot::Witch) || ax.kind == MobKind::Wither;
                 // (a villager or a golem is no AnimalEntity: PathFinderMobEntity.getPathfindingFavor is 0)
                 let villager = matches!(ax.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem);
                 let restriction = Some(&ax.vil);

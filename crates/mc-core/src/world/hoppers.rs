@@ -626,6 +626,12 @@ impl World {
     pub fn fertilize(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         match id {
+            // (the client's world: each branch below answers true without the work and without the item - `if (!world.isMultiplayer)`)
+            6 if self.is_multiplayer => true,
+            39 | 40 if self.is_multiplayer => true,
+            104 | 105 | 59 | 141 | 142 if self.is_multiplayer => self.get_block_metadata(x, y, z) != 7,
+            127 if self.is_multiplayer => (self.get_block_metadata(x, y, z) & 12) >> 2 < 2,
+            2 if self.is_multiplayer => true,
             6 => {
                 if (self.random.next_float() as f64) < 0.45 {
                     // SaplingBlock.tryGrow: the first time only the 8 bit (flags 4)
