@@ -1065,7 +1065,7 @@ impl Net {
             }
         }
         let tame_version = match e {
-            Entity::PathMob(m) => m.tame.flags_version,
+            Entity::PathMob(m) => m.living.horse.as_ref().map_or(m.tame.flags_version, |h| h.flags_version),
             _ => 0,
         };
         let beg_version = match e {
@@ -1541,8 +1541,10 @@ impl Net {
             }
             if let Entity::PathMob(m) = e {
                 // the flags byte went through changes since: it is dirty even when it is back at the value it had
-                if m.tame.flags_version != t.tame_version {
-                    t.tame_version = m.tame.flags_version;
+                // (a horse's flags, entry 16 as well: `HorseState::flags_version`)
+                let flags_version = m.living.horse.as_ref().map_or(m.tame.flags_version, |h| h.flags_version);
+                if flags_version != t.tame_version {
+                    t.tame_version = flags_version;
                     t.synced.mark_dirty(16);
                 }
                 // WolfEntity.setBegging: begging stopped and started again since the last look (the goal's timer ran out and it restarted)
