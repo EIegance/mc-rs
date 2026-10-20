@@ -279,8 +279,8 @@ impl World {
         if self.end_portal_tail_plain(e, &mut damage) {
             return;
         }
-        assert!(damage.is_empty(), "an entity touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
         if let Entity::Bobber(b) = e {
+            assert!(damage.is_empty(), "a fishing bobber touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
             // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination, then the angles, the water slices, the bite
             self.end_portal_move_tail(&mut b.base, b.in_water);
             return self.bobber_after_move(b, None);
@@ -302,7 +302,7 @@ impl World {
             }
             _ => return,
         };
-        self.end_portal_move_tail(base, living.in_water);
+        self.end_portal_mob_tail(base, living, damage);
         if living.pushes {
             self.push_away_colliding(base, living);
         }
@@ -315,8 +315,15 @@ impl World {
     fn end_portal_tail_plain(&mut self, e: &mut Entity, damage: &mut Vec<crate::entity::HazardOp>) -> bool {
         match e {
             Entity::Item(_) | Entity::XpOrb(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) => {}
-            // (an arrow's `checkBlockCollisions` is the last thing it does, and damage does nothing to it)
-            Entity::Arrow(_) => return true,
+            // (an arrow's `checkBlockCollisions` is the last thing it does, and damage does nothing to it; one that stuck in the end portal
+            // block - `in_ground`, which a flying arrow is not - still has its flight step and its block collisions to do, in the End)
+            Entity::Arrow(a) => {
+                if a.in_ground {
+                    let (lx, lz) = (a.base.x, a.base.z);
+                    self.arrow_tick_rest(a, lx, lz);
+                }
+                return true;
+            }
             _ => return false,
         }
         let fizz = self.end_portal_move_fire(e.base_mut(), damage);
@@ -365,6 +372,39 @@ impl World {
         let burning = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
         assert!(!burning, "an entity touching fire in the rest of its move in the destination of an end portal is not ported");
         assert!(!(wet && base.on_fire_timer > 0), "a burning entity wet in the destination of an end portal is not ported");
+    }
+
+    /// What the rest of `Entity.move` does to a mob (or a bat) in the destination of an end portal, as `living_move_by` does it after the block
+    /// collisions: what the rest of the cells did (`damage`: a cactus pricks it, a nether portal block marks it), the fire source check
+    /// (`takeFireDamage(1)`) and the fire timer, the fizz of a burning mob in water. The old object takes it all (a hurt, its sound and
+    /// status are the destination's: it was added to the End), then it is thrown away.
+    fn end_portal_mob_tail(&mut self, base: &mut crate::entity::EntityBase, living: &mut crate::entity::LivingBase, mut damage: Vec<crate::entity::HazardOp>) {
+        let fire_protection = super::protection::highest_level(&living.equipment, 1);
+        let wet = living.in_water
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y), floor_d(base.z))
+            || self.is_raining_at(floor_d(base.x), floor_d(base.y + base.height as f64), floor_d(base.z));
+        let contact = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
+        if contact && !base.immune_to_fire {
+            damage.push(crate::entity::HazardOp::Fire);
+        }
+        for op in damage {
+            match op {
+                crate::entity::HazardOp::Portal => base.on_portal_block_collision(living.last_x, living.last_z),
+                crate::entity::HazardOp::EndPortal => {}
+                other => {
+                    if other == crate::entity::HazardOp::Fire {
+                        living.damage_flags = crate::entity::DamageFlags::FIRE;
+                    }
+                    Self::living_take_damage(self, base, living, 1.0, false, false, None);
+                }
+            }
+        }
+        if Self::move_tail_fire(base, contact, wet, fire_protection) {
+            let pitch = 1.6f32 + (living.random.next_float() - living.random.next_float()) * 0.4f32;
+            if living.sends_sounds {
+                self.living_sound(base, "random.fizz", 0.7f32, pitch);
+            }
+        }
     }
 
     /// How many chunks are loaded (statistics for the tests).

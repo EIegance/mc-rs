@@ -157,6 +157,15 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
                 _ => panic!("the player is not in its dimension"),
             });
         }
+        // NP7: the time of day (`settime i:tick l:value`) and the void damage that kills the player (`pdmg i:tick z:took`)
+        for r in run.records.iter().filter(|r| r.op == "settime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.world.day_time = r.v(1).l();
+        }
+        for r in run.records.iter().filter(|r| r.op == "pdmg" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            let took = run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
+            assert_eq!(took, r.v(1).z(), "tick {t}: the void damage taken");
+        }
         // the player's game mode set by the probe (`setGameMode`)
         for r in run.records.at_tick(t).filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let idx = run.idx;

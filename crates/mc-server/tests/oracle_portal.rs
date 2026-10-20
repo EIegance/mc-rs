@@ -29,6 +29,12 @@ fn run_portal(golden: &str, expect_ticks: usize, expect_log: &[&str], second_pla
 }
 
 fn run_portal_with(golden: &str, expect_ticks: usize, expect_log: &[&str], second_player: bool, flushes: Option<Flushes>) {
+    run_portal_full(golden, expect_ticks, expect_log, second_player, flushes, i32::MAX);
+}
+
+/// [`run_portal_with`]; the first player's own state is compared up to tick `state_until` (a dead player's object stays out of the
+/// comparison after his respawn).
+fn run_portal_full(golden: &str, expect_ticks: usize, expect_log: &[&str], second_player: bool, flushes: Option<Flushes>, state_until: i32) {
     let mut run = start(golden);
     if let Some(f) = flushes {
         run.server.net().eager_flush = Some(std::rc::Rc::new(move |net, i| {
@@ -56,6 +62,11 @@ fn run_portal_with(golden: &str, expect_ticks: usize, expect_log: &[&str], secon
     let mut total = 0usize;
     let mut in_nether = 0;
     let mut second: Option<u64> = None;
+    // NP7: the seeds of /spreadplayers' own Random
+    {
+        let seeds: Vec<i64> = run.records.iter().filter(|r| r.op == "spreadseed").map(|r| r.v(1).l()).collect();
+        run.server.net().spread_seeds.extend(seeds);
+    }
     #[allow(clippy::needless_range_loop)]
     // (the last tick is not run: the probe records the Nether's ticking chunks - with their identity hashes - at the start of the
     // next iteration, which does not exist for it)
@@ -82,6 +93,34 @@ fn run_portal_with(golden: &str, expect_ticks: usize, expect_log: &[&str], secon
         for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let idx = run.idx;
             run.server.set_game_mode_at(idx, t, r.v(1).i());
+        }
+        // NP7: the time of day (`settime i:tick l:value`), a stack given to the player (`nheld i:tick i:slot i:id i:count i:damage`),
+        // the void damage that kills him (`pdmg i:tick z:took`)
+        for r in run.records.iter().filter(|r| r.op == "settime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.world.day_time = r.v(1).l();
+        }
+        for r in run.records.iter().filter(|r| r.op == "nheld" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let eid = run.server.net().players[run.idx].eid;
+            let stack = mc_core::item::ItemStack::new(r.v(2).i(), r.v(3).i(), r.v(4).i());
+            let slot = r.v(1).i() as usize;
+            let done = match run.server.world.entity_map.get_mut(&eid) {
+                Some(Entity::Player(p)) => {
+                    p.inventory.items[slot] = Some(stack.clone());
+                    true
+                }
+                _ => false,
+            };
+            if !done {
+                run.server.with_nether(|w| match w.entity_map.get_mut(&eid) {
+                    Some(Entity::Player(p)) => p.inventory.items[slot] = Some(stack),
+                    _ => panic!("the player is in neither world"),
+                });
+            }
+        }
+        for r in run.records.iter().filter(|r| r.op == "pdmg" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            let took = run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
+            assert_eq!(took, r.v(1).z(), "tick {t}: the void damage taken");
         }
         // a console line the scenario queues (D208: console i:tick u:<UTF-16>; it runs at the end of the tick's worlds)
         for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
@@ -181,6 +220,10 @@ fn run_portal_with(golden: &str, expect_ticks: usize, expect_log: &[&str], secon
             in_nether += 1;
         }
         let s = &states[k];
+        if t > state_until {
+            total += want_for(&run.records, t).len();
+            continue;
+        }
         let have: Vec<u64> = vec![
             p.base.x.to_bits(),
             p.base.y.to_bits(),
@@ -280,4 +323,29 @@ fn the_respawn_packet_is_flushed_before_the_rest_of_the_dimension_change() {
     let (tick, last, so_far) = seen[0];
     assert_eq!(last, 9, "the last packet sent when the transport was handed the stream is the Respawn (id 9)");
     assert!(tick > 8 && so_far >= 1, "the flush came in the tick of the change ({tick}), with the Respawn among the packets of the tick ({so_far})");
+}
+
+/// NP7: an ender pearl lands in the overworld after its thrower went through the nether portal (`thrower.world == world` is false:
+/// no teleport, no fall damage).
+#[test]
+fn np7_pearl_after_the_thrower_changed_dimension_matches_oracle() {
+    run_portal("worldnp7pearl.golden", 150, &["built", "found", "cached"], false);
+}
+
+/// NP7: `/spreadplayers` over two dimensions: the first player's world is read for everybody, each one is teleported in his own.
+#[test]
+fn np7_spreadplayers_over_two_dimensions_matches_oracle() {
+    run_portal("worldnp7spread.golden", 200, &["built", "found"], true);
+}
+
+/// NP7: a dead player stands in a nether portal and changes dimension (not added to the Nether, not placed), then respawns.
+#[test]
+fn np7_dead_player_in_a_nether_portal_matches_oracle() {
+    run_portal_full("worldnp7pdead.golden", 170, &["built", "found", "cached"], false, None, 137);
+}
+
+/// NP7: a creative player lies down in a bed beside the portal in the tick he changes dimension.
+#[test]
+fn np7_sleeping_player_in_a_nether_portal_matches_oracle() {
+    run_portal("worldnp7psleep.golden", 70, &["built", "found"], false);
 }

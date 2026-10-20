@@ -28,11 +28,6 @@ impl Net {
         let eid = self.players[idx].eid;
         let from = world.dimension;
         let to = if from == -1 { 0 } else { -1 };
-        {
-            let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
-            assert!(p.living.health > 0.0, "a dead player changing dimension is not ported");
-            assert!(!p.living.sleeping && p.sleeping_time == 0, "a player sleeping in a portal is not ported");
-        }
         assert!(self.has_dimension(world, -1), "the Nether is not enabled: a portal was used");
         let change = with_player(world, eid, |_w, p| {
             let invulnerable = p.abilities.invulnerable;
@@ -46,17 +41,11 @@ impl Net {
 
     /// `EndPortalBlock.onEntityCollision` for a player, carried out after the move that touched the block: `changeDimension(1)`.
     pub(crate) fn end_portal_travel(&mut self, world: &mut World, idx: usize) {
-        let eid = self.players[idx].eid;
         if world.dimension == 1 {
             // EndPortalBlock.onEntityCollision in the End: the way out
             // (ServerPlayerEntity.changeDimension has no guard: touching the portal again does it all again)
             self.leave_the_end(world, idx);
             return;
-        }
-        {
-            let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { unreachable!("the player") };
-            assert!(p.living.health > 0.0, "a dead player changing dimension is not ported");
-            assert!(!p.living.sleeping && p.sleeping_time == 0, "a player sleeping in an end portal is not ported");
         }
         assert!(self.has_dimension(world, 1), "the End is not enabled: a portal was used");
         self.change_dimension(world, idx, 1);
@@ -133,6 +122,7 @@ impl Net {
         // PlayerManager.changeDimension(entity, ...): `entity.dimension` is already the destination, whose x and z are
         // the old ones divided by 8 (into the Nether) or multiplied by 8; the old world's `tickEntity(entity, false)`
         // (its chunk bookkeeping: not modelled, the entity is in no list of it)
+        let alive = !p.base.removed && p.living.health > 0.0;
         let (ox, oy, oz, oyaw) = (p.base.x, p.base.y, p.base.z, p.base.yaw);
         let (nx, y, nz, yaw) = match to {
             // the End: the forced spawn point (`entity.y = 50`), facing 90
@@ -151,7 +141,8 @@ impl Net {
         p.base.dimension = to;
         let (px, py, pz) = (p.base.x, p.base.y, p.base.z);
         let new_eid;
-        if from == 1 {
+        // (`entity.isAlive()`: a dead player - health 0, not yet respawned - is not placed either: the same skipped branch)
+        if from == 1 || !alive {
             // `PlayerManager.changeDimension(entity, dimension, ..)` is given the OLD dimension: `dimension != 1` is false for a
             // player leaving the End by a nether portal block, so the placing (`toWorld.addEntity`, the forcer) is skipped and
             // only `entity.setWorld(toWorld)` follows: the player is in no entity list of the Nether, no tracker knows it, and
