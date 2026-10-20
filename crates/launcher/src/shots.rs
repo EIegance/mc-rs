@@ -1,5 +1,5 @@
 //! Screenshot mode, for reviewing the launcher's look: with `MC_LAUNCHER_SHOTS=<folder>` the launcher shows each page in
-//! turn, saves `<page>.png` at the normal window size and `<page>-full.png` in a tall window (the whole page), then
+//! turn, saves `<page>.png` at the normal window size and `<page>-full.png` in a window as tall as the page asks, then
 //! closes. The window geometry is not remembered in this mode; nothing else differs. Each run also appends the time from
 //! `main` to the first frame to `startup-ms.txt`; with `MC_LAUNCHER_STARTUP_ONLY=1` it closes right after that.
 
@@ -9,8 +9,10 @@ use std::time::Instant;
 
 use eframe::egui;
 
-/// The normal and the tall window size of the captures.
-const SIZES: [(&str, [f32; 2]); 2] = [("", [860.0, 640.0]), ("-full", [860.0, 1500.0])];
+/// The window width and the normal height of the captures, and the suffix of the tall one.
+const WIDTH: f32 = 860.0;
+const HEIGHT: f32 = 640.0;
+const SIZES: [&str; 2] = ["", "-full"];
 /// Frames drawn after a page or size change before the capture (layout, resize, textures).
 const SETTLE_FRAMES: u32 = 12;
 
@@ -37,8 +39,8 @@ impl Shots {
         Some(Self { dir, first_frame_done: false, step: 0, frames: 0, waiting: false })
     }
 
-    /// Drives the captures; returns the page (index into `pages`) to show this frame.
-    pub fn frame(&mut self, ctx: &egui::Context, pages: &[&str]) -> usize {
+    /// Drives the captures; returns the page (index into `pages`: name, height of the tall capture) to show this frame.
+    pub fn frame(&mut self, ctx: &egui::Context, pages: &[(&str, f32)]) -> usize {
         if !self.first_frame_done {
             self.first_frame_done = true;
             let ms = START.get().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
@@ -52,8 +54,9 @@ impl Shots {
             }
         }
         let page = (self.step / SIZES.len()).min(pages.len().saturating_sub(1));
-        let (suffix, size) = SIZES[self.step % SIZES.len()];
-        let name = format!("{}{suffix}", pages[page]);
+        let suffix = SIZES[self.step % SIZES.len()];
+        let size = [WIDTH, if suffix.is_empty() { HEIGHT } else { pages[page].1 }];
+        let name = format!("{}{suffix}", pages[page].0);
         if self.step >= pages.len() * SIZES.len() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return page;
