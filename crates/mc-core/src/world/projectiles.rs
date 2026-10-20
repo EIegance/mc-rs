@@ -553,7 +553,8 @@ impl World {
         }
         let id = self.get_block(a.block_x, a.block_y, a.block_z);
         if id > 0 {
-            // updateShape, then getCollisionShape containing the arrow (open box)
+            // updateShape, then getCollisionShape containing the arrow (open box) (`update_shape_at`)
+            self.update_shape_at(id, a.block_x, a.block_y, a.block_z);
             if let Some(b) = self.collision_shape(id, a.block_x, a.block_y, a.block_z) {
                 // (`var2.contains(getVec3dPool().create(x, y, z))`)
                 self.vec3_pool.create_n(1);
