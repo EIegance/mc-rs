@@ -4,7 +4,7 @@
 
 use crate::chunk::{get_boolean, get_byte, get_compound, get_double, get_float, get_int, get_list, get_long, get_short, get_string, read_item_stack_pub};
 use crate::entity::{
-    ArrowEntity, AttrMod, Entity, EntityBase, FallingBlockEntity, ItemEntity, LivingBase, Loot, MobKind, PathMob, PrimedTntEntity, ThrownEntity,
+    ArrowEntity, AttrMod, ModList, Entity, EntityBase, FallingBlockEntity, ItemEntity, LivingBase, Loot, MobKind, PathMob, PrimedTntEntity, ThrownEntity,
     ThrownKind, XpOrbEntity,
 };
 use crate::nbt::{Nbt, NbtCompound, NbtList};
@@ -136,10 +136,91 @@ fn without_equipment(l: &LivingBase, kind: Option<MobKind>) -> LivingBase {
     tmp
 }
 
+/// What `LivingEntity.writeCustomNbt` leaves in the live attributes: every stack the entity holds has its modifiers taken off
+/// (`removeModifiers`), then, after `Attributes` is written, put on again (`addModifiers`: each removed once more, then added).
+/// Each is a `markDirty`, so the maximum health and the movement speed (the tracked attributes) of an entity whose equipment
+/// has modifiers on them go out with the next tick's attribute packet; the modifiers come back last in their sets, the stacks
+/// in slot order (the order they were first put on in does not survive). [`write_living`] and [`write_player`] write from a
+/// copy without the equipment's modifiers, so this is the part the live entity keeps.
+fn save_cycle(l: &mut LivingBase, mut attack: Option<&mut ModList>, reg: crate::item_attrs::Registered, stacks: &[crate::item::ItemStack]) {
+    for s in stacks {
+        crate::item_attrs::swap_equipment(l, attack.as_deref_mut(), reg, Some(s), None);
+    }
+    for s in stacks {
+        crate::item_attrs::swap_equipment(l, attack.as_deref_mut(), reg, None, Some(s));
+    }
+}
+
+/// [`save_cycle`] of an entity that writes its NBT (a player's `getEquipment()` is its armour array).
+fn save_cycle_entity(e: &mut Entity) {
+    match e {
+        Entity::PathMob(m) => {
+            let stacks: Vec<_> = m.living.equipment.iter().flatten().cloned().collect();
+            if !stacks.is_empty() {
+                let reg = crate::item_attrs::Registered::mob(&m.living, matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman));
+                save_cycle(&mut m.living, None, reg, &stacks);
+            }
+        }
+        Entity::Bat(b) => {
+            let stacks: Vec<_> = b.living.equipment.iter().flatten().cloned().collect();
+            if !stacks.is_empty() {
+                let reg = crate::item_attrs::Registered::mob(&b.living, false);
+                save_cycle(&mut b.living, None, reg, &stacks);
+            }
+        }
+        Entity::Player(p) => {
+            let stacks: Vec<_> = p.inventory.armor.iter().flatten().cloned().collect();
+            if !stacks.is_empty() {
+                save_cycle(&mut p.living, Some(&mut p.attack_mods), crate::item_attrs::Registered::PLAYER, &stacks);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The side effect of writing an entity's NBT on the live entity, and on the vehicle chain its `Riding` compound writes
+/// (`Entity.writeNbtWithoutId`: the vehicle's own `writeNbt`, its vehicle in turn). `if_not_mount`: a chunk's save
+/// (`writeNbtIfNotMount`: an entity somebody rides writes nothing, and so changes nothing); else `Entity.writeNbt` (the probe's
+/// per-tick record). A player is written by `writeNbtWithoutId` (the save of `players/NAME.dat`): itself, then its vehicle.
+pub fn save_effects(world: &mut World, id: u64, if_not_mount: bool) {
+    let Some(e) = world.entity_map.get_mut(&id) else { return };
+    let player = matches!(e, Entity::Player(_));
+    if e.base().removed || (!player && if_not_mount && e.base().rider.is_some()) {
+        return;
+    }
+    save_cycle_entity(e);
+    let mut next = e.base().vehicle;
+    while let Some(v) = next {
+        let Some(ve) = world.entity_map.get_mut(&v) else { break };
+        if ve.base().removed {
+            break;
+        }
+        save_cycle_entity(ve);
+        next = ve.base().vehicle;
+    }
+}
+
+/// An entity of the world written for a chunk (`write_entity_for_chunk`, `if_not_mount`) or whole (`write_entity_riding`), and
+/// what the writing does to the live entity ([`save_effects`]).
+pub fn save_entity(world: &mut World, id: u64, if_not_mount: bool) -> Option<NbtCompound> {
+    let n = {
+        let e = world.entity_map.get(&id)?;
+        if if_not_mount {
+            write_entity_for_chunk(world, e)
+        } else {
+            write_entity_riding(world, e)
+        }
+    };
+    if n.is_some() {
+        save_effects(world, id, if_not_mount);
+    }
+    n
+}
+
 /// The attribute instances of a living entity in `AbstractEntityAttributeContainer.getAll()` order (a `LinkedHashMap`: the
 /// order they were registered in): name, base, modifiers.
-fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, Vec<AttrMod>)> {
-    let mut all: Vec<(&'static str, f64, Vec<AttrMod>)> = vec![
+fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, ModList)> {
+    let mut all: Vec<(&'static str, f64, ModList)> = vec![
         ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).or(l.health_base).unwrap_or(l.max_health as f64), l.health_mods.clone()),
         ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
@@ -152,12 +233,12 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
     }
     if let Some(h) = &l.horse {
-        all.push(("horse.jumpStrength", h.jump_base, Vec::new()));
+        all.push(("horse.jumpStrength", h.jump_base, ModList::new()));
     }
     all
 }
 
-fn attribute_list(attrs: &[(&'static str, f64, Vec<AttrMod>)]) -> Nbt {
+fn attribute_list(attrs: &[(&'static str, f64, ModList)]) -> Nbt {
     let mut list = NbtList::new();
     for (name, base, mods) in attrs {
         let mut c = NbtCompound::new();
@@ -675,7 +756,7 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             let Nbt::Compound(c) = a else { return None };
             let name = get_string(c, "Name").ok()?.to_string();
             let base = get_double(c, "Base").ok()?;
-            let mut mods = Vec::new();
+            let mut mods = ModList::new();
             if c.contains("Modifiers") {
                 for m in &get_list(c, "Modifiers").ok()?.elements {
                     let Nbt::Compound(mc) = m else { return None };

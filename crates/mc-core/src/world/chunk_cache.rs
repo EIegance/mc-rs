@@ -114,10 +114,8 @@ impl World {
         }
         let mut saved = Vec::new();
         for id in &ids {
-            if let Some(e) = self.entity_map.get(id) {
-                if let Some(n) = crate::entity_nbt::write_entity_for_chunk(self, e) {
-                    saved.push(n);
-                }
+            if let Some(n) = crate::entity_nbt::save_entity(self, *id, true) {
+                saved.push(n);
             }
         }
         let root = self.storage.is_some().then(|| self.chunk_root_indexed(cx, cz, &saved, index));
