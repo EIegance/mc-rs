@@ -161,3 +161,5 @@ crates/mc-server/src/interact.rs:a command with an unpaired surrogate | NP0 rule
 crates/mc-server/src/menu_net.rs:a trader that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-server/src/menu_net.rs:a horse that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-server/src/menu_net.rs:a minecart that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/projectiles.rs:thorns damage to an arrow's shooter that left the world and is neither a player nor a mob | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns
+crates/mc-server/src/tracker.rs:an ender pearl landing for a thrower whose handler's player is not in the world | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns
