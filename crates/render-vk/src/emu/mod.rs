@@ -24,10 +24,12 @@ pub mod draw;
 pub mod flat;
 pub mod glenum;
 pub mod gpu;
+pub mod gui;
 pub mod lighting;
 pub mod lines;
 pub mod list;
 pub mod matrix;
+pub mod merge;
 pub mod pipeline;
 pub mod profile;
 pub mod rec;
@@ -158,6 +160,8 @@ pub struct Inner {
     pub epoch: u64,
     /// The native entity path (N1).
     pub ent: crate::entities::EntityState,
+    /// Merged draws (N2 / N5).
+    pub merge: merge::MergeState,
 }
 
 impl Inner {
@@ -179,6 +183,7 @@ impl Inner {
             comp: None,
             epoch: 0,
             ent: crate::entities::EntityState::new(),
+            merge: merge::MergeState::default(),
         }
     }
 
@@ -223,7 +228,7 @@ impl Inner {
     }
 
     fn end_frame(&mut self) {
-        self.flush_entities();
+        self.flush_batches();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
         }
@@ -326,6 +331,33 @@ pub struct EmuOptions {
     /// `MC_EMU_ENTITY_INDIRECT=1`: a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` instead of one `vkCmdDrawIndexed` per run
     /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off.
     pub entity_indirect: bool,
+    /// Merge consecutive draws under the same state into one draw (`gui_path=native`, N2; `MC_EMU_MERGE_DRAWS=0|1` wins): see `merge`.
+    pub merge_draws: bool,
+    /// Merge consecutive draws of a display list when it is compiled (`sky_path=native`, N5; `MC_EMU_MERGE_LISTS=0|1` wins).
+    pub merge_lists: bool,
+}
+
+/// `0` / `1` of an environment variable (anything else: not set).
+fn env_flag(name: &str) -> Option<bool> {
+    match std::env::var(name).ok()?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+/// What the client chose for the merged draws (`gui_path`, `sky_path`), read by [`EmuOptions::from_env`] when the emulator is made.
+static MERGE_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the merged draws the next emulator uses (the client's `gui_path` / `sky_path`; the environment variables win).
+pub fn set_merge_request(draws: bool, lists: bool) {
+    MERGE_REQUEST.store(1 | u8::from(draws) << 1 | u8::from(lists) << 2, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// (draws, lists): the request of [`set_merge_request`], else off.
+fn merge_request() -> (bool, bool) {
+    let v = MERGE_REQUEST.load(std::sync::atomic::Ordering::Relaxed);
+    (v & 3 == 3, v & 5 == 5)
 }
 
 impl EmuOptions {
@@ -335,6 +367,8 @@ impl EmuOptions {
             profile_every: profile::parse_every(std::env::var("MC_EMU_PROFILE").ok().as_deref()),
             tier: crate::caps::tier_request(),
             entity_indirect: std::env::var("MC_EMU_ENTITY_INDIRECT").is_ok_and(|v| v.trim() == "1"),
+            merge_draws: env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(merge_request().0),
+            merge_lists: env_flag("MC_EMU_MERGE_LISTS").unwrap_or(merge_request().1),
         }
     }
 }
@@ -363,6 +397,11 @@ impl Emu {
         );
         let mut inner = Inner::new(Some(gpu), Arc::downgrade(renderer), Profile::new(options.profile_every));
         inner.ent.indirect = options.entity_indirect;
+        inner.merge.draws = options.merge_draws;
+        inner.merge.lists = options.merge_lists;
+        if options.merge_draws || options.merge_lists {
+            eprintln!("[render-vk] merged draws: {}, merged list draws: {}", if options.merge_draws { "on" } else { "off" }, if options.merge_lists { "on" } else { "off" });
+        }
         Ok(Emu { inner: Mutex::new(inner) })
     }
 
@@ -413,7 +452,7 @@ impl Emu {
     pub fn native_pass<R>(&self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // (the entity parts drawn so far come first)
-        g.flush_entities();
+        g.flush_batches();
         let Inner { gpu, frame, prof, .. } = &mut *g;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return None };
         if !frame.rendering {

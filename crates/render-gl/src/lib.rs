@@ -276,6 +276,18 @@ impl Tesselator {
     }
 }
 
+/// N2 (`docs/CLIENT_PERF_VULKAN.md` 6.1a): with the Vulkan renderer's native 2D path (`gui_path=native`) a finished tesselator batch is
+/// handed to the renderer whole - one call instead of the dozen GL calls of [`TessBuffer::draw`], which the renderer makes itself in the
+/// same order. The hook returns false when it did not take the batch. Never set with the GL renderer, so its GL calls are what they were.
+#[cfg(feature = "vulkan")]
+static TESS_HOOK: std::sync::OnceLock<fn(&TessBuffer) -> bool> = std::sync::OnceLock::new();
+
+/// Sets the hook of [`TESS_HOOK`] (once; false when one is set already).
+#[cfg(feature = "vulkan")]
+pub fn set_tess_hook(hook: fn(&TessBuffer) -> bool) -> bool {
+    TESS_HOOK.set(hook).is_ok()
+}
+
 /// A finished tesselator batch: vanilla's interleaved vertex bytes and the client-state flags its draw enables.
 #[derive(Clone, Default)]
 pub struct TessBuffer {
@@ -296,6 +308,10 @@ impl TessBuffer {
     /// The vertex-array draw of `Tesselator.end()`.
     pub fn draw(&self) {
         if self.vertex_count == 0 {
+            return;
+        }
+        #[cfg(feature = "vulkan")]
+        if TESS_HOOK.get().is_some_and(|hook| hook(self)) {
             return;
         }
         let base = self.data.as_ptr() as *const u8;

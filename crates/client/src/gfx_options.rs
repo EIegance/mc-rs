@@ -45,8 +45,21 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 11] =
-    ["renderer", "particle_culling", "rod_fix", "client_relight", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "render_distance", "render_distance_gl"];
+const KNOWN_KEYS: [&str; 13] = [
+    "renderer",
+    "particle_culling",
+    "rod_fix",
+    "client_relight",
+    "fps_limit",
+    "frame_limiter",
+    "limiter_point",
+    "terrain_path",
+    "particle_path",
+    "gui_path",
+    "sky_path",
+    "render_distance",
+    "render_distance_gl",
+];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +91,12 @@ pub struct GfxOptions {
     pub particle_path: DrawPath,
     /// `entity_path` (N1; only the Vulkan renderer reads it).
     pub entity_path: DrawPath,
+    /// `gui_path` (N2; only the Vulkan renderer reads it): glyphs and tesselator batches handed to the emulator whole, consecutive draws under
+    /// the same state merged into one.
+    pub gui_path: DrawPath,
+    /// `sky_path` (N5; only the Vulkan renderer reads it): the draws of a display list merged when it is compiled (the sky, star and void
+    /// lists: 169 tiles are one draw).
+    pub sky_path: DrawPath,
     /// `particle_culling`.
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
@@ -116,6 +135,8 @@ impl Default for GfxOptions {
             terrain_path: DrawPath::Native,
             particle_path: DrawPath::Native,
             entity_path: DrawPath::Native,
+            gui_path: DrawPath::Native,
+            sky_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_tier: VkTier::Auto,
@@ -194,7 +215,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             warnings.push(format!("renderer '{v}' is not available, using gl"));
         }
     }
-    for (key, slot) in [("terrain_path", &mut o.terrain_path), ("particle_path", &mut o.particle_path)] {
+    for (key, slot) in [("terrain_path", &mut o.terrain_path), ("particle_path", &mut o.particle_path), ("gui_path", &mut o.gui_path), ("sky_path", &mut o.sky_path)] {
         if let Some(v) = value(key) {
             match DrawPath::parse(&v) {
                 Some(p) => *slot = p,
@@ -813,7 +834,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -892,6 +913,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("terrain_path".into(), o.terrain_path.key().into()));
     v.push(("particle_path".into(), o.particle_path.key().into()));
     v.push(("entity_path".into(), o.entity_path.key().into()));
+    v.push(("gui_path".into(), o.gui_path.key().into()));
+    v.push(("sky_path".into(), o.sky_path.key().into()));
     for (g, pct) in PARTICLE_GROUPS.iter().zip(o.particles.amounts) {
         v.push((format!("particle_amount_{g}"), pct.to_string()));
     }
@@ -1097,6 +1120,8 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     note(start.terrain_path != now.terrain_path, "terrain_path");
     note(start.particle_path != now.particle_path, "particle_path");
     note(start.entity_path != now.entity_path, "entity_path");
+    note(start.gui_path != now.gui_path, "gui_path");
+    note(start.sky_path != now.sky_path, "sky_path");
     note(start.gpu_culling != now.gpu_culling, "gpu_culling");
     note(start.client_relight != now.client_relight, "client_relight");
     note(start.frame_limiter != now.frame_limiter, "frame_limiter");

@@ -65,6 +65,12 @@ pub struct Totals {
     pub entity_draw_ns: u64,
     pub entity_prep_ns: u64,
     pub entity_flush_ns: u64,
+    /// Merged draws (N2 / N5, `merge`): the draws that joined a batch, the batches recorded, glyphs that joined without their GL calls
+    /// (`Emu::gui_glyph`'s fast path) and tesselator batches handed over whole (`Emu::tess_draw`).
+    pub merge_joined: u64,
+    pub merge_batches: u64,
+    pub merge_glyphs: u64,
+    pub tess_draws: u64,
 }
 
 pub struct Profile {
@@ -220,6 +226,16 @@ impl Profile {
                 t.entity_flush_ns as f64 / 1e6 / n
             ));
         }
+        if t.merge_batches > 0 || t.tess_draws > 0 {
+            s.push_str(&format!(
+                "[emu-profile]   merged draws: {:.0} draws joined {:.1} batches/frame ({:.0} glyphs by the fast path); {:.0} tesselator batches handed over whole/frame
+",
+                t.merge_joined as f64 / n,
+                t.merge_batches as f64 / n,
+                t.merge_glyphs as f64 / n,
+                t.tess_draws as f64 / n
+            ));
+        }
         if t.native_passes > 0 {
             s.push_str(&format!(
                 "[emu-profile]   native passes outside the emulator: {:.1}/frame, {:.3} ms/frame\n",
@@ -304,6 +320,21 @@ mod tests {
         p.end_frame(&Counts::default());
         let r = p.end_frame(&Counts::default()).expect("the window is full");
         assert!(r.contains("native passes outside the emulator: 2.0/frame, 1.000 ms/frame"), "{r}");
+    }
+
+    #[test]
+    fn merged_draws_are_listed_when_there_were_any() {
+        let mut p = Profile::new(Some(2));
+        p.call(GUI, 1_000);
+        assert!(!p.report(&Counts::default()).contains("merged draws"), "none made, none listed");
+        let t = p.totals_mut();
+        t.merge_joined += 40;
+        t.merge_batches += 4;
+        t.merge_glyphs += 20;
+        t.tess_draws += 6;
+        p.end_frame(&Counts::default());
+        let r = p.end_frame(&Counts::default()).expect("the window is full");
+        assert!(r.contains("merged draws: 20 draws joined 2.0 batches/frame (10 glyphs by the fast path); 3 tesselator batches handed over whole/frame"), "{r}");
     }
 
     #[test]
