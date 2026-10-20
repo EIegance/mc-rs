@@ -3027,6 +3027,8 @@ pub struct ThrownEntity {
     /// decrement, none in creative), a dispensed one a copy of the dispenser's (before its decrement), a witch's a new one.
     /// (The stack's later size changes through the player's slot are not followed.)
     pub potion_count: i32,
+    /// The tag of that `ItemStack` (`CustomPotionEffects`, ...): `getPotionEffects(stack)` and the saved `Potion` compound read it.
+    pub potion_nbt: Option<crate::nbt::NbtCompound>,
 }
 
 impl ThrownEntity {
@@ -3056,6 +3058,7 @@ impl ThrownEntity {
             thrower_name: String::new(),
             potion: 0,
             potion_count: 1,
+            potion_nbt: None,
         }
     }
 

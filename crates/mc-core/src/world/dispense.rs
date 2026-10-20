@@ -8,8 +8,8 @@
 //! behaviours keep a static `ignited` / `dyed` flag that a failure clears for good; a bucket stack of one more than one
 //! is reset to size 1 when it places its liquid; a firework rocket shares the dispenser's stack.
 //!
-//! Not ported (panic): furnace / TNT / hopper minecart items, named stacks (spawn eggs, minecarts), potions with custom
-//! effects, a dispensed fireball hitting an entity.
+//! Not ported (panic): furnace / TNT / hopper minecart items, named stacks (spawn eggs, minecarts), a dispensed fireball hitting
+//! an entity.
 
 use super::*;
 use crate::block_table::Material;
@@ -99,7 +99,6 @@ impl World {
             373 => {
                 // PotionItem.isSplashPotion(damage): bit 14
                 if item.metadata & 16384 != 0 {
-                    assert!(item.nbt.is_none(), "a splash potion with custom effects is not ported");
                     let meta = item.metadata;
                     self.dispense_thrown_potion(x, y, z, &mut item, meta);
                     self.dispense_events(x, y, z, 1002, f);
@@ -216,10 +215,8 @@ impl World {
             259 => {
                 if self.get_block(tx, ty, tz) == 0 {
                     self.set_block_with_metadata(tx, ty, tz, 51, 0, 3);
-                    // ItemStack.takeDamage(1, World.random): no Unbreaking without a tag, so no draw
-                    assert!(item.nbt.is_none(), "dispensing an enchanted flint and steel is not ported");
-                    item.metadata += 1;
-                    if item.metadata > item.max_damage() {
+                    // ItemStack.takeDamage(1, World.random): Unbreaking lets the point be ignored (one draw per level check)
+                    if self.stack_take_damage(&mut item, 1) {
                         item.size = 0;
                     }
                 } else if self.get_block(tx, ty, tz) == 46 {
@@ -320,6 +317,34 @@ impl World {
         }
     }
 
+    /// `ItemStack.takeDamage(amount, World.random)` of a damageable item: Unbreaking (34) ignores points by chance
+    /// (`UnbreakingEnchantment.shouldReduceDamage`); true when the stack's damage went past its maximum.
+    fn stack_take_damage(&mut self, st: &mut ItemStack, amount: i32) -> bool {
+        let props = crate::item::by_id(st.id).expect("a registered item");
+        if !(props.max_damage > 0 && !props.has_custom_data) {
+            return false;
+        }
+        let mut amount = amount;
+        if amount > 0 {
+            let level = super::monsters::ench_level(Some(&*st), 34);
+            let mut reduced = 0;
+            let mut n = 0;
+            while level > 0 && n < amount {
+                let skip = super::mining::armor_item(st.id).is_some() && self.random.next_float() < 0.6f32;
+                if !skip && self.random.next_int_bounded(level + 1) > 0 {
+                    reduced += 1;
+                }
+                n += 1;
+            }
+            amount -= reduced;
+            if amount <= 0 {
+                return false;
+            }
+        }
+        st.metadata += amount;
+        st.metadata > props.max_damage
+    }
+
     /// `PotionEntity` dispensed (`new PotionEntity(world, x, y, z, item.copy())`): aimed like the other projectiles with
     /// the force 1.1F * 1.25F and the variation 6.0F * 0.5F.
     fn dispense_thrown_potion(&mut self, x: i32, y: i32, z: i32, item: &mut ItemStack, meta: i32) {
@@ -331,6 +356,7 @@ impl World {
         t.potion = meta;
         // (item.copy(), before the dispenser takes its one)
         t.potion_count = item.size;
+        t.potion_nbt = item.nbt.clone();
         t.dispense(DX[f] as f64, (DY[f] as f32 + 0.1f32) as f64, DZ[f] as f64, 1.1f32 * 1.25f32, 6.0f32 * 0.5f32);
         self.add_entity(Entity::Thrown(t));
         item.size -= 1;
