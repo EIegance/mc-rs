@@ -479,6 +479,13 @@ mod tests {
         let up = coverage_scale(&faint, 8, 8, 0.5);
         assert!(up > 1.5, "{up}");
         assert!((field_coverage(&faint, 8, 8, up) - 0.5).abs() < 0.02);
+        // alphas that saturate: the stored alpha is a byte, so a bigger factor adds nothing once the opaque texels are at 255
+        assert_eq!(field_coverage(&half, 8, 8, 2.0), field_coverage(&half, 8, 8, 16.0));
+        // a plateau that ends: alphas of 100 over a hole; the factor is the one nearest to 1 among those that give the sprite's coverage
+        let soft: Vec<f32> = (0..64).map(|i| if i % 8 < 4 { 100.0 } else { 0.0 }).collect();
+        let target = field_coverage(&soft, 8, 8, 1.0);
+        let s = coverage_scale(&soft, 8, 8, target);
+        assert_eq!(s, 1.0, "1 is inside the interval of factors that give exactly the coverage");
         // not reachable: more is wanted than there are texels with any alpha: the cap
         assert_eq!(coverage_scale(&[0.0; 4], 2, 2, 0.5), MAX_ALPHA_SCALE);
         // a coverage that jumps over the target (a 1 x 1 level): the smallest s that passes, never less than the target
@@ -541,7 +548,10 @@ mod tests {
         let mut atlas = tiny_atlas();
         assert_eq!(atlas.mip_level_cap(0), 0);
         assert_eq!(atlas.mip_level_cap(4), 1);
-        // a sprite off the 2 grid: no level at all
+        // a sprite off the 2 grid, either way: no level at all
+        atlas.sprites[1].y = 1;
+        assert_eq!(atlas.mip_level_cap(4), 0, "y");
+        atlas.sprites[1].y = 0;
         atlas.sprites[1].x = 1;
         assert_eq!(atlas.mip_level_cap(4), 0);
         assert_eq!(atlas.mip_tiles(), (0, vec![]), "and the tile grid is gone too");

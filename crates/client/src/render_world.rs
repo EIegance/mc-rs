@@ -1083,6 +1083,73 @@ mod tests {
         }
     }
 
+    /// A sink that wants the atlas pixels and asks for `levels` mip levels (F5): what it was given, as text.
+    struct MipSink {
+        levels: u32,
+        seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl TerrainSink for MipSink {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+        fn wants_view(&self) -> bool {
+            true
+        }
+        fn mip_levels(&self) -> u32 {
+            self.levels
+        }
+        fn atlas_image(&mut self, w: u32, h: u32, _: &[u8]) {
+            self.seen.borrow_mut().push(format!("image {w}x{h}"));
+        }
+        fn atlas_region(&mut self, x: u32, y: u32, w: u32, h: u32, _: &[u8]) {
+            self.seen.borrow_mut().push(format!("region {x},{y} {w}x{h}"));
+        }
+        fn atlas_mipped(&mut self, w: u32, h: u32, m: &crate::atlas_mip::AtlasMips) {
+            self.seen.borrow_mut().push(format!("mipped {w}x{h} tile {} big {} levels {}", m.tile, m.big.len(), m.levels.len()));
+        }
+        fn atlas_mip_region(&mut self, r: &crate::atlas_mip::MipRegion) {
+            self.seen.borrow_mut().push(format!("mip level {} {},{} {}x{}", r.level, r.x, r.y, r.w, r.h));
+        }
+    }
+
+    /// An 8 x 8 atlas of four 4 x 4 sprites (the last is `missingno`): room for two mip levels.
+    fn four_sprites() -> Atlas {
+        let at = |name: &str, x, y| crate::atlas::Sprite::test_sprite(name, x, y, 4);
+        Atlas::test_atlas(8, 8, vec![at("a", 0, 0), at("b", 4, 0), at("c", 0, 4), at("missingno", 4, 4)])
+    }
+
+    #[test]
+    fn a_sink_that_wants_mip_levels_gets_the_chain_and_every_level_of_a_changed_sprite() {
+        for (wanted, levels) in [(2u32, 2u32), (1, 1), (4, 2)] {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut r = headless_with(0, Box::new(MipSink { levels: wanted, seen: seen.clone() }));
+            let atlas = four_sprites();
+            r.feed_atlas(&atlas, Some(0));
+            assert_eq!(seen.borrow().as_slice(), [format!("mipped 8x8 tile 4 big 0 levels {levels}")], "wanted {wanted}: the cap is what the sprites' places allow");
+            assert_eq!(r.mip_levels, levels);
+            seen.borrow_mut().clear();
+            // an animated sprite's next frame: the base level and each level, at the shifted place
+            r.atlas_sprites_changed(&atlas, &[(1, 0)]);
+            let mut want = vec!["mip level 0 4,0 4x4".to_string()];
+            want.extend((1..=levels).map(|k| format!("mip level {k} {},0 {}x{}", 4 >> k, 4 >> k, 4 >> k)));
+            assert_eq!(*seen.borrow(), want, "wanted {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_sink_without_mip_levels_gets_the_plain_atlas_and_plain_regions() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut r = headless_with(0, Box::new(MipSink { levels: 0, seen: seen.clone() }));
+        let atlas = four_sprites();
+        r.feed_atlas(&atlas, None);
+        r.atlas_sprites_changed(&atlas, &[(2, 0)]);
+        assert_eq!(*seen.borrow(), ["image 8x8", "region 0,4 4x4"]);
+        assert_eq!(r.mip_levels, 0);
+    }
+
     #[test]
     fn sections_outside_the_window_and_not_loaded_are_dropped() {
         let mut r = headless(0);

@@ -354,6 +354,28 @@ pub struct Terrain {
     inner: Mutex<Inner>,
 }
 
+/// The anisotropy a sampler is made with: the request (0 and 1 are off) limited to the device's `maxSamplerAnisotropy`.
+fn sampler_anisotropy(requested: u32, device_limit: f32) -> f32 {
+    (requested as f32).clamp(1.0, device_limit.max(1.0))
+}
+
+/// The atlas sampler of a terrain with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between
+/// levels, repeat (`TextureUtil.uploadImage`), the anisotropy given (1 or less = off). The lod range is open: the view limits it to the levels the
+/// atlas image has.
+fn mipped_atlas_sampler(anisotropy: f32) -> vk::SamplerCreateInfo<'static> {
+    vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::NEAREST)
+        .min_filter(vk::Filter::LINEAR)
+        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .address_mode_u(vk::SamplerAddressMode::REPEAT)
+        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_w(vk::SamplerAddressMode::REPEAT)
+        .anisotropy_enable(anisotropy > 1.0)
+        .max_anisotropy(anisotropy.max(1.0))
+        .min_lod(0.0)
+        .max_lod(vk::LOD_CLAMP_NONE)
+}
+
 /// How the terrain atlas is filtered (F5; **not vanilla**: 1.6.4 has no mipmaps). The default is the original's look: one level, nearest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TerrainFilter {
@@ -523,18 +545,8 @@ impl Inner {
         } else {
             // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
             // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
-            let anisotropy = (filter.anisotropy as f32).clamp(1.0, dev.max_anisotropy());
-            let info = vk::SamplerCreateInfo::default()
-                .mag_filter(vk::Filter::NEAREST)
-                .min_filter(vk::Filter::LINEAR)
-                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                .address_mode_u(vk::SamplerAddressMode::REPEAT)
-                .address_mode_v(vk::SamplerAddressMode::REPEAT)
-                .address_mode_w(vk::SamplerAddressMode::REPEAT)
-                .anisotropy_enable(anisotropy > 1.0)
-                .max_anisotropy(anisotropy)
-                .min_lod(0.0)
-                .max_lod(vk::LOD_CLAMP_NONE);
+            let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
+            let info = mipped_atlas_sampler(anisotropy);
             (unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy)
         };
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
@@ -1704,6 +1716,30 @@ impl WorldPass for Terrain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_anisotropic_on_request() {
+        use super::mipped_atlas_sampler;
+        use ash::vk;
+        let on = mipped_atlas_sampler(8.0);
+        assert_eq!((on.mag_filter, on.min_filter, on.mipmap_mode), (vk::Filter::NEAREST, vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR));
+        assert_eq!((on.anisotropy_enable, on.max_anisotropy), (vk::TRUE, 8.0));
+        assert_eq!((on.min_lod, on.max_lod), (0.0, vk::LOD_CLAMP_NONE));
+        assert_eq!((on.address_mode_u, on.address_mode_v), (vk::SamplerAddressMode::REPEAT, vk::SamplerAddressMode::REPEAT));
+        let off = mipped_atlas_sampler(1.0);
+        assert_eq!((off.anisotropy_enable, off.max_anisotropy), (vk::FALSE, 1.0));
+    }
+
+    #[test]
+    fn the_sampler_anisotropy_is_the_request_capped_by_the_device() {
+        use super::sampler_anisotropy;
+        assert_eq!(sampler_anisotropy(16, 16.0), 16.0);
+        assert_eq!(sampler_anisotropy(16, 8.0), 8.0, "a device that allows less");
+        assert_eq!(sampler_anisotropy(4, 16.0), 4.0);
+        assert_eq!((sampler_anisotropy(0, 16.0), sampler_anisotropy(1, 16.0)), (1.0, 1.0), "off");
+        assert_eq!(sampler_anisotropy(16, 1.0), 1.0, "no anisotropic filtering on the device");
+        assert_eq!(sampler_anisotropy(16, 0.0), 1.0, "a limit that is not a limit");
+    }
+
     use super::*;
 
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.

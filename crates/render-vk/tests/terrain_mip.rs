@@ -304,3 +304,99 @@ fn the_draw_options_do_not_matter_to_the_filter() {
     assert!(drawn(&f).iter().all(|(_, _, p)| p[2] > 200));
     finish(r, t, "cpu lists");
 }
+
+/// A tile A whose base level is red on the left half and blue on the right (every level above: the same split), tile B green.
+fn split_levels(level: u32) -> Vec<u8> {
+    let size = (ATLAS >> level) as usize;
+    let tile = (TILE >> level).max(1) as usize;
+    let mut out = level_image(level, GREEN, GREEN);
+    for y in 0..tile {
+        for x in 0..tile {
+            let c = if x < tile / 2 { RED } else { BLUE };
+            out[(y * size + x) * 4..][..4].copy_from_slice(&c);
+        }
+    }
+    out
+}
+
+#[test]
+fn close_up_the_texels_stay_square_nearest_magnification_never_blends() {
+    let Some(mut r) = renderer() else { return };
+    let t = Arc::new(Terrain::with_filter(r.device().clone(), MIPPED).expect("terrain"));
+    r.set_world_pass(t.clone());
+    t.set_atlas_mipped(ATLAS, ATLAS, split_levels(0), AtlasTiles { tile: TILE, big: Vec::new() }, (1..=4).map(split_levels).collect());
+    let h = quad_section(&t);
+    let f = frame(&mut r, &t, NEAR_CAM, &[h]);
+    let px = drawn(&f);
+    assert!(px.iter().any(|(_, _, p)| p[0] > 200) && px.iter().any(|(_, _, p)| p[2] > 200), "both halves are on screen");
+    // linear magnification would blend the halves over a texel's width (about 6 pixels here); nearest has a hard edge
+    assert!(px.iter().all(|(_, _, p)| p[0].min(p[2]) < 6), "a blended pixel: {:?}", px.iter().find(|(_, _, p)| p[0].min(p[2]) >= 6));
+    finish(r, t, "nearest");
+}
+
+#[test]
+fn a_new_atlas_of_the_same_size_but_fewer_levels_is_a_new_image() {
+    let Some((mut r, t)) = setup(MIPPED, RED, BLUE, TILE, 4) else { return };
+    let h = quad_section(&t);
+    let f = frame(&mut r, &t, FAR_CAM, &[h]);
+    assert!(drawn(&f).iter().all(|(_, _, p)| p[2] > 200), "the blue chain first");
+    // two levels now: the quad's level (2 to 3) is the last one, red; a reused image would still have the old blue level 3
+    t.set_atlas_mipped(ATLAS, ATLAS, level_image(0, RED, GREEN), AtlasTiles { tile: TILE, big: Vec::new() }, (1..=2).map(|k| level_image(k, RED, GREEN)).collect());
+    let f = frame(&mut r, &t, FAR_CAM, &[h]);
+    let px = drawn(&f);
+    assert!(!px.is_empty() && px.iter().all(|(_, _, p)| p[0] > 200 && p[2] < 40), "{px:?}");
+    finish(r, t, "fewer levels");
+}
+
+/// A floor 16 blocks wide and 50 deep seen from half a block above it, its texture stretched 20 times more along the depth than across: every texel
+/// of level `k` of the atlas has its own colour, so the picture says which level each pixel read.
+fn floor_pixels(filter: TerrainFilter) -> Option<(Vec<[u8; 4]>, f32)> {
+    let mut r = renderer()?;
+    let t = Arc::new(Terrain::with_filter(r.device().clone(), filter).expect("terrain"));
+    r.set_world_pass(t.clone());
+    let colours = [RED, GREEN, BLUE, [255, 255, 255, 255], [255, 255, 0, 255]];
+    let uniform = |k: u32| -> Vec<u8> { colours[k as usize].repeat(((ATLAS >> k) * (ATLAS >> k)) as usize) };
+    t.set_atlas_mipped(ATLAS, ATLAS, uniform(0), AtlasTiles::default(), (1..=4).map(uniform).collect());
+    let (x0, x1, near, far, y) = (0.0f32, 16.0f32, 20.0f32, -30.0f32, 8.0f32);
+    let corner = |x: f32, z: f32, u: f32, v: f32| [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits(), u32::from_le_bytes([255; 4]), 0, 0];
+    let words: Vec<u32> = [corner(x0, near, 0.0, 0.0), corner(x1, near, 1.0, 0.0), corner(x1, far, 1.0, 64.0), corner(x0, far, 0.0, 64.0)].concat();
+    let n = words.len() / 8;
+    let h = t.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, n as i32, 7, true, true, true))), None])[0];
+    let f = frame(&mut r, &t, (8.0, 8.5, 22.0), &[h]);
+    let pixels: Vec<[u8; 4]> = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| f.pixel(x, y)).collect();
+    let used = t.anisotropy_in_use();
+    finish(r, t, "floor");
+    Some((pixels, used))
+}
+
+#[test]
+fn anisotropic_filtering_reads_a_finer_level_along_a_floor_than_the_plain_chain() {
+    let Some((plain, one)) = floor_pixels(TerrainFilter { mip_levels: 4, anisotropy: 0 }) else { return };
+    let (aniso, used) = floor_pixels(TerrainFilter { mip_levels: 4, anisotropy: 16 }).unwrap();
+    assert_eq!(one, 1.0);
+    if used <= 1.0 {
+        eprintln!("SKIPPED: the device has no anisotropic filtering");
+        return;
+    }
+    let lit = |px: &[[u8; 4]]| px.iter().filter(|p| p[..3] != [0, 0, 0]).count();
+    assert!(lit(&plain) > 1500 && lit(&aniso) > 1500, "the floor is on screen: {} and {} pixels", lit(&plain), lit(&aniso));
+    let levels_seen = |px: &[[u8; 4]]| {
+        let mut v: Vec<[u8; 3]> = px.iter().filter(|p| p[..3] != [0, 0, 0]).map(|p| [p[0] / 64, p[1] / 64, p[2] / 64]).collect();
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    };
+    assert!(levels_seen(&plain) > 2, "the picture should show several levels: {}", levels_seen(&plain));
+    let differ = plain.iter().zip(&aniso).filter(|(a, b)| a != b).count();
+    if differ == 0 && std::env::var_os("MC_TEST_REAL_GPU").is_none() {
+        // (Mesa's lavapipe, the VMs' software device, reports the feature but filters isotropically: the sampler's fields are tested in the
+        // renderer's unit tests; this picture check runs on a real GPU, `MC_TEST_REAL_GPU=1`)
+        eprintln!("SKIPPED: the software device does not filter anisotropically");
+        return;
+    }
+    assert!(differ > 150, "only {differ} pixels differ with {used}x anisotropic filtering");
+    // the plain chain reads one level for the whole footprint, the one its long axis picks (the top ones: blue / white / yellow, no red or green); with
+    // anisotropic filtering the pixels near the camera take a finer one
+    let fine = |px: &[[u8; 4]]| px.iter().filter(|p| p[2] < 40 && p[0] + p[1] > 200).count() + px.iter().filter(|p| p[0] < 40 && p[2] < 40 && p[1] > 200).count();
+    assert!(fine(&aniso) > fine(&plain), "finer levels (red, green, yellow) in {} pixels with anisotropy, {} without", fine(&aniso), fine(&plain));
+}
