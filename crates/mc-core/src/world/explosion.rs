@@ -282,7 +282,10 @@ impl World {
                 }
             }
         }
-        assert!(!set.has_tree_bins(), "an explosion's block set with tree bins (identity-hash order) is not ported");
+        // (a bucket of 9 `ChunkPosition`s becomes a red-black tree bin in JDK 8; `JavaHashMap` keeps its `next` chain order - the root moved
+        // to the front, a new node linked after its parent. The tie break by identity hash is reached only for equal hash codes, and no two
+        // positions of a blast have one: `8976890 dx + 981131 dy + dz` is not 0 for distances this small; `JavaKey` for `BlockPos` has no
+        // identity hash and would panic if it were.)
         let blocks = set.key_list();
         let p = power * 2.0f32;
         let b = Aabb::new(

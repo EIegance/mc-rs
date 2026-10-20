@@ -7,9 +7,14 @@ deleted. Each mutant's `old` is the whole line (grown by its neighbours until it
 
 Usage:
   python -I tools/scripts/mutgen.py REV [-o tests/mutants/D112_shear.py] [--max 40] [--path crates/mc-core/src/...]
+  python -I tools/scripts/mutgen.py A..B -o tests/mutants/np-range.py --path crates/mc-core/src/...
   python -I tools/scripts/mutgen.py LABEL --files --path crates/mc-core/src/world/pistons.rs [--path ...] -o tests/mutants/x.py --max 200
   (--files: every line of the --path files is a candidate, not a commit's added lines)
-  (REV: the slice's commit; the diff is REV^..REV; the mutants apply to the current files, so run it at that commit)
+  (REV: one commit, its diff is REV^..REV; A..B: every non-merge commit in the range, oldest first, each one's added lines)
+
+Candidates are located in HEAD by their exact text (the commit's line number is only a tie-breaker when the text occurs
+several times), so commits made after REV may move them. A candidate whose text is gone, or is not unique enough to
+mutate on its own, is not dropped silently: it is printed and written as a `# NOT LOCATED` comment in the output file.
 
 Prints the output path and the count; review the list (drop equivalent ones, add ordering / Random mutants by hand).
 """
@@ -106,6 +111,33 @@ def variants(text):
     return res
 
 
+def commits_of(rev):
+    """REV is one commit, or a range A..B: every non-merge commit reachable from B and not from A, oldest first."""
+    if ".." not in rev:
+        return [rev]
+    out = subprocess.run(["git", "rev-list", "--reverse", "--no-merges", rev], cwd=ROOT, capture_output=True,
+                         text=True, encoding="utf-8")
+    if out.returncode != 0:
+        raise SystemExit(f"[mutgen] git rev-list {rev} failed: {out.stderr.strip()}")
+    return out.stdout.split()
+
+
+def locate(lines, text, lineno):
+    """Where a candidate's line is in the current file (lines), as (index or None, how).
+
+    The exact text decides: one occurrence is taken whatever its line number (commits after REV shift lines). Several
+    occurrences: the commit's line number is kept only when that line still has the text ("line"), else it is
+    "ambiguous". No occurrence: "missing" (the line was changed or deleted since the commit)."""
+    hits = [k for k, l in enumerate(lines) if l == text]
+    if len(hits) == 1:
+        return hits[0], "text"
+    if not hits:
+        return None, "missing"
+    if lineno - 1 in hits:
+        return lineno - 1, "line"
+    return None, "ambiguous"
+
+
 def unique_snippet(lines, idx):
     """The smallest window of whole lines around idx (the line itself first) that occurs once in the file."""
     content = "\n".join(lines)
@@ -125,39 +157,64 @@ def main(argv):
     ap.add_argument("--path", action="append")
     ap.add_argument("--files", action="store_true", help="mutate every line of the --path files (REV is only a label)")
     a = ap.parse_args(argv)
-    rev = subprocess.run(["git", "rev-parse", "--short", a.rev], cwd=ROOT, capture_output=True, text=True).stdout.strip() or a.rev
-    cands = []
-    files = {}
-    for path, lineno, text in (file_lines(a.path) if a.files else added_lines(a.rev, a.path)):
+    def short(rev):
+        return subprocess.run(["git", "rev-parse", "--short", rev], cwd=ROOT, capture_output=True,
+                              text=True).stdout.strip() or rev
+
+    if a.files:
+        raw = [(path, lineno, text, None) for path, lineno, text in file_lines(a.path)]
+        label = a.rev
+    else:
+        commits = commits_of(a.rev)
+        if not commits:
+            print(f"[mutgen] no commits in {a.rev}")
+            return 1
+        raw = [(path, lineno, text, c) for c in commits for path, lineno, text in added_lines(c, a.path)]
+        label = short(a.rev) if ".." not in a.rev else "_".join(short(x) for x in a.rev.split("..", 1))
+    cands, unlocated, seen, files = [], [], set(), {}
+    for path, lineno, text, commit in raw:
         if not text.strip() or SKIP.match(text) or DECL.match(text):
             continue
         if path not in files:
             files[path] = (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n").split("\n")
         lines = files[path]
-        idx = lineno - 1
-        if idx >= len(lines) or lines[idx] != text:
-            continue  # the file changed since REV
+        idx, how = locate(lines, text, lineno)
+        if idx is None:
+            unlocated.append((path, lineno, text, how))
+            continue
         win = unique_snippet(lines, idx)
         if not win:
+            unlocated.append((path, lineno, text, "not unique"))
             continue
         lo, hi = win
         for v in variants(text)[:2]:
+            if (path, idx, v) in seen:
+                continue  # the same line from two commits of a range
+            seen.add((path, idx, v))
             old = "\n".join(lines[lo:hi])
             new = "\n".join(lines[lo:idx] + [v] + lines[idx + 1: hi])
-            cands.append((path, lineno, old, new))
+            cands.append((path, idx + 1, commit, old, new))
     # spread over the diff: every k-th when there are too many
     if len(cands) > a.max:
         step = len(cands) / a.max
         cands = [cands[int(k * step)] for k in range(a.max)]
-    out = Path(a.o) if a.o else ROOT / "tests" / "mutants" / f"gen_{rev}.py"
-    body = [f'"""Mutants generated by tools/scripts/mutgen.py from {rev}^..{rev} (review: drop equivalent ones)."""', "MUTS = ["]
-    for path, lineno, old, new in cands:
-        body.append(f"    # {path}:{lineno}")
+    out = Path(a.o) if a.o else ROOT / "tests" / "mutants" / f"gen_{label}.py"
+    body = [f'"""Mutants generated by tools/scripts/mutgen.py from {a.rev} (located in HEAD by text; review: drop equivalent ones)."""',
+            "MUTS = ["]
+    for path, lineno, commit, old, new in cands:
+        where = f" @{short(commit)}" if commit else ""
+        body.append(f"    # {path}:{lineno}{where}")
         body.append(f"    ({path!r}, {old!r}, {new!r}),")
     body.append("]")
+    for path, lineno, text, why in unlocated:
+        body.append(f"# NOT LOCATED ({why}) {path}:{lineno}: {text.strip()}")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(body) + "\n", encoding="utf-8")
     print(f"[mutgen] {len(cands)} mutants -> {out}")
+    if unlocated:
+        print(f"[mutgen] {len(unlocated)} candidates NOT LOCATED in HEAD (listed at the end of {out}):")
+        for path, lineno, text, why in unlocated:
+            print(f"  {why}: {path}:{lineno}: {text.strip()}")
     return 0
 
 
