@@ -12,6 +12,7 @@ mod npdmg;
 mod nploot;
 mod npfall;
 mod np8;
+mod np11;
 mod npmob;
 mod npride;
 pub mod wither;
@@ -406,6 +407,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
         np8::apply(&mut run, t);
+        np11::apply(&mut run, t);
         npmob::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)

@@ -955,7 +955,7 @@ impl World {
                 None => panic!("ray tracing through block {other} ({}) is not ported", props.class),
             },
         };
-        if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145 | 132) {
+        if RAY_STORED.contains(&id) {
             self.block_bounds.insert(id, bounds);
         }
         bounds
@@ -980,7 +980,13 @@ impl World {
                             // StairsBlock.updateShape: the octant its last ray trace or collision left (`stairs_ray_hit`)
                             self.block_bounds.get(&moved).copied().unwrap_or(mprops.shape)
                         } else {
-                            self.ray_bounds_for(moved, mprops, meta, x, y, z)
+                            let b = self.ray_bounds_for(moved, mprops, meta, x, y, z);
+                            // (`var6.updateShape(world, x, y, z)` sets the moved block's own fields: they stay, and its
+                            // `getCollisionShape` reads them later, as the moving block's collision box does)
+                            if RAY_STORED.contains(&moved) {
+                                self.block_bounds.insert(moved, b);
+                            }
+                            b
                         };
                         if extending {
                             progress = 1.0f32 - progress;
@@ -1003,6 +1009,29 @@ impl World {
         };
         self.block_bounds.insert(36, bounds);
         bounds
+    }
+
+    /// `Block.BY_ID[id].updateShape(world, x, y, z)` of a moving block at (x, y, z), as `ArrowEntity.tick` calls it on the cell the arrow
+    /// is in, before its in-ground check: the moved block's bounds are set (the piston head's plate stays in `block_bounds`, where the
+    /// moving block's collision box reads them when the piston pushes entities).
+    pub(super) fn moving_update_shape(&mut self, x: i32, y: i32, z: i32) {
+        let fresh = block::by_id(36).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |p| p.shape);
+        self.moving_ray_bounds(x, y, z, fresh);
+    }
+
+    /// `Block.BY_ID[id].updateShape(world, x, y, z)` for the block of id `id` at (x, y, z), without a ray trace (`ArrowEntity.tick`'s):
+    /// a moving block's ([`World::moving_update_shape`]), else the block's bounds where they are kept in `block_bounds` (the piston head
+    /// too: its plate is what its collision box reads, and the arrow's in-ground test reads that).
+    pub(super) fn update_shape_at(&mut self, id: i32, x: i32, y: i32, z: i32) {
+        if id == 36 {
+            self.moving_update_shape(x, y, z);
+        } else if RAY_STORED.contains(&id) {
+            if let Some(props) = block::by_id(id) {
+                let meta = self.get_block_metadata(x, y, z);
+                let b = self.ray_bounds_for(id, props, meta, x, y, z);
+                self.block_bounds.insert(id, b);
+            }
+        }
     }
 
     /// `StairsBlock.rayTrace`: the eight corner octants are each ray traced as a block of their own (`updateShape` with
@@ -1116,4 +1145,8 @@ fn ray_hit_point_counted(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, 
 
 /// Blocks whose ray test is the default one on their bounds (no `updateShape` / `rayTrace` / `canRayTrace` override
 /// in their class or its superclasses; the bounds may still be mutated state, e.g. by collisions).
-const RAY_DEFAULT_SHAPE: [i32; 97] = [1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 35, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 51, 52, 55, 56, 57, 58, 59, 60, 61, 62, 73, 74, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 111, 112, 115, 116, 117, 118, 120, 121, 122, 123, 124, 129, 130, 133, 137, 138, 140, 141, 142, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173];
+/// The blocks whose `updateShape` (ray trace) bounds stay in the block's own fields, which its `getCollisionShape` reads later
+/// (`block_bounds`): the pistons' head (34) too, so a moving block's collision box follows the head's last `updateShape`.
+const RAY_STORED: [i32; 26] = [78, 43, 44, 125, 126, 85, 113, 101, 102, 50, 75, 76, 92, 139, 107, 154, 54, 146, 90, 66, 27, 28, 157, 145, 132, 34];
+
+const RAY_DEFAULT_SHAPE: [i32; 97] =[1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 35, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 51, 52, 55, 56, 57, 58, 59, 60, 61, 62, 73, 74, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 111, 112, 115, 116, 117, 118, 120, 121, 122, 123, 124, 129, 130, 133, 137, 138, 140, 141, 142, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173];
