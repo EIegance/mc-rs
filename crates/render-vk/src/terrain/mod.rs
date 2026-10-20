@@ -13,6 +13,7 @@
 
 pub mod alloc;
 pub mod book;
+pub mod check;
 pub mod draw;
 pub mod gpu;
 pub mod gpucull;

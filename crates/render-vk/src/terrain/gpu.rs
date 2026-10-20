@@ -51,6 +51,18 @@ impl Buf {
         let _ = unsafe { dev.raw().flush_mapped_memory_ranges(&[range]) };
     }
 
+    /// Makes device writes visible to the host on memory that is not coherent (a no-op on coherent memory).
+    pub fn invalidate(&self, dev: &Device) {
+        let Some(a) = self.alloc.as_ref() else { return };
+        if a.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            return;
+        }
+        let atom = dev.instance().caps().limits.non_coherent_atom_size.max(1);
+        let off = a.offset() / atom * atom;
+        let range = vk::MappedMemoryRange::default().memory(unsafe { a.memory() }).offset(off).size(vk::WHOLE_SIZE);
+        let _ = unsafe { dev.raw().invalidate_mapped_memory_ranges(&[range]) };
+    }
+
     pub fn destroy(&mut self, dev: &Device) {
         if self.buffer != vk::Buffer::null() {
             unsafe { dev.raw().destroy_buffer(self.buffer, None) };

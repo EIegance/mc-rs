@@ -1,0 +1,7 @@
+label after-rd32-gpu
+exe U:/mcwt/p8/mc-client-after.exe
+render_distance 32 speed 2.0 fly 1000 gpu_cull on check 1
+run 90 s
+terrain-check violations 0
+validation ('0', '0') sync hazards 0
+shots ['shot-1150.png', 'shot-1310.png', 'shot-1470.png']

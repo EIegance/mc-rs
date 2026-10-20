@@ -3,7 +3,8 @@
 //!
 //! The spec is `key=value` lines: `x y z` (the start: the player's eye), `warm` (ticks standing still while the terrain fills), `spin`
 //! (ticks of a 360 degree look-around with a pitch swing), `fly` (ticks of flight at `speed` blocks per tick along `flyyaw`, the view
-//! swinging), the rest is the original's side (seed, save, view, width, height). The player flies without collision, pinned to the path
+//! swinging; with `back=1` the flight turns round at half of `fly` and returns along the same line, P8-4's out-and-back chunk churn), the rest is the
+//! original's side (seed, save, view, width, height). The player flies without collision, pinned to the path
 //! at the start of every tick; the frame log (`MC_FRAME_LOG`) gets the bench tick of each frame (`#bt`). When the path is over the
 //! client exits.
 
@@ -18,6 +19,8 @@ struct State {
     fly: i32,
     speed: f64,
     fly_yaw: f64,
+    /// The flight goes out for half of `fly` and comes back.
+    back: bool,
     /// Ticks the player has stood in the world.
     ticks: i32,
     done: bool,
@@ -52,6 +55,7 @@ fn parse(text: &str) -> State {
         fly: get("fly", 400.0) as i32,
         speed: get("speed", 0.5),
         fly_yaw: get("flyyaw", -90.0),
+        back: get("back", 0.0) != 0.0,
         ticks: 0,
         done: false,
         synced: false,
@@ -74,7 +78,10 @@ fn pose_at(s: &State, bt: i32) -> Pose {
         yaw = (360.0 * a) as f32;
         pitch = (20.0 * (2.0 * std::f64::consts::PI * a).sin()) as f32;
     } else if bt >= s.warm + s.spin && bt < s.warm + s.spin + s.fly {
-        let k = (bt - s.warm - s.spin) as f64;
+        let mut k = (bt - s.warm - s.spin) as f64;
+        if s.back && k > s.fly as f64 / 2.0 {
+            k = s.fly as f64 - k;
+        }
         let rad = s.fly_yaw.to_radians();
         x = s.sx + (-rad.sin()) * s.speed * k;
         z = s.sz + rad.cos() * s.speed * k;
@@ -127,5 +134,24 @@ mod tests {
         assert!((f.x - 30.0).abs() < 1e-9 && (f.z + 4.0).abs() < 1e-9, "{f:?}");
         let end = pose_at(&s, 10 + 100 + 400);
         assert_eq!((end.x, end.yaw), (10.0, 0.0), "the path ends at the start");
+    }
+
+    #[test]
+    fn with_back_the_flight_turns_round_at_half_and_returns_along_the_same_line() {
+        let s = parse("x=10
+y=100
+z=-4
+warm=10
+spin=100
+fly=400
+speed=0.5
+flyyaw=-90
+back=1
+");
+        let at = |k: i32| pose_at(&s, 10 + 100 + k);
+        assert!((at(100).x - 60.0).abs() < 1e-9);
+        assert!((at(200).x - 110.0).abs() < 1e-9, "the far end: half of 400 ticks at 0.5");
+        assert!((at(300).x - 60.0).abs() < 1e-9, "100 ticks back");
+        assert!((at(399).x - 10.5).abs() < 1e-9 && (at(399).z + 4.0).abs() < 1e-9);
     }
 }
