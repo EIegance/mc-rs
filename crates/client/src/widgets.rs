@@ -511,6 +511,11 @@ impl ListWidget {
         }
     }
 
+    /// A scene pins the scroll position (the oracle sets `scrollAmount`; the next `input` caps it).
+    pub fn set_scroll_amount(&mut self, amount: f32) {
+        self.scroll_amount = amount;
+    }
+
     pub fn scroll(&mut self, amount: i32, content_height: i32) {
         self.scroll_amount += amount as f32;
         self.cap(content_height);

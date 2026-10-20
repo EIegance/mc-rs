@@ -2,7 +2,7 @@
 //! World Options"), `EditWorldScreen` (rename) and the delete confirmation.
 
 use crate::gui::{self, Button};
-use crate::screen::{render_background, Action, Base, ConfirmScreen, MessageScreen, Screen};
+use crate::screen::{render_background, Action, Base, ConfirmScreen, Screen};
 use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
 use mc_core::level::LevelData;
@@ -265,6 +265,19 @@ pub struct SceneExtra {
     /// `rustgfx=<page>:<mouseX>:<mouseY>` (VK-UI, Rust-only scenes): a Rust Graphics screen (`gfx_screens::Page` name, or `curve`) open over the
     /// world with the mouse pinned there.
     pub rustgfx: Option<Box<(String, i32, i32)>>,
+    /// `flatgui=customize|presets:<mouseX>:<mouseY>:<selected or -1>:<generator options>` (F1-FLAT2) and `flatscroll=<amount>`: the superflat
+    /// Customize screen (or the Presets screen on top of it) open over the world, the mouse, the selected entry and the scroll pinned.
+    pub flatgui: Option<Box<SceneFlat>>,
+}
+
+/// A scene's open superflat screen (see [`SceneExtra::flatgui`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneFlat {
+    pub presets: bool,
+    pub mouse: (i32, i32),
+    pub selected: i32,
+    pub options: String,
+    pub scroll: f32,
 }
 
 /// A scene's open command block editor (see [`SceneExtra::cmd`]).
@@ -504,8 +517,8 @@ pub struct CreateWorldScreen {
     seed: String,
     world_name: String,
     generator: usize,
-    /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes).
-    generator_options: String,
+    /// `generatorOptions` (the superflat preset; kept by Re-Create, reset when the type changes), shared with the Customize screen.
+    generator_options: crate::flat_screens::SharedOptions,
 }
 
 /// `WorldGeneratorType.BY_ID` names (index = id) and visibility.
@@ -548,7 +561,7 @@ impl CreateWorldScreen {
             seed: String::new(),
             world_name: ctx.lang.translate("selectWorld.newWorld"),
             generator: 0,
-            generator_options: String::new(),
+            generator_options: Default::default(),
         }
     }
 
@@ -567,7 +580,7 @@ impl CreateWorldScreen {
             }
         }
         self.generator = id;
-        self.generator_options = d.generator_options.as_ref().map(|g| g.to_string_lossy()).unwrap_or_default();
+        *self.generator_options.borrow_mut() = d.generator_options.as_ref().map(|g| g.to_string_lossy()).unwrap_or_default();
         self.structures = d.map_features;
         self.allow_commands = d.allow_commands;
         if d.hardcore {
@@ -645,7 +658,7 @@ impl CreateWorldScreen {
                     allow_commands: self.allow_commands && !self.hardcore,
                     bonus_chest: self.bonus_chest && !self.hardcore,
                     generator: self.generator as i32,
-                    generator_options: self.generator_options.clone(),
+                    generator_options: self.generator_options.borrow().clone(),
                 }));
             }
             3 => {
@@ -698,7 +711,7 @@ impl CreateWorldScreen {
                         break;
                     }
                 }
-                self.generator_options.clear();
+                self.generator_options.borrow_mut().clear();
                 self.update_labels(ctx);
                 let open = self.more_options;
                 self.set_more_options(ctx, open);
@@ -709,7 +722,7 @@ impl CreateWorldScreen {
                 self.update_labels(ctx);
             }
             8 => {
-                return Action::Open(Box::new(MessageScreen::not_ported(ctx, "createWorld.customize.flat.title", "Superflat customization")));
+                return Action::Open(Box::new(crate::flat_screens::CustomizeFlatWorldScreen::new(self.generator_options.clone())));
             }
             _ => {}
         }

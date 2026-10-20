@@ -396,7 +396,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -793,6 +793,42 @@ public final class SceneShot extends Minecraft {
                 Names.field(net.minecraft.client.gui.widget.TextFieldWidget.class, "focusedTicks").setInt(input, Integer.parseInt(m[0].trim()));
             }
         }
+        String fgui = scene.getProperty("flatgui");
+        if (fgui != null && ticksInWorld >= 100) {
+            // flatgui=customize|presets:<mouseX>:<mouseY>:<selected entry or -1>:<generator options> (F1-FLAT2): the superflat Customize
+            // screen (its parent a Create World screen that is never shown), or the Presets screen on top of it, the mouse where the scene
+            // says; the entry is selected the way a click does it (`entryClicked`: on the presets it also puts the preset's string in
+            // the text field)
+            String[] m = fgui.split(":", 5);
+            if (!(this.screen instanceof PinnedCustomize) && !(this.screen instanceof PinnedPresets)) {
+                System.out.println("SceneShot: opening the superflat " + m[0] + " screen at tick " + ticksInWorld);
+                int fx = Integer.parseInt(m[1].trim()), fy = Integer.parseInt(m[2].trim()), sel = Integer.parseInt(m[3].trim());
+                net.minecraft.client.gui.screen.menu.world.CreateWorldScreen parent = new net.minecraft.client.gui.screen.menu.world.CreateWorldScreen(null);
+                PinnedCustomize cs = new PinnedCustomize(parent, m[4], fx, fy);
+                allowScreen = true;
+                this.openScreen(cs);
+                if (m[0].trim().equals("customize")) {
+                    Object list = Names.field(net.minecraft.client.gui.screen.menu.world.CustomizeFlatWorldScreen.class, "layers").get(cs);
+                    Names.field(list.getClass(), "focusedEntry").setInt(list, sel);
+                    cs.setActive();
+                } else {
+                    PinnedPresets ps = new PinnedPresets(cs, fx, fy);
+                    this.openScreen(ps);
+                    if (sel >= 0) {
+                        Object list = Names.field(net.minecraft.client.gui.screen.menu.world.FlatWorldPresetsScreen.class, "listWidget").get(ps);
+                        Names.method(list.getClass(), "entryClicked", int.class, boolean.class).invoke(list, sel, false);
+                    }
+                }
+                allowScreen = false;
+            }
+            if (scene.getProperty("flatscroll") != null && (this.screen instanceof PinnedCustomize || this.screen instanceof PinnedPresets)) {
+                // flatscroll=<amount>: the list's scroll position, pinned (the wheel is not scripted)
+                Object list = this.screen instanceof PinnedCustomize
+                    ? Names.field(net.minecraft.client.gui.screen.menu.world.CustomizeFlatWorldScreen.class, "layers").get(this.screen)
+                    : Names.field(net.minecraft.client.gui.screen.menu.world.FlatWorldPresetsScreen.class, "listWidget").get(this.screen);
+                Names.field(net.minecraft.client.gui.widget.ListWidget.class, "scrollAmount").setFloat(list, Float.parseFloat(scene.getProperty("flatscroll").trim()));
+            }
+        }
         if (particles == null) {
             particles = new SceneParticles(scene);
         }
@@ -1094,6 +1130,38 @@ public final class SceneShot extends Minecraft {
         }
     }
 
+    /** The superflat Customize screen with the mouse where the scene says. */
+    private static final class PinnedCustomize extends net.minecraft.client.gui.screen.menu.world.CustomizeFlatWorldScreen {
+        private final int pinX, pinY;
+
+        PinnedCustomize(net.minecraft.client.gui.screen.menu.world.CreateWorldScreen parent, String options, int x, int y) {
+            super(parent, options);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** The superflat Presets screen with the mouse where the scene says. */
+    private static final class PinnedPresets extends net.minecraft.client.gui.screen.menu.world.FlatWorldPresetsScreen {
+        private final int pinX, pinY;
+
+        PinnedPresets(net.minecraft.client.gui.screen.menu.world.CustomizeFlatWorldScreen parent, int x, int y) {
+            super(parent);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
     /** The creative inventory screen with the mouse where the scene says. */
     private static final class PinnedCreative extends net.minecraft.client.gui.screen.game.inventory.CreativeInventoryScreen {
         private final int pinX, pinY;
@@ -1381,6 +1449,23 @@ public final class SceneShot extends Minecraft {
         }
         if (scene.getProperty("outlinedump") != null) {
             dumpOutlines(new File(out.getParentFile(), "outline.txt"));
+        }
+        if (scene.getProperty("flatdump") != null) {
+            // F1-FLAT2: the superflat presets as the original builds them (name, icon item, generator string)
+            Writer fw = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "presets.txt")), "UTF-8");
+            for (Object pr : (List<?>) Names.field(net.minecraft.client.gui.screen.menu.world.FlatWorldPresetsScreen.class, "PRESETS").get(null)) {
+                fw.write(Names.field(pr.getClass(), "presetName").get(pr) + "\t" + Names.field(pr.getClass(), "icon").getInt(pr) + "\t"
+                    + Names.field(pr.getClass(), "presetLayers").get(pr) + "\n");
+            }
+            fw.close();
+            // flatdump=<options>|<options>|...: what a Customize screen made of each string says it is (`getGeneratorOptions()` =
+            // `FlatWorldGeneratorSettings.of(options).toString()`), tab separated, one per line
+            Writer sw = new OutputStreamWriter(new FileOutputStream(new File(out.getParentFile(), "settings.txt")), "UTF-8");
+            net.minecraft.client.gui.screen.menu.world.CreateWorldScreen dummy = new net.minecraft.client.gui.screen.menu.world.CreateWorldScreen(null);
+            for (String opt : scene.getProperty("flatdump").split("\\|", -1)) {
+                sw.write(opt + "\t" + new net.minecraft.client.gui.screen.menu.world.CustomizeFlatWorldScreen(dummy, opt).getGeneratorOptions() + "\n");
+            }
+            sw.close();
         }
         // the pause queued every chunk for the File IO Thread, which writes one chunk per 10 ms (ChunkIo.runTasks)
         // and dies with the JVM: wait for the queue to drain, or the save lacks most of the chunks of the frame
