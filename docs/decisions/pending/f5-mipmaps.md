@@ -28,7 +28,7 @@ and in the 11 `terrain_mip` tests (RTX 4060 Ti, layer 1.4.357 via `VK_LAYER_PATH
 weighting, coverage on a synthetic and the vanilla atlas, thin tile never vanishes), `mip_options`, `gfx_options` / `gfx_rows` / launcher key tests, `render_world`
 sink tests, `render-vk` `terrain_mip` (levels, nearest magnification, tile clamp with and without, big sprites, animation updates, fewer levels, AF), sampler
 unit tests. GCP: mc-server, mc-core, client (vulkan), render-vk, launcher 2207 passed, 0 failed (before the last test-only commit; client / render-vk /
-launcher rerun after it, see the report). Clippy: `remote.py clippy --vm gcp` CLIPPY OK; `cargo clippy -p render-vk -p client -p launcher --features client/vulkan
+launcher rerun after it, with the feature: 1374 passed, 0 failed). Clippy: `remote.py clippy --vm gcp` CLIPPY OK; `cargo clippy -p render-vk -p client -p launcher --features client/vulkan
 --all-targets` only main's `screen.rs` large-enum warning. FPS (5 interleaved rounds, spin / fly, GL 652 / 600, off 1011 / 820, l4 1056 / 806, l4_af16 996 / 792).
 Mutants (`tests/mutants/f5.py`, 43 hand-picked, Oracle VM): 32 killed, 11 survived; tests added for 8 (`f5b.py`: 8 killed). Survivors explained: `coverage < 1.0`
 (a solid tile gets s = 1 from the search anyway, only slower); `.min(255.0)` in `field_coverage` (the growth it stops is below the 4 x 4 samples per texel);
