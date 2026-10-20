@@ -1616,6 +1616,8 @@ impl Default for TameState {
 #[derive(Clone, Debug)]
 pub struct HorseState {
     pub flags: i32,
+    /// How often `flags` changed (data watcher entry 16): the entry is dirty after a change even when it is back at the value it had.
+    pub flags_version: u32,
     pub htype: i32,
     pub variant: i32,
     pub owner: String,
@@ -1661,6 +1663,7 @@ impl Default for HorseState {
     fn default() -> Self {
         Self {
             flags: 0,
+            flags_version: 0,
             htype: 0,
             variant: 0,
             owner: String::new(),
@@ -1698,10 +1701,15 @@ impl HorseState {
     }
 
     pub fn set_flag(&mut self, f: i32, v: bool) {
+        let before = self.flags;
         if v {
             self.flags |= f;
         } else {
             self.flags &= !f;
+        }
+        // `setHorseFlag` is an `update(16, ..)` of the data watcher: dirty when the value changed, and it stays dirty if it changes back
+        if self.flags != before {
+            self.flags_version += 1;
         }
     }
 

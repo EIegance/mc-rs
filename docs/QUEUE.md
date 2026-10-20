@@ -105,6 +105,8 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | landed cc1a9089: open 32 -> 14 (6 whole features, 8 gaps: pistons into fire / portal x4, kick phantom, Nether pearl needs 2-player probe x2, thorns on removed player shooter) |
 | T10a | Stronger NP4/NP5 probes | M | Sonnet | landed cc1a9089: 13/13 real survivors killed, 7 equivalent |
 | T10c | Two divergences T10a found: (1) attribute-modifier HashSet keeps its table size after removals in Java (tie order), port sizes by count; (2) a mob save (writeCustomNbt) marks equipment attributes dirty -> health / speed packets; the port saves a copy (oracle_attrmod2 sets the flags by hand: remove that workaround when fixed) | S-M | Sonnet | todo |
+| T10b | Stronger NP6/NP7/NP8 probes | M | Sonnet | done e76f44fe, landing: 10 real survivors killed; FIXED horse flags (watcher 16) dirty after change + change back |
+| NP11 | Arrow / snowball ray trace through a piston's moving block panics (T10b; np8push avoids it) | S | Sonnet | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
