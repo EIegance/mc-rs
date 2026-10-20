@@ -1,6 +1,7 @@
 //! The Properties tab (every `server.properties` key with its type and default) and the Extensions tab.
 
 use crate::props::{self, Kind, KeyDef, PropsFile, KEYS};
+use crate::ui_misc::Action;
 use crate::view::ProfileView;
 use eframe::egui::{self, Color32};
 
@@ -133,13 +134,14 @@ pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
     });
 }
 
-pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) {
+pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
     save_row(ui, view, running);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
         ui.add_space(6.0);
-        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "share-skins"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "monster-spawn-max-light", "share-skins"] {
             let def = props::find(key).expect("a known key");
             ui.group(|ui| {
                 ui.horizontal(|ui| {
@@ -169,6 +171,32 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
                 ui.label(def.help);
             });
         }
+        ui.add_space(6.0);
+        ui.strong("World spawn");
+        ui.group(|ui| {
+            ui.label("Moves the overworld's spawn point of the running server (its console: setworldspawn x y z); saved with the world. Y is 0 to 256.");
+            let id = egui::Id::new("world-spawn-xyz");
+            let mut xyz: [String; 3] = ui.data_mut(|d| d.get_temp_mut_or_default::<[String; 3]>(id).clone());
+            ui.horizontal(|ui| {
+                for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+                    ui.label(*axis);
+                    ui.add(egui::TextEdit::singleline(&mut xyz[i]).desired_width(70.0));
+                }
+                let valid = parse_spawn(&xyz);
+                let set = ui.add_enabled(running && valid.is_some(), egui::Button::new("Set world spawn"));
+                if set.clicked() {
+                    if let Some((x, y, z)) = valid {
+                        actions.push(Action::Send(format!("setworldspawn {x} {y} {z}")));
+                    }
+                }
+            });
+            if !running {
+                ui.weak("The server must be running.");
+            } else if parse_spawn(&xyz).is_none() {
+                ui.colored_label(WARN, "Three whole numbers: x and z between -30000000 and 30000000, y between 0 and 256.");
+            }
+            ui.data_mut(|d| d.insert_temp(id, xyz.clone()));
+        });
         ui.weak("Ports and the RCON password are on the Properties tab. Other keys of newer extensions appear there under \"Other keys\".");
         ui.add_space(10.0);
         ui.strong("Manager settings of this server");
@@ -195,4 +223,14 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
             ui.weak("These are read when the server starts.");
         });
     });
+    actions
+}
+
+/// The spawn point the console command takes: `parseInt` each, x and z within the world border of `setworldspawn`, y 0..=256.
+fn parse_spawn(xyz: &[String; 3]) -> Option<(i32, i32, i32)> {
+    let x: i32 = xyz[0].trim().parse().ok()?;
+    let y: i32 = xyz[1].trim().parse().ok()?;
+    let z: i32 = xyz[2].trim().parse().ok()?;
+    let big = 30_000_000;
+    ((-big..=big).contains(&x) && (0..=256).contains(&y) && (-big..=big).contains(&z)).then_some((x, y, z))
 }
