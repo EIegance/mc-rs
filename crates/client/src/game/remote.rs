@@ -25,6 +25,8 @@ pub(super) struct RemoteGame {
     pub ticks: i32,
     /// The first position packet came (`started`).
     pub started: bool,
+    /// Position packets applied (`handlePlayerMove`): the scripts' `untiltp:N` waits for N (the first one is the login's).
+    pub teleports: u32,
     /// The game just started: the downloading screen closes (`openScreen(null)`).
     pub entered: bool,
     /// A dimension change: the downloading screen again.
@@ -74,6 +76,7 @@ impl RemoteGame {
                 info,
                 ticks: 0,
                 started: false,
+                teleports: 0,
                 entered: false,
                 downloading_again: false,
                 travelling: false,
@@ -183,13 +186,22 @@ pub(super) fn client_item_use_on(held: &ItemStack, world: &World, x: i32, y: i32
     }
 }
 
+/// `Minecraft.handleMouseClick` after `useBlock`: `if (stack.size == 0) slot = null; else if (stack.size != sizeBefore || creative)
+/// itemInHandRenderer.onBlockUsed()` - whether the hand drops. (`size_after`: the stack's size once `useBlock` is done; a creative
+/// player's is restored to the size before.)
+pub(super) fn block_click_hand(size_before: i32, size_after: i32, creative: bool) -> bool {
+    size_after != 0 && (size_after != size_before || creative)
+}
+
 /// What one right click on a block sent: `took` - `useBlock` returned true (the swing; no in-air use); `sent` - the block click went
-/// out; `air` - `useItem` sent the in-air use (packet 15 with -1) here.
-#[derive(Debug, Default, PartialEq)]
+/// out; `air` - `useItem` sent the in-air use (packet 15 with -1) here; `used` - the held stack as the client's own `useOn` left it
+/// (a placed block item: one less), for the caller to put in the hand.
+#[derive(Debug, Default)]
 pub(super) struct RightClick {
     pub took: bool,
     pub sent: bool,
     pub air: bool,
+    pub used: Option<ItemStack>,
 }
 
 /// `Minecraft.handleMouseClick(1)` on a block (not air): `useBlock` (`click_block`: the click, unless `onPlace` refuses it), which
@@ -200,20 +212,33 @@ pub(super) fn right_click_block(
     inter: &mut Interaction,
     net: &mut Remote,
     world: &mut World,
-    own: Option<&mc_core::entity::PlayerEntity>,
+    own: Option<&mut mc_core::entity::PlayerEntity>,
     slot: i32,
     held: &Option<ItemStack>,
     block_uses: bool,
     at: (i32, i32, i32, usize),
     cursor: (f32, f32, f32),
 ) -> RightClick {
-    let sent = click_block(inter, net, world, own, slot, held, block_uses, at, cursor);
-    let took = block_uses || held.as_ref().is_some_and(|s| sent && (s.id < 256 || client_item_use_on(s, &*world, at.0, at.1, at.2)));
+    let sent = click_block(inter, net, world, own.as_deref(), slot, held, block_uses, at, cursor);
+    // `useBlock` after the packet: `item.useOn(player, world, x, y, z, face, ...)` on the client's own world, so a placed block is there
+    // (and one less in the hand) at once; the server's answer comes later and says the same. The player is ignored by `canPlace`
+    // (`onPlace` already refused a cell with the player in it), the other entities count.
+    let mut used = None;
+    let mut predicted = None;
+    if let (true, false, Some(s), Some(body)) = (sent, block_uses, held.as_ref().filter(|s| (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)), own) {
+        let others = blocking_boxes(net, None);
+        let mut all = others.clone();
+        all.push(body.base.shape);
+        let mut stack = s.clone();
+        predicted = Some(world.block_item_use_on_among(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor.0, cursor.1, cursor.2, &others, &all));
+        used = Some(stack);
+    }
+    let took = block_uses || predicted.unwrap_or_else(|| held.as_ref().is_some_and(|s| sent && (s.id < 256 || client_item_use_on(s, &*world, at.0, at.1, at.2))));
     let air = !took && held.is_some();
     if air {
         inter.use_item(net, slot, held);
     }
-    RightClick { took, sent, air }
+    RightClick { took, sent, air, used }
 }
 
 /// What the keys make of a rider's input fields: `KeyboardInput.tick` (the sneaking key scales both by 0.3), then `LivingEntity.mobTick`'s
@@ -611,6 +636,47 @@ impl Game {
         let id = r.info.entity_id;
         r.net.send(&mc_net::packets_gen::PlayerMovementAction { id, action: 7, data: 0 });
         true
+    }
+
+    /// P8-6 harness (`pin:x,eyeY,z,yaw,pitch,ground`): the body is put there at once, still, as the original scene harness pins its player
+    /// until the live ticks start; the next movement packet tells the server.
+    /// Scripted runs (`untiltp:N`): position packets applied so far.
+    pub fn script_teleports(&self) -> u32 {
+        self.remote.as_ref().map_or(0, |r| r.teleports)
+    }
+
+    pub fn script_pin(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) {
+        let Some(b) = self.body.as_mut() else { return };
+        World::update_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, pitch);
+        b.base.velocity_x = 0.0;
+        b.base.velocity_y = 0.0;
+        b.base.velocity_z = 0.0;
+        b.base.on_ground = on_ground;
+        b.base.fall_distance = 0.0;
+        self.pos = (b.base.x, b.base.y, b.base.z);
+        self.prev = self.pos;
+        self.yaw = b.base.yaw;
+        self.pitch = b.living.pitch;
+    }
+
+    /// `MC_TRACE_P86`: the line of this tick (see `trace_p86`): the body's feet and speed, the client world's blocks in its column
+    /// (`y:id/metadata` for y 3..=30) and the held stack.
+    pub(super) fn p86_trace_line(&self) {
+        let (Some(b), Some(w)) = (self.body.as_ref(), self.world.as_ref()) else { return };
+        let (bx, bz) = (b.base.x.floor() as i32, b.base.z.floor() as i32);
+        let mut col = String::new();
+        for y in 3..=30 {
+            let (id, meta) = self.block_at(bx, y, bz);
+            if id != 0 {
+                col.push_str(&format!("{y}:{id}/{meta},"));
+            }
+        }
+        let held = self.player.borrow().selected_stack().map_or("-".to_string(), |s| format!("{}x{}", s.id, s.size));
+        let _ = w;
+        eprintln!(
+            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held}",
+            b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch
+        );
     }
 
     /// Scripted runs: hold keys (`f` forward, `b` back, `l`, `r`, `j` jump, `s` sneak) for `ticks`.
@@ -1063,6 +1129,9 @@ impl Game {
         if let Some(w) = self.world.as_mut() {
             crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body);
         }
+        if super::trace_p86() {
+            self.p86_trace_line();
+        }
         self.remesh();
     }
 
@@ -1249,6 +1318,7 @@ impl Game {
             }
             Event::Suggestions(list) => ctx.chat.borrow_mut().suggestions = Some(list),
             Event::Teleport { x, eye_y, feet_y: _, z, yaw, pitch } => {
+                r.teleports += 1;
                 let creative = self.player.borrow().creative;
                 if self.body.is_none() {
                     let mut b = make_remote_body(&self.local_name, creative);
@@ -1740,9 +1810,10 @@ impl Game {
         self.remote_parts(|r, w, b| r.inter.start(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
     }
 
-    /// Right click in a server game (`handleMouseClick(1)` for a block): `useBlock` sends the click with the held stack; what the
-    /// block or the item does comes back as the server's changes. A click the client would not have used (food, a bow) is also the
-    /// item used in the air (`useItem`).
+    /// Right click in a server game (`handleMouseClick(1)` for a block): `useBlock` sends the click with the held stack and runs the
+    /// held block item's `useOn` on the client's own world (the block is there and one less in the hand at once, P8-6); what the
+    /// other blocks and items do comes back as the server's changes. A click the client would not have used (food, a bow) is also
+    /// the item used in the air (`useItem`).
     pub(super) fn remote_use_item(&mut self) {
         if self.is_dead() {
             return;
@@ -1778,7 +1849,7 @@ impl Game {
                 // client's own player too) and then no click is sent; the click falls through to `useItem`. The held item's client
                 // `useOn` (an eye of ender, a bed ...) decides whether `useItem` follows; `right_click_block` sends its in-air use then.
                 let click = match (self.remote.as_mut(), self.world.as_deref_mut()) {
-                    (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
+                    (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref_mut(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
                     _ => RightClick::default(),
                 };
                 air_sent = click.air;
@@ -1794,10 +1865,25 @@ impl Game {
                     let rng = &self.drop_random;
                     crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
                 }
+                // `Minecraft.handleMouseClick` after `useBlock`: a stack the client's `useOn` used up leaves the slot (a creative player's was
+                // restored by `useBlock`), and the hand drops when the count changed or in creative (`onBlockUsed`)
+                let creative = self.player.borrow().creative;
+                let mut hand_drop = false;
+                if let Some(before) = held.as_ref() {
+                    let after = click.used.as_ref().filter(|_| !creative);
+                    hand_drop = block_click_hand(before.size, after.map_or(before.size, |a| a.size), creative);
+                    if let Some(after) = after {
+                        let mut p = self.player.borrow_mut();
+                        let sel = p.selected;
+                        p.inv.items[sel] = if after.size == 0 { None } else { Some(after.clone()) };
+                    }
+                }
+                if hand_drop {
+                    self.hand.on_item_used();
+                }
                 if click.took {
                     in_air = false;
                     self.swing_arm();
-                    self.hand.on_item_used();
                 } else if !click.sent {
                     // (`useItem` of the refused block: the stack does not change, so the hand does not bump)
                     bump = false;
@@ -2869,12 +2955,16 @@ mod tests {
         }
 
         /// What `right_click_block` sent for one click with `held` on `at` (the handshake dropped) and what it returned.
-        fn right(net: &mut Remote, peer: &mut TcpStream, w: &mut World, own: Option<&PlayerEntity>, held: i32, at: (i32, i32, i32, usize)) -> (RightClick, Vec<String>) {
+        fn right(net: &mut Remote, peer: &mut TcpStream, w: &mut World, own: Option<&mut PlayerEntity>, held: i32, at: (i32, i32, i32, usize)) -> (RightClick, Vec<String>) {
             let mut inter = Interaction::default();
             let held = Some(ItemStack::new(held, 1, 0));
             let rc = right_click_block(&mut inter, net, w, own, 0, &held, false, at, (0.5, 1.0, 0.5));
             let got = received(net, peer);
             (rc, got.into_iter().filter(|g| !g.starts_with("2:")).collect())
+        }
+
+        fn flags(rc: &RightClick) -> (bool, bool, bool) {
+            (rc.took, rc.sent, rc.air)
         }
 
         const EYE: i32 = 381;
@@ -2884,21 +2974,21 @@ mod tests {
         #[test]
         fn an_eye_into_an_empty_end_portal_frame_is_taken_by_the_client_so_no_in_air_use_follows() {
             let (mut net, mut peer) = remote();
-            let (mut w, body) = setup(true);
+            let (mut w, mut body) = setup(true);
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 120, 0);
-            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), EYE, (12, 63, 12, 1));
-            assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{got:?}");
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), EYE, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (true, true, false), "{got:?}");
             assert!(got.len() == 1 && got[0].starts_with("15: x=12;y=63;z=12;face=1;"), "{got:?}");
         }
 
         #[test]
         fn an_eye_into_a_filled_frame_or_onto_stone_or_an_unloaded_chunk_is_thrown_after_the_click() {
             let (mut net, mut peer) = remote();
-            let (mut w, body) = setup(true);
+            let (mut w, mut body) = setup(true);
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 120, 4);
             for at in [(12, 63, 12, 1), (8, 63, 8, 1), (100, 63, 100, 1)] {
-                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), EYE, at);
-                assert_eq!(rc, RightClick { took: false, sent: true, air: true }, "{at:?}");
+                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), EYE, at);
+                assert_eq!(flags(&rc), (false, true, true), "{at:?}");
                 assert!(got.len() == 2 && got[1].starts_with(IN_AIR), "{at:?} {got:?}");
                 assert!(got[0].starts_with(&format!("15: x={};y=63;z={};face=1;", at.0, at.2)), "{at:?} {got:?}");
             }
@@ -2907,39 +2997,175 @@ mod tests {
         #[test]
         fn a_bed_a_fire_charge_a_spawn_egg_and_a_disc_on_a_jukebox_are_taken_by_the_client() {
             let (mut net, mut peer) = remote();
-            let (mut w, body) = setup(true);
+            let (mut w, mut body) = setup(true);
             for id in [355, 385, 383] {
-                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), id, (8, 63, 8, 1));
-                assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{id}");
+                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), id, (8, 63, 8, 1));
+                assert_eq!(flags(&rc), (true, true, false), "{id}");
                 assert!(got.len() == 1, "{id} {got:?}");
             }
             // (`MusicDiscItem.useOn`: the jukebox must be empty; a disc on the wrong block or a playing jukebox is not taken)
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 84, 0);
-            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (12, 63, 12, 1));
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_mut(), 2256, (12, 63, 12, 1));
             assert!(rc.took && !rc.air, "{rc:?}");
             crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 84, 1);
-            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (12, 63, 12, 1));
-            assert_eq!(rc, RightClick { took: false, sent: true, air: true });
-            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_ref(), 2256, (8, 63, 8, 1));
-            assert_eq!(rc, RightClick { took: false, sent: true, air: true });
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_mut(), 2256, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (false, true, true));
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_mut(), 2256, (8, 63, 8, 1));
+            assert_eq!(flags(&rc), (false, true, true));
         }
 
         #[test]
         fn a_block_item_is_taken_by_its_click_and_a_sword_is_not() {
             let (mut net, mut peer) = remote();
-            let (mut w, body) = setup(true);
-            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), STONE, (12, 63, 12, 1));
-            assert_eq!(rc, RightClick { took: true, sent: true, air: false }, "{got:?}");
+            let (mut w, mut body) = setup(true);
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), STONE, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (true, true, false), "{got:?}");
             assert!(got.len() == 1, "{got:?}");
-            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_ref(), 267, (8, 63, 8, 1));
-            assert_eq!(rc, RightClick { took: false, sent: true, air: true }, "{got:?}");
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 267, (8, 63, 8, 1));
+            assert_eq!(flags(&rc), (false, true, true), "{got:?}");
             assert!(got.len() == 2 && got[1].starts_with(IN_AIR), "{got:?}");
             // a block whose `use` took the click: the sword's click is taken without the item's `useOn` and no in-air use follows
             let mut inter = Interaction::default();
             let held = Some(ItemStack::new(267, 1, 0));
-            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_ref(), 0, &held, true, (8, 63, 8, 1), (0.5, 1.0, 0.5));
-            assert_eq!(rc, RightClick { took: true, sent: true, air: false });
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, true, (8, 63, 8, 1), (0.5, 1.0, 0.5));
+            assert_eq!(flags(&rc), (true, true, false));
             assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+
+        // ---- P8-6: the client's own `useOn` places the block at once
+
+        #[test]
+        fn a_placed_block_is_there_at_once_and_one_less_in_the_hand() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), STONE, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (true, true, false), "{got:?}");
+            assert_eq!(got.len(), 1, "the click goes out once: {got:?}");
+            assert_eq!(w.get_block(12, 64, 12), STONE, "the client's world has the block before the server says so");
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(0), "the one stone is used up");
+            // a cell the player stands in is refused before anything is sent or placed (onPlace asks with no entity ignored)
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), STONE, (8, 63, 8, 1));
+            // (`useBlock` answered false: only the in-air use follows, as `handleMouseClick` goes on to `useItem`)
+            assert_eq!(flags(&rc), (false, false, true), "{got:?}");
+            assert!(got.len() == 1 && got[0].starts_with(IN_AIR) && rc.used.is_none(), "{got:?}");
+            assert_eq!(w.get_block(8, 64, 8), 0);
+        }
+
+        /// A jumping player holding the button down places a block under its feet every fourth tick (`useKeyCooldown`); the server's
+        /// confirmation of each block arrives `lag` ticks later. Returns, per tick, the body's (y, speed x, speed z, on ground) and the
+        /// number of blocks placed.
+        fn pillar(lag: usize, predict: bool) -> (Vec<(f64, f64, f64, bool)>, usize) {
+            let (mut net, _peer) = remote();
+            let (mut w, _) = setup(false);
+            let mut b = make_remote_body("t", false);
+            b.base.set_position(8.5, 64.0 + 1.62, 8.5);
+            let mut walk = mc_core::world::WalkClient::default();
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(STONE, 64, 0));
+            let (mut cooldown, mut placed) = (0, 0);
+            let mut confirm: Vec<(usize, i32)> = Vec::new();
+            let mut out = Vec::new();
+            for tick in 0..130 {
+                // the server's answers that have arrived: the block is set (again)
+                let due: Vec<(usize, i32)> = confirm.iter().copied().filter(|&(at, _)| at <= tick).collect();
+                confirm.retain(|&(at, _)| at > tick);
+                for (_, y) in due {
+                    w.set_block_with_metadata(8, y, 8, STONE, 0, 3);
+                }
+                if cooldown > 0 {
+                    cooldown -= 1;
+                }
+                // `Minecraft.tick`: the button held and the cooldown over -> `handleMouseClick(1)` on the block under the crosshair (straight down)
+                if tick >= 3 && cooldown == 0 {
+                    cooldown = 4;
+                    let mut top = 63;
+                    while w.get_block(8, top + 1, 8) != 0 {
+                        top += 1;
+                    }
+                    right_click_block(&mut inter, &mut net, &mut w, Some(&mut b), 0, &held, false, (8, top, 8, 1), (0.5, 1.0, 0.5));
+                    if w.get_block(8, top + 1, 8) != 0 {
+                        placed += 1;
+                        confirm.push((tick + lag, top + 1));
+                        if !predict {
+                            // (the client before P8-6: nothing placed here until the server says so)
+                            w.set_block_with_metadata(8, top + 1, 8, 0, 0, 3);
+                        }
+                    }
+                }
+                let keys = mc_core::world::WalkKeys { jump: tick >= 3, ..Default::default() };
+                walk.tick(&mut w, &mut b, &keys);
+                out.push((b.base.y, b.base.velocity_x, b.base.velocity_z, b.base.on_ground));
+            }
+            (out, placed)
+        }
+
+        #[test]
+        fn pillar_jumping_does_not_depend_on_how_late_the_server_answers() {
+            let (instant, placed) = pillar(0, true);
+            assert!(placed >= 10, "ten blocks in 130 ticks: {placed}");
+            for lag in [1, 3, 6] {
+                let (slow, _) = pillar(lag, true);
+                assert_eq!(slow, instant, "lag {lag}");
+            }
+            // the body never leaves the column, and it climbs
+            assert!(instant.iter().all(|t| t.1 == 0.0 && t.2 == 0.0));
+            assert!(instant.last().unwrap().0 > 64.0 + 1.62 + 9.0);
+        }
+
+        #[test]
+        fn without_the_local_block_a_late_server_drops_the_player_into_it_and_pushes_it_out() {
+            // (what P8-6 fixed: the same pillar when only the server's answer places the block)
+            let (instant, _) = pillar(0, true);
+            let (late, _) = pillar(5, false);
+            assert_ne!(late, instant);
+            assert!(late.iter().any(|t| t.1 != 0.0 || t.2 != 0.0), "pushed sideways out of the block it fell into");
+        }
+
+        #[test]
+        fn a_slab_does_not_merge_under_the_own_player_but_does_elsewhere() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // a bottom slab at (8, 63, 8) with the player standing in the cell's upper half: the double slab's box meets the player's
+            w.set_block_with_metadata(8, 63, 8, 44, 0, 0);
+            body.as_mut().unwrap().base.set_position(8.5, 63.5 + 1.62, 8.5);
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(44, 2, 0));
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (8, 63, 8, 1), (0.5, 0.5, 0.5));
+            assert_eq!((rc.took, rc.sent), (true, true), "SlabItem.useOn answers true whether or not it merged");
+            assert_eq!(w.get_block(8, 63, 8), 44, "isUnobstructed(box) with no entity counts the player");
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(2));
+            // the same slab with nobody in the way
+            w.set_block_with_metadata(12, 63, 12, 44, 0, 0);
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (12, 63, 12, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block(12, 63, 12), 43);
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1));
+            let _ = received(&mut net, &mut peer);
+        }
+
+        #[test]
+        fn another_snow_layer_is_not_added_inside_the_own_player_but_is_elsewhere() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // a one-layer snow cover at (8, 64, 8), the player standing in it (its box is 0.125 high: the stone below is the floor)
+            w.set_block_with_metadata(8, 64, 8, 78, 1, 0);
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(78, 2, 0));
+            right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (8, 64, 8, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block_metadata(8, 64, 8), 1, "SnowLayerItem: isUnobstructed(box) with no entity counts the player");
+            w.set_block_with_metadata(12, 64, 12, 78, 1, 0);
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (12, 64, 12, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block_metadata(12, 64, 12), 2);
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1));
+            let _ = received(&mut net, &mut peer);
+        }
+
+        #[test]
+        fn the_hand_drops_when_the_count_changed_or_in_creative_but_not_for_an_emptied_slot() {
+            assert!(block_click_hand(5, 4, false));
+            assert!(!block_click_hand(5, 5, false));
+            assert!(block_click_hand(5, 5, true));
+            assert!(!block_click_hand(1, 0, false));
+            assert!(!block_click_hand(1, 0, true));
         }
 
         #[test]
@@ -2948,8 +3174,76 @@ mod tests {
             let (mut w, _) = setup(false);
             let mut inter = Interaction::default();
             let rc = right_click_block(&mut inter, &mut net, &mut w, None, 0, &None, false, (12, 63, 12, 1), (0.5, 1.0, 0.5));
-            assert_eq!(rc, RightClick { took: false, sent: true, air: false });
+            assert_eq!(flags(&rc), (false, true, false));
             assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+    }
+    /// P8-6: `InputClientPlayerEntity.pushAwayFrom` against the original client's numbers (`tools/scripts/check_p8_6_inside.py`, the
+    /// scenes `p86_stone_edge` ... : the body pinned at rest, one tick of the real `InputClientPlayerEntity`, x / z / speeds of live tick 1).
+    mod push_inside {
+        use super::*;
+        use mc_core::world::{WalkClient, WalkKeys};
+
+        /// Stone ground (top y 3) round (264, 248); `put` places the case's blocks; the body is pinned at (x, 4.000001, z) at rest, in the air.
+        fn tick_once(put: &[(i32, i32, i32, i32, i32)], x: f64, z: f64, client: bool) -> (f64, f64, f64, f64) {
+            let info = LoginInfo { entity_id: 1, game_mode: 1, hardcore: false, dimension: 0, difficulty: 0, max_players: 20, generator: String::new() };
+            let mut w = client_world(&info);
+            let mut blocks = vec![0u8; 16 * 16 * 128];
+            for bx in 0..16 {
+                for bz in 0..16 {
+                    for y in 0..4 {
+                        blocks[bx << 11 | bz << 7 | y] = 1;
+                    }
+                }
+            }
+            for cx in 15..=17 {
+                for cz in 14..=16 {
+                    w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+                }
+            }
+            for &(bx, by, bz, id, meta) in put {
+                w.set_block_with_metadata(bx, by, bz, id, meta, 0);
+            }
+            let mut b = make_remote_body("t", true);
+            b.base.set_position(x, 5.620001, z);
+            b.base.on_ground = false;
+            b.base.velocity_x = 0.0;
+            b.base.velocity_y = 0.0;
+            b.base.velocity_z = 0.0;
+            if client {
+                WalkClient::default().tick(&mut w, &mut b, &WalkKeys::default());
+            } else {
+                w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            }
+            (b.base.x, b.base.z, b.base.velocity_x, b.base.velocity_z)
+        }
+
+        const COLUMN: [(i32, i32, i32, i32, i32); 2] = [(264, 4, 248, 1, 0), (264, 5, 248, 1, 0)];
+
+        #[test]
+        fn a_body_in_a_stone_block_is_pushed_to_the_nearest_free_side_as_the_original_does() {
+            // (live tick 1 of p86_stone_edge, p86_stone_center and p86_stone_corner)
+            assert_eq!(tick_once(&COLUMN, 264.3, 248.5, true), (264.1999999985099, 248.60000000149012, -0.09100000397861008, 0.09100000397861008));
+            assert_eq!(tick_once(&COLUMN, 264.5, 248.5, true), (264.6000000014901, 248.5, 0.09100000397861008, 0.0));
+            assert_eq!(tick_once(&COLUMN, 264.1, 248.1, true), (264.1, 247.99999999850988, 0.0, -0.09100000397861008));
+            // (p86_stone_width: the corner 0.21 from the middle is just inside the next cell; p86_stone_order: two corners in the stone
+            // push the other way, the later call wins)
+            assert_eq!(tick_once(&COLUMN, 264.795, 248.5, true), (264.795, 248.39999999850988, 0.0, -0.09100000397861008));
+            assert_eq!(tick_once(&COLUMN, 264.9, 248.5, true), (264.9, 248.39999999850988, 0.0, -0.09100000397861008));
+        }
+
+        #[test]
+        fn only_the_head_cell_pushes_too_and_glass_or_a_slab_does_not() {
+            // (p86_head_only; p86_glass and p86_slab: the body stays in them)
+            assert_eq!(tick_once(&[(264, 5, 248, 1, 0)], 264.3, 248.5, true), (264.1999999985099, 248.60000000149012, -0.09100000397861008, 0.09100000397861008));
+            assert_eq!(tick_once(&[(264, 4, 248, 20, 0), (264, 5, 248, 20, 0)], 264.3, 248.5, true), (264.3, 248.5, 0.0, 0.0));
+            assert_eq!(tick_once(&[(264, 4, 248, 44, 0)], 264.3, 248.5, true), (264.3, 248.5, 0.0, 0.0));
+        }
+
+        #[test]
+        fn the_walking_oracles_body_does_not_push_itself() {
+            // (the server-side body of the `worldwalk` oracle runs no InputClientPlayerEntity code)
+            assert_eq!(tick_once(&COLUMN, 264.3, 248.5, false), (264.3, 248.5, 0.0, 0.0));
         }
     }
     /// Q9 (play-test 3): the player on a vehicle of a server game. The body has the vehicle (`Entity.vehicle`: the model sits, the body angle
