@@ -235,8 +235,8 @@ fn potion_name(s: &ItemStack) -> String {
     if crate::potion::is_splash(meta) {
         prefix = format!("{} ", translate("potion.prefix.grenade").trim());
     }
-    assert!(!s.nbt.as_ref().is_some_and(|t| t.contains("CustomPotionEffects")), "the name of a potion with custom effects is not ported");
-    if let Some(first) = crate::potion::status_effects(meta).and_then(|e| e.first().cloned()) {
+    // (`getPotionEffects(stack)`: the custom effects when the tag has them, else the damage value's)
+    if let Some(first) = crate::world::World::potion_effects_of(s).and_then(|e| e.first().cloned()) {
         let key = effect_key(first.id).expect("NullPointerException: StatusEffect.BY_ID") ;
         return format!("{prefix}{}", translate(&format!("{key}.postfix")).trim());
     }

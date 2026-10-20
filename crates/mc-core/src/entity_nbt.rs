@@ -426,7 +426,9 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             if t.kind == ThrownKind::Potion {
                 // PotionEntity.writeCustomNbt: the potion's stack
                 let mut st = NbtCompound::new();
-                crate::item::ItemStack::new(373, t.potion_count, t.potion).write_nbt(&mut st);
+                let mut stack = crate::item::ItemStack::new(373, t.potion_count, t.potion);
+                stack.nbt = t.potion_nbt.clone();
+                stack.write_nbt(&mut st);
                 n.put("Potion", Nbt::Compound(st));
             }
         }
@@ -952,6 +954,7 @@ impl World {
                             Some(st) => {
                                 t.potion = st.metadata;
                                 t.potion_count = st.size;
+                                t.potion_nbt = st.nbt.clone();
                             }
                             // (a potion with no item: the entity removes itself)
                             None => t.base.removed = true,
