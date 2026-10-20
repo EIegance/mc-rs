@@ -1321,6 +1321,8 @@ impl World {
                 f.pitch = pitch % 360.0f32;
             }
             Entity::PathMob(c) => {
+                // (`Entity.readNbt`: `shouldSetPositionOnLoad()` - `setPosition` once more after `readCustomNbt`, which resized a baby)
+                c.base.set_position(c.base.x, c.base.y, c.base.z);
                 c.living.last_x = last[0];
                 c.living.last_y = last[1];
                 c.living.last_z = last[2];

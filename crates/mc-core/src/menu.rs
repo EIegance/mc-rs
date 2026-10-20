@@ -50,7 +50,18 @@ pub enum MenuKind {
 pub struct HorseCtx {
     pub horse: u64,
     pub armor: bool,
+    /// The inventory's size (`inventory.getSize()`: 2 or 17).
     pub size: usize,
+    /// `horse.hasChest()`: the menu has the 15 chest slots. A horse killed with a chest has the flag cleared (`dropChest`) and its
+    /// 17 slots kept: the menu then has only the saddle and armour slots, with `size` 17.
+    pub chest: bool,
+}
+
+impl HorseCtx {
+    /// The number of container slots of the menu: 2, plus the 15 chest slots with a chest.
+    pub fn slots(&self) -> usize {
+        if self.chest { self.size } else { 2 }
+    }
 }
 
 /// `EnchantingTableMenu`'s fields besides the item slot: its own `Random` (`new Random()` in vanilla: the oracle pins it,
@@ -121,7 +132,7 @@ impl PlayerMenu {
             MenuKind::EnderChest(..) => 27,
             MenuKind::Anvil(..) => 3,
             MenuKind::Beacon(..) => 1,
-            MenuKind::Horse(c) => c.size,
+            MenuKind::Horse(c) => c.slots(),
             MenuKind::Cart(_, hopper) => {
                 if *hopper {
                     5
@@ -1023,7 +1034,8 @@ impl Menu<'_> {
             } else {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
-        } else if let MenuKind::Horse(_) = self.menu.kind {
+        } else if let MenuKind::Horse(c) = &self.menu.kind {
+            assert!(c.size == n, "a quick move in a horse menu whose inventory is larger than its slots is not ported");
             // HorseMenu.quickMoveItem: the horse's slots to the player's (from the end); a horse armour into the empty armour
             // slot, a saddle into the empty saddle slot, anything else into the chest slots (if there are any)
             if slot < n {

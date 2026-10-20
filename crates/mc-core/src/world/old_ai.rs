@@ -62,7 +62,7 @@ impl World {
     }
 
     /// `World.findPath(entity, target, 16.0F, true, false, false, true)`.
-    fn old_path_to_entity(&mut self, e: &EntityBase, l: &LivingBase, target: u64) -> Option<Path> {
+    pub(super) fn old_path_to_entity(&mut self, e: &EntityBase, l: &LivingBase, target: u64) -> Option<Path> {
         let (tx, _, tz, _, min_y, _) = self.target_body(target)?;
         let mut nav = Navigation::new(16.0);
         nav.can_swim = true;
