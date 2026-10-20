@@ -42,7 +42,7 @@ ROOT = HERE.parents[2]
 VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
-    "aws": {"user": "ubuntu", "host": "77.113.41.167", "key": "~/.ssh/mcrs-aws.pem"},
+    "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
 }
 
 

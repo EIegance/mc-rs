@@ -24,10 +24,22 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
-## GCP SHUTDOWN (user 2026-10-20 ~16:00 UTC)
-Finish the running GCP work (lands, F1-RCON, COV3a) + ONE more task (COV3b), then MIGRATE (Haiku): pull GCP-only goldens to the PC
-oracle/golden + D:\mc-golden-backup, push the full golden set to the Oracle VM, switch land.py verify / porter.md / brief template /
-COMMANDS / WORKFLOW from --vm gcp to --vm oracle (+ the PC), archive GCP reports to D:\mc-offload. After that: Oracle VM + PC only.
+## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PT1 | Server readiness for many clients: mc_serve with several Rust + vanilla clients (bots), ops / whitelist / bans / kick, save / stop, stability, memory; fix blockers | M | Sonnet | running |
+| PT2 | Server MANAGER app (Windows, light, egui like the launcher; new crate): console read / write, worlds, extensions (on/off), files, server.properties editor; IMPORT a whole 1.6.4 server folder (properties, ops / whitelist / banned lists, world + DIM-1 / DIM1) copied into the app's portable folder; package it next to the launcher | M-L | Sonnet | running |
+| PT3 | Built-in server extensions (off by default, vanilla clients unaffected): hostile-mob spawn max block light (vanilla 7 -> user wants 0), and an easy world-spawn change (command + manager field) | S | Haiku | running |
+
+## GCP SHUTDOWN (user 2026-10-20) — state at 18:15 UTC
+- DONE: all GCP goldens pulled to D:\mc-golden-backup\gcp (324 files, 9.6 GB) and restored into the PC's oracle/golden; GCP reports +
+  perfbench archived to D:\mc-offload\gcp-final. Last GCP land: COV3a + F1-RCON (land.py --vm gcp, running; if GCP vanished, re-verify
+  on the PC: python -I tools/scripts/verify.py ... or land.py --vm aws once AWS passes).
+- NEW HEAVY VM: AWS x86_64 18.119.11.132 (`--vm aws`, key ~/.ssh/mcrs-aws.pem, 16 cores, 61 GB, 290 GB; $200 credits for ~1 week;
+  remind the user to TERMINATE it + delete the volume before credits end). Setup agent af77182a9c466bde7 (branch
+  worktree-agent-af77182a9c466bde7: defaults -> aws) is redoing setup + goldens + acceptance verify on it; land that branch when VERIFY OK.
+- ARM parity agent ac4f27b37ae492ffd (deterministic math / NaN bits; matters for the Arm Oracle VM) running; NOT blocking since AWS is x86.
+- Next work after that: COV3c-e, COV4, F1-FLAT2, NP3b leftovers; AA parked; usage temp cap 18 %/window toward ~98 % weekly.
 
 ## LAST GCP NIGHT 2026-10-20 (user): port everything server-side, run the checks, server rock solid. AA PARKED (F2 done, unlanded; F2b stopped; F3 / F4 later)
 Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (mob AI) -> NP8 (tick-order, architect review) -> NP2b / NP3b leads -> NP-end (generated NOT_PORTED + check). Goldens: GCP pull to D: (backup_goldens.py --vm gcp) running; then the Oracle VM. Full mutation / soak runs on GCP while it lasts.
@@ -123,6 +135,8 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | landed (8a01c105 / 3b806c9c) |
 | COV3a-e | Probe batches for the biggest uncovered areas (docs/COVERAGE_MEASURED.md after COV2): a projectiles + fire (139 lines), b pistons + block-entity NBT (102), c server shell respawn / netio / commands (98), d pets / horses / spawners (76), e saves / maps / stats (71). NP-style: one multi-case probe per area, fix divergences found | M each | Sonnet (Haiku for e) | next |
 | COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | todo |
+| AWS | AWS build VM (77.113.41.167, aarch64) set up: goldens 632 + 52 screens dirs, verify 4574 ok / 4 tests fail = aarch64 float (sqrt NaN sign, libm cos, 1 ulp, NaN field). Branch worktree-agent-af77182a9c466bde7 (defaults -> aws) lands WITH the ARM parity fix | | | done, held |
+| ARM | Float parity on aarch64: deterministic transcendentals (Java x86 bits), x86 NaN bit patterns where observable, no FMA; verify OK on aws + x86 | M | Sonnet | running |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

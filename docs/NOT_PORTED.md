@@ -41,7 +41,7 @@ Counts: 153 game-path sites, 8 open, 145 D (kept).
 | `crates/mc-core/src/world/pistons.rs:521` | guard | M | a burning primed TNT put out while a piston moves it is not ported | piston_tnt_ops |
 | `crates/mc-core/src/world/pistons.rs:525` | arm | M | a primed TNT meeting {other:?} while a piston moves it is not ported | piston_tnt_ops |
 | `crates/mc-server/src/host.rs:98` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
-| `crates/mc-server/src/lib.rs:1116` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
+| `crates/mc-server/src/lib.rs:1121` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
 
 ## D (kept) (145): the panic stays
 
@@ -143,12 +143,12 @@ Counts: 153 game-path sites, 8 open, 145 D (kept).
 | `crates/mc-core/src/world/projectiles.rs:333` | a throwable whose thrower is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/projectiles.rs:354` | a throwable whose thrower is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/projectiles.rs:504` | an ender pearl whose thrower is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/projectiles.rs:719` | an arrow stuck in a nether portal block is not ported (the block has no collision shape: unreachable) | nether portal block 90 has no collision shape: never hit | np7-dimension-portals |
-| `crates/mc-core/src/world/projectiles.rs:992` | an arrow whose shooter is neither a player nor a mob is not ported | only a player, a skeleton or nobody shoots an arrow | np3-damage-matrix |
-| `crates/mc-core/src/world/projectiles.rs:995` | an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/projectiles.rs:1073` | thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns |
-| `crates/mc-core/src/world/projectiles.rs:1075` | thorns damage to an arrow's shooter that is neither a player nor a mob is not ported | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites |
-| `crates/mc-core/src/world/projectiles.rs:1217` | releasing an item that left its slot is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/projectiles.rs:728` | an arrow stuck in a nether portal block is not ported (the block has no collision shape: unreachable) | nether portal block 90 has no collision shape: never hit | np7-dimension-portals |
+| `crates/mc-core/src/world/projectiles.rs:1001` | an arrow whose shooter is neither a player nor a mob is not ported | only a player, a skeleton or nobody shoots an arrow | np3-damage-matrix |
+| `crates/mc-core/src/world/projectiles.rs:1004` | an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/projectiles.rs:1082` | thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns |
+| `crates/mc-core/src/world/projectiles.rs:1084` | thorns damage to an arrow's shooter that is neither a player nor a mob is not ported | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites |
+| `crates/mc-core/src/world/projectiles.rs:1226` | releasing an item that left its slot is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/protection.rs:87` | an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/redstone.rs:232` | signal of block {id} (a redstone signal source) not ported yet | all 19 is_signal_source ids have arms | np1-block-arms |
 | `crates/mc-core/src/world/redstone_io.rs:29` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
@@ -173,7 +173,7 @@ Counts: 153 game-path sites, 8 open, 145 D (kept).
 | `crates/mc-core/src/world/wither.rs:541` | magic damage to {other:?} is not ported | the only caller is a wither skull's hit, and a skull only finds entities with `hasCollision()` (nether_mobs.rs:467): an item, orb, arrow, throwable, bobber, firework and eye have none | np9-open-sites |
 | `crates/mc-core/src/world/wither.rs:593` | a wither hurt by {other:?} is not ported | the attacker of a living damage source is read from the map or `ghosts` (`bury` keeps every player, mob and bat that leaves the map), never another class | np9-open-sites |
 | `crates/mc-server/src/commands/basic.rs:228` | /publish without an integrated server is not ported | publish is registered only in the singleplayer list (lan is set) | np2-closed-sets |
-| `crates/mc-server/src/commands/mod.rs:499` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
+| `crates/mc-server/src/commands/mod.rs:512` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/commands/text.rs:41` | a colored sibling text is not ported | the only Seq is built in basic.rs and passed to source_message | np2-closed-sets |
 | `crates/mc-server/src/commands/text.rs:49` | an italic sibling text is not ported | same | np2-closed-sets |
 | `crates/mc-server/src/dimension.rs:77` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |

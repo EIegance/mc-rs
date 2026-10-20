@@ -117,7 +117,7 @@ VM evidence (Oracle VM, code commit 900b417):
 ## remote.py: the PC hands its heavy jobs to the VMs (D218)
 
 `tools/scripts/remote.py` drives the Linux VMs over ssh. **`--vm aws` is the default** (since 2026-10-20: EC2 m7g.4xlarge in
-us-east-2, aarch64, 16 vCPU / 61 GB, 290 GB gp3, Ubuntu 24.04, key `~/.ssh/mcrs-aws.pem`, all goldens); `--vm oracle` (x86_64,
+us-east-2, x86_64, 16 vCPU / 61 GB, 290 GB gp3, Ubuntu 24.04, key `~/.ssh/mcrs-aws.pem`, all goldens); `--vm oracle` (x86_64,
 20 vCPU / 48 GB, key `~/.ssh/oracle_build.key`) takes the mutation runs. `--vm gcp` (the old 48 vCPU VM) stays in `VMS` only until its
 access ends; no brief points at it any more. The AWS instance can be stopped by the user and may then get a new public IP: update
 `host` in `remote.py`'s `VMS` (and in `golden_diff.py`'s copy) and nothing else. The repo is `~/mc-rs` on each; it has no GitHub
@@ -160,7 +160,7 @@ How it behaves:
     Compare one suite between machines without moving goldens: `python -I tools/scripts/golden_diff.py worldcmds3 gcp oracle` (or `local`, `gcp:/dir`).
 - `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
 
-## AWS VM set-up (2026-10-20; redone the same day on a new instance, the first was deleted for credits)
+## AWS VM set-up (2026-10-20; redone twice the same day on new instances; the Arm one was replaced by x86_64 because the original server's captures differ on aarch64, so goldens must come from x86)
 
 How `aws` was made a full replacement (repeat these steps for a new VM):
 1. `apt-get install build-essential cmake pkg-config libssl-dev git python3 unzip xvfb mesa-utils libgl1-mesa-dri mesa-vulkan-drivers
@@ -205,3 +205,10 @@ Mutation sweep and soaks: see `docs/MUTANTS_VM.md`, section "GCP VM".
   - `mc-server/oracle_furnace::furnace_matches_oracle` (checked, release): stale golden
   - `mc-server/oracle_place::place_matches_oracle` (checked, release): "the dirt was placed", stale golden
   - No soak test failed.
+
+## Arm (aarch64) checks
+
+No Arm VM is kept. The float code (`mc_jvm::soft_math`, D-pending arm-float-parity) can be checked on an x86 VM with qemu-user:
+`apt install qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross`, `rustup target add aarch64-unknown-linux-gnu`, then
+`cargo test --release --target aarch64-unknown-linux-gnu -p mc-jvm` with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`
+and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu"`.

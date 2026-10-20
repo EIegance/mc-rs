@@ -25,6 +25,8 @@ pub enum Source {
     Player(u32),
     /// A command block (`CommandBlockBlockEntity`): the one in [`Net::block_source`].
     Block,
+    /// The remote console (`Console.INSTANCE`, named "Rcon"): what it is told is the reply to the RCON command ([`Net::run_rcon_command`]).
+    Rcon,
 }
 
 /// The command block that runs a command: its dimension, position and name (`getCommandSourceName()`, "@" or the custom name).
@@ -192,6 +194,7 @@ impl Net {
     pub fn source_name(&self, src: &Source) -> String {
         match src {
             Source::Console => "Server".to_string(),
+            Source::Rcon => "Rcon".to_string(),
             Source::Player(conn) => self.players.iter().find(|p| p.conn == *conn).map(|p| p.name.clone()).unwrap_or_default(),
             Source::Block => self.block_source.as_ref().expect("a command block runs").name.clone(),
         }
@@ -200,7 +203,7 @@ impl Net {
     /// The index of the player a source is (None for the console).
     pub fn source_index(&self, src: &Source) -> Option<usize> {
         match src {
-            Source::Console | Source::Block => None,
+            Source::Console | Source::Block | Source::Rcon => None,
             Source::Player(conn) => self.players.iter().position(|p| p.conn == *conn),
         }
     }
@@ -216,8 +219,8 @@ impl Net {
     /// `CommandSource.canUseCommand(level, command)`.
     pub fn source_can_use(&self, src: &Source, level: i32, command: &str) -> bool {
         match src {
-            // MinecraftServer.canUseCommand
-            Source::Console => true,
+            // MinecraftServer.canUseCommand (Console.canUseCommand is true too)
+            Source::Console | Source::Rcon => true,
             // CommandBlockBlockEntity.canUseCommand: `permissionLevel <= 2`, whatever the command
             Source::Block => level <= 2,
             Source::Player(conn) => {
@@ -301,6 +304,8 @@ impl Net {
     pub fn source_message(&mut self, src: &Source, t: &Tx) {
         match src {
             Source::Console => self.console_log(t),
+            // Console.sendMessage: the text is appended (`message.toString()`), it is not logged
+            Source::Rcon => self.rcon_text.get_or_insert_with(String::new).push_str(&t.render(&self.lang)),
             // CommandBlockBlockEntity.sendMessage: nothing
             Source::Block => {}
             Source::Player(_) => {
@@ -353,6 +358,14 @@ impl Net {
         if flags & 1 != 1 {
             self.source_message(src, &feedback);
         }
+    }
+
+    /// `MinecraftServer.runRconCommand(command)`: `Console.INSTANCE` is emptied, the command runs as the `Rcon` source, and the
+    /// text it was told is the reply.
+    pub fn run_rcon_command(&mut self, world: &mut World, command: &str) -> String {
+        self.rcon_text = Some(String::new());
+        self.run_command(world, &Source::Rcon, command);
+        self.rcon_text.take().unwrap_or_default()
     }
 
     // ---- CommandRegistry.run
