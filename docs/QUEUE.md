@@ -24,6 +24,13 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PT1 | Server readiness for many clients: mc_serve with several Rust + vanilla clients (bots), ops / whitelist / bans / kick, save / stop, stability, memory; fix blockers | M | Sonnet | running |
+| PT2 | Server MANAGER app (Windows, light, egui like the launcher; new crate): console read / write, worlds, extensions (on/off), files, server.properties editor; IMPORT a whole 1.6.4 server folder (properties, ops / whitelist / banned lists, world + DIM-1 / DIM1) copied into the app's portable folder; package it next to the launcher | M-L | Sonnet | running |
+| PT3 | Built-in server extensions (off by default, vanilla clients unaffected): hostile-mob spawn max block light (vanilla 7 -> user wants 0), and an easy world-spawn change (command + manager field) | S | Haiku | running |
+
 ## GCP SHUTDOWN (user 2026-10-20) — state at 18:15 UTC
 - DONE: all GCP goldens pulled to D:\mc-golden-backup\gcp (324 files, 9.6 GB) and restored into the PC's oracle/golden; GCP reports +
   perfbench archived to D:\mc-offload\gcp-final. Last GCP land: COV3a + F1-RCON (land.py --vm gcp, running; if GCP vanished, re-verify
