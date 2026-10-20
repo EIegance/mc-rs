@@ -39,7 +39,6 @@ struct Conn {
     close_after_flush: bool,
     /// The player's connection number once logged in.
     player: Option<u32>,
-    unported_seen: std::collections::BTreeSet<u8>,
     /// When bytes last arrived (`RemoteConnection`'s read timeout is 30 s; a ping packet that stops in the middle is given up after 1.5 s).
     last_data: Instant,
     /// The server tick whose login tick this connection has had (`ListenThread.tick` runs once per server tick; the sockets are polled
@@ -164,7 +163,6 @@ impl Listener {
                 wbuf: Vec::new(),
                 close_after_flush: false,
                 player: None,
-                unported_seen: Default::default(),
                 last_data: Instant::now(),
                 counted_tick: -1,
                 close_at: None,
@@ -389,11 +387,8 @@ impl Listener {
                         server.disconnect_conn(eid, "Protocol error, unexpected packet");
                     }
                 }
-                other => {
-                    if c.unported_seen.insert(other) {
-                        eprintln!("(ignoring packet {other} from {}: handling it is not ported)", who(c));
-                    }
-                }
+                // (NP4, unreachable: the reader accepts only the ids of `C2S` ("Bad packet id" otherwise), and each is a case above or in `HANDLED_IDS`)
+                other => panic!("handling packet {other} is not ported"),
             },
             State::Login => match id {
                 2 => {
