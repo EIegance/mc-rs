@@ -186,6 +186,13 @@ pub(super) fn client_item_use_on(held: &ItemStack, world: &World, x: i32, y: i32
     }
 }
 
+/// `Minecraft.handleMouseClick` after `useBlock`: `if (stack.size == 0) slot = null; else if (stack.size != sizeBefore || creative)
+/// itemInHandRenderer.onBlockUsed()` - whether the hand drops. (`size_after`: the stack's size once `useBlock` is done; a creative
+/// player's is restored to the size before.)
+pub(super) fn block_click_hand(size_before: i32, size_after: i32, creative: bool) -> bool {
+    size_after != 0 && (size_after != size_before || creative)
+}
+
 /// What one right click on a block sent: `took` - `useBlock` returned true (the swing; no in-air use); `sent` - the block click went
 /// out; `air` - `useItem` sent the in-air use (packet 15 with -1) here; `used` - the held stack as the client's own `useOn` left it
 /// (a placed block item: one less), for the caller to put in the hand.
@@ -1857,24 +1864,25 @@ impl Game {
                     let rng = &self.drop_random;
                     crate::sound::with(|e| super::audio::play_event(e, camera, &ev, rng));
                 }
-                // `Minecraft.handleMouseClick`: a stack the client's `useOn` used up leaves the slot (a creative player's is restored by
-                // `useBlock`); the hand drops again when the count changed or in creative (`onBlockUsed`)
+                // `Minecraft.handleMouseClick` after `useBlock`: a stack the client's `useOn` used up leaves the slot (a creative player's was
+                // restored by `useBlock`), and the hand drops when the count changed or in creative (`onBlockUsed`)
                 let creative = self.player.borrow().creative;
-                let mut hand_drop = true;
-                if let (Some(after), Some(before)) = (click.used.as_ref(), held.as_ref()) {
-                    hand_drop = after.size != before.size || creative;
-                    if !creative {
+                let mut hand_drop = false;
+                if let Some(before) = held.as_ref() {
+                    let after = click.used.as_ref().filter(|_| !creative);
+                    hand_drop = block_click_hand(before.size, after.map_or(before.size, |a| a.size), creative);
+                    if let Some(after) = after {
                         let mut p = self.player.borrow_mut();
                         let sel = p.selected;
                         p.inv.items[sel] = if after.size == 0 { None } else { Some(after.clone()) };
                     }
                 }
+                if hand_drop {
+                    self.hand.on_item_used();
+                }
                 if click.took {
                     in_air = false;
                     self.swing_arm();
-                    if hand_drop {
-                        self.hand.on_item_used();
-                    }
                 } else if !click.sent {
                     // (`useItem` of the refused block: the stack does not change, so the hand does not bump)
                     bump = false;
@@ -3113,6 +3121,36 @@ mod tests {
         }
 
         #[test]
+        fn a_slab_does_not_merge_under_the_own_player_but_does_elsewhere() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // a bottom slab at (8, 63, 8) with the player standing in the cell's upper half: the double slab's box meets the player's
+            w.set_block_with_metadata(8, 63, 8, 44, 0, 0);
+            body.as_mut().unwrap().base.set_position(8.5, 63.5 + 1.62, 8.5);
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(44, 2, 0));
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (8, 63, 8, 1), (0.5, 0.5, 0.5));
+            assert_eq!((rc.took, rc.sent), (true, true), "SlabItem.useOn answers true whether or not it merged");
+            assert_eq!(w.get_block(8, 63, 8), 44, "isUnobstructed(box) with no entity counts the player");
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(2));
+            // the same slab with nobody in the way
+            w.set_block_with_metadata(12, 63, 12, 44, 0, 0);
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (12, 63, 12, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block(12, 63, 12), 43);
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1));
+            let _ = received(&mut net, &mut peer);
+        }
+
+        #[test]
+        fn the_hand_drops_when_the_count_changed_or_in_creative_but_not_for_an_emptied_slot() {
+            assert!(block_click_hand(5, 4, false));
+            assert!(!block_click_hand(5, 5, false));
+            assert!(block_click_hand(5, 5, true));
+            assert!(!block_click_hand(1, 0, false));
+            assert!(!block_click_hand(1, 0, true));
+        }
+
+        #[test]
         fn with_nothing_held_the_click_is_sent_and_no_in_air_use_follows() {
             let (mut net, mut peer) = remote();
             let (mut w, _) = setup(false);
@@ -3120,6 +3158,70 @@ mod tests {
             let rc = right_click_block(&mut inter, &mut net, &mut w, None, 0, &None, false, (12, 63, 12, 1), (0.5, 1.0, 0.5));
             assert_eq!(flags(&rc), (false, true, false));
             assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+    }
+    /// P8-6: `InputClientPlayerEntity.pushAwayFrom` against the original client's numbers (`tools/scripts/check_p8_6_inside.py`, the
+    /// scenes `p86_stone_edge` ... : the body pinned at rest, one tick of the real `InputClientPlayerEntity`, x / z / speeds of live tick 1).
+    mod push_inside {
+        use super::*;
+        use mc_core::world::{WalkClient, WalkKeys};
+
+        /// Stone ground (top y 3) round (264, 248); `put` places the case's blocks; the body is pinned at (x, 4.000001, z) at rest, in the air.
+        fn tick_once(put: &[(i32, i32, i32, i32, i32)], x: f64, z: f64, client: bool) -> (f64, f64, f64, f64) {
+            let info = LoginInfo { entity_id: 1, game_mode: 1, hardcore: false, dimension: 0, difficulty: 0, max_players: 20, generator: String::new() };
+            let mut w = client_world(&info);
+            let mut blocks = vec![0u8; 16 * 16 * 128];
+            for bx in 0..16 {
+                for bz in 0..16 {
+                    for y in 0..4 {
+                        blocks[bx << 11 | bz << 7 | y] = 1;
+                    }
+                }
+            }
+            for cx in 15..=17 {
+                for cz in 14..=16 {
+                    w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+                }
+            }
+            for &(bx, by, bz, id, meta) in put {
+                w.set_block_with_metadata(bx, by, bz, id, meta, 0);
+            }
+            let mut b = make_remote_body("t", true);
+            b.base.set_position(x, 5.620001, z);
+            b.base.on_ground = false;
+            b.base.velocity_x = 0.0;
+            b.base.velocity_y = 0.0;
+            b.base.velocity_z = 0.0;
+            if client {
+                WalkClient::default().tick(&mut w, &mut b, &WalkKeys::default());
+            } else {
+                w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            }
+            (b.base.x, b.base.z, b.base.velocity_x, b.base.velocity_z)
+        }
+
+        const COLUMN: [(i32, i32, i32, i32, i32); 2] = [(264, 4, 248, 1, 0), (264, 5, 248, 1, 0)];
+
+        #[test]
+        fn a_body_in_a_stone_block_is_pushed_to_the_nearest_free_side_as_the_original_does() {
+            // (live tick 1 of p86_stone_edge, p86_stone_center and p86_stone_corner)
+            assert_eq!(tick_once(&COLUMN, 264.3, 248.5, true), (264.1999999985099, 248.60000000149012, -0.09100000397861008, 0.09100000397861008));
+            assert_eq!(tick_once(&COLUMN, 264.5, 248.5, true), (264.6000000014901, 248.5, 0.09100000397861008, 0.0));
+            assert_eq!(tick_once(&COLUMN, 264.1, 248.1, true), (264.1, 247.99999999850988, 0.0, -0.09100000397861008));
+        }
+
+        #[test]
+        fn only_the_head_cell_pushes_too_and_glass_or_a_slab_does_not() {
+            // (p86_head_only; p86_glass and p86_slab: the body stays in them)
+            assert_eq!(tick_once(&[(264, 5, 248, 1, 0)], 264.3, 248.5, true), (264.1999999985099, 248.60000000149012, -0.09100000397861008, 0.09100000397861008));
+            assert_eq!(tick_once(&[(264, 4, 248, 20, 0), (264, 5, 248, 20, 0)], 264.3, 248.5, true), (264.3, 248.5, 0.0, 0.0));
+            assert_eq!(tick_once(&[(264, 4, 248, 44, 0)], 264.3, 248.5, true), (264.3, 248.5, 0.0, 0.0));
+        }
+
+        #[test]
+        fn the_walking_oracles_body_does_not_push_itself() {
+            // (the server-side body of the `worldwalk` oracle runs no InputClientPlayerEntity code)
+            assert_eq!(tick_once(&COLUMN, 264.3, 248.5, false), (264.3, 248.5, 0.0, 0.0));
         }
     }
     /// Q9 (play-test 3): the player on a vehicle of a server game. The body has the vehicle (`Entity.vehicle`: the model sits, the body angle
