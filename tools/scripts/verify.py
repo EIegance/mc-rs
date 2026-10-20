@@ -2,7 +2,8 @@
 """
 verify.py - the pre-merge check of a commit, on a snapshot of it: a worktree at the revision (worktree.py), its own
 target directory, the whole test suite in parallel for the profiles checked and release (testpar.py), and clippy.
-The main tree stays free for editing while it runs.
+The main tree stays free for editing while it runs. First, a cheap pre-step with no VM: the not-ported check
+(np_triage.py --check) fails the verify when a panic says "not ported" and is neither kept nor listed in docs/NOT_PORTED.md.
 
 Optional passes (off by default, so the default time does not change). Each runs only when the passes before it were green:
   --perf-layer   the performance layer (PERF.md): testpar --profile release with mc-server/perf-layer and
@@ -63,6 +64,17 @@ def export_check(d, target):
     return ok
 
 
+def np_check(d):
+    """Not-ported check (np_triage.py --check, NP-end) on the snapshot: every game-path panic is kept (tools/scripts/
+    np_kept.txt) or listed in docs/NOT_PORTED.md. Reads the sources only, no VM. True when it passes; runs before the tests."""
+    p = subprocess.run([sys.executable, "-I", str(d / "tools" / "scripts" / "np_triage.py"), "--check", "--root", str(d)],
+                       cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    print(p.stdout + p.stderr, end="", flush=True)
+    ok = p.returncode == 0
+    print(f"[verify] np-triage check {'clean' if ok else 'FAILED'}", flush=True)
+    return ok
+
+
 def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__)
@@ -82,7 +94,8 @@ def main(argv):
     reports = worktree.WT / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     print(f"[verify] {short} in {d} (target {target})", flush=True)
-    rc = testpar.main(["--root", str(d), "--target-dir", str(target), "--report", str(reports / f"verify-{short}.json"), *rest])
+    rc = testpar.main(["--root", str(d), "--target-dir", str(target), "--report", str(reports / f"verify-{short}.json"), *rest]) \
+        if np_check(d) else 1
     ok = rc == 0
     if clippy and ok:
         ok = run_clippy(d, ["--workspace", "--release", "--tests"], worktree.WT / "target-clippy", "clippy")
