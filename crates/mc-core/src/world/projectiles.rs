@@ -1044,9 +1044,20 @@ impl World {
                 self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
                 self.entity_map.insert(sid, Entity::PathMob(m));
             }
-            // (no shooter of another kind exists: a skeleton or a player shoots; a shooter that left the world meanwhile takes the
-            // damage as a removed object - its hurt sound, its Random, `Math.random()` - which is not ported)
-            other => panic!("thorns damage to an arrow's shooter that left the world is not ported: {:?}", other.map(|_| "entity")),
+            // (no shooter of another kind exists: a skeleton or a player shoots.) A shooter that left the world meanwhile - a despawned
+            // skeleton - is still the arrow's object: it takes the damage as a removed object (its hurt sound, its Random,
+            // `Math.random()`), and `ghosts` keeps its last state
+            None => match self.ghosts.get(&sid) {
+                Some(Entity::PathMob(g)) => {
+                    let mut m = g.clone();
+                    let atk = Attacker { id: victim, x: at.0, y: at.1, z: at.2, player: victim_is_player, living: true, looting: 0 };
+                    self.pathmob_take_damage_src(&mut m, Some(atk), d as f32, false);
+                    self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
+                    self.ghosts.insert(sid, Entity::PathMob(m));
+                }
+                _ => panic!("thorns damage to an arrow's shooter that is a player who left the world is not ported"),
+            },
+            Some(_) => panic!("thorns damage to an arrow's shooter that is neither a player nor a mob is not ported"),
         }
         (damage, worn)
     }

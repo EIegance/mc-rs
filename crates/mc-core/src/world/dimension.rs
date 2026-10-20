@@ -280,9 +280,9 @@ impl World {
             return;
         }
         if let Entity::Bobber(b) = e {
-            assert!(damage.is_empty(), "a fishing bobber touching {damage:?} in the rest of its block collisions in the destination of an end portal is not ported");
-            // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination, then the angles, the water slices, the bite
-            self.end_portal_move_tail(&mut b.base, b.in_water);
+            // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination (what the cells did, the fire step,
+            // the fizz), then the angles, the water slices, the bite
+            self.end_portal_bobber_move_tail(b, damage);
             return self.bobber_after_move(b, None);
         }
         let (base, living) = match e {
@@ -363,15 +363,33 @@ impl World {
         Self::move_tail_fire(base, contact, wet, 0)
     }
 
-    /// The end of `Entity.move` after `checkBlockCollisions`, run in the destination of an end portal: `isInWaterOrRain` (which loads the
-    /// chunk the entity stands in when it rains there), the fire source check and the fizz of a burning entity.
-    fn end_portal_move_tail(&mut self, base: &mut crate::entity::EntityBase, in_water: bool) {
-        let wet = in_water
-            || self.is_raining_at(floor_d(base.x), floor_d(base.y), floor_d(base.z))
-            || self.is_raining_at(floor_d(base.x), floor_d(base.y + base.height as f64), floor_d(base.z));
-        let burning = self.contains_fire_source(&base.shape.contract(0.001, 0.001, 0.001));
-        assert!(!burning, "an entity touching fire in the rest of its move in the destination of an end portal is not ported");
-        assert!(!(wet && base.on_fire_timer > 0), "a burning entity wet in the destination of an end portal is not ported");
+    /// The end of `Entity.move` of a fishing bobber after `checkBlockCollisions`, run in the destination of an end portal: what the rest of
+    /// the cells did (`damage`: a cactus or a fire is `Entity.takeDamage`, which only marks the bobber damaged; a nether portal block
+    /// marks it in a portal, with `lastX` / `lastZ` its own position: `changeDimension` set them with `setPositionAndAngles`), then
+    /// `isInWaterOrRain` (which loads the chunk the bobber stands in when it rains there), the fire source check (`takeFireDamage(1)`, the
+    /// fire timer) and the fizz of a burning bobber put out (its own Random).
+    fn end_portal_bobber_move_tail(&mut self, t: &mut crate::entity::BobberEntity, mut damage: Vec<crate::entity::HazardOp>) {
+        let e = &mut t.base;
+        let wet = t.in_water || self.is_raining_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) || self.is_raining_at(floor_d(e.x), floor_d(e.y + e.height as f64), floor_d(e.z));
+        let contact = self.contains_fire_source(&e.shape.contract(0.001, 0.001, 0.001));
+        if contact && !e.immune_to_fire {
+            damage.push(crate::entity::HazardOp::Fire);
+        }
+        let fizz = Self::move_tail_fire(e, contact, wet, 0);
+        for op in damage {
+            match op {
+                crate::entity::HazardOp::Portal => {
+                    let (lx, lz) = (e.x, e.z);
+                    e.on_portal_block_collision(lx, lz);
+                }
+                crate::entity::HazardOp::EndPortal => {}
+                _ => e.damaged |= !e.invulnerable,
+            }
+        }
+        if fizz {
+            let pitch = 1.6f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
+            self.living_sound(&t.base, "random.fizz", 0.7f32, pitch);
+        }
     }
 
     /// What the rest of `Entity.move` does to a mob (or a bat) in the destination of an end portal, as `living_move_by` does it after the block
