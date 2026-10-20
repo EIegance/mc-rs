@@ -58,7 +58,7 @@ import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
 VMS = {
-    "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
+    # "gcp" (34.125.74.146) was shut down on 2026-10-20; its goldens / reports are on D:\mc-golden-backup\gcp and D:\mc-offload\gcp-final
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
 }
@@ -854,7 +854,7 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def vm_arg(p):
-        p.add_argument("--vm", choices=sorted(VMS), default="gcp")
+        p.add_argument("--vm", choices=sorted(VMS), default="aws")
 
     def force_arg(p):
         p.add_argument("--force-disk", action="store_true", help="start even when the VM has less free disk than the job's estimate")
