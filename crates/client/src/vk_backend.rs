@@ -203,6 +203,7 @@ mod real {
         // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
         // variables, win)
         render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
+        crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());

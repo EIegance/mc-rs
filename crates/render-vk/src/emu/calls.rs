@@ -728,7 +728,9 @@ impl Inner {
         if self.comp.is_some() || list == 0 || !matches!(mode, g::COMPILE | g::COMPILE_AND_EXECUTE) {
             return;
         }
-        self.comp = Some(Compiling::new(list, mode));
+        let mut c = Compiling::new(list, mode);
+        c.list.merge = self.merge.lists;
+        self.comp = Some(c);
     }
 
     /// `glEndList`: the list is stored (replacing one of the same name, whose mesh is retired once the frames in flight are done with it).

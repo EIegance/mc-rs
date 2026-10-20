@@ -328,3 +328,53 @@ fn tesselator_batches_handed_over_whole_and_merged_draw_the_picture_of_the_gl_ca
     assert_eq!(pics[0].1, 44);
     assert!(pics[1].1 <= 4, "{} draws", pics[1].1);
 }
+
+/// A list of `n` tesselator quads, each its own `glDrawArrays` (the sky list's tiles), then a colour and `n` more.
+fn sky_list(e: &Emu, n: usize) -> u32 {
+    let id = unsafe { e.GenLists(1) };
+    unsafe { e.NewList(id, gl::COMPILE) };
+    let f = TessFlags { textured: false, colored: false, has_brightness: false, has_normals: false };
+    for half in 0..2 {
+        for i in 0..n {
+            let data = tess_quads(1, 4.0 + 20.0 * half as f32, i as u8);
+            let mut data = data;
+            for v in data.chunks_mut(8) {
+                v[0] = (f32::from_bits(v[0]) + 5.0 * i as f32).to_bits();
+            }
+            tess_gl(e, gl::QUADS, &data, 4, f);
+        }
+        unsafe { e.Color4f(0.1, 0.9, 0.2, 0.7) };
+    }
+    unsafe { e.EndList() };
+    id
+}
+
+#[test]
+fn a_display_list_of_many_quad_draws_is_compiled_into_few_and_draws_the_same_picture() {
+    let mut pics = Vec::new();
+    for merged in [false, true] {
+        let Some(rig) = Rig::with(EmuOptions { merge_lists: merged, ..MERGE_OFF }) else { return };
+        let e = &rig.emu;
+        let list = sky_list(e, 11);
+        rig.begin();
+        rig.setup_gui();
+        unsafe {
+            e.Disable(gl::TEXTURE_2D);
+            e.Color4f(0.9, 0.2, 0.3, 0.6);
+        }
+        let before = rig.draws();
+        unsafe {
+            e.CallList(list);
+            e.Translatef(1.0, 2.0, 0.0);
+            e.CallList(list);
+        }
+        let pic = rig.read();
+        let draws = rig.draws() - before;
+        rig.end();
+        pics.push((pic, draws));
+        rig.finish();
+    }
+    assert!(pics[0].0 == pics[1].0, "the merged list draws another picture");
+    // 22 draws per call; merged, the colour between the halves is an op of the list, so two draws per call
+    assert_eq!((pics[0].1, pics[1].1), (44, 4));
+}

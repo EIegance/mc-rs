@@ -87,6 +87,9 @@ pub struct DisplayList {
     pub vertices: usize,
     /// The device copy of `data` (made at the first replay in a frame).
     pub mesh: Option<Buffer>,
+    /// Merge a draw into the draw just before it when nothing lies between them and they take the same attributes (`sky_path=native`, N5:
+    /// see [`DrawOp::takes`]).
+    pub merge: bool,
 }
 
 impl DisplayList {
@@ -96,7 +99,39 @@ impl DisplayList {
         let varies = flat::varies(mode, bytes, count, inputs.color, inputs.normal);
         self.data.extend_from_slice(&bytes[..count * VERTEX_STRIDE]);
         self.vertices += count;
-        self.ops.push(Op::Draw(DrawOp { mode, first, count: count as u32, inputs, color, uv1, varies }));
+        let d = DrawOp { mode, first, count: count as u32, inputs, color, uv1, varies };
+        if self.merge {
+            if let Some(Op::Draw(prev)) = self.ops.last_mut() {
+                if prev.takes(&d) {
+                    prev.count += d.count;
+                    prev.varies |= d.varies;
+                    return;
+                }
+            }
+        }
+        self.ops.push(Op::Draw(d));
+    }
+}
+
+impl DrawOp {
+    /// `next`, recorded right after this draw with nothing between, can be drawn by this one: the same independent quads or triangles
+    /// (whole ones in both), the next vertices of the list's data, the same attributes from the vertices and the same constants (bit for
+    /// bit). At replay both would be one state, so one draw of both draws the same triangles in the same order.
+    pub fn takes(&self, next: &DrawOp) -> bool {
+        let group = match self.mode {
+            g::QUADS => 4,
+            g::TRIANGLES => 3,
+            _ => return false,
+        };
+        let bits4 = |c: Option<[f32; 4]>| c.map(|c| c.map(f32::to_bits));
+        let bits2 = |c: Option<[f32; 2]>| c.map(|c| c.map(f32::to_bits));
+        next.mode == self.mode
+            && self.count.is_multiple_of(group)
+            && next.count.is_multiple_of(group)
+            && next.first == self.first + self.count
+            && next.inputs == self.inputs
+            && bits4(self.color) == bits4(next.color)
+            && bits2(self.uv1) == bits2(next.uv1)
     }
 }
 
@@ -358,6 +393,59 @@ mod tests {
         assert_eq!(l.data.len(), 8 * VERTEX_STRIDE);
         let draws: Vec<(u32, u32)> = l.ops.iter().filter_map(|o| if let Op::Draw(d) = o { Some((d.first, d.count)) } else { None }).collect();
         assert_eq!(draws, vec![(0, 4), (4, 4)]);
+    }
+
+    fn draws(l: &DisplayList) -> Vec<(u32, u32)> {
+        l.ops.iter().filter_map(|o| if let Op::Draw(d) = o { Some((d.first, d.count)) } else { None }).collect()
+    }
+
+    #[test]
+    fn with_merging_a_draw_joins_the_draw_right_before_it_when_it_takes_the_same() {
+        let four = vec![0u8; 4 * VERTEX_STRIDE];
+        let six = vec![0u8; 6 * VERTEX_STRIDE];
+        let none = VertexInputs::default();
+        let color = VertexInputs { color: true, ..none };
+        // off: every draw stays
+        let mut l = DisplayList::default();
+        l.push_draw(g::QUADS, &four, 4, none, None, None);
+        l.push_draw(g::QUADS, &four, 4, none, None, None);
+        assert_eq!(draws(&l), vec![(0, 4), (4, 4)]);
+        // on: the same quads join; another input, constant colour, mode or an op between does not
+        let mut l = DisplayList { merge: true, ..DisplayList::default() };
+        l.push_draw(g::QUADS, &four, 4, none, None, None);
+        l.push_draw(g::QUADS, &four, 4, none, None, None);
+        l.push_draw(g::QUADS, &four, 4, color, None, None);
+        l.push_draw(g::QUADS, &four, 4, color, Some([1.0, 0.0, 0.0, 1.0]), None);
+        l.push_draw(g::QUADS, &four, 4, color, Some([1.0, -0.0, 0.0, 1.0]), None);
+        l.push_draw(g::QUADS, &four, 4, color, Some([1.0, -0.0, 0.0, 1.0]), None);
+        l.push_draw(g::QUADS, &four, 4, color, Some([1.0, -0.0, 0.0, 1.0]), Some([16.0, 0.0]));
+        l.push_draw(g::TRIANGLES, &six, 6, none, None, None);
+        l.push_draw(g::TRIANGLES, &six, 6, none, None, None);
+        l.ops.push(Op::Color([1.0; 4]));
+        l.push_draw(g::TRIANGLES, &six, 6, none, None, None);
+        l.push_draw(g::TRIANGLE_STRIP, &four, 4, none, None, None);
+        l.push_draw(g::TRIANGLE_STRIP, &four, 4, none, None, None);
+        assert_eq!(draws(&l), vec![(0, 8), (8, 4), (12, 4), (16, 8), (24, 4), (28, 12), (40, 6), (46, 4), (50, 4)]);
+        assert_eq!(l.vertices, 54);
+        // an incomplete quad never joins nor is joined
+        let mut l = DisplayList { merge: true, ..DisplayList::default() };
+        l.push_draw(g::QUADS, &six, 6, none, None, None);
+        l.push_draw(g::QUADS, &four, 4, none, None, None);
+        l.push_draw(g::QUADS, &six, 6, none, None, None);
+        assert_eq!(draws(&l), vec![(0, 6), (6, 4), (10, 6)]);
+    }
+
+    #[test]
+    fn a_joined_draw_keeps_the_flat_shading_flag_of_either() {
+        let mut v = vec![0u8; 8 * VERTEX_STRIDE];
+        // the second quad's colours differ inside it
+        v[4 * VERTEX_STRIDE + OFF_COLOR] = 255;
+        let color = VertexInputs { color: true, ..VertexInputs::default() };
+        let mut l = DisplayList { merge: true, ..DisplayList::default() };
+        l.push_draw(g::QUADS, &v[..4 * VERTEX_STRIDE], 4, color, None, None);
+        l.push_draw(g::QUADS, &v[4 * VERTEX_STRIDE..], 4, color, None, None);
+        let Some(Op::Draw(d)) = l.ops.first() else { panic!("a draw") };
+        assert_eq!((d.count, d.varies), (8, true));
     }
 
     #[test]
