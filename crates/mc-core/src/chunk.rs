@@ -365,6 +365,22 @@ impl Chunk {
         c
     }
 
+    /// `FlatChunkGenerator.getChunk` up to the biome bytes: all 16 sections made, every block of the 256 layers set (air
+    /// included) with its metadata; no height map yet.
+    pub fn from_flat_layers(blocks: &[u8; 256], metadata: &[u8; 256], x: i32, z: i32, has_sky_light: bool) -> Self {
+        let mut c = Self::empty(x, z);
+        for y in 0..256i32 {
+            let s = c.sections[(y >> 4) as usize].get_or_insert_with(|| Box::new(Section::new(y, has_sky_light)));
+            for bx in 0..16 {
+                for bz in 0..16 {
+                    s.set_block(bx, y & 15, bz, blocks[y as usize] as i32);
+                    s.set_metadata(bx, y & 15, bz, metadata[y as usize] as i32);
+                }
+            }
+        }
+        c
+    }
+
     pub fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
         if y >> 4 >= 16 {
             return 0;

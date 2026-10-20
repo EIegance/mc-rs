@@ -8,10 +8,12 @@ use crate::biome_layer::{Layer, WorldGeneratorType};
 use mc_jvm::JavaRandom;
 
 pub struct BiomeSource {
-    /// `Layer.init(...)[0]`: biome ids at 1/4 resolution (`noiseBiomes`).
-    noise_biomes: Layer,
+    /// `Layer.init(...)[0]`: biome ids at 1/4 resolution (`noiseBiomes`). Not made for a `FixedBiomeSource`.
+    noise_biomes: Option<Layer>,
     /// `Layer.init(...)[1]`: the Voronoi-zoomed layer at block resolution (`biomes`).
-    biomes: Layer,
+    biomes: Option<Layer>,
+    /// `FixedBiomeSource(biome, temperature, downfall)`: the one biome everywhere (superflat worlds).
+    fixed: Option<(i32, f32, f32)>,
 }
 
 /// `BiomeSource.biomesForSpawnPoint`, in insertion order.
@@ -23,23 +25,46 @@ pub const SPAWN_BIOMES: [i32; 7] = {
 impl BiomeSource {
     pub fn new(seed: i64, generator_type: WorldGeneratorType) -> Self {
         let (noise_biomes, biomes) = Layer::init(seed, generator_type);
-        Self { noise_biomes, biomes }
+        Self { noise_biomes: Some(noise_biomes), biomes: Some(biomes), fixed: None }
+    }
+
+    /// `new FixedBiomeSource(Biome.BY_ID[biome], temperature, downfall)` (a biome id without a `Biome` is the original's
+    /// NullPointerException / ArrayIndexOutOfBoundsException, when the first chunk is made).
+    pub fn fixed(biome: i32, temperature: f32, downfall: f32) -> Self {
+        assert!(Biome::by_id(biome).is_some(), "NullPointerException: no biome with id {biome} (a superflat world's biome)");
+        Self { noise_biomes: None, biomes: None, fixed: Some((biome, temperature, downfall)) }
+    }
+
+    /// Whether this is a `FixedBiomeSource`.
+    pub fn is_fixed(&self) -> bool {
+        self.fixed.is_some()
     }
 
     /// `getBiome(x, z)` (through `BiomeCache`).
     pub fn get_biome(&mut self, x: i32, z: i32) -> &'static Biome {
-        let ids = self.biomes.get_area(x & !15, z & !15, 16, 16);
+        if let Some((id, _, _)) = self.fixed {
+            return Biome::get(id);
+        }
+        let ids = self.biomes.as_mut().expect("layers").get_area(x & !15, z & !15, 16, 16);
         Biome::get(ids[((x & 15) | (z & 15) << 4) as usize])
     }
 
     /// `getDownfalls`: `scaledDownfall / 65536`, capped at 1.
     pub fn get_downfalls(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
-        self.biomes.get_area(x, z, sx, sz).iter().map(|&i| (Biome::get(i).scaled_downfall() as f32 / 65536.0f32).min_java(1.0)).collect()
+        if let Some((_, _, downfall)) = self.fixed {
+            return vec![downfall; (sx as usize).wrapping_mul(sz as usize)];
+        }
+        self.biomes.as_mut().expect("layers").get_area(x, z, sx, sz).iter().map(|&i| (Biome::get(i).scaled_downfall() as f32 / 65536.0f32).min_java(1.0)).collect()
     }
 
     /// `getTemperatures`: `scaledTemperature / 65536`, capped at 1.
     pub fn get_temperatures(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
+        if let Some((_, temperature, _)) = self.fixed {
+            return vec![temperature; (sx as usize).wrapping_mul(sz as usize)];
+        }
         self.biomes
+            .as_mut()
+            .expect("layers")
             .get_area(x, z, sx, sz)
             .iter()
             .map(|&i| (Biome::get(i).scaled_temperature() as f32 / 65536.0f32).min_java(1.0))
@@ -48,12 +73,18 @@ impl BiomeSource {
 
     /// `getNoiseBiomes(x, z, sx, sz)` (1/4 resolution coordinates).
     pub fn get_noise_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
-        self.noise_biomes.get_area(x, z, sx, sz)
+        if let Some((id, _, _)) = self.fixed {
+            return vec![id; (sx as usize).wrapping_mul(sz as usize)];
+        }
+        self.noise_biomes.as_mut().expect("layers").get_area(x, z, sx, sz)
     }
 
     /// `getBiomes(x, z, sx, sz[, useCache])` (block coordinates); the cache gives the same ids.
     pub fn get_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
-        self.biomes.get_area(x, z, sx, sz)
+        if let Some((id, _, _)) = self.fixed {
+            return vec![id; (sx as usize).wrapping_mul(sz as usize)];
+        }
+        self.biomes.as_mut().expect("layers").get_area(x, z, sx, sz)
     }
 
     fn noise_area(&mut self, x: i32, z: i32, range: i32) -> (i32, i32, i32, Vec<i32>) {
@@ -63,11 +94,14 @@ impl BiomeSource {
         let z1 = z.wrapping_add(range) >> 2;
         let w = x1.wrapping_sub(x0).wrapping_add(1);
         let h = z1.wrapping_sub(z0).wrapping_add(1);
-        (x0, z0, w, self.noise_biomes.get_area(x0, z0, w, h))
+        (x0, z0, w, self.noise_biomes.as_mut().expect("layers").get_area(x0, z0, w, h))
     }
 
     /// `isBiomeWithin(x, z, range, biomes)`: every 1/4-resolution cell in range is in `allowed` (ids).
     pub fn is_biome_within(&mut self, x: i32, z: i32, range: i32, allowed: &[i32]) -> bool {
+        if let Some((id, _, _)) = self.fixed {
+            return allowed.contains(&id);
+        }
         let (_, _, _, ids) = self.noise_area(x, z, range);
         ids.iter().all(|i| allowed.contains(i))
     }
@@ -82,6 +116,16 @@ impl BiomeSource {
         allowed: &[i32],
         random: &JavaRandom,
     ) -> Option<(i32, i32)> {
+        if let Some((id, _, _)) = self.fixed {
+            // FixedBiomeSource.findBiome: a random position in the range (x first), or null
+            return if allowed.contains(&id) {
+                let bx = x.wrapping_sub(range).wrapping_add(random.next_int_bounded(range.wrapping_mul(2).wrapping_add(1)));
+                let bz = z.wrapping_sub(range).wrapping_add(random.next_int_bounded(range.wrapping_mul(2).wrapping_add(1)));
+                Some((bx, bz))
+            } else {
+                None
+            };
+        }
         let (x0, z0, w, ids) = self.noise_area(x, z, range);
         let mut found = None;
         let mut count = 0;

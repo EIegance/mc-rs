@@ -164,7 +164,7 @@ impl TemplePiece {
         for z in b.min_z..=b.max_z {
             for x in b.min_x..=b.max_x {
                 if clip.contains(x, 64, z) {
-                    sum += world.get_surface_height(x, z).max(64);
+                    sum += world.get_surface_height(x, z).max(world.min_spawn_y());
                     n += 1;
                 }
             }

@@ -1,0 +1,1 @@
+{"worldflatx1": {"level-seed": "5", "level-type": "FLAT", "generator-settings": "2;7,3x1,52x24,8x12;2;village(size=2 distance=10),biome_1(distance=9),mineshaft(chance=0.6),stronghold(distance=1.5 count=4 spread=2),dungeon,decoration,lava_lake", "main": "oracle.FlatProbe"}}

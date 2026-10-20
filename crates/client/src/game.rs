@@ -2148,7 +2148,7 @@ impl Game {
         r *= var28;
         g *= var28;
         b *= var28;
-        let fog_size = if self.sky.flat && self.world.is_none() { 1.0 } else { 0.03125 };
+        let fog_size = if self.flat_world() { 1.0 } else { 0.03125 };
         let mut var14 = cam.1 * fog_size;
         // (Blindness: the fog colour fades with the time left, black while more than 20 ticks remain)
         if let Some(duration) = self.blindness_ticks() {
@@ -2250,7 +2250,7 @@ impl Game {
             rec = (crate::terrain_sink::FogKind::Exp, 0.0, 0.0, 2.0);
         } else {
             let mut var10 = self.fog_far_blocks(ctx) as f32;
-            let has_fog = !(self.sky.flat && self.world.is_none());
+            let has_fog = !self.flat_world();
             if has_fog && !creative {
                 let (x, z) = (cam.0.floor() as i32, cam.2.floor() as i32);
                 let y = (cam.1 + (1.8f32 as f64 - 0.0) * 0.66 - 1.62f32 as f64).floor() as i32;
@@ -2869,6 +2869,12 @@ impl Game {
         }
     }
 
+    /// `world.getData().getGeneratorType() == FLAT`: a live world's (the integrated server's and the login packet's), else the viewed
+    /// save's.
+    fn flat_world(&self) -> bool {
+        self.world.as_ref().map_or(self.sky.flat, |w| w.generator_flat)
+    }
+
     /// The sky state this frame: a live world's time, weather and darkness, or the viewed world's saved ones; the
     /// biome temperature at the camera (`World.getSkyColor` reads the biome under the camera entity).
     fn sky_env(&self, partial: f32) -> crate::sky::SkyEnv {
@@ -2881,7 +2887,7 @@ impl Game {
                 lightning_cooldown: 0,
                 ambient_darkness: w.ambient_darkness,
                 dimension: w.dimension,
-                flat: false,
+                flat: w.generator_flat,
                 temperature: 0.8,
             },
             None => self.sky,

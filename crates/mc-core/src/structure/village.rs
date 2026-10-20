@@ -462,9 +462,8 @@ impl Gen<'_> {
     }
 }
 
-/// `VillageStructure.Start(world, random, chunkX, chunkZ, size)` (size 0).
-pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource) -> StructureStart {
-    let size = 0;
+/// `VillageStructure.Start(world, random, chunkX, chunkZ, size)` (size 0 in the overworld's own villages).
+pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, biome_source: &mut BiomeSource, size: i32) -> StructureStart {
     let weights = piece_weights(random, size);
     let (x, z) = ((cx << 4) + 2, (cz << 4) + 2);
     // VillagePieces.Start -> Well(null, 0, random, x, z): facing, bounds y 64..78 either way; desert from the null
@@ -629,7 +628,7 @@ impl VillagePiece {
         for z in b.min_z..=b.max_z {
             for x in b.min_x..=b.max_x {
                 if clip.contains(x, 64, z) {
-                    sum += world.get_surface_height(x, z).max(64);
+                    sum += world.get_surface_height(x, z).max(world.min_spawn_y());
                     n += 1;
                 }
             }

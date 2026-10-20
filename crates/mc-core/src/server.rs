@@ -27,6 +27,8 @@ fn surface_block(world: &mut World, x: i32, z: i32) -> i32 {
 /// then random steps (`nextInt(64) - nextInt(64)`) until the surface block is grass (at most 1000), y 64. Every
 /// probe of the surface loads (generates and possibly populates) chunks.
 pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
+    // Dimension.getMinSpawnY: 4 in a superflat world, else 64
+    let spawn_y = world.min_spawn_y();
     let random = JavaRandom::new(seed);
     let found = {
         let source = world.source.as_mut().expect("chunk source");
@@ -43,7 +45,7 @@ pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
             break;
         }
     }
-    (x, 64, z)
+    (x, spawn_y, z)
 }
 
 /// `MinecraftServer.prepareWorlds`: load the 25x25 chunks around the spawn point, x outer, z inner.
@@ -68,6 +70,17 @@ pub fn prepare_spawn_area(world: &mut World, spawn: (i32, i32, i32)) {
         }
         dx += 16;
     }
+}
+
+/// [`start_with`] for a superflat world (`level-type=FLAT`, `generator-settings` = `options`).
+pub fn start_flat(seed: i64, options: &str, structures: bool) -> StartedWorld {
+    let mut world = World::new(true);
+    world.generator_flat = true;
+    world.source = Some(Box::new(ChunkSource::new_flat(seed, options, structures)));
+    let spawn = init_spawn_point(&mut world, seed);
+    prepare_spawn_area(&mut world, spawn);
+    world.spawn_point = spawn;
+    StartedWorld { world, spawn }
 }
 
 /// A dedicated server's first start of a world with `generate-structures=false`: the spawn search, then the spawn

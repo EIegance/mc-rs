@@ -372,9 +372,9 @@ impl World {
         self.new_animal(MobKind::Enderman, x, y, z)
     }
 
-    /// `getGeneratorType() == FLAT` (no flat generator is modelled).
+    /// `getGeneratorType() == FLAT`.
     fn is_flat_world(&self) -> bool {
-        false
+        self.generator_flat
     }
 
     /// `World.getSeed()`.

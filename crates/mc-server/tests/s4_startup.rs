@@ -94,12 +94,23 @@ fn online_mode_true_is_refused_with_a_message() {
 }
 
 #[test]
-fn a_flat_world_is_refused_with_the_line_to_change() {
-    let tmp = dir("refused");
-    let mut run = Run::start(&tmp, "online-mode=false\nlevel-type=FLAT\nenable-command-block=true\n");
-    assert_eq!(run.exit(60), Some(1), "{}", run.text());
-    let t = run.text();
-    assert!(t.contains("level-type=FLAT"), "{t}");
+fn a_flat_world_starts_with_its_generator_settings() {
+    let tmp = dir("flat");
+    // (grass at y 63: the spawn search ends at once)
+    let run = Run::start(&tmp, "online-mode=false\nlevel-type=FLAT\ngenerator-settings=2;7,62x1,2;1;\nenable-command-block=true\n");
+    assert!(run.wait_for("Listening on", 240), "the server did not start:\n{}", run.text());
+    assert!(!run.text().contains("level-type=FLAT"), "{}", run.text());
+    run.stop();
+    let level = std::fs::read(tmp.join("world").join("level.dat")).expect("level.dat");
+    let root = mc_core::nbt::read_compressed(&level).expect("level.dat reads");
+    let data = root.compound.get_compound("Data").expect("Data");
+    let text = |k: &str| match data.get(k) {
+        Some(mc_core::nbt::Nbt::String(s)) => s.to_string_lossy(),
+        other => panic!("{k}: {other:?}"),
+    };
+    assert_eq!(text("generatorName"), "flat");
+    assert_eq!(text("generatorOptions"), "2;7,62x1,2;1;");
+    assert_eq!(data.get_int("SpawnY"), Some(4));
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

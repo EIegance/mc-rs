@@ -45,9 +45,9 @@ fn loot_entries(random: &JavaRandom) -> Vec<LootEntry> {
     v
 }
 
-/// `MineshaftStructure.isFeatureChunk`: `nextDouble() < 0.01 && nextInt(80) < max(|x|, |z|)`.
-pub fn is_feature_chunk(random: &JavaRandom, x: i32, z: i32) -> bool {
-    random.next_double() < 0.01 && random.next_int_bounded(80) < x.wrapping_abs().max(z.wrapping_abs())
+/// `MineshaftStructure.isFeatureChunk`: `nextDouble() < spawnChance && nextInt(80) < max(|x|, |z|)` (chance 0.01).
+pub fn is_feature_chunk(random: &JavaRandom, x: i32, z: i32, chance: f64) -> bool {
+    random.next_double() < chance && random.next_int_bounded(80) < x.wrapping_abs().max(z.wrapping_abs())
 }
 
 /// `new MineshaftStart(world, random, chunkX, chunkZ)`.
