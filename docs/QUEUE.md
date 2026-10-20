@@ -97,6 +97,8 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | F2 / F3 / F4 | Anti-aliasing: MSAA (+ alpha-to-coverage) + FXAA, then SMAA, then TAA (Vulkan; off by default; crossroads) | M / S / M | Sonnet | F2 done 8a016e07 (to land); user: MSAA looks bad -> F2b running (atlas seam lines = missing centroid UVs; weak edges / A2C); F3 SMAA after F2b; F4 TAA later |
 | NP4b | Lead: animal fall damage may skip AnimalEntity.takeDamage (a cow in love keeps love after falling): probe vs the original | S | Haiku | todo |
 | T9 | oracle_spawnprot times out at testpar's 600 s under VM load (2 lands failed on it, 2026-10-19): find why it is slow (1700+ ticks, op / deop cycles) and speed it up or give it a longer per-test limit | S | Haiku | landed d397467f (spawnprot 150 s -> 10 s; timing tests release-only) |
+| NP5 | Not-ported batch: enchant / potion / map data | M | Sonnet | done 0e63a986, lands with NP7: 8 cleared, 3 D; FOUND survival crash (Strength + hitting a boat / minecart) fixed |
+| NP5b | Item AttributeModifiers NBT tag (not ported; NP5 note) | S | Haiku | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
