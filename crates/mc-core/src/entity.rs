@@ -703,6 +703,8 @@ pub struct MinecartEntity {
     pub custom_display: bool,
     pub display_data: i32,
     pub display_offset: i32,
+    /// `SpawnerMinecartEntity.spawner` (variant 4 only): the cart's own `MobSpawner`, its defaults until read.
+    pub spawner: Option<crate::block_entity::MobSpawner>,
 }
 
 impl MinecartEntity {
@@ -785,6 +787,7 @@ impl MinecartEntity {
             custom_display: false,
             display_data: 0,
             display_offset: 6,
+            spawner: (variant == 4).then(crate::block_entity::MobSpawner::default),
         }
     }
 

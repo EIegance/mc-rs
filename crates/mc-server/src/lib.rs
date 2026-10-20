@@ -1281,6 +1281,17 @@ impl Server {
         })
     }
 
+    /// The extension `monster-spawn-max-light` (PT3): sets [`World::monster_spawn_max_light`] on the overworld, the Nether and the End,
+    /// clamped to 0..=15; returns the value used. 7 is vanilla.
+    pub fn set_monster_spawn_max_light(&mut self, n: i32) -> i32 {
+        let n = n.clamp(*mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.start(), *mc_core::world::MONSTER_SPAWN_MAX_LIGHT_RANGE.end());
+        self.world.monster_spawn_max_light = n;
+        for o in self.net().others.iter_mut() {
+            o.world.monster_spawn_max_light = n;
+        }
+        n
+    }
+
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
     /// to [`mc_core::world::SIMULATION_DISTANCE_RANGE`]; returns the value used. Call after the dimensions exist. 7 is vanilla.
     pub fn set_simulation_distance(&mut self, n: i32) -> i32 {

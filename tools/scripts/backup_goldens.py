@@ -13,7 +13,7 @@ Modes
   --restore        copy the backup in --dest back into --golden. A target whose mtime is newer than the backed-up
                    mtime is refused unless --force; identical targets are skipped; restored files get the
                    backed-up mtime so the next mirror sees them as unchanged.
-  --vm gcp|oracle  list the VM's goldens (ssh, remote.py's VMS / REPO) and pull, into D:/mc-golden-backup/<vm>, only
+  --vm aws|gcp|oracle  list the VM's goldens (ssh, remote.py's VMS / REPO) and pull, into D:/mc-golden-backup/<vm>, only
                    the files whose logical name or size is not in the PC's golden set. Transport: a tar stream over
                    ssh (no rsync needed; rsync is not installed in Git Bash here).
 
@@ -29,7 +29,7 @@ MANIFEST.txt (tab-separated, one line per file, in the destination dir)
 Usage
   python -I tools/scripts/backup_goldens.py [--golden DIR] [--dest DIR] [--min-mb N] [--dry-run]
   python -I tools/scripts/backup_goldens.py --restore [--golden DIR] [--dest DIR] [--force] [--dry-run]
-  python -I tools/scripts/backup_goldens.py --vm gcp|oracle [--dest DIR] [--dry-run]
+  python -I tools/scripts/backup_goldens.py --vm aws|gcp|oracle [--dest DIR] [--dry-run]
 """
 import argparse
 import gzip

@@ -4,21 +4,21 @@ remote.py - run the heavy headless jobs (verify, testpar, oracle captures, mutat
 the PC stays free (docs/CLOUD.md, D218). The repo lives at ~/mc-rs on each VM (cloned from a git bundle; no GitHub
 there); Mojang files (jars, goldens) are fetched / captured ON the VM and never copied off it.
 
-  remote.py sync [REV] [--vm gcp|oracle]            bundle new commits -> VM, fetch them (refs/pc/*)
-  remote.py verify [REV] [--vm gcp] [--no-clippy] [--perf-layer] [--export]
+  remote.py sync [REV] [--vm aws|oracle|gcp]            bundle new commits -> VM, fetch them (refs/pc/*)
+  remote.py verify [REV] [--vm aws] [--no-clippy] [--perf-layer] [--export]
                                                     sync + verify.py on a VM snapshot (the flags are verify.py's:
                                                     the performance layer pass, the vanilla-export check); fetches
                                                     the report back; prints "VERIFY OK <rev>" / "VERIFY FAILED <rev>" last
-  remote.py test [--vm gcp] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
+  remote.py test [--vm aws] -- <testpar args>       sync + testpar.py for the current work (uncommitted tracked and
                                                     new files included, via a temporary commit) in a per-checkout snapshot
-  remote.py perf [--vm gcp] [--rev A [--rev B]] [--rounds N] [--phases P...] [--no-profile]
+  remote.py perf [--vm aws] [--rev A [--rev B]] [--rounds N] [--phases P...] [--no-profile]
                                                     the server perf probe on Linux (perfbench.py, SPB): perf_probe built
                                                     at A (before) and B (after), N interleaved A B rounds of crowd + busy,
                                                     one perf record per side (tick-thread hotspots); no --rev = the current
                                                     work alone. Prints the medians table; the JSON comes back to reports/
-  remote.py clippy [--vm gcp]                        verify's two clippy passes (default + perf layer) on the current
+  remote.py clippy [--vm aws]                        verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
-  remote.py capture SUITE... [--vm gcp] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
+  remote.py capture SUITE... [--vm aws] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
                                                     ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
@@ -58,10 +58,11 @@ import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
 VMS = {
-    # "gcp" (34.125.74.146) was shut down on 2026-10-20; its goldens / reports are on D:\mc-golden-backup\gcp and D:\mc-offload\gcp-final
+    "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
 }
+DEFAULT_VM = "aws"  # the heavy-job VM when --vm is not given (land.py and coverage.py default to "aws" too) (GCP is being retired; its entry stays until its access ends)
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
@@ -665,7 +666,7 @@ def cmd_verify(a):
 
 def cmd_test(a):
     if not a.args:
-        raise SystemExit("usage: remote.py test [--vm gcp] -- <testpar args>")
+        raise SystemExit("usage: remote.py test [--vm aws] -- <testpar args>")
     disk_guard(a.vm, disk_estimate_gb("test"), "test", a.force_disk)
     sha = snapshot_commit()
     sync(a.vm, [sha])
@@ -854,7 +855,7 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def vm_arg(p):
-        p.add_argument("--vm", choices=sorted(VMS), default="aws")
+        p.add_argument("--vm", choices=sorted(VMS), default=DEFAULT_VM)
 
     def force_arg(p):
         p.add_argument("--force-disk", action="store_true", help="start even when the VM has less free disk than the job's estimate")
