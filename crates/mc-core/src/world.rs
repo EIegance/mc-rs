@@ -1623,8 +1623,20 @@ impl World {
         }
     }
 
-    /// `getBlock(x, y, z)`.
+    /// `getBlock(x, y, z)`. (SP10: a small inlinable body for the common case, a chunk found in the slot cache; the rest
+    /// is `get_block_slow`, so callers do not pay the slow path's register saves.)
+    #[inline]
     pub fn get_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        if in_world(x, z) && (0..256).contains(&y) {
+            if let Some(c) = self.chunks.get_cached(&(x >> 4, z >> 4)) {
+                return c.get_block(x & 15, y, z & 15);
+            }
+        }
+        self.get_block_slow(x, y, z)
+    }
+
+    #[inline(never)]
+    fn get_block_slow(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
@@ -1638,8 +1650,19 @@ impl World {
         self.chunk_at(x >> 4, z >> 4).get_block(x & 15, y, z & 15)
     }
 
-    /// `getBlockMetadata(x, y, z)`.
+    /// `getBlockMetadata(x, y, z)` (the same split as `get_block`).
+    #[inline]
     pub fn get_block_metadata(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        if in_world(x, z) && (0..256).contains(&y) {
+            if let Some(c) = self.chunks.get_cached(&(x >> 4, z >> 4)) {
+                return c.get_metadata(x & 15, y, z & 15);
+            }
+        }
+        self.get_block_metadata_slow(x, y, z)
+    }
+
+    #[inline(never)]
+    fn get_block_metadata_slow(&mut self, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) || !(0..256).contains(&y) {
             return 0;
         }
@@ -1676,8 +1699,19 @@ impl World {
     }
 
     /// `getLight(type, x, y, z)`: y is clamped to 0..255 (unlike `setLight`), unloaded chunks give the default.
+    #[inline]
     pub fn get_light(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
         let y = y.clamp(0, 255);
+        if in_world(x, z) {
+            if let Some(c) = self.chunks.get_cached(&(x >> 4, z >> 4)) {
+                return Self::light_in(c, self.has_sky_light, t, x & 15, y, z & 15);
+            }
+        }
+        self.get_light_slow(t, x, y, z)
+    }
+
+    #[inline(never)]
+    fn get_light_slow(&self, t: LightType, x: i32, y: i32, z: i32) -> i32 {
         if !in_world(x, z) {
             return t.default_value();
         }
@@ -1687,7 +1721,12 @@ impl World {
             None if self.assumed_loaded.contains(&(x >> 4, z >> 4)) => self.missing_chunk(x >> 4, z >> 4),
             None => return t.default_value(),
         };
-        let (lx, lz) = (x & 15, z & 15);
+        Self::light_in(c, self.has_sky_light, t, x & 15, y, z & 15)
+    }
+
+    /// `getLight` once the chunk is found: `y` already clamped to 0..255, `lx` / `lz` local.
+    #[inline(always)]
+    fn light_in(c: &Chunk, has_sky_light: bool, t: LightType, lx: i32, y: i32, lz: i32) -> i32 {
         match &c.sections[(y >> 4) as usize] {
             None => {
                 if c.has_sky_access_at(lx, y, lz) {
@@ -1698,7 +1737,7 @@ impl World {
             }
             Some(s) => match t {
                 LightType::Sky => {
-                    if self.has_sky_light {
+                    if has_sky_light {
                         s.get_sky_light(lx, y & 15, lz)
                     } else {
                         0
@@ -2091,6 +2130,28 @@ impl World {
 
     /// `findLight(x, y, z, type)` (private in the original).
     fn find_light(&mut self, x: i32, y: i32, z: i32, t: LightType) -> i32 {
+        // SP10: a cell in the world away from its chunk's x / z edges has all six neighbours in the same, loaded chunk: one lookup
+        // for the sky test, the block and the six lights (the same reads, the same order, through `light_in`)
+        let (lx, lz) = (x & 15, z & 15);
+        if (1..15).contains(&lx) && (1..15).contains(&lz) && in_world(x, z) {
+            if let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) {
+                let fast = Self::find_light_in(c, self.has_sky_light, t, lx, y, lz);
+                #[cfg(debug_assertions)]
+                debug_assert_eq!(fast, self.find_light_generic(x, y, z, t), "find_light {x},{y},{z}");
+                return fast;
+            }
+        }
+        self.find_light_generic(x, y, z, t)
+    }
+
+    /// The interior fast path of `findLight` and the generic one, for the equivalence test.
+    #[doc(hidden)]
+    pub fn find_light_both(&mut self, x: i32, y: i32, z: i32, t: LightType) -> (i32, i32) {
+        (self.find_light(x, y, z, t), self.find_light_generic(x, y, z, t))
+    }
+
+    /// `findLight` through the world's accessors (any cell).
+    fn find_light_generic(&mut self, x: i32, y: i32, z: i32, t: LightType) -> i32 {
         if t == LightType::Sky && self.has_sky_access(x, y, z) {
             return 15;
         }
@@ -2111,6 +2172,38 @@ impl World {
         }
         for k in 0..6 {
             let v = self.get_light(t, x + DX[k], y + DY[k], z + DZ[k]) - opacity;
+            if v > light {
+                light = v;
+            }
+            if light >= 14 {
+                return light;
+            }
+        }
+        light
+    }
+
+    /// `findLight` for a cell whose six neighbours are in chunk `c` (local `lx`, `lz` in 1..15).
+    fn find_light_in(c: &Chunk, has_sky_light: bool, t: LightType, lx: i32, y: i32, lz: i32) -> i32 {
+        if t == LightType::Sky && c.has_sky_access_at(lx, y, lz) {
+            return 15;
+        }
+        let id = if (0..256).contains(&y) { c.get_block(lx, y, lz) } else { 0 };
+        let mut light = if t == LightType::Sky { 0 } else { block::light(id) };
+        let mut opacity = block::opacity(id);
+        if opacity >= 15 && block::light(id) > 0 {
+            opacity = 1;
+        }
+        if opacity < 1 {
+            opacity = 1;
+        }
+        if opacity >= 15 {
+            return 0;
+        }
+        if light >= 14 {
+            return light;
+        }
+        for k in 0..6 {
+            let v = Self::light_in(c, has_sky_light, t, lx + DX[k], (y + DY[k]).clamp(0, 255), lz + DZ[k]) - opacity;
             if v > light {
                 light = v;
             }

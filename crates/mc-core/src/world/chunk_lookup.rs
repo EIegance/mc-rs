@@ -3,7 +3,9 @@
 //! After the position hasher (round 2), generation still spent about 20 % of its time in chunk lookups: `getBlock`,
 //! `getLight`, `isChunkLoaded` and `isAreaLoaded` ask for the same few neighbouring chunks again and again, and every
 //! ask hashed the position and probed the table. [`ChunkLookup`] remembers the address of the last chunk seen in each
-//! of 64 slots (`cx & 7`, `cz & 7`; the 8 x 8 chunk window around the current work), so a repeat is one compare.
+//! of 256 slots (`cx & 15`, `cz & 15`; a 16 x 16 chunk window; SP10, it was 8 x 8), so a repeat is one compare. A slot
+//! also remembers that a chunk is **absent** (a lookup of an unloaded chunk, which the callers repeat: light and block
+//! reads near the loaded edge): valid exactly as long as a present slot, since `insert` and `remove` clear every slot.
 //!
 //! **Lookups only**: the map itself is not touched. Iteration order, insertion and removal are the map's own, so
 //! nothing observable (a `Random` draw, the tick order, a packet) can change; a lookup returns exactly what the map
@@ -29,7 +31,7 @@ use crate::pos_hash::ChunkMap;
 use std::cell::Cell;
 use std::ops::Deref;
 
-const SLOTS: usize = 64;
+const SLOTS: usize = 256;
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -40,9 +42,12 @@ struct Slot {
     /// The address came from `HashMap::get_mut` (write provenance): only then may `get_mut` reuse it. A slot filled by
     /// a shared lookup serves `get` only, so no `&mut` is ever derived from a shared borrow.
     writable: bool,
+    /// `chunk` is null and the key is known to be absent from the map (SP10; cleared with the slots by every insert and
+    /// remove).
+    absent: bool,
 }
 
-const EMPTY: Slot = Slot { x: 0, z: 0, chunk: std::ptr::null_mut(), writable: false };
+const EMPTY: Slot = Slot { x: 0, z: 0, chunk: std::ptr::null_mut(), writable: false, absent: false };
 
 /// One remembered `isAreaLoaded` answer: the chunk range, the generation it holds for (0 = empty) and the answer.
 #[derive(Clone, Copy)]
@@ -100,7 +105,7 @@ impl Deref for ChunkLookup {
 impl ChunkLookup {
     #[inline(always)]
     fn slot(cx: i32, cz: i32) -> usize {
-        (((cx & 7) << 3) | (cz & 7)) as usize
+        (((cx & 15) << 4) | (cz & 15)) as usize
     }
 
     #[inline(always)]
@@ -120,12 +125,30 @@ impl ChunkLookup {
         self.cached_slot(cx, cz).map(|s| s.chunk as *const Chunk)
     }
 
+    /// Whether the slot of this key says the chunk is absent.
+    #[inline(always)]
+    fn known_absent(&self, cx: i32, cz: i32) -> bool {
+        let s = self.cache.0[Self::slot(cx, cz)].get();
+        let absent = s.absent && s.x == cx && s.z == cz;
+        #[cfg(debug_assertions)]
+        debug_assert!(!absent || !self.map.contains_key(&(cx, cz)), "an absent slot {cx},{cz} holds a chunk");
+        absent
+    }
+
     #[cold]
     #[inline(never)]
     fn fill(&self, cx: i32, cz: i32) -> Option<*const Chunk> {
-        let c = self.map.get(&(cx, cz))? as *const Chunk;
-        self.cache.0[Self::slot(cx, cz)].set(Slot { x: cx, z: cz, chunk: c as *mut Chunk, writable: false });
-        Some(c)
+        match self.map.get(&(cx, cz)) {
+            Some(c) => {
+                let c = c as *const Chunk;
+                self.cache.0[Self::slot(cx, cz)].set(Slot { x: cx, z: cz, chunk: c as *mut Chunk, writable: false, absent: false });
+                Some(c)
+            }
+            None => {
+                self.cache.0[Self::slot(cx, cz)].set(Slot { x: cx, z: cz, chunk: std::ptr::null_mut(), writable: false, absent: true });
+                None
+            }
+        }
     }
 
     fn clear(&mut self) {
@@ -139,6 +162,7 @@ impl ChunkLookup {
     pub fn get(&self, k: &(i32, i32)) -> Option<&Chunk> {
         let p = match self.cached(k.0, k.1) {
             Some(p) => p,
+            None if self.known_absent(k.0, k.1) => return None,
             None => self.fill(k.0, k.1)?,
         };
         // SAFETY: see the module docs: `p` is the address of the chunk with this key in `self.map`, valid for the
@@ -146,10 +170,18 @@ impl ChunkLookup {
         Some(unsafe { &*p })
     }
 
+    /// `HashMap::get` for a chunk the slot cache already holds (no table probe, nothing cached on a miss): `None` means
+    /// "ask `get`", not "absent".
+    #[inline(always)]
+    pub fn get_cached(&self, k: &(i32, i32)) -> Option<&Chunk> {
+        // SAFETY: as in `get`.
+        self.cached(k.0, k.1).map(|p| unsafe { &*p })
+    }
+
     /// `HashMap::contains_key`.
     #[inline(always)]
     pub fn contains_key(&self, k: &(i32, i32)) -> bool {
-        self.cached(k.0, k.1).is_some() || self.fill(k.0, k.1).is_some()
+        self.cached(k.0, k.1).is_some() || (!self.known_absent(k.0, k.1) && self.fill(k.0, k.1).is_some())
     }
 
     /// `HashMap::get_mut`.
@@ -157,9 +189,16 @@ impl ChunkLookup {
     pub fn get_mut(&mut self, k: &(i32, i32)) -> Option<&mut Chunk> {
         let p = match self.cached_slot(k.0, k.1) {
             Some(s) if s.writable => s.chunk,
+            _ if self.known_absent(k.0, k.1) => return None,
             _ => {
-                let c = self.map.get_mut(k)? as *mut Chunk;
-                self.cache.0[Self::slot(k.0, k.1)].set(Slot { x: k.0, z: k.1, chunk: c, writable: true });
+                let c = match self.map.get_mut(k) {
+                    Some(c) => c as *mut Chunk,
+                    None => {
+                        self.cache.0[Self::slot(k.0, k.1)].set(Slot { x: k.0, z: k.1, chunk: std::ptr::null_mut(), writable: false, absent: true });
+                        return None;
+                    }
+                };
+                self.cache.0[Self::slot(k.0, k.1)].set(Slot { x: k.0, z: k.1, chunk: c, writable: true, absent: false });
                 c
             }
         };
@@ -228,7 +267,7 @@ mod tests {
     use mc_jvm::JavaRandom;
     use std::collections::HashMap;
 
-    /// A long random sequence of inserts, removals, reads and writes (positions colliding in the 8 x 8 slot window
+    /// A long random sequence of inserts, removals, reads and writes (positions colliding in the 16 x 16 slot window
     /// and far apart): every answer equals a plain `HashMap`'s.
     #[test]
     fn behaves_like_the_map_it_wraps() {
@@ -237,7 +276,8 @@ mod tests {
         let mut l = ChunkLookup::default();
         let mut model: HashMap<(i32, i32), i32> = HashMap::new();
         for step in 0..200_000 {
-            let k = (r.next_int_bounded(40) - 20, r.next_int_bounded(40) - 20);
+            // (a few keys 32 chunks apart share a slot: the 16 x 16 window)
+            let k = (r.next_int_bounded(40) - 20 + 32 * (r.next_int_bounded(3) - 1), r.next_int_bounded(40) - 20 + 32 * (r.next_int_bounded(3) - 1));
             match r.next_int_bounded(10) {
                 0 => {
                     let old = l.insert(k, Chunk::empty(k.0, k.1)).is_some();
