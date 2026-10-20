@@ -875,6 +875,14 @@ impl World {
             }
         }
         match m.variant {
+            // SpawnerMinecartEntity.tick: `spawner.tick()` after the cart's own tick, at the cart's floored position
+            4 => {
+                if let Some(mut s) = m.spawner.take() {
+                    let (x, y, z) = (floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z));
+                    self.spawner_tick(&mut s, x, y, z, super::mob_spawner::SpawnerOwner::Cart(m.base.network_id));
+                    m.spawner = Some(s);
+                }
+            }
             // FurnaceMinecartEntity.tick (after MinecartEntity.tick)
             2 => {
                 if m.fuel > 0 {

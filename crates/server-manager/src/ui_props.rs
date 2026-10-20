@@ -1,0 +1,236 @@
+//! The Properties tab (every `server.properties` key with its type and default) and the Extensions tab.
+
+use crate::props::{self, Kind, KeyDef, PropsFile, KEYS};
+use crate::ui_misc::Action;
+use crate::view::ProfileView;
+use eframe::egui::{self, Color32};
+
+const WARN: Color32 = Color32::from_rgb(230, 180, 60);
+
+/// Edits one key in place with the widget its kind needs. Returns true when the value changed. A key that is not in the file shows
+/// its default; the first edit adds the line.
+pub fn edit_value(ui: &mut egui::Ui, def: &KeyDef, file: &mut PropsFile) -> bool {
+    let current = file.get(def.key).map(str::to_string);
+    let shown = current.clone().unwrap_or_else(|| def.default.to_string());
+    let mut new = shown.clone();
+    match def.kind {
+        Kind::Bool => {
+            let mut on = shown.eq_ignore_ascii_case("true");
+            if ui.checkbox(&mut on, "").changed() {
+                new = on.to_string();
+            }
+        }
+        Kind::Int(lo, hi) => {
+            let mut v: i32 = shown.parse().unwrap_or_else(|_| def.default.parse().unwrap_or(lo));
+            let speed = ((hi - lo) as f64 / 400.0).clamp(0.1, 16.0);
+            if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed)).changed() {
+                new = v.to_string();
+            }
+        }
+        Kind::Text => {
+            ui.add(egui::TextEdit::singleline(&mut new).desired_width(280.0));
+        }
+        Kind::Secret => {
+            ui.add(egui::TextEdit::singleline(&mut new).password(true).desired_width(280.0));
+        }
+        Kind::Choice(list) => {
+            let label = list.iter().find(|(v, _)| *v == shown).map(|(v, l)| format!("{l} ({v})")).unwrap_or_else(|| shown.clone());
+            egui::ComboBox::from_id_salt(def.key).selected_text(label).show_ui(ui, |ui| {
+                for (v, l) in list {
+                    ui.selectable_value(&mut new, v.to_string(), format!("{l} ({v})"));
+                }
+            });
+        }
+    }
+    if new != shown {
+        file.set(def.key, &new);
+        true
+    } else {
+        false
+    }
+}
+
+fn status_note(ui: &mut egui::Ui, def: &KeyDef, file: &PropsFile) {
+    match file.get(def.key) {
+        None => {
+            ui.weak(format!("default: {}", if def.default.is_empty() { "(empty)" } else { def.default }));
+        }
+        Some(v) => {
+            if let Some(problem) = props::check(def, v) {
+                ui.colored_label(WARN, problem);
+            } else if v != def.default {
+                ui.weak(format!("default: {}", if def.default.is_empty() { "(empty)" } else { def.default }));
+            }
+        }
+    }
+}
+
+/// The Save / Revert row shared by both tabs.
+fn save_row(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) {
+    let dirty = view.props_dirty();
+    ui.horizontal(|ui| {
+        if ui.add_enabled(dirty, egui::Button::new("Save server.properties")).clicked() {
+            view.save_props();
+        }
+        if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+            view.reload_props();
+        }
+        if dirty {
+            ui.colored_label(WARN, "unsaved changes");
+        }
+        if let Some(e) = &view.props_error {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+    });
+    if running {
+        ui.weak("The server is running: changes apply at its next start (it reads server.properties only at start).");
+    }
+}
+
+pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) {
+    save_row(ui, view, running);
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for (title, extension) in [("Server properties (vanilla 1.6.4)", false), ("Extensions of this port (not vanilla)", true)] {
+            ui.strong(title);
+            egui::Grid::new(title).num_columns(3).spacing([14.0, 5.0]).striped(true).show(ui, |ui| {
+                for def in KEYS.iter().filter(|d| d.extension == extension) {
+                    ui.label(def.key).on_hover_text(def.help);
+                    edit_value(ui, def, &mut view.props);
+                    status_note(ui, def, &view.props);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+        }
+        ui.strong("Other keys in the file");
+        ui.weak("Keys the table above does not know (a newer extension, your own notes): kept as they are. Edit, remove or add one here.");
+        let unknown = view.props.unknown_keys();
+        egui::Grid::new("other-keys").num_columns(3).spacing([14.0, 5.0]).show(ui, |ui| {
+            for key in &unknown {
+                ui.label(key);
+                let mut v = view.props.get(key).unwrap_or("").to_string();
+                if ui.add(egui::TextEdit::singleline(&mut v).desired_width(280.0)).changed() {
+                    view.props.set(key, &v);
+                }
+                if ui.button("Remove").clicked() {
+                    view.props.remove(key);
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut view.new_key).hint_text("key").desired_width(160.0));
+            ui.label("=");
+            ui.add(egui::TextEdit::singleline(&mut view.new_value).hint_text("value").desired_width(200.0));
+            let ok = !view.new_key.trim().is_empty() && !view.new_key.contains(['=', ' ']);
+            if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
+                let (k, v) = (view.new_key.trim().to_string(), view.new_value.clone());
+                view.props.set(&k, &v);
+                view.new_key.clear();
+                view.new_value.clear();
+            }
+        });
+    });
+}
+
+pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    save_row(ui, view, running);
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
+        ui.add_space(6.0);
+        for key in ["extended-view-distance", "max-lod-render-distance", "simulation-distance", "monster-spawn-max-light", "share-skins"] {
+            let def = props::find(key).expect("a known key");
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    edit_value(ui, def, &mut view.props);
+                    ui.strong(def.key);
+                    status_note(ui, def, &view.props);
+                });
+                ui.label(def.help);
+                if key == "extended-view-distance" {
+                    let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
+                    let on = view.props.get(key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    if vd > 15 && !on {
+                        ui.colored_label(WARN, format!("view-distance is {vd}: without this extension the server limits it to 15."));
+                    }
+                }
+            });
+        }
+        ui.add_space(6.0);
+        ui.strong("Remote access");
+        for key in ["enable-rcon", "enable-query"] {
+            let def = props::find(key).expect("a known key");
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    edit_value(ui, def, &mut view.props);
+                    ui.strong(def.key);
+                });
+                ui.label(def.help);
+            });
+        }
+        ui.add_space(6.0);
+        ui.strong("World spawn");
+        ui.group(|ui| {
+            ui.label("Moves the overworld's spawn point of the running server (its console: setworldspawn x y z); saved with the world. Y is 0 to 256.");
+            let id = egui::Id::new("world-spawn-xyz");
+            let mut xyz: [String; 3] = ui.data_mut(|d| d.get_temp_mut_or_default::<[String; 3]>(id).clone());
+            ui.horizontal(|ui| {
+                for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+                    ui.label(*axis);
+                    ui.add(egui::TextEdit::singleline(&mut xyz[i]).desired_width(70.0));
+                }
+                let valid = parse_spawn(&xyz);
+                let set = ui.add_enabled(running && valid.is_some(), egui::Button::new("Set world spawn"));
+                if set.clicked() {
+                    if let Some((x, y, z)) = valid {
+                        actions.push(Action::Send(format!("setworldspawn {x} {y} {z}")));
+                    }
+                }
+            });
+            if !running {
+                ui.weak("The server must be running.");
+            } else if parse_spawn(&xyz).is_none() {
+                ui.colored_label(WARN, "Three whole numbers: x and z between -30000000 and 30000000, y between 0 and 256.");
+            }
+            ui.data_mut(|d| d.insert_temp(id, xyz.clone()));
+        });
+        ui.weak("Ports and the RCON password are on the Properties tab. Other keys of newer extensions appear there under \"Other keys\".");
+        ui.add_space(10.0);
+        ui.strong("Manager settings of this server");
+        ui.group(|ui| {
+            egui::Grid::new("manager-settings").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                ui.label("Listen address (--host)").on_hover_text("0.0.0.0: other computers can join (the Windows Firewall may ask). 127.0.0.1: only this computer.");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut view.settings.host).desired_width(140.0));
+                    if ui.small_button("All addresses").clicked() {
+                        view.settings.host = "0.0.0.0".into();
+                    }
+                    if ui.small_button("This computer only").clicked() {
+                        view.settings.host = "127.0.0.1".into();
+                    }
+                });
+                ui.end_row();
+                ui.label("Performance layer");
+                ui.checkbox(&mut view.settings.perf_layer, "multithreaded, same game behaviour (off: MC_PERF_LAYER=0)");
+                ui.end_row();
+                ui.label("More arguments");
+                ui.add(egui::TextEdit::singleline(&mut view.settings.extra_args).hint_text("--op Name --view 12").desired_width(280.0));
+                ui.end_row();
+            });
+            ui.weak("These are read when the server starts.");
+        });
+    });
+    actions
+}
+
+/// The spawn point the console command takes: `parseInt` each, x and z within the world border of `setworldspawn`, y 0..=256.
+fn parse_spawn(xyz: &[String; 3]) -> Option<(i32, i32, i32)> {
+    let x: i32 = xyz[0].trim().parse().ok()?;
+    let y: i32 = xyz[1].trim().parse().ok()?;
+    let z: i32 = xyz[2].trim().parse().ok()?;
+    let big = 30_000_000;
+    ((-big..=big).contains(&x) && (0..=256).contains(&y) && (-big..=big).contains(&z)).then_some((x, y, z))
+}

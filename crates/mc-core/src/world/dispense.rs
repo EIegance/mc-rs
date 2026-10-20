@@ -145,7 +145,7 @@ impl World {
                 let mut ball = FireballEntity::new(true, self.entity_randoms);
                 ball.base.set_position(fx, fy, fz);
                 let len = crate::math_helper::sqrt_d(ax * ax + ay * ay + az * az) as f64;
-                ball.accel = (ax / len * 0.1, ay / len * 0.1, az / len * 0.1);
+                ball.accel = (mc_jvm::java_math::div(ax, len) * 0.1, mc_jvm::java_math::div(ay, len) * 0.1, mc_jvm::java_math::div(az, len) * 0.1);
                 // SmallFireballEntity's constructor ends with setSize(0.3125F, 0.3125F): the box keeps its corner
                 ball.base.set_size(0.3125f32, 0.3125f32);
                 self.add_entity(Entity::Fireball(ball));

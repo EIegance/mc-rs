@@ -13,9 +13,37 @@ thread_local! {
 
 /// Replays this tick's minecart records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall" | "cartmeta" | "cartput") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall" | "cartmeta" | "cartput" | "cartsp" | "spawnernbt" | "spwfill") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
+            // a box of blocks set in order (`spwfill i:tick x0 y0 z0 x1 y1 z1 i:id i:meta`, the probe's D172.fill; flags 2; COV4)
+            "spwfill" => {
+                let (x0, y0, z0, x1, y1, z1, id, meta) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i(), r.v(7).i(), r.v(8).i());
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            set_block_at(run, t, x, y, z, id, meta, 2);
+                        }
+                    }
+                }
+            }
+            // a spawner minecart's spawner read from its tag as the original's readNbt did (`cartsp i:tick i:cart hex(tag)`; COV4)
+            "cartsp" => {
+                let id = CARTS.with(|c| c.borrow()[r.v(1).i() as usize]);
+                let root = mc_core::nbt::read(r.bytes(2)).expect("the spawner's tag");
+                let mut s = mc_core::block_entity::MobSpawner::default();
+                mc_core::chunk::read_spawner_nbt(&mut s, &root.compound).expect("a spawner tag");
+                let Some(Entity::Minecart(m)) = run.server.world.entity_map.get_mut(&id) else { panic!("the spawner minecart") };
+                m.spawner = Some(s);
+            }
+            // a spawner block's tag read into its block entity (`spawnernbt i:tick i:x i:y i:z hex(tag)`; the block itself is a cartput)
+            "spawnernbt" => {
+                let (x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i());
+                let root = mc_core::nbt::read(r.bytes(4)).expect("the spawner's tag");
+                let (be, bx, by, bz) = mc_core::chunk::block_entity_from_nbt(&root.compound).expect("a spawner");
+                assert_eq!((bx, by, bz), (x, y, z));
+                run.server.world_edit_at(t, |w| w.set_block_entity(x, y, z, be));
+            }
             "cart" => {
                 let e = run.server.world.new_minecart(r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d());
                 assert!(run.server.add_entity_at(e, t));

@@ -15,6 +15,7 @@ pub mod jstring;
 pub mod random;
 pub mod strict_math;
 pub mod strict_trig;
+pub mod soft_math;
 
 pub use hash_map::{JavaHashMap, JavaKey};
 pub use jstring::JString;
