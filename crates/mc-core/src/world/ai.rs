@@ -13,11 +13,24 @@ use crate::entity::{EntityBase, LivingBase};
 use crate::math_helper::{floor_d, sqrt_f, wrap_degrees_f};
 
 /// A path: node positions, the current index and the length (`Path`; `truncate(i - 1)` can make it -1).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Path {
     pub nodes: Vec<(i32, i32, i32)>,
     pub current: usize,
     pub length: i32,
+}
+
+impl Clone for Path {
+    fn clone(&self) -> Self {
+        Self { nodes: self.nodes.clone(), current: self.current, length: self.length }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Path { nodes: _, current: _, length: _ } = source;
+        self.nodes.clone_from(&source.nodes);
+        self.current = source.current;
+        self.length = source.length;
+    }
 }
 
 #[allow(clippy::len_without_is_empty)]
@@ -45,7 +58,7 @@ impl Path {
 }
 
 /// `PathNavigation` state.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Navigation {
     pub path: Option<Path>,
     pub speed: f64,
@@ -57,6 +70,48 @@ pub struct Navigation {
     pub can_float: bool,
     pub can_swim: bool,
     pub avoid_sunlight: bool,
+}
+
+impl Clone for Navigation {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            speed: self.speed,
+            ticks: self.ticks,
+            last_stuck_check_time: self.last_stuck_check_time,
+            last_stuck_check_pos: self.last_stuck_check_pos,
+            can_walk_through_doors: self.can_walk_through_doors,
+            can_open_doors: self.can_open_doors,
+            can_float: self.can_float,
+            can_swim: self.can_swim,
+            avoid_sunlight: self.avoid_sunlight,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Navigation {
+            path: _,
+            speed: _,
+            ticks: _,
+            last_stuck_check_time: _,
+            last_stuck_check_pos: _,
+            can_walk_through_doors: _,
+            can_open_doors: _,
+            can_float: _,
+            can_swim: _,
+            avoid_sunlight: _,
+        } = source;
+        self.path.clone_from(&source.path);
+        self.speed = source.speed;
+        self.ticks = source.ticks;
+        self.last_stuck_check_time = source.last_stuck_check_time;
+        self.last_stuck_check_pos = source.last_stuck_check_pos;
+        self.can_walk_through_doors = source.can_walk_through_doors;
+        self.can_open_doors = source.can_open_doors;
+        self.can_float = source.can_float;
+        self.can_swim = source.can_swim;
+        self.avoid_sunlight = source.avoid_sunlight;
+    }
 }
 
 impl Default for Navigation {
