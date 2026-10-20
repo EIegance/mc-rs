@@ -141,6 +141,9 @@ pub struct StrongholdPiece {
     pub left: bool,
     pub right: bool,
     pub source: bool,
+    /// The start piece's `endPortalRoom` as `getCenterPos()` of the start piece answers: the centre of that room's bounds (the
+    /// bounds of a stronghold piece do not move once the start is made).
+    pub portal_center: Option<(i32, i32, i32)>,
 }
 
 impl StrongholdPiece {
@@ -163,6 +166,7 @@ impl StrongholdPiece {
             left: false,
             right: false,
             source: false,
+            portal_center: None,
         }
     }
 
@@ -279,7 +283,8 @@ struct Gen<'r> {
     forced: Option<Type>,
     previous: Option<usize>,
     children: Vec<usize>,
-    end_portal_room: bool,
+    /// `start.endPortalRoom` (set by the end portal room's `addChildren`): its index among the pieces.
+    end_portal_room: Option<usize>,
     start_min_x: i32,
     start_min_z: i32,
 }
@@ -459,7 +464,7 @@ impl Gen<'_> {
         let b = &p.base;
         match p.ty {
             Type::ChestCorridor | Type::Prison | Type::StraightStairs => self.forward(pieces, b, 1, 1),
-            Type::EndPortalRoom => self.end_portal_room = true,
+            Type::EndPortalRoom => self.end_portal_room = Some(index),
             Type::FiveWayCrossing => {
                 let (mut low, mut high) = (3, 5);
                 if b.facing == 1 || b.facing == 2 {
@@ -523,7 +528,7 @@ fn try_start(random: &JavaRandom, cx: i32, cz: i32) -> (StructureStart, bool) {
         forced: None,
         previous: None,
         children: Vec::new(),
-        end_portal_room: false,
+        end_portal_room: None,
         start_min_x: 0,
         start_min_z: 0,
     };
@@ -544,7 +549,14 @@ fn try_start(random: &JavaRandom, cx: i32, cz: i32) -> (StructureStart, bool) {
     let mut s = StructureStart { kind: StartKind::Stronghold, chunk_x: cx, chunk_z: cz, pieces, bounds: StructureBox::infinite(), valid: None };
     s.find_bounds();
     s.move_below_sea_level(random, 10);
-    (s, g.end_portal_room)
+    if let Some(room) = g.end_portal_room {
+        let b = s.pieces[room].base().bounds;
+        let centre = (b.center_x(), b.center_y(), b.center_z());
+        if let Piece::Stronghold(p) = &mut s.pieces[0] {
+            p.portal_center = Some(centre);
+        }
+    }
+    (s, g.end_portal_room.is_some())
 }
 
 /// `StrongholdStructure.createStructure(x, z)`: starts until one has a portal room.

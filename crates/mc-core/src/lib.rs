@@ -47,6 +47,7 @@ pub mod relight;
 pub mod scoreboard;
 pub mod server;
 pub mod stats;
+mod stats_json;
 pub mod stats_store;
 pub mod structure;
 pub mod tree;

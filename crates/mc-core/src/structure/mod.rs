@@ -587,6 +587,18 @@ impl Piece {
         }
     }
 
+    /// `getCenterPos()`: the centre of the bounds; the stronghold's start piece answers with its end portal room's
+    /// (`StrongholdPieces.Start.getCenterPos`: what an eye of ender flies at).
+    pub fn center_pos(&self) -> (i32, i32, i32) {
+        if let Piece::Stronghold(p) = self {
+            if let Some(c) = p.portal_center {
+                return c;
+            }
+        }
+        let b = &self.base().bounds;
+        (b.center_x(), b.center_y(), b.center_z())
+    }
+
     /// `toNbt()`.
     pub fn to_nbt(&self) -> NbtCompound {
         match self {
@@ -827,8 +839,7 @@ impl StructureFeature {
         for i in self.in_map_order() {
             let s = &self.starts[i];
             if s.is_valid() {
-                let b = &s.pieces[0].base().bounds;
-                let (cx, cy, cz) = (b.center_x(), b.center_y(), b.center_z());
+                let (cx, cy, cz) = s.pieces[0].center_pos();
                 let d = dist2(cx, cy, cz);
                 if d < best {
                     best = d;
