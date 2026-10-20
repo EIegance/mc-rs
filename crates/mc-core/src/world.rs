@@ -382,6 +382,9 @@ pub struct World {
     /// A player's base tick found `changeDimension` due without the caller having hoisted the step (see `player_base_tick`): the caller
     /// carries the change out after the tick.
     pub portal_change_pending: bool,
+    /// The sleeping check of `PlayerEntity.tick` (the bed is still there, the night goes on) was made in the world the player left, before the
+    /// portal step of his base tick changed his dimension: the first part of the tick in the destination skips it.
+    pub sleep_checked: bool,
     /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
     pub is_multiplayer: bool,
     /// A remote mob's tick runs (`client_mobs`): what the original's client does with an entity the server runs - the physics, the
@@ -585,6 +588,9 @@ pub struct World {
     pub ticking_block_entities: bool,
     pub moving_list: Vec<crate::block_entity::MovingRef>,
     pub moving_pending: Vec<crate::block_entity::MovingRef>,
+    /// The positions of the (non-moving) block entities `setBlockEntity` put on `pendingBlockEntities` while the block entities ticked: the
+    /// loop's end calls `notifyBlockChanged` for each one that is still there.
+    pub be_pending_notify: Vec<(i32, i32, i32)>,
     /// Where the lightning bolts added since the last `tick_entities` struck (a log; the tests of the no-entity ticks
     /// read it).
     pub lightning_strikes: Vec<(i32, i32, i32)>,
@@ -816,6 +822,7 @@ impl World {
             dimension: 0,
             portal_step_done: false,
             portal_change_pending: false,
+            sleep_checked: false,
             is_multiplayer: false,
             remote_mob_move: false,
             remote_sounds: Vec::new(),
@@ -906,6 +913,7 @@ impl World {
             ticking_block_entities: false,
             moving_list: Vec::new(),
             moving_pending: Vec::new(),
+            be_pending_notify: Vec::new(),
             lightning_strikes: Vec::new(),
             global_entities: Vec::new(),
             wire_should_signal: true,

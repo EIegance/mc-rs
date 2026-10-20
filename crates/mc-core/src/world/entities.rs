@@ -195,6 +195,11 @@ impl World {
         }
     }
 
+    /// The network id of the ghost of entity `id` (the object that left this world), if there is one.
+    pub fn ghost_network_id(&self, id: u64) -> Option<i32> {
+        self.ghosts.get(&id).map(|g| g.base().network_id)
+    }
+
     /// An entity as a goal holding a Java reference to it sees it: the one in the world, else the object that left (see
     /// [`World::ghosts`]).
     pub(super) fn entity_or_ghost(&self, id: u64) -> Option<&Entity> {

@@ -2,6 +2,7 @@
 //! port counts the vectors the original takes from its pool (`mc_core::world::Vec3Pool`), and the count decides whether the player
 //! velocity of an explosion packet keeps a -0.0. `Pool::check` compares the pool's four numbers after tick `t`.
 
+use crate::common::Ticks;
 use crate::common::Run;
 
 #[derive(Default)]
@@ -13,7 +14,7 @@ pub struct Pool {
 
 impl Pool {
     pub fn check(&mut self, run: &Run, t: i32) {
-        let Some(r) = run.records.iter().find(|r| r.op == "vpool" && r.v(0).i() == t) else { return };
+        let Some(r) = run.records.at_tick(t).find(|r| r.op == "vpool" && r.v(0).i() == t) else { return };
         let p = &run.server.world.vec3_pool;
         // (size and sizeThisTick; the probe cannot read the trim counters without reflection)
         let have = [p.vectors, p.this_tick];

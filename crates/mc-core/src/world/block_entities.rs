@@ -36,8 +36,12 @@ impl World {
 
     /// `World.setBlockEntity(x, y, z, be)` -> `WorldChunk.setBlockEntityAt`: stored only if the block there has a
     /// block entity (an existing one is replaced; vanilla marks it removed). Moving blocks: `set_moving_block_entity`.
+    ///
+    /// While the block entities tick (`isTickingBlockEntities`) vanilla puts the new one on `pendingBlockEntities` (an older pending one at
+    /// the same position is marked removed) and moves it to the list and the chunk after the loop, calling `notifyBlockChanged` for it;
+    /// `getBlockEntity` finds it on the pending list meanwhile and nothing reads the chunk's map in between, so the port stores it at once
+    /// (it ticks from the next tick on either way) and queues the notification for the end of the loop.
     pub fn set_block_entity(&mut self, x: i32, y: i32, z: i32, be: BlockEntity) {
-        assert!(!self.ticking_block_entities, "setting a block entity while block entities tick is not ported");
         let id = self.get_block(x, y, z);
         if id != 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             let key = BlockPos { x: x & 15, y, z: z & 15 };
@@ -45,7 +49,17 @@ impl World {
             chunk.block_entities.insert(key, be);
             chunk.forget_kept_block_entity(x, y, z);
             self.be_list_add(x, y, z);
+            if self.ticking_block_entities {
+                self.be_pending_notify.retain(|&p| p != (x, y, z));
+                self.be_pending_notify.push((x, y, z));
+            }
         }
+    }
+
+    /// `World.removeBlockEntity(x, y, z)` called between two ticks (a probe's call: the block stays, the block entity goes, and the next
+    /// `getBlockEntity` makes a new one from nothing).
+    pub fn remove_block_entity_between_ticks(&mut self, x: i32, y: i32, z: i32) {
+        self.remove_block_entity(x, y, z);
     }
 
     /// `World.updateNeighborComparators(x, y, z, block)`: comparators next to the block, or behind a solid block

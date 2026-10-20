@@ -53,7 +53,7 @@ RESERVE_MB = 3000  # free physical memory kept before starting another test
 # hard wall-clock limit per test process, seconds (a test that runs past it is killed with its process tree)
 TEST_TIMEOUT_S = {"release": 600, "checked": 1200}
 # the long soaks by name (substring of "package/binary::test"): ~560 s checked, ~520 s release, when run alone
-LONG_TEST_TIMEOUT_S = [("soak", 2400), ("spawnprot", 1800)]  # spawnprot: 1700+ ticks of op / deop cycles, > 600 s under VM load (2026-10-19)
+LONG_TEST_TIMEOUT_S = [("soak", 2400)]  # (spawnprot: 8 s since its per-tick scans were indexed, T9; it was 168 s before)
 
 
 def timeout_for(name, profile, override=None):

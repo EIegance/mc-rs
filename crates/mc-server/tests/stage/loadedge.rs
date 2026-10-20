@@ -7,7 +7,7 @@ use mc_core::entity::{Entity, MobKind};
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "lmap" | "lmob" | "lload") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "lmap" | "lmob" | "lload") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             // a chunk the probe read (`getChunk` loads it)

@@ -2,7 +2,7 @@
 //! (the impact: the living entities within 4 x 2 x 4 of it get the effects scaled by their distance, `affectHealth` for
 //! the instant ones, the world event 2002) and `StatusEffect.affectHealth`.
 //!
-//! Not ported (panics): custom potion effects (`CustomPotionEffects` in the stack's tag), a creative player's splash potion.
+//! Not ported (panics): a creative player's splash potion.
 
 use super::mobs::Attacker;
 use super::mining::PlayerDamage;
@@ -17,11 +17,25 @@ pub(super) fn round_int(a: f64) -> i32 {
 }
 
 impl World {
-    /// `PotionItem.getPotionEffects(stack)`: the effects of the stack's damage value (a tag with custom effects is not
-    /// ported).
+    /// `PotionItem.getPotionEffects(stack)`: the stack's `CustomPotionEffects` (`StatusEffectInstance.fromNbt` each: `Id` and
+    /// `Amplifier` bytes, `Duration` int; the `Ambient` flag is read and never used by a caller), else the effects of its
+    /// damage value.
     pub fn potion_effects_of(stack: &ItemStack) -> Option<Vec<PotionEffect>> {
+        use crate::chunk::{get_boolean, get_byte, get_int, get_list};
         if let Some(n) = &stack.nbt {
-            assert!(!n.contains("CustomPotionEffects"), "custom potion effects are not ported");
+            if n.contains("CustomPotionEffects") {
+                let list = get_list(n, "CustomPotionEffects").expect("ClassCastException: a CustomPotionEffects that is no list is not ported");
+                let mut out = Vec::new();
+                for e in &list.elements {
+                    let crate::nbt::Nbt::Compound(c) = e else { panic!("ClassCastException: a custom potion effect that is no compound is not ported") };
+                    let id = get_byte(c, "Id").expect("ClassCastException: a custom potion effect id that is no byte") as i32;
+                    let amplifier = get_byte(c, "Amplifier").expect("ClassCastException: a custom potion effect amplifier that is no byte") as i32;
+                    let duration = get_int(c, "Duration").expect("ClassCastException: a custom potion effect duration that is no int");
+                    let _ambient = get_boolean(c, "Ambient").expect("ClassCastException: a custom potion effect flag that is no byte");
+                    out.push(PotionEffect { id, duration, amplifier, splash: false });
+                }
+                return Some(out);
+            }
         }
         potion::status_effects(stack.metadata)
     }
@@ -34,6 +48,7 @@ impl World {
         let creative = p.abilities.creative_mode;
         let st = p.inventory.items[sel].as_mut().expect("the held potion");
         let meta = st.metadata;
+        let nbt = st.nbt.clone();
         // (not in creative; getUseDuration() is 32 for every potion, so useItem always stores the stack)
         if !creative {
             st.size -= 1;
@@ -50,6 +65,7 @@ impl World {
         let mut t = self.new_thrown_by(ThrownKind::Potion, p);
         t.potion = meta;
         t.potion_count = count;
+        t.potion_nbt = nbt;
         self.add_entity(Entity::Thrown(t));
         true
     }
@@ -86,7 +102,8 @@ impl World {
     /// potion and less than 4 blocks away, scaled by `1 - distance / 4` (1 for the entity it hit); then the world event
     /// 2002 with the potion's damage value at the rounded position.
     pub(super) fn potion_impact(&mut self, t: &mut ThrownEntity, thrower: Option<u64>, hit: Option<u64>) {
-        let stack = ItemStack::new(373, 1, t.potion);
+        let mut stack = ItemStack::new(373, 1, t.potion);
+        stack.nbt = t.potion_nbt.clone();
         if let Some(effects) = Self::potion_effects_of(&stack).filter(|e| !e.is_empty()) {
             let area = t.base.shape.grown(4.0, 2.0, 4.0);
             let targets: Vec<u64> = self

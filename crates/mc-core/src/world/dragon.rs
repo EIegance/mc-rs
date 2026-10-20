@@ -440,7 +440,8 @@ impl World {
     /// `Entity.tick()` (`baseTick`, server side) of the dragon's part `k`, as `EnderDragonEntity.mobTick` calls it before placing the
     /// part: a burning part (`setOnFireFor` by a fireball) takes `DamageSource.ON_FIRE` for 1 whenever its timer is a multiple of 20
     /// (`EnderDragonPart.takeDamage` -> the dragon turns), then the timer runs down. A part in water splashes and is put out
-    /// (`checkWaterCollisions`); lava, the void and the portal steps are not reached: the box is checked.
+    /// (`checkWaterCollisions`); a part in lava takes `LAVA` for 4 (the dragon turns) and burns for 15 s; below y -64 `voidTick` only marks the part
+    /// removed (nothing reads that). The portal steps are not reached (`inPortal` stays false).
     fn dragon_part_tick(&mut self, c: &mut PathMob, d: &mut DragonState, k: usize) {
         // checkWaterCollisions: the part as a plain entity (its box, its velocity the current pushes, its Random, its flags)
         let mut e = crate::entity::EntityBase::new();
@@ -461,19 +462,25 @@ impl World {
             p.velocity = (e.velocity_x, e.velocity_y, e.velocity_z);
             p.fire = e.on_fire_timer;
         }
-        let p = d.parts[k].clone();
-        let hot = p.shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
-        assert!(!self.contains_material_pub(&hot, Material::Lava), "an ender dragon part in lava is not ported");
-        // (`y < -64.0` is false for a NaN, which a part placed from a dragon that never found its segments can have)
-        if p.y < -64.0 {
-            panic!("an ender dragon part in the void is not ported (part {k} at {})", p.y);
-        }
-        if p.fire > 0 {
-            if p.fire % 20 == 0 {
+        // (Entity.baseTick in order: the water, the fire timer, lava, the void)
+        let fire = d.parts[k].fire;
+        if fire > 0 {
+            if fire % 20 == 0 {
                 self.dragon_hit_part(c, d, k, DragonDamage::Other, 1.0f32);
             }
             d.parts[k].fire -= 1;
         }
+        // isInLava: the box shrunk by (0.1F, 0.4F, 0.1F); takeLavaDamage (the part is not immune to fire): takeDamage(LAVA, 4.0F) turns the
+        // dragon like any damage that is not a player's or an explosion's, then setOnFireFor(15) (a part wears no fire protection)
+        let hot = d.parts[k].shape.grown(-0.1f32 as f64, -0.4f32 as f64, -0.1f32 as f64);
+        if self.contains_material_pub(&hot, Material::Lava) {
+            self.dragon_hit_part(c, d, k, DragonDamage::Other, 4.0f32);
+            if d.parts[k].fire < 300 {
+                d.parts[k].fire = 300;
+            }
+        }
+        // `y < -64.0` (false for a NaN, which a part placed from a dragon that never found its segments can have): voidTick is
+        // `remove()`, which only sets the part's `removed` flag - nothing reads it (parts are found by their boxes and ids)
         d.parts[k].first_tick = false;
     }
 
@@ -672,7 +679,11 @@ impl World {
                         p.inventory.items[sel] = None;
                     }
                 }
-                assert!(item != 329, "a saddle used on the ender dragon is not ported");
+                if item == 329 {
+                    // SaddleItem.attack: interact(stack, null, dragon) does nothing for a living entity that is no pig; the attack
+                    // always counts as the item used
+                    self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16908288 + item, amount: 1 });
+                }
             }
             if !p.abilities.invulnerable {
                 p.exhaustion = (p.exhaustion + 0.3f32).min(40.0f32);

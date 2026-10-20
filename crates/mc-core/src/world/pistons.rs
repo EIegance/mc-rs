@@ -496,12 +496,34 @@ impl World {
                     let (ops, fizz) = self.move_entity_ex(&mut m.base, dx, dy, dz, false, true);
                     self.minecart_move_after(m, ops, fizz);
                 }
+                crate::entity::Entity::Player(p) => {
+                    // Entity.move of the player (`player_move`: the walk steps, the cactus and fire it meets - taken in order - and the
+                    // fire timer with its armour's fire protection)
+                    self.player_move(p, dx, dy, dz);
+                }
+                crate::entity::Entity::PrimedTnt(t) => {
+                    let (ops, fizz) = self.move_entity_ex(&mut t.base, dx, dy, dz, false, true);
+                    Self::piston_tnt_ops(&mut t.base, &ops, fizz);
+                }
                 other => {
                     let (damage, fizz) = self.move_entity(other.base_mut(), dx, dy, dz, false);
-                    assert!(damage.is_empty() && !fizz, "an entity hurt or put out while a piston moves it is not ported");
+                    assert!(damage.is_empty() && !fizz, "an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported");
                 }
             }
             self.entity_map.insert(id, e);
+        }
+    }
+
+    /// What `Entity.move` met on the way for primed TNT when a piston moved it: a cactus is `takeDamage`, which for TNT is `markDamaged` and
+    /// nothing more (TNT is immune to fire: no fire contact is reported). A nether portal (`onPortalCollision`), the end portal and a burning
+    /// TNT put out are not ported: no oracle case got TNT into such a cell (see the decision note).
+    fn piston_tnt_ops(base: &mut crate::entity::EntityBase, ops: &[crate::entity::HazardOp], fizz: bool) {
+        assert!(!fizz, "a burning primed TNT put out while a piston moves it is not ported");
+        for op in ops {
+            match op {
+                crate::entity::HazardOp::Cactus => base.damaged = true,
+                other => panic!("a primed TNT meeting {other:?} while a piston moves it is not ported"),
+            }
         }
     }
 
@@ -677,7 +699,10 @@ impl World {
                     self.moving_list.remove(i);
                 }
             }
-            Found::Other => assert!(!ticking, "removing a block entity while block entities tick is not ported"),
+            // (while the block entities tick vanilla only marks the one found removed - `getBlockEntityAt` drops a removed one from the
+            // chunk's map the next time it is asked for, the loop drops it from the list - and takes a pending one off the list: no lookup
+            // can tell it from one removed at once)
+            Found::Other => {}
             Found::None => {}
         }
         self.chunk_remove_block_entity(x, y, z);
@@ -729,6 +754,13 @@ impl World {
             }
         }
         self.ticking_block_entities = false;
+        // `pendingBlockEntities`: each one that was not removed since joins the list (its chunk's map) and `notifyBlockChanged` is called for
+        // it, in the order they were put there (moving ones after, in this port's two lists)
+        for (x, y, z) in std::mem::take(&mut self.be_pending_notify) {
+            if self.is_chunk_loaded_at(x >> 4, z >> 4) && self.chunk_at(x >> 4, z >> 4).block_entities.contains_key(&crate::chunk::BlockPos { x: x & 15, y, z: z & 15 }) {
+                self.notify_block_changed(x, y, z);
+            }
+        }
         let pending = std::mem::take(&mut self.moving_pending);
         for m in pending {
             let (removed, x, y, z) = {

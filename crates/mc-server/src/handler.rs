@@ -90,7 +90,13 @@ impl Net {
             _ => unreachable!(),
         };
         if due {
+            // (`PlayerEntity.tick` looks at the bed of a sleeping player before `Entity.baseTick`'s portal step: in the world he leaves)
+            let sleeping = matches!(&world.entity_map[&eid], Entity::Player(p) if p.living.sleeping);
+            if sleeping {
+                with_player(world, eid, |w, p| w.player_sleep_check(p));
+            }
             self.portal_travel(world, idx);
+            world.sleep_checked = sleeping;
         }
         let eid = self.players[idx].eid;
         // PlayerEntity.tick up to the movement; an end portal block touched in it makes the player change dimension (in the middle of
@@ -98,7 +104,9 @@ impl Net {
         let start = with_player(world, eid, |w, p| w.player_tick_first(p, None));
         let hit = world.end_portal_hit;
         // (only a player entering the End is stopped by the platform; one leaving it moves on as it did)
-        let arrived = hit && world.dimension != 1;
+        // (the platform is the forcer's, which `PlayerManager.changeDimension` runs only for a player that `isAlive()`: a dead one is not stopped)
+        let alive = matches!(&world.entity_map[&eid], Entity::Player(p) if p.living.health > 0.0);
+        let arrived = hit && world.dimension != 1 && alive;
         if hit {
             world.end_portal_hit = false;
             self.end_portal_travel(world, idx);
@@ -238,12 +246,29 @@ impl Net {
         }
         if matches!(&world.entity_map[&eid], Entity::Player(p) if p.living.sleeping) {
             // a sleeping player: ticked, put back where the teleport left it, and the entity ticks (again)
+            let from_dim = world.dimension;
             self.server_tick_player(world, idx);
+            // (the tick may have carried the player to another dimension: a new entity)
+            let eid = self.players[idx].eid;
             let (tx, ty, tz) = self.players[idx].teleport_target;
             with_player(world, eid, |_w, p| {
                 let (yaw, pitch) = (p.base.yaw, p.living.pitch);
                 World::update_position_and_angles(&mut p.base, &mut p.living, tx, ty, tz, yaw, pitch);
             });
+            if world.dimension != from_dim {
+                // `var2.updateEntity(player)`: `var2` is the world the handler started in; it ticks the entity only where its chunks
+                // exist within 32 blocks of the entity's (new) coordinates
+                let cur = world.dimension;
+                self.swap_to(world, from_dim);
+                let (fx, fz) = (tx.floor() as i32, tz.floor() as i32);
+                let exist = world.is_area_loaded_box(fx - 32, 0, fz - 32, fx + 32, 0, fz + 32);
+                self.swap_to(world, cur);
+                if !exist {
+                    world.sync_player_pos_from_map(eid);
+                    self.drain_entity_events(world);
+                    return;
+                }
+            }
             let mut f = |w: &mut World, p: &mut PlayerEntity| self.server_player_tick(w, p);
             world.tick_entity_with_player_tick(eid, &mut f);
             world.sync_player_pos_from_map(eid);
