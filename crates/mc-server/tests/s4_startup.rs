@@ -111,7 +111,8 @@ fn the_keys_that_were_refused_start_the_server() {
     let run = Run::start(&tmp, props);
     assert!(run.wait_for("Listening on", 240), "the server did not start:\n{}", run.text());
     let t = run.text();
-    assert!(t.contains("enable-query=true") && t.contains("enable-rcon=true"), "the notes about the query listener and the remote console:\n{t}");
+    // (the query listener starts; the remote console has no rcon.password, so it stays off, as vanilla says)
+    assert!(t.contains("Starting GS4 status listener") && t.contains("No rcon password set"), "the query listener and the remote console:\n{t}");
     run.stop();
     // the file the server left lists what it read; max-build-height went through (100 + 8) / 16 * 16
     let file = std::fs::read_to_string(tmp.join("server.properties")).unwrap();
