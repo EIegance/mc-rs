@@ -159,8 +159,10 @@ fn a_hoe_plays_its_sound_and_takes_the_click_but_the_farmland_comes_from_the_ser
 fn bone_meal_takes_the_click_for_what_it_fertilizes_and_changes_nothing_here() {
     let (mut w, mut p) = setup();
     w.set_block_with_metadata(12, 63, 12, GRASS, 0, 3);
+    w.log_sounds = true;
     let (took, st) = use_on(&mut w, &mut p, 351, 5, 15, (12, 63, 12), 1);
     assert!(took && st.size == 5 && w.get_block(12, 64, 12) == 0, "grass: true, no tall grass here, no item used");
+    assert!(w.heard.iter().all(|e| !matches!(e, mc_core::world::EntityEvent::WorldEvent { event: 2005, .. })), "the happy villagers come from the server's event");
     w.set_block_with_metadata(14, 64, 12, 6, 0, 3);
     assert!(use_on(&mut w, &mut p, 351, 5, 15, (14, 64, 12), 1).0, "a sapling");
     w.set_block_with_metadata(16, 64, 12, 59, 7, 3);
@@ -169,6 +171,11 @@ fn bone_meal_takes_the_click_for_what_it_fertilizes_and_changes_nothing_here() {
     let (took, st) = use_on(&mut w, &mut p, 351, 5, 15, (16, 64, 12), 1);
     assert!(took && st.size == 5 && w.get_block_metadata(16, 64, 12) == 3);
     assert!(!use_on(&mut w, &mut p, 351, 5, 15, (8, 63, 8), 1).0, "stone");
+    for mushroom in [39, 40] {
+        w.set_block_with_metadata(18, 64, 12, mushroom, 0, 3);
+        let (took, st) = use_on(&mut w, &mut p, 351, 5, 15, (18, 64, 12), 1);
+        assert!(took && st.size == 5 && w.get_block(18, 64, 12) == mushroom, "mushroom {mushroom}: true, nothing grown here");
+    }
 }
 
 #[test]
@@ -322,4 +329,55 @@ fn a_lily_pad_cannot_be_set_into_the_water_cell_beside_a_block_and_the_click_fal
     let (took, st) = use_on(&mut w, &mut p, 111, 4, 0, (13, 63, 12), 4);
     assert!(!took, "LilyPadBlock.canBePlaced wants water under the cell");
     assert_eq!((st.size, w.get_block(12, 63, 12)), (4, 9));
+}
+
+#[test]
+fn a_string_is_placed_unpressed_and_never_pressed_by_the_client() {
+    // TripwireBlock.onBlockAdded does not press, onEntityCollision is `!isMultiplayer`: the server's block change presses it
+    let (mut w, mut p) = setup();
+    let (took, _) = use_on(&mut w, &mut p, 287, 3, 0, (8, 63, 8), 1);
+    assert!(took && w.get_block(8, 64, 8) == 132);
+    assert_eq!(w.get_block_metadata(8, 64, 8) & 1, 0);
+}
+
+#[test]
+fn a_bucket_of_water_in_the_nether_fizzles_with_eight_puffs_of_smoke_on_the_client() {
+    let (mut w, mut p) = setup();
+    w.yeets_water = true;
+    let sel = p.selected_slot as usize;
+    p.base.set_position(8.5, 68.5, 8.5);
+    p.living.pitch = 90.0;
+    p.living.last_pitch = 90.0;
+    p.living.last_x = 8.5;
+    p.living.last_y = 68.5;
+    p.living.last_z = 8.5;
+    p.living.last_yaw = p.base.yaw;
+    p.inventory.items[sel] = Some(ItemStack::new(326, 1, 0));
+    assert!(w.player_use_bucket(&mut p));
+    assert_eq!(w.get_block(8, 64, 8), 0, "no water is set");
+    assert_eq!(w.client_particles.len(), 8);
+    for q in &w.client_particles {
+        assert_eq!(q.name, "largesmoke");
+        assert!((8.0..9.0).contains(&q.pos.0) && (64.0..65.0).contains(&q.pos.1) && (8.0..9.0).contains(&q.pos.2), "{:?}", q.pos);
+    }
+}
+
+#[test]
+fn a_boat_is_not_stopped_by_an_entity_without_collision_around_the_spot() {
+    let (mut w, mut p) = setup();
+    w.set_block_with_metadata(8, 63, 8, 9, 0, 3);
+    p.base.set_position(8.5, 68.5, 8.5);
+    p.living.pitch = 90.0;
+    p.living.last_pitch = 90.0;
+    p.living.last_x = 8.5;
+    p.living.last_y = 68.5;
+    p.living.last_z = 8.5;
+    p.living.last_yaw = p.base.yaw;
+    let sel = p.selected_slot as usize;
+    p.inventory.items[sel] = Some(ItemStack::new(333, 2, 0));
+    // an item entity lying on the bottom of the pool: around the point the ray ended at, below the boat
+    let item = Aabb { min_x: 8.2, min_y: 63.5, min_z: 8.2, max_x: 8.8, max_y: 63.95, max_z: 8.8 };
+    assert!(w.player_use_boat_among(&mut p, &[(item, false)]), "hasCollision is false: it is not an entity at the eyes");
+    p.inventory.items[sel] = Some(ItemStack::new(333, 2, 0));
+    assert!(!w.player_use_boat_among(&mut p, &[(item, true)]), "an entity with collision around the spot stops the boat");
 }

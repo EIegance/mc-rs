@@ -1595,27 +1595,6 @@ impl World {
         hanging: &[crate::entity::Aabb],
     ) -> bool {
         assert!(self.is_multiplayer, "a client's useOn is for a client world");
-        // (a string placed on the player is pressed at once: the entities are not in this world's table)
-        self.extra_trap_boxes = all.to_vec();
-        let used = self.client_item_use_on_inner(p, stack, x, y, z, face, cursor, others, all, hanging);
-        self.extra_trap_boxes.clear();
-        used
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn client_item_use_on_inner(
-        &mut self,
-        p: &mut PlayerEntity,
-        stack: &mut crate::item::ItemStack,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: i32,
-        cursor: (f32, f32, f32),
-        others: &[crate::entity::Aabb],
-        all: &[crate::entity::Aabb],
-        hanging: &[crate::entity::Aabb],
-    ) -> bool {
         match stack.id {
             323 => self.sign_item_use_on(p, stack, x, y, z, face).0,
             355 => self.bed_item_use_on(p, stack, x, y, z, face),

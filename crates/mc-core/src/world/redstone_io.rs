@@ -426,7 +426,7 @@ impl World {
         };
         let b = Aabb::new(x as f64, y as f64 + y0 as f64, z as f64, (x + 1) as f64, y as f64 + y1 as f64, (z + 1) as f64);
         // (`TripwireBlock.updateOutputState`: any entity that cannot avoid traps - a bat passes through)
-        let now = self.entities_in_box(None, &b).iter().any(|&i| !self.avoids_traps(i)) || self.extra_trap_boxes.iter().any(|o| o.intersects(&b));
+        let now = self.entities_in_box(None, &b).iter().any(|&i| !self.avoids_traps(i));
         if now && !was {
             m |= 1;
         }

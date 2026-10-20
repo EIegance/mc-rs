@@ -2357,7 +2357,7 @@ mod tests {
     /// the same stack: nothing happens to the hand.
     #[test]
     fn only_the_items_that_hand_back_another_stack_drop_the_hand_in_the_air() {
-        for id in [1, 4, 17, 45, 50, 256, 259, 260, 261, 267, 282, 297, 322, 323, 324, 346, 355, 359, 364, 381, 383, 386, 387, 397, 2256, 335] {
+        for id in [1, 4, 17, 45, 50, 256, 259, 260, 328, 329, 396, 261, 267, 282, 297, 322, 323, 324, 346, 355, 359, 364, 381, 383, 386, 387, 397, 2256, 335] {
             assert_eq!(air_use(id, 0), None, "{id}");
         }
         for (id, kind) in [(325, AirUse::Bucket), (326, AirUse::Bucket), (327, AirUse::Bucket), (111, AirUse::LilyPad), (333, AirUse::Boat), (374, AirUse::Bottle)] {
@@ -3200,6 +3200,16 @@ mod tests {
             // one cell over it is placed
             let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_mut(), 354, (12, 63, 12, 1));
             assert_eq!((rc.took, w.get_block(12, 64, 12)), (true, 92));
+        }
+
+        #[test]
+        fn a_block_the_port_cannot_place_is_taken_by_its_click_without_asking_the_world() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // (an id with no block: not in the placeable set, never asked)
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 200, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (true, true, false), "{got:?}");
+            assert!(rc.used.is_none());
         }
 
         // ---- P8-6: the client's own `useOn` places the block at once

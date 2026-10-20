@@ -18,7 +18,7 @@ Client result per item (vanilla line = the `isMultiplayer` test):
 **P8-8.** Aiming at air `handleMouseClick` only runs `useItem` and the hand drops only when it returned true; it never swings. The port dropped
 the hand for every non-food item (`in_air_use_drops_hand(bump, food)`); `air_use` / `client_start_using` now give the vanilla answer per item.
 **Also.** The click's body angles are the camera's (a door faces where the mouse looks). A stack worn in place by the client (flint and steel)
-does not re-equip the hand (`HandState::adopt_in_place`). A string placed on the player is pressed at once (`World::extra_trap_boxes`).
+does not re-equip the hand (`HandState::adopt_in_place`).
 Item.random for the client world (`client_world`). Hand / arm fields added to both traces (`handh`, `swing`).
 
 **Evidence.** `tools/scripts/check_p8_6b_useon.py` (79 cases, `tools/screens/useon_cases.py`, original client vs port, each on its own integrated
@@ -28,7 +28,8 @@ line aside). Result: see the commit message. Unit tests: mc-core `tests/client_u
 **Found, not fixed (server stays as it was).** The Rust SERVER places a `PlaceableItem` (cake, repeater, comparator, flower pot, cauldron, brewing
 stand) into the cell the placing player stands in; vanilla refuses (`canPlace(.., null, ..)` counts the player; `with_player` takes it out of the
 map). Cases `repeater`, `comparator`, `cake`, `flowerpot`, `cauldron`, `brewingstand` carry `known=`. `flint` (a body standing in fire) differs by
-2.5e-5 in vy every tenth tick, also server-side burning, `known=`.
+2.5e-5 in vy every tenth tick (`flint`, `firecharge`: the fire the server lights in the player's cell), `known=`. A string is placed
+unpressed and pressed by the server's block change only (`onEntityCollision` is `!isMultiplayer`): `string` matches with a 2-tick later answer.
 **Open.** Empty map locally (new filled map), carrot on a stick, fishing rod retrieve damage, a full inventory with a bucket / bottle (vanilla drops
-an entity into the client world), `entity` boxes of bats for the tripwire. Alternatives: predicting only block items (P8-6): the doors / signs / seeds
+an entity into the client world), Alternatives: predicting only block items (P8-6): the doors / signs / seeds
 the user placed rapidly still waited for the server.
