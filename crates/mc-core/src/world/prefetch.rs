@@ -41,7 +41,7 @@ impl World {
                 return;
             }
             let Some(src) = self.source.as_deref_mut() else { return };
-            if src.nether.is_some() || src.end.is_some() {
+            if src.nether.is_some() || src.end.is_some() || src.flat.is_some() {
                 return;
             }
             if src.terrain.is_none() {

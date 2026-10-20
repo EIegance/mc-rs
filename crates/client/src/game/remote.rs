@@ -353,6 +353,8 @@ pub fn client_world(info: &LoginInfo) -> World {
     // (the client relight's overlay belongs to one world: a login or a dimension change starts it over)
     crate::client_light::reset(w.has_sky_light);
     w.dimension = info.dimension;
+    // (`ClientWorld.getData().getGeneratorType()`: the login packet's, shared by the dimensions)
+    w.generator_flat = info.generator == "flat";
     w.difficulty = info.difficulty;
     w.spawn_point = (8, 64, 8);
     w.log_changes = false;

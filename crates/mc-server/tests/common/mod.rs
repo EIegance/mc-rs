@@ -137,6 +137,12 @@ pub fn start_seeded(file: &str, seed: i64) -> Run {
 #[allow(dead_code)]
 pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+    start_records_in(records, seed, started, "default")
+}
+
+/// [`start_records`] for a world that is already started (a superflat one: `mc_core::server::start_flat`).
+#[allow(dead_code)]
+pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::server::StartedWorld, generator_key: &str) -> Run {
     let mut world = started.world;
     let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom").v(0).l();
     assert_eq!(world.random.internal_seed(), generated, "World.random after generation");
@@ -196,6 +202,7 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     // the tracker's HashSet table is as large as the entities of generation made it
     let cap = records.iter().find(|r| r.op == "trackcap").expect("trackcap").v(0).i();
     server.net().entity_map.set_table_size(cap as usize);
+    server.net().generator_key = generator_key.to_string();
     let idx = server.login("probe");
     assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");
     let eid = server.net().players[idx].eid;
