@@ -715,7 +715,15 @@ impl World {
                 // its thin box in one tick sticks in it and `EndPortalBlock.onEntityCollision` changes its dimension in the middle of the
                 // arrow's tick: the tail of that tick in the destination is NP7's. 90, the nether portal block, has no collision shape:
                 // `rayTrace(.., false, true)` skips it, an arrow is never stuck in it (the one it flies through is `check_block_collisions`)
-                assert!(!matches!(a.block, 90 | 119), "an arrow stuck in block {} (onEntityCollision: a dimension change in the middle of its tick) is not ported", a.block);
+                assert!(a.block != 90, "an arrow stuck in a nether portal block is not ported (the block has no collision shape: unreachable)");
+                if a.block == 119 {
+                    // EndPortalBlock.onEntityCollision (no vehicle, no rider, a server): `changeDimension(1)` in the middle of the arrow's
+                    // tick; the rest of it (the flight step, `checkBlockCollisions`) is run on the removed object in the End
+                    // ([`World::arrow_tick_rest`] from [`World::end_portal_tail`]: it is `in_ground`, which a flying arrow is not)
+                    self.queue_end_portal_change(Entity::Arrow(a.clone()));
+                    a.base.removed = true;
+                    return;
+                }
                 // TntBlock.onEntityCollision: a burning arrow primes it (the shooter, a living entity, is the igniter) and the block goes
                 if a.block == 46 && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
                     let igniter = a.shooter.filter(|s| matches!(self.entity_map.get(s), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))));
@@ -723,6 +731,13 @@ impl World {
                 }
             }
         }
+        self.arrow_tick_rest(a, lx, lz);
+    }
+
+    /// The end of `ArrowEntity.tick` for an arrow in flight (or one that has just stuck): the crit trail, the step, the angles, the drag,
+    /// `setPosition` and `checkBlockCollisions`. It also runs on the removed old arrow in the destination of an end portal it stuck in.
+    pub(super) fn arrow_tick_rest(&mut self, a: &mut crate::entity::ArrowEntity, lx: f64, lz: f64) {
+        let pi_f = (std::f64::consts::PI as f32) as f64; // Java: atan2(..) * 180.0 / (float) Math.PI, left to right
         // (the server's `spawnParticle` is a no-op: a game that shows this world - the sandbox - takes the arrow's trail from here)
         if a.critical && self.log_client_particles {
             for i in 0..4 {

@@ -118,7 +118,10 @@ impl World {
         };
         if js > 0.0f32 && !in_air && e.on_ground {
             e.velocity_y = jump_base * js as f64;
-            assert!(!l.has_effect(super::effects::JUMP_BOOST), "a jump boost on a ridden horse is not ported");
+            if let Some(amp) = l.effect_amplifier(super::effects::JUMP_BOOST) {
+                // velocityY + (amplifier + 1) * 0.1F (the int times the float is a float, widened)
+                e.velocity_y += ((amp + 1) as f32 * 0.1f32) as f64;
+            }
             l.horse.as_mut().expect("a horse").in_air = true;
             e.velocity_dirty = true;
             if var9 > 0.0f32 {

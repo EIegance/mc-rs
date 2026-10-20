@@ -116,9 +116,10 @@ impl World {
     pub fn horse_store_inventory(&mut self, horse: u64, items: &[Option<ItemStack>]) {
         let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&horse) else { panic!("no horse {horse}") };
         let h = m.living.horse.as_mut().expect("a horse");
-        assert_eq!(h.inventory.len(), items.len(), "the horse's inventory changed size under its menu");
+        // (a menu over a horse killed with a chest shows only the first 2 of its 17 slots)
+        assert!(items.len() <= h.inventory.len(), "the horse's inventory changed size under its menu");
         let (tier, saddled) = (h.armor, h.flag(4));
-        h.inventory = items.to_vec();
+        h.inventory.splice(..items.len(), items.iter().cloned());
         let PathMob { base, living, .. } = &mut m;
         self.horse_inventory_changed(base, living, tier, saddled);
         self.entity_map.insert(horse, Entity::PathMob(m));

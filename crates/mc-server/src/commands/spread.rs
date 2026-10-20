@@ -244,9 +244,9 @@ impl Net {
 
     #[allow(clippy::too_many_arguments)]
     fn spread_players(&mut self, world: &mut World, src: &Source, players: &[usize], center: Pile, spread_distance: f64, max_range: f64, teams: bool) -> R<()> {
-        // the world of the first player (a player of another dimension is not ported)
+        // the world of the first player: the piles, the heights and the checks are read there for every player (`((LivingEntity)
+        // players.get(0)).world`); a player of another dimension is only teleported, in his own world
         let dim = self.players[players[0]].dim;
-        assert!(players.iter().all(|&i| self.players[i].dim == dim), "spreadplayers over several dimensions is not ported");
         let random = self.spread_random();
         let (min_x, min_z) = (center.x - max_range, center.z - max_range);
         let (max_x, max_z) = (center.x + max_range, center.z + max_range);
@@ -353,7 +353,8 @@ impl Net {
             let ty = self.in_dim(world, dim, |_net, w| me.above_highest_non_air(w)) as f64;
             let tz = floor_d(me.z) as f64 + 0.5;
             let _ = eid;
-            self.in_dim(world, dim, |net, w| {
+            let own = self.players[who].dim;
+            self.in_dim(world, own, |net, w| {
                 net.handler_teleport(w, who, tx, ty, tz, yaw, pitch);
                 net.drain_entity_events(w);
             });

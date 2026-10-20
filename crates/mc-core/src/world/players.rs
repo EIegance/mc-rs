@@ -197,6 +197,23 @@ impl World {
         self.player_tick_rest(p, start, input.as_ref());
     }
 
+    /// The sleeping part of `PlayerEntity.tick`: the timer, and the player wakes when his bed is gone or the day has come.
+    pub fn player_sleep_check(&mut self, p: &mut PlayerEntity) {
+        p.sleeping_time += 1;
+        if p.sleeping_time > 100 {
+            p.sleeping_time = 100;
+        }
+        // (a client waits for the server's animation 3: `!world.isMultiplayer`)
+        if !self.is_multiplayer {
+            let (bx, by, bz) = p.sleeping_pos.expect("the bed it sleeps in");
+            if self.get_block(bx, by, bz) != 26 {
+                self.player_wake_up(p, true, true, false);
+            } else if self.ambient_darkness < 4 {
+                self.player_wake_up(p, false, true, true);
+            }
+        }
+    }
+
     /// The first part of [`World::player_tick_player`]: `PlayerEntity.tick` up to and including the movement `LivingEntity.tick`
     /// makes (`mobTick`'s travel). A player that touched an end portal block in it has `end_portal_hit` set: the server then
     /// changes its dimension, and the rest of the tick ([`World::player_tick_rest`]) runs in the destination. Returns where the
@@ -222,20 +239,11 @@ impl World {
         if p.xp_cooldown > 0 {
             p.xp_cooldown -= 1;
         }
-        if p.living.sleeping {
-            p.sleeping_time += 1;
-            if p.sleeping_time > 100 {
-                p.sleeping_time = 100;
-            }
-            // (a client waits for the server's animation 3: `!world.isMultiplayer`)
-            if !self.is_multiplayer {
-                let (bx, by, bz) = p.sleeping_pos.expect("the bed it sleeps in");
-                if self.get_block(bx, by, bz) != 26 {
-                    self.player_wake_up(p, true, true, false);
-                } else if self.ambient_darkness < 4 {
-                    self.player_wake_up(p, false, true, true);
-                }
-            }
+        // (a player whose portal step changes his dimension did this in the world he left: `PlayerEntity.tick` checks the bed before
+        // `Entity.baseTick`, whose portal step comes after)
+        if std::mem::take(&mut self.sleep_checked) {
+        } else if p.living.sleeping {
+            self.player_sleep_check(p);
         } else if p.sleeping_time > 0 {
             p.sleeping_time += 1;
             if p.sleeping_time >= 110 {
@@ -262,13 +270,8 @@ impl World {
                 }
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
                 self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
-                if let Some(m) = prev.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    p.attack_mods.retain(|x| x.id != m.id);
-                }
-                if let Some(m) = cur.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    p.attack_mods.retain(|x| x.id != m.id);
-                    p.attack_mods.push(m);
-                }
+                // removeModifiers(old), addModifiers(new): the held tool's or weapon's attack damage and any tag's modifiers
+                crate::item_attrs::swap_equipment(&mut p.living, Some(&mut p.attack_mods), crate::item_attrs::Registered::PLAYER, prev.as_ref(), cur.as_ref());
                 p.last_equipment[slot] = cur.map(|c| c.copy());
             }
         }
