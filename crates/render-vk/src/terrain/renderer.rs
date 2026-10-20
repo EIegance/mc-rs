@@ -234,6 +234,12 @@ struct AtlasState {
     extent: (u32, u32),
     /// The whole image to upload (a new atlas), else sprite rectangles.
     full: Option<Vec<u8>>,
+    /// The mip levels below the base the image has (F5; 0 = a plain atlas).
+    mips: u32,
+    /// How the atlas is cut into tiles: the shader keeps the filter inside the tile (no tile = no clamp), see `terrain.wgsl`.
+    tiles: pass::AtlasTiles,
+    /// The levels still to be uploaded whole (index = level - 1), like `full`.
+    full_mips: Vec<Option<Vec<u8>>>,
     regions: Vec<AtlasRegion>,
     /// The image has been uploaded once, so it is in `SHADER_READ_ONLY_OPTIMAL`.
     ready: bool,
@@ -242,6 +248,8 @@ struct AtlasState {
 }
 
 struct AtlasRegion {
+    /// The mip level (0 = the base).
+    level: u32,
     x: u32,
     y: u32,
     w: u32,
@@ -323,6 +331,10 @@ struct Inner {
     shader: vk::ShaderModule,
     atlas_sampler: vk::Sampler,
     light_sampler: vk::Sampler,
+    /// The atlas filter the sampler was made for (F5).
+    filter: TerrainFilter,
+    /// The anisotropy the atlas sampler uses (1.0 = off).
+    anisotropy: f32,
     retired: VecDeque<(u64, Retired)>,
     submitted: u64,
     frames_in_flight: usize,
@@ -359,9 +371,57 @@ pub struct Terrain {
     inner: Mutex<Inner>,
 }
 
+/// The anisotropy a sampler is made with: the request (0 and 1 are off) limited to the device's `maxSamplerAnisotropy`.
+fn sampler_anisotropy(requested: u32, device_limit: f32) -> f32 {
+    (requested as f32).clamp(1.0, device_limit.max(1.0))
+}
+
+/// The atlas sampler of a terrain with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between
+/// levels, repeat (`TextureUtil.uploadImage`), the anisotropy given (1 or less = off). The lod range is open: the view limits it to the levels the
+/// atlas image has.
+fn mipped_atlas_sampler(anisotropy: f32) -> vk::SamplerCreateInfo<'static> {
+    vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::NEAREST)
+        .min_filter(vk::Filter::LINEAR)
+        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .address_mode_u(vk::SamplerAddressMode::REPEAT)
+        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_w(vk::SamplerAddressMode::REPEAT)
+        .anisotropy_enable(anisotropy > 1.0)
+        .max_anisotropy(anisotropy.max(1.0))
+        .min_lod(0.0)
+        .max_lod(vk::LOD_CLAMP_NONE)
+}
+
+/// How the terrain atlas is filtered (F5; **not vanilla**: 1.6.4 has no mipmaps). The default is the original's look: one level, nearest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TerrainFilter {
+    /// The mip levels below the base that the client builds (0 = off). With levels, the atlas sampler is linear between texels of a minified
+    /// level and between levels; magnification stays nearest (close up it is the same pixel art).
+    pub mip_levels: u32,
+    /// The most samples of anisotropic filtering (0 or 1 = off; capped by the device's limit). Only with `mip_levels > 0`.
+    pub anisotropy: u32,
+}
+
 impl Terrain {
     pub fn new(dev: Arc<Device>) -> Result<Terrain, VkError> {
-        Ok(Terrain { inner: Mutex::new(Inner::new(dev)?) })
+        Self::with_filter(dev, TerrainFilter::default())
+    }
+
+    /// A terrain whose atlas is filtered as `filter` says (F5). The filter is fixed for the terrain's life (the sampler is part of the
+    /// descriptor set layout).
+    pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
+        Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?) })
+    }
+
+    /// The mip levels the client is asked to build (the filter's; 0 = none).
+    pub fn wanted_mip_levels(&self) -> u32 {
+        self.lock().filter.mip_levels
+    }
+
+    /// The anisotropy the atlas sampler uses (1.0 = off): the filter's, capped by the device.
+    pub fn anisotropy_in_use(&self) -> f32 {
+        self.lock().anisotropy
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -389,6 +449,18 @@ impl Terrain {
     /// A rectangle of the atlas changed (an animated sprite's next frame).
     pub fn atlas_region(&self, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
         self.lock().atlas_region(x, y, w, h, rgba);
+    }
+
+    /// The blocks atlas with a mip chain (F5): the base level `rgba`, then `mips[k - 1]` for level `k`, RGBA, `(width >> k) x (height >> k)` texels each.
+    /// `tiles` says how the atlas is cut (the shader keeps a minified lookup inside its tile): the default clamps nothing.
+    /// Without `mips` this is [`Terrain::set_atlas`].
+    pub fn set_atlas_mipped(&self, width: u32, height: u32, rgba: Vec<u8>, tiles: pass::AtlasTiles, mips: Vec<Vec<u8>>) {
+        self.lock().set_atlas_mipped(width, height, rgba, tiles, mips);
+    }
+
+    /// A rectangle of one level of the mipped atlas changed (level 0 is [`Terrain::atlas_region`]).
+    pub fn atlas_mip_region(&self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
+        self.lock().atlas_mip_region(level, x, y, w, h, rgba);
     }
 
     /// Queues one pass for the frame: the section handles of `layer`, in the order they are to be drawn (the game's sort order).
@@ -516,7 +588,7 @@ impl Terrain {
 }
 
 impl Inner {
-    fn new(dev: Arc<Device>) -> Result<Inner, VkError> {
+    fn new(dev: Arc<Device>, filter: TerrainFilter) -> Result<Inner, VkError> {
         let d = dev.raw();
         let mk_sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode| -> Result<vk::Sampler, VkError> {
             let info = vk::SamplerCreateInfo::default()
@@ -530,7 +602,15 @@ impl Inner {
             unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")
         };
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
-        let atlas_sampler = mk_sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?;
+        let (atlas_sampler, anisotropy) = if filter.mip_levels == 0 {
+            (mk_sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?, 1.0)
+        } else {
+            // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
+            // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
+            let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
+            let info = mipped_atlas_sampler(anisotropy);
+            (unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy)
+        };
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
         let mut me = Inner {
             book: Book::new(),
@@ -571,6 +651,8 @@ impl Inner {
             shader: vk::ShaderModule::null(),
             atlas_sampler,
             light_sampler,
+            filter,
+            anisotropy,
             retired: VecDeque::new(),
             submitted: 0,
             frames_in_flight: 1,
@@ -780,20 +862,42 @@ impl Inner {
     }
 
     fn set_atlas(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        self.set_atlas_mipped(width, height, rgba, pass::AtlasTiles::default(), Vec::new());
+    }
+
+    /// The bytes of mip level `level` of an atlas `extent` big: `(w >> level) x (h >> level)` RGBA texels (at least 1 x 1).
+    fn mip_bytes(extent: (u32, u32), level: u32) -> u64 {
+        u64::from((extent.0 >> level).max(1)) * u64::from((extent.1 >> level).max(1)) * 4
+    }
+
+    fn set_atlas_mipped(&mut self, width: u32, height: u32, rgba: Vec<u8>, tiles: pass::AtlasTiles, mips: Vec<Vec<u8>>) {
+        assert!(tiles.big.len() <= pass::MAX_BIG_TILES, "{} sprites bigger than the tile, the shader has room for {}", tiles.big.len(), pass::MAX_BIG_TILES);
         assert_eq!(rgba.len() as u64, u64::from(width) * u64::from(height) * 4, "the atlas is RGBA");
+        for (i, m) in mips.iter().enumerate() {
+            assert_eq!(m.len() as u64, Self::mip_bytes((width, height), i as u32 + 1), "mip level {} of the atlas is RGBA, half the size of the one above", i + 1);
+        }
+        assert!(
+            mips.len() < 32 && (width.min(height) >> mips.len()) >= 1,
+            "{} mip levels are more than a {width} x {height} atlas has",
+            mips.len()
+        );
+        let count = mips.len() as u32;
         if let Some(a) = self.atlas.as_mut() {
-            if a.extent == (width, height) {
+            if a.extent == (width, height) && a.mips == count {
                 a.full = Some(rgba);
+                a.full_mips = mips.into_iter().map(Some).collect();
+                a.tiles = tiles;
                 a.regions.clear();
                 return;
             }
         }
-        let target = match self.dev.create_target(
+        let target = match self.dev.create_target_mips(
             vk::Extent2D { width, height },
             ATLAS_FORMAT,
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
             vk::ImageAspectFlags::COLOR,
             "terrain atlas",
+            count + 1,
         ) {
             Ok(t) => t,
             Err(e) => {
@@ -805,23 +909,41 @@ impl Inner {
             self.retire(Retired::Target(old.target));
         }
         self.atlas_generation += 1;
-        self.atlas = Some(AtlasState { target, extent: (width, height), full: Some(rgba), regions: Vec::new(), ready: false, generation: self.atlas_generation });
+        self.atlas = Some(AtlasState {
+            target,
+            extent: (width, height),
+            full: Some(rgba),
+            mips: count,
+            tiles,
+            full_mips: mips.into_iter().map(Some).collect(),
+            regions: Vec::new(),
+            ready: false,
+            generation: self.atlas_generation,
+        });
     }
 
     fn atlas_region(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
+        self.atlas_mip_region(0, x, y, w, h, rgba);
+    }
+
+    fn atlas_mip_region(&mut self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
         let Some(a) = self.atlas.as_mut() else { return };
+        assert!(level <= a.mips, "level {level} of an atlas with {} mip levels", a.mips);
         assert_eq!(rgba.len() as u64, u64::from(w) * u64::from(h) * 4, "an atlas rectangle is RGBA");
-        assert!(x + w <= a.extent.0 && y + h <= a.extent.1, "the rectangle {x},{y} {w}x{h} is outside the {:?} atlas", a.extent);
-        if let Some(full) = a.full.as_mut() {
-            // the whole image is still to be uploaded: fold the rectangle into it
+        let level_w = (a.extent.0 >> level).max(1);
+        let level_h = (a.extent.1 >> level).max(1);
+        assert!(x + w <= level_w && y + h <= level_h, "the rectangle {x},{y} {w}x{h} is outside level {level} ({level_w}x{level_h}) of the {:?} atlas", a.extent);
+        let whole = if level == 0 { a.full.as_mut() } else { a.full_mips[level as usize - 1].as_mut() };
+        if let Some(full) = whole {
+            // the whole level is still to be uploaded: fold the rectangle into it
             for row in 0..h as usize {
-                let dst = ((y as usize + row) * a.extent.0 as usize + x as usize) * 4;
+                let dst = ((y as usize + row) * level_w as usize + x as usize) * 4;
                 let src = row * w as usize * 4;
                 full[dst..dst + w as usize * 4].copy_from_slice(&rgba[src..src + w as usize * 4]);
             }
             return;
         }
-        a.regions.push(AtlasRegion { x, y, w, h, rgba });
+        a.regions.push(AtlasRegion { level, x, y, w, h, rgba });
     }
 
     fn queue_pass(&mut self, params: PassParams, draws: &[u32]) {
@@ -996,7 +1118,10 @@ impl Inner {
         for p in pending {
             need += align16(p.data.bytes.len() as u64);
         }
-        let atlas_full = self.atlas.as_ref().and_then(|a| a.full.as_ref()).map_or(0, |f| align16(f.len() as u64));
+        let atlas_full = self
+            .atlas
+            .as_ref()
+            .map_or(0, |a| a.full.iter().chain(a.full_mips.iter().flatten()).map(|f| align16(f.len() as u64)).sum());
         let atlas_regions: u64 = self.atlas.as_ref().map_or(0, |a| a.regions.iter().map(|r| align16(r.rgba.len() as u64)).sum());
         let light_dirty = self.light_uploaded != Some(self.light_pixels);
         let index_grow = self.max_quads > self.index_quads;
@@ -1039,7 +1164,7 @@ impl Inner {
         let staging_buffer = self.slots[slot].staging.as_ref().map_or(vk::Buffer::null(), |b| b.buffer);
         let mut cursor: u64 = 0;
         let mut copies: HashMap<vk::Buffer, Vec<vk::BufferCopy>> = HashMap::new();
-        let mut image_copies: Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool)> = Vec::new();
+        let mut image_copies: Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool, u32)> = Vec::new();
         {
             let Some(stage) = self.slots[slot].staging.as_mut() else { return Ok(()) };
             let mapped = stage.mapped().ok_or(VkError::Missing("a mapped staging buffer"))?;
@@ -1057,13 +1182,16 @@ impl Inner {
             }
             if let Some(a) = self.atlas.as_mut() {
                 let mut regs = Vec::new();
-                if let Some(full) = a.full.take() {
+                let layers = |level: u32| vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level).layer_count(1);
+                // (the base level whole, then the levels whole: a new image gets all of them in its first upload)
+                let wholes = a.full.take().into_iter().map(|f| (0u32, f)).chain(a.full_mips.iter_mut().enumerate().filter_map(|(i, f)| f.take().map(|f| (i as u32 + 1, f))));
+                for (level, full) in wholes {
                     mapped[cursor as usize..cursor as usize + full.len()].copy_from_slice(&full);
                     regs.push(
                         vk::BufferImageCopy::default()
                             .buffer_offset(cursor)
-                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
-                            .image_extent(vk::Extent3D { width: a.extent.0, height: a.extent.1, depth: 1 }),
+                            .image_subresource(layers(level))
+                            .image_extent(vk::Extent3D { width: (a.extent.0 >> level).max(1), height: (a.extent.1 >> level).max(1), depth: 1 }),
                     );
                     cursor += align16(full.len() as u64);
                 }
@@ -1072,14 +1200,14 @@ impl Inner {
                     regs.push(
                         vk::BufferImageCopy::default()
                             .buffer_offset(cursor)
-                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                            .image_subresource(layers(r.level))
                             .image_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
                             .image_extent(vk::Extent3D { width: r.w, height: r.h, depth: 1 }),
                     );
                     cursor += align16(r.rgba.len() as u64);
                 }
                 if !regs.is_empty() {
-                    image_copies.push((a.target.image, regs, a.ready));
+                    image_copies.push((a.target.image, regs, a.ready, a.mips + 1));
                     a.ready = true;
                 }
             }
@@ -1092,6 +1220,7 @@ impl Inner {
                         .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                         .image_extent(vk::Extent3D { width: 16, height: 16, depth: 1 })],
                     self.light_ready,
+                    1,
                 ));
                 cursor += 1024;
                 self.light_uploaded = Some(self.light_pixels);
@@ -1126,15 +1255,15 @@ impl Inner {
         // images: into TRANSFER_DST, copy, into SHADER_READ_ONLY
         let mut to_dst = Vec::new();
         let mut to_read = Vec::new();
-        for (image, _, ready) in &image_copies {
+        for (image, _, ready, levels) in &image_copies {
             let (old, src_access) = if *ready { (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::empty()) } else { (vk::ImageLayout::UNDEFINED, vk::AccessFlags::empty()) };
-            to_dst.push(gpu::image_barrier(*image, old, vk::ImageLayout::TRANSFER_DST_OPTIMAL, src_access, vk::AccessFlags::TRANSFER_WRITE));
-            to_read.push(gpu::image_barrier(*image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ));
+            to_dst.push(gpu::image_barrier(*image, old, vk::ImageLayout::TRANSFER_DST_OPTIMAL, src_access, vk::AccessFlags::TRANSFER_WRITE, *levels));
+            to_read.push(gpu::image_barrier(*image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ, *levels));
         }
         if !to_dst.is_empty() {
             unsafe {
                 d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &to_dst);
-                for (image, regions, _) in &image_copies {
+                for (image, regions, _, _) in &image_copies {
                     d.cmd_copy_buffer_to_image(cmd, staging_buffer, *image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, regions);
                 }
                 d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER, vk::DependencyFlags::empty(), &[], &[], &to_read);
@@ -1475,9 +1604,14 @@ impl Inner {
         {
             let Some(u) = self.slots[target.slot].uniforms.as_mut() else { return Ok(()) };
             let mapped = u.mapped().ok_or(VkError::Missing("a mapped uniform buffer"))?;
+            // the atlas' mip lanes (F5): the tile edge and the levels the image has (0 = a plain atlas: the shader reads level 0 as before)
+            let no_tiles = pass::AtlasTiles::default();
+            let (mip_tiles, mip_levels) = self.atlas.as_ref().filter(|a| a.mips > 0).map_or((&no_tiles, 0), |a| (&a.tiles, a.mips + 1));
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
-                mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&pass::uniform_bytes(&p.params));
+                let mut block = pass::uniform_bytes(&p.params);
+                pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
+                mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
         }
@@ -1809,6 +1943,30 @@ impl WorldPass for Terrain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_anisotropic_on_request() {
+        use super::mipped_atlas_sampler;
+        use ash::vk;
+        let on = mipped_atlas_sampler(8.0);
+        assert_eq!((on.mag_filter, on.min_filter, on.mipmap_mode), (vk::Filter::NEAREST, vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR));
+        assert_eq!((on.anisotropy_enable, on.max_anisotropy), (vk::TRUE, 8.0));
+        assert_eq!((on.min_lod, on.max_lod), (0.0, vk::LOD_CLAMP_NONE));
+        assert_eq!((on.address_mode_u, on.address_mode_v), (vk::SamplerAddressMode::REPEAT, vk::SamplerAddressMode::REPEAT));
+        let off = mipped_atlas_sampler(1.0);
+        assert_eq!((off.anisotropy_enable, off.max_anisotropy), (vk::FALSE, 1.0));
+    }
+
+    #[test]
+    fn the_sampler_anisotropy_is_the_request_capped_by_the_device() {
+        use super::sampler_anisotropy;
+        assert_eq!(sampler_anisotropy(16, 16.0), 16.0);
+        assert_eq!(sampler_anisotropy(16, 8.0), 8.0, "a device that allows less");
+        assert_eq!(sampler_anisotropy(4, 16.0), 4.0);
+        assert_eq!((sampler_anisotropy(0, 16.0), sampler_anisotropy(1, 16.0)), (1.0, 1.0), "off");
+        assert_eq!(sampler_anisotropy(16, 1.0), 1.0, "no anisotropic filtering on the device");
+        assert_eq!(sampler_anisotropy(16, 0.0), 1.0, "a limit that is not a limit");
+    }
+
     use super::*;
 
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.

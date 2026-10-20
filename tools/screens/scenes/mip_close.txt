@@ -1,0 +1,17 @@
+# F5: leaves up close (cut-outs stay crisp with mip levels on): a Rust-only scene over the saved world of `explore`, looking down at the oak
+# leaves and vines of a tree a few blocks away (the camera of `mip_far`, turned to the foreground).
+golden=explore
+rustonly=1
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=30
+pitch=34
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

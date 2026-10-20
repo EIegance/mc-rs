@@ -25,10 +25,12 @@ struct Pass {
     fog_color: vec4<f32>,
     // start, end, density, mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: the amount at dist / end from `curve`)
     fog: vec4<f32>,
-    // alpha reference, radial fog
+    // alpha reference, radial fog, the atlas' tile edge in texels (0 = no clamp), the atlas image's mip levels (0 = level 0 only, as vanilla)
     misc: vec4<f32>,
     // the custom fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4
     curve: array<vec4<f32>, 8>,
+    // the atlas' sprites bigger than its tile: x, y, edge in texels (edge 0 = unused), see atlas_color
+    big: array<vec4<f32>, 8>,
 }
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -97,9 +99,43 @@ fn fog_curve_amount(x: f32) -> f32 {
     return y;
 }
 
+// The atlas colour. Without mip levels (`misc.w` = 0, the default and vanilla) it is level 0 under the nearest sampler, as always. With them
+// (F5, `mipmap_levels`) the sampler picks the level from the screen-space gradient of the uv, and the lookup is first moved into its tile far
+// enough that the filter's footprint at the level in use (a texel of level l is 2^l atlas texels) never reads the neighbouring tile: at the
+// tile's edge the colour is the edge texel's own, as if the tile were padded by replication. The tiles are a grid of `misc.z` texels from the
+// atlas' origin, except the few bigger sprites the uniform lists. The gradients are those of the unclamped uv.
+fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
+    let levels = pass_u.misc.w;
+    if levels < 0.5 {
+        return textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
+    }
+    let gx = dpdx(uv);
+    let gy = dpdy(uv);
+    var at = uv;
+    let tile = pass_u.misc.z;
+    if tile > 0.5 {
+        let size = vec2<f32>(textureDimensions(atlas, 0));
+        let px = uv * size;
+        let rho = max(length(gx * size), length(gy * size));
+        let l = clamp(ceil(log2(max(rho, 1.0))), 0.0, levels - 1.0);
+        let m = 0.5 * exp2(l);
+        var origin = floor(px / tile) * tile;
+        var edge = tile;
+        for (var i = 0u; i < 8u; i = i + 1u) {
+            let b = pass_u.big[i];
+            if b.z > 0.5 && all(px >= b.xy) && all(px < b.xy + vec2<f32>(b.z)) {
+                origin = b.xy;
+                edge = b.z;
+            }
+        }
+        at = clamp(px, origin + vec2<f32>(m), origin + vec2<f32>(edge - m)) / size;
+    }
+    return textureSampleGrad(atlas, atlas_sampler, at, gx, gy);
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
+    let t = atlas_color(f.uv);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     var c = t * f.color * lm;
