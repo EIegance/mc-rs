@@ -1387,6 +1387,11 @@ impl World {
     pub fn minecart_item_use_on(&mut self, stack: &mut ItemStack, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if is_rail(id) {
+            // (the client's world adds no cart, the stack is used all the same)
+            if self.is_multiplayer {
+                stack.size -= 1;
+                return true;
+            }
             let variant = Self::minecart_item_variant(stack.id);
             // (x + 0.5F: a float)
             let m = MinecartEntity::new(variant, (x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64, self.entity_randoms);

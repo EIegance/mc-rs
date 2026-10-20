@@ -1,0 +1,13 @@
+# P8-7: F5, the view in front of the burning player (options.perspective 2): the flames on the camera's own player
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+view=2
+fire=1

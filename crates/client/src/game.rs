@@ -2723,6 +2723,10 @@ impl Game {
                 if let Entity::Player(p) = &mut e {
                     // (`rideme=<N>`: it sits on that entity)
                     p.base.vehicle = self.scene_ride;
+                    // (`fire=1`: `setOnFireFor(100)`, the player burns: the flames of `Render.doRenderShadowAndFire`)
+                    if self.scene_hand.is_some_and(|h| h.fire) {
+                        p.base.on_fire_timer = 2000;
+                    }
                     // (`swing=<progress>`: the arm's swing, pinned as the last and the current value)
                     if let Some(h) = self.scene_hand {
                         (p.living.last_attack_animation_progress, p.living.attack_animation_progress) = (h.swing, h.swing);

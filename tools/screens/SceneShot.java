@@ -130,6 +130,8 @@ public final class SceneShot extends Minecraft {
     private final java.util.TreeMap<Integer, float[]> simLook = new java.util.TreeMap<Integer, float[]>();
     /** simuse=&lt;tick&gt;:&lt;0|1&gt;;... (P8-6): the use key (right mouse button) held from live tick N on. */
     private final java.util.TreeMap<Integer, Boolean> simUse = new java.util.TreeMap<Integer, Boolean>();
+    /** simwatch=&lt;x&gt;:&lt;y&gt;:&lt;z&gt;;... (P8-6b): more cells of the client world logged every live tick (id/metadata), besides the player's column. */
+    private final java.util.ArrayList<int[]> simWatch = new java.util.ArrayList<int[]>();
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -155,6 +157,12 @@ public final class SceneShot extends Minecraft {
                     String[] kv = e.trim().split(":", -1);
                     String[] a = kv[1].split(",");
                     simLook.put(Integer.parseInt(kv[0].trim()), new float[] {Float.parseFloat(a[0].trim()), Float.parseFloat(a[1].trim())});
+                }
+            }
+            for (String e : scene.getProperty("simwatch", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] a = e.trim().split(":");
+                    simWatch.add(new int[] {Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim())});
                 }
             }
             for (String e : scene.getProperty("simuse", "").split(";")) {
@@ -357,7 +365,22 @@ public final class SceneShot extends Minecraft {
             }
         }
         net.minecraft.item.ItemStack held = pl.inventory.getSelectedItem();
-        return b.append(" held=").append(held == null ? "-" : held.id + "x" + held.size).toString();
+        // (P8-8: the hand's drop (`ItemInHandRenderer.handHeight`, set to 0 by `onItemUsed` / `onBlockUsed`) and the arm's swing)
+        float handHeight = -1.0F;
+        try {
+            handHeight = Names.field(net.minecraft.client.render.ItemInHandRenderer.class, "handHeight").getFloat(this.gameRenderer.itemInHandRenderer);
+        } catch (Exception e) {
+            // (a scene whose hand is replaced)
+        }
+        b.append(" handh=").append(handHeight).append(" swing=").append(pl.attackAnimationProgress);
+        b.append(" held=").append(held == null ? "-" : held.id + "x" + held.size);
+        // (P8-6b: the held stack's damage and the watched cells)
+        b.append(" heldd=").append(held == null ? "-" : String.valueOf(held.getMetadata())).append(" watch=");
+        for (int[] c : simWatch) {
+            b.append(c[0]).append(':').append(c[1]).append(':').append(c[2]).append('=').append(this.world.getBlock(c[0], c[1], c[2])).append('/')
+                .append(this.world.getBlockMetadata(c[0], c[1], c[2])).append(',');
+        }
+        return b.toString();
     }
 
     private void pin() throws Exception {

@@ -178,6 +178,10 @@ impl World {
     /// (not in creative; the rocket's shared stack shows it). Always true on the server.
     #[allow(clippy::too_many_arguments)]
     pub fn firework_use_on(&mut self, p: &PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, fx: f32, fy: f32, fz: f32) -> bool {
+        // (`if (!world.isMultiplayer) {...return true} else return false`: the client's world makes no rocket)
+        if self.is_multiplayer {
+            return false;
+        }
         let rocket = FireworkEntity::new((x as f32 + fx) as f64, (y as f32 + fy) as f64, (z as f32 + fz) as f64, Some(stack), self.entity_randoms);
         let rid = self.add_entity_id(Entity::Firework(rocket));
         if !p.abilities.creative_mode {

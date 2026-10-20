@@ -918,12 +918,7 @@ impl World {
             && (self.get_block(x - 1, y, z) == id || self.get_block(x + 1, y, z) == id || self.get_block(x, y, z - 1) == id || self.get_block(x, y, z + 1) == id)
     }
 
-    /// `World.canPlace(block, x, y, z, false, face, entity, item)`.
-    fn can_place(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32, ignore: u64) -> bool {
-        self.can_place_among(block, x, y, z, face, ignore, &[])
-    }
-
-    /// `canPlace` with entities that are not in this world's table: `others` are the boxes of entities that block building (a client
+    /// `World.canPlace(block, x, y, z, false, face, entity, item)` with entities that are not in this world's table: `others` are the boxes of entities that block building (a client
     /// world keeps the server's entities and its own player elsewhere), each counted as `isUnobstructed` counts one in the world.
     #[allow(clippy::too_many_arguments)]
     fn can_place_among(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32, ignore: u64, others: &[crate::entity::Aabb]) -> bool {
@@ -1380,7 +1375,7 @@ impl World {
     /// `PlaceableItem.useOn`: the item's block (sugar cane, cake, string, repeater, comparator) next to the face; true even
     /// when it was not placed.
     #[allow(clippy::too_many_arguments)]
-    fn placeable_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, face_y: f32) -> bool {
+    fn placeable_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, face_y: f32, all: &[crate::entity::Aabb]) -> bool {
         let block = match stack.id {
             338 => 83,
             354 => 92,
@@ -1410,7 +1405,8 @@ impl World {
         if stack.size == 0 {
             return false;
         }
-        if self.can_place(block, x, y, z, face, u64::MAX) {
+        // (`canPlace(.., null, stack)`: no entity is ignored; a client world counts the ones outside its table as `all`)
+        if self.can_place_among(block, x, y, z, face, u64::MAX, all) {
             let b = crate::block::by_id(block).expect("registered");
             let meta = self.placement_metadata(block, x, y, z, face, face_y, 0);
             if self.set_block_with_metadata(x, y, z, block, meta, 3) {
@@ -1576,7 +1572,39 @@ impl World {
     /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
     #[allow(clippy::too_many_arguments)]
     pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32, face_x: f32, face_y: f32, face_z: f32) -> bool {
-        self.block_item_use_on_among(p, stack, x, y, z, face, face_x, face_y, face_z, &[], &[])
+        // (the player is out of the entity table while its packet is handled; `PlaceableItem` (cake, repeater, comparator, pot, cauldron,
+        // brewing stand), `SlabItem`'s merge and the snow layer's pass no entity to `isUnobstructed`, so the placer's own box counts there)
+        let own = [p.base.shape];
+        self.block_item_use_on_among(p, stack, x, y, z, face, face_x, face_y, face_z, &[], &own)
+    }
+
+    /// `ItemStack.useOn` of the held item on a client world (`ClientPlayerInteractionManager.useBlock` after the click went out): every item
+    /// `Item.useOn` is for, with `world.isMultiplayer` set (a sign, a bed, a spawn egg, a lead, a cart, a fire charge, a frame, a disc, an eye and bone
+    /// meal leave the work to the server; a hoe plays its sound; doors, seeds, redstone, flint and steel, skulls, reeds, cakes ... are placed as on the
+    /// server). `others`: the boxes of the entities except the player that block building, `all`: the same with the player's own,
+    /// `hanging`: the boxes of the hanging entities.
+    #[allow(clippy::too_many_arguments)]
+    pub fn client_item_use_on(
+        &mut self,
+        p: &mut PlayerEntity,
+        stack: &mut crate::item::ItemStack,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: i32,
+        cursor: (f32, f32, f32),
+        others: &[crate::entity::Aabb],
+        all: &[crate::entity::Aabb],
+        hanging: &[crate::entity::Aabb],
+    ) -> bool {
+        assert!(self.is_multiplayer, "a client's useOn is for a client world");
+        match stack.id {
+            323 => self.sign_item_use_on(p, stack, x, y, z, face).0,
+            355 => self.bed_item_use_on(p, stack, x, y, z, face),
+            2256..=2267 => self.music_disc_use_on(stack, x, y, z),
+            321 | 389 => self.decoration_item_use_on_among(p, stack, x, y, z, face, hanging),
+            _ => self.block_item_use_on_among(p, stack, x, y, z, face, cursor.0, cursor.1, cursor.2, others, all),
+        }
     }
 
     /// `block_item_use_on` on a client world (`ClientPlayerInteractionManager.useBlock` runs the held item's `useOn` on its own world after
@@ -1604,7 +1632,7 @@ impl World {
             385 => return self.fire_charge_use_on(p, stack, x, y, z, face),
             401 => return self.firework_use_on(p, stack, x, y, z, face_x, face_y, face_z),
             295 | 361 | 362 | 372 | 391 | 392 => return self.seeds_item_use_on(p, stack, x, y, z, face),
-            338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y),
+            338 | 354 | 287 | 356 | 404 | 379 | 380 | 390 => return self.placeable_item_use_on(p, stack, x, y, z, face, face_y, all),
             331 => return self.redstone_item_use_on(p, stack, x, y, z, face),
             351 => return self.dye_item_use_on(p, stack, x, y, z, face),
             259 => return self.flint_and_steel_use_on(p, stack, x, y, z, face),

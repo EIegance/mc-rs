@@ -18,6 +18,11 @@ impl World {
 
     /// `DecorationEntity.canSurvive()` for `h`, which is the world's entity `mover` (None: it is not in the world yet).
     pub(super) fn hanging_can_survive(&mut self, h: &HangingEntity, mover: Option<u64>) -> bool {
+        self.hanging_can_survive_among(h, mover, &[])
+    }
+
+    /// [`World::hanging_can_survive`] with the hanging entities (`others`: their boxes) that a client world keeps outside its own table.
+    pub(super) fn hanging_can_survive_among(&mut self, h: &HangingEntity, mover: Option<u64>, others: &[Aabb]) -> bool {
         // LeadKnotEntity.canSurvive: a fence (render type 11) on its block
         if matches!(h.kind, HangingKind::LeashKnot) {
             return matches!(self.get_block(h.block_x, h.block_y, h.block_z), 85 | 113);
@@ -61,7 +66,8 @@ impl World {
                 return false;
             }
         }
-        true
+        // (`getEntities(this, box)` of a client world: the hanging entities the server told about)
+        !others.iter().any(|o| o.intersects(&shape))
     }
 
     /// `DecorationEntity.tick()`: every 101st tick the entity checks that it still has its wall.
@@ -164,7 +170,14 @@ impl World {
 
     /// `DecorationItem.useOn(stack, player, world, x, y, z, face, ..)`: the entity is made first (a painting chooses its
     /// motive), then the player's right to build is asked, then it is added if it can survive.
-    pub fn decoration_item_use_on(&mut self, _p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+    pub fn decoration_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+        self.decoration_item_use_on_among(p, stack, x, y, z, face, &[])
+    }
+
+    /// [`World::decoration_item_use_on`] on a client world (`others`: the boxes of the hanging entities outside its table): the entity is
+    /// made and asked, and `if (!world.isMultiplayer) world.addEntity(..)` leaves it out; the stack is used all the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decoration_item_use_on_among(&mut self, _p: &mut PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32, others: &[Aabb]) -> bool {
         if face == 0 || face == 1 {
             return false;
         }
@@ -180,7 +193,7 @@ impl World {
             for m in 0..MOTIVES.len() {
                 h.kind = HangingKind::Painting { motive: Some(m) };
                 h.set_direction(dir);
-                if self.hanging_can_survive(&h, None) {
+                if self.hanging_can_survive_among(&h, None, others) {
                     fits.push(m);
                 }
             }
@@ -192,8 +205,10 @@ impl World {
         h.set_direction(dir);
         // canUseItemOn: the abilities allow building
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
-        if self.hanging_can_survive(&h, None) {
-            self.add_entity(Entity::Hanging(h));
+        if self.hanging_can_survive_among(&h, None, others) {
+            if !self.is_multiplayer {
+                self.add_entity(Entity::Hanging(h));
+            }
             stack.size -= 1;
         } else {
             // (constructed all the same: a network id and a Random seed were taken)
