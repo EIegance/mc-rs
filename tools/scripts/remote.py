@@ -60,6 +60,7 @@ ROOT = worktree.ROOT
 VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "34.125.74.146", "key": "~/.ssh/gcp_build"},
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key"},
+    "aws": {"user": "ubuntu", "host": "18.217.93.93", "key": "~/.ssh/mcrs-aws.pem"},
 }
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
