@@ -109,6 +109,8 @@ impl World {
                     b.base.removed = true;
                     return true;
                 }
+                // (NP4, unreachable: `check_block_collisions` pushes only Cactus, Portal and EndPortal and `move_tail_collide` Fire;
+                // `Fizz` is made by `mobs.rs` alone and the boat passes `fizz` on its own)
                 other => panic!("a boat meeting {other:?} is not ported"),
             }
         }
@@ -496,6 +498,8 @@ impl World {
             }
             Some(other) => {
                 self.entity_map.insert(rider, other);
+                // (NP4: every `startRiding` caller of vanilla is a `LivingEntity` - a player, `MinecartEntity.push`'s living pusher, the
+                // spider's skeleton - except a crafted `Riding` compound of a spawner or a chunk, which can put an item on a boat)
                 panic!("the fall of a rider that is not a living entity is not ported");
             }
             None => {}

@@ -669,6 +669,7 @@ impl Net {
                     self.send_player_menu(world, idx);
                 }
             } else if mc_core::world::mining::use_not_ported(id) {
+                // (NP4, unreachable: every item with a `startUsing` is handled above; tests/np4_unreachable.rs checks the registry)
                 panic!("using item {id} is not ported");
             }
             if food || id == 261 || sword || milk {
