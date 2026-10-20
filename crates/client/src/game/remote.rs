@@ -1816,6 +1816,11 @@ impl Game {
                 }
             }
             Event::OwnVelocity(vx, vy, vz) => {
+                // (P8-6b harness: the original logs a tick after its connection's packets, this body after the tick: the harness shows the
+                // velocity in the line before; see `parse_port` of `check_p8_6b_useon.py`)
+                if super::trace_p86() {
+                    eprintln!("[p86v] vx={vx:?} vy={vy:?} vz={vz:?}");
+                }
                 if let Some(b) = self.body.as_mut() {
                     apply_velocity_event(b, &Event::OwnVelocity(vx, vy, vz));
                 }

@@ -20,8 +20,6 @@ def case(floor=GRASS, extra=(), give="", yaw=0.0, pitch=90.0, clicks=(4,), watch
     return dict(floor=(floor, floor_meta), extra=list(extra), give=give, yaw=yaw, pitch=pitch, clicks=list(clicks), watch=list(watch), mode=mode, ticks=ticks, compare=compare, known=known, local=local, esc_after=esc_after)
 
 
-KNOWN_PLACE = "the Rust SERVER places it into the player's own cell (vanilla's server counts the player: canPlace(.., null, ..)); the client is right"
-KNOWN_FIRE = "a body standing in fire: vy differs by 2.5e-5 every tenth tick (unrelated to the prediction)"
 EAST = -90.0  # yaw: looking along +x
 FAR = 30.0  # pitch that hits the floor 2.8 blocks east of the player's middle (the cell x + 3), within the 4-block reach, and the floor under water not
 SIDE = 42.0  # pitch that hits the floor 1.8 blocks east of the player's middle (the cell x + 2)
@@ -38,16 +36,16 @@ CASES = {
     "wheat_wrongsoil": case(GRASS, [], "/give {n} 295 5"),
     "carrot_wrongsoil": case(GRASS, [], "/give {n} 391 5"),
     "redstone": case(STONE, [], "/give {n} 331 5", local=True),
-    "repeater": case(STONE, [], "/give {n} 356 3", yaw=40.0, known=KNOWN_PLACE, local=True),
-    "comparator": case(STONE, [], "/give {n} 404 3", yaw=200.0, known=KNOWN_PLACE, local=True),
-    "cake": case(STONE, [], "/give {n} 354 1", known=KNOWN_PLACE, local=True),
+    "repeater": case(STONE, [], "/give {n} 356 3", yaw=40.0, local=True),
+    "comparator": case(STONE, [], "/give {n} 404 3", yaw=200.0, local=True),
+    "cake": case(STONE, [], "/give {n} 354 1", local=True),
     "reeds": case(SAND, [(1, 3, 0, WATER, 0)], "/give {n} 338 5", local=True),
     "reeds_dry": case(GRASS, [], "/give {n} 338 5"),
     "string": case(STONE, [], "/give {n} 287 5", local=True),
-    "flowerpot": case(STONE, [], "/give {n} 390 3", known=KNOWN_PLACE, local=True),
-    "cauldron": case(STONE, [], "/give {n} 380 3", known=KNOWN_PLACE, local=True),
-    "brewingstand": case(STONE, [], "/give {n} 379 3", known=KNOWN_PLACE, local=True),
-    "flint": case(STONE, [], "/give {n} 259 1", known=KNOWN_FIRE, local=True),
+    "flowerpot": case(STONE, [], "/give {n} 390 3", local=True),
+    "cauldron": case(STONE, [], "/give {n} 380 3", local=True),
+    "brewingstand": case(STONE, [], "/give {n} 379 3", local=True),
+    "flint": case(STONE, [], "/give {n} 259 1", local=True),
     "flint_creative": case(STONE, [], "/give {n} 259 1", mode="c", local=True),
     "skull": case(STONE, [], "/give {n} 397 2 0", yaw=100.0, local=True),
     "cocoa": case(GRASS, [(1, 4, 0, LOG, 3), (1, 5, 0, LOG, 3)], "/give {n} 351 3 3", yaw=EAST, pitch=0.0, local=True),
@@ -62,7 +60,7 @@ CASES = {
     "lead": case(STONE, [(1, 4, 0, FENCE, 0), (1, 5, 0, FENCE, 0)], "/give {n} 420 2", yaw=EAST, pitch=0.0),
     "bed": case(STONE, [], "/give {n} 355 1"),
     "egg": case(STONE, [], "/give {n} 383 2 90"),
-    "firecharge": case(STONE, [], "/give {n} 385 3", known=KNOWN_FIRE),
+    "firecharge": case(STONE, [], "/give {n} 385 3"),
     "eye": case(STONE, [(1, 4, 0, FRAME, 0)], "/give {n} 381 3", yaw=EAST, pitch=39.0),
     "disc": case(STONE, [(1, 4, 0, JUKEBOX, 0)], "/give {n} 2256 1", yaw=EAST, pitch=32.0),
     # (the grass the server spreads is random: the column is not compared)
