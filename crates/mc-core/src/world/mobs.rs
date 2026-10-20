@@ -1061,7 +1061,9 @@ impl World {
     /// (`Entity.push`: apart by 0.05 over the larger axis distance, both ways).
     pub(super) fn push_away_colliding(&mut self, e: &mut EntityBase, l: &mut LivingBase) {
         let g = 0.2f32 as f64;
-        for id in self.entities_in_box(Some(e.id), &e.shape.grown(g, 0.0, g)) {
+        // (`is_pushable`: a mob, a player, a minecart or a boat)
+        let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
+        for id in self.entities_in_box_of(Some(e.id), &e.shape.grown(g, 0.0, g), pushable) {
             let Some(other) = self.entity_map.get_mut(&id) else { continue };
             if !other.is_pushable() {
                 continue;
@@ -3420,7 +3422,7 @@ impl World {
         let b = e.shape.grown(8.0, 8.0, 8.0);
         let mut best = f64::MAX;
         let mut found = None;
-        for id in self.entities_in_box(Some(e.id), &b) {
+        for id in self.entities_in_box_of(Some(e.id), &b, section_class::MOB) {
             let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
             if o.kind != kind {
                 continue;
@@ -3584,7 +3586,7 @@ impl World {
                 let b = e.shape.grown(8.0, 4.0, 8.0);
                 let mut best = f64::MAX;
                 let mut found = None;
-                for id in self.entities_in_box(Some(e.id), &b) {
+                for id in self.entities_in_box_of(Some(e.id), &b, section_class::MOB) {
                     let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
                     if o.kind != ax.kind || o.age < 0 {
                         continue;

@@ -190,7 +190,7 @@ impl World {
             return;
         }
         let b = e.shape.grown(1.0, 0.0, 1.0);
-        for id in self.entities_in_box(None, &b) {
+        for id in self.entities_in_box_of(None, &b, section_class::ITEM) {
             let (nid, stack) = match self.entity_map.get(&id) {
                 Some(Entity::Item(it)) if !it.base.removed => (it.base.network_id, it.stack.clone()),
                 _ => continue,
