@@ -1,0 +1,7 @@
+label after
+exe U:/mcwt/p8/mc-client-after.exe
+render_distance 24 speed 1.5 fly 900 gpu_cull off check 1
+run 81 s
+terrain-check violations 0
+validation ('0', '0') sync hazards 0
+shots ['shot-1100.png', 'shot-1171.png', 'shot-1242.png', 'shot-1313.png', 'shot-1384.png', 'shot-1455.png']

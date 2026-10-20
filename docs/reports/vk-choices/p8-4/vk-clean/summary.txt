@@ -1,0 +1,7 @@
+label vk-clean
+exe U:/mcwt/p8/mc-client-after.exe
+render_distance 0 speed 1.5 fly 900 gpu_cull off check 0
+run 80 s
+terrain-check violations 0
+validation n/a sync hazards 0
+shots ['shot-1100.png', 'shot-1171.png', 'shot-1242.png', 'shot-1313.png', 'shot-1384.png', 'shot-1455.png']

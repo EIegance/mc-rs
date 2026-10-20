@@ -33,6 +33,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, LAYERS};
+use super::check;
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
@@ -204,6 +205,16 @@ struct Scratch {
     room: Vec<u32>,
 }
 
+/// The self-check's state (`MC_VK_TERRAIN_CHECK=N`, `Terrain::set_self_check`).
+struct CheckState {
+    /// Every this many frames the arenas are copied back and compared.
+    every: u64,
+    /// The mesh each live (table slot, layer) was uploaded for.
+    data: HashMap<(u32, usize), Arc<CompactLayer>>,
+    jobs: VecDeque<check::Job>,
+    log: check::Log,
+}
+
 struct Pending {
     slot: u32,
     layer: usize,
@@ -297,6 +308,10 @@ struct Inner {
     transferred: bool,
     /// `record_transfers` is running: what it retires is still read by the frame being recorded (see `retire`).
     recording: bool,
+    /// A frame is in progress (`begin_frame` called, `end_frame` not yet): what is freed now may be read by it (see `retire_tag`).
+    in_frame: bool,
+    /// The self-check (`check`), when on.
+    check: Option<CheckState>,
     opts: DrawOptions,
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
@@ -323,9 +338,11 @@ fn release_threshold(submitted: u64, frames_in_flight: usize) -> u64 {
 }
 
 /// The tag of a free made when `submitted` frames were submitted: the frames up to that one may still read the thing, and when it is made
-/// while the next frame is being recorded (`recording`) that frame reads it too.
-fn retire_tag(submitted: u64, recording: bool) -> u64 {
-    submitted + u64::from(recording)
+/// while the next frame is in progress (`in_frame`: between its `begin_frame` and `end_frame`, which is when the game thread uploads and removes
+/// sections, and the frame may already have recorded draws of what is freed now) that frame reads it too. P8-4: the frees of the game thread used
+/// the tag of the frames submitted, so a table slot or a range freed after the frame's draws were recorded came back one frame too early.
+fn retire_tag(submitted: u64, in_frame: bool) -> u64 {
+    submitted + u64::from(in_frame)
 }
 
 /// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only.
@@ -451,6 +468,51 @@ impl Terrain {
     pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
         self.lock().book.slot_of(key)
     }
+
+    /// Turns the self-check (`check`) on for every `every`th frame (0: off); `MC_VK_TERRAIN_CHECK=N` does the same at the start. Sections made
+    /// before it was turned on are not compared (their meshes were not kept).
+    pub fn set_self_check(&self, every: u32) {
+        let mut g = self.lock();
+        g.check = (every > 0).then(|| CheckState { every: u64::from(every), data: HashMap::new(), jobs: VecDeque::new(), log: check::Log::default() });
+    }
+
+    /// Tests of the self-check itself: from now on the check expects `mesh` in the range of layer `layer` of the section under `key` (the mesh it
+    /// was uploaded with is forgotten), so a mesh that is not what the arena holds must be reported. False: no such section or no check.
+    #[doc(hidden)]
+    pub fn check_expect(&self, key: SectionKey, layer: usize, mesh: Arc<CompactLayer>) -> bool {
+        let mut g = self.lock();
+        let Some(slot) = g.book.slot_of(key) else { return false };
+        match g.check.as_mut() {
+            Some(c) => c.data.insert((slot, layer), mesh).is_some(),
+            None => false,
+        }
+    }
+
+    /// The layers uploaded and not yet copied to the GPU (tests).
+    #[doc(hidden)]
+    pub fn pending_uploads(&self) -> usize {
+        self.lock().pending.len()
+    }
+
+    /// The violations the self-check has found so far.
+    pub fn check_violations(&self) -> u64 {
+        self.lock().check.as_ref().map_or(0, |c| c.log.violations)
+    }
+
+    /// The first violations' texts.
+    pub fn check_messages(&self) -> Vec<String> {
+        self.lock().check.as_ref().map(|c| c.log.lines.clone()).unwrap_or_default()
+    }
+
+    /// Waits for the device to be idle and compares every arena copy still outstanding (the self-check's last word; tests).
+    pub fn check_flush(&self) {
+        let mut g = self.lock();
+        let dev = g.dev.clone();
+        unsafe {
+            let _ = dev.raw().device_wait_idle();
+        }
+        g.check_verify(None);
+    }
 }
 
 impl Inner {
@@ -497,6 +559,8 @@ impl Inner {
             drawn: 0,
             transferred: false,
             recording: false,
+            in_frame: false,
+            check: None,
             opts: DrawOptions::from_env(),
             scratch: Scratch::default(),
             log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
@@ -517,6 +581,10 @@ impl Inner {
         };
         // (on an error from here `Drop` destroys what exists)
         me.init_objects()?;
+        if let Some(n) = std::env::var("MC_VK_TERRAIN_CHECK").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0) {
+            eprintln!("[terrain-check] on: every {n}th frame");
+            me.check = Some(CheckState { every: n, data: HashMap::new(), jobs: VecDeque::new(), log: check::Log::default() });
+        }
         Ok(me)
     }
 
@@ -565,8 +633,9 @@ impl Inner {
         Ok(())
     }
 
+    /// The tag of a free made now (see `retire_tag`).
     fn tag(&self) -> u64 {
-        self.submitted
+        retire_tag(self.submitted, self.in_frame || self.recording)
     }
 
     fn stats(&self) -> TerrainStats {
@@ -588,7 +657,7 @@ impl Inner {
     fn retire(&mut self, r: Retired) {
         // (a buffer retired while the frame is being recorded is read by that frame too, the one after the `submitted` ones: it goes when
         // that frame is done, one later than a free made between two frames)
-        let tag = retire_tag(self.tag(), self.recording);
+        let tag = self.tag();
         self.retired.push_back((tag, r));
     }
 
@@ -664,6 +733,10 @@ impl Inner {
     fn upload_section(&mut self, key: SectionKey, lod: u8, layers: [Option<Arc<CompactLayer>>; LAYERS]) -> [u32; LAYERS] {
         let layers = layers.map(|l| l.filter(|l| !l.is_empty()));
         let tag = self.tag();
+        // (what the section's earlier upload still had to copy is not wanted any more, and its slot may be given to another section: P8-4)
+        if let Some(old) = self.book.slot_of(key) {
+            self.pending.retain(|p| p.slot != old);
+        }
         if layers.iter().all(Option::is_none) {
             if let Some(s) = self.book.slot_of(key) {
                 self.book.remove(s, tag);
@@ -680,6 +753,12 @@ impl Inner {
         self.write_cull_entry(ins.slot, ins.region_slot);
         let mut handles = [0; LAYERS];
         for (l, data) in layers.into_iter().enumerate() {
+            if let Some(ck) = self.check.as_mut() {
+                match data.as_ref() {
+                    Some(d) => ck.data.insert((ins.slot, l), d.clone()),
+                    None => ck.data.remove(&(ins.slot, l)),
+                };
+            }
             let Some(data) = data else { continue };
             let place = self.book.section(ins.slot).and_then(|r| r.places[l]).expect("an inserted layer has a place");
             self.max_quads = self.max_quads.max(data.quads);
@@ -696,6 +775,7 @@ impl Inner {
             return;
         }
         let tag = self.tag();
+        self.pending.retain(|p| p.slot != slot);
         self.book.remove(slot, tag);
     }
 
@@ -760,8 +840,10 @@ impl Inner {
 
     fn begin_frame(&mut self, submitted: u64, frames_in_flight: usize) {
         self.submitted = submitted;
+        self.in_frame = true;
         self.frames_in_flight = frames_in_flight.max(1);
         let threshold = release_threshold(submitted, self.frames_in_flight);
+        self.check_verify(Some(threshold));
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
                 if let Some(p) = self.phys.remove(&(region, l)) {
@@ -798,6 +880,7 @@ impl Inner {
         self.drawn = 0;
         self.transferred = false;
         self.submitted += 1;
+        self.in_frame = false;
     }
 
     /// One pass inside the emulator's frame: the transfers once per frame, then the passes queued since the last call.
@@ -831,12 +914,13 @@ impl Inner {
     }
 
     /// The physical arena of (region, layer), made or grown to the logical capacity. A growth copies the old contents (recorded in `cmd`).
-    fn ensure_phys(&mut self, cmd: vk::CommandBuffer, region: RegionKey, layer: usize) -> Result<(), VkError> {
-        let Some(r) = self.book.region(region) else { return Ok(()) };
+    /// Returns whether the contents of an older buffer were copied into a new one (the copy is a transfer write the frame's uploads must wait for).
+    fn ensure_phys(&mut self, cmd: vk::CommandBuffer, region: RegionKey, layer: usize) -> Result<bool, VkError> {
+        let Some(r) = self.book.region(region) else { return Ok(false) };
         let want = r.arenas[layer].capacity();
         let have = self.phys.get(&(region, layer)).map_or(0, |p| p.capacity);
         if have >= want {
-            return Ok(());
+            return Ok(false);
         }
         let buf = Buf::new(
             &self.dev,
@@ -846,13 +930,15 @@ impl Inner {
             MemoryLocation::GpuOnly,
         )?;
         let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want });
+        let mut copied = false;
         if let Some(old) = old {
             let copy = vk::BufferCopy::default().size(u64::from(old.capacity) * VERTEX_SIZE as u64);
             let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
             unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
             self.retire(Retired::Buf(old.buf));
+            copied = true;
         }
-        Ok(())
+        Ok(copied)
     }
 
     fn ensure_slot_staging(&mut self, slot: usize, bytes: u64) -> Result<(), VkError> {
@@ -886,17 +972,28 @@ impl Inner {
 
     fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.ensure_slot(slot)?;
-        let dev = self.dev.clone();
-        let d = dev.raw();
-
         // what is still alive of the pending uploads
         let book = &self.book;
         self.pending.retain(|p| book.section(p.slot).and_then(|r| r.places[p.layer]).is_some_and(|pl| pl.first == p.first));
         let pending = std::mem::take(&mut self.pending);
+        let r = self.record_transfers_of(cmd, slot, &pending);
+        if r.is_err() {
+            // (P8-4: a buffer that could not be made must not lose the uploads of the frame: they are recorded again next frame, the sections' ranges
+            // are reserved and would otherwise stay empty until the section is made again)
+            self.pending = pending;
+        } else {
+            self.check_snapshot(cmd);
+        }
+        r
+    }
+
+    fn record_transfers_of(&mut self, cmd: vk::CommandBuffer, slot: usize, pending: &[Pending]) -> Result<(), VkError> {
+        let dev = self.dev.clone();
+        let d = dev.raw();
 
         // sizes
         let mut need: u64 = 0;
-        for p in &pending {
+        for p in pending {
             need += align16(p.data.bytes.len() as u64);
         }
         let atlas_full = self.atlas.as_ref().and_then(|a| a.full.as_ref()).map_or(0, |f| align16(f.len() as u64));
@@ -926,8 +1023,16 @@ impl Inner {
                 &[],
             );
         }
+        let mut grown = false;
         for (region, layer) in keys {
-            self.ensure_phys(cmd, region, layer)?;
+            grown |= self.ensure_phys(cmd, region, layer)?;
+        }
+        if grown {
+            // P8-4: the growth copy writes the whole old range of the new buffer, which the uploads below overwrite in part (a section made
+            // in this frame can sit anywhere in the old capacity): without this barrier the two transfer writes are unordered, and on a GPU
+            // that overlaps them the old (empty or stale) bytes can land over the new section: stretched triangles, missing faces
+            let mem = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+            unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
         }
 
         // fill the staging buffer and record the copies
@@ -938,7 +1043,7 @@ impl Inner {
         {
             let Some(stage) = self.slots[slot].staging.as_mut() else { return Ok(()) };
             let mapped = stage.mapped().ok_or(VkError::Missing("a mapped staging buffer"))?;
-            for p in &pending {
+            for p in pending {
                 let Some(rec) = self.book.section(p.slot) else { continue };
                 let Some(arena) = self.phys.get(&(rec.region, p.layer)) else { continue };
                 let n = p.data.bytes.len() as u64;
@@ -1043,6 +1148,123 @@ impl Inner {
         self.stats.total_uploaded_bytes += staged;
         self.write_descriptors(slot);
         Ok(())
+    }
+
+    // ---- the self-check (`check`)
+
+    /// At the end of a frame's transfers (the pending uploads are all in the arenas now): the CPU-side checks, and the copies of the arenas that
+    /// are read back once the frame is done.
+    fn check_snapshot(&mut self, cmd: vk::CommandBuffer) {
+        let Some(every) = self.check.as_ref().map(|c| c.every) else { return };
+        if !(self.submitted + 1).is_multiple_of(every) {
+            return;
+        }
+        let mut found: Vec<String> = Vec::new();
+        let mut expect: Vec<check::Expect> = Vec::new();
+        // the live ranges of each arena
+        let mut ranges: HashMap<(RegionKey, usize), check::Ranges> = HashMap::new();
+        let live: Vec<(u32, super::book::SectionRec)> = self.book.live_sections().map(|(s, r)| (s, r.clone())).collect();
+        let mut entry = [0u8; TABLE_ENTRY_SIZE];
+        for (slot, rec) in &live {
+            let at = *slot as usize * TABLE_ENTRY_SIZE;
+            match self.table.mapped().and_then(|m| m.get(at..at + TABLE_ENTRY_SIZE)) {
+                Some(e) => entry.copy_from_slice(e),
+                None => found.push(format!("{:?}: slot {slot} is outside the section table ({} entries)", rec.key, self.table_entries)),
+            }
+            if !check::entry_matches(&entry, rec.key, rec.lod) {
+                found.push(format!("{:?}: the table entry of slot {slot} does not hold the section's origin / lod: {entry:?}", rec.key));
+            }
+            for (l, place) in rec.places.iter().enumerate() {
+                let Some(p) = place else { continue };
+                let region_cap = self.book.region(rec.region).map_or(0, |r| r.arenas[l].capacity());
+                let phys_cap = self.phys.get(&(rec.region, l)).map_or(0, |a| a.capacity);
+                if u64::from(p.first) + u64::from(p.count) > u64::from(region_cap.min(phys_cap)) {
+                    found.push(format!("{:?} layer {l}: range {}+{} is outside its arena (logical {region_cap}, buffer {phys_cap})", rec.key, p.first, p.count));
+                    continue;
+                }
+                ranges.entry((rec.region, l)).or_default().push((p.first, p.count, rec.key));
+                let Some(data) = self.check.as_ref().and_then(|c| c.data.get(&(*slot, l))).cloned() else { continue };
+                if data.vertex_count() != p.count || data.bytes.len() != p.count as usize * VERTEX_SIZE {
+                    found.push(format!("{:?} layer {l}: the range holds {} vertices but the mesh has {} ({} bytes)", rec.key, p.count, data.vertex_count(), data.bytes.len()));
+                    continue;
+                }
+                expect.push(check::Expect { key: rec.key, layer: l, region: rec.region, first: p.first, data });
+            }
+        }
+        for ((region, l), list) in ranges.iter_mut() {
+            for (a, b) in check::overlapping(list) {
+                found.push(format!("region {region:?} layer {l}: the ranges of {a:?} and {b:?} overlap"));
+            }
+        }
+        if let Some(ck) = self.check.as_mut() {
+            for f in found {
+                ck.log.report(None, f);
+            }
+            // (what is gone from the table is gone from the meshes)
+            let live_slots: std::collections::HashSet<u32> = live.iter().map(|(s, _)| *s).collect();
+            ck.data.retain(|(s, _), _| live_slots.contains(s));
+        }
+        if expect.is_empty() {
+            return;
+        }
+        // the arenas with something to compare, copied behind the uploads
+        let mut arenas: Vec<(RegionKey, usize)> = expect.iter().map(|e| (e.region, e.layer)).collect();
+        arenas.sort_unstable();
+        arenas.dedup();
+        let mut at: Vec<((RegionKey, usize), u64)> = Vec::new();
+        let mut total = 0u64;
+        for k in &arenas {
+            if let Some(a) = self.phys.get(k) {
+                at.push((*k, total));
+                total += u64::from(a.capacity) * VERTEX_SIZE as u64;
+            }
+        }
+        let buf = match Buf::new(&self.dev, "terrain check readback", total, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[terrain-check] no readback buffer for {total} bytes: {e}");
+                return;
+            }
+        };
+        let d = self.dev.raw();
+        let mem = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
+        for (k, off) in &at {
+            if let Some(a) = self.phys.get(k) {
+                let copy = vk::BufferCopy::default().dst_offset(*off).size(u64::from(a.capacity) * VERTEX_SIZE as u64);
+                unsafe { d.cmd_copy_buffer(cmd, a.buf.buffer, buf.buffer, &[copy]) };
+            }
+        }
+        // the host reads it after the frame's fence
+        let host = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[host], &[], &[]) };
+        if let Some(ck) = self.check.as_mut() {
+            ck.jobs.push_back(check::Job { frame: self.submitted + 1, buf, arenas: at, expect });
+        }
+    }
+
+    /// Compares the arena copies of the frames that are done (`done`: the last complete frame; None: all of them, the device is idle).
+    fn check_verify(&mut self, done: Option<u64>) {
+        let dev = self.dev.clone();
+        let Some(ck) = self.check.as_mut() else { return };
+        while ck.jobs.front().is_some_and(|j| done.is_none_or(|d| j.frame <= d)) {
+            let Some(mut job) = ck.jobs.pop_front() else { break };
+            job.buf.invalidate(&dev);
+            let starts: HashMap<(RegionKey, usize), u64> = job.arenas.iter().copied().collect();
+            if let Some(bytes) = job.buf.mapped() {
+                for e in &job.expect {
+                    let Some(&start) = starts.get(&(e.region, e.layer)) else { continue };
+                    let arena = &bytes[start as usize..];
+                    if let Some(v) = check::first_difference(arena, e.first, &e.data.bytes) {
+                        ck.log.report(
+                            Some(job.frame),
+                            format!("{:?} layer {} (region {:?}, range {}+{}): vertex {v} of the range differs from the mesh that was uploaded", e.key, e.layer, e.region, e.first, e.data.vertex_count()),
+                        );
+                    }
+                }
+            }
+            job.buf.destroy(&dev);
+        }
     }
 
     fn write_descriptors(&mut self, slot: usize) {
@@ -1504,6 +1726,11 @@ impl Drop for Inner {
         let dev = self.dev.clone();
         unsafe {
             let _ = dev.raw().device_wait_idle();
+        }
+        if let Some(ck) = self.check.as_mut() {
+            for mut j in ck.jobs.drain(..) {
+                j.buf.destroy(&dev);
+            }
         }
         for (_, mut p) in self.phys.drain() {
             p.buf.destroy(&dev);
