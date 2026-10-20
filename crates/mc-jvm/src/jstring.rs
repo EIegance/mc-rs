@@ -3,8 +3,19 @@
 
 use std::fmt;
 
-#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JString(pub Vec<u16>);
+
+impl Clone for JString {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// Reuses the buffer (`Entity::clone_from`: the entity tick's scratch copy).
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
 
 impl JString {
     pub fn new() -> Self {

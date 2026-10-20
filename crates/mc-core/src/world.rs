@@ -454,6 +454,8 @@ pub struct World {
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
     pub has_vehicles: bool,
+    /// The entities `tick_entity_with` has replaced in `entity_map`, kept as the next ticks' working copies (their buffers are reused).
+    entity_scratch: Vec<crate::entity::Entity>,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
     /// A log of the positions whose block or metadata changed, kept only while `track_dirty` is set (the client uses
@@ -864,6 +866,7 @@ impl World {
             map_count: None,
             idle_timeout: 0,
             has_vehicles: false,
+            entity_scratch: Vec::new(),
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,
