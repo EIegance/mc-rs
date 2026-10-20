@@ -451,6 +451,10 @@ pub fn compare_enbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world:
     if !records.has_op(op) {
         return;
     }
+    // (a scenario that switches the hash on and off marks the ticks without it: `enbtoff i:tick`, T10d)
+    if records.at_tick(t).any(|r| r.op == "enbtoff" && r.v(0).i() == t) {
+        return;
+    }
     let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();
     let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
     for id in &world.entity_order {
@@ -506,6 +510,10 @@ pub fn pnbt_compound(world: &mc_core::world::World, p: &mc_core::entity::PlayerE
 pub fn compare_pnbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32, op: &str) {
     use mc_core::entity::Entity;
     if !records.has_op(op) {
+        return;
+    }
+    // (a scenario that switches the hash on and off marks the ticks without it: `enbtoff i:tick`, T10d)
+    if records.at_tick(t).any(|r| r.op == "enbtoff" && r.v(0).i() == t) {
         return;
     }
     let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();

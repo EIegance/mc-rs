@@ -446,9 +446,12 @@ impl World {
     /// [`touch_saved_tags`](Self::touch_saved_tags) for what the oracle probe's per-tick `Entity.writeNbt` of every
     /// entity but the players (`enbt`) leaves behind: the equipment of every mob and bat, the stack of every item entity.
     pub fn touch_listed_tags(&mut self) {
+        // (`EnbtProbe` zeroes the UUIDs in the compound it wrote, whose "tag" children are the live stacks' own tags: the
+        // modifiers of the stacks carry UUID 0 from then on)
         let rename = |st: &mut Option<ItemStack>| {
             if let Some(n) = st.as_mut().and_then(|s| s.nbt.as_mut()) {
                 n.name = mc_jvm::JString::from("tag");
+                crate::entity_nbt::zero_uuids(n);
             }
         };
         for id in self.entity_order.clone() {
@@ -467,6 +470,7 @@ impl World {
                 Some(Entity::Item(it)) if !it.base.removed => {
                     if let Some(n) = it.stack.nbt.as_mut() {
                         n.name = mc_jvm::JString::from("tag");
+                        crate::entity_nbt::zero_uuids(n);
                     }
                 }
                 // the carts that hold items (chest, hopper, furnace: their inventory's slots)
@@ -608,8 +612,6 @@ impl World {
     /// `followRange.addModifier(...)` and the value the navigation reads (`computeValue`, clamped to 0 .. 2048).
     pub(super) fn add_follow_modifier(m: &mut PathMob, name: &str, amount: f64, operation: i32) {
         m.living.follow_mods.push(AttrMod { name: mc_jvm::JString::from(name), amount, operation, id: (0, 0) });
-        let v = crate::entity::compute_value(m.living.follow_base, &m.living.follow_mods);
-        m.nav.follow_range = v.clamp(0.0, 2048.0);
     }
 
     /// `MobEntity.addRandomEquipment()`'s armour (a zombie or skeleton).

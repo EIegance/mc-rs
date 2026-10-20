@@ -166,12 +166,12 @@ impl World {
     }
 
     /// `TrackTargetGoal.shouldContinue()`.
-    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, nav: &Navigation, check_visibility: bool, time_without_visibility: &mut i32) -> bool {
+    fn track_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, check_visibility: bool, time_without_visibility: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         if !self.entity_alive(t) {
             return false;
         }
-        let range = nav.follow_range;
+        let range = l.follow_range();
         let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
         if dx * dx + dy * dy + dz * dz > range * range {
@@ -197,18 +197,18 @@ impl World {
         !ts.goals.iter().enumerate().any(|(j, (pj, _))| j != i && p >= *pj && ts.active.contains(&j))
     }
 
-    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, nav: &Navigation, goal: &mut TargetGoal) -> bool {
+    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal) -> bool {
         match goal {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
             | TargetGoal::OwnerHurt { time_without_visibility, .. }
             | TargetGoal::ActiveNonUndead { time_without_visibility, .. }
-            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, nav, false, time_without_visibility),
+            | TargetGoal::TrackIronGolem { time_without_visibility, .. } => self.track_should_continue(e, l, m, false, time_without_visibility),
             TargetGoal::ActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::UntamedActiveTarget { check_visibility, time_without_visibility, .. }
             | TargetGoal::ActiveMonster { check_visibility, time_without_visibility, .. } => {
                 let cv = *check_visibility;
-                self.track_should_continue(e, l, m, nav, cv, time_without_visibility)
+                self.track_should_continue(e, l, m, cv, time_without_visibility)
             }
         }
     }
@@ -273,7 +273,7 @@ impl World {
             TargetGoal::ActiveNonUndead { target, .. } => {
                 // ActiveTargetGoal(chance 0, no visibility, no navigation check): the mobs (MobEntity) in the box grown by the follow
                 // range that are not undead and can be targeted, sorted by distance (stable)
-                let range = nav.follow_range;
+                let range = l.follow_range();
                 let b = e.shape.grown(range, 4.0, range);
                 let mut found: Vec<(u64, f64)> = Vec::new();
                 for id in self.entities_in_box(None, &b) {
@@ -299,7 +299,7 @@ impl World {
             TargetGoal::ActiveMonster { check_visibility, check_can_navigate, target, nav_flag, nav_cooldown, .. } => {
                 // ActiveTargetGoal(chance 0): getEntitiesOfType(MobEntity.class, box grown by the follow range) filtered by
                 // Monster.FILTER and canTarget, sorted by distance (stable)
-                let range = nav.follow_range;
+                let range = l.follow_range();
                 let b = e.shape.grown(range, 4.0, range);
                 let (cv, cn) = (*check_visibility, *check_can_navigate);
                 let mut found: Vec<(u64, f64)> = Vec::new();
@@ -330,7 +330,7 @@ impl World {
                 }
                 match kind {
                     TargetKind::Player | TargetKind::Sheep | TargetKind::Villager | TargetKind::Chicken => {
-                        let range = nav.follow_range;
+                        let range = l.follow_range();
                         let b = e.shape.grown(range, 4.0, range);
                         let mut found: Vec<(u64, f64)> = Vec::new();
                         let cv = *check_visibility;
@@ -378,7 +378,7 @@ impl World {
 
     /// `RevengeGoal.start` / `ActiveTargetGoal.start`, then `TrackTargetGoal.start`.
     #[allow(clippy::too_many_arguments)]
-    fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, nav: &Navigation, kind: MobKind, tame: &mut TameState, goal: &mut TargetGoal) {
+    fn target_goal_start(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, kind: MobKind, tame: &mut TameState, goal: &mut TargetGoal) {
         let wolf = kind == MobKind::Wolf;
         match goal {
             TargetGoal::AttackWithOwner { last_time, target, time_without_visibility } => {
@@ -399,7 +399,7 @@ impl World {
                 Self::wolf_set_attack_target(m, tame, wolf, l.attacker);
                 *last_attacked_time = l.last_attacked_time;
                 if *call_others {
-                    let range = nav.follow_range;
+                    let range = l.follow_range();
                     let b = Aabb::new(e.x, e.y, e.z, e.x + 1.0, e.y + 1.0, e.z + 1.0).grown(range, 10.0, range);
                     for id in self.entities_in_box(None, &b) {
                         if id == e.id {
@@ -456,7 +456,7 @@ impl World {
         if t % 3 == 0 {
             for i in 0..ts.goals.len() {
                 if let Some(pos) = ts.active.iter().position(|&a| a == i) {
-                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, nav, &mut ts.goals[i].1) {
+                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1) {
                         continue;
                     }
                     // TrackTargetGoal.stop
@@ -472,7 +472,7 @@ impl World {
             let mut k = 0;
             while k < ts.active.len() {
                 let i = ts.active[k];
-                if !self.target_goal_should_continue(e, l, m, nav, &mut ts.goals[i].1) {
+                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1) {
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {
@@ -481,7 +481,7 @@ impl World {
             }
         }
         for i in to_start {
-            self.target_goal_start(e, l, m, nav, kind, &mut ax.tame, &mut ts.goals[i].1);
+            self.target_goal_start(e, l, m, kind, &mut ax.tame, &mut ts.goals[i].1);
         }
     }
 }
