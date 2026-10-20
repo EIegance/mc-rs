@@ -3225,6 +3225,10 @@ mod tests {
             assert_eq!(tick_once(&COLUMN, 264.3, 248.5, true), (264.1999999985099, 248.60000000149012, -0.09100000397861008, 0.09100000397861008));
             assert_eq!(tick_once(&COLUMN, 264.5, 248.5, true), (264.6000000014901, 248.5, 0.09100000397861008, 0.0));
             assert_eq!(tick_once(&COLUMN, 264.1, 248.1, true), (264.1, 247.99999999850988, 0.0, -0.09100000397861008));
+            // (p86_stone_width: the corner 0.21 from the middle is just inside the next cell; p86_stone_order: two corners in the stone
+            // push the other way, the later call wins)
+            assert_eq!(tick_once(&COLUMN, 264.795, 248.5, true), (264.795, 248.39999999850988, 0.0, -0.09100000397861008));
+            assert_eq!(tick_once(&COLUMN, 264.9, 248.5, true), (264.9, 248.39999999850988, 0.0, -0.09100000397861008));
         }
 
         #[test]

@@ -80,6 +80,9 @@ CASES = {
     "stone_center": ("inblock", (OX + 24.5, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
     "stone_zedge": ("inblock", (OX + 24.5, EYE, OZ + 8.9, 0, 0, 0), seg(40), []),
     "stone_corner": ("inblock", (OX + 24.1, EYE, OZ + 8.1, 0, 0, 0), seg(40), []),
+    # (a corner of the box 0.21 from the middle just inside the next cell; two corners in the stone that push different ways)
+    "stone_width": ("inblock", (OX + 24.795, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
+    "stone_order": ("inblock", (OX + 24.9, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
     "head_only": ("inblock", (OX + 28.3, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
     "glass": ("inblock", (OX + 32.3, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
     "slab": ("inblock", (OX + 36.3, EYE, OZ + 8.5, 0, 0, 0), seg(40), []),
