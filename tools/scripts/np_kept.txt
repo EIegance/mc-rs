@@ -90,6 +90,24 @@ crates/mc-core/src/world/projectiles.rs:an arrow stuck in a nether portal block 
 # --- np8: tick-order edge cases (1 site) ---
 crates/mc-core/src/world/lightning.rs:a global entity added while | addGlobalEntity has one caller, ServerWorld.tickChunks, outside World.tickEntities | np8-tick-order-edge-cases
 
+# --- np9: the last open sites (reachability audit) ---
+crates/mc-core/src/item_attrs.rs:a horse's jumpStrength modifier | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites
+crates/mc-core/src/menu.rs:a quick move in a horse menu whose inventory is larger | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites
+crates/mc-core/src/world/boats.rs:the fall of a rider that is not a living entity | boats are mounted by players, `MinecartEntity.push` pushees and spawner / chunk `Riding` tags only (a crafted compound puts an item on one) | np9-open-sites
+crates/mc-core/src/world/drops.rs:dropItems of block | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites
+crates/mc-core/src/world/horse_ride.rs:a rider of a horse that is neither a player nor | a horse is mounted by `interact` (players) and by a crafted Riding tag; no vanilla mob mounts a horse in 1.6.4 | np9-open-sites
+crates/mc-core/src/world/horses.rs:a bat rider taking a horse's fall damage | same: only a crafted Riding tag puts a bat on a horse | np9-open-sites
+crates/mc-core/src/world/mob_spawner.rs:a spawner of {kind_name} | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites
+crates/mc-core/src/world/mob_spawner.rs:a spawner entry whose entity rides a mount | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites
+crates/mc-core/src/world/vehicles.rs:riding {:?} is not ported | `Entity.mountEntity` callers: players on a cart / boat / pig / horse, `MinecartEntity.push` (a living pushee), the spider jockey, the chicken jockey; any other vehicle needs a crafted Riding tag | np9-open-sites
+crates/mc-core/src/world/vehicles.rs:a mob riding that entity is not ported | same | np9-open-sites
+crates/mc-core/src/world/vehicles.rs:riding that entity is not ported | same (a player mounts only through `interact` of a cart, boat, pig or horse) | np9-open-sites
+crates/mc-core/src/world/wither.rs:magic damage to {other:?} | the only caller is a wither skull's hit, and a skull only finds entities with `hasCollision()` (nether_mobs.rs:467): an item, orb, arrow, throwable, bobber, firework and eye have none | np9-open-sites
+crates/mc-core/src/world/wither.rs:a wither hurt by {other:?} | the attacker of a living damage source is read from the map or `ghosts` (`bury` keeps every player, mob and bat that leaves the map), never another class | np9-open-sites
+
+crates/mc-core/src/world/explosion.rs:ray tracing through block | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites
+crates/mc-core/src/world/projectiles.rs:thorns damage to an arrow's shooter that is neither a player nor a mob | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites
+
 # --- np0-rule: NP0 triage rules D1 / D2 (54 sites, by message) ---
 crates/mc-core/src/world/mining.rs:an enchanting table over | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/anvil.rs:a StoredEnchantments tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule

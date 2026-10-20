@@ -752,6 +752,17 @@ impl World {
         if props.class == "StairsBlock" {
             return self.stairs_ray_hit(id, meta, x, y, z, from, to);
         }
+        // MovingBlock.updateShape (the moved block's bounds pulled back by the progress), else the block's own
+        let bounds: [f64; 6] = if id == 36 { self.moving_ray_bounds(x, y, z, props.shape) } else { self.ray_bounds_for(id, props, meta, x, y, z) };
+        let (hit, made) = ray_hit_point_counted(&bounds, x, y, z, from, to);
+        self.vec3_pool.create_n(made);
+        hit.map(|(face, point)| RayHit { x, y, z, face, point })
+    }
+
+    /// The bounds `Block.rayTrace` (`updateShape` first) leaves in the block of id `id` at (x, y, z), whose metadata is `meta`: the arms
+    /// of the blocks whose shape depends on their state, `ray_shapes.rs` for the rest. The blocks whose fields vanilla keeps from one
+    /// call to the next store them in `block_bounds`.
+    fn ray_bounds_for(&mut self, id: i32, props: &block::BlockProps, meta: i32, x: i32, y: i32, z: i32) -> [f64; 6] {
         let bounds: [f64; 6] = match id {
             // CakeBlock.updateShape: the bites eat into the x side (floats)
             92 => {
@@ -947,9 +958,51 @@ impl World {
         if matches!(id, 78 | 43 | 44 | 125 | 126 | 85 | 113 | 101 | 102 | 50 | 75 | 76 | 92 | 139 | 107 | 154 | 54 | 146 | 90 | 66 | 27 | 28 | 157 | 145 | 132) {
             self.block_bounds.insert(id, bounds);
         }
-        let (hit, made) = ray_hit_point_counted(&bounds, x, y, z, from, to);
-        self.vec3_pool.create_n(made);
-        hit.map(|(face, point)| RayHit { x, y, z, face, point })
+        bounds
+    }
+
+    /// `MovingBlock.updateShape(world, x, y, z)` and the bounds it leaves in the block (its fields are shared by every moving block): with a
+    /// moving block entity whose moved block is a block other than air or a moving block itself, the moved block's own `updateShape` (at the
+    /// moving block's position, its fields kept as for any ray trace) minus the facing times the progress (`1 - progress` when extending);
+    /// else the fields as the last call left them. `fresh` is the full cube they start as.
+    fn moving_ray_bounds(&mut self, x: i32, y: i32, z: i32, fresh: [f64; 6]) -> [f64; 6] {
+        let kept = self.block_bounds.get(&36).copied().unwrap_or(fresh);
+        let bounds = match self.lookup_block_entity(x, y, z) {
+            super::pistons::Found::Moving(m) => {
+                let (moved, mut progress, extending, facing) = {
+                    let mb = m.lock().unwrap();
+                    (mb.moved_block, mb.get_progress(0.0), mb.extending, mb.facing)
+                };
+                match block::by_id(moved) {
+                    Some(mprops) if moved != 36 => {
+                        let meta = self.get_block_metadata(x, y, z);
+                        let b = if mprops.class == "StairsBlock" {
+                            // StairsBlock.updateShape: the octant its last ray trace or collision left (`stairs_ray_hit`)
+                            self.block_bounds.get(&moved).copied().unwrap_or(mprops.shape)
+                        } else {
+                            self.ray_bounds_for(moved, mprops, meta, x, y, z)
+                        };
+                        if extending {
+                            progress = 1.0f32 - progress;
+                        }
+                        let f = facing as usize;
+                        let off = |o: i32| (o as f32 * progress) as f64;
+                        [
+                            b[0] - off(super::pistons::DX[f]),
+                            b[1] - off(super::pistons::DY[f]),
+                            b[2] - off(super::pistons::DZ[f]),
+                            b[3] - off(super::pistons::DX[f]),
+                            b[4] - off(super::pistons::DY[f]),
+                            b[5] - off(super::pistons::DZ[f]),
+                        ]
+                    }
+                    _ => kept,
+                }
+            }
+            _ => kept,
+        };
+        self.block_bounds.insert(36, bounds);
+        bounds
     }
 
     /// `StairsBlock.rayTrace`: the eight corner octants are each ray traced as a block of their own (`updateShape` with
