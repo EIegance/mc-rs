@@ -1,6 +1,6 @@
 # Commands and tooling
 
-Open when you need to build, test, capture, verify or run something. Heavy jobs go to the GCP VM (`remote.py`).
+Open when you need to build, test, capture, verify or run something. Heavy jobs go to the AWS VM (`remote.py`, default `--vm aws`; Oracle for mutation runs).
 
 ## Commands
 All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (or `MCR_TOOL_JAVA`) for build tools; the game itself always uses `tools/jdk/zulu8` (see `docs/DECISIONS.md` D3).
@@ -18,9 +18,9 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Verify a commit on a snapshot worktree (tests both profiles + clippy, main tree stays free): `python -I tools/scripts/verify.py [REV] [--perf-layer] [--export]` → `VERIFY OK <rev>`; the player builds ship the performance layer (2026-10-15), so gate pushes with `--perf-layer`
 - Mutants from a commit, mechanically: `python -I tools/scripts/mutgen.py REV -o tests/mutants/D<n>_<name>.py [--max 30]` (REV may be a range A..B; candidates are located by text in HEAD, unlocatable ones are listed as NOT LOCATED)
 - Mutation testing in parallel worktrees (below-normal priority): `python -I tools/scripts/mutate.py tests/mutants/D110_breed.py --test mc-server/oracle_breed -n 4 [--base 4]`
-- Heavy jobs on the Linux VMs (D218, docs/CLOUD.md; the PC stays free; goldens live on the VM): `python -I tools/scripts/remote.py verify REV [--vm gcp|oracle]` (prints `VERIFY OK <rev>` like verify.py; report in U:/mcwt/reports/), `remote.py test [--vm gcp] -- <testpar args>` (current work incl. uncommitted), `remote.py clippy [--vm gcp]` (verify's two clippy passes on the current work: agents use this, never `verify`), `remote.py capture SUITE... [-j N]`, `remote.py mutate FILE --test mc-server/oracle_x [-n N]`, `remote.py status|clean|clean-merged|sync|attach` (clean-merged: the snapshots/targets of merged or gone agent branches on a VM; land.py runs it itself)
-- Code coverage of the whole suite (S0; GCP VM, `-C instrument-coverage`, ~1-2 h, 30 GB, summary back to U:/mcwt/reports/coverage-*.json/.txt): `python -I tools/scripts/coverage.py run [--vm gcp] [-p PKG] [-k SUBSTR] [--keep]`; read it with `coverage.py show FILE`. Numbers: docs/COVERAGE_MEASURED.md
-- Back up goldens (PC mirror to D:, VM platform goldens; never deletes): `python -I tools/scripts/backup_goldens.py [--vm gcp|oracle] [--dry-run] [--restore]`
+- Heavy jobs on the Linux VMs (D218, docs/CLOUD.md; the PC stays free; goldens live on the VM): `python -I tools/scripts/remote.py verify REV [--vm aws|oracle]` (prints `VERIFY OK <rev>` like verify.py; report in U:/mcwt/reports/), `remote.py test [--vm aws] -- <testpar args>` (current work incl. uncommitted), `remote.py clippy [--vm aws]` (verify's two clippy passes on the current work: agents use this, never `verify`), `remote.py capture SUITE... [-j N]`, `remote.py mutate FILE --test mc-server/oracle_x [-n N]`, `remote.py status|clean|clean-merged|sync|attach` (clean-merged: the snapshots/targets of merged or gone agent branches on a VM; land.py runs it itself)
+- Code coverage of the whole suite (S0; AWS VM, `-C instrument-coverage`, ~1-2 h, 30 GB, summary back to U:/mcwt/reports/coverage-*.json/.txt): `python -I tools/scripts/coverage.py run [--vm aws] [-p PKG] [-k SUBSTR] [--keep]`; read it with `coverage.py show FILE`. Numbers: docs/COVERAGE_MEASURED.md
+- Back up goldens (PC mirror to D:, VM platform goldens; never deletes): `python -I tools/scripts/backup_goldens.py [--vm aws|oracle] [--dry-run] [--restore]`
 - Launcher tests incl. live server start/stop: `cargo test -p launcher -- --include-ignored`
 - Build the launcher: `cargo build --release -p launcher` → `target/release/mc-launcher.exe`
 - Hands-on sandbox build (fly, break / place blocks, creative inventory, live ticking world; D58b): `play-sandbox.bat` (needs the release client below), see `docs/SANDBOX.md`

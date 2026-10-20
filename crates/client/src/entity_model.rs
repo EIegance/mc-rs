@@ -250,7 +250,7 @@ impl Part {
                     gl::Begin(gl::QUADS);
                     // the original compiles the part into a display list through the Tesselator, which packs the
                     // normal into bytes (`(byte) (x * 127.0F)`): the same quantised normal here
-                    gl::Normal3b((q.normal[0] * 127.0f32) as i8, (q.normal[1] * 127.0f32) as i8, (q.normal[2] * 127.0f32) as i8);
+                    gl::Normal3b((q.normal[0] * 127.0f32) as i8 as gl::types::GLbyte, (q.normal[1] * 127.0f32) as i8 as gl::types::GLbyte, (q.normal[2] * 127.0f32) as i8 as gl::types::GLbyte);
                     for k in 0..4 {
                         gl::TexCoord2f(q.uv[k][0], q.uv[k][1]);
                         gl::Vertex3f(q.pos[k][0] * scale, q.pos[k][1] * scale, q.pos[k][2] * scale);
@@ -266,7 +266,7 @@ impl Part {
     fn leave_current_state(&self) {
         if let Some(q) = self.boxes.last().and_then(|b| b.quads.last()) {
             unsafe {
-                gl::Normal3b((q.normal[0] * 127.0f32) as i8, (q.normal[1] * 127.0f32) as i8, (q.normal[2] * 127.0f32) as i8);
+                gl::Normal3b((q.normal[0] * 127.0f32) as i8 as gl::types::GLbyte, (q.normal[1] * 127.0f32) as i8 as gl::types::GLbyte, (q.normal[2] * 127.0f32) as i8 as gl::types::GLbyte);
                 gl::TexCoord2f(q.uv[3][0], q.uv[3][1]);
             }
         }

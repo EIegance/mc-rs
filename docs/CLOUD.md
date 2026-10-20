@@ -116,8 +116,11 @@ VM evidence (Oracle VM, code commit 900b417):
 
 ## remote.py: the PC hands its heavy jobs to the VMs (D218)
 
-`tools/scripts/remote.py` drives two always-on Linux VMs over ssh (keys `~/.ssh/gcp_build`, `~/.ssh/oracle_build.key`; `--vm gcp`
-is the default: 48 vCPU / 64 GB, all goldens; `--vm oracle`: 20 vCPU / 48 GB). The repo is `~/mc-rs` on each; it has no GitHub
+`tools/scripts/remote.py` drives the Linux VMs over ssh. **`--vm aws` is the default** (since 2026-10-20: EC2 m7g.4xlarge in
+us-east-2, x86_64, 16 vCPU / 61 GB, 290 GB gp3, Ubuntu 24.04, key `~/.ssh/mcrs-aws.pem`, all goldens); `--vm oracle` (x86_64,
+20 vCPU / 48 GB, key `~/.ssh/oracle_build.key`) takes the mutation runs. `--vm gcp` (the old 48 vCPU VM) stays in `VMS` only until its
+access ends; no brief points at it any more. The AWS instance can be stopped by the user and may then get a new public IP: update
+`host` in `remote.py`'s `VMS` (and in `golden_diff.py`'s copy) and nothing else. The repo is `~/mc-rs` on each; it has no GitHub
 access, so new commits travel as an incremental `git bundle` (scp, `git fetch` into `refs/pc/*`). Goldens, jars and
 decompiled sources are fetched or captured on the VM and never copied off it. Only reports come back.
 
@@ -136,7 +139,7 @@ How it behaves:
   jobs and the Haiku jobs on the same VM queue ("all N slots busy; waiting") instead of thrashing. Check `remote.py status` first.
 - Goldens missing on the VM make that oracle test fail (the golden file is absent). Capture the suite first
   (`remote.py capture world<x>`), or use the VM that has it (`status` shows the golden count).
-- Disk: the GCP disk is 250 GB. A target dir is 10-20 GB per profile; run `remote.py clean` regularly (nothing else deletes them).
+- Disk: the AWS disk is 290 GB (the Oracle one smaller). A target dir is 10-20 GB per profile; run `remote.py clean` regularly (nothing else deletes them).
 - Local only: `screens.py`, live client checks, the sandbox, release builds for the user.
 
 ### remote.py: first runs (GCP, 2026-10-14)
@@ -156,6 +159,19 @@ How it behaves:
     What is left is genuine Linux JVM math (`Math.sin` / `cos` via x87 for |x| < pi/4, the NaN sign of `%`): `mc_jvm::java_math` (D240) now models both platforms; the suite `javamath2` is captured per machine (`remote.py capture javamath2 --vm gcp|oracle`), Intel and AMD differ in 2 of 126k x87 results, so each VM tests against its own golden.
     Compare one suite between machines without moving goldens: `python -I tools/scripts/golden_diff.py worldcmds3 gcp oracle` (or `local`, `gcp:/dir`).
 - `remote.py test -- --profile release -k oracle_breed`: 60 s (incremental build) + 4 s. `remote.py capture decorators -j 4`: deterministic.
+
+## AWS VM set-up (2026-10-20; redone twice the same day on new instances; the Arm one was replaced by x86_64 because the original server's captures differ on aarch64, so goldens must come from x86)
+
+How `aws` was made a full replacement (repeat these steps for a new VM):
+1. `apt-get install build-essential cmake pkg-config libssl-dev git python3 unzip xvfb mesa-utils libgl1-mesa-dri mesa-vulkan-drivers
+   vulkan-validationlayers vulkan-tools libasound2-dev libudev-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev
+   libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev linux-tools-aws linux-tools-common zstd
+   rsync curl jq` (the Oracle list plus the client crate's X11 / wayland / alsa / udev dev libs; llvmpipe GL + lavapipe come with mesa).
+2. `git init ~/mc-rs ~/mcwt`, `git config --global user.name/user.email`, `remote.py sync HEAD --vm aws`, check out the synced
+   commit in `~/mc-rs`, then `tools/scripts/cloud_setup.sh -j 8` (Rust, Zulu 8 + 17, reference jars: 109 s).
+3. Goldens: the VM-to-VM rsync from a VM that has them (`rsync -a --exclude region.tmp -e "ssh -i <tmp key>" ./ aws:mc-rs/oracle/golden/`,
+   11 GB in 5 min, temporary key removed afterwards). From the PC the sources are `oracle/golden` plus `D:\mc-golden-backup\{pc,gcp,oracle}`
+   (`backup_goldens.py`); their union has the same 632 names as the GCP set, except the 51 goldens captured after the backups.
 
 ## GCP VM results (2026-10-15)
 
