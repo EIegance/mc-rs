@@ -2,7 +2,7 @@
 """
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
-    python -I tools/scripts/land.py [BRANCH ...] [--no-push] [--no-screens] [--no-verify] [--vm gcp|oracle] [--dry-run]
+    python -I tools/scripts/land.py [BRANCH ...] [--no-push] [--no-screens] [--no-verify] [--vm aws|oracle|gcp] [--dry-run]
 
 Steps (stops at the first failure; the full output of every step goes to <worktree.WT>/reports/land-<timestamp>.log):
   1 preconditions  main checkout, on `main`, tracked files clean, every BRANCH exists and has commits not on main
@@ -229,6 +229,8 @@ def step_regen_np(c):
     if not existing_generated(c) or not c.git("status", "--porcelain", "--", *existing_generated(c))[1].strip():
         return
     c.git("add", "--", *existing_generated(c), check="regen-np")
+    if c.git("diff", "--cached", "--quiet")[0] == 0:  # only line endings differed: nothing staged
+        return
     c.git("commit", "-m", f"docs: regenerate NOT_PORTED\n\n{TRAILER}", check="regen-np")
     c.regenerated = True
 
@@ -477,7 +479,7 @@ def parse_args(argv):
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--vm", choices=["aws", "oracle"], default="aws")
+    ap.add_argument("--vm", choices=["aws", "oracle", "gcp"], default="aws")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     a.branches = list(dict.fromkeys(a.branches))

@@ -1,0 +1,420 @@
+//! The server process and its console: stdout and stderr collected line by line (with a level for the colours), commands written
+//! to the server's stdin, a clean stop (`stop`, then wait), and the list of players online read from the log.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How many lines the console keeps.
+pub const MAX_LINES: usize = 20_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+    /// A command typed in the manager.
+    Echo,
+    /// A message of the manager itself.
+    System,
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub text: String,
+    pub level: Level,
+}
+
+/// Colour class of a server line: `mc_serve` prints plain text to stderr, a vanilla log line has `[WARNING]` / `[SEVERE]`.
+pub fn classify(text: &str) -> Level {
+    let l = text.to_lowercase();
+    if l.contains("[severe]") || l.contains("[fatal]") || l.contains("panicked") || l.contains("exception") || l.contains("crash") || l.starts_with("failed ") || l.contains("could not") || l.contains("error") {
+        Level::Error
+    } else if l.contains("[warning]") || l.contains("[warn]") || l.starts_with("(note)") || l.starts_with("****") || l.contains("can't keep up") || l.contains("lost connection") || l.starts_with("disconnecting ") {
+        Level::Warn
+    } else {
+        Level::Info
+    }
+}
+
+/// Removes ANSI escape sequences and Minecraft colour codes (`§c`).
+pub fn strip_codes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\x1b' => {
+                if it.peek() == Some(&'[') {
+                    it.next();
+                    for d in it.by_ref() {
+                        if d.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\u{a7}' => {
+                it.next();
+            }
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The players online, kept up to date from the server's log lines (`NAME [addr] logged in`, `NAME left the game`,
+/// `NAME lost connection`, `Disconnecting NAME: reason`) and from the answer to `list`.
+#[derive(Default, Debug, Clone)]
+pub struct Roster {
+    pub players: BTreeSet<String>,
+    /// After "There are N/M players online:" the next line holds the names.
+    expect_names: bool,
+    pub max: Option<u32>,
+}
+
+impl Roster {
+    pub fn feed(&mut self, line: &str) {
+        let line = line.trim();
+        if self.expect_names {
+            self.expect_names = false;
+            if !line.is_empty() && !line.contains("logged in") && !line.contains("players online") {
+                self.players = line.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+                return;
+            } else if line.is_empty() {
+                self.players.clear();
+                return;
+            }
+        }
+        // `list`: "There are 2/20 players online:" (or the message key when the server has no language file)
+        if let Some(pos) = line.find("players online").or_else(|| line.find("commands.players.list")) {
+            let head = &line[..pos];
+            if let Some(word) = head.split_whitespace().last() {
+                if let Some((n, m)) = word.split_once('/') {
+                    if n.parse::<u32>().is_ok() {
+                        self.max = m.parse().ok();
+                    }
+                }
+            }
+            self.expect_names = true;
+            return;
+        }
+        // strip a "[INFO] " style prefix
+        let body = line.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(_, r)| r.trim()).unwrap_or(line);
+        if let Some((name, rest)) = body.split_once(" [") {
+            if rest.ends_with("logged in") || rest.contains("] logged in") {
+                self.players.insert(name.trim().to_string());
+                return;
+            }
+        }
+        if let Some(name) = body.strip_suffix(" left the game") {
+            self.players.remove(name.trim());
+        } else if let Some((name, _)) = body.split_once(" lost connection") {
+            self.players.remove(name.trim());
+        } else if let Some(rest) = body.strip_prefix("Disconnecting ") {
+            if let Some((name, _)) = rest.split_once(':') {
+                self.players.remove(name.trim());
+            }
+        }
+    }
+}
+
+/// What the readers and the UI share.
+#[derive(Default)]
+pub struct Console {
+    pub lines: VecDeque<Line>,
+    pub roster: Roster,
+    /// "Done. Listening on" was seen: the server accepts players.
+    pub ready: bool,
+    /// Lines ever added (the UI repaints when it grows).
+    pub total: u64,
+}
+
+impl Console {
+    pub fn push(&mut self, text: &str, level: Option<Level>) {
+        let text = strip_codes(text);
+        let level = level.unwrap_or_else(|| classify(&text));
+        if level != Level::Echo && level != Level::System {
+            self.roster.feed(&text);
+            if text.contains("Done. Listening on") {
+                self.ready = true;
+            }
+        }
+        self.lines.push_back(Line { text, level });
+        self.total += 1;
+        while self.lines.len() > MAX_LINES {
+            self.lines.pop_front();
+        }
+    }
+}
+
+/// Writes commands to a server's stdin; cloned out to worker threads (a backup that saves first).
+#[derive(Clone)]
+pub struct CommandSender {
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    console: Arc<Mutex<Console>>,
+}
+
+impl CommandSender {
+    /// Sends one command line (the server runs it like a console command). False when the server is gone.
+    pub fn send(&self, command: &str) -> bool {
+        let command = command.trim();
+        if command.is_empty() {
+            return false;
+        }
+        let mut guard = self.stdin.lock().unwrap();
+        let ok = match guard.as_mut() {
+            Some(stdin) => writeln!(stdin, "{command}").and_then(|_| stdin.flush()).is_ok(),
+            None => false,
+        };
+        drop(guard);
+        let mut c = self.console.lock().unwrap();
+        if ok {
+            c.push(&format!("> {command}"), Some(Level::Echo));
+        } else {
+            c.push(&format!("Could not send '{command}': the server is not running."), Some(Level::System));
+        }
+        ok
+    }
+}
+
+pub struct ServerProcess {
+    child: Child,
+    sender: CommandSender,
+    pub console: Arc<Mutex<Console>>,
+    /// When a stop was asked for (the UI kills the process if it takes too long).
+    pub stopping_since: Option<Instant>,
+}
+
+/// How long a stop may take (saving a big world) before the process is killed.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(90);
+
+impl ServerProcess {
+    pub fn spawn(mut cmd: Command, on_output: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start the server: {e}"))?;
+        let console = Arc::new(Mutex::new(Console::default()));
+        let notify = Arc::new(on_output);
+        for stream in [
+            child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let console = Arc::clone(&console);
+            let notify = Arc::clone(&notify);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let text = String::from_utf8_lossy(&buf);
+                            console.lock().unwrap().push(text.trim_end_matches(['\n', '\r']), None);
+                            notify();
+                        }
+                    }
+                }
+            });
+        }
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
+        Ok(Self { child, sender: CommandSender { stdin, console: Arc::clone(&console) }, console, stopping_since: None })
+    }
+
+    pub fn sender(&self) -> CommandSender {
+        self.sender.clone()
+    }
+
+    pub fn send(&self, command: &str) -> bool {
+        self.sender.send(command)
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn exit_text(&mut self) -> Option<String> {
+        self.child.try_wait().ok().flatten().map(|s| s.to_string())
+    }
+
+    /// Asks the server to save and stop (`stop` on its console). The UI polls [`Self::is_running`]; see [`Self::check_stop_timeout`].
+    pub fn request_stop(&mut self) {
+        if self.stopping_since.is_none() {
+            self.stopping_since = Some(Instant::now());
+            if !self.sender.send("stop") {
+                self.kill();
+            }
+        }
+    }
+
+    /// Kills the process when a requested stop took longer than [`STOP_TIMEOUT`]; true when it did.
+    pub fn check_stop_timeout(&mut self) -> bool {
+        if self.stopping_since.is_some_and(|t| t.elapsed() > STOP_TIMEOUT) && self.is_running() {
+            self.console.lock().unwrap().push("The server did not stop in time: killed.", Some(Level::System));
+            self.kill();
+            return true;
+        }
+        false
+    }
+
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    /// Stops and waits (up to `timeout`), then kills: for the program's exit. True when the server stopped by itself.
+    pub fn stop_blocking(&mut self, timeout: Duration) -> bool {
+        if !self.is_running() {
+            return true;
+        }
+        self.request_stop();
+        let end = Instant::now() + timeout;
+        while Instant::now() < end {
+            if !self.is_running() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.kill();
+        let _ = self.child.wait();
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child process for the tests: this test program itself, running [`stub_server`] (the `STUB_SERVER` variable selects it).
+    fn stub_command() -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["console::tests::stub_server", "--exact", "--nocapture", "--test-threads=1"]).env("STUB_SERVER", "1");
+        cmd
+    }
+
+    /// Plays a server: prints a banner on stdout and a log line on stderr, answers each stdin line, exits on `stop`.
+    #[test]
+    fn stub_server() {
+        if std::env::var_os("STUB_SERVER").is_none() {
+            return;
+        }
+        println!("stub banner");
+        eprintln!("Done. Listening on 0.0.0.0:25565 (type op NAME, then use commands in chat; stop to quit)");
+        eprintln!("Alice [/127.0.0.1:50000] logged in");
+        let mut line = String::new();
+        let stdin = std::io::stdin();
+        while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+            let cmd = line.trim().to_string();
+            line.clear();
+            if cmd == "stop" {
+                eprintln!("Stopping server");
+                println!("Saved the world");
+                std::process::exit(0);
+            }
+            if cmd == "list" {
+                println!("There are 1/20 players online:");
+                println!("Alice");
+            } else {
+                println!("got: {cmd}");
+            }
+        }
+        std::process::exit(3);
+    }
+
+    fn wait_for(p: &ServerProcess, f: impl Fn(&Console) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if f(&p.console.lock().unwrap()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let c = p.console.lock().unwrap();
+        panic!("timed out; console: {:?}", c.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    }
+
+    fn has(c: &Console, text: &str) -> bool {
+        c.lines.iter().any(|l| l.text.contains(text))
+    }
+
+    #[test]
+    fn a_process_is_driven_through_its_console_and_stops_cleanly() {
+        let mut p = ServerProcess::spawn(stub_command(), || {}).unwrap();
+        wait_for(&p, |c| has(c, "stub banner") && c.ready && c.roster.players.contains("Alice"));
+        assert!(p.send("say hello world"));
+        wait_for(&p, |c| has(c, "got: say hello world"));
+        {
+            let c = p.console.lock().unwrap();
+            assert!(c.lines.iter().any(|l| l.text == "> say hello world" && l.level == Level::Echo), "the typed command is echoed");
+        }
+        assert!(p.is_running());
+        assert!(p.stop_blocking(Duration::from_secs(20)), "stopped by itself, not killed");
+        wait_for(&p, |c| has(c, "Saved the world"));
+        assert!(p.exit_text().is_some_and(|t| t.ends_with(": 0")));
+        assert!(!p.send("say late"), "a stopped server takes no commands");
+    }
+
+    #[test]
+    fn a_process_that_ignores_stop_is_killed() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        // an idle test (no STUB_SERVER): it ends at once, so use a long-running one instead
+        cmd.args(["console::tests::sleeper", "--exact", "--nocapture"]).env("STUB_SLEEPER", "1");
+        let mut p = ServerProcess::spawn(cmd, || {}).unwrap();
+        wait_for(&p, |c| has(c, "sleeping"));
+        assert!(!p.stop_blocking(Duration::from_millis(300)), "it never stops by itself");
+        assert!(!p.is_running());
+    }
+
+    #[test]
+    fn sleeper() {
+        if std::env::var_os("STUB_SLEEPER").is_none() {
+            return;
+        }
+        println!("sleeping");
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    #[test]
+    fn the_roster_follows_the_log_and_the_list_command() {
+        let mut r = Roster::default();
+        for l in ["Alice [/1.2.3.4:5] logged in", "[INFO] Bob [/1.2.3.4:6] logged in with entity id 7", "Carol [/9.9.9.9:1] logged in"] {
+            r.feed(l);
+        }
+        assert_eq!(r.players.iter().cloned().collect::<Vec<_>>(), ["Alice", "Bob", "Carol"]);
+        r.feed("Alice left the game");
+        r.feed("Bob lost connection: disconnect.quitting");
+        r.feed("Disconnecting Carol: Kicked by an operator");
+        assert!(r.players.is_empty(), "{:?}", r.players);
+        r.feed("There are 2/20 players online:");
+        r.feed("Dave, Erin");
+        assert_eq!(r.players.len(), 2);
+        assert_eq!(r.max, Some(20));
+        r.feed("commands.players.list");
+        r.feed("");
+        assert!(r.players.is_empty());
+    }
+
+    #[test]
+    fn levels_and_codes() {
+        assert_eq!(classify("[SEVERE] boom"), Level::Error);
+        assert_eq!(classify("thread 'main' panicked at x"), Level::Error);
+        assert_eq!(classify("(note) view-distance=40 is above"), Level::Warn);
+        assert_eq!(classify("Done. Listening on 0.0.0.0:25565"), Level::Info);
+        assert_eq!(strip_codes("\u{a7}cRed\u{a7}r text\x1b[0m!\r"), "Red text!");
+        let mut c = Console::default();
+        for i in 0..MAX_LINES + 5 {
+            c.push(&format!("l{i}"), None);
+        }
+        assert_eq!(c.lines.len(), MAX_LINES);
+        assert_eq!(c.lines.front().unwrap().text, "l5");
+    }
+}

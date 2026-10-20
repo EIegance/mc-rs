@@ -26,3 +26,6 @@ debug-assertions = true
 
 [profile.release.package.launcher]
 debug = 0
+
+[profile.release.package.server-manager]
+debug = 0

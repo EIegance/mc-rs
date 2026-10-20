@@ -1,0 +1,57 @@
+//! Where the manager's files are. Portable: everything lives next to the program.
+//!
+//! ```text
+//! <app dir>/mc-server-manager.exe
+//! <app dir>/mc_serve.exe                    (next to it; else target/release of a source checkout)
+//! <app dir>/servers/<profile>/              one full 1.6.4-style server folder per profile
+//! <app dir>/backups/<profile>/<world>-<time>.zip
+//! <app dir>/vendor-private/1.6.4/client.jar (optional: the console's English text, passed to mc_serve as --jar)
+//! ```
+
+use std::path::{Path, PathBuf};
+
+pub struct Layout {
+    pub app_dir: PathBuf,
+    pub servers_dir: PathBuf,
+    pub backups_dir: PathBuf,
+    pub mc_serve: Option<PathBuf>,
+    pub jar: Option<PathBuf>,
+}
+
+const SERVE_EXE: &str = if cfg!(windows) { "mc_serve.exe" } else { "mc_serve" };
+
+impl Layout {
+    /// `MC_MANAGER_DIR` (a test or a second copy), else the folder of the program.
+    pub fn discover() -> Self {
+        let app_dir = std::env::var_os("MC_MANAGER_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)))
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::at(app_dir)
+    }
+
+    pub fn at(app_dir: PathBuf) -> Self {
+        let mut starts = vec![app_dir.clone()];
+        if let Ok(cwd) = std::env::current_dir() {
+            starts.push(cwd);
+        }
+        let mut mc_serve = None;
+        let mut jar = None;
+        for start in &starts {
+            for dir in start.ancestors() {
+                if mc_serve.is_none() {
+                    mc_serve = [dir.join(SERVE_EXE), dir.join("target").join("release").join(SERVE_EXE)].into_iter().find(|p| p.is_file());
+                }
+                if jar.is_none() {
+                    let g = dir.join("vendor-private").join("1.6.4");
+                    jar = ["client.jar", "server.jar"].iter().map(|n| g.join(n)).find(|p| p.is_file());
+                }
+            }
+        }
+        Self { servers_dir: app_dir.join("servers"), backups_dir: app_dir.join("backups"), app_dir, mc_serve, jar }
+    }
+
+    pub fn profile_dir(&self, name: &str) -> PathBuf {
+        self.servers_dir.join(name)
+    }
+}

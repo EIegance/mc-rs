@@ -93,8 +93,8 @@ fn save_id(e: &Entity) -> &'static str {
             2 => "MinecartFurnace",
             3 => "MinecartTNT",
             5 => "MinecartHopper",
-            // (NP4, unreachable: a `MinecartSpawner` (type 4) is kept as opaque NBT by the chunk reader, never an `Entity::Minecart`;
-            // the five minecart items make 0, 1, 2, 3 and 5, and `Entities` has no other cart the port reads)
+            4 => "MinecartSpawner",
+            // (the six carts of `MinecartEntity.create`; the port makes all of them)
             v => panic!("minecart variant {v} is not ported"),
         },
         Entity::Boat(_) => "Boat",
@@ -665,6 +665,10 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                 // HopperMinecartEntity.writeCustomNbt
                 5 => n.put("TransferCooldown", Nbt::Int(m.transfer_cooldown)),
                 _ => {}
+            }
+            // SpawnerMinecartEntity.writeCustomNbt: the spawner's fields after the cart's own (a clone: `getType` may rename a "Minecart")
+            if let Some(s) = &m.spawner {
+                s.clone().write_nbt_into(&mut n);
             }
         }
         // BoatEntity.writeCustomNbt: nothing
@@ -1279,12 +1283,13 @@ impl World {
                 }
                 (Entity::PathMob(m), py)
             }
-            "MinecartRideable" | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" => {
+            "MinecartRideable" | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" | "MinecartSpawner" => {
                 let variant = match id.as_str() {
                     "MinecartRideable" => 0,
                     "MinecartChest" => 1,
                     "MinecartFurnace" => 2,
                     "MinecartTNT" => 3,
+                    "MinecartSpawner" => 4,
                     _ => 5,
                 };
                 let mut m = crate::entity::MinecartEntity::bare(variant, seed);
@@ -1333,6 +1338,10 @@ impl World {
                     // HopperMinecartEntity.readCustomNbt
                     _ if variant == 5 => m.transfer_cooldown = get_int(n, "TransferCooldown").ok()?,
                     _ => {}
+                }
+                // SpawnerMinecartEntity.readCustomNbt: `spawner.readNbt(nbt)` after the cart's own fields
+                if variant == 4 {
+                    crate::chunk::read_spawner_nbt(m.spawner.get_or_insert_with(Default::default), n).ok()?;
                 }
                 (Entity::Minecart(m), py)
             }

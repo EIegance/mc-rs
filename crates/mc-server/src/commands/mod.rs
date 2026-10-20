@@ -140,6 +140,10 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { name: "publish", aliases: &[], level: 4, usage: "commands.publish.usage" },
 ];
 
+/// The extensions (PT3; not in 1.6.4): dispatched like the others, but not listed by `/help` nor completed, so the vanilla output of
+/// those stays the same.
+const EXTENSION_COMMANDS: &[CmdDef] = &[CmdDef { name: "setworldspawn", aliases: &[], level: 2, usage: "commands.setworldspawn.usage" }];
+
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
 pub struct Registry {
     by_name: JavaHashMap<usize>,
@@ -178,7 +182,7 @@ impl Registry {
     }
 
     pub fn get(&self, name: &str) -> Option<&'static CmdDef> {
-        self.by_name.get(&JString::from(name)).map(|&i| &COMMANDS[i])
+        self.by_name.get(&JString::from(name)).map(|&i| &COMMANDS[i]).or_else(|| EXTENSION_COMMANDS.iter().find(|c| c.name == name))
     }
 }
 
@@ -485,6 +489,7 @@ impl Net {
             "tell" => self.cmd_tell(world, src, args),
             "say" => self.cmd_say(world, src, args),
             "spawnpoint" => self.cmd_spawnpoint(world, src, args),
+            "setworldspawn" => self.cmd_setworldspawn(world, src, args),
             "gamerule" => self.cmd_gamerule(world, src, args),
             "clear" => self.cmd_clear(world, src, args),
             "testfor" => self.cmd_testfor(world, src, args),

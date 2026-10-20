@@ -55,6 +55,10 @@ Launcher:        mc-launcher.exe - starts on the "Rust port" build (the Java bui
                  off starts the client with MC_PERF_LAYER=0 (one thread, as the faithful core). For play.bat and
                  host-server.bat set MC_PERF_LAYER=0 yourself to turn the layer off.
 
+Server manager:  mc-server-manager.exe - runs servers from profiles kept in the "servers" folder next to it (it starts
+                 mc_serve.exe from the same folder): live console, server.properties editor, players, worlds with zip
+                 backups, files, extensions; "Import server folder" copies an existing 1.6.4 server in. docs/HOSTING.md.
+
 Saves and options go to the "game" folder next to play.bat.
 """
 
@@ -70,14 +74,14 @@ def main(argv):
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
         import testpar
         env = testpar.cargo_env()
-        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server",
+        subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client", "-p", "launcher", "-p", "mc-server", "-p", "server-manager",
                         "--features", "mc-server/perf-layer,client/perf-layer,client/vulkan"],
                        cwd=ROOT, env=env, check=True)
     rev = subprocess.run(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     out = ROOT / "dist" / buildver.zip_name("personal", version, rev)
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe"):
+        for exe in ("mc-client.exe", "mc-launcher.exe", "mc_serve.exe", "mc-server-manager.exe"):
             # a newer copy from a side target dir wins (built there while the release exe was running / locked)
             alt = ROOT / "target" / "pkg" / "release" / exe
             src = alt if alt.is_file() and alt.stat().st_mtime > (REL / exe).stat().st_mtime else REL / exe

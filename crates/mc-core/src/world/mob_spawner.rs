@@ -1,14 +1,33 @@
-//! The mob spawner block's logic (D172): `MobSpawner.tick` (the delay, `spawnCount` mobs placed within `spawnRange`, at most
+//! The mob spawner logic (D172, COV4): `MobSpawner.tick` (the delay, `spawnCount` entities placed within `spawnRange`, at most
 //! `maxNearbyEntities` of the kind within the box, the player within `requiredPlayerRange`), `delay()` (with the weighted
 //! `SpawnPotentials` pick), `prepareEntityForSpawning` (`initialize(null)`, or the entity's NBT merged with the next entry's
-//! `SpawnData`), bug-for-bug.
+//! `SpawnData`), bug-for-bug. It runs for a spawner block (`MobSpawnerBlockEntity`) and for a spawner minecart
+//! (`SpawnerMinecartEntity`, ticked after its `MinecartEntity.tick`, at the cart's floored position).
 //!
-//! Not ported (panics): an entity that is not a mob or a mob without a `MobKind` (minecarts, a bat, the golems ...), an entry whose NBT has a
+//! Kinds: the mobs of the port and the rideable, chest and furnace minecarts. Not ported (panics): the other minecarts, a spawner
+//! minecart spawned by a spawner, an entity of the jar that has no `MobKind` (a bat, the golems, items ...), an entry whose NBT has a
 //! `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
 
 use super::*;
-use crate::block_entity::{BlockEntity, SpawnEntry};
-use crate::entity::{Aabb, Entity, MobKind, PathMob};
+use crate::block_entity::{BlockEntity, MobSpawner, SpawnEntry};
+use crate::entity::{Aabb, Entity, MobKind};
+
+/// What `Entities.createSilently(name)` makes: a mob, or a minecart of a variant (rideable 0, chest 1, furnace 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpawnKind {
+    Mob(MobKind),
+    Cart(i32),
+}
+
+/// `Entities.createSilently(name, world)`'s class for a name; None for an unknown name.
+fn kind_of_name(name: &str) -> Option<SpawnKind> {
+    Some(match name {
+        "MinecartRideable" => SpawnKind::Cart(0),
+        "MinecartChest" => SpawnKind::Cart(1),
+        "MinecartFurnace" => SpawnKind::Cart(2),
+        _ => SpawnKind::Mob(mob_kind_of_name(name)?),
+    })
+}
 
 /// `Entities.createSilently(name, world)` for the mobs of the port; None for an unknown name.
 fn mob_kind_of_name(name: &str) -> Option<MobKind> {
@@ -41,16 +60,15 @@ fn mob_kind_of_name(name: &str) -> Option<MobKind> {
     })
 }
 
-/// The keys `Entities.register` knows that `mob_kind_of_name` has no mob for (items, projectiles, vehicles, a giant, a bat, the golems, the wither,
-/// a crystal ...): `createSilently` makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the constructor
-/// throws, `createSilently` returns null) like any name no entity has.
+/// The keys `Entities.register` knows that `kind_of_name` has nothing for (items, projectiles, the other minecarts, a giant, a bat, the golems,
+/// the wither, a crystal ...): `createSilently` makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the
+/// constructor throws, `createSilently` returns null) like any name no entity has.
 fn unported_entity_name(name: &str) -> bool {
     matches!(
         name,
         "Item" | "XPOrb" | "LeashKnot" | "Painting" | "Arrow" | "Snowball" | "Fireball" | "SmallFireball" | "ThrownEnderpearl" | "EyeOfEnderSignal" | "ThrownPotion"
-            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "MinecartRideable"
-            | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" | "MinecartSpawner" | "Giant" | "WitherBoss" | "Bat" | "SnowMan"
-            | "VillagerGolem" | "EnderCrystal"
+            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "MinecartTNT"
+            | "MinecartHopper" | "MinecartSpawner" | "Giant" | "WitherBoss" | "Bat" | "SnowMan" | "VillagerGolem" | "EnderCrystal"
     )
 }
 
@@ -60,59 +78,120 @@ fn type_contains(requested: MobKind, actual: MobKind) -> bool {
         || matches!((requested, actual), (MobKind::Spider, MobKind::CaveSpider) | (MobKind::Zombie, MobKind::ZombiePigman) | (MobKind::Slime, MobKind::MagmaCube))
 }
 
+/// `getEntitiesOfType(kind's class, box)` counts `e`: a mob of a type its class contains, or a minecart of the variant (the
+/// three cart classes are leaves).
+fn is_kind(kind: SpawnKind, e: &Entity) -> bool {
+    match (kind, e) {
+        (SpawnKind::Mob(k), Entity::PathMob(o)) => type_contains(k, o.kind),
+        (SpawnKind::Cart(v), Entity::Minecart(o)) => o.variant == v,
+        _ => false,
+    }
+}
+
+/// Whose spawner it is: a spawner block (its block event 1, and the block change of `setNextEntry`), or a spawner minecart (the
+/// entity event 1 to its trackers; the cart keeps the state, so the caller stores it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SpawnerOwner {
+    Block,
+    Cart(i32),
+}
+
+/// `setPositionAndAngles(x, y, z, yaw, 0)` on a constructed mob or cart.
+fn place(e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32) {
+    match e {
+        Entity::PathMob(m) => World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0),
+        Entity::Minecart(m) => {
+            let y = y + m.base.eye_height as f64;
+            m.last_x = x;
+            m.last_y = y;
+            m.last_z = z;
+            m.base.yaw = yaw;
+            m.pitch = 0.0;
+            m.base.set_position(x, y, z);
+        }
+        _ => unreachable!("a spawner makes mobs and minecarts"),
+    }
+}
+
+/// The fields of the constructed entity that `readNbt` leaves alone and the spawn keeps: a mob's head yaw, its `Math.random()`
+/// fields and its Random; a cart's Random.
+fn keep_constructed(read: &mut Entity, made: &Entity) {
+    match (read, made) {
+        (Entity::PathMob(r), Entity::PathMob(m)) => {
+            r.living.random = m.living.random.clone();
+            r.living.head_yaw = m.living.head_yaw;
+            r.living.math_field_1 = m.living.math_field_1;
+            r.living.math_field_2 = m.living.math_field_2;
+        }
+        (Entity::Minecart(r), Entity::Minecart(m)) => r.random = m.random.clone(),
+        _ => {}
+    }
+}
+
 impl World {
     /// The spawner block entity at a position (a copy).
-    fn spawner_at(&mut self, x: i32, y: i32, z: i32) -> Option<crate::block_entity::MobSpawner> {
+    fn spawner_at(&mut self, x: i32, y: i32, z: i32) -> Option<MobSpawner> {
         match self.get_block_entity(x, y, z) {
             Some(BlockEntity::MobSpawner(s)) => Some(s.clone()),
             _ => None,
         }
     }
 
-    /// Stores the spawner's state back.
-    fn spawner_store(&mut self, x: i32, y: i32, z: i32, s: crate::block_entity::MobSpawner) {
-        if let Some(BlockEntity::MobSpawner(d)) = self.get_block_entity(x, y, z) {
-            *d = s;
+    /// Stores the spawner's state back into its block entity (a spawner minecart's state is the caller's to store).
+    fn spawner_persist(&mut self, s: &MobSpawner, x: i32, y: i32, z: i32, owner: SpawnerOwner) {
+        if owner == SpawnerOwner::Block {
+            if let Some(BlockEntity::MobSpawner(d)) = self.get_block_entity(x, y, z) {
+                *d = s.clone();
+            }
         }
     }
 
     /// `MobSpawnerBlockEntity.tick()` -> `MobSpawner.tick()` on the server.
     pub(super) fn mob_spawner_tick(&mut self, x: i32, y: i32, z: i32) {
         let Some(mut s) = self.spawner_at(x, y, z) else { return };
+        self.spawner_tick(&mut s, x, y, z, SpawnerOwner::Block);
+    }
+
+    /// `MobSpawner.tick()` on the server for the spawner `s` at the position `getX/getY/getZ` gives.
+    pub(super) fn spawner_tick(&mut self, s: &mut MobSpawner, x: i32, y: i32, z: i32, owner: SpawnerOwner) {
         // isNearPlayer: getNearestPlayer(x + 0.5, y + 0.5, z + 0.5, requiredPlayerRange)
         if self.nearest_player(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, s.required_player_range as f64).is_none() {
             return;
         }
         if s.delay == -1 {
-            self.spawner_delay(&mut s, x, y, z);
+            self.spawner_delay(s, x, y, z, owner);
         }
         if s.delay > 0 {
             s.delay -= 1;
-            self.spawner_store(x, y, z, s);
+            self.spawner_persist(s, x, y, z, owner);
             return;
         }
         let mut spawned = false;
         for _ in 0..s.spawn_count {
             let kind_name = s.get_type();
-            let Some(kind) = mob_kind_of_name(&kind_name) else {
+            let Some(kind) = kind_of_name(&kind_name) else {
                 assert!(!unported_entity_name(&kind_name), "a spawner of {kind_name} is not ported");
                 // Entities.createSilently: no such entity (or an abstract class) gives null: `return`, the delay and the spawner stay as they are
                 // (nothing was drawn, and without a spawn there is no new delay: the next tick tries again)
-                self.spawner_store(x, y, z, s);
+                self.spawner_persist(s, x, y, z, owner);
                 return;
             };
-            let mut m = self.new_animal(kind, 0.0, 0.0, 0.0);
+            // Entities.createSilently(type, world) (a mob's constructor draws Math.random(); a cart's nothing)
+            let mut e = match kind {
+                SpawnKind::Mob(k) => Entity::PathMob(self.new_animal(k, 0.0, 0.0, 0.0)),
+                SpawnKind::Cart(v) => self.new_minecart(v, 0.0, 0.0, 0.0),
+            };
             let range = s.spawn_range;
             let b = Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0).grown((range * 2) as f64, 4.0, (range * 2) as f64);
             let count = self
                 .entities_in_box(None, &b)
                 .into_iter()
-                .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(o)) if type_contains(kind, o.kind)))
+                .filter(|id| matches!(self.entity_map.get(id), Some(o) if is_kind(kind, o)))
                 .count() as i32;
             if count >= s.max_nearby_entities {
                 self.spawner_unused(kind);
-                self.spawner_delay(&mut s, x, y, z);
-                self.spawner_store(x, y, z, s);
+                self.spawner_delay(s, x, y, z, owner);
+                self.spawner_persist(s, x, y, z, owner);
                 return;
             }
             let r = &self.random;
@@ -120,11 +199,14 @@ impl World {
             let py = (y + r.next_int_bounded(3) - 1) as f64;
             let pz = z as f64 + (r.next_double() - r.next_double()) * range as f64;
             let yaw = r.next_float() * 360.0f32;
-            Self::set_position_and_angles(&mut m.base, &mut m.living, px, py, pz, yaw, 0.0);
-            let mut e = Entity::PathMob(m);
-            if self.mob_can_spawn(&mut e) {
-                let Entity::PathMob(m) = e else { unreachable!() };
-                self.spawner_prepare(m, &s);
+            place(&mut e, px, py, pz, yaw);
+            // (`var11 == null || var11.canSpawn()`: only a mob is asked)
+            let is_mob = matches!(e, Entity::PathMob(_));
+            if !is_mob || self.mob_can_spawn(&mut e) {
+                // prepareEntityForSpawning, then doEvent(2004); a cart nothing added (no next entry) is an unused construction
+                if !self.spawner_prepare(e, s) {
+                    self.entity_constructed_unused();
+                }
                 self.do_event(None, 2004, x, y, z, 0);
                 spawned = true;
             } else {
@@ -132,14 +214,25 @@ impl World {
             }
         }
         if spawned {
-            self.spawner_delay(&mut s, x, y, z);
+            self.spawner_delay(s, x, y, z, owner);
         }
-        self.spawner_store(x, y, z, s);
+        self.spawner_persist(s, x, y, z, owner);
     }
 
-    /// `MobSpawner.delay()`: the next delay (`min + nextInt(max - min)`), the next entry picked from the potentials, the block
-    /// event 1 (a client's concern).
-    fn spawner_delay(&mut self, s: &mut crate::block_entity::MobSpawner, x: i32, y: i32, z: i32) {
+    /// The constructor of a mob or cart that is not added: a network id and an entity Random seed, and an ender dragon's seven parts are
+    /// entities too (seven more of both).
+    fn spawner_unused(&mut self, kind: SpawnKind) {
+        self.entity_constructed_unused();
+        if kind == SpawnKind::Mob(MobKind::EnderDragon) {
+            for _ in 0..7 {
+                self.entity_constructed_unused();
+            }
+        }
+    }
+
+    /// `MobSpawner.delay()`: the next delay (`min + nextInt(max - min)`), the next entry picked from the potentials (the block
+    /// tells the world it changed), then the broadcast of event 1 (a block event, or the cart's entity event).
+    fn spawner_delay(&mut self, s: &mut MobSpawner, x: i32, y: i32, z: i32, owner: SpawnerOwner) {
         if s.max_spawn_delay <= s.min_spawn_delay {
             s.delay = s.min_spawn_delay;
         } else {
@@ -157,30 +250,38 @@ impl World {
                     break;
                 }
             }
-            // setNextEntry: the block entity tells the world the block changed (the chunk's watchers get the block and its tag)
+            // setNextEntry: the spawner block tells the world the block changed (the chunk's watchers get the block and its tag)
             s.next_entry = picked;
-            self.notify_block_changed(x, y, z);
+            if owner == SpawnerOwner::Block {
+                self.notify_block_changed(x, y, z);
+            }
         }
-        self.add_block_event(x, y, z, 52, 1, 0);
+        match owner {
+            SpawnerOwner::Block => self.add_block_event(x, y, z, 52, 1, 0),
+            // broacastEvent(1) of the spawner cart: world.doEntityEvent(cart, 1)
+            SpawnerOwner::Cart(nid) => self.entity_notify(EntityEvent::Status { entity: nid, status: 1 }),
+        }
     }
 
-    /// `MobSpawner.prepareEntityForSpawning(entity)` for a mob that can spawn, then (by the caller) the event 2004 and
-    /// `animateSpawn()`.
-    fn spawner_prepare(&mut self, m: PathMob, s: &crate::block_entity::MobSpawner) {
+    /// `MobSpawner.prepareEntityForSpawning(entity)`: with a next entry, the entity's NBT with the entry's properties over it,
+    /// read back and added; without one, a mob is initialized (`initialize(null)`) and added, a cart is not added. Returns
+    /// whether the entity was added.
+    fn spawner_prepare(&mut self, e: Entity, s: &MobSpawner) -> bool {
         match &s.next_entry {
-            None => {
-                // initialize(null), then addEntity
-                let mut m = m;
-                self.initialize_kind(&mut m);
-                let id = self.add_entity_id(Entity::PathMob(m));
-                self.pending_animate(id);
-            }
+            None => match e {
+                Entity::PathMob(mut m) => {
+                    self.initialize_kind(&mut m);
+                    let id = self.add_entity_id(Entity::PathMob(m));
+                    self.pending_animate(id);
+                    true
+                }
+                _ => false,
+            },
             Some(entry) => {
                 let props = entry.properties.clone().unwrap_or_else(crate::nbt::NbtCompound::new);
                 assert!(!props.contains("Riding"), "a spawner entry whose entity rides a mount is not ported");
                 // entity.writeNbtIfNotMount(nbt), the properties put over it, entity.readNbt(nbt), addEntity
-                let (head_yaw, f1, f2, random) = (m.living.head_yaw, m.living.math_field_1, m.living.math_field_2, m.living.random.clone());
-                let mut nbt = crate::entity_nbt::write_entity(&Entity::PathMob(m)).expect("a new mob is saved");
+                let mut nbt = crate::entity_nbt::write_entity(&e).expect("a new mob or cart is saved");
                 for (k, v) in props.iter() {
                     nbt.put(k.clone(), v.clone());
                 }
@@ -191,27 +292,11 @@ impl World {
                 self.math_random = math;
                 self.entity_randoms = randoms;
                 self.next_network_id = network_id;
-                let Some(mut e) = read else { panic!("a spawner entry that does not read back is not ported") };
-                // (what the constructor and canSpawn set and readNbt leaves alone: the head's yaw, the Math.random() fields, the Random)
-                if let Entity::PathMob(m) = &mut e {
-                    m.living.random = random;
-                    m.living.head_yaw = head_yaw;
-                    m.living.math_field_1 = f1;
-                    m.living.math_field_2 = f2;
-                }
-                let id = self.add_entity_id(e);
+                let Some(mut read) = read else { panic!("a spawner entry that does not read back is not ported") };
+                keep_constructed(&mut read, &e);
+                let id = self.add_entity_id(read);
                 self.pending_animate(id);
-            }
-        }
-    }
-
-    /// The constructor of a mob that is not added: a network id and an entity Random seed, and an ender dragon's seven parts are entities too
-    /// (seven more of both).
-    fn spawner_unused(&mut self, kind: MobKind) {
-        self.entity_constructed_unused();
-        if kind == MobKind::EnderDragon {
-            for _ in 0..7 {
-                self.entity_constructed_unused();
+                true
             }
         }
     }

@@ -24,10 +24,10 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 - your test: `python -I tools/scripts/testpar.py --profile release -k <oracle_x>`
 - regressions before you report: `python -I tools/scripts/testpar.py --profile release -p mc-server -p mc-core --no-doc`
 - NEVER run mutation tests on the PC, not even an ad-hoc scratch script that sed-patches and reruns a test: only
-  `remote.py mutate ... --vm gcp` (or `--vm oracle` when GCP is busy). `mutate.py` refuses to run on Windows.
-- HEAVY JOBS RUN ON THE GCP VM, not the user's PC (user, 2026-10-15): captures `python -I tools/scripts/remote.py capture
-  <suite...> --vm gcp -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --vm gcp -- --profile
-  release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm gcp`. Local:
+  `remote.py mutate ... --vm oracle` (or `--vm aws` when Oracle is busy). `mutate.py` refuses to run on Windows.
+- HEAVY JOBS RUN ON THE AWS VM (the `remote.py` default), not the user's PC (user, 2026-10-15; GCP replaced by AWS 2026-10-20): captures `python -I tools/scripts/remote.py capture
+  <suite...> --vm aws -j 8` (the goldens stay on the VM), tests `python -I tools/scripts/remote.py test --vm aws -- --profile
+  release -k <oracle_x>` (runs your uncommitted worktree state), mutation runs `remote.py mutate ... --vm oracle`. Local:
   editing, `cargo check`, one clippy at the end, GPU screenshot tests (`screens.py`). Never start CPU load generators locally.
 - big edits: write a Python edit script with the Write tool and run it (heredocs with backslashes or quotes break).
 
@@ -64,10 +64,10 @@ the coordinator merges. In the main checkout: do not commit.
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
   `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
 - Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
-- Rust 1.99: before reporting, clippy is clean: `python -I tools/scripts/remote.py clippy --vm gcp` (verify's two passes, default + perf layer, on your uncommitted work; prints CLIPPY OK). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
+- Rust 1.99: before reporting, clippy is clean: `python -I tools/scripts/remote.py clippy --vm aws` (verify's two passes, default + perf layer, on your uncommitted work; prints CLIPPY OK). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
-- VM disk (2026-10-19: GCP filled to 100 % four times in a day): mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
-  tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on both VMs:
+- VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
+  tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on every VM you used (aws, oracle):
   `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
   Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
 
