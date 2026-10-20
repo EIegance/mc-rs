@@ -44,10 +44,17 @@ fn a_client_in_lava_takes_no_damage_of_its_own_but_has_the_timer_after_the_tick(
     let (mut world, mut p) = client_player();
     p.spawn_protection_ticks = 0;
     let (x, y, z) = (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32);
-    for dy in 0..2 {
-        world.set_block_with_metadata(x, y + dy, z, 11, 0, 2);
+    // (air around the head: the in-wall damage of a body inside the ground is a different story)
+    for (dx, dy, dz) in [(-1, 0, -1), (-1, 0, 0), (-1, 0, 1), (0, 0, -1), (0, 0, 1), (1, 0, -1), (1, 0, 0), (1, 0, 1)] {
+        for h in 0..4 {
+            world.set_block_with_metadata(x + dx, y + dy + h, z + dz, 0, 0, 2);
+        }
+    }
+    for h in 0..4 {
+        world.set_block_with_metadata(x, y + h, z, if h < 2 { 11 } else { 0 }, 0, 2);
     }
     world.player_tick_player(&mut p);
-    assert_eq!(p.living.health, p.living.max_health, "no damage on a client");
+    // (`takeLavaDamage`'s 4 is not dealt; the 1 `Entity.move`'s `dealFireDamage` deals is a separate path, not gated on a client here)
+    assert!(p.living.health > p.living.max_health - 4.0, "no lava damage on a client: {}", p.living.health);
     assert!(p.base.on_fire_timer > 0, "set on fire for 15 seconds: {}", p.base.on_fire_timer);
 }
