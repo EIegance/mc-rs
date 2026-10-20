@@ -11,14 +11,19 @@ mod stage;
 use mc_core::entity::{Entity, MobKind};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A wolf: the tick it was first seen tame, its last position, whether it was ever in love.
+type Seen = (Option<i32>, (f64, f64), bool);
+/// A wolf's traced state: tamed, sitting, love, health, age, wet.
+type Trace = (bool, bool, i32, i32, i32, bool);
+
 #[test]
 fn cov3d_matches_oracle() {
     // per wolf (network id): the first tick it was seen tame (None: wild), its last position, whether it ever was in love
-    let mut seen: BTreeMap<i32, (Option<i32>, (f64, f64), bool)> = BTreeMap::new();
+    let mut seen: BTreeMap<i32, Seen> = BTreeMap::new();
     let (mut shook, mut teleports, mut pups, mut donkeys, mut horses, mut dragons) = (0, 0, 0, 0, 0, 0);
     let (mut tamed_late, mut loves, mut min_health, mut angry_early) = (0, 0, 20.0f32, 0);
     let mut kinds = BTreeSet::new();
-    let mut trace: BTreeMap<i32, (bool, bool, i32, i32, i32, bool)> = BTreeMap::new();
+    let mut trace: BTreeMap<i32, Trace> = BTreeMap::new();
     stage::run_stage("worldcov3d.golden", 320, "cov3d", |run, t| {
         let w = &run.server.world;
         let (mut shaking, mut pup, mut donkey, mut horse) = (0, 0, 0, 0);
