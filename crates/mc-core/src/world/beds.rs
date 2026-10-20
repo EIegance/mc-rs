@@ -71,6 +71,10 @@ impl World {
 
     /// `BedItem.useOn` (on the server).
     pub fn bed_item_use_on(&mut self, p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, mut y: i32, z: i32, face: i32) -> bool {
+        // (`if (world.isMultiplayer) return true;` comes first: the client's world leaves everything to the server)
+        if self.is_multiplayer {
+            return true;
+        }
         if face != 1 {
             return false;
         }

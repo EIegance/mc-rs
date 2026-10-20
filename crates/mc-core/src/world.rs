@@ -652,6 +652,9 @@ pub struct World {
     pub be_list: Vec<(i32, i32, i32)>,
     /// The static `Item.random` (`new Random()`, unseeded): None until the oracle pins it.
     pub item_random: Option<JavaRandom>,
+    /// The boxes of the entities a client world keeps outside its table (the server's entities, its own player), for the one question a
+    /// block asks the entities while a client item is used: `TripwireBlock.updateOutputState` of a string just placed. Empty otherwise.
+    pub extra_trap_boxes: Vec<crate::entity::Aabb>,
     /// The static `EnchantmentHelper.RANDOM` (`new Random()`, unseeded; D197): drawn on every damage a living entity takes
     /// (`modifyProtection`). None until the oracle pins it; a draw that cannot be seen (no protection enchantment worn) is
     /// then skipped, one that can panics.
@@ -936,6 +939,7 @@ impl World {
             ignore_furnace_removal: false,
             be_list: Vec::new(),
             item_random: None,
+            extra_trap_boxes: Vec::new(),
             enchant_random: None,
             acting_names: Vec::new(),
             acting_player_names: Vec::new(),

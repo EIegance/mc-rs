@@ -25,6 +25,9 @@ impl World {
     /// `SpawnEggItem.useOn`: the mob stands at the centre of the cell next to the clicked face (half a block higher on a
     /// fence); the egg is used up (not in creative) when a mob was made. Always true on the server.
     pub fn spawn_egg_item_use_on(&mut self, p: &PlayerEntity, stack: &mut ItemStack, x: i32, y: i32, z: i32, face: i32) -> bool {
+        if self.is_multiplayer {
+            return true;
+        }
         let clicked = self.get_block(x, y, z);
         let f = face as usize;
         let (nx, ny, nz) = (x + DX[f], y + DY[f], z + DZ[f]);

@@ -33,6 +33,9 @@ impl World {
         if block != FRAME || frame_has_eye(meta) {
             return false;
         }
+        if self.is_multiplayer {
+            return true;
+        }
         self.set_block_metadata(x, y, z, meta + 4, 2);
         self.update_neighbor_comparators(x, y, z, FRAME);
         stack.size -= 1;

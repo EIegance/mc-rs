@@ -148,6 +148,14 @@ impl HandState {
         self.height = 0.0;
     }
 
+    /// The stack in the hand was changed in place by the client's own `useOn` (flint and steel wears): Java still holds the very same
+    /// object, so the hand does not re-equip. (A stack the server's slot packet replaces is another object: `tick` compares it.)
+    pub fn adopt_in_place(&mut self, slot: usize, stack: &ItemStack) {
+        if self.slot == slot && self.item.as_ref().is_some_and(|h| h.id == stack.id) {
+            self.item = Some(stack.clone());
+        }
+    }
+
     /// `ItemInHandRenderer.tick()`: `handHeight` moves towards 1 (by at most 0.4) while the stack in the hand is the selected one
     /// (the same slot, or any slot with the same item and damage), towards 0 while it is not; below 0.1 the hand takes the new
     /// stack. (Java compares the stacks by identity: a stack that changed size is the same one, here the same item and damage.)
