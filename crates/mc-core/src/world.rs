@@ -376,6 +376,9 @@ pub struct World {
     pub yeets_water: bool,
     /// `dimension.id` (0 the overworld, -1 the Nether, 1 the End).
     pub dimension: i32,
+    /// `world.getData().getGeneratorType() == FLAT`: the level data is shared by the three dimensions (the slimes' spawn rule, the
+    /// minimum spawn height of villages and temples, the spawn point of a dimension without one).
+    pub generator_flat: bool,
     /// Set by the network layer when it ran a player's portal step (and `changeDimension`) ahead of `tickPlayer`: the
     /// base tick skips its own.
     pub portal_step_done: bool,
@@ -820,6 +823,7 @@ impl World {
             do_ticks_immediately: false,
             yeets_water: false,
             dimension: 0,
+            generator_flat: false,
             portal_step_done: false,
             portal_change_pending: false,
             sleep_checked: false,
@@ -1391,6 +1395,19 @@ impl World {
             source.generator.random.copy_state_from(&r);
             c
         });
+        // FlatChunkGenerator.getChunk: the layers' sections, populateHeightMap, the fixed biome's id in every column (the
+        // structure scan below comes between the two height map passes, and touches nothing of the chunk)
+        let made = match (made, source.flat.as_ref()) {
+            (None, Some(f)) => {
+                let mut c = Chunk::from_flat_layers(&f.blocks, &f.metadata, cx, cz, has_sky);
+                c.populate_height_map(has_sky);
+                let ids = source.generator.biome_source.get_biomes(cx.wrapping_mul(16), cz.wrapping_mul(16), 16, 16);
+                c.biomes = ids.iter().map(|&b| b as u8).collect();
+                c.populate_height_map(has_sky);
+                Some(c)
+            }
+            (made, _) => made,
+        };
         let raw = if made.is_some() {
             None
         } else if let Some(n) = source.nether.as_mut() {
@@ -1563,6 +1580,8 @@ impl World {
             }
             if self.source.as_ref().is_some_and(|s| s.nether.is_some()) {
                 crate::populate::populate_nether(self, cx, cz);
+            } else if self.source.as_ref().is_some_and(|s| s.flat.is_some()) {
+                crate::populate::populate_flat(self, cx, cz);
             } else if self.source.as_ref().is_some_and(|s| s.end.is_some()) {
                 crate::populate::populate_end(self, cx, cz);
             } else {
@@ -2339,6 +2358,9 @@ pub struct ChunkSource {
     pub(crate) populating: usize,
     pub cascades: Vec<(i32, i32)>,
     pub generator_type: crate::biome_layer::WorldGeneratorType,
+    /// The superflat generator (`FlatChunkGenerator`) when the world type is FLAT: the overworld's layered generator is then
+    /// only the holder of the fixed biome source.
+    pub flat: Option<crate::flat::FlatGenerator>,
     /// The performance layer's terrain workers (overworld only; made on the first prediction).
     #[cfg(feature = "perf-layer")]
     pub(crate) terrain: Option<Box<crate::perf::terrain::TerrainPrefetch>>,
@@ -2370,11 +2392,43 @@ impl ChunkSource {
             populating: 0,
             cascades: Vec::new(),
             generator_type,
+            flat: None,
             #[cfg(feature = "perf-layer")]
             terrain: None,
             #[cfg(feature = "perf-layer")]
             prefetch_last: None,
         }
+    }
+
+    /// The superflat world's chunk source: `FlatChunkGenerator(world, seed, structures, options)`. The structure features it
+    /// builds from the settings are, in order, the village (option `size` 1 unless given), the temples (`biome_1`), the mineshaft
+    /// and the stronghold; each only when the settings name it and `place_structures` is on.
+    pub fn new_flat(seed: i64, options: &str, place_structures: bool) -> Self {
+        use crate::structure::{StartKind, StructureFeature};
+        let flat = crate::flat::FlatGenerator::new(options);
+        // Dimension.initBiomeSource: FixedBiomeSource(Biome.BY_ID[biome], 0.5F, 0.5F)
+        let mut s = Self::new(seed, crate::biome_layer::WorldGeneratorType::Default, place_structures);
+        s.generator.biome_source = crate::biome_source::BiomeSource::fixed(flat.settings.biome, 0.5, 0.5);
+        s.structures = Vec::new();
+        if place_structures {
+            let features = &flat.settings.features;
+            if let Some(opts) = features.get("village") {
+                let mut opts = opts.clone();
+                opts.entry("size".to_string()).or_insert_with(|| "1".to_string());
+                s.structures.push(Some(StructureFeature::with_options(StartKind::Village, &opts)));
+            }
+            if let Some(opts) = features.get("biome_1") {
+                s.structures.push(Some(StructureFeature::with_options(StartKind::Temple, opts)));
+            }
+            if let Some(opts) = features.get("mineshaft") {
+                s.structures.push(Some(StructureFeature::with_options(StartKind::Mineshaft, opts)));
+            }
+            if let Some(opts) = features.get("stronghold") {
+                s.structures.push(Some(StructureFeature::with_options(StartKind::Stronghold, opts)));
+            }
+        }
+        s.flat = Some(flat);
+        s
     }
 
     /// The Nether's chunk source: `NetherChunkGenerator` with its fortress (the overworld generator is there but unused).

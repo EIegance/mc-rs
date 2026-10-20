@@ -140,6 +140,8 @@ mod tests {
         assert_eq!(n.generator_type(), GEN_DEFAULT);
         n.generator_key = "largeBiomes".into();
         assert_eq!(n.generator_type(), GEN_LARGE_BIOMES);
+        n.generator_key = "flat".into();
+        assert_eq!(n.generator_type(), mc_net::packets::GEN_FLAT);
         n.generator_key = "nonsense".into();
         assert_eq!(n.generator_type(), GEN_DEFAULT, "`byKey` of an unknown key gives the default");
     }

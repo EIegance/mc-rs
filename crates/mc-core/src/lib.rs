@@ -14,6 +14,7 @@ pub mod decorator_table;
 pub mod biome_layer;
 pub mod biome_source;
 pub mod feature;
+pub mod flat;
 pub mod inventory;
 pub mod anvil;
 pub mod enchant;

@@ -65,12 +65,24 @@ impl World {
         self.scoreboard = s.scoreboard;
     }
 
+    /// `dimension.getMinSpawnY()`: 50 in the End, else 4 in a superflat world (the level data is shared) and 64.
+    pub fn min_spawn_y(&self) -> i32 {
+        if self.dimension == 1 {
+            50
+        } else if self.generator_flat {
+            4
+        } else {
+            64
+        }
+    }
+
     /// The Nether of a server whose overworld is `overworld` (`new ServerWorld(.., dimension -1)` with a
     /// `DerivedWorldData`): the overworld's time, spawn point, difficulty and game rules; its own chunk source
     /// (`NetherChunkGenerator`) and `World.random` (unseeded in vanilla: the oracle pins it, a live server seeds it).
     pub fn new_nether_of(overworld: &World, seed: i64, random_seed: i64) -> World {
         let mut w = World::new(false);
         w.dimension = -1;
+        w.generator_flat = overworld.generator_flat;
         w.yeets_water = true;
         let structures = overworld.source.as_ref().is_none_or(|s| s.place_structures);
         let mut source = ChunkSource::new_nether(seed);
@@ -105,6 +117,7 @@ impl World {
     pub fn new_end_of(overworld: &World, seed: i64, random_seed: i64) -> World {
         let mut w = World::new(false);
         w.dimension = 1;
+        w.generator_flat = overworld.generator_flat;
         w.source = Some(Box::new(ChunkSource::new_end(seed)));
         w.random.set_seed(random_seed);
         w.portal_forcer = super::portal::PortalForcer::new(seed);

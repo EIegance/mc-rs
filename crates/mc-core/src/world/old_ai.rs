@@ -64,7 +64,7 @@ impl World {
     /// `World.findPath(entity, target, 16.0F, true, false, false, true)`.
     pub(super) fn old_path_to_entity(&mut self, e: &EntityBase, l: &LivingBase, target: u64) -> Option<Path> {
         let (tx, _, tz, _, min_y, _) = self.target_body(target)?;
-        let mut nav = Navigation::new(16.0);
+        let mut nav = Navigation::new();
         nav.can_swim = true;
         self.find_path_to_entity(e, l.in_water, &nav, (tx, min_y, tz), 16.0, 3)
     }
@@ -393,7 +393,7 @@ impl World {
             }
         }
         if let Some((x, y, z)) = found {
-            let mut nav = Navigation::new(10.0);
+            let mut nav = Navigation::new();
             nav.can_swim = true;
             *path = self.find_path_to(e, l.in_water, &nav, x, y, z, 10.0, 3);
         }
