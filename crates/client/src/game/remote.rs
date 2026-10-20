@@ -593,7 +593,7 @@ impl Game {
         let dim = self.world.as_ref().map_or(0, |w| w.dimension);
         let (health, xp) = self.body.as_ref().map_or((0.0, 0), |b| (b.living.health, b.xp_level));
         format!(
-            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {} sleeping {} stime {} box {:.2}",
+            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {} sleeping {} stime {} box {:.2} burning {}",
             self.pos.0,
             self.pos.1 - 1.62,
             self.pos.2,
@@ -604,7 +604,8 @@ impl Game {
             self.player.borrow().selected,
             self.sleeping(),
             self.sleeping_time(),
-            self.body.as_ref().map_or(0.0, |b| b.base.height)
+            self.body.as_ref().map_or(0.0, |b| b.base.height),
+            self.body_on_fire()
         )
     }
 
@@ -1754,6 +1755,12 @@ impl Game {
                 // `setInvisible` from the synced data: the client's own body (`isInvisible` of the local player)
                 if let Some(b) = self.body.as_mut() {
                     b.base.invisible = v;
+                }
+            }
+            Event::SelfFire(v) => {
+                // `getFlag(0)` of the synced data: what `isOnFire` of the client's own body reads (its timer is 0 on a client)
+                if let Some(b) = self.body.as_mut() {
+                    b.base.fire_flag = v;
                 }
             }
             Event::SelfStatus(status) => {

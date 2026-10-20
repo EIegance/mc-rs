@@ -1,0 +1,13 @@
+# P8-7: F5, the view behind the burning player: the flames of Render.doRenderShadowAndFire on the camera's own player
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=15
+time=6000
+weather=clear
+wait=200
+view=1
+fire=1
