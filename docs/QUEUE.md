@@ -90,7 +90,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | F5 | Mipmapped atlas + anisotropic filtering (Vulkan; off by default; crossroads screenshots) | M | Sonnet | next Vulkan feature |
 | F2 / F3 / F4 | Anti-aliasing: MSAA (+ alpha-to-coverage) + FXAA, then SMAA, then TAA (Vulkan; off by default; crossroads) | M / S / M | Sonnet | after F5 |
 | NP4b | Lead: animal fall damage may skip AnimalEntity.takeDamage (a cow in love keeps love after falling): probe vs the original | S | Haiku | todo |
-| T9 | oracle_spawnprot times out at testpar's 600 s under VM load (2 lands failed on it, 2026-10-19): find why it is slow (1700+ ticks, op / deop cycles) and speed it up or give it a longer per-test limit | S | Haiku | todo |
+| T9 | oracle_spawnprot times out at testpar's 600 s under VM load (2 lands failed on it, 2026-10-19): find why it is slow (1700+ ticks, op / deop cycles) and speed it up or give it a longer per-test limit | S | Haiku | todo; ALSO: client particles::void_tests big-explosion stall test (712 ms in the checked profile under load): timing tests need load-tolerant thresholds (release-only or relative) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
