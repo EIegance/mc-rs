@@ -221,6 +221,19 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
         }
         panic!("the player's NBT differs");
     }
+    // COV3b: the ender chest's contents (`EnderItems`) read back into a new player and written again: the same bytes
+    if label == "enderchest" {
+        let root = mc_core::nbt::read(&want).unwrap().compound;
+        assert!(root.contains("EnderItems"), "the save data holds the ender chest");
+        let spawn = run.server.world.spawn_point;
+        let mut fresh = run.server.world.new_server_player("probe", spawn, 16, 0);
+        mc_core::entity_nbt::read_player(&mut fresh, &root).expect("the player data reads");
+        assert!(fresh.ender_items.iter().any(|s| s.is_some()), "the ender items were read");
+        let mut again = mc_core::entity_nbt::write_player(&fresh);
+        zero_all_uuids(&mut again);
+        // (the rest of the data - the held tool's attribute modifier - is put back by the player's tick, not by reading)
+        assert_eq!(format!("{:?}", again.get("EnderItems")), format!("{:?}", root.get("EnderItems")), "the ender items read back and written again");
+    }
     eprintln!("{label}: {total} packets in {ticks} ticks identical");
     total
 }
