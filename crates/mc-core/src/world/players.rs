@@ -270,13 +270,8 @@ impl World {
                 }
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
                 self.entity_notify(EntityEvent::Equipment { entity: p.base.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
-                if let Some(m) = prev.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    p.attack_mods.retain(|x| x.id != m.id);
-                }
-                if let Some(m) = cur.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    p.attack_mods.retain(|x| x.id != m.id);
-                    p.attack_mods.push(m);
-                }
+                // removeModifiers(old), addModifiers(new): the held tool's or weapon's attack damage and any tag's modifiers
+                crate::item_attrs::swap_equipment(&mut p.living, Some(&mut p.attack_mods), crate::item_attrs::Registered::PLAYER, prev.as_ref(), cur.as_ref());
                 p.last_equipment[slot] = cur.map(|c| c.copy());
             }
         }
