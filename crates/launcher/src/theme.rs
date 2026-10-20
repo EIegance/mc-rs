@@ -186,7 +186,7 @@ pub fn apply(ctx: &egui::Context, p: Palette) {
             (&mut w.noninteractive, p.panel, Stroke::new(1.0, if p.dark { Color32::from_gray(90) } else { Color32::from_rgb(170, 165, 155) }), p.text),
             (&mut w.inactive, button, Stroke::new(1.5, edge), button_text),
             (&mut w.hovered, hover_fill, Stroke::new(1.5, edge), hover_text),
-            (&mut w.active, if p.dark { Color32::from_rgb(100, 110, 170) } else { Color32::from_rgb(160, 172, 228) }, Stroke::new(2.0, edge), hover_text),
+            (&mut w.active, if p.dark { Color32::from_rgb(100, 110, 170) } else { Color32::from_rgb(160, 172, 228) }, Stroke::new(2.0, edge), if p.dark { Color32::WHITE } else { hover_text }),
             (&mut w.open, hover_fill, Stroke::new(1.5, edge), hover_text),
         ] {
             wv.bg_fill = fill;
