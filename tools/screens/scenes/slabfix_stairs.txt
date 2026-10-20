@@ -1,0 +1,11 @@
+# VK-S (slab_shading_fix): the corner of a ceiling of upside-down stairs in a closed room (x 52..58, z 10..16, one torch); world 'slabs'
+world=slabs
+seed=1
+x=58.3
+y=5.62
+z=16.3
+yaw=135
+pitch=-22
+time=6000
+weather=clear
+wait=60
