@@ -487,6 +487,7 @@ impl World {
             Some(Entity::PathMob(mut m)) => {
                 if m.living.fall_damage {
                     self.living_take_fall_damage(&mut m.base, &mut m.living, distance);
+                    Self::animal_fall_reset(m.kind, &mut m.living, &mut m.in_love, &mut m.fast_movement_cooldown, &mut m.mob);
                 }
                 self.entity_map.insert(rider, Entity::PathMob(m));
             }
