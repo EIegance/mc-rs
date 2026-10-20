@@ -294,6 +294,7 @@ pub struct EntityBase {
     pub landed_fall: f32,
 }
 
+#[allow(clippy::clone_on_copy)]
 impl Clone for EntityBase {
     fn clone(&self) -> Self {
         Self {
@@ -2154,6 +2155,7 @@ pub struct PathMob {
     pub witch: WitchState,
 }
 
+#[allow(clippy::clone_on_copy)]
 impl Clone for PathMob {
     fn clone(&self) -> Self {
         Self {
@@ -2936,6 +2938,7 @@ pub struct LivingBase {
     pub hazard_ops: Option<Vec<HazardOp>>,
 }
 
+#[allow(clippy::clone_on_copy)]
 impl Clone for LivingBase {
     fn clone(&self) -> Self {
         Self {
