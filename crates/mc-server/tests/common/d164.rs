@@ -201,23 +201,9 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
         Entity::Player(p) => mc_core::entity_nbt::write_player(p),
         _ => unreachable!(),
     };
-    // the probe zeroes the random UUIDs of the attribute modifiers
-    if let Some(mc_core::nbt::Nbt::List(mut attrs)) = have.get("Attributes").cloned() {
-        for e in attrs.elements.iter_mut() {
-            if let mc_core::nbt::Nbt::Compound(c) = e {
-                if let Some(mc_core::nbt::Nbt::List(mut ml)) = c.get("Modifiers").cloned() {
-                    for m in ml.elements.iter_mut() {
-                        if let mc_core::nbt::Nbt::Compound(mc) = m {
-                            mc.put("UUIDMost", mc_core::nbt::Nbt::Long(0));
-                            mc.put("UUIDLeast", mc_core::nbt::Nbt::Long(0));
-                        }
-                    }
-                    c.put("Modifiers", mc_core::nbt::Nbt::List(ml));
-                }
-            }
-        }
-        have.put("Attributes", mc_core::nbt::Nbt::List(attrs));
-    }
+    // the probe zeroes every UUID of the player's data (EntityNbtProbe.zeroUuids: the player's own, the attribute modifiers',
+    // and the stacks' tags it reaches by reference)
+    zero_all_uuids(&mut have);
     let ours = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &have).expect("encodes");
     if ours != want {
         let w = mc_core::nbt::read(&want).unwrap().compound;
@@ -237,6 +223,30 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
     }
     eprintln!("{label}: {total} packets in {ticks} ticks identical");
     total
+}
+
+/// `EntityNbtProbe.zeroUuids`: every `UUIDMost` / `UUIDLeast` long of the compound, at any depth (through lists and compounds),
+/// is zero.
+pub fn zero_all_uuids(c: &mut mc_core::nbt::NbtCompound) {
+    let keys: Vec<String> = c.iter().map(|(k, _)| k.to_string_lossy()).collect();
+    for key in keys {
+        match c.get_mut(&key) {
+            Some(mc_core::nbt::Nbt::Long(v)) if key == "UUIDMost" || key == "UUIDLeast" => *v = 0,
+            Some(mc_core::nbt::Nbt::Compound(sub)) => zero_all_uuids(sub),
+            Some(mc_core::nbt::Nbt::List(l)) => zero_list(l),
+            _ => {}
+        }
+    }
+}
+
+fn zero_list(l: &mut mc_core::nbt::NbtList) {
+    for e in l.elements.iter_mut() {
+        match e {
+            mc_core::nbt::Nbt::Compound(c) => zero_all_uuids(c),
+            mc_core::nbt::Nbt::List(sub) => zero_list(sub),
+            _ => {}
+        }
+    }
 }
 
 /// The first player's state after tick `t`: position, velocity, fall distance, health, food, saturation, exhaustion.

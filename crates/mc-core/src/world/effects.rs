@@ -30,32 +30,7 @@ pub const ABSORPTION: i32 = 22;
 
 /// `StatusEffect.getPotionColor()`; a missing `BY_ID` entry is a `NullPointerException` in Java.
 fn potion_color(id: i32) -> i32 {
-    match id {
-        1 => 8171462,
-        2 => 5926017,
-        3 => 14270531,
-        4 => 4866583,
-        5 => 9643043,
-        6 => 16262179,
-        7 => 4393481,
-        8 => 7889559,
-        9 => 5578058,
-        10 => 13458603,
-        11 => 10044730,
-        12 => 14981690,
-        13 => 3035801,
-        14 => 8356754,
-        15 => 2039587,
-        16 => 2039713,
-        17 => 5797459,
-        18 => 4738376,
-        19 => 5149489,
-        20 => 3484199,
-        21 => 16284963,
-        22 => 2445989,
-        23 => 16262179,
-        _ => panic!("the status effect {id} does not exist"),
-    }
+    crate::potion::potion_color_of(id)
 }
 
 /// `StatusEffect.shouldApply(duration, amplifier)`.

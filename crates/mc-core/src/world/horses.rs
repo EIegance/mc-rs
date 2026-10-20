@@ -116,8 +116,31 @@ impl World {
                 h.set_flag(32, false);
             }
         }
-        let bred = h.flag(16);
-        assert!(!(bred && age < 0), "a bred foal looking for its parent is not ported");
+        // a bred foal (the flag is only ever set by NBT) that is not eating looks for the nearest bred horse within the box grown 16
+        // blocks towards +x, +y, +z (`findNearestEntity(this, 16.0)`; `World.getEntities` excludes itself): farther than 2 blocks, it asks
+        // for a path to it (`World.findPath`, which loads the chunks around the foal) and `setPath`, the old AI's field that a horse
+        // (new AI) never reads - the path has no other effect.
+        let (bred, eating) = (h.flag(16), h.flag(32));
+        if bred && age < 0 && !eating {
+            let b = e.shape.expanded(16.0, 16.0, 16.0);
+            let mut best: Option<(f64, u64)> = None;
+            for id in self.entities_in_box(Some(e.id), &b) {
+                let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
+                if !o.living.horse.as_ref().is_some_and(|oh| oh.flag(16)) {
+                    continue;
+                }
+                let (dx, dy, dz) = (o.base.x - e.x, o.base.y - e.y, o.base.z - e.z);
+                let d = dx * dx + dy * dy + dz * dz;
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, id));
+                }
+            }
+            if let Some((d, id)) = best {
+                if d > 4.0 {
+                    let _ = self.old_path_to_entity(e, l, id);
+                }
+            }
+        }
     }
 
     /// `HorseBaseEntity.tick` after `super.tick()`. `multiplayer`: a client's copy (`world.isMultiplayer`): the rearing timer

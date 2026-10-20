@@ -683,8 +683,8 @@ mod tests {
             (MenuKind::Enchant(0, 0, 0), Kind::Enchant),
             (MenuKind::Brewing(0, 0, 0), Kind::Brewing),
             (MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None }), Kind::Trade),
-            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: true, size: 2 }), Kind::Horse { chest: false, armor: true }),
-            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: false, size: 17 }), Kind::Horse { chest: true, armor: false }),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: true, size: 2, chest: false }), Kind::Horse { chest: false, armor: true }),
+            (MenuKind::Horse(mc_core::menu::HorseCtx { horse: 0, armor: false, size: 17, chest: true }), Kind::Horse { chest: true, armor: false }),
             (MenuKind::Anvil(0, 0, 0), Kind::Anvil),
             (MenuKind::Beacon(0, 0, 0), Kind::Beacon),
         ];
@@ -732,7 +732,7 @@ mod tests {
             p.inv.items[0] = Some(saddle.clone());
             p.inv.items[1] = Some(armour.clone());
             p.inv.items[2] = Some(saddle.clone());
-            p.open = Some(OpenContainer::new(MenuKind::Horse(HorseCtx { horse: 0, armor, size }), "Horse"));
+            p.open = Some(OpenContainer::new(MenuKind::Horse(HorseCtx { horse: 0, armor, size, chest: size > 2 }), "Horse"));
             let player = Rc::new(RefCell::new(p));
             let mut screen = ContainerScreen::new(player.clone());
             screen.st.init(320, 240);

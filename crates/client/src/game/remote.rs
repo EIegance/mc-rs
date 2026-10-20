@@ -1476,7 +1476,7 @@ impl Game {
                 })).flatten();
                 let kind_of = match kind {
                     6 => Some(MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None })),
-                    11 => horse.as_ref().map(|(_, htype)| MenuKind::Horse(mc_core::menu::HorseCtx { horse: owner as u64, armor: *htype == 0, size: slots as usize })),
+                    11 => horse.as_ref().map(|(_, htype)| MenuKind::Horse(mc_core::menu::HorseCtx { horse: owner as u64, armor: *htype == 0, size: slots as usize, chest: slots > 2 })),
                     0 if slots == 27 => Some(chest(1)),
                     0 if slots == 54 => Some(chest(2)),
                     1 => Some(MenuKind::CraftingTable(0, 0, 0)),

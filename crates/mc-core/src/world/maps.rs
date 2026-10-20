@@ -2,7 +2,7 @@
 //! `FilledMapItem` (`getSavedMapData`, `update`, the inventory tick, `getUpdatePacket`), `SavedMapData` (the colours, the
 //! holders, the decorations, the update data of the map packet 131), bug-for-bug.
 //!
-//! Not ported (panics): the files `data/map_N.dat` / `idcounts.dat` read back, a map over an unloaded chunk, maps in creative mode.
+//! Not ported (panics): a map over an unloaded chunk, maps in creative mode, a 128 x 128 map whose colours are not 16384.
 //! The maps (and the id counter) are shared by the dimensions (`mapStorage`): `Net::swap_to` carries them to the world in the slot.
 
 use super::*;
@@ -188,29 +188,66 @@ impl MapData {
         }
     }
 
-    /// `readNbt(nbt)` of a map saved by `writeNbt` (128 x 128; other sizes are not ported).
+    /// `SavedMapData.readNbt(nbt)` as `SavedDataStorage.load` runs it: a missing key reads 0 (an empty array), a key of another
+    /// type or an index outside an array is an exception that `load` catches (`printStackTrace`) AFTER the constructor made the
+    /// data, so the map exists with what was read until then. A map that is not 128 x 128 is copied into the middle of the
+    /// 16384 colours (`(128 - width) / 2`; the `||` of the bounds checks is always true, so a map wider or taller than 128, or
+    /// a short colour array, throws at the first index outside an array). A 128 x 128 map keeps its colour array as it is.
     pub fn from_nbt(nbt: &crate::nbt::NbtCompound) -> Option<Self> {
+        let mut d = Self::new();
+        let _ = d.read_nbt_until_exception(nbt);
+        Some(d)
+    }
+
+    fn read_nbt_until_exception(&mut self, nbt: &crate::nbt::NbtCompound) -> Option<()> {
         use crate::nbt::Nbt;
         let byte = |k: &str| match nbt.get(k) {
+            None => Some(0i8),
             Some(Nbt::Byte(b)) => Some(*b),
             _ => None,
         };
+        let int = |k: &str| match nbt.get(k) {
+            None => Some(0i32),
+            Some(Nbt::Int(b)) => Some(*b),
+            _ => None,
+        };
         let short = |k: &str| match nbt.get(k) {
+            None => Some(0i16),
             Some(Nbt::Short(b)) => Some(*b),
             _ => None,
         };
-        let mut d = Self::new();
-        d.dimension = byte("dimension")?;
-        d.center_x = nbt.get_int("xCenter")?;
-        d.center_z = nbt.get_int("zCenter")?;
-        d.scale = byte("scale")?.clamp(0, 4);
-        assert!(short("width")? == 128 && short("height")? == 128, "a map of another size than 128 x 128 is not ported");
-        d.colors = match nbt.get("colors") {
-            Some(Nbt::ByteArray(b)) => b.clone(),
-            _ => return None,
+        self.dimension = byte("dimension")?;
+        self.center_x = int("xCenter")?;
+        self.center_z = int("zCenter")?;
+        self.scale = byte("scale")?.clamp(0, 4);
+        let width = short("width")? as i32;
+        let height = short("height")? as i32;
+        let array = || match nbt.get("colors") {
+            None => Some(Vec::new()),
+            Some(Nbt::ByteArray(b)) => Some(b.clone()),
+            _ => None,
         };
-        assert!(d.colors.len() == 16384, "a map with another number of colours is not ported");
-        Some(d)
+        if width == 128 && height == 128 {
+            self.colors = array()?;
+            assert!(self.colors.len() == 16384, "a map with another number of colours is not ported");
+        } else {
+            let old = array()?;
+            self.colors = vec![0u8; 16384];
+            let (dx, dz) = ((128 - width) / 2, (128 - height) / 2);
+            for y in 0..height {
+                let row = y + dz;
+                for x in 0..width {
+                    let col = x + dx;
+                    let (to, from) = (col as i64 + row as i64 * 128, x as i64 + y as i64 * width as i64);
+                    // (the source is read first: an index outside either array is an ArrayIndexOutOfBoundsException)
+                    if from < 0 || from >= old.len() as i64 || !(0..16384).contains(&to) {
+                        return None;
+                    }
+                    self.colors[to as usize] = old[from as usize];
+                }
+            }
+        }
+        Some(())
     }
 
     /// `writeNbt`: the compound `SavedDataStorage.save` wraps in `data`.

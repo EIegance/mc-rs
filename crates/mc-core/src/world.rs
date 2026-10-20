@@ -382,6 +382,9 @@ pub struct World {
     /// A player's base tick found `changeDimension` due without the caller having hoisted the step (see `player_base_tick`): the caller
     /// carries the change out after the tick.
     pub portal_change_pending: bool,
+    /// The sleeping check of `PlayerEntity.tick` (the bed is still there, the night goes on) was made in the world the player left, before the
+    /// portal step of his base tick changed his dimension: the first part of the tick in the destination skips it.
+    pub sleep_checked: bool,
     /// `World.isMultiplayer`: the client's world of a server (the portal step of `Entity.baseTick` is the server's).
     pub is_multiplayer: bool,
     /// A remote mob's tick runs (`client_mobs`): what the original's client does with an entity the server runs - the physics, the
@@ -816,6 +819,7 @@ impl World {
             dimension: 0,
             portal_step_done: false,
             portal_change_pending: false,
+            sleep_checked: false,
             is_multiplayer: false,
             remote_mob_move: false,
             remote_sounds: Vec::new(),

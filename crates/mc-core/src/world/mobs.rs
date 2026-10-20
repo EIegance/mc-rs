@@ -160,7 +160,7 @@ impl World {
             }
         }
         Self::living_stuck_arrows_tick(&mut b.living);
-        self.living_sync_equipment(&b.base, &mut b.living);
+        self.living_sync_equipment(&b.base, &mut b.living, false);
         self.living_mob_tick(&mut b.base, &mut b.living, |w, base, living| {
             w.mob_server_tick_ai(base, living, &mut b.mob);
             let r1 = b.roosting;
@@ -206,7 +206,7 @@ impl World {
     /// `LivingEntity.tick`'s equipment sync of a mob (after the stuck arrows, before `mobTick`): every slot whose stack
     /// no longer matches what the trackers saw (`ItemStack.matches`) is sent to them (and its attribute modifiers
     /// swapped: a tool's or weapon's attack damage).
-    pub(super) fn living_sync_equipment(&mut self, e: &EntityBase, l: &mut LivingBase) {
+    pub(super) fn living_sync_equipment(&mut self, e: &EntityBase, l: &mut LivingBase, zombie: bool) {
         for slot in 0..5 {
             let cur = l.equipment[slot].clone();
             let prev = &l.last_equipment[slot];
@@ -222,13 +222,9 @@ impl World {
                     self.equipment_tags.push_back(t);
                 }
                 // removeModifiers(old), addModifiers(new) (an attribute the mob does not have ignores them)
-                if let Some(m) = l.last_equipment[slot].as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    l.attack_mods.retain(|x| x.id != m.id);
-                }
-                if let Some(m) = cur.as_ref().and_then(|s| crate::entity::item_attack_modifier(s.id)) {
-                    l.attack_mods.retain(|x| x.id != m.id);
-                    l.attack_mods.push(m);
-                }
+                let prev = l.last_equipment[slot].clone();
+                let reg = crate::item_attrs::Registered::mob(l, zombie);
+                crate::item_attrs::swap_equipment(l, None, reg, prev.as_ref(), cur.as_ref());
                 let (id, size, meta) = cur.as_ref().map_or((-1, 0, 0), |c| (c.id, c.size, c.metadata));
                 self.entity_notify(EntityEvent::Equipment { entity: e.network_id, slot: slot as i32, id, size, meta, tag: has_tag });
                 l.last_equipment[slot] = cur.map(|c| c.copy());
@@ -2536,7 +2532,8 @@ impl World {
             }
         }
         Self::living_stuck_arrows_tick(&mut c.living);
-        self.living_sync_equipment(&c.base, &mut c.living);
+        let zombie = matches!(c.kind, MobKind::Zombie | MobKind::ZombiePigman);
+        self.living_sync_equipment(&c.base, &mut c.living, zombie);
         let kind = c.kind;
         match kind {
             MobKind::Zombie | MobKind::ZombiePigman | MobKind::Skeleton => self.zombie_mob_tick_head(&mut c.base, &mut c.living, true),
