@@ -553,7 +553,8 @@ impl World {
         }
         let id = self.get_block(a.block_x, a.block_y, a.block_z);
         if id > 0 {
-            // updateShape, then getCollisionShape containing the arrow (open box)
+            // updateShape, then getCollisionShape containing the arrow (open box) (`update_shape_at`)
+            self.update_shape_at(id, a.block_x, a.block_y, a.block_z);
             if let Some(b) = self.collision_shape(id, a.block_x, a.block_y, a.block_z) {
                 // (`var2.contains(getVec3dPool().create(x, y, z))`)
                 self.vec3_pool.create_n(1);
@@ -1055,7 +1056,21 @@ impl World {
                     self.living_sound(&m.base, "damage.thorns", 0.5f32, 1.0f32);
                     self.ghosts.insert(sid, Entity::PathMob(m));
                 }
-                _ => panic!("thorns damage to an arrow's shooter that is a player who left the world is not ported"),
+                // (a player object that left the world - dead and respawned, or gone: `ServerPlayerEntity.takeDamage` on it, then the sound)
+                Some(Entity::Player(g)) => {
+                    let mut sp = g.clone();
+                    let src = super::mining::PlayerDamage::Thorns { id: victim, x: at.0, z: at.2, player: victim_is_player };
+                    if !victim_is_player {
+                        self.acting_names.push((victim, victim_name));
+                    }
+                    self.player_take_damage(&mut sp, src, d as f32);
+                    if !victim_is_player {
+                        self.acting_names.pop();
+                    }
+                    self.living_sound(&sp.base, "damage.thorns", 0.5f32, 1.0f32);
+                    self.ghosts.insert(sid, Entity::Player(sp));
+                }
+                _ => panic!("thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported"),
             },
             Some(_) => panic!("thorns damage to an arrow's shooter that is neither a player nor a mob is not ported"),
         }
