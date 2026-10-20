@@ -37,6 +37,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P8-3 | Bed: using a bed does not put the own player into the bed on the client (server thinks you sleep: next click says occupied) - vanilla sends Packet17Sleep to the sleeper too; the client must sleepInBedAt itself | S-M | Sonnet | landed 75acddb1 |
 | P8-4 | VULKAN native terrain: in the distance, grouped garbage: stretched geometry (long thin triangles), missing faces / holes into the ground, odd cave parts; gone after a block update; also unloaded-chunk gaps when flying out. Not with OpenGL; present with relight and culling off. Screenshots .gib/vk-reports/p8-vk-bugs/ | M | Sonnet | running |
 | P8-5 | VULKAN fog (curve at least) uses the loaded-chunk distance instead of the render distance (own setting or the server's), so it jumps as chunks load / while moving. Fog end must be the render distance (vanilla: from the setting, never the loaded set) | S | Sonnet | running (with P8-4) |
+| P8-6 | CLIENT inside-block handling: Rust client pushes the player out hard / stutters when pillaring and placing around itself; vanilla InputClientPlayerEntity.pushAwayFrom (4 corners x 0.35, isSolidBlock y / y+1, velocity 0.1) + placement own-hitbox checks; prove with a trace diff vs the ORIGINAL client | M | Sonnet | running |
 
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
@@ -89,6 +90,7 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | F5 | Mipmapped atlas + anisotropic filtering (Vulkan; off by default; crossroads screenshots) | M | Sonnet | next Vulkan feature |
 | F2 / F3 / F4 | Anti-aliasing: MSAA (+ alpha-to-coverage) + FXAA, then SMAA, then TAA (Vulkan; off by default; crossroads) | M / S / M | Sonnet | after F5 |
 | NP4b | Lead: animal fall damage may skip AnimalEntity.takeDamage (a cow in love keeps love after falling): probe vs the original | S | Haiku | todo |
+| T9 | oracle_spawnprot times out at testpar's 600 s under VM load (2 lands failed on it, 2026-10-19): find why it is slow (1700+ ticks, op / deop cycles) and speed it up or give it a longer per-test limit | S | Haiku | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
