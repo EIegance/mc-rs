@@ -3142,6 +3142,23 @@ mod tests {
         }
 
         #[test]
+        fn another_snow_layer_is_not_added_inside_the_own_player_but_is_elsewhere() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // a one-layer snow cover at (8, 64, 8), the player standing in it (its box is 0.125 high: the stone below is the floor)
+            w.set_block_with_metadata(8, 64, 8, 78, 1, 0);
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(78, 2, 0));
+            right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (8, 64, 8, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block_metadata(8, 64, 8), 1, "SnowLayerItem: isUnobstructed(box) with no entity counts the player");
+            w.set_block_with_metadata(12, 64, 12, 78, 1, 0);
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (12, 64, 12, 1), (0.5, 0.5, 0.5));
+            assert_eq!(w.get_block_metadata(12, 64, 12), 2);
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1));
+            let _ = received(&mut net, &mut peer);
+        }
+
+        #[test]
         fn the_hand_drops_when_the_count_changed_or_in_creative_but_not_for_an_emptied_slot() {
             assert!(block_click_hand(5, 4, false));
             assert!(!block_click_hand(5, 5, false));
