@@ -179,6 +179,9 @@ pub enum Event {
     /// `handleEntityData` (40) of the player's own entity: its synced flags (0) carry the invisibility bit (5,
     /// `Entity.setInvisible`), which `Entity.isInvisible` reads on the client's own body (the first person hand, the F5 model).
     SelfInvisible(bool),
+    /// `handleEntityData` (40) of the player's own entity: bit 0 of its synced flags (0), `Entity.getFlag(0)`, which `isOnFire()` reads
+    /// on a client (the timer is 0 there: `Entity.baseTick`) - the first person fire overlay and the F5 flames.
+    SelfFire(bool),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handlePlayerSleep` (17) with action 0: `((PlayerEntity) getEntity(id)).trySleep(x, y, z)` - the entity is the player's own or
@@ -682,13 +685,17 @@ impl Remote {
                 let p: EntityData = raw.parse();
                 self.entities.data(p.id, &p.dataEntries);
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
-                    let (mut color, mut ambient, mut invisible) = (None, None, None);
+                    let (mut color, mut ambient, mut invisible, mut burning) = (None, None, None, None);
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
                             (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
                             (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
                             // `Entity.isInvisible`: bit 5 of synced data 0
-                            (0, Some(mc_net::packets::SyncedValue::Byte(b))) => invisible = Some(*b & 0x20 != 0),
+                            (0, Some(mc_net::packets::SyncedValue::Byte(b))) => {
+                                invisible = Some(*b & 0x20 != 0);
+                                // `Entity.isOnFire`: bit 0 of the same byte
+                                burning = Some(*b & 1 != 0);
+                            }
                             _ => {}
                         }
                     }
@@ -697,6 +704,9 @@ impl Remote {
                     }
                     if let Some(v) = invisible {
                         ev.push(Event::SelfInvisible(v));
+                    }
+                    if let Some(v) = burning {
+                        ev.push(Event::SelfFire(v));
                     }
                 }
             }
@@ -1642,6 +1652,59 @@ mod tests {
         remote.send_chat("/effect McLocal 14 0");
         run(&mut remote, &mut server, &mut events);
         assert!(events.iter().any(|e| matches!(e, Event::SelfInvisible(false))), "the invisibility goes with its removal");
+    }
+
+    /// P8-7: the player's own fire. The server sets bit 0 of the synced flags (0) of a burning player and sends it to the player too (packet
+    /// 40); `Entity.isOnFire()` of the client's own body reads it (a client's timer is 0), which the overlay and the F5 flames draw.
+    #[test]
+    fn the_own_player_burns_by_the_synced_flag() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut fire: Vec<bool> = Vec::new();
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, n: usize, fire: &mut Vec<bool>| {
+            for _ in 0..n {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    match e {
+                        Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } => at = Some((x, eye_y, feet_y, z, yaw, pitch)),
+                        Event::SelfFire(v) => fire.push(v),
+                        _ => {}
+                    }
+                }
+            }
+        };
+        run(&mut remote, &mut server, 10, &mut fire);
+        assert!(!fire.contains(&true), "not burning yet");
+        // the server's player burns for 3 seconds (the timer the tick runs down; the flag follows it)
+        let eid = server.host.server.net().players[0].eid;
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| match w.entity_map.get_mut(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => p.base.on_fire_timer = 60,
+            _ => panic!("the player is in the overworld"),
+        });
+        run(&mut remote, &mut server, 10, &mut fire);
+        assert_eq!(fire.last(), Some(&true), "the flag came to the own player: {fire:?}");
+        run(&mut remote, &mut server, 80, &mut fire);
+        assert_eq!(fire.last(), Some(&false), "and went when the fire was out: {fire:?}");
     }
 
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the

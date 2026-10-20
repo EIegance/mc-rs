@@ -123,6 +123,58 @@ pub(super) fn mount_hint_due(first_mount: bool, vehicle_known: bool) -> bool {
     first_mount && vehicle_known
 }
 
+/// The items whose `startUsing` hands the client back another stack or one of another size (`ClientPlayerInteractionManager.useItem`
+/// answers true for them, so `Minecraft.handleMouseClick` drops the hand): the kind of use, None for every other item (the same stack back).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AirUse {
+    Bucket,
+    LilyPad,
+    Boat,
+    Bottle,
+    Armor,
+    Map,
+    /// A snowball, an egg, an ender pearl, an experience bottle, a splash potion: `stack.size--` outside creative (an ender pearl does
+    /// nothing at all in creative), the entity only on a server.
+    Throw,
+}
+
+pub(super) fn air_use(id: i32, metadata: i32) -> Option<AirUse> {
+    Some(match id {
+        325..=327 => AirUse::Bucket,
+        111 => AirUse::LilyPad,
+        333 => AirUse::Boat,
+        374 => AirUse::Bottle,
+        395 => AirUse::Map,
+        332 | 344 | 368 | 384 => AirUse::Throw,
+        373 if mc_core::potion::is_splash(metadata) => AirUse::Throw,
+        _ if mc_core::world::mining::armor_item(id).is_some() => AirUse::Armor,
+        _ => return None,
+    })
+}
+
+/// `SnowballItem` / `EggItem` / `ExperienceBottleItem` / splash `PotionItem` / `EnderPearlItem.startUsing` on the client's world: one fewer
+/// outside creative (an ender pearl returns first in creative), the sound of `playSound(player, ...)` is silent here but its pitch draws
+/// the static `Item.random`, and no entity is added (`world.isMultiplayer`). True when the stack changed.
+pub(super) fn throw_item(w: &mut World, b: &mut mc_core::entity::PlayerEntity, id: i32) -> bool {
+    let creative = b.abilities.creative_mode;
+    if id == 368 && creative {
+        return false;
+    }
+    if !creative {
+        let sel = b.selected_slot as usize;
+        if let Some(st) = b.inventory.items[sel].as_mut() {
+            st.size -= 1;
+            if st.size <= 0 {
+                b.inventory.items[sel] = None;
+            }
+        }
+    }
+    if let Some(r) = w.item_random.as_ref() {
+        r.next_float();
+    }
+    !creative
+}
+
 /// `Minecraft.rightClickMouse`: `onItemUsed` (the hand drops) only when `useItem` answers true, which needs `startUsing` to hand back
 /// another stack. `FoodItem.startUsing` hands back the same one, so eating does not drop the hand.
 pub(super) fn in_air_use_drops_hand(bump: bool, food: bool) -> bool {
@@ -168,22 +220,16 @@ pub(super) fn click_block(
     true
 }
 
-/// The client's `useOn` of a held item that is not a `BlockItem`, in a multiplayer world (`world.isMultiplayer`), at the clicked
-/// block `(x, y, z)`: true when it takes the click (`useBlock` returns true, so `useItem` does not follow). Ported:
-/// `EnderEyeItem.useOn` (an eye into an empty end portal frame; `canUseItemOn` always holds for an eye, `canUseOnBlockInAdventureMode`
-/// is the item's default true; any other block or a frame with an eye returns false), `BedItem`, `FireChargeItem` and `SpawnEggItem`
-/// (`isMultiplayer` returns true before anything else), `MusicDiscItem` (an empty jukebox, metadata 0). Every other item is false here
-/// (the list of the open ones is in `docs/decisions/pending/m2-client-use-on.md`).
-pub(super) fn client_item_use_on(held: &ItemStack, world: &World, x: i32, y: i32, z: i32) -> bool {
-    match held.id {
-        381 => world.chunk(x >> 4, z >> 4).is_some_and(|c| {
-            let (lx, lz) = (x & 15, z & 15);
-            c.get_block(lx, y, lz) == 120 && c.get_metadata(lx, y, lz) & 4 == 0
-        }),
-        355 | 383 | 385 => true,
-        2256..=2267 => world.chunk(x >> 4, z >> 4).is_some_and(|c| c.get_block(x & 15, y, z & 15) == 84 && c.get_metadata(x & 15, y, z & 15) == 0),
-        _ => false,
-    }
+/// The boxes of the hanging entities (paintings, item frames, lead knots) the server told this client about: `DecorationEntity.canSurvive`
+/// asks `getEntities(this, box)` for another `DecorationEntity` in the way.
+pub(super) fn hanging_boxes(net: &Remote) -> Vec<mc_core::entity::Aabb> {
+    net.entities.map.values().filter(|e| !e.entity.base().removed && matches!(e.entity, mc_core::entity::Entity::Hanging(_))).map(|e| e.entity.base().shape).collect()
+}
+
+/// The shapes of the entities the server told this client about, with `hasCollision()` (`BoatItem.startUsing` looks for one around the eyes,
+/// and the new boat's box is tested against every entity's shape).
+pub(super) fn entity_shapes(net: &Remote) -> Vec<(mc_core::entity::Aabb, bool)> {
+    net.entities.map.values().filter(|e| !e.entity.base().removed).map(|e| (e.entity.base().shape, e.entity.has_collision())).collect()
 }
 
 /// `Minecraft.handleMouseClick` after `useBlock`: `if (stack.size == 0) slot = null; else if (stack.size != sizeBefore || creative)
@@ -199,6 +245,7 @@ pub(super) fn block_click_hand(size_before: i32, size_after: i32, creative: bool
 #[derive(Debug, Default)]
 pub(super) struct RightClick {
     pub took: bool,
+    #[allow(dead_code)] // (read by the tests)
     pub sent: bool,
     pub air: bool,
     pub used: Option<ItemStack>,
@@ -223,17 +270,21 @@ pub(super) fn right_click_block(
     // `useBlock` after the packet: `item.useOn(player, world, x, y, z, face, ...)` on the client's own world, so a placed block is there
     // (and one less in the hand) at once; the server's answer comes later and says the same. The player is ignored by `canPlace`
     // (`onPlace` already refused a cell with the player in it), the other entities count.
+    // (`ItemStack.useOn` for every item: a block item places its block, a door / seed / dust / flint and steel / skull ... does what it does on a
+    // server, and the items that leave it to the server answer true or false as their `isMultiplayer` test says: `Item.useOn` is false for the rest)
     let mut used = None;
     let mut predicted = None;
-    if let (true, false, Some(s), Some(body)) = (sent, block_uses, held.as_ref().filter(|s| (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)), own) {
+    if let (true, false, Some(s), Some(body)) = (sent, block_uses, held.as_ref().filter(|s| s.id >= 256 || (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)), own) {
         let others = blocking_boxes(net, None);
         let mut all = others.clone();
         all.push(body.base.shape);
+        let hanging = hanging_boxes(net);
         let mut stack = s.clone();
-        predicted = Some(world.block_item_use_on_among(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor.0, cursor.1, cursor.2, &others, &all));
+        predicted = Some(world.client_item_use_on(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor, &others, &all, &hanging));
         used = Some(stack);
     }
-    let took = block_uses || predicted.unwrap_or_else(|| held.as_ref().is_some_and(|s| sent && (s.id < 256 || client_item_use_on(s, &*world, at.0, at.1, at.2))));
+    // (a block the port cannot place, or no body to ask: the click is taken as used, as before)
+    let took = block_uses || predicted.unwrap_or_else(|| held.as_ref().is_some_and(|s| sent && s.id < 256));
     let air = !took && held.is_some();
     if air {
         inter.use_item(net, slot, held);
@@ -307,6 +358,8 @@ pub fn client_world(info: &LoginInfo) -> World {
     w.log_changes = false;
     w.empty_for_missing = true;
     w.is_multiplayer = true;
+    // the static `Item.random` (the pitch of flint and steel's sound): unseeded in vanilla
+    w.item_random = Some(mc_jvm::JavaRandom::new(crate::clock_seed()));
     // the renderer follows the changes the packets make: a world made at a dimension change needs it as much as the first (without
     // it the blocks changed in the Nether or the End were stored and never meshed)
     w.track_dirty = true;
@@ -540,7 +593,7 @@ impl Game {
         let dim = self.world.as_ref().map_or(0, |w| w.dimension);
         let (health, xp) = self.body.as_ref().map_or((0.0, 0), |b| (b.living.health, b.xp_level));
         format!(
-            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {} sleeping {} stime {} box {:.2}",
+            "pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} dim {dim} health {health} xplevel {xp} creative {} hotbar [{}] selected {} sleeping {} stime {} box {:.2} burning {}",
             self.pos.0,
             self.pos.1 - 1.62,
             self.pos.2,
@@ -551,7 +604,8 @@ impl Game {
             self.player.borrow().selected,
             self.sleeping(),
             self.sleeping_time(),
-            self.body.as_ref().map_or(0.0, |b| b.base.height)
+            self.body.as_ref().map_or(0.0, |b| b.base.height),
+            self.body_on_fire()
         )
     }
 
@@ -671,11 +725,27 @@ impl Game {
                 col.push_str(&format!("{y}:{id}/{meta},"));
             }
         }
-        let held = self.player.borrow().selected_stack().map_or("-".to_string(), |s| format!("{}x{}", s.id, s.size));
+        let (held, heldd) = {
+            let p = self.player.borrow();
+            let s = p.selected_stack();
+            (s.map_or("-".to_string(), |s| format!("{}x{}", s.id, s.size)), s.map_or("-".to_string(), |s| s.metadata.to_string()))
+        };
         let _ = w;
+        // (P8-6b: the damage of the held stack and the cells of `MC_TRACE_P86_WATCH=x:y:z;x:y:z`, as `x:y:z=id/meta,`)
+        let mut watch = String::new();
+        if let Ok(cells) = std::env::var("MC_TRACE_P86_WATCH") {
+            for c in cells.split(';').filter(|c| !c.trim().is_empty()) {
+                let v: Vec<i32> = c.trim().split(':').filter_map(|n| n.parse().ok()).collect();
+                if let [x, y, z] = v[..] {
+                    let (id, meta) = self.block_at(x, y, z);
+                    watch.push_str(&format!("{x}:{y}:{z}={id}/{meta},"));
+                }
+            }
+        }
         eprintln!(
-            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held}",
-            b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch
+            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={}",
+            b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch,
+            self.hand.height, b.living.attack_animation_progress
         );
     }
 
@@ -1687,6 +1757,12 @@ impl Game {
                     b.base.invisible = v;
                 }
             }
+            Event::SelfFire(v) => {
+                // `getFlag(0)` of the synced data: what `isOnFire` of the client's own body reads (its timer is 0 on a client)
+                if let Some(b) = self.body.as_mut() {
+                    b.base.fire_flag = v;
+                }
+            }
             Event::SelfStatus(status) => {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
@@ -1747,6 +1823,11 @@ impl Game {
                 }
             }
             Event::OwnVelocity(vx, vy, vz) => {
+                // (P8-6b harness: the original logs a tick after its connection's packets, this body after the tick: the harness shows the
+                // velocity in the line before; see `parse_port` of `check_p8_6b_useon.py`)
+                if super::trace_p86() {
+                    eprintln!("[p86v] vx={vx:?} vy={vy:?} vz={vz:?}");
+                }
                 if let Some(b) = self.body.as_mut() {
                     apply_velocity_event(b, &Event::OwnVelocity(vx, vy, vz));
                 }
@@ -1835,7 +1916,6 @@ impl Game {
             }
         }
         let mut in_air = true;
-        let mut bump = true;
         // (the in-air use went out inside `right_click_block`, after the block click)
         let mut air_sent = false;
         if let Some(h) = self.target {
@@ -1848,6 +1928,11 @@ impl Game {
                 // `useBlock`: no `use` happened and the held item is a `BlockItem`: `onPlace` refuses a cell with an entity in it (the
                 // client's own player too) and then no click is sent; the click falls through to `useItem`. The held item's client
                 // `useOn` (an eye of ender, a bed ...) decides whether `useItem` follows; `right_click_block` sends its in-air use then.
+                // (the camera's angles are the player's at once: a door faces where the mouse looks, not where the last tick did)
+                if let Some(b) = self.body.as_deref_mut() {
+                    b.base.yaw = self.yaw;
+                    b.living.pitch = self.pitch;
+                }
                 let click = match (self.remote.as_mut(), self.world.as_deref_mut()) {
                     (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref_mut(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
                     _ => RightClick::default(),
@@ -1876,6 +1961,9 @@ impl Game {
                         let mut p = self.player.borrow_mut();
                         let sel = p.selected;
                         p.inv.items[sel] = if after.size == 0 { None } else { Some(after.clone()) };
+                        if after.size > 0 {
+                            self.hand.adopt_in_place(sel, after);
+                        }
                     }
                 }
                 if hand_drop {
@@ -1884,9 +1972,6 @@ impl Game {
                 if click.took {
                     in_air = false;
                     self.swing_arm();
-                } else if !click.sent {
-                    // (`useItem` of the refused block: the stack does not change, so the hand does not bump)
-                    bump = false;
                 }
             }
         }
@@ -1908,8 +1993,12 @@ impl Game {
                     r.use_state = start.map(|t| (slot as usize, t));
                 }
             }
+            // `startUsing` of the items that act on the client's own world or stack (after the packet went out): `useItem` answers true
+            // (the hand drops) only when it handed back another stack or one of another size
+            // (`useItem` false for the rest: nothing handed back, no hand bump)
+            let changed = held.as_ref().and_then(|s| self.client_start_using(s)).unwrap_or(false);
             self.sync_use_to_body();
-            if in_air_use_drops_hand(bump, food) {
+            if in_air_use_drops_hand(changed, food) {
                 self.hand.on_item_used();
             }
             // `Item.startUsing` of a book and quill / a written book: `openEditBookScreen`
@@ -1920,6 +2009,38 @@ impl Game {
                 self.client_use_rod();
             }
         }
+    }
+
+    /// `Item.startUsing` of the held item on the client's own world and stack, for what `ClientPlayerInteractionManager.useItem` stores:
+    /// it answers true (and `Minecraft.handleMouseClick` drops the hand, `onItemUsed`) only when the item handed back another stack or one of
+    /// another size (`air_use`). Some(that answer) for a bucket, a lily pad, a boat, a glass bottle, an armour piece (put on at once), the
+    /// thrown items (one less outside creative; nothing is thrown here, `isMultiplayer`) and an empty map; None for every other item - its
+    /// `startUsing` hands back the same stack (food, a bow, a sword, a rod, a book, a spawn egg ...): no bump, no swing.
+    fn client_start_using(&mut self, s: &ItemStack) -> Option<bool> {
+        let kind = air_use(s.id, s.metadata)?;
+        // (the camera's angles are the player's at once: the mouse turns it between ticks)
+        let (yaw, pitch) = (self.yaw, self.pitch);
+        if let Some(b) = self.body.as_mut() {
+            b.base.yaw = yaw;
+            b.living.pitch = pitch;
+        }
+        if kind == AirUse::Map {
+            // (`EmptyMapItem.startUsing` hands back a filled map, or leaves a smaller stack and adds the map: changed either way; the map
+            // itself comes with the server's slots)
+            return Some(true);
+        }
+        let id = s.id;
+        self.remote_parts(|r, w, b| match kind {
+            AirUse::Bucket => w.player_use_bucket(b),
+            AirUse::LilyPad => w.player_use_lily_pad(b),
+            AirUse::Bottle => w.player_use_glass_bottle(b),
+            AirUse::Armor => w.player_equip_armor(b),
+            AirUse::Boat => {
+                let shapes = entity_shapes(&r.net);
+                w.player_use_boat_among(b, &shapes)
+            }
+            _ => throw_item(w, b, id),
+        })
     }
 
     /// `FishingRodItem.startUsing` on the client (`isMultiplayer`): with no bobber out the cast plays its sound
@@ -2241,6 +2362,50 @@ mod tests {
         assert!(in_air_use_drops_hand(true, false), "a use that changed the stack");
         assert!(!in_air_use_drops_hand(true, true), "food: `startUsing` gives the same stack");
         assert!(!in_air_use_drops_hand(false, false), "no use");
+    }
+
+    /// P8-8: aiming at air, `Minecraft.handleMouseClick(1)` only runs `useItem`, and the hand drops (`onItemUsed`) only when `startUsing`
+    /// handed back another stack or one of another size; it never swings. A block, a tool, a sword, food, a bow, a rod, a book ... hand back
+    /// the same stack: nothing happens to the hand.
+    #[test]
+    fn only_the_items_that_hand_back_another_stack_drop_the_hand_in_the_air() {
+        for id in [1, 4, 17, 45, 50, 256, 259, 260, 328, 329, 396, 261, 267, 282, 297, 322, 323, 324, 346, 355, 359, 364, 381, 383, 386, 387, 397, 2256, 335] {
+            assert_eq!(air_use(id, 0), None, "{id}");
+        }
+        for (id, kind) in [(325, AirUse::Bucket), (326, AirUse::Bucket), (327, AirUse::Bucket), (111, AirUse::LilyPad), (333, AirUse::Boat), (374, AirUse::Bottle)] {
+            assert_eq!(air_use(id, 0), Some(kind), "{id}");
+        }
+        for id in [298, 299, 300, 301, 306, 310, 314, 317] {
+            assert_eq!(air_use(id, 0), Some(AirUse::Armor), "{id}");
+        }
+        for id in [332, 344, 368, 384] {
+            assert_eq!(air_use(id, 0), Some(AirUse::Throw), "{id}");
+        }
+        assert_eq!(air_use(395, 0), Some(AirUse::Map));
+        // a drinkable potion is used for a while (the same stack), a splash one is thrown
+        assert_eq!(air_use(373, 8261), None);
+        assert_eq!(air_use(373, 16421), Some(AirUse::Throw));
+    }
+
+    #[test]
+    fn a_thrown_item_is_one_less_outside_creative_and_nothing_is_thrown_here() {
+        let info = LoginInfo { entity_id: 1, game_mode: 0, hardcore: false, dimension: 0, difficulty: 1, max_players: 20, generator: String::new() };
+        let mut w = client_world(&info);
+        let mut b = w.new_server_player("t", (8, 64, 8), 0, 0);
+        b.selected_slot = 0;
+        b.inventory.items[0] = Some(ItemStack::new(332, 2, 0));
+        assert!(throw_item(&mut w, &mut b, 332));
+        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(1));
+        assert!(throw_item(&mut w, &mut b, 332));
+        assert!(b.inventory.items[0].is_none(), "the last one leaves the slot");
+        assert_eq!(w.entity_map.len(), 0, "`if (!world.isMultiplayer) world.addEntity(..)`");
+        // creative: the snowball is not used up (useItem false), the ender pearl does nothing at all
+        b.abilities.creative_mode = true;
+        b.inventory.items[0] = Some(ItemStack::new(332, 2, 0));
+        assert!(!throw_item(&mut w, &mut b, 332));
+        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(2));
+        assert!(!throw_item(&mut w, &mut b, 368));
+        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.size), Some(2));
     }
 
     #[test]
@@ -3030,6 +3195,33 @@ mod tests {
             let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, true, (8, 63, 8, 1), (0.5, 1.0, 0.5));
             assert_eq!(flags(&rc), (true, true, false));
             assert_eq!(received(&mut net, &mut peer).iter().filter(|g| !g.starts_with("2:")).count(), 1);
+        }
+
+        // ---- P8-6b: the client's own `useOn` of the other items
+
+        #[test]
+        fn a_cake_or_a_repeater_is_not_placed_into_the_cell_the_player_stands_in_but_counts_as_used() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            for id in [354, 356, 404, 380, 379, 390] {
+                let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), id, (8, 63, 8, 1));
+                assert_eq!(flags(&rc), (true, true, false), "{id} {got:?}");
+                assert_eq!(w.get_block(8, 64, 8), 0, "{id}: `canPlace(.., null, ..)` counts the player");
+                assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1), "{id}: nothing used up");
+            }
+            // one cell over it is placed
+            let (rc, _) = right(&mut net, &mut peer, &mut w, body.as_mut(), 354, (12, 63, 12, 1));
+            assert_eq!((rc.took, w.get_block(12, 64, 12)), (true, 92));
+        }
+
+        #[test]
+        fn a_block_the_port_cannot_place_is_taken_by_its_click_without_asking_the_world() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            // (an id with no block: not in the placeable set, never asked)
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 200, (12, 63, 12, 1));
+            assert_eq!(flags(&rc), (true, true, false), "{got:?}");
+            assert!(rc.used.is_none());
         }
 
         // ---- P8-6: the client's own `useOn` places the block at once

@@ -310,9 +310,9 @@ impl World {
                 m.in_love = 0;
                 Self::living_take_damage_from(self, &mut m.base, &mut m.living, amount, bypasses_armor, false, None, attacker)
             }
-            // (left, NP3: only the ender dragon itself, whose `takeDamage(source, amount)` is false without any effect - a golem or a wolf
-            // in the End that targets it; the End scenario that proves the arm is NP7's)
-            other => panic!("a mob hurting a {other:?} (the ender dragon's body: takeDamage is false) is not ported"),
+            // EnderDragonEntity.takeDamage(source, amount) is `return false` (only its parts take damage): a golem in the End that
+            // targets the dragon (it implements Monster) hits nothing (NP9: `oracle_np9end`)
+            MobKind::EnderDragon => false,
         }
     }
 

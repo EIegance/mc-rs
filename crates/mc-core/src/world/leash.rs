@@ -204,6 +204,9 @@ impl World {
         if !matches!(id, 85 | 113) {
             return false;
         }
+        if self.is_multiplayer {
+            return true;
+        }
         self.lead_attach(p, x, y, z);
         true
     }

@@ -564,7 +564,7 @@ impl Game {
     }
 
     /// `Entity.isOnFire()` of the body.
-    fn body_on_fire(&self) -> bool {
+    pub(super) fn body_on_fire(&self) -> bool {
         self.body.as_ref().map_or_else(|| self.scene_hand.is_some_and(|h| h.fire), |b| !b.base.immune_to_fire && (b.base.on_fire_timer > 0 || b.base.fire_flag))
     }
 

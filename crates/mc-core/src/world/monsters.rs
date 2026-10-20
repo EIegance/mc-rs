@@ -184,7 +184,8 @@ impl World {
     /// block sideways whose slot (`getEquipmentSlot`: armour by its piece, a pumpkin on the head, anything else the hand)
     /// is empty or holds a worse one (a better sword or armour; else nothing), drops what it held on a roll, keeps the
     /// pickup as `persistent`, with a drop chance of 2.
-    pub(super) fn mob_loot_pickup(&mut self, e: &mut crate::entity::EntityBase, l: &mut crate::entity::LivingBase) {
+    pub(super) fn mob_loot_pickup(&mut self, c: &mut crate::entity::PathMob) {
+        let crate::entity::PathMob { base: e, living: l, goals, nav, kind, .. } = c;
         if !l.pickup_loot || l.dead || !self.mob_griefing {
             return;
         }
@@ -229,7 +230,11 @@ impl World {
                         self.entity_drop_stack(e, old, 0.0);
                     }
                 }
+                // setEquipment(slot, item): a skeleton's weapon goes through updateAttackType
                 l.equipment[slot] = Some(stack);
+                if slot == 0 && *kind == crate::entity::MobKind::Skeleton {
+                    Self::skeleton_update_attack_type(goals, nav, l.equipment[0].as_ref());
+                }
                 l.drop_chances[slot] = 2.0;
                 l.persistent = true;
                 // sendPickup(item, 1): the item's trackers are told who took it

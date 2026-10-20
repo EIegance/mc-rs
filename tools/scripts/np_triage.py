@@ -1,13 +1,24 @@
 #!/usr/bin/env python
-"""Machine triage of the "not ported" sites (NP0).
+"""Not-ported sites: triage report, generated docs/NOT_PORTED.md, and the check (NP0 / NP-end).
 
 Scans crates/**/*.rs for every panic / assert / expect whose message says "not ported" (and every `todo!` /
-`unimplemented!`), classifies each site and writes a markdown report (default stdout; docs/reports/np-triage.md
-is the committed copy) or CSV.
+`unimplemented!`; comments excluded). Each game-path site gets a class:
+  D (kept)  its file and message substring are listed in tools/scripts/np_kept.txt: the panic stays on purpose
+            (unreachable from play, or vanilla throws too), with the reason and the note that proved it
+  open      a game-path site not in the allowlist: still to clear, or still to classify
+  not game  a harness site (crates/*/tests, T) or client / diagnostic text (X): not counted
 
-Columns: site (file:line), kind (arm = a `_ =>` / `other =>` match arm, guard = assert!/if-guard, else = let-else,
-expect, diag = a message that is only shown, not a panic), area, batch, effort, message, vanilla names, enclosing
-Rust fn, doc tag (REACHABLE / FALLBACK from docs/NOT_PORTED.md when its row names the file within 60 lines).
+Modes:
+  python -I tools/scripts/np_triage.py [--csv] [-o FILE]   the triage report (docs/reports/np-triage.md is the copy)
+  python -I tools/scripts/np_triage.py --write-not-ported  regenerate docs/NOT_PORTED.md (counts, open sites, kept sites)
+  python -I tools/scripts/np_triage.py --check             exit 1 when a game-path site is neither kept nor listed in
+                                                           docs/NOT_PORTED.md, or a listed row / allowlist entry no longer
+                                                           matches the source. Matches file + message, never line numbers.
+                                                           verify.py runs it on the snapshot (no VM needed).
+
+Columns of the report: site (file:line), kind (arm = a `_ =>` / `other =>` match arm, guard = assert!/if-guard, else =
+let-else, expect, diag = a message that is only shown, not a panic), class, area, batch, effort, message, vanilla names,
+enclosing Rust fn.
 
 Effort (a GUESS from the message and the shape of the site; refine in the first ten minutes of the batch):
   S0  mechanical: one arm, vanilla runs the base-class behaviour or a one-line table entry; Haiku can do it
@@ -17,8 +28,6 @@ Effort (a GUESS from the message and the shape of the site; refine in the first 
       an index that vanilla crashes on); keep the panic, no work
   T   test or probe harness (crates/*/tests), not game behaviour
   X   not a game path (client UI, render, diagnostics text)
-
-Usage: python -I tools/scripts/np_triage.py [--csv] [-o FILE] [--root DIR]
 """
 import argparse
 import collections
@@ -27,6 +36,13 @@ import io
 import os
 import re
 import sys
+
+KEPT_CLASS = 'D (kept)'
+OPEN_CLASS = 'open'
+NOT_GAME_CLASS = 'not game'
+KEPT_LIST = 'tools/scripts/np_kept.txt'  # repo-relative, slash-separated (shown in messages)
+NOT_PORTED_MD = 'docs/NOT_PORTED.md'
+DEFAULT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 
 PAT = re.compile(r'not ported|not_ported!|unimplemented!\s*\(|todo!\s*\(')
 STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -139,7 +155,8 @@ def kind_of(lines, i):
     if 'panic!' in ctx:
         return 'guard'
     back = ' '.join(l.strip() for l in lines[max(0, i - 4):i + 1])  # a multi-line assert!( / expect( / panic!(
-    if re.search(r'assert(_eq)?!\($', ' '.join(l.strip() for l in lines[max(0, i - 4):i])) or re.search(r'assert(_eq)?!\(\s*$', back) or             re.search(r'assert!\(\s*[^;]*,\s*"', back):
+    if re.search(r'assert(_eq)?!\($', ' '.join(l.strip() for l in lines[max(0, i - 4):i])) or re.search(r'assert(_eq)?!\(\s*$', back) \
+            or re.search(r'assert!\(\s*[^;]*,\s*"', back):
         return 'guard'
     if re.search(r'panic!\(\s*$', ' '.join(l.strip() for l in lines[max(0, i - 3):i])) or '.expect(' in back:
         return 'guard'
@@ -181,8 +198,41 @@ def refine_effort(batch, eff, kind, msg):
     return eff
 
 
-def scan(root):
+def load_kept(path):
+    """The allowlist: 'file:message substring | reason | note' per line; '#' comments and blank lines are skipped.
+    Raises ValueError (with file and line) on a malformed line."""
+    entries = []
+    if not os.path.exists(path):
+        raise ValueError('%s: missing' % path)
+    with open(path, encoding='utf-8') as fh:
+        for n, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = [p.strip() for p in line.split(' | ')]
+            if len(parts) != 3 or not all(parts):
+                raise ValueError('%s:%d: want "file:message substring | reason | note"' % (path, n))
+            head, reason, note = parts
+            rel, sep, sub = head.partition(':')
+            sub = sub.strip()
+            if not sep or not rel.endswith('.rs') or not sub:
+                raise ValueError('%s:%d: want "crates/<...>.rs:<message substring>" before the first " | "' % (path, n))
+            entries.append(dict(path=rel.replace('\\', '/'), sub=sub, reason=reason, note=note, line=n))
+    return entries
+
+
+def kept_entry(kept, rel, msg):
+    for e in kept:
+        if e['path'] == rel and e['sub'] in msg:
+            return e
+    return None
+
+
+def scan(root, kept):
+    """Every not-ported site under crates/. Returns (sites, matched): matched = the allowlist line numbers that
+    matched at least one game-path site."""
     sites = []
+    matched = set()
     for dp, dn, fn in os.walk(os.path.join(root, 'crates')):
         dn[:] = [d for d in dn if not d.startswith('target')]
         for f in fn:
@@ -208,24 +258,19 @@ def scan(root):
                     key_path = rel[:rel.rfind('/') + 1] + 'tests/' + os.path.basename(rel)  # unit-test module in src
                 batch, eff = classify(key_path + ' | ' + msg, kind)
                 eff = refine_effort(batch, eff, kind, msg)
-                sites.append(dict(site='%s:%d' % (rel, i + 1), path=rel, line=i + 1, kind=kind, area=area_of(key_path),
-                                  batch=batch, effort=eff, msg=msg, vanilla=', '.join(vanilla_names(msg)),
-                                  fn=enclosing_fn(lines, i)))
+                site = dict(site='%s:%d' % (rel, i + 1), path=rel, line=i + 1, kind=kind, area=area_of(key_path),
+                            batch=batch, effort=eff, msg=msg, vanilla=', '.join(vanilla_names(msg)),
+                            fn=enclosing_fn(lines, i), class_=NOT_GAME_CLASS, reason='', note='')
+                if eff not in ('T', 'X'):
+                    e = kept_entry(kept, rel, msg)
+                    if e is not None:
+                        site.update(class_=KEPT_CLASS, reason=e['reason'], note=e['note'])
+                        matched.add(e['line'])
+                    else:
+                        site['class_'] = OPEN_CLASS
+                sites.append(site)
     sites.sort(key=lambda s: (s['path'], s['line']))
-    return sites
-
-
-def doc_tags(root):
-    out = collections.defaultdict(list)
-    p = os.path.join(root, 'docs', 'NOT_PORTED.md')
-    if not os.path.exists(p):
-        return out
-    for l in open(p, encoding='utf-8', errors='replace'):
-        m = re.search(r'`(crates/[^`:]+):(\d+)`', l)
-        t = re.search(r'\b(REACHABLE|FALLBACK|GONE|PORTED)\b', l)
-        if m and t:
-            out[m.group(1)].append((int(m.group(2)), t.group(1)))
-    return out
+    return sites, matched
 
 
 def vanilla_override_count(root, name):
@@ -248,59 +293,38 @@ def vanilla_override_count(root, name):
 
 
 def esc(t):
-    return t.replace('|', '\\|').replace('`', "'")
+    """A markdown table cell: pipes escaped (the message itself is kept verbatim otherwise)."""
+    return t.replace('|', '\\|')
 
 
-def report(out, sites):
-    w = out.write
-    game = [s for s in sites if s['effort'] not in ('T', 'X')]
-    live = [s for s in game if s['effort'] != 'D']
-    w('# Not-ported triage (generated by `tools/scripts/np_triage.py`; do not edit by hand)\n\n')
-    w('Sites: %d scanned, %d game paths, of which %d live (clearable) and %d defensive (keep the panic); %d harness, %d client / diagnostics.\n\n'
-      % (len(sites), len(game), len(live), len(game) - len(live),
-         sum(1 for s in sites if s['effort'] == 'T'), sum(1 for s in sites if s['effort'] == 'X')))
-    w('Effort is a guess (script header): S0 mechanical, S1 small, M medium, D defensive, T harness, X not a game path. '
-      '"doc" is the tag of the matching row in docs/NOT_PORTED.md.\n\n')
-    w('## By area and effort (game paths)\n\n| area | S0 | S1 | M | D | total |\n|---|---|---|---|---|---|\n')
-    byarea = collections.defaultdict(collections.Counter)
-    for s in game:
-        byarea[s['area']][s['effort']] += 1
-    for ar in sorted(byarea, key=lambda k: (-sum(byarea[k].values()), k)):
-        c = byarea[ar]
-        w('| %s | %d | %d | %d | %d | %d |\n' % (ar, c['S0'], c['S1'], c['M'], c['D'], sum(c.values())))
-    w('\n## By batch\n\n| batch | sites | S0 | S1 | M | D/T/X | top areas |\n|---|---|---|---|---|---|---|\n')
-    bb = collections.defaultdict(list)
-    for s in sites:
-        bb[s['batch']].append(s)
-    for b in sorted(bb):
-        c = collections.Counter(s['effort'] for s in bb[b])
-        areas = collections.Counter(s['area'] for s in bb[b]).most_common(4)
-        w('| %s | %d | %d | %d | %d | %d | %s |\n' % (b, len(bb[b]), c['S0'], c['S1'], c['M'], c['D'] + c['T'] + c['X'],
-                                                    ', '.join('%s %d' % x for x in areas)))
-    w('\n## All sites, grouped by batch\n')
-    for b in sorted(bb):
-        w('\n### %s (%d)\n\n| site | kind | eff | doc | message | vanilla | fn |\n|---|---|---|---|---|---|---|\n' % (b, len(bb[b])))
-        for s in bb[b]:
-            extra = s['vanilla'] + ((' (' + s['overrides'] + ')') if s['overrides'] else '')
-            w('| `%s` | %s | %s | %s | %s | %s | %s |\n' % (s['site'], s['kind'], s['effort'], s['doc'], esc(s['msg'])[:110], esc(extra), s['fn']))
+def unesc_cells(line):
+    """The cells of a markdown table row written by this script (pipes inside a cell are escaped as \\|)."""
+    cells = re.split(r'(?<!\\)\|', line.strip())[1:-1]
+    return [c.strip().replace('\\|', '|') for c in cells]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--csv', action='store_true')
-    ap.add_argument('-o', '--out', default=None)
-    ap.add_argument('--root', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-    a = ap.parse_args()
-    root = os.path.abspath(a.root)
-    sites = scan(root)
-    tags = doc_tags(root)
+def vanilla_override_count(root, name):
+    """How many Block classes of the reference define a method of that name (a sizing hint for block arms)."""
+    meth = name.split('.')[-1]
+    d = os.path.join(root, 'reference', 'src', 'client', 'net', 'minecraft', 'block')
+    if not os.path.isdir(d):
+        return None
+    rx = re.compile(r'\b(public|protected)\s+[\w<>\[\]]+\s+' + re.escape(meth) + r'\s*\(')
+    n = 0
+    for f in os.listdir(d):
+        if f.endswith('.java') and f != 'Block.java':
+            try:
+                with open(os.path.join(d, f), encoding='utf-8', errors='replace') as fh:
+                    if rx.search(fh.read()):
+                        n += 1
+            except OSError:
+                pass
+    return n
+
+
+def add_overrides(root, sites):
     cache = {}
     for s in sites:
-        best = None
-        for ln, t in tags.get(s['path'], []):
-            if abs(ln - s['line']) <= 60 and (best is None or abs(ln - s['line']) < best[0]):
-                best = (abs(ln - s['line']), t)
-        s['doc'] = best[1] if best else ''
         s['overrides'] = ''
         if s['batch'].startswith('B3') and s['vanilla']:
             n = s['vanilla'].split(',')[0].strip()
@@ -308,21 +332,197 @@ def main():
                 cache[n] = vanilla_override_count(root, n)
             if cache[n] is not None:
                 s['overrides'] = '%s: %d Block classes' % (n.split('.')[-1], cache[n])
+
+
+def game(sites):
+    return [s for s in sites if s['class_'] != NOT_GAME_CLASS]
+
+
+def write_report(out, sites):
+    w = out.write
+    g = game(sites)
+    n_open = sum(1 for s in g if s['class_'] == OPEN_CLASS)
+    n_kept = len(g) - n_open
+    w('# Not-ported triage (generated by `tools/scripts/np_triage.py`; do not edit by hand)\n\n')
+    w('Sites: %d scanned: %d game paths, of which %d open and %d kept as D (`tools/scripts/np_kept.txt`); '
+      '%d harness, %d client / diagnostics.\n\n'
+      % (len(sites), len(g), n_open, n_kept, sum(1 for s in sites if s['effort'] == 'T'),
+         sum(1 for s in sites if s['effort'] == 'X')))
+    w('Class: `open` = a game-path panic not in the allowlist; `D (kept)` = the panic stays on purpose (reason and note in '
+      'the list and in docs/NOT_PORTED.md). Effort is a guess (script header).\n\n')
+    w('## By area and class (game paths)\n\n| area | open | D (kept) | total |\n|---|---|---|---|\n')
+    byarea = collections.defaultdict(collections.Counter)
+    for s in g:
+        byarea[s['area']][s['class_']] += 1
+    for ar in sorted(byarea, key=lambda k: (-sum(byarea[k].values()), k)):
+        c = byarea[ar]
+        w('| %s | %d | %d | %d |\n' % (ar, c[OPEN_CLASS], c[KEPT_CLASS], sum(c.values())))
+    w('\n## By batch (game paths; effort of the open sites)\n\n| batch | open | S0 | S1 | M | D (kept) | top areas |\n'
+      '|---|---|---|---|---|---|---|\n')
+    bb = collections.defaultdict(list)
+    for s in g:
+        bb[s['batch']].append(s)
+    for b in sorted(bb):
+        op = [s for s in bb[b] if s['class_'] == OPEN_CLASS]
+        c = collections.Counter(s['effort'] for s in op)
+        kept = sum(1 for s in bb[b] if s['class_'] == KEPT_CLASS)
+        areas = collections.Counter(s['area'] for s in bb[b]).most_common(4)
+        w('| %s | %d | %d | %d | %d | %d | %s |\n' % (b, len(op), c['S0'], c['S1'], c['M'], kept,
+                                                    ', '.join('%s %d' % x for x in areas)))
+    w('\n## All sites, grouped by batch\n')
+    for b in sorted(bb):
+        w('\n### %s (%d)\n\n| site | kind | class | eff | message | vanilla | fn |\n|---|---|---|---|---|---|---|\n' % (b, len(bb[b])))
+        for s in bb[b]:
+            cls = s['class_'] + (' ' + s['note'] if s['note'] else '')
+            extra = s['vanilla'] + ((' (' + s['overrides'] + ')') if s['overrides'] else '')
+            w('| `%s` | %s | %s | %s | %s | %s | %s |\n' % (s['site'], s['kind'], cls, s['effort'], esc(s['msg'])[:110],
+                                                          esc(extra), s['fn']))
+
+
+def write_not_ported(sites, root):
+    g = game(sites)
+    op = sorted([s for s in g if s['class_'] == OPEN_CLASS], key=lambda s: (s['path'], s['line']))
+    kept = sorted([s for s in g if s['class_'] == KEPT_CLASS], key=lambda s: (s['path'], s['line']))
+    areas = collections.defaultdict(collections.Counter)
+    for s in g:
+        areas[s['area']][s['class_']] += 1
+    buf = io.StringIO()
+    w = buf.write
+    w('# Not-ported sites (generated; do not edit by hand)\n\n')
+    w('Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `crates/**/*.rs` for every panic, assert, '
+      'expect, `todo!` or `unimplemented!` whose message says "not ported" (comments excluded). A site listed in '
+      '`tools/scripts/np_kept.txt` is **D (kept)**: the panic stays on purpose, because no play input reaches it or vanilla '
+      'throws too; the reason and the note that proved it are in the table below. Every other game-path site is **open** '
+      '(effort `D?` on an open site: the message reads as defensive, but no note proved it yet). '
+      'Harness sites (`crates/*/tests`) and client / diagnostic text are not counted.\n\n')
+    w('`python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row '
+      'here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so '
+      'regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.\n\n')
+    w('Counts: %d game-path sites, %d open, %d D (kept).\n\n' % (len(g), len(op), len(kept)))
+    w('| area | open | D (kept) | total |\n|---|---|---|---|\n')
+    for ar in sorted(areas, key=lambda k: (-sum(areas[k].values()), k)):
+        c = areas[ar]
+        w('| %s | %d | %d | %d |\n' % (ar, c[OPEN_CLASS], c[KEPT_CLASS], sum(c.values())))
+    w('\n## Open (%d)\n\n| site | kind | effort | message | fn |\n|---|---|---|---|---|\n' % len(op))
+    for s in op:
+        eff = 'D?' if s['effort'] == 'D' else s['effort']  # the message rule says defensive, but no note proved it
+        w('| `%s` | %s | %s | %s | %s |\n' % (s['site'], s['kind'], eff, esc(s['msg']), s['fn']))
+    w('\n## D (kept) (%d): the panic stays\n\n| site | message | reason | note |\n|---|---|---|---|\n' % len(kept))
+    for s in kept:
+        w('| `%s` | %s | %s | %s |\n' % (s['site'], esc(s['msg']), esc(s['reason']), s['note']))
+    return buf.getvalue()
+
+
+def parse_not_ported(text):
+    """(path, message, table) for every row of the Open and D (kept) tables; table is 'open' or 'kept'."""
+    rows = []
+    table = None
+    for line in text.splitlines():
+        if line.startswith('## Open'):
+            table = 'open'
+            continue
+        if line.startswith('## D (kept)'):
+            table = 'kept'
+            continue
+        if table is None or not line.startswith('| `'):
+            continue
+        cells = unesc_cells(line)
+        site = cells[0].strip('`')
+        path = site.rsplit(':', 1)[0]
+        msg = cells[3] if table == 'open' else cells[1]
+        rows.append((path, msg, table))
+    return rows
+
+
+def check(root, sites, kept, matched):
+    """Returns the list of problems (empty = pass)."""
+    problems = []
+    npm = os.path.join(root, *NOT_PORTED_MD.split('/'))
+    if not os.path.exists(npm):
+        return ['%s is missing: run python -I tools/scripts/np_triage.py --write-not-ported' % NOT_PORTED_MD]
+    with open(npm, encoding='utf-8') as fh:
+        rows = parse_not_ported(fh.read())
+    listed_open = collections.Counter((p, m) for p, m, t in rows if t == 'open')
+    listed_kept = collections.Counter((p, m) for p, m, t in rows if t == 'kept')
+    for s in game(sites):
+        if s['class_'] == KEPT_CLASS:
+            continue
+        key = (s['path'], s['msg'])
+        if listed_open[key] > 0:
+            listed_open[key] -= 1
+        else:
+            problems.append('not kept and not listed in %s: %s  "%s"' % (NOT_PORTED_MD, s['site'], s['msg']))
+    for (p, m), n in listed_open.items():
+        if n > 0:
+            problems.append('%s lists an open site that is gone: %s  "%s" (regenerate)' % (NOT_PORTED_MD, p, m))
+    kept_sites = collections.Counter((s['path'], s['msg']) for s in game(sites) if s['class_'] == KEPT_CLASS)
+    for (p, m), n in listed_kept.items():
+        if kept_sites[(p, m)] < n:
+            problems.append('%s lists a kept site that is gone: %s  "%s" (regenerate)' % (NOT_PORTED_MD, p, m))
+    for e in kept:
+        if e['line'] in matched:
+            continue
+        problems.append('%s:%d matches no site (ported or moved): %s:%s (remove the line)'
+                        % (KEPT_LIST.replace('\\', '/'), e['line'], e['path'], e['sub']))
+    return problems
+
+
+def run_check(root, sites, kept, matched):
+    problems = check(root, sites, kept, matched)
+    g = game(sites)
+    if problems:
+        print('np-triage check FAILED: %d problem(s)' % len(problems))
+        for p in problems:
+            print('  ' + p)
+        return 1
+    n_kept = sum(1 for s in g if s['class_'] == KEPT_CLASS)
+    print('np-triage check OK: %d game-path sites (%d open, all in %s; %d kept D)'
+          % (len(g), len(g) - n_kept, NOT_PORTED_MD.replace('\\', '/'), n_kept))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--csv', action='store_true')
+    ap.add_argument('-o', '--out', default=None)
+    ap.add_argument('--root', default=DEFAULT_ROOT)
+    ap.add_argument('--write-not-ported', action='store_true', help='regenerate docs/NOT_PORTED.md')
+    ap.add_argument('--check', action='store_true', help='exit 1 on a not-ported site that is neither kept nor listed')
+    a = ap.parse_args(argv)
+    root = os.path.abspath(a.root)
+    try:
+        kept = load_kept(os.path.join(root, *KEPT_LIST.split('/')))
+    except ValueError as e:
+        print('np-triage: %s' % e, file=sys.stderr)
+        return 1
+    sites, matched = scan(root, kept)
+    add_overrides(root, sites)
+    if a.check:
+        return run_check(root, sites, kept, matched)
+    if a.write_not_ported:
+        path = os.path.join(root, *NOT_PORTED_MD.split('/'))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(write_not_ported(sites, root))
+        print('wrote %s' % path)
+        return 0
     out = io.StringIO()
     if a.csv:
         wr = csv.writer(out, lineterminator='\n')
-        wr.writerow(['site', 'kind', 'area', 'batch', 'effort', 'doc', 'message', 'vanilla', 'fn', 'overrides'])
+        wr.writerow(['site', 'kind', 'class', 'reason', 'area', 'batch', 'effort', 'message', 'vanilla', 'fn'])
         for s in sites:
-            wr.writerow([s['site'], s['kind'], s['area'], s['batch'], s['effort'], s['doc'], s['msg'], s['vanilla'], s['fn'], s['overrides']])
+            wr.writerow([s['site'], s['kind'], s['class_'], s['reason'], s['area'], s['batch'], s['effort'], s['msg'],
+                         s['vanilla'], s['fn']])
     else:
-        report(out, sites)
+        write_report(out, sites)
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         with open(a.out, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(out.getvalue())
     else:
         sys.stdout.write(out.getvalue())
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

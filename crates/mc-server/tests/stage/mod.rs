@@ -9,6 +9,7 @@ mod combat;
 mod edge;
 pub mod loadedge;
 mod npdmg;
+mod nploot;
 mod npfall;
 mod np8;
 mod npmob;
@@ -401,6 +402,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         loadedge::apply(&mut run, t);
         wither::apply(&mut run, t);
         npdmg::apply(&mut run, t);
+        nploot::apply(&mut run, t);
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
         np8::apply(&mut run, t);
