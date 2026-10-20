@@ -490,6 +490,9 @@ pub struct World {
     /// before `addEntity` for a spawn egg and a spawner): the skeleton's key, and the spider's network id, reserved when the
     /// jockey was made; the spider's add takes that id and links the riding (see `World::add_entity_id`).
     pub jockey_pending: Option<(u64, i32)>,
+    /// An ocelot whose kittens were made by its `initialize` before it was added (a spawn egg, a spawner): the network id its constructor took,
+    /// reserved before the kittens' (see `World::ocelot_initialize`); the ocelot's add takes it back.
+    pub ocelot_pending: Option<i32>,
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
@@ -872,6 +875,7 @@ impl World {
             preset_network_id: None,
             preset_entity_key: None,
             jockey_pending: None,
+            ocelot_pending: None,
             container_randoms: HashMap::new(),
             container_seed: 6000,
             entity_add_log: Vec::new(),

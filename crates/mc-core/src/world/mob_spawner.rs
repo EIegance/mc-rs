@@ -3,7 +3,8 @@
 //! `SpawnPotentials` pick), `prepareEntityForSpawning` (`initialize(null)`, or the entity's NBT merged with the next entry's
 //! `SpawnData`), bug-for-bug.
 //!
-//! Not ported (panics): an entity that is not a mob (minecarts), an entry whose NBT has a `Riding` mount.
+//! Not ported (panics): an entity that is not a mob or a mob without a `MobKind` (minecarts, a bat, the golems ...), an entry whose NBT has a
+//! `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
 
 use super::*;
 use crate::block_entity::{BlockEntity, SpawnEntry};
@@ -38,6 +39,19 @@ fn mob_kind_of_name(name: &str) -> Option<MobKind> {
         "EnderDragon" => MobKind::EnderDragon,
         _ => return None,
     })
+}
+
+/// The keys `Entities.register` knows that `mob_kind_of_name` has no mob for (items, projectiles, vehicles, a giant, a bat, the golems, the wither,
+/// a crystal ...): `createSilently` makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the constructor
+/// throws, `createSilently` returns null) like any name no entity has.
+fn unported_entity_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Item" | "XPOrb" | "LeashKnot" | "Painting" | "Arrow" | "Snowball" | "Fireball" | "SmallFireball" | "ThrownEnderpearl" | "EyeOfEnderSignal" | "ThrownPotion"
+            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "MinecartRideable"
+            | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" | "MinecartSpawner" | "Giant" | "WitherBoss" | "Bat" | "SnowMan"
+            | "VillagerGolem" | "EnderCrystal"
+    )
 }
 
 /// `requested.isAssignableFrom(actual class)` for the mobs: a cave spider is a spider, a pigman a zombie, a magma cube a slime.
@@ -80,7 +94,13 @@ impl World {
         let mut spawned = false;
         for _ in 0..s.spawn_count {
             let kind_name = s.get_type();
-            let Some(kind) = mob_kind_of_name(&kind_name) else { panic!("a spawner of {kind_name} is not ported") };
+            let Some(kind) = mob_kind_of_name(&kind_name) else {
+                assert!(!unported_entity_name(&kind_name), "a spawner of {kind_name} is not ported");
+                // Entities.createSilently: no such entity (or an abstract class) gives null: `return`, the delay and the spawner stay as they are
+                // (nothing was drawn, and without a spawn there is no new delay: the next tick tries again)
+                self.spawner_store(x, y, z, s);
+                return;
+            };
             let mut m = self.new_animal(kind, 0.0, 0.0, 0.0);
             let range = s.spawn_range;
             let b = Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0).grown((range * 2) as f64, 4.0, (range * 2) as f64);
@@ -90,7 +110,7 @@ impl World {
                 .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(o)) if type_contains(kind, o.kind)))
                 .count() as i32;
             if count >= s.max_nearby_entities {
-                self.entity_constructed_unused();
+                self.spawner_unused(kind);
                 self.spawner_delay(&mut s, x, y, z);
                 self.spawner_store(x, y, z, s);
                 return;
@@ -108,7 +128,7 @@ impl World {
                 self.do_event(None, 2004, x, y, z, 0);
                 spawned = true;
             } else {
-                self.entity_constructed_unused();
+                self.spawner_unused(kind);
             }
         }
         if spawned {
@@ -181,6 +201,17 @@ impl World {
                 }
                 let id = self.add_entity_id(e);
                 self.pending_animate(id);
+            }
+        }
+    }
+
+    /// The constructor of a mob that is not added: a network id and an entity Random seed, and an ender dragon's seven parts are entities too
+    /// (seven more of both).
+    fn spawner_unused(&mut self, kind: MobKind) {
+        self.entity_constructed_unused();
+        if kind == MobKind::EnderDragon {
+            for _ in 0..7 {
+                self.entity_constructed_unused();
             }
         }
     }

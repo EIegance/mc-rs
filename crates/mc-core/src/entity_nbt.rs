@@ -1196,6 +1196,12 @@ impl World {
                         if !owner.is_empty() {
                             m.tame.owner = owner;
                             m.tame.tamed = true;
+                            // WolfEntity.setTamed(true): the maxHealth base becomes 20 (after the attributes of the tag were read; the
+                            // health already read stays as it was clamped)
+                            if m.living.health_base.is_some() {
+                                m.living.health_base = Some(20.0);
+                            }
+                            m.living.max_health = crate::entity::attribute_value(20.0, &m.living.health_mods) as f32;
                         }
                         let sitting = get_boolean(n, "Sitting").ok()?;
                         m.living.sit_enabled = sitting;

@@ -154,6 +154,17 @@ impl World {
     pub(super) fn ocelot_initialize(&mut self, m: &mut PathMob) {
         Self::mob_initialize(m);
         if self.random.next_int_bounded(7) == 0 {
+            // an ocelot that is not added yet (a spawn egg's, a spawner's: `initialize` runs before `addEntity`) already took its constructor's
+            // network id and entity Random seed (vanilla: `new OcelotEntity` first): both are reserved now, so the kittens' come after
+            // them, and the ocelot's add takes its id back (`World::add_entity_id`)
+            let reserved = if m.base.id == 0 {
+                self.entity_randoms += 1;
+                let nid = self.next_network_id;
+                self.next_network_id += 1;
+                Some(nid)
+            } else {
+                None
+            };
             for _ in 0..2 {
                 let mut kitten = self.new_animal(MobKind::Ocelot, 0.0, 0.0, 0.0);
                 Self::set_position_and_angles(&mut kitten.base, &mut kitten.living, m.base.x, m.base.y, m.base.z, m.base.yaw, 0.0);
@@ -162,6 +173,7 @@ impl World {
                 self.set_breeding_age(base, living, k, age, -24000);
                 self.add_entity(Entity::PathMob(kitten));
             }
+            self.ocelot_pending = reserved;
         }
     }
 

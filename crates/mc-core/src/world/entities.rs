@@ -270,6 +270,14 @@ impl World {
             self.next_network_id -= 1;
             self.preset_network_id = Some(nid);
         }
+        // the same for an ocelot that made its kittens before it was added (`OcelotEntity.initialize` of a spawn egg's and a spawner's)
+        if matches!(&e, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Ocelot) {
+            if let Some(nid) = self.ocelot_pending.take() {
+                self.entity_randoms -= 1;
+                self.next_network_id -= 1;
+                self.preset_network_id = Some(nid);
+            }
+        }
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
         // (an ender dragon's seven parts are entities too: seven more Randoms and network ids, after its own)
