@@ -1,129 +1,178 @@
-# Measured code coverage (S0, 2026-10-18)
+# Measured code coverage (S0 2026-10-18, re-measured COV2 2026-10-20)
 
-First real measurement of what the test suite (the oracle differential tests included) executes. Before this, `docs/COVERAGE_GAPS.md`
-only had a hand-made table (C / P / N per feature). This file is the measured counterpart; the gaps below are the next probe slices.
+The measured counterpart of `docs/COVERAGE_GAPS.md`: what the test suite (the oracle differential tests included) executes.
+The 2026-10-20 run is on main `7f394707` (after the NP10 / NP11 batches); the 2026-10-18 figures are kept beside it.
+The uncovered list below is the next probe queue.
 
-**How it was measured.** `python -I tools/scripts/coverage.py run --vm gcp` (docs/ref/COMMANDS.md): `RUSTFLAGS=-C instrument-coverage`, the
-release profile, own target dir, `testpar.py -p mc-core -p mc-server -p mc-net --no-doc` (every test of those packages, 779 jobs, with the
-goldens on the VM), one `.profraw` per test binary (`%m`), `llvm-profdata merge`, `llvm-cov export` over all 395 binaries, summarised by
-`coverage.py analyse` (lines = LLVM line coverage; a function counts as covered when any monomorphisation ran). Source scope: `crates/*/src`
-without `tests/`. Wall time 33 min tests + 4 min build on the loaded GCP VM; the instrumented target dir (about 25 GB) is removed afterwards. Summary JSON and
-text: `U:/mcwt/reports/coverage-<snapshot>-gcp.{json,txt}` (not committed). Result of the run: 778 passed, 1 failed -
-`mc_core::noise::tests::gradients_match_reference_bits` (a unit test of NaN bit patterns; see "Caveats").
+**How it was measured (both runs).** `python -I tools/scripts/coverage.py run --vm gcp`: `RUSTFLAGS=-C instrument-coverage`, release
+profile, own target dir, `testpar.py -p mc-core -p mc-server -p mc-net --no-doc` (every test of those packages, the goldens on the VM),
+one `.profraw` per test binary, `llvm-profdata merge`, `llvm-cov export`, summarised by `coverage.py analyse` (lines = LLVM line
+coverage; a function counts as covered when any monomorphisation ran). Source scope: `crates/*/src` without `tests/`. The instrumented
+target dir is removed afterwards. Summaries (not committed): `U:/mcwt/reports/coverage-<snapshot>-gcp.{json,txt}`.
+
+- 2026-10-18: 778 passed, 1 failed (`mc_core::noise::tests::gradients_match_reference_bits`), 779 jobs, 405 profraw / 399 binaries.
+- 2026-10-20: 909 passed, 1 failed (the same test), 910 jobs, 461 profraw / 455 binaries; testpar build 185 s, tests 1971 s wall.
 
 ## Numbers
 
-| scope | lines | regions | functions |
-|---|---|---|---|
-| mc-core + mc-server + mc-net | 62470 / 68582 = **91.1 %** | 140825 / 154262 = 91.3 % | 5314 / 5669 = 93.7 % |
-| mc-core | 47739 / 52537 = 90.9 % | 106925 / 117321 = 91.1 % | 3462 / 3697 = 93.6 % |
-| mc-server | 11167 / 12337 = 90.5 % | 26664 / 29299 = 91.0 % | 1286 / 1390 = 92.5 % |
-| mc-net | 3564 / 3708 = 96.1 % | 7236 / 7642 = 94.7 % | 566 / 582 = 97.3 % |
-| mc-jvm (dependency) | 1518 / 1895 = 80.1 % | 2451 / 3037 = 80.7 % | 186 / 208 = 89.4 % |
-| the three crates minus client-side code, `mc_bot`, `*_tests.rs` | 62249 / 66771 = **93.2 %** | 93.1 % | 95.1 % |
-| client-side simulation in mc-core (`client_mobs/ticks/player.rs`, `walk.rs`) | 67 / 1150 = 5.8 % | 6.1 % | 11 / 55 |
+| scope | 2026-10-18 lines | 2026-10-20 lines | 2026-10-20 regions | 2026-10-20 functions |
+|---|---|---|---|---|
+| **mc-core** | 47739 / 52537 = 90.9 % | **49387 / 54029 = 91.4 %** | 91.8 % | 3594 / 3831 = 93.8 % |
+| **mc-server** | 11167 / 12337 = 90.5 % | **11848 / 12956 = 91.4 %** | 91.8 % | 1363 / 1466 = 93.0 % |
+| mc-net | 3564 / 3708 = 96.1 % | 3564 / 3708 = 96.1 % | 94.7 % | 565 / 582 |
+| mc-core + mc-server + mc-net | 62470 / 68582 = 91.1 % | 64799 / 70693 = **91.7 %** | | |
+| core + server minus client-side and tooling files | 58186 / 62228 = 93.5 % | 60467 / 64316 = **94.0 %** | | |
+| mc-jvm (dependency) | 1518 / 1895 = 80.1 % | 1518 / 1895 = 80.1 % | 80.7 % | 186 / 208 |
+| mc-golden (not in the 2026-10-18 table) | 226 / 261 = 86.6 % | 220 / 261 = 84.3 % | 85.0 % | 53 / 68 |
 
-So the server logic is covered to about 93 % of its lines; the remaining 7 % is listed below. 377 of 5832 source functions never ran.
-The 1150 client-side lines are not a server gap: that code is the client's own prediction (`client` crate, the GPU / screenshot tests),
-which this run does not execute. A second measurement over `-p client` (non-GPU tests, or a GPU box) would close that blind spot.
+Uncovered lines in mc-core + mc-server: 5968 -> 5750 (-218) while the instrumented source grew by 2111 lines. Uncovered functions
+(all crates): 377 of 5832 -> 381 of 6038 (the functions grew faster than the misses).
 
-Lowest files (non-client, 20+ lines): `boats.rs` 65 % (the `boat_lerp_*` client half), `lang_names.rs` 53 % (client text), `potion.rs` 66 %,
-`fireworks.rs` 68 %, `anvil.rs` 68 % (`world/anvil.rs`: falling anvil), `leash.rs` 73 %, `the_end.rs` 75 %, `mc-server/netio.rs` 75 %,
-`mc_serve.rs` 75 %, `biome.rs` 60 %, `item_display_names.rs` 60 %. Most uncovered lines in absolute terms: `menu.rs` 168, `mining.rs` 144,
-`fishing.rs` 121 (mostly client), `entity_nbt.rs` 105, `projectiles.rs` 105, `pistons.rs` 94, `mobs.rs` 90, `packets.rs` 87.
+Client-side and tooling files still hold 1901 of the 5750 uncovered lines: `world/client_mobs.rs` (484 uncovered), `world/client_ticks.rs`
+(378), `world/boats.rs` (206, the client lerp half), `world/walk.rs` (161), `client_player.rs` (46), `src/bin/mc_bot.rs` (451, a tool),
+`lang_names.rs` (93, client text). That code is the client's own prediction and text; the `client` crate (GPU / screenshot tests) is
+not in this run (`-p client` would measure it).
 
-## The largest uncovered functions and regions (server side), as probe slices
+## Uncovered game code, grouped by area (top 50 runs of uncovered lines)
 
-Line counts are executable lines of the uncovered run (`coverage.py show`). "Reach" = how a player gets there in the real game.
-Client-only code (listed last) is excluded from the 40.
+"Lines" = executable lines of the uncovered run (`coverage.py show`). "Reach" = how a player gets there. Client-only runs are excluded.
 
-### P1 farming and growth (random ticks)
+### A. Crops and growth
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 32 | `world/random_ticks.rs:441` `crop_growth_speed` (function never ran; its caller at :262 too) | `WheatBlock.getGrowthSpeed`: growth chance from farmland moisture and the 8 neighbours | plant wheat / carrots / potatoes on tilled land and wait with light >= 9 (also the S3 open list: crops in sky-less dimensions) |
+| 32 | `world/random_ticks.rs:441` `crop_growth_speed` (never ran) | `WheatBlock.getGrowthSpeed`: growth chance from farmland moisture and the 8 neighbours | plant wheat / carrots / potatoes on tilled land, light >= 9, wait (open since COV1) |
 | 9 | `tree.rs:774` `place_trunk` `trunk_width == 2` | the 2 x 2 trunk of a giant (mega) tree | four jungle saplings in a square, bone meal |
-| 46 | `feature.rs:739` `DesertWellFeature::place` (function never ran) | desert well worldgen | generate a desert chunk that rolls the 1/1000 well; `/tp` there |
 
-### P2 inventory menu clicks
+### B. Projectiles, fire and falling blocks
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 31 | `menu.rs:1398` `click` action 6 | `InventoryMenu.onClickSlot` mode 6: double click collects all matching stacks onto the cursor | double-click an item in any container |
-| 17 | `menu.rs:1317` `click`, same id and custom data, `max_size > 1` | picking up onto an NBT stack: merge branch with the NBT comparison | click enchanted / named stacks of the same item on each other |
-| 13 | `item.rs:154` `enchanted_book_add` | raises a stored entry of an enchanted book, or appends one | anvil: book + book of the same enchantment |
-| 9 | `world/mining.rs:1079` `placement_metadata` fallback `is_solid_block(x - 1, ..)` | wall-attached blocks placed with no clicked side | place a torch / ladder on a block whose clicked face is not a wall |
+| 28 + 10 | `world/the_end.rs:179-222` eye of ender `baseTick` (water, fire / lava, void) | `Entity.baseTick` of an eye | throw an eye of ender into water, lava, or over the void |
+| 27 | `world/fireworks.rs:27` firework `baseTick` (water) | the same for a firework rocket | launch a rocket into water |
+| 13 | `world/projectiles.rs:124` `thrown_tick`, `inGround` branch | a thrown entity stuck in a block (`block == in_block`) | snowball / egg / potion stuck in a block |
+| 13 | `world/nether_mobs.rs:428` `fireball_tick` `in_block_ticks` | a fireball stuck in a block | ghast fireball into a wall |
+| 11 | `world/projectiles.rs:698` stuck arrow on plates 70/72/147/148, tripwire 132 | `onEntityCollision` of pressure plates / tripwire | shoot an arrow into a wooden plate or tripwire |
+| 11 | `world/projectiles.rs:903` arrow hits a bat | `DamageSource` arrow onto a `Bat` | shoot a bat in a cave |
+| 9 | `world/nether_mobs.rs:719` fireball breaks a hanging (painting / item frame) | fireball destroys a `Hanging` | ghast fireball at a painting |
+| 8 | `world/anvil.rs:46` falling block, damage bits of the metadata (`>> 2`) | a damaged anvil falls with its damage | drop an anvil with metadata 4 or 8 |
+| 9 | `world/anvil.rs:91` falling anvil onto a minecart | a block damages a `Minecart` | drop an anvil on a rail cart |
 
-### P3 entities: loaded from disk
+### C. Combat and damage sources
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 37 | `world/leash.rs:271` `read_leash_nbt` | `MobEntity.readLeashNbt`: holder found by UUID within 10 blocks, or the fence knot | save and reload a world with a leashed mob |
-| 21 | `world/maps.rs:192` `MapData::from_nbt` | read `map_N.dat` (128 x 128) | restart a server that has a used map |
-| 13 | `mc-server/host.rs:410` `save_maps` | `SavedDataStorage.saveAllData`: `map_N.dat` and `idcounts.dat` | save a world holding a changed map |
-| 10 | `entity_nbt.rs:1534` `read_player` `EnderItems` | the ender chest contents of a saved player | log in again after using an ender chest |
-| 16 | `block_entity.rs:76` `SpawnEntry::from_data` | spawner `SpawnData` entries | load a chunk with a spawner that has `SpawnData` |
-| 11 | `world/mob_spawner.rs:29` `mob_kind_of_name` arms Silverfish / Witch / Ozelot / Squid | spawner mob types by name | spawner set to those mobs (`/give` of a spawn egg is not enough: needs the block entity) |
-| 9 | `structure/temple.rs:141` `to_nbt` desert pyramid `hasPlacedChest0..3` | structure start saved with its chest flags | save a chunk containing a desert temple |
-| 10 | `structure/mod.rs:785` `find_nearest_position` loop body | eye of ender / locate: nearest valid start | throw an eye of ender in a world with generated strongholds (the oracle `endeye` has none in range) |
+| 18 | `world/wither.rs:508` `magic_deal_damage` crystal and minecart arms | `DamageSource.MAGIC` onto a crystal / minecart | splash harming on an end crystal or a minecart |
+| 14 | `world/golems.rs:237` `mob_deal_damage` minecart target | a mob attacks a minecart | iron golem or zombie beside a minecart |
+| 11 | `world/the_end.rs:338` crystal melee, knockback | `attackEntityFrom` on a crystal with Knockback | hit a crystal with a knockback sword |
+| 10 | `world/combat.rs:222` `SaddleItem.attack` on a pig | left-click a pig holding a saddle | left-click a saddle-holding pig |
+| 9 | `world/dispense.rs:298` armour dispensed onto a `PathMob` | dispenser behaviour for armour | dispenser facing a zombie / skeleton with a helmet |
+| 8 | `world/effects.rs:542` instant-damage (6/7) tick on a non-undead mob | `InstantPotion` damage branch | harming effect ticking on a mob (confirm the caller) |
 
-### P4 projectiles, damage sources and mobs meeting items
+### D. Pets, horses, mobs and spawners
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 28 + 10 | `world/the_end.rs:176-219` `ender_eye_base_tick` | `Entity.baseTick` of an eye of ender: water splash, fire, lava, void | throw an eye into water / lava / over the void |
-| 27 | `world/fireworks.rs:27` `firework_base_tick` | the same for a firework rocket | launch a rocket into water / lava |
-| 13 + 13 | `world/projectiles.rs:124` `thrown_tick`, `nether_mobs.rs:427` `fireball_tick` | `inGround` branch: the block at the stuck position is still there | a thrown entity / fireball that stops in a block (`block == in_block`) |
-| 11 | `world/projectiles.rs:685` `arrow_tick` | a stuck arrow calls `onEntityCollision` of pressure plates (70, 72, 147, 148), tripwire (132), button (143) | shoot an arrow into a wooden button / plate / tripwire |
-| 11 | `world/projectiles.rs:859` `arrow_damage_entity` `Entity::Bat` | arrow hits a bat | shoot a bat in a cave |
-| 9 | `world/nether_mobs.rs:718` `fireball_damage_entity` `Hanging` | fireball breaks a painting / item frame | ghast fireball at a painting |
-| 19 | `world/wither.rs:505` `magic_deal_damage` arms (crystal and others) | `DamageSource.MAGIC` onto non-player targets | splash potion of harming / witch potion on an end crystal, bat, ... |
-| 14 | `world/golems.rs:237` `mob_deal_damage` minecart target | mob attacks a minecart | iron golem / zombie next to a minecart |
-| 9 | `world/anvil.rs:91` `entity_take_block_damage` `Minecart` | falling anvil / block damages a minecart | drop an anvil on a rail cart |
-| 11 | `world/the_end.rs:335` `player_attack_crystal` knockback | melee on an end crystal with Knockback | hit a crystal with a knockback sword |
-| 10 | `world/combat.rs:222` saddle `attack` | `SaddleItem.attack` saddles a pig on left click | left-click a pig holding a saddle |
-| 9 | `world/dispense.rs:301` armour dispensed onto `PathMob` | `DispenserBehaviour` for armour on a mob in front | dispenser facing a zombie / skeleton with a helmet |
-| 9 | `world/horses.rs:294` horse armour on a wild horse | angry sound | right-click an untamed horse with horse armour |
-| 26 | `world/pets.rs:75` `wolf_tick_tail` `shake_progress == 0` | wet wolf shakes | wolf leaving water / rain |
-| 10 | `world/pets.rs:217` `wolf_interact` tame wolf, survival heal | feed a hurt tame wolf | feed meat to a hurt tame wolf in survival |
+| 26 | `world/pets.rs:75` `wolf_tick_tail` `shake_progress == 0` | a wet wolf shakes | wolf leaving water / rain |
+| 10 | `world/pets.rs:217` `wolf_interact` survival food use | feed a hurt tame wolf in survival | feed meat to a hurt tame wolf in survival |
+| 9 | `world/horses.rs:324` untamed horse with armour | angry sound | right-click an untamed horse holding horse armour |
+| 12 | `world/siege.rs:54` zombie siege start | village siege at night | a village with >= 10 doors and 20 villagers at night |
+| 11 | `world/mob_spawner.rs:29` names Silverfish / Witch / Ozelot / Squid | spawner mob types | spawner block entity set to those mobs |
+| 8 | `world/beds.rs:285` sleep while riding a vehicle | `EntityPlayer.sleepInBedAt` dismount | use a bed while in a boat or minecart |
 
-### P5 world mechanics
+### E. Inventory, menus and items
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 27 | `mc-server/respawn.rs:136` bed / forced spawn branch of `respawn` | `PlayerManager.respawn`: load the spawn chunks, bed lookup (`bed_spawn_point`), forced spawn | die after sleeping in a bed (or `/spawnpoint`-like forced spawn) |
-| 16 + 12 | `world/pistons.rs:640` `set_moving_block_entity`, `:734` `tick_block_entities` removal | moving block entity added while block entities tick; removed ones leave the list | a piston chain that pushes during the block-entity phase |
-| 14 | `world/villagers.rs:738` `village_add_door_at` | which door side is open to the sky | build a village-sized door cluster |
-| 12 | `world/siege.rs:54` `village_siege_tick` | zombie siege at night | a village with >= 10 doors and 20 villagers at night |
-| 15 | `world/maps.rs:168` `add_decoration` | map markers | a held map moving over a player / frame |
-| 11 | `world/potion.rs:228` `parse_recipe` operand branch | `PotionHelper.parseRecipe` | brew recipes using the operand form |
+| 17 | `menu.rs:1334` pick up onto a same-id stack with NBT (`max_size > 1`) | merge with the NBT comparison | click enchanted / named stacks onto each other |
+| 16 | `menu.rs:1489` `slot_of_mut` arm | slot access for one menu kind | (check the arm at :1489 for the menu type) |
+| 8 | `menu.rs:955` `quick_move` furnace-fuel arm | shift-click a fuel item into a furnace | shift-click coal into a furnace |
+| 13 | `item.rs:154` `enchanted_book_add` raises a stored level | `EnchantedBookItem` merge | anvil: book + book of the same enchantment |
+| 8 | `inventory.rs:154` `menu_slot` arm | player inventory slot to menu slot | (check the arm at :154) |
 
-### P6 server shell (console, network, commands)
+### F. Pistons and block entities
 | lines | where | vanilla behaviour | reach |
 |---|---|---|---|
-| 15 | `mc-server/netio.rs:353` packet 254 | server list ping (answer, and the NPE when the host field is missing) | the multiplayer menu pings the server |
-| 15 + 9 | `netio.rs:293`, `lib.rs:1140` | queued packets of a connection with no player; `mem_counts` (debug) | odd login orders |
-| 14 | `commands/admin.rs:61` `BanList::load_line` | `BanEntry.deserialize` | start with a `banned-players.txt` |
-| 13 | `commands/admin.rs:366` `ban_ip` | `/ban-ip <ip>` | the command with an address |
-| 12 | `commands/player.rs:500` `cmd_playsound` min volume | `/playsound` | the command with a minimum volume |
-| 11 | `commands/mod.rs:721` tab completion of `/whitelist add|remove` | tab completion | pressing tab in chat |
-| 16 | `stats.rs:692` JSON `string` escapes | statistics file parse | stats file with `\u` escapes |
+| 16 | `world/pistons.rs:662` `set_moving_block_entity` | moving block entity added while block entities tick | a piston chain that pushes during the block-entity phase |
+| 12 | `world/pistons.rs:766` `tick_block_entities` removal | removed moving entities leave the list | the same chain, the entity finishing |
+| 9 | `world/pistons.rs:398` `moving_block_drop_items` | a moving block's items drop when its entity is removed | a piston pushes a block whose moving entity is dropped |
+| 16 | `block_entity.rs:76` `SpawnEntry::from_data` | spawner `SpawnData` entries | a spawner with `SpawnData` in its saved chunk |
+| 22 | `chunk.rs:693` `block_entity_read_nbt` arm (beacon / skull) | `BlockEntityUpdatePacket` for that kind | a skull or beacon NBT edit (see the arm at :693) |
+| 10 | `entity_nbt.rs:1633` `read_player` `EnderItems` slot loop | ender chest contents of a saved player | log in again with an item in the ender chest |
+| 17 | `world/leash.rs:278` `read_leash_nbt` holder by UUID | the holder of a leash found by UUID | save and reload a world with a mob leashed to a player |
 
-### Client-side (largest uncovered code, not a server gap; measure with `-p client`)
-`world/boats.rs:278` `boat_lerp_position_and_angles` 182 lines (and `boat_client_tick` 175), `client_ticks.rs:229` `arrow_client_tick` 136,
-`client_mobs.rs:495` `client_dragon_tick` 94, `walk.rs:166` `WalkClient::tick` 94, `client_mobs.rs:240` 89, `client_ticks.rs:148` 78,
-`fishing.rs:395` `bobber_client_tick` 74, `client_ticks.rs:367` 55, `mining.rs:1539` `client_block_item_on_place` 32, `block_entities.rs:282` 28,
-`pistons.rs:71` 22, `chests.rs:412` 20, `chunk.rs:693` 22, `effects.rs:167` 15, `orbs.rs:184` 12; text and rendering helpers
-`lang_names.rs` (46 lines in 2 runs), `potion.rs:342` `color` / `potion_color_of` (31); the bot `bin/mc_bot.rs` (451 lines, a tool), `mc-jvm`
-`strict_trig.rs:162` `kernel_rem_pio2` (165, used only for huge arguments of `Math.sin/cos/tan`: a probe with an argument > 2^20 pi/2 would
-cover it, e.g. a boat on a far-out world or `Math.atan2` inputs; low value).
+### G. Saves, maps, stats and structures
+| lines | where | vanilla behaviour | reach |
+|---|---|---|---|
+| 13 | `mc-server/src/host.rs:419` `save_maps` `map_N.dat` | `SavedDataStorage.saveAllData` | save a world holding a changed map |
+| 15 | `world/maps.rs:168` `add_decoration` kind 6 | map markers | a held map with a marker moving over it |
+| 16 | `stats.rs:692` JSON string escapes | stats file parse | stats file with `\u` escapes |
+| 8 | `stats.rs:776` `tick_unsent` with a stats map | stat sync | a tick with the stats map supplied (check the caller) |
+| 10 | `structure/mod.rs:785` `find_nearest_position` | eye of ender / locate: nearest valid start | locate in a world with generated strongholds |
+| 9 | `structure/temple.rs:141` `to_nbt` `hasPlacedChest0..3` | structure start saved with its chest flags | save a chunk containing a desert temple |
+
+### H. Server shell (respawn, network, commands)
+| lines | where | vanilla behaviour | reach |
+|---|---|---|---|
+| 27 | `mc-server/src/respawn.rs:139` bed / forced spawn chunk loads | `PlayerManager.respawn` with a bed | die after sleeping in a bed (open since COV1) |
+| 13 | `mc-server/src/netio.rs:378` packet 254 | server list ping | the multiplayer menu pings the server |
+| 13 | `mc-server/src/netio.rs:183` `flush` with a connection that has no player | queued packets with no player | odd login orders |
+| 13 | `mc-server/src/commands/admin.rs:624` `ban_ip` victims | `/ban-ip <ip>` kicks the matching players | `/ban-ip` with a connected address |
+| 12 | `mc-server/src/commands/player.rs:500` `/playsound` minimum volume | `playerTooFar` path | `/playsound` with a volume below the minimum |
+| 11 | `mc-server/src/commands/mod.rs:725` tab completion of `/whitelist add|remove` | tab completion | press tab after `/whitelist add` |
+| 9 | `mc-server/src/console.rs:9` `parse_game_mode` word branch | console game-mode word | console `gamemode creative` (a word, not a number) |
+
+### I. Other world mechanics
+| lines | where | vanilla behaviour | reach |
+|---|---|---|---|
+| 12 | `world/orbs.rs:184` `nearest_of` | XP orb picks the nearer player | an XP orb with two players in range |
+| 15 | `entity.rs:3349` `pitch` arm for one entity kind | pitch read for that kind | low value: check which kind in the match |
+
+The 50 runs hold 686 lines. Left out on purpose: `lib.rs:1217` `Server::mem_counts` (a debug count, no player path) and
+`relight.rs:145` `is_idle` (no caller in the crates), plus the client-side runs listed above.
+
+## Largest uncovered game-code files (lines uncovered, all areas)
+
+Some counts include client-only functions: `fishing.rs` (bobber client tick 74), `pistons.rs` (client block event 20),
+`potion.rs` (colour helper 17), `chunk.rs` (`load_nbt_view_only`, client load 16).
+
+| uncovered | file | covered |
+|---|---|---|
+| 149 | `world/mining.rs` (33 of it client-only) | 90.8 % |
+| 135 | `menu.rs` | 88.0 % |
+| 121 | `world/fishing.rs` (74 client-only) | 80.3 % |
+| 104 | `entity_nbt.rs` | 92.5 % |
+| 99 | `world/projectiles.rs` | 90.1 % |
+| 95 | `world/pistons.rs` (20 client-only) | 83.7 % |
+| 87 | `world/mobs.rs` | 97.4 % |
+| 83 | `chunk.rs` (16 client-only) | 87.9 % |
+| 78 | `world/the_end.rs` | 75.1 % |
+| 77 | `potion.rs` (17 client-only) | 72.2 % |
+| 68 | `world/nether_mobs.rs` | 89.6 % |
+| 67 | `stats.rs` | 88.1 % |
+| 65 | `entity.rs` | 95.5 % |
+| 63 | `world/pets.rs` | 83.6 % |
+| 61 | `world/leash.rs` | 79.4 % |
+| 52 | `world/fireworks.rs` | 68.1 % |
+| 52 | `world/random_ticks.rs` | 89.7 % |
+| 52 | `mc-server/src/host.rs` | 90.4 % |
+| 49 | `structure/mod.rs` | 92.6 % |
+| 47 | `world/effects.rs` (client_add_effect 12) | 87.6 % |
+
+## Closed since 2026-10-18 (no longer in the uncovered list)
+
+Double-click collect (`menu.rs` click action 6, was 31 lines); the main path of `read_leash_nbt` (was 37 lines, only the UUID
+fallback at :278 is left); `MapData::from_nbt` (was 21 lines). Still open: bed respawn (`respawn.rs:139`).
 
 ## Caveats
 
-- Functions that were never instantiated or that the linker removed have no coverage record; the "never ran" count is of recorded ones.
-- Line runs of 9-10 lines at the end of the list are often a single `match` arm; they show which arm, not how to reach it - see "Reach".
-- `gradients_match_reference_bits` failed in the instrumented run (0.0 s, `assert_eq!` on `f64::to_bits`) but passes in the normal
-  release run (772 passed, 0 failed): instrumentation changes the NaN payload bits it compares; not a port bug. Its lines still count.
-- Overlapping tests inflate nothing; failing tests still contribute their coverage up to the failure.
-- Region coverage counts branch halves, so it is a stricter figure than lines; both are 91 %.
+- Functions never instantiated or removed by the linker have no record; "never ran" counts only recorded ones.
+- `biome.rs:76` `const fn b` (14 lines) is evaluated at compile time, so it shows as uncovered without being a gap.
+- Line runs of 8-10 lines are often one `match` arm: they show which arm, not how to reach it - see "Reach".
+- `gradients_match_reference_bits` fails under instrumentation in both runs (NaN payload bits differ); it passes in the normal release run.
+  Its lines still count.
+- llvm-cov reports "4282 functions have mismatched data" (2026-10-20; 1 warning in the 2026-10-18 log); it is the instrumented build's
+  generic duplication, not a missing count.
+- Region coverage counts branch halves; it is stricter than lines and reads the same within 1 point.
 
 ## Next
 
-Highest value per probe (vanilla behaviour a player meets all the time, never run): P1 crops (`crop_growth_speed`), P2 double click
-(mode 6) and book merge, P3 reload of leashed mobs / maps / ender chests, P5 bed respawn. Re-measure after each batch:
-`python -I tools/scripts/coverage.py run --vm gcp -k oracle_<new>` shows only that test's coverage (use `show FILE`).
+Highest value per probe (vanilla behaviour a player meets, still never run): P1 crops (`crop_growth_speed`, 32 lines), the
+eye-of-ender / rocket water and lava branches (about 65 lines, one probe with three throws), bed respawn (27), the wolf shake (26),
+piston block-entity phase (16 + 12 + 9). Re-measure after each batch with `coverage.py run --vm gcp -k oracle_<new>` and read
+`coverage.py show FILE`.
