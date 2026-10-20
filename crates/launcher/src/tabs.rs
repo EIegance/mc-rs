@@ -3,15 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use mc_core::nbt::{Nbt, NbtCompound, TYPE_NAMES};
 
 use crate::game::{Build, Layout, Side};
+use crate::theme;
 use crate::worlds::{self, Destination, Inspected, WorldFiles, WorldInfo};
 
-const WARN: Color32 = Color32::from_rgb(230, 180, 60);
-const ERR: Color32 = Color32::LIGHT_RED;
-const OK: Color32 = Color32::from_rgb(110, 200, 110);
 
 /// Run `f` on a worker thread; the result arrives on the returned channel and triggers a repaint.
 fn background<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
@@ -71,7 +69,7 @@ impl WorldsTab {
             self.dest = Dest::RustPort;
         }
 
-        ui.heading("Import a world");
+        theme::heading(ui, "Import a world");
         ui.label(
             "Worlds are inspected with the verified 1.6.4 NBT and region code, then copied byte-for-byte. \
              The source is never modified.",
@@ -109,7 +107,7 @@ impl WorldsTab {
             let can_import = info.errors.is_empty();
             let button = ui.add_enabled(can_import, egui::Button::new("Import world"));
             if !info.errors.is_empty() {
-                ui.colored_label(ERR, "This world cannot be used by 1.6.4 (see errors above).");
+                ui.colored_label(theme::err(ui), "This world cannot be used by 1.6.4 (see errors above).");
             }
             if button.clicked() {
                 let dest = match self.dest {
@@ -137,8 +135,7 @@ impl WorldsTab {
             }
         }
 
-        ui.separator();
-        ui.heading("Import player data");
+        theme::heading(ui, "Import player data");
         ui.label("Copies a player .dat file into a world as players/<username>.dat (1.6.4 identifies players by name).");
         let targets = existing_worlds(layout, build);
         ui.horizontal(|ui| {
@@ -164,8 +161,8 @@ impl WorldsTab {
         if let Some(m) = &self.message {
             ui.separator();
             match m {
-                Ok(s) => ui.colored_label(OK, s),
-                Err(e) => ui.colored_label(ERR, e),
+                Ok(s) => ui.colored_label(theme::ok(ui), s),
+                Err(e) => ui.colored_label(theme::err(ui), e),
             };
         }
         action
@@ -243,10 +240,10 @@ fn show_report(ui: &mut egui::Ui, files: &WorldFiles, info: &WorldInfo) {
         row(ui, "Size", format!("{} files, {:.1} MB", files.files.len(), files.total_bytes() as f64 / 1e6));
     });
     for w in &info.warnings {
-        ui.colored_label(WARN, format!("⚠ {w}"));
+        ui.colored_label(theme::warn(ui), format!("⚠ {w}"));
     }
     for e in &info.errors {
-        ui.colored_label(ERR, format!("✖ {e}"));
+        ui.colored_label(theme::err(ui), format!("✖ {e}"));
     }
     let rust = info.rust.lines();
     if !rust.is_empty() {
@@ -254,14 +251,14 @@ fn show_report(ui: &mut egui::Ui, files: &WorldFiles, info: &WorldInfo) {
         ui.strong("Rust port: what it can load");
         for l in rust {
             if l.contains("cannot") || l.contains("panics") || l.contains("dropped") {
-                ui.colored_label(WARN, format!("• {l}"));
+                ui.colored_label(theme::warn(ui), format!("• {l}"));
             } else {
                 ui.label(format!("• {l}"));
             }
         }
     }
     if info.warnings.is_empty() && info.errors.is_empty() {
-        ui.colored_label(OK, "✔ No problems found.");
+        ui.colored_label(theme::ok(ui), "✔ No problems found.");
     }
 }
 
@@ -307,7 +304,7 @@ impl NbtTab {
             ui.weak("Read-only: files are never modified.");
         });
         if let Some(e) = &self.error {
-            ui.colored_label(ERR, e);
+            ui.colored_label(theme::err(ui), e);
         }
         let Some((path, inspected)) = &self.current else { return };
         ui.strong(path.display().to_string());
@@ -318,7 +315,7 @@ impl NbtTab {
             }
             Inspected::Region { chunks, warnings } => {
                 for w in warnings {
-                    ui.colored_label(WARN, format!("⚠ {w}"));
+                    ui.colored_label(theme::warn(ui), format!("⚠ {w}"));
                 }
                 ui.weak(format!("{} chunk(s)", chunks.len()));
                 for c in chunks {
@@ -326,7 +323,7 @@ impl NbtTab {
                     match &c.result {
                         Ok(root) => compound(ui, &format!("Chunk ({}, {})", c.x, c.z), root, &id, false),
                         Err(e) => {
-                            ui.colored_label(ERR, format!("Chunk ({}, {}): {e}", c.x, c.z));
+                            ui.colored_label(theme::err(ui), format!("Chunk ({}, {}): {e}", c.x, c.z));
                         }
                     }
                 }

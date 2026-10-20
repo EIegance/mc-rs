@@ -480,6 +480,8 @@ pub struct Settings {
     pub stats_per_world: bool,
     /// The Rust client's graphics options (client performance / Vulkan track): written to `rust-graphics.txt` for each Rust launch.
     pub graphics: GraphicsSettings,
+    /// The launcher's own look: false = the light content panel (the default), true = the dark one. Only the launcher reads it.
+    pub launcher_dark: bool,
 }
 
 /// The graphics options file the launcher writes into the Rust client's game folder, and passes as `--graphics`.
@@ -1054,6 +1056,7 @@ impl Default for Settings {
             share_skin: true,
             stats_per_world: true,
             graphics: GraphicsSettings::default(),
+            launcher_dark: false,
         }
     }
 }

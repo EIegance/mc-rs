@@ -16,6 +16,7 @@ mod profiles_tab;
 mod rustreport;
 mod shots;
 mod tabs;
+mod theme;
 mod version;
 mod worlds;
 
