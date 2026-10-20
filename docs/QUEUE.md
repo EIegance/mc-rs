@@ -98,8 +98,9 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP4b | Lead: animal fall damage may skip AnimalEntity.takeDamage (a cow in love keeps love after falling): probe vs the original | S | Haiku | todo |
 | T9 | oracle_spawnprot times out at testpar's 600 s under VM load (2 lands failed on it, 2026-10-19): find why it is slow (1700+ ticks, op / deop cycles) and speed it up or give it a longer per-test limit | S | Haiku | landed d397467f (spawnprot 150 s -> 10 s; timing tests release-only) |
 | NP5 | Not-ported batch: enchant / potion / map data | M | Sonnet | landed 053d0ea0: 8 cleared, 3 D; FOUND survival crash (Strength + hitting a boat / minecart) fixed |
-| NP5b | Item AttributeModifiers NBT tag (not ported; NP5 note) | S | Haiku | todo |
+| NP5b | Item AttributeModifiers NBT tag (not ported; NP5 note) | S | Haiku | done ccfa83a4, lands with NP6 (oracle_attrmod identical); open: horse.jumpStrength modifier panics, re-add order after save approximated |
 | NP7 | Not-ported batch: dimension / portals | M | Sonnet | landed 053d0ea0: 9 cleared, 6 D, 1 -> NP8; divergence fixed (portal step ran before the bed check) |
+| NP6 | Not-ported batch: mob AI states | M | Sonnet | done 2fdb163b, landing with NP5b: 5 cleared, 5 D; fixed babies loaded from NBT shifted by half a width (missing second setPosition) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
