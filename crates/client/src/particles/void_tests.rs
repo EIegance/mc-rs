@@ -33,6 +33,9 @@ fn the_void_keeps_the_layer_at_its_cap_without_a_stall() {
         }
         let per_tick = t.elapsed().as_secs_f64() * 1000.0 / 100.0;
         assert_eq!(pm.counts(), [MAX_PER_LAYER, 0, 0, 0], "y {y}");
+        eprintln!("y {y}: {per_tick:.2} ms a tick");
+        // (a wall-clock bound only in the optimised, assertion-free profile: the checked profile and a loaded machine take several times longer)
+        #[cfg(not(debug_assertions))]
         assert!(per_tick < 15.0, "y {y}: {per_tick:.2} ms a tick");
     }
 }
@@ -83,5 +86,8 @@ fn a_big_explosion_next_to_the_camera_makes_its_particles_without_a_stall() {
     pm.explosion(&mut w, &rec);
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(pm.counts()[0], MAX_PER_LAYER);
+    eprintln!("{ms:.1} ms for {} blocks", rec.blocks.len());
+    // (a wall-clock bound only where debug assertions are off: the checked profile takes several times longer, and a loaded VM stretches either)
+    #[cfg(not(debug_assertions))]
     assert!(ms < 600.0, "{ms:.1} ms for {} blocks", rec.blocks.len());
 }

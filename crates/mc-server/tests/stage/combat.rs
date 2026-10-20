@@ -8,7 +8,7 @@ use mc_core::entity::{Entity, ItemEntity, MobKind, PrimedTntEntity};
 
 /// Replays this tick's D197 records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "m197" | "ctnt" | "citem") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "m197" | "ctnt" | "citem") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "m197" => {

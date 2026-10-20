@@ -281,7 +281,7 @@ impl World {
             }
         }
         if let Some(i) = input {
-            Self::walk_prelude(p, i);
+            self.walk_prelude(p, i);
         }
         if p.pressed_jump_twice_timer > 0 {
             p.pressed_jump_twice_timer -= 1;

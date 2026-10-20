@@ -15,6 +15,8 @@ pub struct WalkInput {
     pub strafe: f32,
     pub jumping: bool,
     pub sneaking: bool,
+    /// The input is the client's own (`InputClientPlayerEntity.onLivingUpdate`): the four `pushAwayFrom` calls run after the base tick.
+    pub push: bool,
 }
 
 /// What `PlayerEntity` changes in `LivingEntity.moveRelative`.
@@ -32,11 +34,18 @@ impl World {
     /// sneaking flags (`setSprinting` also adds or removes the speed modifier), then the whole of `PlayerEntity.tick`
     /// (base tick, `mobTick` with the jump and `moveRelative`, collisions, statistics, hunger).
     pub fn player_travel_input(&mut self, p: &mut PlayerEntity, forward: f32, strafe: f32, jumping: bool, sneaking: bool, sprinting: bool) {
+        self.player_travel_input_as(p, forward, strafe, jumping, sneaking, sprinting, false);
+    }
+
+    /// [`World::player_travel_input`] for the client's own player: `push` makes it push itself out of solid blocks
+    /// (`InputClientPlayerEntity.onLivingUpdate`'s four `pushAwayFrom` calls, right after the base tick as in the original).
+    #[allow(clippy::too_many_arguments)]
+    pub fn player_travel_input_as(&mut self, p: &mut PlayerEntity, forward: f32, strafe: f32, jumping: bool, sneaking: bool, sprinting: bool, push: bool) {
         if p.base.sprinting != sprinting {
             Self::player_set_sprinting(p, sprinting);
         }
         Self::player_set_sneaking(p, sneaking);
-        self.player_tick_with(p, Some(WalkInput { forward, strafe, jumping, sneaking }));
+        self.player_tick_with(p, Some(WalkInput { forward, strafe, jumping, sneaking, push }));
     }
 
     /// The `MOVEMENT_SPEED` attribute's value: the base (the walk speed), plus the modifiers of operation 0, then
@@ -67,9 +76,18 @@ impl World {
 
     /// The part of `InputClientPlayerEntity.mobTick` that touches the body before `super.mobTick`: the eye lowered while
     /// sneaking, and the climb / descent while flying.
-    pub(super) fn walk_prelude(p: &mut PlayerEntity, i: &WalkInput) {
+    pub(super) fn walk_prelude(&mut self, p: &mut PlayerEntity, i: &WalkInput) {
         if i.sneaking && p.base.eye_height_sneak_offset < 0.2f32 {
             p.base.eye_height_sneak_offset = 0.2f32;
+        }
+        if i.push {
+            // InputClientPlayerEntity.onLivingUpdate: the four corners at the height of the feet plus a half, in this order
+            let w = p.base.width as f64 * 0.35;
+            let (x, z, y) = (p.base.x, p.base.z, p.base.shape.min_y + 0.5);
+            self.walk_push_away_from(p, x - w, y, z + w);
+            self.walk_push_away_from(p, x - w, y, z - w);
+            self.walk_push_away_from(p, x + w, y, z - w);
+            self.walk_push_away_from(p, x + w, y, z + w);
         }
         if p.abilities.flying {
             if i.sneaking {
@@ -82,7 +100,7 @@ impl World {
     }
 
     /// `InputClientPlayerEntity.pushAwayFrom(x, y, z)`: a player partly inside a solid block is pushed out sideways.
-    fn walk_push_away_from(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
+    pub(super) fn walk_push_away_from(&mut self, p: &mut PlayerEntity, x: f64, y: f64, z: f64) {
         let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
         let dx = x - bx as f64;
         let dz = z - bz as f64;
@@ -202,12 +220,7 @@ impl WalkClient {
             forward *= 0.2f32;
             self.double_tap_sprint_time = 0;
         }
-        let w = p.base.width as f64 * 0.35;
-        let (x, z, y) = (p.base.x, p.base.z, p.base.shape.min_y + 0.5);
-        world.walk_push_away_from(p, x - w, y, z + w);
-        world.walk_push_away_from(p, x - w, y, z - w);
-        world.walk_push_away_from(p, x + w, y, z - w);
-        world.walk_push_away_from(p, x + w, y, z + w);
+        // (the four `pushAwayFrom` calls come right after the base tick, inside the body's tick: `World::walk_prelude`)
         let can_sprint = p.food_level as f32 > 6.0 || p.abilities.allow_flying;
         if p.base.on_ground && !was_forward && forward >= 0.8f32 && !p.base.sprinting && can_sprint && p.item_in_use.is_none() && !p.living.has_effect(super::effects::BLINDNESS) {
             if self.double_tap_sprint_time == 0 {
@@ -251,7 +264,7 @@ impl WalkClient {
         self.jumping = jumping;
         self.forward = forward;
         let sprinting = p.base.sprinting;
-        world.player_travel_input(p, forward, strafe, jumping, sneaking, sprinting);
+        world.player_travel_input_as(p, forward, strafe, jumping, sneaking, sprinting, true);
         if p.base.on_ground && p.abilities.flying {
             p.abilities.flying = false;
             self.sync_abilities(p);

@@ -3,7 +3,7 @@
 //! `i - 1` and `i`, i.e. after ticks `i - 2` and `i - 1`). `Cells::check` compares the port's world after tick `t` with the
 //! record of iteration `t + 1`.
 
-use crate::common::Run;
+use crate::common::{Run, Ticks};
 
 pub struct Cells {
     x0: i32,
@@ -64,7 +64,7 @@ impl Cells {
                     have.push((idx as i32, *b));
                 }
             }
-            let want: Vec<(i32, i32)> = match run.records.iter().find(|r| r.op == "cdelta" && r.v(0).i() == t + 1) {
+            let want: Vec<(i32, i32)> = match run.records.at_tick(t + 1).find(|r| r.op == "cdelta" && r.v(0).i() == t + 1) {
                 Some(r) => (0..r.v(1).i() as usize).map(|k| (r.v(2 + 2 * k).i(), r.v(3 + 2 * k).i())).collect(),
                 None => Vec::new(),
             };

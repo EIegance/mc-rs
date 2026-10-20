@@ -7,7 +7,7 @@ use mc_core::entity::{Entity, MobKind};
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "nprmob" | "nprmount") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "nprmob" | "nprmount") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         if r.op == "nprmount" {
             let (rider, vehicle) = (r.v(1).i(), r.v(2).i());
