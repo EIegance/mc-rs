@@ -153,6 +153,41 @@ impl MobSpawner {
     }
 }
 
+impl MobSpawner {
+    /// `MobSpawner.writeNbt(nbt)`: the spawner's fields over the tag (the block entity's id and position come first).
+    pub fn write_nbt_into(&mut self, nbt: &mut NbtCompound) {
+        let s = self;
+        // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)
+        let kind = s.get_type();
+        nbt.put("EntityId", Nbt::String(JString::from(kind.as_str())));
+        nbt.put("Delay", Nbt::Short(s.delay as i16));
+        nbt.put("MinSpawnDelay", Nbt::Short(s.min_spawn_delay as i16));
+        nbt.put("MaxSpawnDelay", Nbt::Short(s.max_spawn_delay as i16));
+        nbt.put("SpawnCount", Nbt::Short(s.spawn_count as i16));
+        nbt.put("MaxNearbyEntities", Nbt::Short(s.max_nearby_entities as i16));
+        nbt.put("RequiredPlayerRange", Nbt::Short(s.required_player_range as i16));
+        nbt.put("SpawnRange", Nbt::Short(s.spawn_range as i16));
+        if let Some(e) = &s.next_entry {
+            if let Some(p) = &e.properties {
+                nbt.put("SpawnData", Nbt::Compound(p.copy()));
+            }
+        }
+        let has_potentials = s.potentials.as_ref().is_some_and(|p| !p.is_empty());
+        if s.next_entry.is_some() || has_potentials {
+            let mut list = NbtList::new();
+            match &s.potentials {
+                Some(p) if !p.is_empty() => {
+                    for e in p {
+                        list.add(Nbt::Compound(e.to_nbt()));
+                    }
+                }
+                _ => list.add(Nbt::Compound(s.next_entry.as_ref().expect("a next entry").to_nbt())),
+            }
+            nbt.put("SpawnPotentials", Nbt::List(list));
+        }
+    }
+}
+
 /// `DispenserBlockEntity`: 9 slots, max stack size 64.
 #[derive(Clone, Debug)]
 pub struct DispenserBlockEntity {
@@ -444,36 +479,7 @@ impl BlockEntity {
                 nbt.put("progress", Nbt::Float(p.last_progress));
                 nbt.put("extending", Nbt::Byte(p.extending as i8));
             }
-            BlockEntity::MobSpawner(s) => {
-                // getType(): with no next entry, "Minecart" becomes "MinecartRideable" (stored back)
-                let kind = s.get_type();
-                nbt.put("EntityId", Nbt::String(JString::from(kind.as_str())));
-                nbt.put("Delay", Nbt::Short(s.delay as i16));
-                nbt.put("MinSpawnDelay", Nbt::Short(s.min_spawn_delay as i16));
-                nbt.put("MaxSpawnDelay", Nbt::Short(s.max_spawn_delay as i16));
-                nbt.put("SpawnCount", Nbt::Short(s.spawn_count as i16));
-                nbt.put("MaxNearbyEntities", Nbt::Short(s.max_nearby_entities as i16));
-                nbt.put("RequiredPlayerRange", Nbt::Short(s.required_player_range as i16));
-                nbt.put("SpawnRange", Nbt::Short(s.spawn_range as i16));
-                if let Some(e) = &s.next_entry {
-                    if let Some(p) = &e.properties {
-                        nbt.put("SpawnData", Nbt::Compound(p.copy()));
-                    }
-                }
-                let has_potentials = s.potentials.as_ref().is_some_and(|p| !p.is_empty());
-                if s.next_entry.is_some() || has_potentials {
-                    let mut list = NbtList::new();
-                    match &s.potentials {
-                        Some(p) if !p.is_empty() => {
-                            for e in p {
-                                list.add(Nbt::Compound(e.to_nbt()));
-                            }
-                        }
-                        _ => list.add(Nbt::Compound(s.next_entry.as_ref().expect("a next entry").to_nbt())),
-                    }
-                    nbt.put("SpawnPotentials", Nbt::List(list));
-                }
-            }
+            BlockEntity::MobSpawner(s) => s.write_nbt_into(&mut nbt),
         }
         nbt
     }
