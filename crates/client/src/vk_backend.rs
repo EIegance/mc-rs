@@ -173,7 +173,18 @@ mod real {
             crate::gfx_options::VkTier::Modern => render_vk::TierRequest::Modern,
         });
         if paths.terrain_path == DrawPath::Native {
-            let terrain = Arc::new(Terrain::new(renderer.device().clone()).map_err(|e| format!("the native terrain: {e}"))?);
+            // `mipmap_levels` and `anisotropic` (F5): the atlas gets a mip chain and the terrain's sampler filters between its levels
+            let mip = paths.mip;
+            let filter = render_vk::terrain::TerrainFilter { mip_levels: u32::from(mip.levels), anisotropy: u32::from(mip.effective_anisotropy()) };
+            let terrain = Arc::new(Terrain::with_filter(renderer.device().clone(), filter).map_err(|e| format!("the native terrain: {e}"))?);
+            if mip.on() {
+                eprintln!(
+                    "[client] terrain mipmaps: {} level(s), anisotropic filtering {}",
+                    mip.levels,
+                    if mip.effective_anisotropy() == 0 { "off".to_string() } else { format!("{}x (the device allows {}x)", mip.effective_anisotropy(), terrain.anisotropy_in_use()) }
+                );
+            }
+
             // `gpu_culling` (VK11): the compute pass makes the opaque draw lists (the environment variable of the bench tools, `MC_VK_TERRAIN_GPU`, wins)
             if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
                 terrain.set_gpu_culling(paths.gpu_culling);

@@ -105,6 +105,8 @@ pub struct GfxOptions {
     pub render_distance_gl: Option<i32>,
     /// The fog presets and curve (VK-FOG).
     pub fog: crate::fog_options::FogOptions,
+    /// `mipmap_levels` and `anisotropic` (F5; only the Vulkan renderer's native terrain reads them).
+    pub mip: crate::mip_options::MipOptions,
 }
 
 impl Default for GfxOptions {
@@ -127,6 +129,7 @@ impl Default for GfxOptions {
             render_distance: None,
             render_distance_gl: None,
             fog: crate::fog_options::FogOptions::default(),
+            mip: crate::mip_options::MipOptions::default(),
         }
     }
 }
@@ -174,7 +177,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -228,6 +231,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.render_distance = resolve_render_distance(&value, "render_distance", RENDER_DISTANCE_RANGE, warnings);
     o.render_distance_gl = resolve_render_distance(&value, "render_distance_gl", GL_RENDER_DISTANCE_RANGE, warnings);
     o.fog = crate::fog_options::resolve(&value, warnings);
+    o.mip = crate::mip_options::resolve(&value, warnings);
     o
 }
 
@@ -817,6 +821,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(["potion_particles".to_string(), "far_block_particles".to_string(), "fog_scale".to_string()]);
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
+    v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v
 }
 
@@ -899,6 +904,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("fog_mode".into(), o.fog.mode.key().into()));
     v.push(("fog_start".into(), o.fog.start.key().into()));
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
+    v.push(("mipmap_levels".into(), crate::mip_options::levels_text(o.mip.levels)));
+    v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
     v
 }
 
@@ -1094,6 +1101,8 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     note(start.client_relight != now.client_relight, "client_relight");
     note(start.frame_limiter != now.frame_limiter, "frame_limiter");
     note(start.limiter_point != now.limiter_point, "limiter_point");
+    note(start.mip.levels != now.mip.levels, "mipmap_levels");
+    note(start.mip.anisotropic != now.mip.anisotropic, "anisotropic");
     v
 }
 
@@ -1696,5 +1705,28 @@ mod fog_option_tests {
         let (o, w) = options("fog_mode=curve\nfog_curve=1:1,0:0", &[]);
         assert_eq!((o.fog.mode, w.len()), (FogMode::Curve, 1));
         assert_eq!(o.fog.curve, crate::fog_options::FogCurve::default());
+    }
+
+    #[test]
+    fn the_mipmap_keys_default_to_off_and_come_from_the_file_and_the_environment() {
+        let (o, w) = options("", &[]);
+        assert_eq!(o.mip, crate::mip_options::MipOptions { levels: 0, anisotropic: 0 });
+        assert!(w.is_empty(), "no unknown-key warning: {w:?}");
+        let (o, w) = options("mipmap_levels=2
+anisotropic=16
+", &[]);
+        assert_eq!((o.mip.levels, o.mip.anisotropic), (2, 16));
+        assert!(w.is_empty(), "{w:?}");
+        // the environment wins over the file
+        let (o, _) = options("mipmap_levels=2", &[("MC_GFX_MIPMAP_LEVELS", "4"), ("MC_GFX_ANISOTROPIC", "off")]);
+        assert_eq!((o.mip.levels, o.mip.anisotropic), (4, 0));
+        // a bad value warns once and keeps the default, the other key is untouched
+        let (o, w) = options("mipmap_levels=7
+anisotropic=4", &[]);
+        assert_eq!((o.mip.levels, o.mip.anisotropic, w.len()), (0, 4, 1));
+        // both keys are in the written file, in the launcher's place (the end)
+        let e = entries(&GfxOptions::default());
+        assert_eq!(&e[e.len() - 2..], [("mipmap_levels".to_string(), "0".to_string()), ("anisotropic".to_string(), "off".to_string())]);
+        assert_eq!(&file_order()[file_order().len() - 2..], ["mipmap_levels", "anisotropic"]);
     }
 }

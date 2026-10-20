@@ -276,10 +276,9 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
-    /// VK-RD: the radius, in chunks, the server is seen to send round the player (`update_served_radius`); the fog of a custom render distance ends there.
+    /// VK-RD: the radius, in chunks, a server (not the integrated one) is seen to send round the player (`update_served_radius`; the highest seen on this
+    /// connection); the fog of a custom render distance on that server ends there (P8-5).
     served_radius: i32,
-    /// VK-RD: the samples in a row that saw less than `served_radius`.
-    served_low: u32,
     /// `GameRenderer.lastWorldRenderTime`: when the last frame's world render ended (the next frame's chunk compile limit).
     last_world_render: Option<std::time::Instant>,
     /// The game is on a server (D179): the connection and its state; the world is then the chunks the server sent.
@@ -500,7 +499,6 @@ impl Game {
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
             served_radius: 0,
-            served_low: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
             remote: None,
@@ -733,7 +731,7 @@ impl Game {
             self.view_distance = key;
             self.rd_pending = (0, 0);
         }
-        if self.age % 10 == 0 {
+        if self.age % 10 == 0 && ctx.multiplayer {
             self.update_served_radius();
         }
         self.list_playing = playing;
@@ -946,8 +944,8 @@ impl Game {
         }
     }
 
-    /// VK-RD: how far the server sends, in chunks. The smallest run of loaded chunks from the player's chunk along the four axes, raised at once and
-    /// lowered only after three samples (1.5 s) in a row saw less (the front of the window is loaded a ring at a time while the player walks).
+    /// VK-RD: how far a server sends, in chunks (its view distance, which the protocol does not tell a 1.6.4 client). The smallest run of loaded chunks
+    /// from the player's chunk along the four axes, kept as the highest value seen on this connection (P8-5: the fog must not follow the loaded set).
     fn update_served_radius(&mut self) {
         let Some(w) = self.world.as_ref() else { return };
         let chunks = w.chunk_map();
@@ -957,14 +955,14 @@ impl Game {
         if seen != self.served_radius && *LOG.get_or_init(|| std::env::var("MC_RD_LOG").is_ok_and(|v| v == "1")) {
             eprintln!("[render-distance] the server sends {seen} chunks round the player (was {}); the render distance is {:?}", self.served_radius, crate::gfx_options::render_distance());
         }
-        (self.served_radius, self.served_low) = crate::rd_state::served_step(self.served_radius, self.served_low, seen);
+        self.served_radius = crate::rd_state::served_step(self.served_radius, seen);
     }
 
     /// `GameRenderer.renderDistance` as the fog reads it, in blocks: `256 >> viewDistance`; with the Vulkan renderer's custom render distance
-    /// (VK-RD) the smaller of that and what the server sends (the picture ends where the chunks end, and a server's view distance is not known
-    /// to the client any other way). Never below two chunks: nothing has arrived yet.
+    /// (VK-RD) `16 *` its chunks, and on a server the smaller of that and the server's view distance (as seen: `served_radius`). In single player
+    /// it is the render distance, constant (P8-5: never what happens to be loaded). Never below two chunks on a server: nothing has arrived yet.
     fn fog_far_blocks(&self, ctx: &Ctx) -> i32 {
-        crate::rd_state::fog_far(ctx.options.render_distance_blocks(), ctx.options.render_distance_chunks().is_some(), self.world.is_some(), self.served_radius)
+        crate::rd_state::fog_far(ctx.options.render_distance_blocks(), ctx.options.render_distance_chunks().is_some(), self.world.is_some(), ctx.multiplayer, self.served_radius)
     }
 
     /// `WorldRenderer.reload()`: the window and the sort start over and every section is compiled again.

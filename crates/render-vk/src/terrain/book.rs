@@ -150,6 +150,11 @@ impl Book {
         self.slots.get(slot as usize).and_then(Option::as_ref)
     }
 
+    /// The live sections with their table slots.
+    pub fn live_sections(&self) -> impl Iterator<Item = (u32, &SectionRec)> {
+        self.slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|r| (i as u32, r)))
+    }
+
     pub fn region(&self, key: RegionKey) -> Option<&Region> {
         self.regions.get(&key)
     }
@@ -432,6 +437,113 @@ mod tests {
         b.release_upto(2);
         let n = one(&mut b, (3, 0, 0), Some(1), None, 3);
         assert_eq!(b.layer_mask(n.slot), 0b01);
+    }
+
+    /// A small deterministic generator (xorshift64*).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn int(&mut self, lo: u64, hi: u64) -> u64 {
+            lo + self.next() % (hi - lo + 1)
+        }
+    }
+
+    /// P8-4: a long random churn of sections over a few regions (inserted, replaced, removed, frames beginning with their releases) against a model of
+    /// what a frame in flight may still read: a new range never overlaps a live one or one that is held back, a new slot is never one that is held
+    /// back, live ranges stay disjoint, and every live section's region exists with the slot the tables name.
+    #[test]
+    fn a_random_churn_never_hands_out_what_a_frame_in_flight_may_still_read() {
+        const FRAMES_IN_FLIGHT: u64 = 2;
+        let mut rng = Rng(0xC0FF_EE15_BEEF);
+        let mut b = Book::new();
+        let mut submitted = 0u64;
+        // (tag, region, layer, first, count, slot) of what was removed and may still be read
+        let mut held: Vec<(u64, RegionKey, usize, u32, u32, u32)> = Vec::new();
+        for step in 0..6000 {
+            if rng.int(0, 3) == 0 {
+                // a frame begins: the frames up to `threshold` are done
+                let threshold = (submitted + 1).saturating_sub(FRAMES_IN_FLIGHT);
+                b.release_upto(threshold);
+                held.retain(|h| h.0 > threshold);
+                submitted += 1;
+            }
+            // a free made between frames has the tag of the last submitted frame, one made while a frame is in progress that frame's
+            let tag = submitted + rng.int(0, 1);
+            let key: SectionKey = (rng.int(0, 15) as i32 - 4, rng.int(0, 2) as i32, rng.int(0, 15) as i32 - 4);
+            let hold = |held: &mut Vec<_>, b: &Book, slot: u32, tag: u64| {
+                if let Some(r) = b.section(slot) {
+                    for (l, p) in r.places.iter().enumerate() {
+                        if let Some(p) = p {
+                            held.push((tag, r.region, l, p.first, p.count, slot));
+                        }
+                    }
+                    if r.places.iter().all(Option::is_none) {
+                        held.push((tag, r.region, 0, 0, 0, slot));
+                    }
+                }
+            };
+            match rng.int(0, 9) {
+                0..=6 => {
+                    let n0 = (rng.int(0, 5) != 0).then(|| rng.int(1, 3000) as u32 * 4);
+                    let n1 = (rng.int(0, 3) == 0).then(|| rng.int(1, 200) as u32 * 4);
+                    if n0.is_none() && n1.is_none() {
+                        continue;
+                    }
+                    if let Some(old) = b.slot_of(key) {
+                        hold(&mut held, &b, old, tag);
+                    }
+                    let ins = b.insert(key, 0, [n0, n1], [LayerShape::default(); LAYERS], 0.0, tag);
+                    assert!(!held.iter().any(|h| h.5 == ins.slot), "step {step}: slot {} is held back", ins.slot);
+                    let rec = b.section(ins.slot).unwrap().clone();
+                    for (l, p) in rec.places.iter().enumerate() {
+                        let Some(p) = p else { continue };
+                        let cap = b.region(rec.region).unwrap().arenas[l].capacity();
+                        assert!(p.first + p.count <= cap, "step {step}: range outside the arena");
+                        for h in held.iter().filter(|h| h.1 == rec.region && h.2 == l && h.4 > 0) {
+                            assert!(p.first + p.count <= h.3 || h.3 + h.4 <= p.first, "step {step}: {p:?} overlaps the held range {}+{} (tag {})", h.3, h.4, h.0);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(slot) = b.slot_of(key) {
+                        hold(&mut held, &b, slot, tag);
+                        assert!(b.remove(slot, tag).is_some());
+                    }
+                }
+            }
+            // the live sections: disjoint ranges per arena, their regions exist with consistent slots
+            let mut by_arena: std::collections::HashMap<(RegionKey, usize), Vec<(u32, u32)>> = std::collections::HashMap::new();
+            for (slot, rec) in b.live_sections() {
+                assert_eq!(b.slot_of(rec.key), Some(slot), "step {step}");
+                let region = b.region(rec.region).unwrap_or_else(|| panic!("step {step}: the region of a live section is gone"));
+                assert_eq!(b.region_in_slot(region.slot), Some(rec.region), "step {step}");
+                for (l, p) in rec.places.iter().enumerate() {
+                    if let Some(p) = p {
+                        by_arena.entry((rec.region, l)).or_default().push((p.first, p.count));
+                    }
+                }
+            }
+            for (arena, mut ranges) in by_arena {
+                ranges.sort_unstable();
+                for w in ranges.windows(2) {
+                    assert!(w[0].0 + w[0].1 <= w[1].0, "step {step}: live ranges {:?} and {:?} of {arena:?} overlap", w[0], w[1]);
+                }
+            }
+        }
+        // everything removed and every frame done: nothing is held, the regions are gone
+        let live: Vec<u32> = b.live_sections().map(|(s, _)| s).collect();
+        for s in live {
+            b.remove(s, submitted + 1);
+        }
+        b.release_upto(submitted + 1);
+        assert_eq!((b.section_count(), b.region_count()), (0, 0));
     }
 
     #[test]

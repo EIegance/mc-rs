@@ -528,6 +528,35 @@ impl eframe::App for App {
                     ui.checkbox(&mut d.name_tags, "Name tags").on_hover_text("Off: the names over players and named mobs are not drawn (name_tags=on|off). Takes effect at the next start.");
                     ui.checkbox(&mut d.beacon_beam, "Beacon beam").on_hover_text("Off: the beam over an active beacon is not drawn (beacon_beam=on|off). Takes effect at the next start.");
                     ui.checkbox(&mut d.fps_overlay, "FPS counter").on_hover_text("Not vanilla: a small frames-per-second counter at the top left of the screen, in the game's own font; off by default (fps_overlay=on|off). Takes effect at the next start.");
+                    let m = &mut self.settings.graphics.mip;
+                    ui.horizontal(|ui| {
+                        ui.label("Mipmaps (Vulkan)");
+                        let label = game::MIPMAP_LEVELS.iter().find(|(k, _)| *k == m.levels).map_or(game::MIPMAP_LEVELS[0].1, |(_, l)| *l);
+                        egui::ComboBox::from_id_salt("mipmap_levels")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (key, label) in game::MIPMAP_LEVELS {
+                                    ui.selectable_value(&mut m.levels, key.to_string(), label);
+                                }
+                            })
+                            .response
+                            .on_hover_text("Not vanilla (1.6.4 has no mipmaps): the Vulkan renderer gives the terrain's texture atlas smaller copies, made tile by tile so a texture never bleeds into its neighbour and leaves and grass keep their coverage, and distant blocks use them: far ground and foliage shimmer less. Close up the pixels stay sharp. 1 to 4 levels. mipmap_levels in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
+                    });
+                    ui.add_enabled_ui(m.levels != "0", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Anisotropic filter (Vulkan)");
+                            let label = game::ANISOTROPIC_CHOICES.iter().find(|(k, _)| *k == m.anisotropic).map_or(game::ANISOTROPIC_CHOICES[0].1, |(_, l)| *l);
+                            egui::ComboBox::from_id_salt("anisotropic")
+                                .selected_text(label)
+                                .show_ui(ui, |ui| {
+                                    for (key, label) in game::ANISOTROPIC_CHOICES {
+                                        ui.selectable_value(&mut m.anisotropic, key.to_string(), label);
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Not vanilla: keeps ground and walls seen at a shallow angle sharp. It works on the mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it. anisotropic in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
+                        });
+                    });
                 });
                 ui.separator();
                 ui.horizontal(|ui| {

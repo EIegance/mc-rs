@@ -143,10 +143,39 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
     ([f[0] as i32, f[1] as i32, f[2] as i32], [(cam.0 - f[0]) as f32, (cam.1 - f[1]) as f32, (cam.2 - f[2]) as f32])
 }
 
-/// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4).
-pub const UNIFORM_SIZE: usize = 192 + crate::fog_curve::PACKED_BYTES;
+/// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
+/// [`MAX_BIG_TILES`] vec4).
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
 /// Where the fog curve's points start in the block.
 pub const UNIFORM_OFF_CURVE: usize = 192;
+/// Where the rectangles of the sprites bigger than the atlas' tile start: `(x, y, edge, 0)` each, in texels; an edge of 0 is an unused entry.
+pub const UNIFORM_OFF_BIG: usize = UNIFORM_OFF_CURVE + crate::fog_curve::PACKED_BYTES;
+/// The most sprites bigger than the tile (vanilla has two: `water_flow` and `lava_flow`, 32 x 32); with more the shader does not clamp.
+pub const MAX_BIG_TILES: usize = 8;
+/// Where the atlas mip lanes are: `misc.z` (the tile edge in texels, 0 = no clamp) and `misc.w` (the atlas image's mip levels, 0 = the atlas
+/// has none and the shader samples level 0 as before). `uniform_bytes` leaves both 0.
+pub const UNIFORM_OFF_MIP: usize = 184;
+
+/// Writes the atlas mip lanes of a pass block made by [`uniform_bytes`] (F5): the tile edge, the levels the image has and the big sprites' rectangles.
+pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32) {
+    block[UNIFORM_OFF_MIP..UNIFORM_OFF_MIP + 4].copy_from_slice(&(tiles.tile as f32).to_le_bytes());
+    block[UNIFORM_OFF_MIP + 4..UNIFORM_OFF_MIP + 8].copy_from_slice(&(levels as f32).to_le_bytes());
+    for (i, r) in tiles.big.iter().take(MAX_BIG_TILES).enumerate() {
+        for (j, v) in [r[0] as f32, r[1] as f32, r[2] as f32, 0.0].iter().enumerate() {
+            let at = UNIFORM_OFF_BIG + i * 16 + j * 4;
+            block[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// How the atlas is cut into tiles, for the shader that keeps a minified lookup inside its tile (F5). The default clamps nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AtlasTiles {
+    /// The edge of the base tile in texels, on a grid from the atlas' origin; 0 = no clamp.
+    pub tile: u32,
+    /// Sprites bigger than the tile: `[x, y, edge]` (at most [`MAX_BIG_TILES`]; the client leaves `tile` 0 when there are more).
+    pub big: Vec<[u32; 3]>,
+}
 
 /// The bytes of the pass uniform block; the fog curve's points are [`crate::fog_curve::current`] when the fog mode is the curve.
 pub fn uniform_bytes(p: &PassParams) -> [u8; UNIFORM_SIZE] {
@@ -158,7 +187,7 @@ pub fn uniform_bytes(p: &PassParams) -> [u8; UNIFORM_SIZE] {
 pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u8; UNIFORM_SIZE] {
     let mut out = [0u8; UNIFORM_SIZE];
     if p.fog.mode == FogMode::Curve {
-        out[UNIFORM_OFF_CURVE..].copy_from_slice(&curve.pack_bytes());
+        out[UNIFORM_OFF_CURVE..UNIFORM_OFF_BIG].copy_from_slice(&curve.pack_bytes());
     }
     let mut put = |at: usize, vals: &[f32]| {
         for (i, v) in vals.iter().enumerate() {
@@ -361,6 +390,17 @@ mod tests {
         assert_eq!([f(144), f(148), f(152), f(156)], [0.25, 0.5, 0.75, 1.0]);
         assert_eq!([f(160), f(164), f(168), f(172)], [10.0, 40.0, 0.5, 1.0]);
         assert_eq!([f(176), f(180)], [0.1, 1.0]);
+        // (the mip lanes are zero until the renderer sets them: the atlas is read at level 0)
+        assert_eq!([f(184), f(188)], [0.0, 0.0]);
+        let mut b = b;
+        set_mip_lanes(&mut b, &AtlasTiles { tile: 16, big: vec![[32, 0, 32], [0, 64, 48]] }, 5);
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!([f(176), f(180), f(184), f(188)], [0.1, 1.0, 16.0, 5.0], "the lanes sit after the alpha reference and the radial flag");
+        assert_eq!(UNIFORM_OFF_MIP + 8, UNIFORM_OFF_CURVE, "and before the fog curve");
+        let big = |i: usize| [f(UNIFORM_OFF_BIG + i * 16), f(UNIFORM_OFF_BIG + i * 16 + 4), f(UNIFORM_OFF_BIG + i * 16 + 8)];
+        assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
+        assert_eq!(UNIFORM_OFF_BIG, 320);
+        assert_eq!(UNIFORM_SIZE, 448);
     }
 
     #[test]

@@ -121,6 +121,19 @@ impl TerrainSink for VkTerrainSink {
         self.terrain.atlas_region(x, y, width, height, rgba.to_vec());
     }
 
+    fn mip_levels(&self) -> u32 {
+        self.terrain.wanted_mip_levels()
+    }
+
+    fn atlas_mipped(&mut self, width: u32, height: u32, mips: &crate::atlas_mip::AtlasMips) {
+        let tiles = terrain::AtlasTiles { tile: mips.tile, big: mips.big.clone() };
+        self.terrain.set_atlas_mipped(width, height, mips.base.clone(), tiles, mips.levels.clone());
+    }
+
+    fn atlas_mip_region(&mut self, r: &crate::atlas_mip::MipRegion) {
+        self.terrain.atlas_mip_region(r.level, r.x, r.y, r.w, r.h, r.rgba.clone());
+    }
+
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
         Some(Arc::new(Preparer))
     }

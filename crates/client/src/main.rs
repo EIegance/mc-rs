@@ -14,6 +14,7 @@
 mod alloc_count;
 mod animal_models;
 mod atlas;
+mod atlas_mip;
 mod bench;
 mod buf_pool;
 mod cam_matrix;
@@ -23,6 +24,7 @@ mod gfx_screens;
 mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_options;
+mod mip_options;
 mod rod_fix;
 mod gpu_timer;
 mod bg_fps;
