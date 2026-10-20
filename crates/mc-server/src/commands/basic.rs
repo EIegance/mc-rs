@@ -234,6 +234,71 @@ impl Net {
         Ok(())
     }
 
+    // ---- debug
+
+    /// `MinecraftServer.getTimeMillis()` (`System.nanoTime() / 1000000L`).
+    fn time_millis() -> i64 {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        ORIGIN.get_or_init(Instant::now).elapsed().as_millis() as i64
+    }
+
+    /// `DebugCommand.run`: `start` asks the server for profiling (the next tick turns it on) and remembers the time and the tick;
+    /// `stop` writes the report file and says how long it took (`notStarted` until a tick has turned the profiler on).
+    pub(super) fn cmd_debug(&mut self, src: &Source, args: &[String]) -> R<()> {
+        if args.len() == 1 {
+            if args[0] == "start" {
+                self.send_success(src, 0, "commands.debug.start", vec![]);
+                self.profile_requested = true;
+                self.debug_start = (Self::time_millis(), self.ticks);
+                return Ok(());
+            }
+            if args[0] == "stop" {
+                if !self.profiler_on {
+                    return Err(CmdErr::cmd("commands.debug.notStarted", vec![]));
+                }
+                let now = Self::time_millis();
+                let millis = now - self.debug_start.0;
+                let span = self.ticks - self.debug_start.1;
+                self.write_profile_report(millis, span);
+                self.profiler_on = false;
+                // (the arguments are a Float and an Integer: `Text` renders them with `toString`)
+                let secs = millis as f32 / 1000.0f32;
+                self.send_success(src, 0, "commands.debug.stop", vec![Tx::lit(jv::float_to_string(secs)), Tx::int(span as i64)]);
+                return Ok(());
+            }
+        }
+        Err(CmdErr::usage("commands.debug.usage"))
+    }
+
+    /// `DebugCommand.stop(durationMillis, durationTicks)`: `debug/profile-results-<date>.txt` under the run directory. The profile dump
+    /// between its markers is empty (the port records no profiler sections); a server that keeps no files writes nothing.
+    fn write_profile_report(&self, millis: i64, ticks: i32) {
+        let Some(dir) = self.files_dir.as_ref().map(|d| d.join("debug")) else { return };
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+        // (civil date from the day count, UTC)
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z.rem_euclid(146097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        let name = format!("profile-results-{y:04}-{m:02}-{d:02}_{:02}.{:02}.{:02}.txt", rem / 3600, rem % 3600 / 60, rem % 60);
+        let tps = ticks as f32 / (millis as f32 / 1000.0f32);
+        let report = format!(
+            "---- Minecraft Profiler Results ----\n// Shiny numbers!\n\nTime span: {millis} ms\nTick span: {ticks} ticks\n// This is approximately {tps:.2} ticks per second. It should be 20 ticks per second\n\n--- BEGIN PROFILE DUMP ---\n\n--- END PROFILE DUMP ---\n\n"
+        );
+        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = std::fs::write(dir.join(name), report) {
+            eprintln!("Could not save profiler results: {e}");
+        }
+    }
+
     // ---- help
 
     pub(super) fn cmd_help(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {

@@ -334,7 +334,6 @@ struct Link {
     conn: Option<u32>,
     /// Bytes read from the client and not yet a whole packet.
     buf: Vec<u8>,
-    unported_seen: std::collections::BTreeSet<u8>,
 }
 
 impl Link {
@@ -399,8 +398,12 @@ impl Link {
             // once on the sender's thread in vanilla; here they wait for the tick like everything else: the socket layer's rule.)
             if id == 255 || is_queued(id) {
                 server.queue_incoming(idx, tick, raw);
-            } else if self.unported_seen.insert(id) {
-                eprintln!("(ignoring packet {id} from {}: handling it is not ported)", self.owner);
+            } else if id == 9 {
+                // `handlePlayerRespawn` does nothing
+            } else {
+                // every other packet has no handler in the game: `handleUnknownPacket` kicks (the ones after it are never read)
+                server.disconnect_conn(conn, "Protocol error, unexpected packet");
+                break;
             }
         }
     }
@@ -566,7 +569,7 @@ impl IntegratedServer {
         net.lan = Some(std::rc::Rc::new(std::cell::RefCell::new(crate::lan::LanHost::new(&motd))));
         IntegratedServer {
             host,
-            link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new(), unported_seen: Default::default() },
+            link: Link { pipe, owner: owner.to_string(), conn: None, buf: Vec::new() },
             paused: false,
             pause_saves: 0,
         }
