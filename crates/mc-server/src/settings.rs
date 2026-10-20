@@ -246,12 +246,8 @@ impl DedicatedSettings {
     /// The settings whose value this server cannot honour, each as a line for the start-up message. (S4 ported the other keys, S6 the
     /// command blocks.)
     pub fn unsupported(&self) -> Vec<String> {
-        let mut v = Vec::new();
-        let mut no = |key: &str, why: &str| v.push(format!("{key}: {why}"));
-        if world_type_key(&self.level_type) == "flat" {
-            no("level-type=FLAT", "the superflat generator is not ported");
-        }
-        v
+        // (the superflat generator was the last: F1-FLAT)
+        Vec::new()
     }
 
     /// What this server does not do with settings it accepts: one line each, for the start-up log.
@@ -451,8 +447,8 @@ mod tests {
             assert_eq!(name, Some("world"));
             false
         });
-        // (S4 ported the rest and S6 the command blocks: only the superflat generator is refused)
-        assert_eq!(s.unsupported().len(), 1, "{:?}", s.unsupported());
+        // (S4 ported the rest, S6 the command blocks and F1-FLAT the superflat generator: nothing is refused)
+        assert!(s.unsupported().is_empty(), "{:?}", s.unsupported());
         // the query listener and the remote console are accepted, with a note
         assert_eq!(s.notices().len(), 2, "{:?}", s.notices());
         // hardcore only matters when the world is created

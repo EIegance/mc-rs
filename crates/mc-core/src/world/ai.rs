@@ -57,11 +57,16 @@ pub struct Navigation {
     pub can_float: bool,
     pub can_swim: bool,
     pub avoid_sunlight: bool,
-    pub follow_range: f64,
+}
+
+impl Default for Navigation {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Navigation {
-    pub fn new(follow_range: f64) -> Self {
+    pub fn new() -> Self {
         Self {
             path: None,
             speed: 0.0,
@@ -73,7 +78,6 @@ impl Navigation {
             can_float: false,
             can_swim: false,
             avoid_sunlight: false,
-            follow_range,
         }
     }
 
@@ -548,7 +552,7 @@ impl World {
         let path = if !self.nav_can_update(e, l, nav) {
             None
         } else {
-            let range = nav.follow_range as f32;
+            let range = l.follow_range() as f32;
             self.find_path_to(e, l.in_water, nav, floor_d(px as f64), py as f64 as i32, floor_d(pz as f64), range, safe_fall)
         };
         let Some(path) = path else {
@@ -578,7 +582,7 @@ impl World {
         if !self.nav_can_update(e, l, nav) {
             return None;
         }
-        let range = nav.follow_range as f32;
+        let range = l.follow_range() as f32;
         self.find_path_to(e, l.in_water, nav, floor_d(x), y as i32, floor_d(z), range, safe_fall)
     }
 
@@ -596,7 +600,7 @@ impl World {
         if !self.nav_can_update(e, l, nav) {
             return None;
         }
-        let range = nav.follow_range as f32;
+        let range = l.follow_range() as f32;
         self.find_path_to_entity(e, l.in_water, nav, target, range, safe_fall)
     }
 

@@ -145,7 +145,17 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
         0 => (WorldGeneratorType::Default, "default"),
         2 => (WorldGeneratorType::LargeBiomes, "largeBiomes"),
         8 => (WorldGeneratorType::Default11, "default_1_1"),
-        _ => return Err("Superflat worlds are not part of the Rust port yet.".into()),
+        // (`Dimension.createChunkGenerator`: the FLAT type has its own generator, which reads the `generatorOptions`)
+        1 => (WorldGeneratorType::Default, "flat"),
+        other => return Err(format!("The world type {other} is not known.")),
+    };
+    let flat = s.generator == 1;
+    let start = |structures: bool| {
+        if flat {
+            mc_core::server::start_flat(s.seed, &s.generator_options, structures)
+        } else {
+            mc_core::server::start_with(s.seed, gen_type, structures)
+        }
     };
     stage(tx, "Building terrain");
     // Every structure is ported; a part that is not (piston movement, TNT ignition) panics. Then the world is
@@ -154,7 +164,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let mut started = if structures {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let r = std::panic::catch_unwind(|| mc_core::server::start_with(s.seed, gen_type, true));
+        let r = std::panic::catch_unwind(|| start(true));
         std::panic::set_hook(hook);
         match r {
             Ok(w) => w,
@@ -162,11 +172,11 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
                 notes.push("A structure needed behaviour that is not ported yet: this world was created without structures.".into());
                 structures = false;
                 stage(tx, "Building terrain (without structures)");
-                mc_core::server::start_with(s.seed, gen_type, false)
+                start(false)
             }
         }
     } else {
-        mc_core::server::start_with(s.seed, gen_type, false)
+        start(false)
     };
     if s.bonus_chest {
         notes.push("The bonus chest is not ported yet.".into());

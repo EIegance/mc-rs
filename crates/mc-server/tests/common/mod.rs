@@ -137,6 +137,12 @@ pub fn start_seeded(file: &str, seed: i64) -> Run {
 #[allow(dead_code)]
 pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     let started = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
+    start_records_in(records, seed, started, "default")
+}
+
+/// [`start_records`] for a world that is already started (a superflat one: `mc_core::server::start_flat`).
+#[allow(dead_code)]
+pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::server::StartedWorld, generator_key: &str) -> Run {
     let mut world = started.world;
     let generated = records.iter().find(|r| r.op == "worldrandom").expect("worldrandom").v(0).l();
     assert_eq!(world.random.internal_seed(), generated, "World.random after generation");
@@ -196,6 +202,7 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     // the tracker's HashSet table is as large as the entities of generation made it
     let cap = records.iter().find(|r| r.op == "trackcap").expect("trackcap").v(0).i();
     server.net().entity_map.set_table_size(cap as usize);
+    server.net().generator_key = generator_key.to_string();
     let idx = server.login("probe");
     assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");
     let eid = server.net().players[idx].eid;
@@ -444,6 +451,10 @@ pub fn compare_enbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world:
     if !records.has_op(op) {
         return;
     }
+    // (a scenario that switches the hash on and off marks the ticks without it: `enbtoff i:tick`, T10d)
+    if records.at_tick(t).any(|r| r.op == "enbtoff" && r.v(0).i() == t) {
+        return;
+    }
     let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();
     let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
     for id in &world.entity_order {
@@ -499,6 +510,10 @@ pub fn pnbt_compound(world: &mc_core::world::World, p: &mc_core::entity::PlayerE
 pub fn compare_pnbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32, op: &str) {
     use mc_core::entity::Entity;
     if !records.has_op(op) {
+        return;
+    }
+    // (a scenario that switches the hash on and off marks the ticks without it: `enbtoff i:tick`, T10d)
+    if records.at_tick(t).any(|r| r.op == "enbtoff" && r.v(0).i() == t) {
         return;
     }
     let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();

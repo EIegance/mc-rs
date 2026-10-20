@@ -105,7 +105,14 @@ impl Host {
                 let name = data.generator_key().to_string();
                 let mut world = World::new(true);
                 world.seed_unpinned(t);
-                world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
+                let options = data.generator_options.as_ref().map(|o| o.to_string_lossy()).unwrap_or_default();
+                if name == "flat" {
+                    // (`Dimension.createChunkGenerator`: FlatChunkGenerator for the FLAT type; the level data is shared by the dimensions)
+                    world.generator_flat = true;
+                    world.source = Some(Box::new(mc_core::world::ChunkSource::new_flat(data.seed, &options, data.map_features)));
+                } else {
+                    world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
+                }
                 world.storage = Some(RegionStorage::new(&dir));
                 load_villages(&mut world, &dir);
                 load_scoreboard(&mut world, &dir);
@@ -134,7 +141,11 @@ impl Host {
             _ => {
                 eprintln!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
                 let type_key = cfg.level_type.as_str();
-                let started = mc_core::server::start_with(cfg.seed, generator_type(type_key), cfg.generate_structures);
+                let started = if type_key == "flat" {
+                    mc_core::server::start_flat(cfg.seed, &cfg.generator_settings, cfg.generate_structures)
+                } else {
+                    mc_core::server::start_with(cfg.seed, generator_type(type_key), cfg.generate_structures)
+                };
                 let mut world = started.world;
                 world.seed_unpinned(t);
                 world.storage = Some(RegionStorage::new(&dir));
@@ -308,7 +319,7 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
         "largeBiomes" => WorldGeneratorType::LargeBiomes,
         "default_1_1" => WorldGeneratorType::Default11,
         "default" | "" => WorldGeneratorType::Default,
-        other => panic!("the {other} world type is not ported"),
+        other => panic!("the {other} world type is not a layered one"),
     }
 }
 
@@ -589,6 +600,30 @@ mod tests {
         assert_eq!(host.server.net().default_game_mode, 1);
         assert!(host.server.with_nether(|w| w.storage.is_some()));
         assert!(host.server.with_end(|w| w.storage.is_some()));
+    }
+
+    #[test]
+    fn a_flat_world_is_made_saved_and_opened_again_flat() {
+        let tmp = Temp::new("flat");
+        let mut cfg = config(&tmp.0);
+        cfg.level_type = "flat".into();
+        // (grass at y 63: the spawn search ends at once)
+        cfg.generator_settings = "2;7,62x1,2;1;".into();
+        let mut host = Host::open(cfg.clone(), |_, _| {}).expect("the world opens");
+        assert_eq!(host.level.generator_name, "flat");
+        assert_eq!(host.level.generator_options, "2;7,62x1,2;1;");
+        assert!(host.server.world.generator_flat && host.server.world.source.as_ref().unwrap().flat.is_some());
+        assert_eq!(host.server.world.spawn_point.1, 4, "the spawn height of a superflat world");
+        assert!(host.server.with_nether(|w| w.generator_flat) && host.server.with_end(|w| w.generator_flat));
+        assert_eq!(host.server.net().generator_key, "flat");
+        assert_eq!(host.server.world.get_block(0, 63, 0), 2);
+        drop(host);
+        // opened again: the level.dat's type and options
+        let mut host = Host::open(cfg, |_, _| {}).expect("the world opens again");
+        assert!(host.server.world.generator_flat && host.server.world.source.as_ref().unwrap().flat.is_some());
+        assert!(host.server.with_nether(|w| w.generator_flat));
+        assert_eq!(host.server.world.get_block(100, 63, -100), 2);
+        assert_eq!(host.server.world.get_block(100, 64, -100), 0);
     }
 
     fn distances(host: &mut Host) -> (i32, i32, i32) {

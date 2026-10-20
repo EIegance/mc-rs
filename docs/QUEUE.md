@@ -24,6 +24,11 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## GCP SHUTDOWN (user 2026-10-20 ~16:00 UTC)
+Finish the running GCP work (lands, F1-RCON, COV3a) + ONE more task (COV3b), then MIGRATE (Haiku): pull GCP-only goldens to the PC
+oracle/golden + D:\mc-golden-backup, push the full golden set to the Oracle VM, switch land.py verify / porter.md / brief template /
+COMMANDS / WORKFLOW from --vm gcp to --vm oracle (+ the PC), archive GCP reports to D:\mc-offload. After that: Oracle VM + PC only.
+
 ## LAST GCP NIGHT 2026-10-20 (user): port everything server-side, run the checks, server rock solid. AA PARKED (F2 done, unlanded; F2b stopped; F3 / F4 later)
 Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (mob AI) -> NP8 (tick-order, architect review) -> NP2b / NP3b leads -> NP-end (generated NOT_PORTED + check). Goldens: GCP pull to D: (backup_goldens.py --vm gcp) running; then the Oracle VM. Full mutation / soak runs on GCP while it lasts.
 
@@ -105,16 +110,19 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | landed cc1a9089: open 32 -> 14 (6 whole features, 8 gaps: pistons into fire / portal x4, kick phantom, Nether pearl needs 2-player probe x2, thorns on removed player shooter) |
 | T10a | Stronger NP4/NP5 probes | M | Sonnet | landed cc1a9089: 13/13 real survivors killed, 7 equivalent |
 | T10c | Two divergences T10a found: (1) attribute-modifier HashSet keeps its table size after removals in Java (tie order), port sizes by count; (2) a mob save (writeCustomNbt) marks equipment attributes dirty -> health / speed packets; the port saves a copy (oracle_attrmod2 sets the flags by hand: remove that workaround when fixed) | S-M | Sonnet | landed 0e18652c: ModList keeps Java capacity; save cycles modifiers (maxHealth / speed dirty); attrmod2 workaround removed |
-| T10d | Equipment followRange modifiers do not reach nav.follow_range (a pig with such a modifier wanders differently, T10c tick 593); also chunk-unload / per-tick save cycles have no golden yet | S | Sonnet | todo |
+| T10d | Equipment followRange modifiers do not reach nav.follow_range (a pig with such a modifier wanders differently, T10c tick 593); also chunk-unload / per-tick save cycles have no golden yet | S | Sonnet | landed (8a01c105 / 3b806c9c) |
 | T10b | Stronger NP6/NP7/NP8 probes | M | Sonnet | landed 838b6d71: 10 real survivors killed; FIXED horse flags (watcher 16) dirty after change + change back |
 | NP11 | Arrow / snowball ray trace through a piston's moving block panics (T10b; np8push avoids it) | S | Sonnet | todo |
 | NP10 | Pearl after respawn in another dimension; thorns on a respawned shooter | S | Sonnet | landed 7f394707 (also fixed a ghost-player mixup) |
 | NP11 | Projectiles through a piston's moving block | S | Haiku | landed 7f394707: 3 divergences fixed (arrow updateShape, head / moved bounds) |
-| F1-FLAT | Superflat world type + generator-settings + presets | M | Sonnet | running |
-| F1-CMD | Missing server commands + ignored client packets | M | Sonnet | done, landing: only /debug was missing (ported); all packets were handled; memory-link diag -> vanilla kick |
+| F1-FLAT | Superflat world type + generator-settings + presets | M | Sonnet | landed (8a01c105 / 3b806c9c) |
+| F1-FLAT2 | Client Create World: Customize + presets screens for superflat (vanilla GuiCreateFlatWorld / GuiFlatPresets), and the bonus chest option | M | Sonnet | todo |
+| F1-CMD | Missing server commands + ignored client packets | M | Sonnet | landed (8a01c105 / 3b806c9c) |
 | F1-ANVIL | Converting old McRegion (pre-Anvil) worlds | M | - | DEFERRED (user 2026-10-20: leave it out for now; old worlds keep being refused with the clear message, host.rs) |
 | F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
-| COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | todo (GCP) |
+| COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | landed (8a01c105 / 3b806c9c) |
+| COV3a-e | Probe batches for the biggest uncovered areas (docs/COVERAGE_MEASURED.md after COV2): a projectiles + fire (139 lines), b pistons + block-entity NBT (102), c server shell respawn / netio / commands (98), d pets / horses / spawners (76), e saves / maps / stats (71). NP-style: one multi-case probe per area, fix divergences found | M each | Sonnet (Haiku for e) | next |
+| COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

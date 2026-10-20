@@ -103,6 +103,64 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     world.fall_immediately = false;
 }
 
+/// `FlatChunkGenerator.populateChunk(source, chunkX, chunkZ)`: the structures the settings named (the village's result
+/// suppresses the lakes), the lakes and dungeons the settings switch on, and the biome's decoration if `decoration` is set.
+/// No animals, no snow and ice, and no `fallInstantly` (the overworld's generator sets it around its population).
+pub fn populate_flat(world: &mut World, cx: i32, cz: i32) {
+    use crate::structure::StartKind;
+    let x = cx.wrapping_mul(16);
+    let z = cz.wrapping_mul(16);
+    let biome = world.get_biome(x + 16, z + 16).id;
+    let (seed, kinds, water_lake, lava_lake, dungeons, decoration) = {
+        let s = world.source.as_ref().expect("populate needs the chunk source");
+        let f = s.flat.as_ref().expect("a superflat chunk source");
+        let kinds: Vec<StartKind> = s.structures.iter().map(|f| f.as_ref().expect("structure feature re-entered").kind).collect();
+        (s.seed, kinds, f.water_lake, f.lava_lake, f.has_dungeons, f.has_decoration)
+    };
+    // (the generator's own Random is reseeded here, and nothing else reads it)
+    let random = JavaRandom::new(seed);
+    let rnd: &JavaRandom = &random;
+    rnd.set_seed(seed);
+    let a = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    let b = (rnd.next_long() / 2).wrapping_mul(2).wrapping_add(1);
+    rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
+    let mut village = false;
+    for (i, kind) in kinds.iter().enumerate() {
+        let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
+        let placed = f.place_in_chunk(world, rnd, cx, cz);
+        world.source.as_mut().unwrap().structures[i] = Some(f);
+        if *kind == StartKind::Village {
+            village |= placed;
+        }
+    }
+    if water_lake && !village && rnd.next_int_bounded(4) == 0 {
+        let lx = x + rnd.next_int_bounded(16) + 8;
+        let ly = rnd.next_int_bounded(128);
+        let lz = z + rnd.next_int_bounded(16) + 8;
+        LakeFeature { liquid: WATER }.place(world, rnd, lx, ly, lz);
+    }
+    if lava_lake && !village && rnd.next_int_bounded(8) == 0 {
+        let lx = x + rnd.next_int_bounded(16) + 8;
+        let inner = rnd.next_int_bounded(120) + 8;
+        let ly = rnd.next_int_bounded(inner);
+        let lz = z + rnd.next_int_bounded(16) + 8;
+        if ly < 63 || rnd.next_int_bounded(10) == 0 {
+            LakeFeature { liquid: LAVA }.place(world, rnd, lx, ly, lz);
+        }
+    }
+    if dungeons {
+        for _ in 0..8 {
+            let dx = x + rnd.next_int_bounded(16) + 8;
+            let dy = rnd.next_int_bounded(128);
+            let dz = z + rnd.next_int_bounded(16) + 8;
+            DungeonFeature.place(world, rnd, dx, dy, dz);
+        }
+    }
+    if decoration {
+        biome_decorate(world, rnd, biome, x, z);
+    }
+}
+
 /// The default creature list (`Biome` constructor): name, weight, min and max group size.
 const DEFAULT_CREATURES: [(&str, i32, i32, i32); 4] = [("Sheep", 12, 4, 4), ("Pig", 10, 4, 4), ("Chicken", 10, 4, 4), ("Cow", 8, 4, 4)];
 

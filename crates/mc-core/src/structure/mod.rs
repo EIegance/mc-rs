@@ -721,6 +721,29 @@ pub struct StructureFeature {
     /// Strongholds: `positionsFound`, `positions` (3 chunks), `spread` (changed while finding them).
     stronghold_positions: Option<Vec<(i32, i32)>>,
     stronghold_spread: i32,
+    /// The options of the generator-settings string (superflat worlds); the defaults for the overworld's own.
+    opts: StructOptions,
+}
+
+/// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
+/// `StrongholdStructure(Map)`, `TempleStructure(Map)`) and their defaults.
+#[derive(Clone, Debug)]
+pub struct StructOptions {
+    /// Villages and temples: the size of a region in chunks (`distance`; the minimum gap is 8).
+    pub distance: i32,
+    /// Mineshafts: `spawnChance`.
+    pub chance: f64,
+    /// Villages: `size`.
+    pub village_size: i32,
+    /// Strongholds: `distance` (the ring's scale) and `count` (the length of `positions`).
+    pub stronghold_distance: f64,
+    pub stronghold_count: usize,
+}
+
+impl Default for StructOptions {
+    fn default() -> Self {
+        StructOptions { distance: 32, chance: 0.01, village_size: 0, stronghold_distance: 32.0, stronghold_count: 3 }
+    }
 }
 
 impl StructureFeature {
@@ -732,7 +755,27 @@ impl StructureFeature {
             starts: Vec::new(),
             stronghold_positions: None,
             stronghold_spread: 3,
+            opts: StructOptions::default(),
         }
+    }
+
+    /// The feature made with the options map of a generator-settings string (the `Map` constructors of the structure classes).
+    /// `Fortress` has none.
+    pub fn with_options(kind: StartKind, options: &std::collections::BTreeMap<String, String>) -> Self {
+        use crate::flat::{parse_double_min, parse_double_or, parse_int_min};
+        let mut f = Self::new(kind);
+        for (k, v) in options {
+            match (kind, k.as_str()) {
+                (StartKind::Village, "size") => f.opts.village_size = parse_int_min(v, f.opts.village_size, 0),
+                (StartKind::Village, "distance") | (StartKind::Temple, "distance") => f.opts.distance = parse_int_min(v, f.opts.distance, 8 + 1),
+                (StartKind::Mineshaft, "chance") => f.opts.chance = parse_double_or(v, f.opts.chance),
+                (StartKind::Stronghold, "distance") => f.opts.stronghold_distance = parse_double_min(v, f.opts.stronghold_distance, 1.0),
+                (StartKind::Stronghold, "count") => f.opts.stronghold_count = parse_int_min(v, f.opts.stronghold_count as i32, 1) as usize,
+                (StartKind::Stronghold, "spread") => f.stronghold_spread = parse_int_min(v, f.stronghold_spread, 1),
+                _ => {}
+            }
+        }
+        f
     }
 
     /// The start chunks in the map's iteration order.
@@ -828,16 +871,16 @@ impl StructureFeature {
 
     fn is_feature_chunk(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> bool {
         match self.kind {
-            StartKind::Mineshaft => mineshaft::is_feature_chunk(&self.random, sx, sz),
+            StartKind::Mineshaft => mineshaft::is_feature_chunk(&self.random, sx, sz, self.opts.chance),
             // VillageStructure: one per 32x32-chunk region at a chunk chosen with the world's Random, if the 1x1
             // area there is plains or desert
             StartKind::Village => {
-                let (a, b) = grid_chunk(ctx, sx, sz, 32, 8, 10387312);
+                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, 8, 10387312);
                 sx == a && sz == b && ctx.biome_source.is_biome_within(sx * 16 + 8, sz * 16 + 8, 0, &[1, 2])
             }
             // TempleStructure: the same grid (other salt), in desert, desert hills, jungle, jungle hills, swampland
             StartKind::Temple => {
-                let (a, b) = grid_chunk(ctx, sx, sz, 32, 8, 14357617);
+                let (a, b) = grid_chunk(ctx, sx, sz, self.opts.distance, 8, 14357617);
                 if sx == a && sz == b {
                     let id = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
                     [2, 17, 21, 22, 6].contains(&id)
@@ -847,7 +890,12 @@ impl StructureFeature {
             }
             StartKind::Stronghold => {
                 if self.stronghold_positions.is_none() {
-                    self.stronghold_positions = Some(stronghold_positions(ctx, &mut self.stronghold_spread));
+                    self.stronghold_positions = Some(stronghold_positions(
+                        ctx,
+                        &mut self.stronghold_spread,
+                        self.opts.stronghold_count,
+                        self.opts.stronghold_distance,
+                    ));
                 }
                 self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
             }
@@ -864,7 +912,7 @@ impl StructureFeature {
                 let biome = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
                 temple::create_start(&self.random, sx, sz, biome)
             }
-            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source),
+            StartKind::Village => village::create_start(&self.random, sx, sz, ctx.biome_source, self.opts.village_size),
             StartKind::Fortress => fortress::create_start(&self.random, sx, sz),
         }
     }
@@ -929,14 +977,13 @@ fn java_round(a: f64) -> i64 {
 /// `StrongholdStructure.isFeatureChunk`'s position search: 3 strongholds on a ring at 32 chunks (scaled by 1.25 plus
 /// a random part), moved to a valid biome within 112 blocks by `findBiome`. Vanilla quirk kept: the ring grows when
 /// the stronghold index equals `spread` (never, with 3 strongholds and spread 3).
-fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32) -> Vec<(i32, i32)> {
+fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, distance: f64) -> Vec<(i32, i32)> {
     const VALID: [i32; 12] = [2, 4, 3, 6, 5, 12, 13, 17, 18, 20, 21, 22];
     let random = JavaRandom::new(ctx.seed);
     let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
     let mut ring = 1;
-    let distance = 32.0f64;
     let mut out = Vec::new();
-    for i in 0..3 {
+    for i in 0..count as i32 {
         let d = (1.25 * ring as f64 + random.next_double()) * (distance * ring as f64);
         let mut x = java_round(mc_jvm::java_math::cos(angle) * d) as i32;
         let mut z = java_round(mc_jvm::java_math::sin(angle) * d) as i32;
