@@ -51,7 +51,7 @@ defaults it did not have; the options above override it. Supported: server-ip, s
 level-name, level-seed, level-type (DEFAULT, LARGEBIOMES, DEFAULT_1_1), generator-settings, generate-structures, gamemode,
 difficulty, pvp, allow-flight, spawn-animals, spawn-monsters, spawn-protection, op-permission-level, white-list (`whitelist
 on|off` writes it back). Offline accounts only: online-mode=true is ignored with a warning. A setting the port does not have
-(spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, enable-query/rcon, allow-nether=false,
+(spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, allow-nether=false,
 enable-command-block, max-build-height other than 256, hardcore=true, level-type=FLAT) stops the start and names the line.
 
 View distance (extensions, not vanilla; both keys are read only when the file has them, and the server never writes them):
@@ -76,6 +76,16 @@ reason; start it again with the same `--world` (at most ~45 s of play is lost). 
 then. `python -I tools/scripts/check_world_export.py` checks that a saved world loads in the original server.
 
 You join your own server with `localhost` (or `localhost:PORT`).
+
+### Remote console (RCON) and query
+
+`enable-rcon=true` (needs `rcon.password`) and `enable-query=true` work as in the original 1.6.4 dedicated server (F1; the
+replies are checked against the original, `tools/scripts/rcon_query_probe.py all`). Both listen on the address of the game
+port (`--host`, `127.0.0.1` by default), not on every address:
+
+- `rcon.port`: TCP, default `server-port + 10` (written back to the file). The Source RCON protocol: `auth`, `command`.
+- `rcon.password`: empty means RCON stays off (the original's warning). A wrong password gets id -1.
+- `query.port`: UDP, default `server-port` (written back with `debug=false`). GameSpy 4: handshake, basic and full stat.
 
 ## 3. Windows Firewall (you do this yourself)
 

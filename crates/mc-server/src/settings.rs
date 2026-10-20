@@ -267,12 +267,6 @@ impl DedicatedSettings {
         if self.max_lod_render_distance > 0 {
             v.push(format!("max-lod-render-distance={}: stored for the future level-of-detail renderer, it has no effect yet", self.max_lod_render_distance));
         }
-        if self.enable_query {
-            v.push("enable-query=true: the GS4 query listener is not part of this server (the setting is accepted and has no effect)".to_string());
-        }
-        if self.enable_rcon {
-            v.push("enable-rcon=true: the remote console is not part of this server (the setting is accepted and has no effect)".to_string());
-        }
         v
     }
 }
@@ -449,8 +443,8 @@ mod tests {
         });
         // (S4 ported the rest, S6 the command blocks and F1-FLAT the superflat generator: nothing is refused)
         assert!(s.unsupported().is_empty(), "{:?}", s.unsupported());
-        // the query listener and the remote console are accepted, with a note
-        assert_eq!(s.notices().len(), 2, "{:?}", s.notices());
+        // the query listener and the remote console are ported (query.rs, rcon.rs): no note about them
+        assert!(s.notices().is_empty(), "{:?}", s.notices());
         // hardcore only matters when the world is created
         let mut p = ServerProperties::from_text(b"hardcore=true\n").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true);

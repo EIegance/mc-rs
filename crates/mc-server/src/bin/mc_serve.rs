@@ -135,6 +135,7 @@ fn main() {
         level_seed(&s.level_seed, || unseeded_random_long(nanos))
     });
     let type_key = world_type_key(&s.level_type);
+    let save_name = world_name.clone();
     let cfg = HostConfig {
         dir: dir.clone(),
         world_name,
@@ -192,6 +193,27 @@ fn main() {
         std::process::exit(1);
     });
     let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    // vanilla `DedicatedServer.init` after the world loads: the query listener (`enable-query`), then the remote console
+    // (`enable-rcon`), both on the address the game listens on (`query::start`, `rcon::start`); their properties are the server's
+    let mut query: Option<mc_server::query::QueryServer>;
+    let mut rcon: Option<mc_server::rcon::RconServer>;
+    {
+        let net = host.server.net();
+        let mut props = net.properties.take().expect("the server's properties");
+        query = if s.enable_query {
+            eprintln!("Starting GS4 status listener");
+            mc_server::query::start(&mut props, &bind_ip, port as i32, &motd, &save_name, max)
+        } else {
+            None
+        };
+        rcon = if s.enable_rcon {
+            eprintln!("Starting remote control listener");
+            mc_server::rcon::start(&mut props, &bind_ip, port as i32)
+        } else {
+            None
+        };
+        net.properties = Some(props);
+    }
     // a packet sent early in a long tick (the dimension change) goes out at once (`Net::flush_now`), as vanilla's connection queue has it
     {
         let l = listener.clone();
@@ -225,7 +247,15 @@ fn main() {
                 }
             }
             // (`Listener::poll` before and after the tick: login and 255 between ticks)
-            let stop = host.tick(|server| listener.borrow_mut().poll(server));
+            let stop = host.tick(|server| {
+                listener.borrow_mut().poll(server);
+                if let Some(q) = query.as_mut() {
+                    q.poll(server);
+                }
+                if let Some(r) = rcon.as_mut() {
+                    r.poll(server);
+                }
+            });
             if mc_core::memstat::enabled() && host.server.net().ticks % 600 == 0 {
                 let t = host.server.net().ticks;
                 mc_core::memstat::report(&format!("server t={t}"), &host.server.mem_counts());

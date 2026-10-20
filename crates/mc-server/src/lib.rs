@@ -27,6 +27,8 @@ use mc_net::{JString, Out, Packet};
 pub use chunk_map::ChunkMap;
 pub mod netio;
 pub mod properties;
+pub mod query;
+pub mod rcon;
 pub mod settings;
 pub mod console;
 pub mod interact;
@@ -319,6 +321,8 @@ pub struct Net {
     pub lang: commands::Lang,
     /// What the console logged (`MinecraftServer.sendMessage`), for the tests and the binary's console.
     pub console_lines: Vec<String>,
+    /// What the `Rcon` command source has been told by the RCON command in progress (`Console.INSTANCE`'s buffer); None outside one.
+    pub rcon_text: Option<String>,
     /// `new Random()` of `/weather` and `Collections.shuffle`'s Random, unpinned in vanilla: the oracle pins them.
     pub cmd_random: Option<JavaRandom>,
     pub shuffle_random: Option<JavaRandom>,
@@ -457,6 +461,7 @@ impl Net {
             registry: None,
             lang: commands::Lang::default(),
             console_lines: Vec::new(),
+            rcon_text: None,
             cmd_random: None,
             shuffle_random: None,
             spread_seeds: std::collections::VecDeque::new(),
