@@ -50,7 +50,16 @@ impl World {
                 self.player_start_riding(&mut pl, None);
                 self.entity_map.insert(rider, Entity::Player(pl));
             }
-            _ => panic!("a mob rider thrown off a horse is not ported"),
+            // Entity.startRiding(null) of a mob: the deltas cleared, the rider put on top of the horse (its own angles), the horse forgets it
+            Some(Entity::PathMob(mut m)) => {
+                m.base.riding_pitch_delta = 0.0;
+                m.base.riding_yaw_delta = 0.0;
+                let (yaw, pitch) = (m.base.yaw, m.living.pitch);
+                Self::set_position_and_angles(&mut m.base, &mut m.living, e.x, e.shape.min_y + e.height as f64, e.z, yaw, pitch);
+                m.base.vehicle = None;
+                self.entity_map.insert(rider, Entity::PathMob(m));
+            }
+            _ => panic!("a bat thrown off a horse is not ported"),
         }
         e.rider = None;
         self.horse_angry_sound(e, l);
@@ -74,7 +83,7 @@ impl World {
         match self.entity_map.get(&rider) {
             Some(Entity::Player(p)) => (p.base.yaw, p.living.pitch, p.living.sideways_speed, p.living.forward_speed),
             Some(Entity::PathMob(m)) => (m.base.yaw, m.living.pitch, m.living.sideways_speed, m.living.forward_speed),
-            _ => panic!("that rider of a horse is not ported"),
+            _ => panic!("a rider of a horse that is neither a player nor a path-finding mob (a bat: only a crafted Riding tag puts one there) is not ported"),
         }
     }
 

@@ -1601,6 +1601,7 @@ impl World {
         }
         let b = match crate::block::by_id(block) {
             Some(b) if block < 256 && is_placeable_item(block) => b,
+            // (NP4, unreachable: every block of 1.6.4 below 256 is in `PLACEABLE_ITEMS`; tests/np4_unreachable.rs checks the registry)
             _ => panic!("placing item {block} is not ported"),
         };
         if block == 78 {

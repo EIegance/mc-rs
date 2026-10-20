@@ -659,6 +659,7 @@ impl Net {
                 self.touch(idx);
                 return self.handle_interact_entity(world, idx, p.targetId, p.action);
             }
+            // (NP4, unreachable: the socket layer queues exactly `HANDLED_IDS` (`netio::is_queued`), and the memory link sends only those)
             other => panic!("handling packet {other} is not ported"),
         };
         self.handle_player_move(world, idx, &mv);

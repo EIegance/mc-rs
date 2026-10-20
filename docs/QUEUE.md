@@ -35,6 +35,8 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | P8-1 | Bone meal makes no green sparkle particles (server sends event 2005, client has a handler: find the break) | S | Haiku | closed, test landed 0f511434 |
 | P8-2 | Main menu: no click sound when clicking icons / buttons that open new menus (vanilla GuiButton press -> random.click before the screen change) | S | Sonnet | landed 75acddb1 |
 | P8-3 | Bed: using a bed does not put the own player into the bed on the client (server thinks you sleep: next click says occupied) - vanilla sends Packet17Sleep to the sleeper too; the client must sleepInBedAt itself | S-M | Sonnet | landed 75acddb1 |
+| P8-4 | VULKAN native terrain: in the distance, grouped garbage: stretched geometry (long thin triangles), missing faces / holes into the ground, odd cave parts; gone after a block update; also unloaded-chunk gaps when flying out. Not with OpenGL; present with relight and culling off. Screenshots .gib/vk-reports/p8-vk-bugs/ | M | Sonnet | running |
+| P8-5 | VULKAN fog (curve at least) uses the loaded-chunk distance instead of the render distance (own setting or the server's), so it jumps as chunks load / while moving. Fog end must be the render distance (vanilla: from the setting, never the loaded set) | S | Sonnet | running (with P8-4) |
 
 ## Client performance / Vulkan track (user 2026-10-18: the FIRST extension; ahead of item 3 mod system) - docs/CLIENT_PERF_VULKAN.md
 | # | Item | Size | Model | Status |
@@ -81,11 +83,12 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | VK-RD | Render distance slider 2..32 (Vulkan; never more than the server sends) | M | Sonnet | landed (see git log):  2..32 (Vulkan), launcher + in-game slider (session-only until VK-UI), RD32 238/228 fps live SP, ~930 MB RAM |
 | SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | done with VK-RD: extended-view-distance=true -> up to 32 (else clamp 15); max-lod-render-distance 0..80 parsed |
 | SP8 | Ore-vein math tables | S | Haiku | DROPPED: no gain (crowd -0.7 % / busy +0.1 %), branch kept; the cost is World::get_block |
-| SP10 | World::get_block / chunk-section read fast path (10.8 % of crowd, ~5 % busy; per-column slot cache exists, a held chunk ref cannot survive set_block) | M | Sonnet | running |
+| SP10 | World::get_block / chunk-section read fast path (10.8 % of crowd, ~5 % busy; per-column slot cache exists, a held chunk ref cannot survive set_block) | M | Sonnet | landed 4b81defc (tick CPU crowd -3 %, busy -6 %) |
 | T8 | Vein golden too weak: 17 of 20 VeinFeature mutants survive oracle_features (y0 bound, max_y, by += 2, dxy <= 1.0, dz, metadata): a stronger ore probe (many seeds / ore kinds, full block hashes of veins) | S | Haiku | landed (960 veins pinned; 24/32 mutants killed, 8 equivalent) |
-| NP4 | Not-ported batch: item / vehicle / rider arms (B4, ~18 sites) | M | Sonnet | running |
+| NP4 | Not-ported batch: item / vehicle / rider arms (B4, ~18 sites) | M | Sonnet | done 38168684, lands after SP10: 2 cleared (mob rider bucked / takes horse fall damage), 11 D, 5 left (crafted Riding NBT only) |
 | F5 | Mipmapped atlas + anisotropic filtering (Vulkan; off by default; crossroads screenshots) | M | Sonnet | next Vulkan feature |
 | F2 / F3 / F4 | Anti-aliasing: MSAA (+ alpha-to-coverage) + FXAA, then SMAA, then TAA (Vulkan; off by default; crossroads) | M / S / M | Sonnet | after F5 |
+| NP4b | Lead: animal fall damage may skip AnimalEntity.takeDamage (a cow in love keeps love after falling): probe vs the original | S | Haiku | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)

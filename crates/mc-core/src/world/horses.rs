@@ -170,7 +170,13 @@ impl World {
                         self.player_take_damage(&mut pl, super::mining::PlayerDamage::Fall, d as f32);
                         self.entity_map.insert(r, Entity::Player(pl));
                     }
-                    _ => panic!("a mob rider taking a horse's fall damage is not ported"),
+                    // rider.takeDamage(DamageSource.FALL, d): the rider's own takeDamage chain (an animal's flee state and love, a monster's walk target)
+                    Some(Entity::PathMob(mut m)) => {
+                        m.living.damage_flags = crate::entity::DamageFlags::FALL;
+                        self.pathmob_take_damage_src(&mut m, None, d as f32, true);
+                        self.entity_map.insert(r, Entity::PathMob(m));
+                    }
+                    _ => panic!("a bat rider taking a horse's fall damage is not ported"),
                 }
             }
             // the block at (y - 0.2 - lastYaw): the yaw in degrees where the y offset belongs

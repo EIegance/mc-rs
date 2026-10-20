@@ -34,6 +34,8 @@ impl World {
         let rider = e.rider.expect("a ridden mob");
         let (rider_yaw, rider_height, creative) = match self.entity_map.get(&rider) {
             Some(Entity::Player(p)) => (p.base.yaw, p.base.height, p.abilities.creative_mode),
+            // (NP4, unreachable: `PlayerControlGoal.canStart` / `shouldContinue` need `rider instanceof PlayerEntity`, so the goal never
+            // runs for a mob on a pig - the probe `npride` has a cow and a zombie on one)
             _ => panic!("a pig ridden by something but a player is not ported"),
         };
         let mut var3 = wrap_degrees_f(rider_yaw - e.yaw) * 0.5f32;

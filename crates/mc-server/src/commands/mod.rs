@@ -500,6 +500,7 @@ impl Net {
                 self.source_message(src, &t);
                 Ok(())
             }
+            // (NP4, unreachable: `run_command` looks the name up in the registry, whose 41 names are the arms above)
             other => panic!("the command {other} is not ported"),
         }
     }
