@@ -234,7 +234,7 @@ and falls back on baseline hardware.
 | `mesh_shaders` | `auto` | M4 | Vulkan modern |
 | `chunk_fade` + `chunk_fade_ms` | `none`, `fade`, `slide`; 400 | F1 | Vulkan |
 | `aa` | `off`, `msaa2/4/8`, `fxaa`, `smaa`, `taa` | F2-F4 | Vulkan |
-| `mipmaps` + `anisotropy` | `0` (vanilla), 1-4; `off`, 2-16 | F5 | Vulkan |
+| `mipmap_levels` + `anisotropic` | `0` (vanilla), 1-4; `off`, 2 / 4 / 8 / 16 (only with levels) | F5 | Vulkan (native terrain) |
 | `dynamic_lights` (+ `held`, `dropped`, `burning`) | `off`, `fast`, `fancy` | F6 | Vulkan |
 
 ### 6.3 Slices (S <= 1 day of a porter, M <= 3)
