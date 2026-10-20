@@ -102,8 +102,8 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP5b | Item AttributeModifiers NBT tag (not ported; NP5 note) | S | Haiku | landed 914b6d81 (oracle_attrmod identical); open: horse.jumpStrength modifier panics, re-add order after save approximated |
 | NP7 | Not-ported batch: dimension / portals | M | Sonnet | landed 053d0ea0: 9 cleared, 6 D, 1 -> NP8; divergence fixed (portal step ran before the bed check) |
 | NP6 | Not-ported batch: mob AI states | M | Sonnet | landed 914b6d81: 5 cleared, 5 D; fixed babies loaded from NBT shifted by half a width (missing second setPosition) |
-| NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | done ddd7cf29, landing with T10a: open 32 -> 14 (6 whole features, 8 gaps: pistons into fire / portal x4, kick phantom, Nether pearl needs 2-player probe x2, thorns on removed player shooter) |
-| T10a | Stronger NP4/NP5 probes | M | Sonnet | done ab3f29d0, to land: 13/13 real survivors killed, 7 equivalent |
+| NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | landed cc1a9089: open 32 -> 14 (6 whole features, 8 gaps: pistons into fire / portal x4, kick phantom, Nether pearl needs 2-player probe x2, thorns on removed player shooter) |
+| T10a | Stronger NP4/NP5 probes | M | Sonnet | landed cc1a9089: 13/13 real survivors killed, 7 equivalent |
 | T10c | Two divergences T10a found: (1) attribute-modifier HashSet keeps its table size after removals in Java (tie order), port sizes by count; (2) a mob save (writeCustomNbt) marks equipment attributes dirty -> health / speed packets; the port saves a copy (oracle_attrmod2 sets the flags by hand: remove that workaround when fixed) | S-M | Sonnet | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
