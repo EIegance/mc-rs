@@ -1,6 +1,6 @@
 # Progress (index - keep under 50 lines)
 
-Updated 2026-10-18 17:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
+Updated 2026-10-20 15:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
 
 ## Current goal
 Bug-for-bug Rust port of Minecraft 1.6.4, verified against the original jars; then mod loader, Vulkan renderer,
@@ -9,17 +9,17 @@ pixel-exact on 185 scenes; single-player runs the integrated server (vanilla's m
 the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 
 ## State
-- 2026-10-17/18 (one coordinator session, ~42 h): playtests 3, 6, 7 handled; soaks B2-B4c + coverage audits G1 / G2 + slices
-  S1-S6, T1, H1 found and fixed ~40 real bugs (crashes: tagged stacks, crafting, map frames, water in the Nether, command
-  blocks, TNT carts, portals; Peaceful dead heal; looting ignored); features: C1 occlusion culling, C2 chunk order, Q19 +
-  P6 perf (Rust now faster than vanilla), A1 / A2 stats + achievements (per-world option), RP1 resource packs, K1 skins,
-  D1 simulation distance, sandbox deleted. Mod system DESIGNED (item 3, all user questions answered; next M1).
-  Builds are versioned (VERSION, docs/BUILDS.md): 0.6.0 = 879323cf, next 0.6.1. Reports: docs/reports/*.html.
-- Usage: `/pace` - weekly 90-93 % by the reset (Tue 03:00 UTC), ~13 % per 5-hour window, HARD CAP 15 % per window.
-  Agents lint with `remote.py clippy`, capture on GCP too, never `remote.py verify`. Clean both VMs' disks hourly
-  (agent targets ~15-40 GB each). Measured coverage: 91 % lines (docs/COVERAGE_MEASURED.md, tools/scripts/coverage.py).
-- Next: QUEUE Playtest 7 rows (P7-1..P7-6), G2 slices T2-T7 (docs/COVERAGE_GAPS2.md), item 3 slice M1 (mod system),
-  the COVERAGE_MEASURED probe groups. Nothing is running; everything is landed.
+- 2026-10-18..20 (one coordinator session): VULKAN renderer playable and faster than GL (view 16: 1224/941 vs 640/533 fps; native terrain
+  + particles + instanced entities, indirect draws, GPU culling, bindless tier), plan + settings in docs/CLIENT_PERF_VULKAN.md; launcher /
+  in-game Rust Graphics screens (fog presets + curve editor, render distance 2..32, smooth frame limiter + FPS slider, detail toggles,
+  particle amounts, relight option, mipmaps + AF, rod fix, no Downloading-terrain screen). AA (F2) built but PARKED (MSAA artifacts).
+- Server: Lithium / Phosphor / Krypton plan (docs/SERVER_PERF.md; SP1 +6 %, SP2 +8 %, SP10); behaviour-changing ideas -> extension SPX.
+  Not-ported batches NP1..NP11 + NP-end: docs/NOT_PORTED.md is GENERATED (np_triage.py; verify fails on unlisted panics); open sites 8
+  (superflat F1-FLAT running, Anvil conversion DEFERRED by the user, 4 piston-into-fire/portal unverifiable, kick phantom). ~15 silent
+  divergences fixed; mutation campaign + T10a-d probe strengthening.
+- Client playtest 8 fixes: pillaring (local placement prediction), item-use prediction, own fire, bed, menu sounds, Vulkan terrain garbage.
+- Goldens backed up to D:\mc-golden-backup (GCP access ending). Usage: temporary 18 % window cap toward ~98 % weekly (user, until revoked).
+- Next: QUEUE "LAST GCP NIGHT" section; F1-FLAT, T10d, COV2 (coverage), F1-RCON running.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |

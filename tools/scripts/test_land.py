@@ -38,11 +38,19 @@ class Repo(unittest.TestCase):
         git(self.root, "remote", "add", "origin", str(origin))
         self.write("a.txt", "base\n")
         self.write("docs/decisions/pending/README.md", "# readme\n")
+        self.write("docs/NOT_PORTED.md", "base\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "base")
         git(self.root, "push", "-q", "origin", "main")
         self.calls = []
+        self.regen_text = "base\n"  # what the stubbed np_triage writes
+        self.regen_calls = 0
         self.hooks = {n: self.stub(n) for n in ("promote-vm", "clean-worktrees", "vm-disk", "verify", "screens", "clean-merged")}
+        self.hooks["regen-np"] = self.regen_stub
+
+    def regen_stub(self, c):
+        self.regen_calls += 1
+        (c.root / "docs/NOT_PORTED.md").write_text(self.regen_text, encoding="utf-8")
 
     def stub(self, name):
         def f(c):
@@ -124,7 +132,7 @@ class LandTests(Repo):
         git(self.root, "commit", "-q", "-am", "local")
         line, rc = self.land()
         self.assertEqual(rc, 0, line)
-        self.assertEqual(self.calls, ["vm-disk", "verify", "screens"])
+        self.assertEqual(self.calls, ["promote-vm", "vm-disk", "verify", "screens"])
         self.assertRegex(line, r"^LANDED [0-9a-f]+: 0 branch\(es\), verify OK, screens OK 7/7, pushed$")
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "origin/main"))
 
@@ -459,8 +467,75 @@ class CleanMergedTests(Repo):
         finally:
             remote.clean_merged_agents = real
 
+    def test_generated_conflict_is_regenerated_not_hand_merged(self):
+        self.regen_text = "regenerated\n"
+        self.branch("g1", {"docs/NOT_PORTED.md": "one\n"}, "feat: one")
+        self.branch("g2", {"docs/NOT_PORTED.md": "two\n"}, "feat: two")
+        line, rc = self.land("g1", "g2", "--no-push")
+        self.assertEqual(rc, 0, line)
+        subjects = git(self.root, "log", "--format=%s", "-3").splitlines()
+        # g2 conflicts with g1's merge only in NOT_PORTED: its merge commit holds the regenerated text, and the
+        # post-merge regeneration finds nothing to change
+        self.assertEqual(subjects[:2], ["Merge g2: feat: two", "Merge g1: feat: one"])
+        self.assertEqual((self.root / "docs/NOT_PORTED.md").read_text(encoding="utf-8"), "regenerated\n")
+        self.assertEqual(self.regen_calls, 2)  # once for the conflict, once after all merges
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(git(self.root, "status", "--porcelain", "--untracked-files=no"), "")
+
+    def test_conflict_in_generated_and_other_files_still_aborts(self):
+        self.branch("m1", {"docs/NOT_PORTED.md": "one\n", "a.txt": "one\n"})
+        self.branch("m2", {"docs/NOT_PORTED.md": "two\n", "a.txt": "two\n"})
+        line, rc = self.land("m1", "m2", "--no-push")
+        self.assertEqual(rc, 1)
+        self.assertIn("LAND FAILED at merge: conflict merging m2 in: a.txt, docs/NOT_PORTED.md (merge aborted)", line)
+        self.assertEqual(self.regen_calls, 0)
+        self.assertFalse((self.root / ".git" / "MERGE_HEAD").exists())
+
+    def test_post_merge_regeneration_commits_a_change(self):
+        self.regen_text = "fresh\n"
+        line, rc = self.land("--no-push")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(git(self.root, "log", "--format=%s", "-2").splitlines(), ["docs: regenerate NOT_PORTED", "base"])
+        self.assertIn(land.TRAILER, git(self.root, "log", "-1", "--format=%B"))
+        self.assertEqual(self.regen_calls, 1)
+
+    def test_post_merge_regeneration_without_change_makes_no_commit(self):
+        line, rc = self.land("--no-push")
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(git(self.root, "log", "--format=%s", "-1"), "base")
+
+    def test_promote_vm_covers_agent_branches_merged_by_hand(self):
+        import remote
+        self.branch("worktree-agent-zed", {"z.txt": "z\n"}, "feat: z")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "Merge worktree-agent-zed by hand", "worktree-agent-zed")
+        self.branch("worktree-agent-open", {"o.txt": "o\n"}, "feat: open")  # not merged: not promoted
+        seen = []
+        real = (remote.promote_overlays, remote.VMS)
+        remote.promote_overlays = lambda vm, snaps: (seen.append((vm, snaps)), (0, []))[1]
+        remote.VMS = ("gcp",)
+        hooks = {k: v for k, v in self.hooks.items() if k != "promote-vm"}
+        try:
+            line, rc = self.land("--no-push", hooks=hooks)
+        finally:
+            remote.promote_overlays, remote.VMS = real
+        self.assertEqual(rc, 0, line)
+        self.assertEqual(seen, [("gcp", ["s-agent-zed"])])
+
 
 class HelperTests(unittest.TestCase):
+    def test_conflict_is_generated(self):
+        self.assertTrue(land.conflict_is_generated(["docs/NOT_PORTED.md"]))
+        self.assertTrue(land.conflict_is_generated(["docs/NOT_PORTED.md", "docs/reports/np-triage.md"]))
+        self.assertFalse(land.conflict_is_generated([]))
+        self.assertFalse(land.conflict_is_generated(["docs/NOT_PORTED.md", "a.txt"]))
+        self.assertFalse(land.conflict_is_generated(["docs/NOT_PORTED.md.orig"]))
+
+    def test_merged_agent_snaps(self):
+        self.assertEqual(land.merged_agent_snaps(["main", "worktree-agent-ab12", "feat-x", "worktree-agent-",
+                                                  "worktree-agent-ab12"]), ["s-agent-ab12"])
+        self.assertEqual(land.merged_agent_snaps(["worktree-agent-afd6f8f6c50e1567e"]), ["s-agent-afd6f8f6c50e1567e"])
+        self.assertEqual(land.merged_agent_snaps([]), [])
+
     def test_slugify(self):
         self.assertEqual(land.slugify("## D-pending: Fix The Moo, Cow & Co!"), "fix-the-moo-cow-co")
         self.assertEqual(land.slugify("# Perf  NV-day (round 2)"), "perf-nv-day-round-2")

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overnight 2026-10-20</title>
+<style>
+:root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#5d5d57; --line:#d8d8d0; --head:#ecece4; --ok:#1d6b2e; --warn:#8a5a00; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+}
+:root[data-theme="dark"] { --bg:#1b1b19; --fg:#e8e8e2; --muted:#a2a29a; --line:#3a3a35; --head:#2a2a26; --ok:#7fd08f; --warn:#e0b45a; }
+body { background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; margin:0; }
+main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+h1 { font-size:24px; margin:0 0 4px; }
+h2 { font-size:18px; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+p.sub { color:var(--muted); margin:0 0 16px; }
+ul { margin:6px 0; padding-left:22px; }
+li { margin:2px 0; }
+.wrap { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:14px; }
+th, td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+th { background:var(--head); }
+code { font:13px ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
+.ok { color:var(--ok); font-weight:600; }
+.warn { color:var(--warn); font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+<h1>Overnight 2026-10-20</h1>
+<p class="sub">Minecraft 1.6.4 Rust port. Landed work since 2026-10-19 13:30 on origin/main: 120 commits (70 without merges). Sources: git log, docs/QUEUE.md, docs/NOT_PORTED.md (generated counts).</p>
+
+<h2>Summary</h2>
+<ul>
+  <li>Not-ported list: open sites 32 &rarr; 14. 142 sites are kept on purpose, each with evidence.</li>
+  <li>Real divergences and crashes fixed: a survival crash (Strength + hitting a boat or minecart), cow love after a fall, babies from saves shifted half a width, portal step before the bed check, and more.</li>
+  <li>Mutation campaign over NP4-NP8 and stronger probes (T10): all real survivors killed except one rare case.</li>
+  <li>Client playtest fixes: pillaring stutter, item-use prediction, own fire, server placement into your own cell.</li>
+  <li>Vulkan: distant terrain garbage fixed; fog follows render distance; render distance up to 32.</li>
+  <li>Server performance: +6.2 % busy, +8.3 % exploring, tick CPU -3 % / -6 %.</li>
+  <li class="warn">Anti-aliasing is parked (MSAA showed seam artifacts).</li>
+  <li class="ok">Nothing blocking you.</li>
+</ul>
+
+<h2>Not-ported clearing (NP4-NP11)</h2>
+<div class="wrap">
+<table>
+<tr><th>Batch</th><th>Result</th></tr>
+<tr><td>NP4</td><td>2 cleared (mob riders on horses), 11 kept, 5 left</td></tr>
+<tr><td>NP4b</td><td>Cow in love keeps love after falling: real divergence, fixed</td></tr>
+<tr><td>NP5</td><td>8 cleared, 3 kept. Survival crash fixed (Strength + hitting a boat / minecart)</td></tr>
+<tr><td>NP5b</td><td>Item AttributeModifiers NBT tag</td></tr>
+<tr><td>NP6</td><td>5 cleared, 5 kept. Babies loaded from saves shifted half a width: fixed</td></tr>
+<tr><td>NP7</td><td>9 cleared, 6 kept. Portal step ran before the bed check: fixed</td></tr>
+<tr><td>NP8</td><td>Dragon part in lava / void, dragon saddle, tree-bin explosions, block entities changed while ticking, piston hurting player / TNT</td></tr>
+<tr><td>NP2b / NP3b</td><td>Skeleton kept its bow after picking up a sword; idle wither used the animal wander formula. Both fixed</td></tr>
+<tr><td>NP9</td><td>Open sites 32 &rarr; 14: 6 whole features, 8 gaps</td></tr>
+<tr><td>NP10 / NP11</td><td>Running at report time</td></tr>
+<tr><td>NP-end</td><td>docs/NOT_PORTED.md is generated; verify fails on any new unlisted "not ported" panic</td></tr>
+</table>
+</div>
+<p>Generated counts (docs/NOT_PORTED.md): 156 game-path sites = <strong>14 open</strong> + <strong>142 kept</strong>.<br>
+The coordinator note said 127 kept; 127 is the NP0 estimate of live sites before the campaign. The file is the source.</p>
+
+<h2>Mutation campaign and probes (T10)</h2>
+<ul>
+  <li>Campaign over NP4-NP8: 113 mutants, 59 killed, 54 survived (43 real gaps).</li>
+  <li>T10a and T10b strengthened the probes: all real survivors killed except one rare case.</li>
+  <li>Found and fixed along the way: horse flags metadata dirty after change-back (T10b); attribute-modifier HashSet keeps its table size as Java does (T10c); a mob save no longer marks equipment attributes dirty (T10c).</li>
+  <li class="warn">T10d (follow-range modifiers) running.</li>
+</ul>
+
+<h2>Client playtest (Playtest 8)</h2>
+<div class="wrap">
+<table>
+<tr><th>Item</th><th>Result</th></tr>
+<tr><td>P8-6 pillaring</td><td>Client predicts block placement locally; 18 cases identical to the original client</td></tr>
+<tr><td>P8-6b + P8-8</td><td>Local item-use prediction for every item; no hand swing on air clicks; 79/79 identical</td></tr>
+<tr><td>P8-6c (server)</td><td>Cake, repeater, comparator, pot, cauldron, brewing stand could be placed into your own cell. Vanilla refuses: fixed</td></tr>
+<tr><td>P8-7</td><td>Your own fire shows in first and third person</td></tr>
+</table>
+</div>
+
+<h2>Vulkan and rendering</h2>
+<ul>
+  <li>P8-4: distant terrain garbage. A region-grow copy raced same-frame uploads with no barrier. Fixed: 9 corrupted sections &rarr; 0.</li>
+  <li>P8-5: fog follows the render distance, not the loaded chunks.</li>
+  <li>F5: mipmaps and anisotropic filtering, <span class="warn">off by default</span> (your decision).</li>
+  <li>Fog presets and curve; render distance to 32; server <code>extended-view-distance</code>; in-game Rust Graphics screens in your layout.</li>
+  <li>Anti-aliasing: F2 (MSAA / FXAA) is built but not landed. MSAA showed seam and outline artifacts. Parked.</li>
+</ul>
+
+<h2>Server performance</h2>
+<div class="wrap">
+<table>
+<tr><th>Slice</th><th>Result</th></tr>
+<tr><td>SP1</td><td>+6.2 % busy server</td></tr>
+<tr><td>SP2</td><td>+8.3 % exploring</td></tr>
+<tr><td>SP10</td><td>Tick CPU -3 % (crowd), -6 % (busy)</td></tr>
+<tr><td>SP3, SP8</td><td>Dropped: no gain</td></tr>
+</table>
+</div>
+
+<h2>Infrastructure</h2>
+<ul>
+  <li>All goldens backed up to <code>D:\mc-golden-backup</code>: GCP 268 files (6.5 GB), Oracle 224 files (21 GB), PC 4505 files.</li>
+  <li>GCP disk recovered several times; golden compression saved 32 GB.</li>
+  <li>testpar: spawn-protection test 150 s &rarr; 10 s.</li>
+  <li>clean_worktrees keeps fresh agent worktrees; mutgen locates candidates by text.</li>
+</ul>
+
+<h2>Usage</h2>
+<ul>
+  <li>Weekly 83 % at 13:20 UTC (reset Tue 03:00 UTC). Target about 98 % per your temporary raise; hard cap 18 % per 5-hour window.</li>
+  <li>One window ran over; agents were paused to recover.</li>
+</ul>
+
+<h2>Open for you</h2>
+<ul>
+  <li class="ok">Nothing blocking.</li>
+  <li>Personal builds v0.6.2 and v0.6.3 are in <code>dist/</code>. A new one can be made on request.</li>
+</ul>
+</main>
+</body>
+</html>

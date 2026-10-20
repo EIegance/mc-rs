@@ -104,9 +104,17 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP6 | Not-ported batch: mob AI states | M | Sonnet | landed 914b6d81: 5 cleared, 5 D; fixed babies loaded from NBT shifted by half a width (missing second setPosition) |
 | NP9 | Remaining open not-ported sites (generated NOT_PORTED.md Open section, minus whole features) | M | Sonnet | landed cc1a9089: open 32 -> 14 (6 whole features, 8 gaps: pistons into fire / portal x4, kick phantom, Nether pearl needs 2-player probe x2, thorns on removed player shooter) |
 | T10a | Stronger NP4/NP5 probes | M | Sonnet | landed cc1a9089: 13/13 real survivors killed, 7 equivalent |
-| T10c | Two divergences T10a found: (1) attribute-modifier HashSet keeps its table size after removals in Java (tie order), port sizes by count; (2) a mob save (writeCustomNbt) marks equipment attributes dirty -> health / speed packets; the port saves a copy (oracle_attrmod2 sets the flags by hand: remove that workaround when fixed) | S-M | Sonnet | todo |
-| T10b | Stronger NP6/NP7/NP8 probes | M | Sonnet | done e76f44fe, landing: 10 real survivors killed; FIXED horse flags (watcher 16) dirty after change + change back |
+| T10c | Two divergences T10a found: (1) attribute-modifier HashSet keeps its table size after removals in Java (tie order), port sizes by count; (2) a mob save (writeCustomNbt) marks equipment attributes dirty -> health / speed packets; the port saves a copy (oracle_attrmod2 sets the flags by hand: remove that workaround when fixed) | S-M | Sonnet | landed 0e18652c: ModList keeps Java capacity; save cycles modifiers (maxHealth / speed dirty); attrmod2 workaround removed |
+| T10d | Equipment followRange modifiers do not reach nav.follow_range (a pig with such a modifier wanders differently, T10c tick 593); also chunk-unload / per-tick save cycles have no golden yet | S | Sonnet | todo |
+| T10b | Stronger NP6/NP7/NP8 probes | M | Sonnet | landed 838b6d71: 10 real survivors killed; FIXED horse flags (watcher 16) dirty after change + change back |
 | NP11 | Arrow / snowball ray trace through a piston's moving block panics (T10b; np8push avoids it) | S | Sonnet | todo |
+| NP10 | Pearl after respawn in another dimension; thorns on a respawned shooter | S | Sonnet | landed 7f394707 (also fixed a ghost-player mixup) |
+| NP11 | Projectiles through a piston's moving block | S | Haiku | landed 7f394707: 3 divergences fixed (arrow updateShape, head / moved bounds) |
+| F1-FLAT | Superflat world type + generator-settings + presets | M | Sonnet | running |
+| F1-CMD | Missing server commands + ignored client packets | M | Sonnet | done, landing: only /debug was missing (ported); all packets were handled; memory-link diag -> vanilla kick |
+| F1-ANVIL | Converting old McRegion (pre-Anvil) worlds | M | - | DEFERRED (user 2026-10-20: leave it out for now; old worlds keep being refused with the clear message, host.rs) |
+| F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
+| COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | todo (GCP) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
