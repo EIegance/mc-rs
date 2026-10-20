@@ -1,0 +1,20 @@
+# P8-6 (check_p8_6_inside.py): sneak_edge, 90 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=inblock
+seed=1
+x=289.5
+y=6.620001
+z=249.5
+yaw=-90
+pitch=0
+tpfeet=1
+time=6000
+weather=clear
+wait=220
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:fs;41:s;51:fj;61:
+simlook=1:-90.0,0.0
+simuse=1:0
+simfreeze=90
