@@ -42,6 +42,7 @@ fn a_client_in_lava_takes_no_damage_of_its_own_but_has_the_timer_after_the_tick(
     // `takeLavaDamage`: `takeDamage` is false on a client (`LivingEntity.damage`); `setOnFireFor(15)` still sets the timer, which
     // `isOnFire()` reads at the draw until the next tick's `baseTick` puts it to 0
     let (mut world, mut p) = client_player();
+    p.spawn_protection_ticks = 0;
     let (x, y, z) = (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32);
     for dy in 0..2 {
         world.set_block_with_metadata(x, y + dy, z, 11, 0, 2);
