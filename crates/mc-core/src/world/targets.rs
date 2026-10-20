@@ -276,7 +276,7 @@ impl World {
                 let range = l.follow_range();
                 let b = e.shape.grown(range, 4.0, range);
                 let mut found: Vec<(u64, f64)> = Vec::new();
-                for id in self.entities_in_box(None, &b) {
+                for id in self.entities_in_box_of(None, &b, section_class::MOB) {
                     if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if !o.living.is_undead()) && !matches!(self.entity_map.get(&id), Some(Entity::Bat(_))) {
                         continue;
                     }
@@ -303,7 +303,7 @@ impl World {
                 let b = e.shape.grown(range, 4.0, range);
                 let (cv, cn) = (*check_visibility, *check_can_navigate);
                 let mut found: Vec<(u64, f64)> = Vec::new();
-                for id in self.entities_in_box(None, &b) {
+                for id in self.entities_in_box_of(None, &b, section_class::MOB) {
                     if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
                         continue;
                     }
@@ -337,7 +337,8 @@ impl World {
                         let want_sheep = *kind == TargetKind::Sheep;
                         let want_villager = *kind == TargetKind::Villager;
                         let want_chicken = *kind == TargetKind::Chicken;
-                        for id in self.entities_in_box(None, &b) {
+                        let mask = if want_sheep || want_villager || want_chicken { section_class::MOB } else { section_class::PLAYER };
+                        for id in self.entities_in_box_of(None, &b, mask) {
                             match self.entity_map.get(&id) {
                                 Some(Entity::Player(_)) if !want_sheep && !want_villager && !want_chicken => {}
                                 Some(Entity::PathMob(o)) if want_chicken && o.kind == MobKind::Chicken => {}
@@ -401,7 +402,7 @@ impl World {
                 if *call_others {
                     let range = l.follow_range();
                     let b = Aabb::new(e.x, e.y, e.z, e.x + 1.0, e.y + 1.0, e.z + 1.0).grown(range, 10.0, range);
-                    for id in self.entities_in_box(None, &b) {
+                    for id in self.entities_in_box_of(None, &b, section_class::MOB) {
                         if id == e.id {
                             continue;
                         }

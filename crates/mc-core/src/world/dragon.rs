@@ -106,7 +106,8 @@ impl World {
                     y1 = 0;
                 }
                 for list in &s[y0 as usize..=y1 as usize] {
-                    for &id in list {
+                    for en in list {
+                        let id = en.id;
                         if let Some(Entity::Crystal(c)) = self.entity_map.get(&id) {
                             if c.base.shape.intersects(b) {
                                 out.push(id);

@@ -33,6 +33,7 @@ mod golems;
 mod zombies;
 mod drops;
 mod entities;
+pub use entities::{section_class, SectionEntry};
 mod chunk_cache;
 mod chunk_lookup;
 mod players;
@@ -430,7 +431,7 @@ pub struct World {
     /// nothing observable can depend on it; the order lives in `entity_order`. PERF.md 10.3)
     pub entity_map: crate::pos_hash::PosMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
-    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<u64>>>,
+    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<SectionEntry>>>,
     pub next_entity_id: u64,
     /// Items added so far (the oracle pins each one's motion by this serial) and the spawns not yet taken by a test.
     pub item_serial: i64,

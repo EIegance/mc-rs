@@ -390,7 +390,7 @@ impl World {
         let keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         for (cx, cz) in keys {
             let ids: Vec<u64> = match self.entity_sections.get(&(cx, cz)) {
-                Some(s) => s.iter().flat_map(|l| l.iter().copied()).collect(),
+                Some(s) => s.iter().flat_map(|l| l.iter().map(|e| e.id)).collect(),
                 None => continue,
             };
             for id in ids {

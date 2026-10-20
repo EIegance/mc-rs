@@ -109,7 +109,7 @@ impl World {
         let mut ids: Vec<u64> = Vec::new();
         if let Some(s) = self.entity_sections.get(&(cx, cz)) {
             for list in s.iter() {
-                ids.extend(list.iter().copied());
+                ids.extend(list.iter().map(|e| e.id));
             }
         }
         let mut saved = Vec::new();
