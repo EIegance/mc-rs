@@ -64,7 +64,7 @@ Counts: 153 game-path sites, 8 open, 145 D (kept).
 | `crates/mc-core/src/enchant.rs:291` | ClassCastException: a stored enchantment that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/enchant.rs:295` | a stored enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/entity_nbt.rs:98` | minecart variant {v} is not ported | carts are made with variants 0, 1, 2, 3, 5; type 4 is opaque NBT | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/entity_nbt.rs:1150` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/entity_nbt.rs:1137` | a villager's offers with an unregistered item are not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/item_attrs.rs:221` | a horse's jumpStrength modifier is not ported | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites |
 | `crates/mc-core/src/menu.rs:1038` | a quick move in a horse menu whose inventory is larger than its slots is not ported | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites |
 | `crates/mc-core/src/populate.rs:180` | creature spawn entries of biome {other} not ported | biome above 22: vanilla's biomeList[id] is null and throws too | np2-closed-sets |
@@ -125,8 +125,8 @@ Counts: 153 game-path sites, 8 open, 145 D (kept).
 | `crates/mc-core/src/world/mobs.rs:2406` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/monsters.rs:812` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
-| `crates/mc-core/src/world/monsters.rs:824` | a skeleton turning into a wither skeleton after its first tick is not ported | the callers run before any tick | np2-closed-sets |
+| `crates/mc-core/src/world/monsters.rs:814` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
+| `crates/mc-core/src/world/monsters.rs:826` | a skeleton turning into a wither skeleton after its first tick is not ported | the callers run before any tick | np2-closed-sets |
 | `crates/mc-core/src/world/nether_mobs.rs:298` | a probe projectile shot by {other:?} is not ported | probe-only helper | np3-damage-matrix |
 | `crates/mc-core/src/world/nether_mobs.rs:730` | a fireball hurting {other:?} is not ported | fireballs find only hasCollision() entities | np3-damage-matrix |
 | `crates/mc-core/src/world/nether_mobs.rs:764` | the look vector of {other:?} is not ported | the attacker of a deflection is a player or a mob | np3-damage-matrix |
