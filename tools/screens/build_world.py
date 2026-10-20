@@ -1187,6 +1187,30 @@ def world_beacon():
 WORLDS["beacon"] = (world_beacon, (16, 4, 8))
 
 
+def world_inblock(game_type=1):
+    """P8-6 (check_p8_6_inside.py): blocks around the player's cell, in a row at z 248 (every x / z is the layout below plus 240 - the region
+    file has no negative chunks and the Rust server has no flat generator, so the default one is named and all chunks near the spawn
+    are written): a stone column two high at x 264, a stone at the head height only at 268, glass two high at 272, a bottom slab at 276,
+    a 1x1 hole two deep at 284, a stone platform (x 288..290, z 248..250, top y 5) and a stone at y 6 at 292 (above a standing player's head)."""
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    ox, oz = 240, 240
+    w.fill(ox + 24, 4, oz + 8, ox + 24, 5, oz + 8, 1)
+    w.set(ox + 28, 5, oz + 8, 1)
+    w.fill(ox + 32, 4, oz + 8, ox + 32, 5, oz + 8, 20)
+    w.set(ox + 36, 4, oz + 8, 44, 0)
+    w.fill(ox + 44, 2, oz + 8, ox + 44, 3, oz + 8, 0)
+    w.fill(ox + 48, 4, oz + 8, ox + 50, 4, oz + 10, 1)
+    w.set(ox + 52, 6, oz + 8, 1)
+    return w
+
+
+WORLDS["inblock"] = (world_inblock, (256, 4, 248))
+WORLDS["inblock_survival"] = (lambda: world_inblock(0), (256, 4, 248))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]
