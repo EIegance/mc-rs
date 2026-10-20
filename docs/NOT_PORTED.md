@@ -4,12 +4,12 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 160 game-path sites, 33 open, 127 D (kept).
+Counts: 159 game-path sites, 32 open, 127 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
 | items | 1 | 27 | 28 |
-| mobs | 3 | 21 | 24 |
+| mobs | 2 | 21 | 23 |
 | combat | 4 | 17 | 21 |
 | blocks | 1 | 16 | 17 |
 | projectiles | 1 | 10 | 11 |
@@ -31,7 +31,7 @@ Counts: 160 game-path sites, 33 open, 127 D (kept).
 | server/netio | 1 | 0 | 1 |
 | server/settings | 1 | 0 | 1 |
 
-## Open (33)
+## Open (32)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
@@ -49,7 +49,6 @@ Counts: 160 game-path sites, 33 open, 127 D (kept).
 | `crates/mc-core/src/world/horses.rs:202` | arm | S1 | a bat rider taking a horse's fall damage is not ported | horse_take_fall_damage |
 | `crates/mc-core/src/world/mob_spawner.rs:83` | else | S0 | a spawner of {kind_name} is not ported | mob_spawner_tick |
 | `crates/mc-core/src/world/mob_spawner.rs:160` | guard | S1 | a spawner entry whose entity rides a mount is not ported | spawner_prepare |
-| `crates/mc-core/src/world/mobs.rs:2349` | guard | S1 | a skeleton changing its weapon while its goals run is not ported | mob_set_equipment |
 | `crates/mc-core/src/world/pistons.rs:510` | guard | S1 | an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported | moving_move_entities |
 | `crates/mc-core/src/world/pistons.rs:521` | guard | M | a burning primed TNT put out while a piston moves it is not ported | piston_tnt_ops |
 | `crates/mc-core/src/world/pistons.rs:525` | arm | M | a primed TNT meeting {other:?} while a piston moves it is not ported | piston_tnt_ops |
@@ -139,11 +138,11 @@ Counts: 160 game-path sites, 33 open, 127 D (kept).
 | `crates/mc-core/src/world/mobs.rs:1503` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1598` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1601` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:2373` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
+| `crates/mc-core/src/world/mobs.rs:2406` | the population of {other} entities is not ported | the caller draws names only from creature_entries | np2-closed-sets |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/monsters.rs:808` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
-| `crates/mc-core/src/world/monsters.rs:820` | a skeleton turning into a wither skeleton after its first tick is not ported | the callers run before any tick | np2-closed-sets |
+| `crates/mc-core/src/world/monsters.rs:813` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
+| `crates/mc-core/src/world/monsters.rs:825` | a skeleton turning into a wither skeleton after its first tick is not ported | the callers run before any tick | np2-closed-sets |
 | `crates/mc-core/src/world/nether_mobs.rs:298` | a probe projectile shot by {other:?} is not ported | probe-only helper | np3-damage-matrix |
 | `crates/mc-core/src/world/nether_mobs.rs:730` | a fireball hurting {other:?} is not ported | fireballs find only hasCollision() entities | np3-damage-matrix |
 | `crates/mc-core/src/world/nether_mobs.rs:764` | the look vector of {other:?} is not ported | the attacker of a deflection is a player or a mob | np3-damage-matrix |
