@@ -22,9 +22,8 @@ no structure feature, so the bonus chest probes run with structures on (the vill
 `flat_presets`, `flat_presets_sel` (the Overworld string in the field), `flat_presets_last` (scrolled, Redstone Ready): `screens.py all`
 0.000 % each (`SceneShot` keys `flatgui=` / `flatscroll=`; `flatdump=` writes the original's `presets.txt` and the `settings.txt` of
 11 option strings, now unit tests in `flat.rs`). Bonus chest: `BonusProbe` (a dedicated server with `enableBonusChest(true)`), suites
-`worldbonus{42,3,53,7,flat,large}`: every saved chunk (chest block entity with its 10 loot picks, torches, light) identical, `World.random`
+`worldbonus{42,3,53,7,10,18,25,flat,large}`: every saved chunk (chest block entity with its 10 loot picks, torches, light) identical, `World.random`
 and level.dat identical (`oracle_bonus.rs`).
 
 **Not ported / open.** Add Layer / Edit Layer do nothing in vanilla either. The dedicated server has no bonus chest option (only the
-integrated server's `enableBonusChest`). The retry loop of `placeBonusChest` (a first try that fails) is not shown to be hit by the
-six seeds.
+integrated server's `enableBonusChest`). The retry loop is covered: seeds 3 (2 tries), 25 (4), 18 (7) and 10 (ten failed tries, no chest).

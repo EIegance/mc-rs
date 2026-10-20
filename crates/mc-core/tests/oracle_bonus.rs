@@ -112,7 +112,9 @@ fn check(file: &str, seed: i64, generator_name: &str, structures: bool, chest: b
     root.put("Data", Nbt::Compound(d));
     let ours_level = nbt::write(&nbt::NamedCompound { name: JString::new(), compound: root }).unwrap();
     assert!(ours_level == records.iter().find(|r| r.op == "leveldat").unwrap().bytes(0), "{file}: level.dat differs");
-    assert_eq!(!chests.is_empty(), chest, "{file}: the bonus chest (placed: {chest})");
+    // (natural chests - dungeons, mineshafts - are in the golden too: the bonus chest is the one within 12 blocks of the spawn point)
+    let near = chests.iter().filter(|b| (b.1 - spawn.0).abs() <= 12 && (b.3 - spawn.2).abs() <= 12).count();
+    assert_eq!(near > 0, chest, "{file}: a bonus chest near the spawn point (expected: {chest})");
     eprintln!("bonus: {file}: {} saved chunks identical, level.dat identical", golden.len());
 }
 
@@ -136,7 +138,7 @@ fn bonus_chest_seed_7_matches_oracle() {
     check("worldbonus7.golden", 7, "default", true, true, || server::start_with_bonus(7, WorldGeneratorType::Default, true, true));
 }
 
-/// Seeds whose first tries fail (`placeBonusChest` needs 7 and 4 tries; 10 and 23 try ten times: with seed 10 none places the chest).
+/// Seeds whose first tries fail (`placeBonusChest` needs 7 and 4 tries; seed 10 tries ten times and places no chest).
 #[test]
 fn bonus_chest_seed_18_seven_tries_matches_oracle() {
     check("worldbonus18.golden", 18, "default", true, true, || server::start_with_bonus(18, WorldGeneratorType::Default, true, true));
