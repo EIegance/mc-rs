@@ -60,7 +60,7 @@ fn describe_port(w: &mc_core::world::World, label: &str, out: &mut std::collecti
 fn describe_golden(records: &[mc_golden::Record], t: i32) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     for (op, label) in [("estate", "o"), ("nestate", "n"), ("xestate", "x")] {
-        for r in records.iter().filter(|r| r.op == op && r.v(0).i() == t) {
+        for r in records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t) {
             out.insert(format!("{label}{}", r.v(1).i()), format!("{:.5},{:.5},{:.5},{:.6},{:.6},{:.6}", r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).d(), r.v(6).d(), r.v(7).d()));
         }
     }
@@ -131,7 +131,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
         run.server.with_nether(|w| w.entity_add_log.clear());
         run.server.with_end(|w| w.entity_add_log.clear());
         // stacks given to the player (in whichever dimension he is)
-        for r in run.records.iter().filter(|r| r.op == "held" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "held" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.server.net().players[run.idx].eid;
             let dim = run.server.net().players[run.idx].dim;
             let (slot, id, count, dmg) = (r.v(1).i() as usize, r.v(2).i(), r.v(3).i(), r.v(4).i());
@@ -140,7 +140,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
                 _ => panic!("the player is not in its dimension"),
             });
         }
-        for _ in run.records.iter().filter(|r| r.op == "invul" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for _ in run.records.at_tick(t).filter(|r| r.op == "invul" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.server.net().players[run.idx].eid;
             let dim = run.server.net().players[run.idx].dim;
             run.server.with_net_in(dim, |_net, w| match w.entity_map.get_mut(&eid) {
@@ -149,7 +149,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
             });
         }
         // the extra players: joins, packets, leaves, put somewhere, made invulnerable (`MpPlayers`, `mpinvul i:tick i:n`)
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "mplogin" | "mpquit" | "mpat" | "mpinvul" | "mpgive") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "mplogin" | "mpquit" | "mpat" | "mpinvul" | "mpgive") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let conn_of = |sessions: &Vec<(i32, u32)>, n: i32| sessions.iter().rev().find(|s| s.0 == n).map(|s| s.1).expect("the session joined");
             match r.op.as_str() {
                 "mplogin" => {
@@ -191,25 +191,25 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
             }
         }
         // the overworld's weather the probe set (`wweather i:tick i:raining i:rainTime`)
-        for r in run.records.iter().filter(|r| r.op == "wweather" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "wweather" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             run.server.world.weather.raining = r.v(1).i() != 0;
             run.server.world.weather.rain_time = r.v(2).i();
         }
         // the difficulty the probe set in all three worlds (`ddiff i:tick i:value`)
-        for r in run.records.iter().filter(|r| r.op == "ddiff" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "ddiff" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let d = r.v(1).i();
             run.server.world.difficulty = d;
             run.server.with_nether(|w| w.difficulty = d);
             run.server.with_end(|w| w.difficulty = d);
         }
         // the probe hurts the player (`takeDamage(OUT_OF_WORLD, 100)`): `dkill i:tick i:took`
-        for r in run.records.iter().filter(|r| r.op == "dkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "dkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let idx = run.idx;
             let took = run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
             assert_eq!(took as i32, r.v(1).i(), "tick {t}: the damage to the player");
         }
         // blocks and entities the probe made, in the order it made them
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "dset" | "dent" | "ptp" | "dnbt" | "dmount") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "dset" | "dent" | "ptp" | "dnbt" | "dmount") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             if r.op == "ptp" {
                 // the client is moved by the server (`networkHandler.teleport`): `ptp i:tick d:x d:y d:z f:yaw f:pitch`
                 let idx = run.idx;
@@ -261,7 +261,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
         set_identities(&mut run, k);
         // the identity hashes of the Nether's and the End's ticking chunks, as the original had them
         for (dim, op) in [(-1, "ntickorder"), (1, "xtickorder")] {
-            let order = run.records.iter().find(|r| r.op == op && r.v(0).i() == t).cloned();
+            let order = run.records.at_tick(t).find(|r| r.op == op && r.v(0).i() == t).cloned();
             let set = |w: &mut mc_core::world::World| {
                 w.identity_override = Some(match &order {
                     Some(o) => (0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect(),
@@ -309,16 +309,16 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
         }
         // the entities added to the Nether and the End this tick, in order (not the player)
         {
-            let want: Vec<i32> = run.records.iter().filter(|r| r.op == "nadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
+            let want: Vec<i32> = run.records.at_tick(t).filter(|r| r.op == "nadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
             let have: Vec<i32> = run.server.with_nether(|w| w.entity_add_log.iter().map(|(n, _)| *n).collect());
             assert_eq!(have, want, "tick {t}: the entities added to the Nether");
-            let want: Vec<i32> = run.records.iter().filter(|r| r.op == "xadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
+            let want: Vec<i32> = run.records.at_tick(t).filter(|r| r.op == "xadd" && r.v(0).i() == t).map(|r| r.v(1).i()).collect();
             let have: Vec<i32> = run.server.with_end(|w| w.entity_add_log.iter().map(|(n, _)| *n).collect());
             assert_eq!(have, want, "tick {t}: the entities added to the End");
         }
         check_world(&mut run, k);
         // the cells the probe watched (`wblock i:tick i:dim i:x i:y i:z i:id i:meta`, id -1: the chunk is not loaded)
-        for r in run.records.iter().filter(|r| r.op == "wblock" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "wblock" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (dim, x, y, z) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i());
             let have = run.server.with_net_in(dim, |_n, w| // (`World.isChunkLoaded(x, y, z)`: false for a y outside 0..256)
                 if (0..256).contains(&y) && w.is_chunk_loaded_at(x >> 4, z >> 4) { (w.get_block(x, y, z), w.get_block_metadata(x, y, z)) } else { (-1, -1) });
@@ -326,7 +326,7 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
         }
         compare_estates(&run.records, &mut run.server.world, t);
         for (op, nest) in [("ntickstate", true), ("xtickstate", false)] {
-            if let Some(s) = run.records.iter().find(|r| r.op == op && r.v(0).i() == t).cloned() {
+            if let Some(s) = run.records.at_tick(t).find(|r| r.op == op && r.v(0).i() == t).cloned() {
                 let f = |w: &mut mc_core::world::World| {
                     assert_eq!(w.scheduled_ticks().count() as i32, s.v(2).i(), "tick {t}: the {op} pending scheduled ticks");
                     assert_eq!(w.random.internal_seed(), s.v(1).l(), "tick {t}: the {op} World.random");

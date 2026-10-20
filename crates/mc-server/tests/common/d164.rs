@@ -59,7 +59,7 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             second = Some((i, eid));
         }
         // the stage the probe built at this tick (flags 2: no neighbour updates), in record order
-        for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             for x in r.v(1).i()..=r.v(4).i() {
                 for y in r.v(2).i()..=r.v(5).i() {
                     for z in r.v(3).i()..=r.v(6).i() {
@@ -69,7 +69,7 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             }
         }
         // the mobs the probe placed, before their tick
-        for r in run.records.iter().filter(|r| r.op == "mobat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "mobat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
             let e = {
                 let w = &mut run.server.world;
@@ -78,18 +78,18 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             assert!(run.server.add_entity_at(e, t));
         }
         // an entity of another kind the probe made (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`)
-        for r in run.records.iter().filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "oent" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, v, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), (r.v(5).d(), r.v(6).d(), r.v(7).d()), r.v(8).i());
             run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
         }
         // `Entity.remove()` between ticks (T2: `mkill i:tick i:networkId`): flagged removed; the world's pass drops it
-        for r in run.records.iter().filter(|r| r.op == "mkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "mkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let nid = r.v(1).i();
             let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).expect("the entity to remove").0;
             run.server.world.entity_map.get_mut(&id).expect("the entity").base_mut().removed = true;
         }
         // horses the probe set up (D167): type, variant, tame, the attribute bases (negative: kept), the health
-        for r in run.records.iter().filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "horsemod" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let nid = r.v(1).i();
             let id = *run
                 .server
@@ -128,7 +128,7 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             }
         }
         // levels the probe gave the player (ServerPlayerEntity.addXp: lastSentXp = -1)
-        for r in run.records.iter().filter(|r| r.op == "xplevels" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "xplevels" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let eid = run.eid;
             let n = r.v(1).i();
             run.server.world_edit_at(t, |w| {
@@ -141,13 +141,13 @@ pub fn run_scenario(golden: &str, ticks_expected: usize, label: &str, mut hooks:
             run.server.net().players[idx].last_sent_xp = -1;
         }
         // item entities the probe dropped into the world
-        for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));
             assert!(run.server.add_entity_at(Entity::Item(it), t));
         }
         // what the probe gave the player or set (health) before this tick
         let eid = run.eid;
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "givenbt" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "give" | "givecolor" | "givenbt" | "health" | "wweather") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             if r.op == "wweather" {
                 run.server.world.weather.raining = r.v(1).i() != 0;
                 run.server.world.weather.rain_time = r.v(2).i();
@@ -289,7 +289,7 @@ fn check_player_state(run: &Run, s: &mc_golden::Record, t: i32) {
 /// and saving it again against the second record.
 pub fn check_horse_nbt(run: &mut Run, t: i32) {
             // the horses' save data, recorded by the probe before this tick, and what reading it back makes
-            let wants: Vec<_> = run.records.iter().filter(|r| r.op == "entnbt" && r.v(0).i() == t).cloned().collect();
+            let wants: Vec<_> = run.records.at_tick(t).filter(|r| r.op == "entnbt" && r.v(0).i() == t).cloned().collect();
             if wants.is_empty() {
                 return;
             }
