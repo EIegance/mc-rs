@@ -253,7 +253,7 @@ impl App {
                     for b in Build::ALL {
                         let r = ui.selectable_value(&mut self.settings.build, b, b.label());
                         if b == Build::Rust {
-                            r.on_hover_text("Work in progress: the Rust client shows the title screen so far.");
+                            r.on_hover_text("The Rust port of the game client: single player and multiplayer, OpenGL or Vulkan renderer.");
                         }
                     }
                 });
