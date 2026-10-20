@@ -51,7 +51,10 @@ impl World {
         if !(at == 0 || block::by_id(at).expect("a registered block").material.props().replaceable) {
             return (false, None);
         }
-        // (world.isMultiplayer: false on the server)
+        // world.isMultiplayer: the client's world takes the click (the block, the stack and the editor come from the server)
+        if self.is_multiplayer {
+            return (true, None);
+        }
         if face == 1 {
             let metadata = floor_d(((p.base.yaw + 180.0f32) * 16.0f32 / 360.0f32) as f64 + 0.5) & 15;
             self.set_block_with_metadata(x, y, z, 63, metadata, 3);

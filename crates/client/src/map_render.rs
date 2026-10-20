@@ -148,6 +148,14 @@ impl HandState {
         self.height = 0.0;
     }
 
+    /// The stack in the hand was changed in place by the client's own `useOn` (flint and steel wears): Java still holds the very same
+    /// object, so the hand does not re-equip. (A stack the server's slot packet replaces is another object: `tick` compares it.)
+    pub fn adopt_in_place(&mut self, slot: usize, stack: &ItemStack) {
+        if self.slot == slot && self.item.as_ref().is_some_and(|h| h.id == stack.id) {
+            self.item = Some(stack.clone());
+        }
+    }
+
     /// `ItemInHandRenderer.tick()`: `handHeight` moves towards 1 (by at most 0.4) while the stack in the hand is the selected one
     /// (the same slot, or any slot with the same item and damage), towards 0 while it is not; below 0.1 the hand takes the new
     /// stack. (Java compares the stacks by identity: a stack that changed size is the same one, here the same item and damage.)
@@ -258,6 +266,44 @@ pub fn render_held_map(ctx: &mut Ctx, pose: &HandPose, data: Option<&MapData>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stack worn in place by the client's own `useOn` (flint and steel) is the same object for the hand: no re-equip. A stack in another
+    /// slot or of another item is not adopted.
+    #[test]
+    fn a_stack_worn_in_place_does_not_make_the_hand_dip() {
+        let mut h = HandState::default();
+        let fresh = ItemStack::new(259, 1, 0);
+        for _ in 0..4 {
+            h.tick(Some(&fresh), 0);
+        }
+        assert_eq!(h.height, 1.0);
+        let worn = ItemStack::new(259, 1, 1);
+        h.adopt_in_place(0, &worn);
+        h.tick(Some(&worn), 0);
+        assert_eq!(h.height, 1.0, "the damage changed in place: still the held stack");
+        // the same change arriving from the server (a different object) lowers the hand
+        let mut g = HandState::default();
+        for _ in 0..4 {
+            g.tick(Some(&fresh), 0);
+        }
+        g.tick(Some(&worn), 0);
+        assert!(g.height < 1.0);
+        // another slot or another item is not adopted
+        let mut k = HandState::default();
+        for _ in 0..4 {
+            k.tick(Some(&fresh), 0);
+        }
+        k.adopt_in_place(1, &worn);
+        k.tick(Some(&worn), 0);
+        assert!(k.height < 1.0, "the slot differs");
+        let mut m = HandState::default();
+        for _ in 0..4 {
+            m.tick(Some(&fresh), 0);
+        }
+        m.adopt_in_place(0, &ItemStack::new(267, 1, 1));
+        m.tick(Some(&ItemStack::new(267, 1, 1)), 0);
+        assert!(m.height < 1.0, "another item");
+    }
 
     /// `MapRenderer.render`'s pixel for every kind of colour byte: nothing (a chequer of alpha 16 / 24), and the palette entry at
     /// the four shades (180, 220, 255, 220 of 255).

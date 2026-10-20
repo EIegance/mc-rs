@@ -102,7 +102,7 @@ impl World {
             None => {}
         }
         // SkullBlock.trySpawn: a wither skull (type 1) above y 2 with the world not peaceful checks for the wither pattern
-        if skull_type == 1 && y >= 2 && self.difficulty > 0 {
+        if skull_type == 1 && y >= 2 && self.difficulty > 0 && !self.is_multiplayer {
             self.skull_try_spawn(x, y, z);
         }
         stack.size -= 1;

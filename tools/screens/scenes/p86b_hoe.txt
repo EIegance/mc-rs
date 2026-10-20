@@ -1,0 +1,21 @@
+# P8-6b (check_p8_6b_useon.py): hoe, 40 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=useon
+seed=1
+x=274.5
+y=5.620001
+z=272.5
+yaw=0.0
+pitch=90.0
+tpfeet=1
+time=6000
+weather=clear
+wait=170
+partial=0.5
+sim=100
+simlive=1
+simkeys=
+simlook=1:0.0,90.0
+simuse=1:0;4:1;5:0
+simfreeze=40
+cmds=/give Pillar 290 1
