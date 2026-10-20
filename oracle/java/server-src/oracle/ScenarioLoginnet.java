@@ -13,7 +13,7 @@ import net.minecraft.server.dedicated.DedicatedConnectionListener;
  * in the game and a full server. What the bot sends is recorded as {@code bact <case> ...}, what the server answers as
  * {@code brecv <case> ...}; the Rust test replays the first and compares the second.
  */
-final class ScenarioLoginnet extends Scenario {
+class ScenarioLoginnet extends Scenario {
     boolean secondPlayer() {
         return false;
     }

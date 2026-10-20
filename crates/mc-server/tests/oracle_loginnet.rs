@@ -296,8 +296,19 @@ fn put_str(o: &mut Vec<u8>, s: &str) {
 
 #[test]
 fn the_login_over_a_socket_matches_the_originals() {
-    let records = mc_golden::load("worldloginnet.golden");
-    let mut run = common::start("worldloginnet.golden");
+    replay_golden("worldloginnet.golden");
+}
+
+/// COV3c (ScenarioCov3cnet): the same bot after the login, in the play state: the client's leave (255), the ignored respawn packet (9), the
+/// packets of the login and the ping (kicked), an unknown id, a chat string that is too long, a cut packet, and bans / kicks from the console.
+#[test]
+fn the_play_state_over_a_socket_matches_the_originals() {
+    replay_golden("worldcov3cnet.golden");
+}
+
+fn replay_golden(golden: &str) {
+    let records = mc_golden::load(golden);
+    let mut run = common::start(golden);
     run.server.world.spawn_animals = true;
     run.server.world.do_mob_spawning = false;
     for r in records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
@@ -413,7 +424,7 @@ fn the_login_over_a_socket_matches_the_originals() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    eprintln!("loginnet: {checked} answers identical");
+    eprintln!("{golden}: {checked} answers identical");
 }
 
 fn listener_port(l: &Listener) -> u16 {
