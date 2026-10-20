@@ -682,7 +682,7 @@ impl eframe::App for App {
                 }
                 Tab::Extensions => {
                     if let Some(v) = self.view.as_mut() {
-                        ui_props::extensions_tab(ui, v, running);
+                        actions = ui_props::extensions_tab(ui, v, running);
                         v.persist_settings();
                     }
                 }

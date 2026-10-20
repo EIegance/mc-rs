@@ -77,6 +77,7 @@ pub const KEYS: &[KeyDef] = &[
     ext("extended-view-distance", Kind::Bool, "false", "Extension: lets view-distance go up to 32 (vanilla: 15). Costs memory, chunk generation and bandwidth per player."),
     ext("max-lod-render-distance", Kind::Int(0, 80), "0", "Extension: groundwork for a level-of-detail renderer; stored, nothing uses it yet (0 = off)."),
     ext("simulation-distance", Kind::Int(1, 15), "7", "Extension: chunks around a player that tick and spawn mobs (vanilla: 7)."),
+    ext("monster-spawn-max-light", Kind::Int(0, 15), "7", "Extension: hostile mobs spawn only where the light is at most this (vanilla: its random 0..7 check; 7 = vanilla, 0 = only in complete darkness)."),
     ext("share-skins", Kind::Bool, "true", "Extension: Rust-client players see each other's skins (vanilla clients never do)."),
 ];
 
@@ -403,7 +404,7 @@ mod tests {
 
     #[test]
     fn the_key_table_has_the_extension_keys_and_no_duplicates() {
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance"] {
+        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light"] {
             assert!(find(key).is_some(), "{key}");
         }
         assert!(find("extended-view-distance").unwrap().extension && !find("pvp").unwrap().extension);
