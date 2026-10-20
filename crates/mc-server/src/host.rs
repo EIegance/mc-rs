@@ -42,6 +42,9 @@ pub struct HostConfig {
     /// The extension `simulation-distance` (D1): the chunk radius of random ticks around a player, the spawner's one less than its
     /// radius. [`mc_core::world::VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; applied to the three dimensions.
     pub simulation_distance: i32,
+    /// The extension `monster-spawn-max-light` (PT3): the brightness at most which hostile mobs spawn
+    /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT`], 7, is vanilla); applied to the three dimensions.
+    pub monster_spawn_max_light: i32,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -185,6 +188,7 @@ impl Host {
         server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
         server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
         server.set_simulation_distance(cfg.simulation_distance);
+        server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -560,6 +564,7 @@ mod tests {
             pvp: false,
             view_distance: 4,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
+            monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,
