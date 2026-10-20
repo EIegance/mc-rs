@@ -9,6 +9,7 @@ mod combat;
 mod edge;
 pub mod loadedge;
 mod npdmg;
+mod nploot;
 mod npfall;
 mod npride;
 pub mod wither;
@@ -399,6 +400,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         loadedge::apply(&mut run, t);
         wither::apply(&mut run, t);
         npdmg::apply(&mut run, t);
+        nploot::apply(&mut run, t);
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
