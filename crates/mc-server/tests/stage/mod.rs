@@ -10,6 +10,7 @@ mod edge;
 pub mod loadedge;
 mod npdmg;
 mod npfall;
+mod npmob;
 mod npride;
 pub mod wither;
 
@@ -401,6 +402,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         npdmg::apply(&mut run, t);
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
+        npmob::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
         for r in run.records.at_tick(t).filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

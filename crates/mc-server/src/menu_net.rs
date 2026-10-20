@@ -91,9 +91,10 @@ impl Net {
                 menu.grid = p.ender_items.clone();
             }
             // a horse menu works on the horse's inventory
-            let horse = if let MenuKind::Horse(c) = &menu.kind { Some(c.horse) } else { None };
-            if let Some(hid) = horse {
-                if let Some(inv) = w.horse_inventory(hid) {
+            let horse = if let MenuKind::Horse(c) = &menu.kind { Some((c.horse, c.slots())) } else { None };
+            if let Some((hid, slots)) = horse {
+                if let Some(mut inv) = w.horse_inventory(hid) {
+                    inv.truncate(slots);
                     menu.grid = inv;
                 }
             }
@@ -163,7 +164,7 @@ impl Net {
                 was_horse = true;
                 // (the horse's listener: the leather and armour sounds)
                 let items = menu.grid.clone();
-                w.horse_store_inventory(hid, &items);
+                w.horse_store_inventory(hid.0, &items);
             }
             (r, events)
         });
@@ -443,7 +444,8 @@ impl Net {
                 }
             }
             if let MenuKind::Horse(c) = &m.kind {
-                if let Some(inv) = world.horse_inventory(c.horse) {
+                if let Some(mut inv) = world.horse_inventory(c.horse) {
+                    inv.truncate(c.slots());
                     m.grid = inv;
                 }
             }
@@ -703,10 +705,12 @@ impl Net {
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
-        let (name, items, nid, armor) = match world.entity_map.get(&horse) {
+        let (name, items, nid, armor, chest) = match world.entity_map.get(&horse) {
             Some(Entity::PathMob(m)) => {
                 let h = m.living.horse.as_ref().expect("a horse");
-                assert!(h.flag(8) == (h.inventory.len() == 17), "a horse menu over a chest that does not fit the animal is not ported");
+                // (HorseMenu adds the 15 chest slots for `hasChest()` and reads the inventory's slots 2..16: with 2 only that is an
+                // ArrayIndexOutOfBoundsException of vanilla, which kills the server; a dropped chest leaves 17 slots under 2 menu slots)
+                assert!(!(h.flag(8) && h.inventory.len() != 17), "a horse menu over a chest flag with a 2-slot inventory (vanilla throws) is not ported");
                 // HorseBaseEntity.getName: the custom name, else the kind's (an unknown type is a horse)
                 let name = if m.living.custom_name.to_string().is_empty() {
                     match h.htype {
@@ -720,7 +724,7 @@ impl Net {
                 } else {
                     m.living.custom_name.to_string()
                 };
-                (name, h.inventory.clone(), m.base.network_id, h.can_have_armor())
+                (name, h.inventory.clone(), m.base.network_id, h.can_have_armor(), h.flag(8))
             }
             _ => panic!("a horse that left the world is not ported"),
         };
@@ -728,7 +732,10 @@ impl Net {
         self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 11, displayName: mc_net::JString::from(name.as_str()), size: size as i32, hasCustomName: true, ownerId: nid });
         let eid = self.players[idx].eid;
         with_player(world, eid, |_w, p| {
-            let mut m = PlayerMenu::new(MenuKind::Horse(HorseCtx { horse, armor, size }));
+            let ctx = HorseCtx { horse, armor, size, chest };
+            let mut items = items;
+            items.truncate(ctx.slots());
+            let mut m = PlayerMenu::new(MenuKind::Horse(ctx));
             m.grid = items;
             p.open_menu = Some(m);
         });
@@ -738,7 +745,7 @@ impl Net {
         }
         sp.menu_synced = true;
         sp.open_id = id;
-        sp.open_tracked = vec![None; size + 36];
+        sp.open_tracked = vec![None; if chest { size } else { 2 } + 36];
         self.send_menu_contents(world, idx);
         self.menu_update_listeners(world, idx);
     }
