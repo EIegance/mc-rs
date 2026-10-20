@@ -336,8 +336,6 @@ impl World {
                 let g = m.living.random.next_gaussian();
                 let amount = g * 0.05;
                 m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
-                let base = m.living.follow_base;
-                m.nav.follow_range = (base + base * amount).clamp(0.0, 2048.0);
                 if let Some(c) = color {
                     m.living.loot = crate::entity::Loot::Sheep { sheared: false, color: c };
                 }

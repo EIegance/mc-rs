@@ -2506,6 +2506,12 @@ pub struct LivingBase {
 }
 
 impl LivingBase {
+    /// `followRange.getAttributeValue()` (a `RangedEntityAttribute` 0 .. 2048): the navigation's search range and the target
+    /// tasks' range, from the attribute's modifiers as they are now.
+    pub fn follow_range(&self) -> f64 {
+        compute_value(self.follow_base, &self.follow_mods).clamp(0.0, 2048.0)
+    }
+
     /// `DamageTracker.recordDamage(source, originalHealth, damage)`: the old records go when the last damage is over 100 ticks ago (300
     /// in combat with a mob); the record, with the source's attacker (a living entity: an entity id, whether it is a player).
     pub fn record_damage(&mut self, ticks: i32, attacker: Option<(u64, bool)>, damage: f32) {

@@ -2090,7 +2090,7 @@ impl World {
             // SquidEntity(): tentacleSpeed = 1.0F / (nextFloat() + 1.0F) * 0.2F
             squid.tentacle_speed = 1.0f32 / (living.random.next_float() + 1.0f32) * 0.2f32;
         }
-        let mut nav = Navigation::new(if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Wither) { 40.0 } else { 16.0 });
+        let mut nav = Navigation::new();
         nav.can_float = !matches!(kind, MobKind::Chicken) && !monster;
         nav.can_open_doors = matches!(kind, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Villager);
         nav.can_swim = true;
@@ -2420,8 +2420,6 @@ impl World {
         let g = m.living.random.next_gaussian();
         let amount = g * 0.05;
         m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
-        let base = m.living.follow_base;
-        m.nav.follow_range = (base + base * amount).clamp(0.0, 2048.0);
         self.add_entity(crate::entity::Entity::PathMob(m));
     }
 

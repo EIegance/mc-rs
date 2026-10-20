@@ -1102,19 +1102,6 @@ impl World {
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
                 let py = read_base(&mut m.base, &mut last, n)?;
                 read_living(&mut m.living, n)?;
-                m.nav.follow_range = {
-                    let (base, mods) = (m.living.follow_base, &m.living.follow_mods);
-                    let mut v = base;
-                    let mut op1 = v;
-                    for md in mods.iter().filter(|x| x.operation == 1) {
-                        op1 += v * md.amount;
-                    }
-                    v = op1;
-                    for md in mods.iter().filter(|x| x.operation == 2) {
-                        v *= 1.0 + md.amount;
-                    }
-                    v.clamp(0.0, 2048.0)
-                };
                 m.living.breath = get_short(n, "Air").ok()? as i32;
                 match kind {
                     MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {

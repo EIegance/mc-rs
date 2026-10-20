@@ -341,6 +341,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
                 }
                 _ => {
                     let kind = match r.v(1).i() {
+                        54 => MobKind::Zombie,
                         90 => MobKind::Pig,
                         91 => MobKind::Sheep,
                         92 => MobKind::Cow,
