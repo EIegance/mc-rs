@@ -17,7 +17,7 @@ their primer is `.claude/agents/porter.md`.
 - Every agent runs in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
 - Usage: the `/pace` skill (about 15% of each 5-hour window, spread evenly to its end, never idle). Agents are added
   one at a time.
-- Every headless job runs on a VM through `tools/scripts/remote.py` (GCP first, Oracle when GCP is busy or full):
+- Every headless job runs on a VM through `tools/scripts/remote.py` (the AWS VM by default; the Oracle VM for mutation runs or when AWS is busy or full; the GCP VM is gone):
   captures, testpar, verify, mutation runs (`mutate.py` refuses on Windows). Only GPU screenshot tests (`screens.py`),
   editing, `cargo check` and a final clippy run on the user's PC.
 
@@ -35,20 +35,20 @@ and vanilla methods, and end with the Done checklist below. Never tell an agent 
 PERF.md or DECISIONS.md in full.
 
 ### Done checklist (every brief ends with it; reject a report that misses an item)
-1. The test command and its pass line (`identical`, `N passed, 0 failed`), run on GCP for anything heavy.
+1. The test command and its pass line (`identical`, `N passed, 0 failed`), run on the AWS VM (the `remote.py` default) for anything heavy.
 2. clippy `-D warnings` clean for the touched crates.
 3. One conventional commit in the worktree.
 4. A decision note `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.
 6. Mutants on your own commit before reporting: `python -I tools/scripts/mutgen.py HEAD -o tests/mutants/<slug>.py --max 30`
-   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 2 --vm gcp` (`-n 2`: each worker target is 15-20 GB); every survivor
+   and `python -I tools/scripts/remote.py mutate tests/mutants/<slug>.py --test <crate>/<test> -n 2 --vm oracle` (or `--vm aws`; `-n 2`: each worker target is 15-20 GB); every survivor
    is killed (stronger scenario) or explained in the decision note. (Done while the slice is still in context: cheaper than a
    second agent re-reading it later.)
 7. Report <= 200 words: branch + commit, result, evidence, open items.
 
 ## Landing
 `python -I tools/scripts/land.py <branch> [<branch> ...]` merges, renames pending notes, cleans worktrees, frees VM
-disk, runs the GCP verify (`--perf-layer --export`) and the screenshot gate when client / core changed, and pushes.
+disk, runs the AWS verify (`--perf-layer --export`) and the screenshot gate when client / core changed, and pushes.
 It prints one line: `LANDED ...` or `LAND FAILED at <step>: ...`. Land in batches of 2-3 finished branches.
 Each branch's golden overlay (`oracle/golden-overlay`, its own recaptures) is promoted into the shared goldens in the merge
 step, on the PC and on every VM that has it (docs/ref/ORACLE.md); an agent never writes the shared dir.
@@ -66,12 +66,12 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
 
 ## Lessons (2026-10-15/16 overnight run)
 - 2026-10-17: goldens an agent captured only on the Oracle VM fail the GCP land verify ("cannot read golden"): briefs say
-  "capture on GCP too"; fix with `remote.py capture <suites> --vm gcp` from main, then `land.py` (no branch).
+  "capture on GCP too"; fix with `remote.py capture <suites>` (default VM: aws) from main, then `land.py` (no branch).
 - 2026-10-17: stopped agents can leave live tests running for hours on a VM (16 h, 42 GB held): check
   `ps -eo etimes,args` for old `deps/` binaries at each heartbeat; never `pkill -f` a pattern that matches your own ssh
   command line (use `[s]-agent...`).
 - 2026-10-17: agents must never run `remote.py verify` (one shared ~/mcwt/verify dir: a concurrent run corrupted the
-  coordinator's land verify); they lint with `remote.py clippy --vm gcp`. verify.py prints only the tail of clippy's
+  coordinator's land verify); they lint with `remote.py clippy` (default VM: aws). verify.py prints only the tail of clippy's
   output: when it shows only "could not compile", run clippy on the VM with `--message-format short`.
 - 2026-10-17: a land that fails at verify skips the VM cleanup: delete those agents' `~/mcwt/target-s-agent-*` by hand;
   mutation targets (`target1..4`) piled up on the Oracle VM too. Check both VMs' disk at every heartbeat.
@@ -87,7 +87,7 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
 - Goldens: `worldsoak` and `worldnaturaljockey` vary run to run on GCP (known; one variant kept); all 253 suites were
   deterministic on the Oracle VM. A test that reads its golden through its own record filter must list `enbt` / `pnbt`.
 - Agents that capture write their branch's golden overlay; `land.py` promotes it (fixed 2026-10-16: the VM promote ran a
-  /tmp copy of golden_paths.py). If a promote still fails, `remote.py promote agent-<id> --vm gcp`, then `land.py` again.
+  /tmp copy of golden_paths.py). If a promote still fails, `remote.py promote agent-<id> --vm aws`, then `land.py` again.
 - Usage (20x plan): a Sonnet ~1.2 %/h, an Opus review ~3 Sonnets, a Haiku on a debugging-heavy item costs nearly a
   Sonnet (250-300k tokens): use Haikus for items with an exact vanilla reference and an existing test. The coordinator at
   300k+ context costs ~1 %/h by itself: keep its turns short, hand off at ~250k.
@@ -99,6 +99,8 @@ and `docs/QUEUE.md`, land / push, append session detail to `docs/history/PROGRES
   may already have merged (it conflicts at land).
 - 2026-10-18 (user): several agents may use the PC GPU at the same time if their instances do not conflict (own processes,
   ports, output dirs; kill only their own). Benches interleave A/B rounds in one session and state what else ran on the GPU.
+- 2026-10-20: the AWS VM (m7g.4xlarge, aarch64) replaced GCP as the default heavy VM (`remote.py`, `land.py`, `coverage.py`
+  default `--vm aws`); briefs say "capture on AWS too" where they said GCP. GCP is only a name in old notes.
 - 2026-10-19: mutation runs fill GCP (each `-n` worker target is 15-30 GB, more with `--testpar` over several crates):
   agents run `remote.py mutate` on the **Oracle VM** by default (`--vm oracle`, `-n 1`), with only the tests that can kill
   the mutants, and delete their mutation targets after. `land.py`'s clean-merged step does not touch `target0..4`.
