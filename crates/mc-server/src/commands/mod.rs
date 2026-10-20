@@ -2,7 +2,7 @@
 //! and the commands of `net.minecraft.server.command` and its `dedicated` / `integrated` packages. One implementation serves
 //! the chat packet (3), the console queue (`DedicatedServer.queueCommand`) and the tab-completion packet (203).
 //!
-//! Not ported: `debug` (the sender gets a "not ported" line instead of vanilla's reply).
+//! `debug` answers as vanilla does; its report file has no profile dump (the server has no profiler sections): see NOT_PORTED.
 
 pub mod admin;
 mod basic;
@@ -507,12 +507,7 @@ impl Net {
             "scoreboard" => self.cmd_scoreboard(world, src, args),
             "spreadplayers" => self.cmd_spreadplayers(world, src, args),
             "publish" => self.cmd_publish(src),
-            // (not ported: said so instead of an approximation)
-            "debug" => {
-                let t = Tx::lit(format!("/{name} is not ported in this build"));
-                self.source_message(src, &t);
-                Ok(())
-            }
+            "debug" => self.cmd_debug(src, args),
             // (NP4, unreachable: `run_command` looks the name up in the registry, whose 41 names are the arms above)
             other => panic!("the command {other} is not ported"),
         }
@@ -701,6 +696,7 @@ impl Net {
                     None
                 }
             }
+            "debug" => (n == 1).then(|| m(&["start", "stop"])),
             "difficulty" => (n == 1).then(|| m(&["peaceful", "easy", "normal", "hard"])),
             "weather" => (n == 1).then(|| m(&["clear", "rain", "thunder"])),
             "xp" => (n == 2).then(|| matching(names(self))),

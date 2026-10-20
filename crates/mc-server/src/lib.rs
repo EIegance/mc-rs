@@ -353,6 +353,11 @@ pub struct Net {
     /// `DedicatedServer.properties` when the server keeps a server.properties: `setEnforceWhitelist` writes `white-list` to it.
     pub properties: Option<properties::ServerProperties>,
     pub files_dir: Option<std::path::PathBuf>,
+    /// `MinecraftServer.profiling` (`/debug start` asked for it; the next tick turns the profiler on), `Profiler.profiling`, and
+    /// `DebugCommand.startMillis` / `startTicks`.
+    pub profile_requested: bool,
+    pub profiler_on: bool,
+    pub debug_start: (i64, i32),
     pub idle_timeout: i32,
     /// `server.properties` `allow-nether`: only the overworld is ticked while false (the worlds' portal steps do nothing).
     pub nether_allowed: bool,
@@ -474,6 +479,9 @@ impl Net {
             enforce_whitelist: false,
             properties: None,
             files_dir: None,
+            profile_requested: false,
+            profiler_on: false,
+            debug_start: (0, 0),
             idle_timeout: 0,
             nether_allowed: true,
             texture_pack: String::new(),
@@ -1539,6 +1547,11 @@ impl Server {
     pub fn tick_with(&mut self, connection: impl FnOnce(&mut Server)) {
         self.with_net(|net, world| {
             net.ticks += 1;
+            // (`MinecraftServer.tick`: the profiler starts at the first tick after `/debug start`)
+            if net.profile_requested {
+                net.profile_requested = false;
+                net.profiler_on = true;
+            }
             if net.test_panic_tick == Some(net.ticks) {
                 panic!("crash-safety test: the tick {} panics", net.ticks);
             }

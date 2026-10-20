@@ -300,3 +300,67 @@ fn threaded_server_login_40_ticks_logout_save_join() {
         _ => panic!("level.dat does not load"),
     }
 }
+
+/// The packets a game connection has no handler for (1, 2, 252, 254 and the server-to-client ids) kick with
+/// "Protocol error, unexpected packet" (`handleUnknownPacket`); packet 9 (`handlePlayerRespawn`) does nothing.
+#[test]
+fn memory_link_packets_without_a_handler_kick_and_respawn_9_is_ignored() {
+    use std::time::{Duration, Instant};
+    let tmp = Temp::new("unknown");
+    let handle = IntegratedServer::spawn(IntegratedConfig::new(host_config(&tmp.0), "probe"));
+    let pipe = handle.pipe.clone();
+    let give_up = Instant::now() + Duration::from_secs(120);
+    while !pipe.is_ready() {
+        assert!(Instant::now() < give_up, "the server never became ready (error {:?})", pipe.error());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    pipe.connect("probe");
+    let mut buf: Vec<u8> = Vec::new();
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    let pump = |buf: &mut Vec<u8>, seen: &mut Vec<Vec<u8>>| {
+        for chunk in pipe.recv_all() {
+            buf.extend_from_slice(&chunk);
+        }
+        seen.extend(split_packets(buf).expect("whole packets"));
+    };
+    while !seen.iter().any(|p| p[0] == 4) {
+        assert!(Instant::now() < give_up, "no time packet (error {:?})", pipe.error());
+        pump(&mut buf, &mut seen);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // packet 9: ignored, the player stays
+    let mut out = mc_net::Out::new();
+    let respawn = mc_net::packets::PlayerRespawn {
+        gameMode: Some(mc_net::packets::GameMode::Survival),
+        generatorType: Some(mc_net::packets::GEN_DEFAULT),
+        ..Default::default()
+    };
+    mc_net::Packet::write(&respawn, &mut out).unwrap();
+    let mut respawn = vec![9u8];
+    respawn.extend_from_slice(&out.buf);
+    pipe.send(respawn);
+    std::thread::sleep(Duration::from_millis(300));
+    pump(&mut buf, &mut seen);
+    assert!(!seen.iter().any(|p| p[0] == 255), "packet 9 kicked");
+    // packet 254: kicked
+    let mut out = mc_net::Out::new();
+    let ping = mc_net::packets::PingHost { protocol: 78, address: Some(mc_net::JString::from("localhost")), port: 25565 };
+    mc_net::Packet::write(&ping, &mut out).unwrap();
+    let mut ping = vec![254u8];
+    ping.extend_from_slice(&out.buf);
+    pipe.send(ping);
+    let kick = loop {
+        assert!(Instant::now() < give_up, "no kick (error {:?})", pipe.error());
+        pump(&mut buf, &mut seen);
+        if let Some(k) = seen.iter().find(|p| p[0] == 255) {
+            break k.clone();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut p = mc_net::packets_gen::Disconnect::default();
+    mc_net::Packet::read(&mut p, &mut mc_net::In::new(&kick[1..])).unwrap();
+    assert_eq!(p.reason.to_string(), "Protocol error, unexpected packet");
+    pipe.request_stop();
+    pipe.close_client();
+    handle.join().expect("the server thread ends cleanly");
+}

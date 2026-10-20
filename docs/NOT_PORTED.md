@@ -4,7 +4,7 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 155 game-path sites, 11 open, 144 D (kept).
+Counts: 153 game-path sites, 8 open, 145 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
@@ -15,22 +15,22 @@ Counts: 155 game-path sites, 11 open, 144 D (kept).
 | projectiles | 0 | 12 | 12 |
 | vehicles | 0 | 10 | 10 |
 | redstone | 3 | 6 | 9 |
-| server/commands | 1 | 4 | 5 |
 | spawning | 0 | 5 | 5 |
 | entities | 1 | 3 | 4 |
+| server/commands | 0 | 4 | 4 |
 | server/dimension | 0 | 4 | 4 |
 | server/menu_net | 0 | 4 | 4 |
 | server/interact | 0 | 3 | 3 |
 | server/handler | 0 | 2 | 2 |
 | server/host | 2 | 0 | 2 |
-| server/integrated | 1 | 1 | 2 |
 | core/item_attrs | 0 | 1 | 1 |
+| server/integrated | 0 | 1 | 1 |
 | server/lib | 1 | 0 | 1 |
-| server/netio | 1 | 0 | 1 |
+| server/netio | 0 | 1 | 1 |
 | server/settings | 1 | 0 | 1 |
 | server/tracker | 0 | 1 | 1 |
 
-## Open (11)
+## Open (8)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
@@ -38,15 +38,12 @@ Counts: 155 game-path sites, 11 open, 144 D (kept).
 | `crates/mc-core/src/world/pistons.rs:510` | guard | S1 | an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported | moving_move_entities |
 | `crates/mc-core/src/world/pistons.rs:521` | guard | M | a burning primed TNT put out while a piston moves it is not ported | piston_tnt_ops |
 | `crates/mc-core/src/world/pistons.rs:525` | arm | M | a primed TNT meeting {other:?} while a piston moves it is not ported | piston_tnt_ops |
-| `crates/mc-server/src/commands/mod.rs:499` | diag | M | /{name} is not ported in this build | exec |
 | `crates/mc-server/src/host.rs:98` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
 | `crates/mc-server/src/host.rs:311` | arm | S1 | the {other} world type is not ported | generator_type |
-| `crates/mc-server/src/integrated.rs:403` | diag | M | (ignoring packet {id} from {}: handling it is not ported) | connection_phase |
-| `crates/mc-server/src/lib.rs:1108` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
-| `crates/mc-server/src/netio.rs:394` | diag | M | (ignoring packet {other} from {}: handling it is not ported) | handle |
+| `crates/mc-server/src/lib.rs:1116` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
 | `crates/mc-server/src/settings.rs:252` | diag | M | the superflat generator is not ported | unsupported |
 
-## D (kept) (144): the panic stays
+## D (kept) (145): the panic stays
 
 | site | message | reason | note |
 |---|---|---|---|
@@ -176,7 +173,7 @@ Counts: 155 game-path sites, 11 open, 144 D (kept).
 | `crates/mc-core/src/world/wither.rs:541` | magic damage to {other:?} is not ported | the only caller is a wither skull's hit, and a skull only finds entities with `hasCollision()` (nether_mobs.rs:467): an item, orb, arrow, throwable, bobber, firework and eye have none | np9-open-sites |
 | `crates/mc-core/src/world/wither.rs:593` | a wither hurt by {other:?} is not ported | the attacker of a living damage source is read from the map or `ghosts` (`bury` keeps every player, mob and bat that leaves the map), never another class | np9-open-sites |
 | `crates/mc-server/src/commands/basic.rs:228` | /publish without an integrated server is not ported | publish is registered only in the singleplayer list (lan is set) | np2-closed-sets |
-| `crates/mc-server/src/commands/mod.rs:504` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
+| `crates/mc-server/src/commands/mod.rs:499` | the command {other} is not ported | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms |
 | `crates/mc-server/src/commands/text.rs:41` | a colored sibling text is not ported | the only Seq is built in basic.rs and passed to source_message | np2-closed-sets |
 | `crates/mc-server/src/commands/text.rs:49` | an italic sibling text is not ported | same | np2-closed-sets |
 | `crates/mc-server/src/dimension.rs:77` | changing dimension from {from} to {to} is not ported | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals |
@@ -185,7 +182,7 @@ Counts: 155 game-path sites, 11 open, 144 D (kept).
 | `crates/mc-server/src/dimension.rs:343` | a dead entity changing dimension is not ported | every queue site checks removed first | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:140` | a player changing dimension outside the server's tick is not ported | hoist and base tick read the same portal state | np7-dimension-portals |
 | `crates/mc-server/src/handler.rs:688` | handling packet {other} is not ported | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms |
-| `crates/mc-server/src/integrated.rs:347` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
+| `crates/mc-server/src/integrated.rs:346` | a second login on the memory connection is not ported | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets |
 | `crates/mc-server/src/interact.rs:308` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:494` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:673` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
@@ -193,4 +190,5 @@ Counts: 155 game-path sites, 11 open, 144 D (kept).
 | `crates/mc-server/src/menu_net.rs:713` | a horse menu over a chest flag with a 2-slot inventory (vanilla throws) is not ported | vanilla throws AIOOBE when the menu reads slot 2 | np6-mob-ai-states |
 | `crates/mc-server/src/menu_net.rs:729` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/menu_net.rs:807` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-server/src/netio.rs:391` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
 | `crates/mc-server/src/tracker.rs:847` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |
