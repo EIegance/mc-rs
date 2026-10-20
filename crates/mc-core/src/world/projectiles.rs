@@ -710,6 +710,15 @@ impl World {
                         a.base.in_cobweb = true;
                         a.base.fall_distance = 0.0;
                     }
+                    // SoulSandBlock.onEntityCollision (it has a collision box: an arrow sticks in it): the stuck arrow's velocity is cut
+                    // before the step at the end of this very tick
+                    88 => {
+                        a.base.velocity_x *= 0.4;
+                        a.base.velocity_z *= 0.4;
+                    }
+                    // CactusBlock.onEntityCollision: Entity.takeDamage(CACTUS, 1) marks the arrow damaged and refuses (no packet: the tracker
+                    // of an arrow sends no velocity updates, so the oracle cannot see it; kept as the vanilla call)
+                    81 if !a.base.invulnerable => a.base.damaged = true,
                     _ => {}
                 }
                 // (left, NP3: 119, the end portal block, has a collision shape (its bounds), so an arrow that flies fast enough to cross
