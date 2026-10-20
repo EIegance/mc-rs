@@ -41,6 +41,7 @@ mod chat;
 mod client_light;
 mod client_stats;
 mod stats_screens;
+mod flat_screens;
 mod clipboard;
 mod connect;
 mod container;
@@ -1168,6 +1169,19 @@ impl App {
                         p => Box::new(gfx_screens::RustGraphicsScreen::new(gfx_screens::Page::parse(p).unwrap_or_else(|| fatal(&format!("rustgfx={p}: unknown page"))))),
                     };
                     self.handle(Action::Open(screen), event_loop);
+                }
+                // a scene's `flatgui=`: the superflat Customize screen over the world (and the Presets screen on top of it), the mouse pinned
+                if let Some(f) = self.scene.as_ref().and_then(|s| s.extra.flatgui.clone()) {
+                    self.pinned_mouse = Some(f.mouse);
+                    let options: flat_screens::SharedOptions = std::rc::Rc::new(std::cell::RefCell::new(f.options.clone()));
+                    let customize = flat_screens::CustomizeFlatWorldScreen::new(options);
+                    if f.presets {
+                        let presets = flat_screens::FlatWorldPresetsScreen::new(customize.generator()).pin(f.selected, f.scroll);
+                        self.handle(Action::Open(Box::new(customize)), event_loop);
+                        self.handle(Action::Open(Box::new(presets)), event_loop);
+                    } else {
+                        self.handle(Action::Open(Box::new(customize.pin(f.selected, f.scroll))), event_loop);
+                    }
                 }
                 // a scene's `respackselect=<N>`: the click on entry N of that screen in the running game (the reload runs, the world is drawn
                 // with the new pack as a game that started with it would be)
@@ -2465,6 +2479,20 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
         }),
         respack_select: keys.get("respackselect").and_then(|v| v.trim().parse().ok()),
+        flatgui: keys.get("flatgui").map(|v| {
+            let n: Vec<&str> = v.splitn(5, ':').collect();
+            if n.len() != 5 {
+                fatal("flatgui=customize|presets:<mouseX>:<mouseY>:<selected>:<generator options>");
+            }
+            let num = |s: &str| s.trim().parse::<i32>().unwrap_or_else(|_| fatal(&format!("flatgui: bad number {s}")));
+            Box::new(worlds::SceneFlat {
+                presets: n[0].trim() == "presets",
+                mouse: (num(n[1]), num(n[2])),
+                selected: num(n[3]),
+                options: n[4].to_string(),
+                scroll: keys.get("flatscroll").map_or(0.0, |s| s.trim().parse().unwrap_or_else(|_| fatal("flatscroll=<amount>"))),
+            })
+        }),
         rustgfx: keys.get("rustgfx").and_then(|v| {
             let mut it = v.split(':');
             let page = it.next()?.trim().to_string();
