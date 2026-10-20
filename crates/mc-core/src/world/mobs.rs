@@ -777,6 +777,19 @@ impl World {
         }
     }
 
+    /// `AnimalEntity.takeDamage`'s own part after a fall's damage (flagged by `living_take_fall_damage`): the flee cooldown, no
+    /// walk target, out of love. Vanilla resets it inside the move that fell, so the animal's love tick (the hearts' draws)
+    /// that follows sees 0. Only an animal acts on the flag; another mob's flag is just cleared.
+    pub(super) fn animal_fall_reset(kind: MobKind, l: &mut LivingBase, in_love: &mut i32, fast_cooldown: &mut i32, m: &mut MobBase) {
+        if std::mem::take(&mut l.animal_fall_hit)
+            && matches!(kind, MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot)
+        {
+            *fast_cooldown = 60;
+            m.walk_target = None;
+            *in_love = 0;
+        }
+    }
+
     /// `LivingEntity.takeFallDamage(distance)`: no rider, no jump boost; `ceil(distance - 3)` damage of source FALL
     /// (bypasses armor); the fall sound before, the landing block's step sound after.
     pub(super) fn living_take_fall_damage(&mut self, e: &mut EntityBase, l: &mut LivingBase, distance: f32) {
@@ -795,6 +808,8 @@ impl World {
                 self.living_sound(e, if d > 4 { "damage.fallbig" } else { "damage.fallsmall" }, 1.0f32, 1.0f32);
             }
             l.damage_flags = crate::entity::DamageFlags::FALL;
+            // AnimalEntity.takeDamage: an invulnerable entity returns before its reset
+            l.animal_fall_hit = !e.invulnerable;
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
             // the landing block's step sound (half volume, 0.75 pitch)
             let id = self.get_block(floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
@@ -2583,6 +2598,7 @@ impl World {
             l.view_attack_target = mob.attack_target;
             l.view_walk_target = mob.walk_target;
         });
+        Self::animal_fall_reset(kind, living, in_love, fast_movement_cooldown, mob);
         if kind == MobKind::Wither {
             // WitherEntity.mobTick after super.mobTick
             self.wither_mob_tick_post(c);
