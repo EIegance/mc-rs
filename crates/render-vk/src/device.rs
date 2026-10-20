@@ -420,13 +420,28 @@ impl Device {
         name: &str,
         mips: u32,
     ) -> Result<Target, VkError> {
+        self.create_target_ms(extent, format, usage, aspect, name, mips, vk::SampleCountFlags::TYPE_1)
+    }
+
+    /// [`Device::create_target_mips`] with `samples` samples per texel (F2: the multisampled world targets).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_target_ms(
+        &self,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+        name: &str,
+        mips: u32,
+        samples: vk::SampleCountFlags,
+    ) -> Result<Target, VkError> {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
             .extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 })
             .mip_levels(mips.max(1))
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)

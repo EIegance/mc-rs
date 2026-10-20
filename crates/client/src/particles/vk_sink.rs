@@ -338,7 +338,7 @@ impl ParticleSink for NativeParticleSink {
             current_light: current_light(),
         };
         let (shared, batch) = (&self.shared, &self.batch);
-        let r = render_vk::emu::native_pass(|nf| shared.lock().unwrap_or_else(|e| e.into_inner()).pass.record(nf.cmd, nf.target.slot, nf.target.extent, &state, batch));
+        let r = render_vk::emu::native_pass(|nf| shared.lock().unwrap_or_else(|e| e.into_inner()).pass.record_samples(nf.cmd, nf.target.slot, nf.target.extent, nf.target.samples, &state, batch));
         if let Some(Err(e)) = r {
             if !self.failed {
                 eprintln!("[client] the particle pass failed: {e}");

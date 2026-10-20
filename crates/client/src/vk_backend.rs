@@ -91,6 +91,16 @@ mod real {
         }
     }
 
+    /// The world of the frame starts (F2): its draws go into the anti-aliasing targets (nothing while the mode is off or the GL renderer runs).
+    pub fn world_begin() {
+        render_vk::emu::world_begin();
+    }
+
+    /// The world of the frame is drawn (F2): it is resolved / filtered into the frame, the GUI follows on top.
+    pub fn world_done() {
+        render_vk::emu::world_done();
+    }
+
     /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
@@ -166,6 +176,15 @@ mod real {
         }
         // the native paths (VK7b): their sinks draw inside the emulator's frame; the renderer's world pass only brackets the terrain's frames
         let paths = crate::gfx_options::get();
+        // `antialiasing` (F2): multisampled world targets or the FXAA intermediate image; off makes nothing
+        if paths.aa.is_on() {
+            match renderer.set_aa(paths.aa.mode()) {
+                Ok(got) if got.key() == paths.aa.key() => eprintln!("[client] anti-aliasing: {}", got.key()),
+                Ok(render_vk::post::AaMode::Off) => eprintln!("[client] anti-aliasing: {} is not possible on this device, using off", paths.aa.key()),
+                Ok(got) => eprintln!("[client] anti-aliasing: {} asked for, the device gives {}", paths.aa.key(), got.key()),
+                Err(e) => return Err(format!("anti-aliasing {}: {e}", paths.aa.key())),
+            }
+        }
         // `vk_tier` (M0): the emulator made at `register` below reads it (`MC_VK_TIER`, the bench tools' variable, wins)
         render_vk::caps::set_tier_request(match paths.vk_tier {
             crate::gfx_options::VkTier::Auto => render_vk::TierRequest::Auto,
@@ -291,7 +310,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, world_begin, world_done, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -309,6 +328,12 @@ mod none {
     ) -> Result<VkState, String> {
         Err("this build has no Vulkan renderer (cargo feature vulkan)".to_string())
     }
+
+    /// No Vulkan in this build: no anti-aliasing.
+    pub fn world_begin() {}
+
+    /// No Vulkan in this build: no anti-aliasing.
+    pub fn world_done() {}
 
     /// No Vulkan in this build: no custom fog curve.
     pub fn fog_curve_active() -> bool {
@@ -360,7 +385,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, world_begin, world_done, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

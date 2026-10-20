@@ -19,6 +19,7 @@ pub mod gl_stub;
 pub mod headless;
 pub mod instance;
 pub mod particles;
+pub mod post;
 pub mod present;
 pub mod shaders;
 pub mod terrain;

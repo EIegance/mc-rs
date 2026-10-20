@@ -144,8 +144,11 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 }
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
-/// [`MAX_BIG_TILES`] vec4).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
+/// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4).
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_AA + 16;
+/// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
+/// alpha-to-coverage instead of discarding (`uniform_bytes` leaves it 0: the alpha test discards, as always).
+pub const UNIFORM_OFF_AA: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
 /// Where the fog curve's points start in the block.
 pub const UNIFORM_OFF_CURVE: usize = 192;
 /// Where the rectangles of the sprites bigger than the atlas' tile start: `(x, y, edge, 0)` each, in texels; an edge of 0 is an unused entry.
@@ -166,6 +169,11 @@ pub fn set_mip_lanes(block: &mut [u8], tiles: &AtlasTiles, levels: u32) {
             block[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
+}
+
+/// Turns on the alpha-to-coverage output of a pass block made by [`uniform_bytes`] (F2): for the opaque / cut-out layer drawn into a multisampled world.
+pub fn set_a2c(block: &mut [u8]) {
+    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&1.0f32.to_le_bytes());
 }
 
 /// How the atlas is cut into tiles, for the shader that keeps a minified lookup inside its tile (F5). The default clamps nothing.
@@ -400,7 +408,13 @@ mod tests {
         let big = |i: usize| [f(UNIFORM_OFF_BIG + i * 16), f(UNIFORM_OFF_BIG + i * 16 + 4), f(UNIFORM_OFF_BIG + i * 16 + 8)];
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448);
+        assert_eq!(UNIFORM_OFF_AA, 448);
+        assert_eq!(UNIFORM_SIZE, 464);
+        // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
+        assert_eq!(f(UNIFORM_OFF_AA), 0.0);
+        set_a2c(&mut b);
+        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), 1.0);
+        assert!(b[UNIFORM_OFF_AA + 4..].iter().all(|v| *v == 0));
     }
 
     #[test]

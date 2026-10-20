@@ -67,6 +67,7 @@ const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const ANTIALIASING: &[(&str, &str)] = &crate::aa_options::CHOICES;
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
@@ -77,7 +78,9 @@ pub const RENDERER: &[Row] = &[
     row("particle_path", "Particles", Control::Choice(NATIVE_EMULATED), true, true, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same."),
     row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, true, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
     row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
+    row("antialiasing", "Anti-Aliasing", Control::Choice(ANTIALIASING), true, true, "Smooths the jagged edges of the world (the menus and the HUD stay exactly as they are). MSAA 2x/4x/8x draws the world with several samples per pixel, also the edges of leaves, grass and panes, and costs frame time and video memory (the graphics card's limit lowers the count). FXAA filters the finished picture: cheap, a little soft. Off is the original's look."),
 ];
+
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
 pub const PERFORMANCE: &[Row] = &[

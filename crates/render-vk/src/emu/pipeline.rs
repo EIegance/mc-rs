@@ -44,6 +44,8 @@ pub struct PipelineKey {
     /// With `instanced`: the texture of a part is an index in the instance into the bindless arrays of set 4 (N1c, modern tier): the entry points
     /// `vs_inst_b` / `fs_inst_b` of the `emu_bindless` module.
     pub bindless: bool,
+    /// The sample count of the attachments the pipeline draws into (F2: 1 outside a multisampled world).
+    pub samples: u8,
 }
 
 impl PipelineKey {
@@ -55,10 +57,16 @@ impl PipelineKey {
     /// The key for a blend function and colour write mask (neither is part of it with dynamic blend state).
     pub fn for_parts(color_format: vk::Format, blend: BlendKey, write_mask: u8, dynamic_blend: bool) -> PipelineKey {
         if dynamic_blend {
-            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false, bindless: false };
+            return PipelineKey { color_format: color_format.as_raw(), blend: BlendKey { enabled: false, src: 0, dst: 0 }, write_mask: 0xF, instanced: false, bindless: false, samples: 1 };
         }
         let blend = if blend.enabled { blend } else { BlendKey { enabled: false, src: 0, dst: 0 } };
-        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false, bindless: false }
+        PipelineKey { color_format: color_format.as_raw(), blend, write_mask, instanced: false, bindless: false, samples: 1 }
+    }
+
+    /// The same key for attachments of `samples` samples.
+    pub fn with_samples(mut self, samples: u8) -> PipelineKey {
+        self.samples = samples.max(1);
+        self
     }
 
     /// The same key for the instanced vertex stage.
@@ -354,7 +362,7 @@ pub fn create_pipeline(
         // (the bias is dynamic; zero values are no offset)
         .depth_bias_enable(true)
         .line_width(1.0);
-    let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(crate::post::sample_flags(key.samples));
     let depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
     let (sf, df) = (
         blend_factor(key.blend.src).unwrap_or(vk::BlendFactor::ONE),

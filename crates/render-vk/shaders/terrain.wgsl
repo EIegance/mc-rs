@@ -31,6 +31,8 @@ struct Pass {
     curve: array<vec4<f32>, 8>,
     // the atlas' sprites bigger than its tile: x, y, edge in texels (edge 0 = unused), see atlas_color
     big: array<vec4<f32>, 8>,
+    // x = 1: the pass draws into multisampled targets and its fragments output alpha-to-coverage instead of discarding (F2, MSAA)
+    aa: vec4<f32>,
 }
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -104,13 +106,11 @@ fn fog_curve_amount(x: f32) -> f32 {
 // enough that the filter's footprint at the level in use (a texel of level l is 2^l atlas texels) never reads the neighbouring tile: at the
 // tile's edge the colour is the edge texel's own, as if the tile were padded by replication. The tiles are a grid of `misc.z` texels from the
 // atlas' origin, except the few bigger sprites the uniform lists. The gradients are those of the unclamped uv.
-fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
+fn atlas_color_g(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
     let levels = pass_u.misc.w;
     if levels < 0.5 {
         return textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
     }
-    let gx = dpdx(uv);
-    let gy = dpdy(uv);
     var at = uv;
     let tile = pass_u.misc.z;
     if tile > 0.5 {
@@ -135,11 +135,44 @@ fn atlas_color(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv);
+    // (the gradients are taken here, where every fragment of the quad is still running: the lookups below may be in a branch)
+    let gx = dpdx(f.uv);
+    let gy = dpdy(f.uv);
+    let t = atlas_color_g(f.uv, gx, gy);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     var c = t * f.color * lm;
-    if (c.a <= pass_u.misc.x) {
+    if pass_u.aa.x > 0.5 {
+        let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
+        // Alpha-to-coverage (F2): the alpha test is run at four places inside the pixel (a rotated grid) and the share that passes is the
+        // fragment's alpha, which the multisampled target turns into a share of its samples. A cut-out's texel edges (leaves, grass, panes)
+        // so get the soft edge a polygon edge gets; a quad whose alpha is 1 all over (most terrain) skips the extra lookups. The colour is
+        // the pixel centre's where that passes, else that of the first tap that does, so the colour of a transparent texel never shows.
+        let ref_a = pass_u.misc.x;
+        var cov = 1.0;
+        var pick = c;
+        if !(c.a > 0.999 && flat_alpha < 0.001) {
+            var offs = array<vec2<f32>, 4>(vec2<f32>(-0.375, -0.125), vec2<f32>(0.125, -0.375), vec2<f32>(0.375, 0.125), vec2<f32>(-0.125, 0.375));
+            var passed = c.a > ref_a;
+            var count = 0.0;
+            for (var i = 0u; i < 4u; i = i + 1u) {
+                let o = offs[i];
+                let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy) * f.color * lm;
+                if ti.a > ref_a {
+                    count = count + 1.0;
+                    if !passed {
+                        pick = ti;
+                        passed = true;
+                    }
+                }
+            }
+            cov = count * 0.25;
+        }
+        if cov <= 0.0 {
+            discard;
+        }
+        c = vec4<f32>(pick.rgb, cov);
+    } else if (c.a <= pass_u.misc.x) {
         discard;
     }
     let mode = pass_u.fog.w;

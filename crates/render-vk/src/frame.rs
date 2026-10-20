@@ -23,6 +23,7 @@ use crate::device::{Device, Target};
 use crate::error::{VkCtx, VkError};
 use crate::headless::Frame;
 use crate::instance::Instance;
+use crate::post::{self, AaCtx, AaMode, AaTargets};
 use crate::present::{self, PresentWant};
 
 /// The depth format of every pass (reverse-Z, cleared to 0: `docs/CLIENT_PERF_VULKAN.md` D3).
@@ -61,6 +62,17 @@ pub struct PassTarget {
     pub color_format: vk::Format,
     /// The frame slot (0..frames in flight): per-frame resources are kept per slot.
     pub slot: usize,
+    /// The sample count of the attachments this pass draws into (F2; `TYPE_1` outside a multisampled world). The pass' pipelines are made for it.
+    pub samples: vk::SampleCountFlags,
+    /// The pass draws the world into multisampled targets: its cut-out fragments should output alpha-to-coverage (F2).
+    pub a2c: bool,
+}
+
+impl PassTarget {
+    /// A single-sample target (the frame loop without anti-aliasing).
+    pub fn plain(extent: vk::Extent2D, color_format: vk::Format, slot: usize) -> PassTarget {
+        PassTarget { extent, color_format, slot, samples: vk::SampleCountFlags::TYPE_1, a2c: false }
+    }
 }
 
 /// Native drawing in the frame's rendering scope (VK9: the terrain), before the GL emulator exists. The renderer calls it from the thread
@@ -108,6 +120,8 @@ pub struct FrameCtx {
     /// The slot's colour / depth images (`COLOR_ATTACHMENT_OPTIMAL` / `DEPTH_ATTACHMENT_OPTIMAL` while the client records).
     pub color_image: vk::Image,
     pub depth_image: vk::Image,
+    /// The anti-aliasing targets (F2; `AaKind::Off` unless `Renderer::set_aa` chose a mode).
+    pub aa: AaCtx,
 }
 
 /// Records into the frame of a [`Renderer`] (the GL emulator). All three calls come from the thread that drives the renderer.
@@ -207,6 +221,9 @@ pub struct Renderer {
     world_pass: Option<Arc<dyn WorldPass>>,
     /// Clears to this colour whatever the GL stub's `glClearColor` says (`MC_VK_CLEAR`: tests that tell the drawn pixels from the clear).
     clear_override: Option<[f32; 4]>,
+    /// The anti-aliasing asked for (F2) and the targets it got on this device (`AaMode::Off` for both until `set_aa`).
+    aa_want: AaMode,
+    aa: AaTargets,
 }
 
 impl Renderer {
@@ -285,6 +302,8 @@ impl Renderer {
             serial: 0,
             world_pass: None,
             clear_override: None,
+            aa_want: AaMode::Off,
+            aa: AaTargets::none(),
         }
     }
 
@@ -464,6 +483,7 @@ impl Renderer {
             self.extent = extent;
             self.format = OFFSCREEN_FORMAT;
             self.rebuild_depth()?;
+            self.rebuild_aa()?;
             self.dirty = false;
         }
         Ok(())
@@ -482,6 +502,40 @@ impl Renderer {
             )?;
         }
         Ok(())
+    }
+
+    /// Makes the anti-aliasing targets for the current extent (F2). A request the device cannot do runs without (logged by `set_aa`).
+    fn rebuild_aa(&mut self) -> Result<(), VkError> {
+        let d = self.device.clone();
+        self.aa.destroy(&d);
+        if self.extent.width == 0 || self.extent.height == 0 {
+            return Ok(());
+        }
+        let mode = post::effective(self.aa_want, d.instance().caps());
+        // (a device that cannot make the images after all, say out of memory at a big window: the frames run without anti-aliasing)
+        self.aa = match AaTargets::create(&d, mode, self.extent, self.format) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[render-vk] anti-aliasing {} is not possible at {}x{} ({e}); drawing without it", mode.key(), self.extent.width, self.extent.height);
+                AaTargets::none()
+            }
+        };
+        Ok(())
+    }
+
+    /// Chooses the anti-aliasing of the world (F2): `Off`, `Msaa(n)` (the device's limit clamps `n`) or `Fxaa`. Call before the first frame
+    /// (it waits for the device and makes the targets again). Returns the mode the device gives: `Off` when it cannot multisample.
+    pub fn set_aa(&mut self, mode: AaMode) -> Result<AaMode, VkError> {
+        self.aa_want = mode;
+        let d = self.device.clone();
+        unsafe { d.raw().device_wait_idle() }.ctx("vkDeviceWaitIdle")?;
+        self.rebuild_aa()?;
+        Ok(self.aa.mode())
+    }
+
+    /// The anti-aliasing in use (after the device's limits).
+    pub fn aa_mode(&self) -> AaMode {
+        self.aa.mode()
     }
 
     fn destroy_swapchain_images(&mut self) {
@@ -604,6 +658,7 @@ impl Renderer {
         self.format = format.format;
         self.stats.swapchains += 1;
         self.rebuild_depth()?;
+        self.rebuild_aa()?;
         self.dirty = false;
         Ok(())
     }
@@ -821,7 +876,7 @@ impl Renderer {
                 .depth_attachment(&depth_att);
             d.cmd_begin_rendering(cmd, &rendering);
             if let Some(p) = &self.world_pass {
-                p.record_draws(cmd, &PassTarget { extent, color_format: self.format, slot });
+                p.record_draws(cmd, &PassTarget::plain(extent, self.format, slot));
             }
             d.cmd_end_rendering(cmd);
 
@@ -947,6 +1002,7 @@ impl Renderer {
             depth_view: slot.depth.view,
             color_image,
             depth_image: slot.depth.image,
+            aa: self.aa.ctx(),
         };
         client.begin_frame(&ctx);
         Ok(())
@@ -1240,6 +1296,7 @@ impl Drop for Renderer {
             unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
         }
         d.destroy_target(&mut self.offscreen);
+        self.aa.destroy(&d);
         for slot in &mut self.slots {
             d.destroy_target(&mut slot.depth);
             unsafe {

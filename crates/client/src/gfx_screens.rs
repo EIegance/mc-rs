@@ -84,7 +84,7 @@ impl Page {
     fn navs(self) -> &'static [Nav] {
         match self {
             Page::Hub => &[
-                ("Renderer...", Target::Page(Page::Renderer), "The renderer (OpenGL or Vulkan) and the paths the Vulkan renderer draws with."),
+                ("Renderer...", Target::Page(Page::Renderer), "The renderer (OpenGL or Vulkan), the paths the Vulkan renderer draws with and its anti-aliasing."),
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
                 ("Lighting...", Target::Page(Page::Lighting), "Light recomputed from the blocks for drawing."),

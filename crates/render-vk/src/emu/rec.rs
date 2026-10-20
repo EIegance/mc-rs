@@ -26,6 +26,7 @@ use super::{Inner, PendingUpload};
 use crate::device::Device;
 use crate::error::VkError;
 use crate::frame::FrameCtx;
+use crate::post::AaKind;
 
 /// What is bound on the command buffer right now (a new recording starts with nothing).
 #[derive(Default)]
@@ -45,11 +46,23 @@ pub struct Bound {
     pub(crate) push: Option<[u8; PUSH_SIZE]>,
 }
 
+/// Which part of the picture is being drawn (F2): the world goes into the anti-aliasing targets, the GUI into the frame's own image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Phase {
+    #[default]
+    Gui,
+    World,
+}
+
 /// The frame between `begin_frame` and `end_frame`.
 pub struct FrameState {
     pub ctx: FrameCtx,
     /// A rendering scope is open on `ctx.cmd`.
     pub rendering: bool,
+    /// The world phase of a frame with anti-aliasing (`emu::world_begin` .. `world_done`); `Gui` in every other case.
+    pub phase: Phase,
+    /// The world phase has begun a scope already (the next one keeps what it holds instead of clearing).
+    pub world_started: bool,
     pub bound: Bound,
     /// The uniform block last written to the ring, and where.
     last_ub: Option<[u8; UB_SIZE]>,
@@ -127,21 +140,53 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None }
+        FrameState { ctx, rendering: false, phase: Phase::Gui, world_started: false, bound: Bound::default(), last_ub: None, ub_loc: None }
+    }
+
+    /// The sample count of the attachments a draw goes into now: the multisampled world's, else 1.
+    pub fn samples(&self) -> u8 {
+        if self.phase == Phase::World && self.ctx.aa.kind == AaKind::Msaa { self.ctx.aa.samples } else { 1 }
+    }
+
+    /// The colour image that holds the picture so far: the intermediate image while an FXAA world is drawn, else the frame's own (a
+    /// multisampled world is resolved into it whenever a scope ends).
+    pub fn color_image(&self) -> vk::Image {
+        if self.phase == Phase::World && self.ctx.aa.kind == AaKind::Fxaa { self.ctx.aa.scene.0 } else { self.ctx.color_image }
     }
 
     /// Starts a rendering scope on the colour and depth targets: the first of the frame clears (colour black, depth 0 = far), the later
     /// ones keep what is there.
+    ///
+    /// In the world phase of a frame with anti-aliasing the scope draws into the multisampled targets (resolved into the frame's image when
+    /// it ends) or the intermediate image; the first scope of the phase clears them, the later ones keep what they hold.
     pub fn begin_rendering(&mut self, device: &Device, load: bool) {
+        let world = self.phase == Phase::World;
+        let load = if world { load && self.world_started } else { load };
+        if world {
+            self.world_started = true;
+        }
         let op = if load { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR };
-        let color = [vk::RenderingAttachmentInfo::default()
-            .image_view(self.ctx.color_view)
+        let aa = self.ctx.aa;
+        let (color_view, depth_view, resolve) = match (world, aa.kind) {
+            (true, AaKind::Msaa) => (aa.msaa_color.1, aa.msaa_depth.1, true),
+            (true, AaKind::Fxaa) => (aa.scene.1, self.ctx.depth_view, false),
+            _ => (self.ctx.color_view, self.ctx.depth_view, false),
+        };
+        let mut color_att = vk::RenderingAttachmentInfo::default()
+            .image_view(color_view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(op)
             .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } })];
+            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } });
+        if resolve {
+            color_att = color_att
+                .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                .resolve_image_view(self.ctx.color_view)
+                .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        }
+        let color = [color_att];
         let depth = vk::RenderingAttachmentInfo::default()
-            .image_view(self.ctx.depth_view)
+            .image_view(depth_view)
             .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
             .load_op(op)
             // (kept: a scope that ends for a texture upload or a read-back continues with the depth it had)
@@ -530,7 +575,7 @@ impl Inner {
             prim: e.prim,
             n: e.n,
             src: e.src,
-            key: PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend),
+            key: PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend).with_samples(frame.samples()),
             dynst,
             ub,
             push,
@@ -609,7 +654,7 @@ impl Inner {
         let dev = Arc::clone(&gpu.device);
         frame.end_rendering(&dev);
         prof.totals_mut().pass_breaks += 1;
-        Gpu::record_copy_from_frame(&dev, frame.ctx.cmd, frame.ctx.color_image, ext.height as i32, img, r);
+        Gpu::record_copy_from_frame(&dev, frame.ctx.cmd, frame.color_image(), ext.height as i32, img, r);
     }
 
     /// `glClear`: the colour and depth of the whole target, in the middle of the frame (`vkCmdClearAttachments` inside the scope).

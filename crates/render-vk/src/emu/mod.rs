@@ -44,16 +44,19 @@ pub use api::register;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use ash::vk;
+
 use crate::caps::{Tier, TierRequest};
 use crate::error::VkError;
 use crate::frame::{FrameClient, FrameCtx, PassTarget, Renderer};
+use crate::post::AaKind;
 
 use self::draw::Immediate;
 use self::gpu::Gpu;
 use self::list::{Compiling, DisplayList};
 use self::pipeline::FxMap;
 use self::profile::Profile;
-use self::rec::FrameState;
+use self::rec::{FrameState, Phase};
 use self::state::GlState;
 
 /// What the profile report quotes besides the per-tag counters.
@@ -158,6 +161,8 @@ pub struct Inner {
     pub epoch: u64,
     /// The native entity path (N1).
     pub ent: crate::entities::EntityState,
+    /// The FXAA pass (F2), made when the first FXAA world ends.
+    pub fxaa: Option<crate::post::fxaa::Fxaa>,
 }
 
 impl Inner {
@@ -179,6 +184,7 @@ impl Inner {
             comp: None,
             epoch: 0,
             ent: crate::entities::EntityState::new(),
+            fxaa: None,
         }
     }
 
@@ -222,7 +228,136 @@ impl Inner {
         self.st.viewport.get_or_insert([0, 0, ctx.extent.width as i32, ctx.extent.height as i32]);
     }
 
+    /// The world of the frame starts (F2): from here to [`Inner::world_done`] the draws go into the anti-aliasing targets. Nothing happens
+    /// without anti-aliasing, in a frame with no device, or when the world began already.
+    fn world_begin(&mut self) {
+        self.flush_entities();
+        let Inner { gpu, frame, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
+        if frame.ctx.aa.kind == AaKind::Off || frame.phase == Phase::World {
+            return;
+        }
+        let dev = Arc::clone(&gpu.device);
+        // (the colour clear the frame began with stays in the frame's own image; the world starts from the targets' own clear)
+        frame.end_rendering(&dev);
+        let aa = frame.ctx.aa;
+        let cmd = frame.ctx.cmd;
+        let colour = |image: vk::Image, src: vk::AccessFlags| {
+            vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .src_access_mask(src)
+                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))
+        };
+        // SAFETY: `cmd` is recording outside a rendering scope; the images are the frame's anti-aliasing targets
+        unsafe {
+            match aa.kind {
+                AaKind::Msaa => {
+                    // (the targets are shared by the frames in flight: this barrier orders the last frame's resolve and depth writes before this clear)
+                    let depth = vk::ImageMemoryBarrier::default()
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                        .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                        .dst_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(aa.msaa_depth.0)
+                        .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::DEPTH).level_count(1).layer_count(1));
+                    dev.raw().cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[depth],
+                    );
+                    dev.raw().cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[colour(aa.msaa_color.0, vk::AccessFlags::COLOR_ATTACHMENT_WRITE)],
+                    );
+                }
+                AaKind::Fxaa => {
+                    dev.raw().cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[colour(aa.scene.0, vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::SHADER_READ | vk::AccessFlags::TRANSFER_READ)],
+                    );
+                }
+                AaKind::Off => {}
+            }
+        }
+        frame.phase = Phase::World;
+        frame.world_started = false;
+        frame.reset_bound();
+    }
+
+    /// The world of the frame is drawn (F2): a multisampled world is resolved into the frame's image, an FXAA world is filtered into it; the
+    /// GUI that follows draws into the frame's image as it always did. Nothing happens outside a world phase.
+    fn world_done(&mut self) {
+        self.flush_entities();
+        let Inner { gpu, frame, fxaa, unsup, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
+        if frame.phase != Phase::World {
+            return;
+        }
+        let dev = Arc::clone(&gpu.device);
+        // (ending the scope resolves a multisampled world)
+        frame.end_rendering(&dev);
+        frame.phase = Phase::Gui;
+        let aa = frame.ctx.aa;
+        let cmd = frame.ctx.cmd;
+        if aa.kind == AaKind::Msaa && frame.world_started {
+            // the resolve wrote the frame's image; the GUI's scope loads it
+            let after = vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+            // SAFETY: `cmd` is recording outside a rendering scope
+            unsafe {
+                dev.raw().cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::DependencyFlags::empty(),
+                    &[after],
+                    &[],
+                    &[],
+                );
+            }
+        }
+        if aa.kind == AaKind::Fxaa && frame.world_started {
+            let made = match fxaa {
+                Some(f) => Ok(f),
+                None => crate::post::fxaa::Fxaa::new(&dev).map(|f| fxaa.insert(f)),
+            };
+            match made {
+                Ok(f) => {
+                    if let Err(e) = f.record(cmd, frame.ctx.color_format, frame.ctx.color_view, aa.scene, frame.ctx.extent) {
+                        unsup.error("the FXAA pass", &e);
+                    }
+                }
+                Err(e) => unsup.error("the FXAA pass", &e),
+            }
+        }
+        frame.reset_bound();
+    }
+
     fn end_frame(&mut self) {
+        // (a world that was not closed is closed here: the picture must reach the frame's image)
+        self.world_done();
         self.flush_entities();
         if let (Some(mut f), Some(gpu)) = (self.frame.take(), self.gpu.as_ref()) {
             f.end_rendering(&gpu.device);
@@ -260,6 +395,9 @@ impl Inner {
             );
         }
         self.ent.drop_batch();
+        if let Some(mut f) = self.fxaa.take() {
+            f.destroy();
+        }
         self.frame = None;
         self.pending.clear();
         self.comp = None;
@@ -312,6 +450,20 @@ pub fn active() -> Option<Arc<Emu>> {
 pub fn native_pass<R>(f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
     let emu = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     emu.native_pass(f)
+}
+
+/// [`Emu::world_begin`] on the registered emulator (nothing without one).
+pub fn world_begin() {
+    if let Some(emu) = active() {
+        emu.world_begin();
+    }
+}
+
+/// [`Emu::world_done`] on the registered emulator (nothing without one).
+pub fn world_done() {
+    if let Some(emu) = active() {
+        emu.world_done();
+    }
 }
 
 /// What can be chosen when the emulator is made (tests choose; the client reads the environment).
@@ -423,7 +575,13 @@ impl Emu {
         let nf = NativeFrame {
             cmd: ctx.cmd,
             upload_cmd: ctx.upload_cmd,
-            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot },
+            target: PassTarget {
+                extent: ctx.extent,
+                color_format: ctx.color_format,
+                slot: ctx.slot,
+                samples: crate::post::sample_flags(frame.samples()),
+                a2c: frame.samples() > 1,
+            },
             serial: ctx.serial,
             _marker: std::marker::PhantomData,
         };
@@ -437,6 +595,16 @@ impl Emu {
             t.native_ns += t0.elapsed().as_nanos() as u64;
         }
         Some(r)
+    }
+
+    /// The world of the frame starts (F2): its draws go into the anti-aliasing targets until [`Emu::world_done`]. A no-op while the mode is off.
+    pub fn world_begin(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).world_begin();
+    }
+
+    /// The world of the frame is drawn (F2): it is resolved / filtered into the frame's image and the GUI draws on top of it.
+    pub fn world_done(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).world_done();
     }
 
     /// Whether the modern tier is in use: the native entity batches take their textures from the bindless tables (N1c).

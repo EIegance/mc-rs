@@ -25,6 +25,7 @@ mod fog_curve_edit;
 mod fog_curve_screen;
 mod fog_options;
 mod mip_options;
+mod aa_options;
 mod rod_fix;
 mod gpu_timer;
 mod bg_fps;
@@ -2009,7 +2010,10 @@ impl App {
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
+            // (the anti-aliasing of the Vulkan renderer (F2) covers the world only: the GUI below is drawn after the world is resolved / filtered)
+            vk_backend::world_begin();
             frame_log::span("world", || g.render_world(ctx, partial));
+            vk_backend::world_done();
         }
         unsafe {
             gl::Viewport(0, 0, dw, dh);

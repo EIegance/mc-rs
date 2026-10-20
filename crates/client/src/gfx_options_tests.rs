@@ -34,6 +34,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
     assert_eq!((o.mip.levels, o.mip.anisotropic, o.mip.effective_anisotropy()), (3, 8, 8));
+    assert_eq!(o.aa, crate::aa_options::AaOption::Msaa4);
 }
 
 #[test]
@@ -197,9 +198,10 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     now.limiter_point = LimiterPoint::BeforeInput;
     now.mip.levels = 2;
     now.mip.anisotropic = 16;
+    now.aa = crate::aa_options::AaOption::Fxaa;
     assert_eq!(
         restart_keys(&start, &now),
-        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic"]
+        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic", "antialiasing"]
     );
     // what applies at once asks for nothing
     let mut live = start.clone();

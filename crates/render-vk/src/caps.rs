@@ -130,6 +130,8 @@ pub struct Limits {
     /// `VkSubgroupFeatureFlags` bits.
     pub subgroup_operations: u32,
     pub non_coherent_atom_size: u64,
+    /// `VkSampleCountFlags` bits a colour AND a depth attachment can both have (`framebufferColorSampleCounts & framebufferDepthSampleCounts`, F2).
+    pub framebuffer_sample_counts: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -579,6 +581,7 @@ impl Caps {
                 subgroup_size: if v11 { subgroup.subgroup_size } else { 0 },
                 subgroup_operations: if v11 { subgroup.supported_operations.as_raw() } else { 0 },
                 non_coherent_atom_size: l.non_coherent_atom_size,
+                framebuffer_sample_counts: (l.framebuffer_color_sample_counts & l.framebuffer_depth_sample_counts).as_raw(),
             },
             formats: Formats {
                 d32_sfloat_depth: depth_fmt

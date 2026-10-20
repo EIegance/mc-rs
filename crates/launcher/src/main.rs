@@ -528,6 +528,20 @@ impl eframe::App for App {
                     ui.checkbox(&mut d.name_tags, "Name tags").on_hover_text("Off: the names over players and named mobs are not drawn (name_tags=on|off). Takes effect at the next start.");
                     ui.checkbox(&mut d.beacon_beam, "Beacon beam").on_hover_text("Off: the beam over an active beacon is not drawn (beacon_beam=on|off). Takes effect at the next start.");
                     ui.checkbox(&mut d.fps_overlay, "FPS counter").on_hover_text("Not vanilla: a small frames-per-second counter at the top left of the screen, in the game's own font; off by default (fps_overlay=on|off). Takes effect at the next start.");
+                    let a = &mut self.settings.graphics.aa;
+                    ui.horizontal(|ui| {
+                        ui.label("Anti-aliasing (Vulkan)");
+                        let label = game::ANTIALIASING_CHOICES.iter().find(|(k, _)| *k == a.mode).map_or(game::ANTIALIASING_CHOICES[0].1, |(_, l)| *l);
+                        egui::ComboBox::from_id_salt("antialiasing")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (key, label) in game::ANTIALIASING_CHOICES {
+                                    ui.selectable_value(&mut a.mode, key.to_string(), label);
+                                }
+                            })
+                            .response
+                            .on_hover_text("Not vanilla (the original has none): smooths the jagged edges of the world, never the menus and the HUD. MSAA draws the world with 2, 4 or 8 samples per pixel (the graphics card's limit lowers the count; leaves, grass and glass panes get soft edges too) and costs frame time and video memory; FXAA filters the finished picture, cheap and a little soft. antialiasing in rust-graphics.txt. The OpenGL renderer ignores it. Takes effect at the next start.");
+                    });
                     let m = &mut self.settings.graphics.mip;
                     ui.horizontal(|ui| {
                         ui.label("Mipmaps (Vulkan)");

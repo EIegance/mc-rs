@@ -324,7 +324,8 @@ struct Inner {
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
     log: bool,
-    pipelines: HashMap<(u8, vk::Format), vk::Pipeline>,
+    /// By (variant, colour format, sample count, alpha-to-coverage).
+    pipelines: HashMap<(u8, vk::Format, u32, bool), vk::Pipeline>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
@@ -1413,8 +1414,13 @@ impl Inner {
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
 
-    fn pipeline(&mut self, variant: u8, format: vk::Format) -> Result<vk::Pipeline, VkError> {
-        if let Some(p) = self.pipelines.get(&(variant, format)) {
+    /// The pipeline of a pass variant for `target`'s format and sample count; the opaque / cut-out variant of a multisampled world outputs
+    /// alpha-to-coverage (F2).
+    fn pipeline(&mut self, variant: u8, target: &PassTarget) -> Result<vk::Pipeline, VkError> {
+        let format = target.color_format;
+        let a2c = variant == 0 && target.a2c;
+        let key = (variant, format, target.samples.as_raw(), a2c);
+        if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
@@ -1432,7 +1438,7 @@ impl Inner {
             .cull_mode(if variant == 0 { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(target.samples).alpha_to_coverage_enable(a2c);
         // `glDepthFunc(GL_LEQUAL)` with reverse-Z: nearer is larger
         let depth = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let blend_att = [vk::PipelineColorBlendAttachmentState::default()
@@ -1462,7 +1468,7 @@ impl Inner {
             .dynamic_state(&dynamic)
             .layout(self.pipeline_layout)];
         let p = unsafe { self.dev.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
-        self.pipelines.insert((variant, format), p);
+        self.pipelines.insert(key, p);
         Ok(p)
     }
 
@@ -1611,6 +1617,9 @@ impl Inner {
                 let at = i * UNIFORM_STRIDE as usize;
                 let mut block = pass::uniform_bytes(&p.params);
                 pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
+                if target.a2c && variant(p.params.layer, p.params.depth_only) == 0 {
+                    pass::set_a2c(&mut block);
+                }
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
@@ -1635,7 +1644,7 @@ impl Inner {
         let mut total = DrawStats::default();
         for i in from..self.passes.len() {
             let (layer, depth_only) = (self.passes[i].params.layer, self.passes[i].params.depth_only);
-            let pipeline = self.pipeline(variant(layer, depth_only), target.color_format)?;
+            let pipeline = self.pipeline(variant(layer, depth_only), target)?;
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 d.cmd_set_viewport(cmd, 0, &[viewport]);

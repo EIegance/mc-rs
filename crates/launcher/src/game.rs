@@ -266,6 +266,7 @@ impl Layout {
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
                 .chain(MipSettings::default().entries().iter().map(|(key, _)| *key))
+                .chain(AaSettings::default().entries().iter().map(|(key, _)| *key))
             {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
@@ -544,6 +545,33 @@ pub struct GraphicsSettings {
     pub fog: FogSettings,
     /// Mipmaps and anisotropic filtering of the Vulkan terrain (F5, not vanilla; both off by default).
     pub mip: MipSettings,
+    /// Anti-aliasing of the Vulkan renderer's world (F2, not vanilla; off by default).
+    pub aa: AaSettings,
+}
+
+/// The `antialiasing` choices: the file's value and the launcher's label. The first is the default (off: the original has none).
+pub const ANTIALIASING_CHOICES: [(&str, &str); 5] = [("off", "Off (vanilla)"), ("msaa2", "MSAA 2x"), ("msaa4", "MSAA 4x"), ("msaa8", "MSAA 8x"), ("fxaa", "FXAA")];
+
+/// The `antialiasing` key of the Rust client's Vulkan renderer (F2). Nested in [`GraphicsSettings`] with a serde default.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AaSettings {
+    /// `antialiasing`: one of [`ANTIALIASING_CHOICES`]; anything else is written as `off`.
+    pub mode: String,
+}
+
+impl Default for AaSettings {
+    fn default() -> Self {
+        Self { mode: ANTIALIASING_CHOICES[0].0.to_string() }
+    }
+}
+
+impl AaSettings {
+    /// The `key=value` pair of the key.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let mode = ANTIALIASING_CHOICES.iter().find(|(k, _)| *k == self.mode).unwrap_or(&ANTIALIASING_CHOICES[0]).0;
+        vec![("antialiasing", mode.to_string())]
+    }
 }
 
 /// The `mipmap_levels` choices: the file's value and the launcher's label. The first is the default (off: vanilla has no mipmaps).
@@ -868,6 +896,7 @@ impl Default for GraphicsSettings {
             details: DetailSettings::default(),
             fog: FogSettings::default(),
             mip: MipSettings::default(),
+            aa: AaSettings::default(),
         }
     }
 }
@@ -902,6 +931,7 @@ impl GraphicsSettings {
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v.extend(self.mip.entries());
+        v.extend(self.aa.entries());
         v
     }
 
@@ -999,6 +1029,9 @@ impl GraphicsSettings {
         }
         if let Some(a) = get("anisotropic").map(|v| v.to_ascii_lowercase()).map(|v| v.trim_end_matches('x').to_string()).and_then(|v| ANISOTROPIC_CHOICES.iter().find(|(k, _)| *k == v)) {
             g.mip.anisotropic = a.0.to_string();
+        }
+        if let Some(a) = get("antialiasing").map(|v| v.to_ascii_lowercase()).and_then(|v| ANTIALIASING_CHOICES.iter().find(|(k, _)| *k == v)) {
+            g.aa.mode = a.0.to_string();
         }
         g
     }
@@ -1407,7 +1440,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\nantialiasing=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1465,7 +1498,7 @@ mod tests {
             for (aniso, _) in ANISOTROPIC_CHOICES {
                 let g = GraphicsSettings { mip: MipSettings { levels: levels.into(), anisotropic: aniso.into() }, ..GraphicsSettings::default() };
                 let text = g.file_text();
-                assert!(text.ends_with(&format!("mipmap_levels={levels}\nanisotropic={aniso}\n")), "{text}");
+                assert!(text.contains(&format!("mipmap_levels={levels}\nanisotropic={aniso}\n")), "{text}");
                 assert_eq!(GraphicsSettings::from_file_text(&text).mip, g.mip);
             }
         }
@@ -1476,6 +1509,28 @@ mod tests {
         let odd = MipSettings { levels: "9".into(), anisotropic: "3".into() };
         assert_eq!(odd.entries(), d.entries());
         assert_eq!(GraphicsSettings::from_file_text("mipmap_levels=9\nanisotropic=3\n").mip, d);
+    }
+
+    #[test]
+    fn the_antialiasing_key_is_off_by_default_and_round_trips_through_the_file() {
+        let d = AaSettings::default();
+        assert_eq!(d.entries(), vec![("antialiasing", "off".to_string())]);
+        // a launcher.json from before the key has it off; a partial one keeps what it says
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.aa, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"aa":{"mode":"fxaa"}}}"#).unwrap();
+        assert_eq!(part.graphics.aa.mode, "fxaa");
+        for (mode, _) in ANTIALIASING_CHOICES {
+            let g = GraphicsSettings { aa: AaSettings { mode: mode.into() }, ..GraphicsSettings::default() };
+            let text = g.file_text();
+            assert!(text.ends_with(&format!("antialiasing={mode}\n")), "{text}");
+            assert_eq!(GraphicsSettings::from_file_text(&text).aa, g.aa);
+        }
+        // the file's capitals are fine; an unknown choice is written as the default
+        assert_eq!(GraphicsSettings::from_file_text("antialiasing=MSAA4\n").aa.mode, "msaa4");
+        assert_eq!(AaSettings { mode: "msaa16".into() }.entries(), d.entries());
+        assert_eq!(GraphicsSettings::from_file_text("antialiasing=smaa\n").aa, d);
+        assert_eq!(ANTIALIASING_CHOICES[0].0, "off", "the first choice is the default");
     }
 
     #[test]
@@ -1565,7 +1620,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len() + AaSettings::default().entries().len());
     }
 
     #[test]
