@@ -417,6 +417,8 @@ fn msaa_gives_the_texel_edge_of_a_cutout_a_soft_pixel_and_without_it_the_edge_is
     let hard = middle_row(&cutout_frame(&off, -0.03));
     assert!(hard.iter().all(|r| *r == 0 || *r == 255), "alpha test: all or nothing: {hard:?}");
     assert!(hard.contains(&255) && hard.contains(&0), "the boundary is in view: {hard:?}");
+    // the boundary is 0.34 of a pixel right of the middle: pixel 63 is red, pixel 64 (whose centre is past it) is not
+    assert_eq!((hard[63 - 50], hard[64 - 50]), (255, 0), "{hard:?}");
     off.finish();
 
     let Some(rig) = Rig::new(AaMode::Msaa(4)) else { return };
@@ -570,4 +572,106 @@ fn the_targets_are_made_again_when_the_size_changes() {
         rig.end();
         rig.finish();
     }
+}
+
+#[test]
+fn a_world_that_draws_without_clearing_starts_from_the_clear_colour() {
+    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+        let Some(rig) = Rig::new(mode) else { return };
+        rig.begin();
+        rig.setup_2d();
+        rig.emu.world_begin();
+        rig.color([1.0, 0.0, 0.0]);
+        rig.triangle([4.0, 4.0], [58.0, 10.0], [20.0, 90.0]);
+        rig.emu.world_done();
+        let p = rig.read();
+        assert_eq!(px(&p, 27, 60)[..3], [255, 0, 0], "{mode:?}");
+        // (the world's targets start black and opaque, whatever the frame held)
+        assert_eq!(px(&p, 100, 20), [0, 0, 0, 255], "{mode:?}");
+        rig.end();
+        rig.finish();
+    }
+}
+
+#[test]
+fn an_empty_world_keeps_what_the_frame_had() {
+    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+        let Some(rig) = Rig::new(mode) else { return };
+        rig.begin();
+        rig.setup_2d();
+        unsafe {
+            rig.emu.ClearColor(0.0, 0.5, 0.0, 1.0);
+            rig.emu.Clear(gl::COLOR_BUFFER_BIT);
+        }
+        rig.emu.world_begin();
+        rig.emu.world_done();
+        let p = rig.read();
+        let g = px(&p, 100, 20)[1];
+        assert!((126..=129).contains(&g), "{mode:?}: the frame's own clear is still there: {g}");
+        rig.end();
+        rig.finish();
+    }
+}
+
+#[test]
+fn what_a_world_drew_before_a_second_world_begin_stays() {
+    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+        let Some(rig) = Rig::new(mode) else { return };
+        rig.begin();
+        rig.setup_2d();
+        rig.emu.world_begin();
+        rig.setup_2d();
+        rig.color([1.0, 0.0, 0.0]);
+        rig.triangle([4.0, 4.0], [58.0, 10.0], [20.0, 90.0]);
+        rig.emu.world_begin();
+        rig.color([0.0, 1.0, 0.0]);
+        rig.triangle([68.0, 4.0], [122.0, 10.0], [84.0, 90.0]);
+        rig.emu.world_done();
+        let p = rig.read();
+        assert_eq!(px(&p, 27, 60)[..3], [255, 0, 0], "{mode:?}: the first part");
+        assert_eq!(px(&p, 91, 60)[..3], [0, 255, 0], "{mode:?}: the second part");
+        rig.end();
+        rig.finish();
+    }
+}
+
+/// `cutout_frame` with the texel boundary horizontal: the quad's texture runs along y. `dy` moves the camera up.
+fn cutout_frame_vertical(rig: &Rig, dy: f64) -> Vec<u8> {
+    // u (the red half first) grows with the quad's height from its bottom: the red half is the lower one
+    let corners = [([4.0f32, 4.0], [0.0f32, 0.0f32]), ([12.0, 4.0], [0.0, 0.5]), ([12.0, 12.0], [0.5, 0.5]), ([4.0, 12.0], [0.5, 0.0])];
+    let words: Vec<u32> = corners.iter().flat_map(|(p, uv)| vert([p[0], p[1], 8.0], *uv, [255; 4])).collect();
+    let h = rig.terrain.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, 4, 7, true, true, true))), None]);
+    rig.begin();
+    rig.emu.world_begin();
+    setup_3d(rig);
+    let p = PassParams {
+        layer: 0,
+        depth_only: false,
+        cam: (8.0, 8.0 + dy, 14.0),
+        proj: perspective(70.0, W as f32 / H as f32, 0.05, 256.0),
+        model_view: IDENTITY,
+        fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+        alpha_ref: 0.1,
+        lightmap: [WHITE; 256],
+    };
+    let t = &rig.terrain;
+    assert!(rig.emu.native_pass(|nf| t.draw_pass_in_frame(nf, p, &[h[0]])).is_some());
+    rig.emu.world_done();
+    let out = rig.read();
+    rig.end();
+    out
+}
+
+#[test]
+fn a_horizontal_texel_edge_gets_its_soft_pixel_from_all_four_taps() {
+    // the boundary runs through a pixel row at 0.7 of its height (camera 0.026 blocks down): of the four taps (at 0.375, 0.125, 0.625 and 0.875 of the
+    // row) only the last is on the red side. A tap moved to the middle of the row would miss it and the pixel would be dropped.
+    let Some(rig) = Rig::new(AaMode::Msaa(4)) else { return };
+    let p = cutout_frame_vertical(&rig, -0.0262);
+    let col: Vec<u8> = (36..60).map(|y| px(&p, 64, y)[0]).collect();
+    assert!(col.contains(&255) && col.contains(&0), "the boundary is in view: {col:?}");
+    let soft: Vec<u8> = col.into_iter().filter(|r| *r > 16 && *r < 240).collect();
+    assert_eq!(soft.len(), 1, "one partly covered pixel: {soft:?}");
+    assert!((40..=90).contains(&soft[0]), "one tap of four: {soft:?}");
+    rig.finish();
 }
