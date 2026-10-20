@@ -205,3 +205,10 @@ Mutation sweep and soaks: see `docs/MUTANTS_VM.md`, section "GCP VM".
   - `mc-server/oracle_furnace::furnace_matches_oracle` (checked, release): stale golden
   - `mc-server/oracle_place::place_matches_oracle` (checked, release): "the dirt was placed", stale golden
   - No soak test failed.
+
+## Arm (aarch64) checks
+
+No Arm VM is kept. The float code (`mc_jvm::soft_math`, D-pending arm-float-parity) can be checked on an x86 VM with qemu-user:
+`apt install qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross`, `rustup target add aarch64-unknown-linux-gnu`, then
+`cargo test --release --target aarch64-unknown-linux-gnu -p mc-jvm` with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`
+and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu"`.
