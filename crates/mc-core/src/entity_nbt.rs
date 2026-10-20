@@ -123,12 +123,17 @@ fn pitch_of(e: &Entity) -> f32 {
 }
 
 /// `LivingEntity.writeCustomNbt` takes the modifiers of the equipment off the attributes (`removeModifiers(stack
-/// .getAttributeModifiers())` for every stack it holds), writes them, and puts them back: the written list lacks them (by
-/// UUID, so a modifier of a held tool that was not applied yet stays out, and an old one stays in), and in the port they
-/// stay where they are (the re-adding moves them to the end of their set, which shows only among equal buckets).
-fn without_held(mods: &[AttrMod], held: impl Iterator<Item = i32>) -> Vec<AttrMod> {
-    let ids: Vec<(i64, i64)> = held.filter_map(|id| crate::entity::item_attack_modifier(id).map(|m| m.id)).collect();
-    mods.iter().filter(|m| !ids.contains(&m.id)).cloned().collect()
+/// .getAttributeModifiers())` for every stack it holds: a mob's `getEquipment()`, a player's armour), writes them, and puts
+/// them back. The written lists lack them; the re-adding moves them to the end of their sets, which the port does not keep
+/// (it shows only among equal buckets), so the removal is made on a copy of the living entity.
+fn without_equipment(l: &LivingBase, kind: Option<MobKind>) -> LivingBase {
+    let mut tmp = l.clone();
+    let zombie = matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman));
+    let reg = crate::item_attrs::Registered::mob(l, zombie);
+    for s in l.equipment.iter().flatten() {
+        crate::item_attrs::swap_equipment(&mut tmp, None, reg, Some(s), None);
+    }
+    tmp
 }
 
 /// The attribute instances of a living entity in `AbstractEntityAttributeContainer.getAll()` order (a `LinkedHashMap`: the
@@ -141,7 +146,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
     ];
     if let Some(d) = l.attack_damage {
-        all.push(("generic.attackDamage", d, without_held(&l.attack_mods, l.equipment.iter().flatten().map(|s| s.id))));
+        all.push(("generic.attackDamage", d, l.attack_mods.clone()));
     }
     if matches!(kind, Some(MobKind::Zombie | MobKind::ZombiePigman)) {
         all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
@@ -202,7 +207,7 @@ fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
     n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
     n.put("AbsorptionAmount", Nbt::Float(l.absorption));
-    n.put("Attributes", attribute_list(&attributes(l, kind)));
+    n.put("Attributes", attribute_list(&attributes(&without_equipment(l, kind), kind)));
     put_active_effects(n, l);
     put_bool(n, "CanPickUpLoot", l.pickup_loot);
     put_bool(n, "PersistenceRequired", l.persistent);
@@ -1419,14 +1424,20 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
     n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
     n.put("AbsorptionAmount", Nbt::Float(l.absorption));
-    // the player's attributes in registration order: LivingEntity's three, then attackDamage (base 1)
+    // the player's attributes in registration order: LivingEntity's three, then attackDamage (base 1); the armour's modifiers
+    // come off them for the save (`getEquipment()` of a player is its armour)
+    let mut without = l.clone();
+    let mut attack = p.attack_mods.clone();
+    for s in p.inventory.armor.iter().flatten() {
+        crate::item_attrs::swap_equipment(&mut without, Some(&mut attack), crate::item_attrs::Registered::PLAYER, Some(s), None);
+    }
     let attrs = vec![
         // (a Health Boost effect is a modifier of the maximum health: the base stays what it was)
-        ("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64), l.health_mods.clone()),
-        ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
+        ("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64), without.health_mods.clone()),
+        ("generic.knockbackResistance", l.kb_base, without.kb_mods.clone()),
         // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
-        ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
-        ("generic.attackDamage", 1.0, p.attack_mods.clone()),
+        ("generic.movementSpeed", l.movement_speed, without.speed_mods.clone()),
+        ("generic.attackDamage", 1.0, attack),
     ];
     let list = attribute_list(&attrs);
     n.put("Attributes", list);
