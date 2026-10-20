@@ -108,10 +108,13 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | T10d | Equipment followRange modifiers do not reach nav.follow_range (a pig with such a modifier wanders differently, T10c tick 593); also chunk-unload / per-tick save cycles have no golden yet | S | Sonnet | todo |
 | T10b | Stronger NP6/NP7/NP8 probes | M | Sonnet | landed 838b6d71: 10 real survivors killed; FIXED horse flags (watcher 16) dirty after change + change back |
 | NP11 | Arrow / snowball ray trace through a piston's moving block panics (T10b; np8push avoids it) | S | Sonnet | todo |
-| NP10 | Pearl after respawn in another dimension; thorns on a respawned shooter | S | Sonnet | done 9925d7be, landing with NP11 (also fixed a ghost-player mixup) |
-| NP11 | Projectiles through a piston's moving block | S | Haiku | done 6586ab7b, landing with NP10: 3 divergences fixed (arrow updateShape, head / moved bounds) |
+| NP10 | Pearl after respawn in another dimension; thorns on a respawned shooter | S | Sonnet | landed 7f394707 (also fixed a ghost-player mixup) |
+| NP11 | Projectiles through a piston's moving block | S | Haiku | landed 7f394707: 3 divergences fixed (arrow updateShape, head / moved bounds) |
 | F1-FLAT | Superflat world type + generator-settings + presets | M | Sonnet | running |
-| F1-CMD | Missing server commands + ignored client packets | M | Sonnet | running |
+| F1-CMD | Missing server commands + ignored client packets | M | Sonnet | done, landing: only /debug was missing (ported); all packets were handled; memory-link diag -> vanilla kick |
+| F1-ANVIL | Converting old McRegion (pre-Anvil) worlds | M | - | DEFERRED (user 2026-10-20: leave it out for now; old worlds keep being refused with the clear message, host.rs) |
+| F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
+| COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | todo (GCP) |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
