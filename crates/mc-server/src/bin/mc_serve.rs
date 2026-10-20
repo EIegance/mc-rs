@@ -150,6 +150,7 @@ fn main() {
         pvp: s.pvp,
         view_distance: view,
         simulation_distance: simulation,
+        monster_spawn_max_light: s.monster_spawn_max_light,
         max_players: max,
         spawn_protection,
         allow_flight,

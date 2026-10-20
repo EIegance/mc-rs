@@ -1,0 +1,95 @@
+//! The `mc_serve` command line of a profile.
+
+use crate::layout::Layout;
+use crate::profiles::ProfileSettings;
+use std::path::Path;
+use std::process::Command;
+
+/// Splits at spaces; a double-quoted part stays together (`--motd "Hello there"`).
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `mc_serve` run inside the profile folder: `server.properties` and the lists are read from `.`, the world is `level-name` there.
+/// The profile's listen address is `--host`; the English console text comes from the game jar when there is one.
+pub fn server_command(layout: &Layout, profile_dir: &Path, settings: &ProfileSettings) -> Result<Command, String> {
+    let exe = layout
+        .mc_serve
+        .as_ref()
+        .ok_or("mc_serve was not found: it belongs in the same folder as the manager (mc_serve.exe).")?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(profile_dir);
+    let host = settings.host.trim();
+    if !host.is_empty() {
+        cmd.args(["--host", host]);
+    }
+    if let Some(jar) = &layout.jar {
+        cmd.arg("--jar").arg(jar);
+    }
+    cmd.args(split_args(&settings.extra_args));
+    // the same switch as the launcher's: off sets MC_PERF_LAYER=0, on removes any inherited value
+    if settings.perf_layer {
+        cmd.env_remove("MC_PERF_LAYER");
+    } else {
+        cmd.env("MC_PERF_LAYER", "0");
+    }
+    Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn arguments_split_at_spaces_and_keep_quotes_together() {
+        assert_eq!(split_args("  --op Bob   --motd \"Hello  there\" "), ["--op", "Bob", "--motd", "Hello  there"]);
+        assert_eq!(split_args(""), Vec::<String>::new());
+        assert_eq!(split_args("\"\""), [""]);
+    }
+
+    #[test]
+    fn the_command_runs_in_the_profile_folder_with_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mc_serve.exe");
+        std::fs::write(&exe, "").unwrap();
+        let mut layout = Layout::at(dir.path().to_path_buf());
+        layout.mc_serve = Some(exe.clone());
+        layout.jar = Some(dir.path().join("client.jar"));
+        let profile = dir.path().join("servers").join("A");
+        let s = ProfileSettings { host: "0.0.0.0".into(), perf_layer: false, extra_args: "--op Bob".into() };
+        let cmd = server_command(&layout, &profile, &s).unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args[..2], [OsStr::new("--host"), OsStr::new("0.0.0.0")]);
+        assert_eq!(args[2], OsStr::new("--jar"));
+        assert_eq!(args[4..], [OsStr::new("--op"), OsStr::new("Bob")]);
+        let env: Vec<_> = cmd.get_envs().filter(|(k, _)| *k == "MC_PERF_LAYER").map(|(_, v)| v.map(|v| v.to_owned())).collect();
+        assert_eq!(env, vec![Some(std::ffi::OsString::from("0"))]);
+        layout.mc_serve = None;
+        assert!(server_command(&layout, &profile, &s).unwrap_err().contains("mc_serve was not found"));
+    }
+}

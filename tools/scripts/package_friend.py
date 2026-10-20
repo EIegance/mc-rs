@@ -3,9 +3,9 @@ package_friend.py - a zip of the Rust port's binaries to give to a friend (docs/
 
   python -I tools/scripts/package_friend.py [--no-build] [--no-bump] [--highlights "one line"] [--target-dir DIR] [--out DIR]
 
-Builds `cargo build --release -p client -p launcher -p mc-server` (skipped with --no-build), then writes
+Builds `cargo build --release -p client -p launcher -p mc-server -p server-manager` (skipped with --no-build), then writes
 dist/mc164-rust-v<version>-<commit8>.zip (version: VERSION at the repo root) with one folder holding mc-launcher.exe,
-mc-client.exe, mc_serve.exe, README.txt (from tools/friend/README.txt) and VERSION (the version and git commit).
+mc-client.exe, mc_serve.exe, mc-server-manager.exe, README.txt (from tools/friend/README.txt) and VERSION (the version and git commit).
 After the zip is written its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working
 tree for the coordinator to commit); --no-bump skips both (test builds).
 
@@ -26,8 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildver  # noqa: E402
 EXE = ".exe" if os.name == "nt" else ""
 # (published name, cargo binary name)
-BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"))
-PACKAGES = ("client", "launcher", "mc-server")
+BINARIES = (("mc-launcher" + EXE, "mc-launcher"), ("mc-client" + EXE, "mc-client"), ("mc_serve" + EXE, "mc_serve"),
+            ("mc-server-manager" + EXE, "mc-server-manager"))
+PACKAGES = ("client", "launcher", "mc-server", "server-manager")
 README = ROOT / "tools" / "friend" / "README.txt"
 TOP = "mc164-rust"
 

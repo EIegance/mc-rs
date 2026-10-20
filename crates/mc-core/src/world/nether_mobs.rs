@@ -275,7 +275,7 @@ impl World {
         let ay = ay + f.random.next_gaussian() * 0.4;
         let az = az + f.random.next_gaussian() * 0.4;
         let len = sqrt_d(ax * ax + ay * ay + az * az) as f64;
-        f.accel = (ax / len * 0.1, ay / len * 0.1, az / len * 0.1);
+        f.accel = (mc_jvm::java_math::div(ax, len) * 0.1, mc_jvm::java_math::div(ay, len) * 0.1, mc_jvm::java_math::div(az, len) * 0.1);
         if small {
             // SmallFireballEntity's constructor ends with setSize(0.3125F, 0.3125F): the box keeps its corner
             f.base.set_size(0.3125f32, 0.3125f32);
@@ -316,7 +316,7 @@ impl World {
                 }
                 f.base.set_position(x, y, z);
                 let len = sqrt_d(ax * ax + ay * ay + az * az) as f64;
-                f.accel = (ax / len * 0.1, ay / len * 0.1, az / len * 0.1);
+                f.accel = (mc_jvm::java_math::div(ax, len) * 0.1, mc_jvm::java_math::div(ay, len) * 0.1, mc_jvm::java_math::div(az, len) * 0.1);
                 if kind == 1 {
                     f.base.set_size(0.3125f32, 0.3125f32);
                 }
