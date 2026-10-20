@@ -122,6 +122,7 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
 | COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | landed (8a01c105 / 3b806c9c) |
 | COV3a-e | Probe batches for the biggest uncovered areas (docs/COVERAGE_MEASURED.md after COV2): a projectiles + fire (139 lines), b pistons + block-entity NBT (102), c server shell respawn / netio / commands (98), d pets / horses / spawners (76), e saves / maps / stats (71). NP-style: one multi-case probe per area, fix divergences found | M each | Sonnet (Haiku for e) | next |
+| COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | todo |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
 
 ## Playtest 7 (2026-10-18, user, build 0.6.0 = 879323cf)
