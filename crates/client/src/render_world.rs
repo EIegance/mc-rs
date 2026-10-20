@@ -278,6 +278,8 @@ struct Slot {
 pub struct WorldRenderer {
     atlas: Texture,
     atlas_anim: i32,
+    /// The mip levels below the base the sink's atlas was given (F5; 0 = none).
+    mip_levels: u32,
     sections: HashMap<(i32, i32, i32), SectionHandle>,
     /// Where the compiled sections live and are drawn from (slice VK8): the display lists (`GlTerrainSink`).
     sink: Box<dyn TerrainSink>,
@@ -337,6 +339,7 @@ impl WorldRenderer {
         let mut r = Self {
             atlas: atlas.upload(anim),
             atlas_anim: anim,
+            mip_levels: 0,
             sections: HashMap::with_capacity_and_hasher(meshes.len(), Default::default()),
             sink,
             pass_scratch: Vec::new(),
@@ -354,7 +357,7 @@ impl WorldRenderer {
             reset_recycled: false,
             recycled: Vec::new(),
         };
-        r.feed_atlas(|| atlas.image(anim));
+        r.feed_atlas(atlas, Some(anim));
         r.reload(view_distance);
         for m in meshes {
             r.replace(m.key, Some(m));
@@ -362,12 +365,28 @@ impl WorldRenderer {
         r
     }
 
-    /// Hands the atlas pixels to a sink that draws without a GL texture.
-    fn feed_atlas(&mut self, image: impl FnOnce() -> render_gl::Image) {
-        if self.sink.wants_view() {
-            let i = image();
-            self.sink.atlas_image(i.width, i.height, &i.rgba);
+    /// Hands the atlas pixels to a sink that draws without a GL texture: the frame of every animated sprite at tick `anim`, or the first frames
+    /// (`None`). A sink that wants mip levels (F5) gets the atlas with its chain, made per tile (`atlas_mip.rs`).
+    fn feed_atlas(&mut self, atlas: &Atlas, anim: Option<i32>) {
+        if !self.sink.wants_view() {
+            return;
         }
+        let levels = atlas.mip_level_cap(self.sink.mip_levels());
+        if levels > 0 {
+            let mips = match anim {
+                Some(a) => atlas.mipped(|s| s.frame_at(a), levels),
+                None => atlas.mipped(|s| &s.frames[0], levels),
+            };
+            self.mip_levels = levels;
+            self.sink.atlas_mipped(atlas.width as u32, atlas.height as u32, &mips);
+            return;
+        }
+        self.mip_levels = 0;
+        let i = match anim {
+            Some(a) => atlas.image(a),
+            None => atlas.first_frames_image(),
+        };
+        self.sink.atlas_image(i.width, i.height, &i.rgba);
     }
 
     /// `reload()`: the window for a view distance; every slot at its first origin, the sort in array order.
@@ -433,7 +452,7 @@ impl WorldRenderer {
         self.atlas_anim = anim;
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload(anim);
-        self.feed_atlas(|| atlas.image(anim));
+        self.feed_atlas(atlas, Some(anim));
     }
 
     /// The atlas as the stitcher uploads it (frame 0 of every sprite): a live game starts here and animates from it
@@ -442,7 +461,7 @@ impl WorldRenderer {
         unsafe { gl::DeleteTextures(1, &self.atlas.0) };
         self.atlas = atlas.upload_first_frames();
         self.atlas_anim = i32::MIN;
-        self.feed_atlas(|| atlas.first_frames_image());
+        self.feed_atlas(atlas, None);
     }
 
     /// A scene with `animated_textures` off: the atlas at the frames the stitcher uploads (a no-op when it already is, so the per-frame pin costs nothing).
@@ -494,6 +513,13 @@ impl WorldRenderer {
         }
         for &(i, frame) in changed {
             let s = &atlas.sprites[i];
+            if self.mip_levels > 0 {
+                // (the sprite's base and every level, the chain made again from the new frame)
+                for region in atlas.sprite_mips(s, &s.frames[frame], self.mip_levels) {
+                    self.sink.atlas_mip_region(&region);
+                }
+                continue;
+            }
             let mut rgba = Vec::with_capacity(s.frames[frame].len() * 4);
             for &c in &s.frames[frame] {
                 rgba.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
@@ -892,6 +918,7 @@ mod tests {
         let mut r = WorldRenderer {
             atlas: Texture(0),
             atlas_anim: 0,
+            mip_levels: 0,
             sections: HashMap::default(),
             sink,
             pass_scratch: Vec::new(),
@@ -1054,6 +1081,73 @@ mod tests {
                 assert!(r.sections.contains_key(&(200, 4, 0)), "a viewed scene keeps what it has");
             }
         }
+    }
+
+    /// A sink that wants the atlas pixels and asks for `levels` mip levels (F5): what it was given, as text.
+    struct MipSink {
+        levels: u32,
+        seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl TerrainSink for MipSink {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+        fn wants_view(&self) -> bool {
+            true
+        }
+        fn mip_levels(&self) -> u32 {
+            self.levels
+        }
+        fn atlas_image(&mut self, w: u32, h: u32, _: &[u8]) {
+            self.seen.borrow_mut().push(format!("image {w}x{h}"));
+        }
+        fn atlas_region(&mut self, x: u32, y: u32, w: u32, h: u32, _: &[u8]) {
+            self.seen.borrow_mut().push(format!("region {x},{y} {w}x{h}"));
+        }
+        fn atlas_mipped(&mut self, w: u32, h: u32, m: &crate::atlas_mip::AtlasMips) {
+            self.seen.borrow_mut().push(format!("mipped {w}x{h} tile {} big {} levels {}", m.tile, m.big.len(), m.levels.len()));
+        }
+        fn atlas_mip_region(&mut self, r: &crate::atlas_mip::MipRegion) {
+            self.seen.borrow_mut().push(format!("mip level {} {},{} {}x{}", r.level, r.x, r.y, r.w, r.h));
+        }
+    }
+
+    /// An 8 x 8 atlas of four 4 x 4 sprites (the last is `missingno`): room for two mip levels.
+    fn four_sprites() -> Atlas {
+        let at = |name: &str, x, y| crate::atlas::Sprite::test_sprite(name, x, y, 4);
+        Atlas::test_atlas(8, 8, vec![at("a", 0, 0), at("b", 4, 0), at("c", 0, 4), at("missingno", 4, 4)])
+    }
+
+    #[test]
+    fn a_sink_that_wants_mip_levels_gets_the_chain_and_every_level_of_a_changed_sprite() {
+        for (wanted, levels) in [(2u32, 2u32), (1, 1), (4, 2)] {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut r = headless_with(0, Box::new(MipSink { levels: wanted, seen: seen.clone() }));
+            let atlas = four_sprites();
+            r.feed_atlas(&atlas, Some(0));
+            assert_eq!(seen.borrow().as_slice(), [format!("mipped 8x8 tile 4 big 0 levels {levels}")], "wanted {wanted}: the cap is what the sprites' places allow");
+            assert_eq!(r.mip_levels, levels);
+            seen.borrow_mut().clear();
+            // an animated sprite's next frame: the base level and each level, at the shifted place
+            r.atlas_sprites_changed(&atlas, &[(1, 0)]);
+            let mut want = vec!["mip level 0 4,0 4x4".to_string()];
+            want.extend((1..=levels).map(|k| format!("mip level {k} {},0 {}x{}", 4 >> k, 4 >> k, 4 >> k)));
+            assert_eq!(*seen.borrow(), want, "wanted {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_sink_without_mip_levels_gets_the_plain_atlas_and_plain_regions() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut r = headless_with(0, Box::new(MipSink { levels: 0, seen: seen.clone() }));
+        let atlas = four_sprites();
+        r.feed_atlas(&atlas, None);
+        r.atlas_sprites_changed(&atlas, &[(2, 0)]);
+        assert_eq!(*seen.borrow(), ["image 8x8", "region 0,4 4x4"]);
+        assert_eq!(r.mip_levels, 0);
     }
 
     #[test]

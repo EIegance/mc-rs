@@ -51,6 +51,18 @@ impl Buf {
         let _ = unsafe { dev.raw().flush_mapped_memory_ranges(&[range]) };
     }
 
+    /// Makes device writes visible to the host on memory that is not coherent (a no-op on coherent memory).
+    pub fn invalidate(&self, dev: &Device) {
+        let Some(a) = self.alloc.as_ref() else { return };
+        if a.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            return;
+        }
+        let atom = dev.instance().caps().limits.non_coherent_atom_size.max(1);
+        let off = a.offset() / atom * atom;
+        let range = vk::MappedMemoryRange::default().memory(unsafe { a.memory() }).offset(off).size(vk::WHOLE_SIZE);
+        let _ = unsafe { dev.raw().invalidate_mapped_memory_ranges(&[range]) };
+    }
+
     pub fn destroy(&mut self, dev: &Device) {
         if self.buffer != vk::Buffer::null() {
             unsafe { dev.raw().destroy_buffer(self.buffer, None) };
@@ -80,16 +92,22 @@ pub fn vertex_attributes() -> [vk::VertexInputAttributeDescription; 4] {
 }
 
 pub fn color_range() -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)
+    color_range_levels(1)
 }
 
-/// An image layout transition for a sampled texture that is updated by transfers.
+/// The colour aspect of the first `levels` mip levels.
+pub fn color_range_levels(levels: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(levels).layer_count(1)
+}
+
+/// An image layout transition for a sampled texture of `levels` mip levels that is updated by transfers.
 pub fn image_barrier(
     image: vk::Image,
     old: vk::ImageLayout,
     new: vk::ImageLayout,
     src_access: vk::AccessFlags,
     dst_access: vk::AccessFlags,
+    levels: u32,
 ) -> vk::ImageMemoryBarrier<'static> {
     vk::ImageMemoryBarrier::default()
         .old_layout(old)
@@ -99,7 +117,7 @@ pub fn image_barrier(
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(image)
-        .subresource_range(color_range())
+        .subresource_range(color_range_levels(levels))
 }
 
 /// Rounds `n` up to a multiple of 16 (the offsets of staged data).

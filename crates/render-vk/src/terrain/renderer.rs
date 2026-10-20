@@ -33,6 +33,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use super::book::{Book, LayerShape, Place, RegionKey, SectionKey, LAYERS};
+use super::check;
 use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, PassPlan, RegionDraw};
@@ -204,6 +205,16 @@ struct Scratch {
     room: Vec<u32>,
 }
 
+/// The self-check's state (`MC_VK_TERRAIN_CHECK=N`, `Terrain::set_self_check`).
+struct CheckState {
+    /// Every this many frames the arenas are copied back and compared.
+    every: u64,
+    /// The mesh each live (table slot, layer) was uploaded for.
+    data: HashMap<(u32, usize), Arc<CompactLayer>>,
+    jobs: VecDeque<check::Job>,
+    log: check::Log,
+}
+
 struct Pending {
     slot: u32,
     layer: usize,
@@ -223,6 +234,12 @@ struct AtlasState {
     extent: (u32, u32),
     /// The whole image to upload (a new atlas), else sprite rectangles.
     full: Option<Vec<u8>>,
+    /// The mip levels below the base the image has (F5; 0 = a plain atlas).
+    mips: u32,
+    /// How the atlas is cut into tiles: the shader keeps the filter inside the tile (no tile = no clamp), see `terrain.wgsl`.
+    tiles: pass::AtlasTiles,
+    /// The levels still to be uploaded whole (index = level - 1), like `full`.
+    full_mips: Vec<Option<Vec<u8>>>,
     regions: Vec<AtlasRegion>,
     /// The image has been uploaded once, so it is in `SHADER_READ_ONLY_OPTIMAL`.
     ready: bool,
@@ -231,6 +248,8 @@ struct AtlasState {
 }
 
 struct AtlasRegion {
+    /// The mip level (0 = the base).
+    level: u32,
     x: u32,
     y: u32,
     w: u32,
@@ -297,6 +316,10 @@ struct Inner {
     transferred: bool,
     /// `record_transfers` is running: what it retires is still read by the frame being recorded (see `retire`).
     recording: bool,
+    /// A frame is in progress (`begin_frame` called, `end_frame` not yet): what is freed now may be read by it (see `retire_tag`).
+    in_frame: bool,
+    /// The self-check (`check`), when on.
+    check: Option<CheckState>,
     opts: DrawOptions,
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
@@ -308,6 +331,10 @@ struct Inner {
     shader: vk::ShaderModule,
     atlas_sampler: vk::Sampler,
     light_sampler: vk::Sampler,
+    /// The atlas filter the sampler was made for (F5).
+    filter: TerrainFilter,
+    /// The anisotropy the atlas sampler uses (1.0 = off).
+    anisotropy: f32,
     retired: VecDeque<(u64, Retired)>,
     submitted: u64,
     frames_in_flight: usize,
@@ -323,9 +350,11 @@ fn release_threshold(submitted: u64, frames_in_flight: usize) -> u64 {
 }
 
 /// The tag of a free made when `submitted` frames were submitted: the frames up to that one may still read the thing, and when it is made
-/// while the next frame is being recorded (`recording`) that frame reads it too.
-fn retire_tag(submitted: u64, recording: bool) -> u64 {
-    submitted + u64::from(recording)
+/// while the next frame is in progress (`in_frame`: between its `begin_frame` and `end_frame`, which is when the game thread uploads and removes
+/// sections, and the frame may already have recorded draws of what is freed now) that frame reads it too. P8-4: the frees of the game thread used
+/// the tag of the frames submitted, so a table slot or a range freed after the frame's draws were recorded came back one frame too early.
+fn retire_tag(submitted: u64, in_frame: bool) -> u64 {
+    submitted + u64::from(in_frame)
 }
 
 /// The pipeline variant of a pass: 0 opaque and cut-out, 1 translucent, 2 translucent depth only.
@@ -342,9 +371,57 @@ pub struct Terrain {
     inner: Mutex<Inner>,
 }
 
+/// The anisotropy a sampler is made with: the request (0 and 1 are off) limited to the device's `maxSamplerAnisotropy`.
+fn sampler_anisotropy(requested: u32, device_limit: f32) -> f32 {
+    (requested as f32).clamp(1.0, device_limit.max(1.0))
+}
+
+/// The atlas sampler of a terrain with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between
+/// levels, repeat (`TextureUtil.uploadImage`), the anisotropy given (1 or less = off). The lod range is open: the view limits it to the levels the
+/// atlas image has.
+fn mipped_atlas_sampler(anisotropy: f32) -> vk::SamplerCreateInfo<'static> {
+    vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::NEAREST)
+        .min_filter(vk::Filter::LINEAR)
+        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .address_mode_u(vk::SamplerAddressMode::REPEAT)
+        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_w(vk::SamplerAddressMode::REPEAT)
+        .anisotropy_enable(anisotropy > 1.0)
+        .max_anisotropy(anisotropy.max(1.0))
+        .min_lod(0.0)
+        .max_lod(vk::LOD_CLAMP_NONE)
+}
+
+/// How the terrain atlas is filtered (F5; **not vanilla**: 1.6.4 has no mipmaps). The default is the original's look: one level, nearest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TerrainFilter {
+    /// The mip levels below the base that the client builds (0 = off). With levels, the atlas sampler is linear between texels of a minified
+    /// level and between levels; magnification stays nearest (close up it is the same pixel art).
+    pub mip_levels: u32,
+    /// The most samples of anisotropic filtering (0 or 1 = off; capped by the device's limit). Only with `mip_levels > 0`.
+    pub anisotropy: u32,
+}
+
 impl Terrain {
     pub fn new(dev: Arc<Device>) -> Result<Terrain, VkError> {
-        Ok(Terrain { inner: Mutex::new(Inner::new(dev)?) })
+        Self::with_filter(dev, TerrainFilter::default())
+    }
+
+    /// A terrain whose atlas is filtered as `filter` says (F5). The filter is fixed for the terrain's life (the sampler is part of the
+    /// descriptor set layout).
+    pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
+        Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?) })
+    }
+
+    /// The mip levels the client is asked to build (the filter's; 0 = none).
+    pub fn wanted_mip_levels(&self) -> u32 {
+        self.lock().filter.mip_levels
+    }
+
+    /// The anisotropy the atlas sampler uses (1.0 = off): the filter's, capped by the device.
+    pub fn anisotropy_in_use(&self) -> f32 {
+        self.lock().anisotropy
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -372,6 +449,18 @@ impl Terrain {
     /// A rectangle of the atlas changed (an animated sprite's next frame).
     pub fn atlas_region(&self, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
         self.lock().atlas_region(x, y, w, h, rgba);
+    }
+
+    /// The blocks atlas with a mip chain (F5): the base level `rgba`, then `mips[k - 1]` for level `k`, RGBA, `(width >> k) x (height >> k)` texels each.
+    /// `tiles` says how the atlas is cut (the shader keeps a minified lookup inside its tile): the default clamps nothing.
+    /// Without `mips` this is [`Terrain::set_atlas`].
+    pub fn set_atlas_mipped(&self, width: u32, height: u32, rgba: Vec<u8>, tiles: pass::AtlasTiles, mips: Vec<Vec<u8>>) {
+        self.lock().set_atlas_mipped(width, height, rgba, tiles, mips);
+    }
+
+    /// A rectangle of one level of the mipped atlas changed (level 0 is [`Terrain::atlas_region`]).
+    pub fn atlas_mip_region(&self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
+        self.lock().atlas_mip_region(level, x, y, w, h, rgba);
     }
 
     /// Queues one pass for the frame: the section handles of `layer`, in the order they are to be drawn (the game's sort order).
@@ -451,10 +540,55 @@ impl Terrain {
     pub fn slot_of(&self, key: SectionKey) -> Option<u32> {
         self.lock().book.slot_of(key)
     }
+
+    /// Turns the self-check (`check`) on for every `every`th frame (0: off); `MC_VK_TERRAIN_CHECK=N` does the same at the start. Sections made
+    /// before it was turned on are not compared (their meshes were not kept).
+    pub fn set_self_check(&self, every: u32) {
+        let mut g = self.lock();
+        g.check = (every > 0).then(|| CheckState { every: u64::from(every), data: HashMap::new(), jobs: VecDeque::new(), log: check::Log::default() });
+    }
+
+    /// Tests of the self-check itself: from now on the check expects `mesh` in the range of layer `layer` of the section under `key` (the mesh it
+    /// was uploaded with is forgotten), so a mesh that is not what the arena holds must be reported. False: no such section or no check.
+    #[doc(hidden)]
+    pub fn check_expect(&self, key: SectionKey, layer: usize, mesh: Arc<CompactLayer>) -> bool {
+        let mut g = self.lock();
+        let Some(slot) = g.book.slot_of(key) else { return false };
+        match g.check.as_mut() {
+            Some(c) => c.data.insert((slot, layer), mesh).is_some(),
+            None => false,
+        }
+    }
+
+    /// The layers uploaded and not yet copied to the GPU (tests).
+    #[doc(hidden)]
+    pub fn pending_uploads(&self) -> usize {
+        self.lock().pending.len()
+    }
+
+    /// The violations the self-check has found so far.
+    pub fn check_violations(&self) -> u64 {
+        self.lock().check.as_ref().map_or(0, |c| c.log.violations)
+    }
+
+    /// The first violations' texts.
+    pub fn check_messages(&self) -> Vec<String> {
+        self.lock().check.as_ref().map(|c| c.log.lines.clone()).unwrap_or_default()
+    }
+
+    /// Waits for the device to be idle and compares every arena copy still outstanding (the self-check's last word; tests).
+    pub fn check_flush(&self) {
+        let mut g = self.lock();
+        let dev = g.dev.clone();
+        unsafe {
+            let _ = dev.raw().device_wait_idle();
+        }
+        g.check_verify(None);
+    }
 }
 
 impl Inner {
-    fn new(dev: Arc<Device>) -> Result<Inner, VkError> {
+    fn new(dev: Arc<Device>, filter: TerrainFilter) -> Result<Inner, VkError> {
         let d = dev.raw();
         let mk_sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode| -> Result<vk::Sampler, VkError> {
             let info = vk::SamplerCreateInfo::default()
@@ -468,7 +602,15 @@ impl Inner {
             unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")
         };
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
-        let atlas_sampler = mk_sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?;
+        let (atlas_sampler, anisotropy) = if filter.mip_levels == 0 {
+            (mk_sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?, 1.0)
+        } else {
+            // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
+            // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
+            let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
+            let info = mipped_atlas_sampler(anisotropy);
+            (unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy)
+        };
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
         let mut me = Inner {
             book: Book::new(),
@@ -497,6 +639,8 @@ impl Inner {
             drawn: 0,
             transferred: false,
             recording: false,
+            in_frame: false,
+            check: None,
             opts: DrawOptions::from_env(),
             scratch: Scratch::default(),
             log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
@@ -507,6 +651,8 @@ impl Inner {
             shader: vk::ShaderModule::null(),
             atlas_sampler,
             light_sampler,
+            filter,
+            anisotropy,
             retired: VecDeque::new(),
             submitted: 0,
             frames_in_flight: 1,
@@ -517,6 +663,10 @@ impl Inner {
         };
         // (on an error from here `Drop` destroys what exists)
         me.init_objects()?;
+        if let Some(n) = std::env::var("MC_VK_TERRAIN_CHECK").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0) {
+            eprintln!("[terrain-check] on: every {n}th frame");
+            me.check = Some(CheckState { every: n, data: HashMap::new(), jobs: VecDeque::new(), log: check::Log::default() });
+        }
         Ok(me)
     }
 
@@ -565,8 +715,9 @@ impl Inner {
         Ok(())
     }
 
+    /// The tag of a free made now (see `retire_tag`).
     fn tag(&self) -> u64 {
-        self.submitted
+        retire_tag(self.submitted, self.in_frame || self.recording)
     }
 
     fn stats(&self) -> TerrainStats {
@@ -588,7 +739,7 @@ impl Inner {
     fn retire(&mut self, r: Retired) {
         // (a buffer retired while the frame is being recorded is read by that frame too, the one after the `submitted` ones: it goes when
         // that frame is done, one later than a free made between two frames)
-        let tag = retire_tag(self.tag(), self.recording);
+        let tag = self.tag();
         self.retired.push_back((tag, r));
     }
 
@@ -664,6 +815,10 @@ impl Inner {
     fn upload_section(&mut self, key: SectionKey, lod: u8, layers: [Option<Arc<CompactLayer>>; LAYERS]) -> [u32; LAYERS] {
         let layers = layers.map(|l| l.filter(|l| !l.is_empty()));
         let tag = self.tag();
+        // (what the section's earlier upload still had to copy is not wanted any more, and its slot may be given to another section: P8-4)
+        if let Some(old) = self.book.slot_of(key) {
+            self.pending.retain(|p| p.slot != old);
+        }
         if layers.iter().all(Option::is_none) {
             if let Some(s) = self.book.slot_of(key) {
                 self.book.remove(s, tag);
@@ -680,6 +835,12 @@ impl Inner {
         self.write_cull_entry(ins.slot, ins.region_slot);
         let mut handles = [0; LAYERS];
         for (l, data) in layers.into_iter().enumerate() {
+            if let Some(ck) = self.check.as_mut() {
+                match data.as_ref() {
+                    Some(d) => ck.data.insert((ins.slot, l), d.clone()),
+                    None => ck.data.remove(&(ins.slot, l)),
+                };
+            }
             let Some(data) = data else { continue };
             let place = self.book.section(ins.slot).and_then(|r| r.places[l]).expect("an inserted layer has a place");
             self.max_quads = self.max_quads.max(data.quads);
@@ -696,24 +857,47 @@ impl Inner {
             return;
         }
         let tag = self.tag();
+        self.pending.retain(|p| p.slot != slot);
         self.book.remove(slot, tag);
     }
 
     fn set_atlas(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        self.set_atlas_mipped(width, height, rgba, pass::AtlasTiles::default(), Vec::new());
+    }
+
+    /// The bytes of mip level `level` of an atlas `extent` big: `(w >> level) x (h >> level)` RGBA texels (at least 1 x 1).
+    fn mip_bytes(extent: (u32, u32), level: u32) -> u64 {
+        u64::from((extent.0 >> level).max(1)) * u64::from((extent.1 >> level).max(1)) * 4
+    }
+
+    fn set_atlas_mipped(&mut self, width: u32, height: u32, rgba: Vec<u8>, tiles: pass::AtlasTiles, mips: Vec<Vec<u8>>) {
+        assert!(tiles.big.len() <= pass::MAX_BIG_TILES, "{} sprites bigger than the tile, the shader has room for {}", tiles.big.len(), pass::MAX_BIG_TILES);
         assert_eq!(rgba.len() as u64, u64::from(width) * u64::from(height) * 4, "the atlas is RGBA");
+        for (i, m) in mips.iter().enumerate() {
+            assert_eq!(m.len() as u64, Self::mip_bytes((width, height), i as u32 + 1), "mip level {} of the atlas is RGBA, half the size of the one above", i + 1);
+        }
+        assert!(
+            mips.len() < 32 && (width.min(height) >> mips.len()) >= 1,
+            "{} mip levels are more than a {width} x {height} atlas has",
+            mips.len()
+        );
+        let count = mips.len() as u32;
         if let Some(a) = self.atlas.as_mut() {
-            if a.extent == (width, height) {
+            if a.extent == (width, height) && a.mips == count {
                 a.full = Some(rgba);
+                a.full_mips = mips.into_iter().map(Some).collect();
+                a.tiles = tiles;
                 a.regions.clear();
                 return;
             }
         }
-        let target = match self.dev.create_target(
+        let target = match self.dev.create_target_mips(
             vk::Extent2D { width, height },
             ATLAS_FORMAT,
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
             vk::ImageAspectFlags::COLOR,
             "terrain atlas",
+            count + 1,
         ) {
             Ok(t) => t,
             Err(e) => {
@@ -725,23 +909,41 @@ impl Inner {
             self.retire(Retired::Target(old.target));
         }
         self.atlas_generation += 1;
-        self.atlas = Some(AtlasState { target, extent: (width, height), full: Some(rgba), regions: Vec::new(), ready: false, generation: self.atlas_generation });
+        self.atlas = Some(AtlasState {
+            target,
+            extent: (width, height),
+            full: Some(rgba),
+            mips: count,
+            tiles,
+            full_mips: mips.into_iter().map(Some).collect(),
+            regions: Vec::new(),
+            ready: false,
+            generation: self.atlas_generation,
+        });
     }
 
     fn atlas_region(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
+        self.atlas_mip_region(0, x, y, w, h, rgba);
+    }
+
+    fn atlas_mip_region(&mut self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: Vec<u8>) {
         let Some(a) = self.atlas.as_mut() else { return };
+        assert!(level <= a.mips, "level {level} of an atlas with {} mip levels", a.mips);
         assert_eq!(rgba.len() as u64, u64::from(w) * u64::from(h) * 4, "an atlas rectangle is RGBA");
-        assert!(x + w <= a.extent.0 && y + h <= a.extent.1, "the rectangle {x},{y} {w}x{h} is outside the {:?} atlas", a.extent);
-        if let Some(full) = a.full.as_mut() {
-            // the whole image is still to be uploaded: fold the rectangle into it
+        let level_w = (a.extent.0 >> level).max(1);
+        let level_h = (a.extent.1 >> level).max(1);
+        assert!(x + w <= level_w && y + h <= level_h, "the rectangle {x},{y} {w}x{h} is outside level {level} ({level_w}x{level_h}) of the {:?} atlas", a.extent);
+        let whole = if level == 0 { a.full.as_mut() } else { a.full_mips[level as usize - 1].as_mut() };
+        if let Some(full) = whole {
+            // the whole level is still to be uploaded: fold the rectangle into it
             for row in 0..h as usize {
-                let dst = ((y as usize + row) * a.extent.0 as usize + x as usize) * 4;
+                let dst = ((y as usize + row) * level_w as usize + x as usize) * 4;
                 let src = row * w as usize * 4;
                 full[dst..dst + w as usize * 4].copy_from_slice(&rgba[src..src + w as usize * 4]);
             }
             return;
         }
-        a.regions.push(AtlasRegion { x, y, w, h, rgba });
+        a.regions.push(AtlasRegion { level, x, y, w, h, rgba });
     }
 
     fn queue_pass(&mut self, params: PassParams, draws: &[u32]) {
@@ -760,8 +962,10 @@ impl Inner {
 
     fn begin_frame(&mut self, submitted: u64, frames_in_flight: usize) {
         self.submitted = submitted;
+        self.in_frame = true;
         self.frames_in_flight = frames_in_flight.max(1);
         let threshold = release_threshold(submitted, self.frames_in_flight);
+        self.check_verify(Some(threshold));
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
                 if let Some(p) = self.phys.remove(&(region, l)) {
@@ -798,6 +1002,7 @@ impl Inner {
         self.drawn = 0;
         self.transferred = false;
         self.submitted += 1;
+        self.in_frame = false;
     }
 
     /// One pass inside the emulator's frame: the transfers once per frame, then the passes queued since the last call.
@@ -831,12 +1036,13 @@ impl Inner {
     }
 
     /// The physical arena of (region, layer), made or grown to the logical capacity. A growth copies the old contents (recorded in `cmd`).
-    fn ensure_phys(&mut self, cmd: vk::CommandBuffer, region: RegionKey, layer: usize) -> Result<(), VkError> {
-        let Some(r) = self.book.region(region) else { return Ok(()) };
+    /// Returns whether the contents of an older buffer were copied into a new one (the copy is a transfer write the frame's uploads must wait for).
+    fn ensure_phys(&mut self, cmd: vk::CommandBuffer, region: RegionKey, layer: usize) -> Result<bool, VkError> {
+        let Some(r) = self.book.region(region) else { return Ok(false) };
         let want = r.arenas[layer].capacity();
         let have = self.phys.get(&(region, layer)).map_or(0, |p| p.capacity);
         if have >= want {
-            return Ok(());
+            return Ok(false);
         }
         let buf = Buf::new(
             &self.dev,
@@ -846,13 +1052,15 @@ impl Inner {
             MemoryLocation::GpuOnly,
         )?;
         let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want });
+        let mut copied = false;
         if let Some(old) = old {
             let copy = vk::BufferCopy::default().size(u64::from(old.capacity) * VERTEX_SIZE as u64);
             let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
             unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
             self.retire(Retired::Buf(old.buf));
+            copied = true;
         }
-        Ok(())
+        Ok(copied)
     }
 
     fn ensure_slot_staging(&mut self, slot: usize, bytes: u64) -> Result<(), VkError> {
@@ -886,20 +1094,34 @@ impl Inner {
 
     fn record_transfers_inner(&mut self, cmd: vk::CommandBuffer, slot: usize) -> Result<(), VkError> {
         self.ensure_slot(slot)?;
-        let dev = self.dev.clone();
-        let d = dev.raw();
-
         // what is still alive of the pending uploads
         let book = &self.book;
         self.pending.retain(|p| book.section(p.slot).and_then(|r| r.places[p.layer]).is_some_and(|pl| pl.first == p.first));
         let pending = std::mem::take(&mut self.pending);
+        let r = self.record_transfers_of(cmd, slot, &pending);
+        if r.is_err() {
+            // (P8-4: a buffer that could not be made must not lose the uploads of the frame: they are recorded again next frame, the sections' ranges
+            // are reserved and would otherwise stay empty until the section is made again)
+            self.pending = pending;
+        } else {
+            self.check_snapshot(cmd);
+        }
+        r
+    }
+
+    fn record_transfers_of(&mut self, cmd: vk::CommandBuffer, slot: usize, pending: &[Pending]) -> Result<(), VkError> {
+        let dev = self.dev.clone();
+        let d = dev.raw();
 
         // sizes
         let mut need: u64 = 0;
-        for p in &pending {
+        for p in pending {
             need += align16(p.data.bytes.len() as u64);
         }
-        let atlas_full = self.atlas.as_ref().and_then(|a| a.full.as_ref()).map_or(0, |f| align16(f.len() as u64));
+        let atlas_full = self
+            .atlas
+            .as_ref()
+            .map_or(0, |a| a.full.iter().chain(a.full_mips.iter().flatten()).map(|f| align16(f.len() as u64)).sum());
         let atlas_regions: u64 = self.atlas.as_ref().map_or(0, |a| a.regions.iter().map(|r| align16(r.rgba.len() as u64)).sum());
         let light_dirty = self.light_uploaded != Some(self.light_pixels);
         let index_grow = self.max_quads > self.index_quads;
@@ -926,19 +1148,27 @@ impl Inner {
                 &[],
             );
         }
+        let mut grown = false;
         for (region, layer) in keys {
-            self.ensure_phys(cmd, region, layer)?;
+            grown |= self.ensure_phys(cmd, region, layer)?;
+        }
+        if grown {
+            // P8-4: the growth copy writes the whole old range of the new buffer, which the uploads below overwrite in part (a section made
+            // in this frame can sit anywhere in the old capacity): without this barrier the two transfer writes are unordered, and on a GPU
+            // that overlaps them the old (empty or stale) bytes can land over the new section: stretched triangles, missing faces
+            let mem = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+            unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
         }
 
         // fill the staging buffer and record the copies
         let staging_buffer = self.slots[slot].staging.as_ref().map_or(vk::Buffer::null(), |b| b.buffer);
         let mut cursor: u64 = 0;
         let mut copies: HashMap<vk::Buffer, Vec<vk::BufferCopy>> = HashMap::new();
-        let mut image_copies: Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool)> = Vec::new();
+        let mut image_copies: Vec<(vk::Image, Vec<vk::BufferImageCopy>, bool, u32)> = Vec::new();
         {
             let Some(stage) = self.slots[slot].staging.as_mut() else { return Ok(()) };
             let mapped = stage.mapped().ok_or(VkError::Missing("a mapped staging buffer"))?;
-            for p in &pending {
+            for p in pending {
                 let Some(rec) = self.book.section(p.slot) else { continue };
                 let Some(arena) = self.phys.get(&(rec.region, p.layer)) else { continue };
                 let n = p.data.bytes.len() as u64;
@@ -952,13 +1182,16 @@ impl Inner {
             }
             if let Some(a) = self.atlas.as_mut() {
                 let mut regs = Vec::new();
-                if let Some(full) = a.full.take() {
+                let layers = |level: u32| vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level).layer_count(1);
+                // (the base level whole, then the levels whole: a new image gets all of them in its first upload)
+                let wholes = a.full.take().into_iter().map(|f| (0u32, f)).chain(a.full_mips.iter_mut().enumerate().filter_map(|(i, f)| f.take().map(|f| (i as u32 + 1, f))));
+                for (level, full) in wholes {
                     mapped[cursor as usize..cursor as usize + full.len()].copy_from_slice(&full);
                     regs.push(
                         vk::BufferImageCopy::default()
                             .buffer_offset(cursor)
-                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
-                            .image_extent(vk::Extent3D { width: a.extent.0, height: a.extent.1, depth: 1 }),
+                            .image_subresource(layers(level))
+                            .image_extent(vk::Extent3D { width: (a.extent.0 >> level).max(1), height: (a.extent.1 >> level).max(1), depth: 1 }),
                     );
                     cursor += align16(full.len() as u64);
                 }
@@ -967,14 +1200,14 @@ impl Inner {
                     regs.push(
                         vk::BufferImageCopy::default()
                             .buffer_offset(cursor)
-                            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                            .image_subresource(layers(r.level))
                             .image_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
                             .image_extent(vk::Extent3D { width: r.w, height: r.h, depth: 1 }),
                     );
                     cursor += align16(r.rgba.len() as u64);
                 }
                 if !regs.is_empty() {
-                    image_copies.push((a.target.image, regs, a.ready));
+                    image_copies.push((a.target.image, regs, a.ready, a.mips + 1));
                     a.ready = true;
                 }
             }
@@ -987,6 +1220,7 @@ impl Inner {
                         .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
                         .image_extent(vk::Extent3D { width: 16, height: 16, depth: 1 })],
                     self.light_ready,
+                    1,
                 ));
                 cursor += 1024;
                 self.light_uploaded = Some(self.light_pixels);
@@ -1021,15 +1255,15 @@ impl Inner {
         // images: into TRANSFER_DST, copy, into SHADER_READ_ONLY
         let mut to_dst = Vec::new();
         let mut to_read = Vec::new();
-        for (image, _, ready) in &image_copies {
+        for (image, _, ready, levels) in &image_copies {
             let (old, src_access) = if *ready { (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::empty()) } else { (vk::ImageLayout::UNDEFINED, vk::AccessFlags::empty()) };
-            to_dst.push(gpu::image_barrier(*image, old, vk::ImageLayout::TRANSFER_DST_OPTIMAL, src_access, vk::AccessFlags::TRANSFER_WRITE));
-            to_read.push(gpu::image_barrier(*image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ));
+            to_dst.push(gpu::image_barrier(*image, old, vk::ImageLayout::TRANSFER_DST_OPTIMAL, src_access, vk::AccessFlags::TRANSFER_WRITE, *levels));
+            to_read.push(gpu::image_barrier(*image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ, *levels));
         }
         if !to_dst.is_empty() {
             unsafe {
                 d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &to_dst);
-                for (image, regions, _) in &image_copies {
+                for (image, regions, _, _) in &image_copies {
                     d.cmd_copy_buffer_to_image(cmd, staging_buffer, *image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, regions);
                 }
                 d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER, vk::DependencyFlags::empty(), &[], &[], &to_read);
@@ -1043,6 +1277,123 @@ impl Inner {
         self.stats.total_uploaded_bytes += staged;
         self.write_descriptors(slot);
         Ok(())
+    }
+
+    // ---- the self-check (`check`)
+
+    /// At the end of a frame's transfers (the pending uploads are all in the arenas now): the CPU-side checks, and the copies of the arenas that
+    /// are read back once the frame is done.
+    fn check_snapshot(&mut self, cmd: vk::CommandBuffer) {
+        let Some(every) = self.check.as_ref().map(|c| c.every) else { return };
+        if !(self.submitted + 1).is_multiple_of(every) {
+            return;
+        }
+        let mut found: Vec<String> = Vec::new();
+        let mut expect: Vec<check::Expect> = Vec::new();
+        // the live ranges of each arena
+        let mut ranges: HashMap<(RegionKey, usize), check::Ranges> = HashMap::new();
+        let live: Vec<(u32, super::book::SectionRec)> = self.book.live_sections().map(|(s, r)| (s, r.clone())).collect();
+        let mut entry = [0u8; TABLE_ENTRY_SIZE];
+        for (slot, rec) in &live {
+            let at = *slot as usize * TABLE_ENTRY_SIZE;
+            match self.table.mapped().and_then(|m| m.get(at..at + TABLE_ENTRY_SIZE)) {
+                Some(e) => entry.copy_from_slice(e),
+                None => found.push(format!("{:?}: slot {slot} is outside the section table ({} entries)", rec.key, self.table_entries)),
+            }
+            if !check::entry_matches(&entry, rec.key, rec.lod) {
+                found.push(format!("{:?}: the table entry of slot {slot} does not hold the section's origin / lod: {entry:?}", rec.key));
+            }
+            for (l, place) in rec.places.iter().enumerate() {
+                let Some(p) = place else { continue };
+                let region_cap = self.book.region(rec.region).map_or(0, |r| r.arenas[l].capacity());
+                let phys_cap = self.phys.get(&(rec.region, l)).map_or(0, |a| a.capacity);
+                if u64::from(p.first) + u64::from(p.count) > u64::from(region_cap.min(phys_cap)) {
+                    found.push(format!("{:?} layer {l}: range {}+{} is outside its arena (logical {region_cap}, buffer {phys_cap})", rec.key, p.first, p.count));
+                    continue;
+                }
+                ranges.entry((rec.region, l)).or_default().push((p.first, p.count, rec.key));
+                let Some(data) = self.check.as_ref().and_then(|c| c.data.get(&(*slot, l))).cloned() else { continue };
+                if data.vertex_count() != p.count || data.bytes.len() != p.count as usize * VERTEX_SIZE {
+                    found.push(format!("{:?} layer {l}: the range holds {} vertices but the mesh has {} ({} bytes)", rec.key, p.count, data.vertex_count(), data.bytes.len()));
+                    continue;
+                }
+                expect.push(check::Expect { key: rec.key, layer: l, region: rec.region, first: p.first, data });
+            }
+        }
+        for ((region, l), list) in ranges.iter_mut() {
+            for (a, b) in check::overlapping(list) {
+                found.push(format!("region {region:?} layer {l}: the ranges of {a:?} and {b:?} overlap"));
+            }
+        }
+        if let Some(ck) = self.check.as_mut() {
+            for f in found {
+                ck.log.report(None, f);
+            }
+            // (what is gone from the table is gone from the meshes)
+            let live_slots: std::collections::HashSet<u32> = live.iter().map(|(s, _)| *s).collect();
+            ck.data.retain(|(s, _), _| live_slots.contains(s));
+        }
+        if expect.is_empty() {
+            return;
+        }
+        // the arenas with something to compare, copied behind the uploads
+        let mut arenas: Vec<(RegionKey, usize)> = expect.iter().map(|e| (e.region, e.layer)).collect();
+        arenas.sort_unstable();
+        arenas.dedup();
+        let mut at: Vec<((RegionKey, usize), u64)> = Vec::new();
+        let mut total = 0u64;
+        for k in &arenas {
+            if let Some(a) = self.phys.get(k) {
+                at.push((*k, total));
+                total += u64::from(a.capacity) * VERTEX_SIZE as u64;
+            }
+        }
+        let buf = match Buf::new(&self.dev, "terrain check readback", total, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[terrain-check] no readback buffer for {total} bytes: {e}");
+                return;
+            }
+        };
+        let d = self.dev.raw();
+        let mem = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
+        for (k, off) in &at {
+            if let Some(a) = self.phys.get(k) {
+                let copy = vk::BufferCopy::default().dst_offset(*off).size(u64::from(a.capacity) * VERTEX_SIZE as u64);
+                unsafe { d.cmd_copy_buffer(cmd, a.buf.buffer, buf.buffer, &[copy]) };
+            }
+        }
+        // the host reads it after the frame's fence
+        let host = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[host], &[], &[]) };
+        if let Some(ck) = self.check.as_mut() {
+            ck.jobs.push_back(check::Job { frame: self.submitted + 1, buf, arenas: at, expect });
+        }
+    }
+
+    /// Compares the arena copies of the frames that are done (`done`: the last complete frame; None: all of them, the device is idle).
+    fn check_verify(&mut self, done: Option<u64>) {
+        let dev = self.dev.clone();
+        let Some(ck) = self.check.as_mut() else { return };
+        while ck.jobs.front().is_some_and(|j| done.is_none_or(|d| j.frame <= d)) {
+            let Some(mut job) = ck.jobs.pop_front() else { break };
+            job.buf.invalidate(&dev);
+            let starts: HashMap<(RegionKey, usize), u64> = job.arenas.iter().copied().collect();
+            if let Some(bytes) = job.buf.mapped() {
+                for e in &job.expect {
+                    let Some(&start) = starts.get(&(e.region, e.layer)) else { continue };
+                    let arena = &bytes[start as usize..];
+                    if let Some(v) = check::first_difference(arena, e.first, &e.data.bytes) {
+                        ck.log.report(
+                            Some(job.frame),
+                            format!("{:?} layer {} (region {:?}, range {}+{}): vertex {v} of the range differs from the mesh that was uploaded", e.key, e.layer, e.region, e.first, e.data.vertex_count()),
+                        );
+                    }
+                }
+            }
+            job.buf.destroy(&dev);
+        }
     }
 
     fn write_descriptors(&mut self, slot: usize) {
@@ -1253,9 +1604,14 @@ impl Inner {
         {
             let Some(u) = self.slots[target.slot].uniforms.as_mut() else { return Ok(()) };
             let mapped = u.mapped().ok_or(VkError::Missing("a mapped uniform buffer"))?;
+            // the atlas' mip lanes (F5): the tile edge and the levels the image has (0 = a plain atlas: the shader reads level 0 as before)
+            let no_tiles = pass::AtlasTiles::default();
+            let (mip_tiles, mip_levels) = self.atlas.as_ref().filter(|a| a.mips > 0).map_or((&no_tiles, 0), |a| (&a.tiles, a.mips + 1));
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
-                mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&pass::uniform_bytes(&p.params));
+                let mut block = pass::uniform_bytes(&p.params);
+                pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
+                mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }
             u.flush(&dev);
         }
@@ -1505,6 +1861,11 @@ impl Drop for Inner {
         unsafe {
             let _ = dev.raw().device_wait_idle();
         }
+        if let Some(ck) = self.check.as_mut() {
+            for mut j in ck.jobs.drain(..) {
+                j.buf.destroy(&dev);
+            }
+        }
         for (_, mut p) in self.phys.drain() {
             p.buf.destroy(&dev);
         }
@@ -1582,6 +1943,30 @@ impl WorldPass for Terrain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_anisotropic_on_request() {
+        use super::mipped_atlas_sampler;
+        use ash::vk;
+        let on = mipped_atlas_sampler(8.0);
+        assert_eq!((on.mag_filter, on.min_filter, on.mipmap_mode), (vk::Filter::NEAREST, vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR));
+        assert_eq!((on.anisotropy_enable, on.max_anisotropy), (vk::TRUE, 8.0));
+        assert_eq!((on.min_lod, on.max_lod), (0.0, vk::LOD_CLAMP_NONE));
+        assert_eq!((on.address_mode_u, on.address_mode_v), (vk::SamplerAddressMode::REPEAT, vk::SamplerAddressMode::REPEAT));
+        let off = mipped_atlas_sampler(1.0);
+        assert_eq!((off.anisotropy_enable, off.max_anisotropy), (vk::FALSE, 1.0));
+    }
+
+    #[test]
+    fn the_sampler_anisotropy_is_the_request_capped_by_the_device() {
+        use super::sampler_anisotropy;
+        assert_eq!(sampler_anisotropy(16, 16.0), 16.0);
+        assert_eq!(sampler_anisotropy(16, 8.0), 8.0, "a device that allows less");
+        assert_eq!(sampler_anisotropy(4, 16.0), 4.0);
+        assert_eq!((sampler_anisotropy(0, 16.0), sampler_anisotropy(1, 16.0)), (1.0, 1.0), "off");
+        assert_eq!(sampler_anisotropy(16, 1.0), 1.0, "no anisotropic filtering on the device");
+        assert_eq!(sampler_anisotropy(16, 0.0), 1.0, "a limit that is not a limit");
+    }
+
     use super::*;
 
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.

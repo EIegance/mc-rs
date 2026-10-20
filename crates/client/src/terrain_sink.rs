@@ -125,6 +125,17 @@ pub trait TerrainSink {
     fn atlas_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) {}
     /// A rectangle of the atlas changed (an animated sprite's next frame). Only for a sink that `wants_view`.
     fn atlas_region(&mut self, _x: u32, _y: u32, _width: u32, _height: u32, _rgba: &[u8]) {}
+    /// How many mip levels below the base the sink wants the atlas to have (F5; 0 = none, the default and the vanilla look). Only for a sink that
+    /// `wants_view`; the world renderer builds that many (fewer when the sprites' places allow no more) and hands them over with
+    /// [`atlas_mipped`](Self::atlas_mipped) instead of [`atlas_image`](Self::atlas_image).
+    fn mip_levels(&self) -> u32 {
+        0
+    }
+    /// The blocks atlas with its mip levels, in place of [`atlas_image`](Self::atlas_image) (`mip_levels() > 0`).
+    fn atlas_mipped(&mut self, _width: u32, _height: u32, _mips: &crate::atlas_mip::AtlasMips) {}
+    /// A rectangle of one level of the atlas changed (an animated sprite's next frame; the base level is level 0), in place of
+    /// [`atlas_region`](Self::atlas_region) when the atlas has mip levels.
+    fn atlas_mip_region(&mut self, _region: &crate::atlas_mip::MipRegion) {}
     /// The converter the meshing workers run on their results, if the sink has one.
     #[allow(dead_code)] // asked for by the performance layer's workers
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {

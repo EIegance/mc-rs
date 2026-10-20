@@ -441,6 +441,8 @@ impl Game {
             p.selected = 0;
         }
         self.remote = Some(Box::new(RemoteGame::new(net, info)));
+        // (a new connection: the new server's view distance is not known yet)
+        self.served_radius = 0;
         #[cfg(feature = "perf-layer")]
         self.start_fill_gate();
         self.new_remote_body(mode);
@@ -1522,8 +1524,7 @@ impl Game {
                     self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
                     // (the new world's renderers: nothing of the old dimension stays drawn)
                     self.renderer.clear_world();
-                    self.served_radius = 0;
-                    self.served_low = 0;
+                    // (the server's view distance is the same in every dimension: `served_radius` stays)
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
                     r.travelling = !crate::instant_travel::shows_screen(crate::instant_travel::enabled());

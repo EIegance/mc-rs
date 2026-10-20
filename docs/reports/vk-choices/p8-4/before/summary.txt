@@ -1,0 +1,16 @@
+label before
+exe U:/mcwt/p8/mc-client-before.exe
+render_distance 24 speed 1.5 fly 900 gpu_cull off check 1
+run 81 s
+terrain-check violations 9
+validation ('10', '0') sync hazards 5
+shots ['shot-1100.png', 'shot-1171.png', 'shot-1242.png', 'shot-1313.png', 'shot-1384.png', 'shot-1455.png']
+[terrain-check] frame 4289: (-1, 5, 2) layer 0 (region (-1, 0), range 56144+13896): vertex 8480 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4394: (0, 5, 4) layer 0 (region (0, 0), range 324076+10800): vertex 84 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4415: (-1, 4, 4) layer 0 (region (-1, 0), range 211504+15208): vertex 7632 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4509: (0, 4, 5) layer 0 (region (0, 0), range 494176+11760): vertex 1248 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4533: (-4, 4, 4) layer 0 (region (-1, 0), range 326692+17792): vertex 3116 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4702: (5, 6, 4) layer 0 (region (0, 0), range 739444+10680): vertex 1372 of the range differs from the mesh that was uploaded
+[terrain-check] frame 4726: (-2, 4, 2) layer 0 (region (-1, 0), range 497472+16752): vertex 0 of the range differs from the mesh that was uploaded
+[terrain-check] frame 5133: (3, 6, 7) layer 0 (region (0, 0), range 1115352+11040): vertex 8 of the range differs from the mesh that was uploaded
+[terrain-check] frame 9113: (29, 4, 2) layer 0 (region (3, 0), range 330292+19000): vertex 0 of the range differs from the mesh that was uploaded

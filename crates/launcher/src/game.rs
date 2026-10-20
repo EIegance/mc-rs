@@ -265,6 +265,7 @@ impl Layout {
                 .chain(["potion_particles", "far_block_particles", "render_distance_gl"])
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
+                .chain(MipSettings::default().entries().iter().map(|(key, _)| *key))
             {
                 cmd.env_remove(format!("MC_GFX_{}", key.to_ascii_uppercase()));
             }
@@ -541,6 +542,38 @@ pub struct GraphicsSettings {
     pub details: DetailSettings,
     /// The fog presets and the custom fog curve (VK-FOG, not vanilla; vanilla fog by default).
     pub fog: FogSettings,
+    /// Mipmaps and anisotropic filtering of the Vulkan terrain (F5, not vanilla; both off by default).
+    pub mip: MipSettings,
+}
+
+/// The `mipmap_levels` choices: the file's value and the launcher's label. The first is the default (off: vanilla has no mipmaps).
+pub const MIPMAP_LEVELS: [(&str, &str); 5] = [("0", "Off (vanilla)"), ("1", "1 level"), ("2", "2 levels"), ("3", "3 levels"), ("4", "4 levels")];
+/// The `anisotropic` choices: the file's value and the label. The first is the default.
+pub const ANISOTROPIC_CHOICES: [(&str, &str); 5] = [("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
+
+/// The mipmap and anisotropic filtering keys of the Rust client's Vulkan terrain (F5). Nested in [`GraphicsSettings`] with serde defaults.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MipSettings {
+    /// `mipmap_levels`: one of [`MIPMAP_LEVELS`]; anything else is written as `0`.
+    pub levels: String,
+    /// `anisotropic`: one of [`ANISOTROPIC_CHOICES`] (only works with mipmaps); anything else is written as `off`.
+    pub anisotropic: String,
+}
+
+impl Default for MipSettings {
+    fn default() -> Self {
+        Self { levels: MIPMAP_LEVELS[0].0.to_string(), anisotropic: ANISOTROPIC_CHOICES[0].0.to_string() }
+    }
+}
+
+impl MipSettings {
+    /// The `key=value` pairs of the two keys, in the order of the file.
+    pub fn entries(&self) -> Vec<(&'static str, String)> {
+        let levels = MIPMAP_LEVELS.iter().find(|(k, _)| *k == self.levels).unwrap_or(&MIPMAP_LEVELS[0]).0;
+        let aniso = ANISOTROPIC_CHOICES.iter().find(|(k, _)| *k == self.anisotropic).unwrap_or(&ANISOTROPIC_CHOICES[0]).0;
+        vec![("mipmap_levels", levels.to_string()), ("anisotropic", aniso.to_string())]
+    }
 }
 
 /// The `fog_mode` choices: the file's value and the launcher's label. The first is the default.
@@ -834,6 +867,7 @@ impl Default for GraphicsSettings {
             far_block_particles: true,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
+            mip: MipSettings::default(),
         }
     }
 }
@@ -867,6 +901,7 @@ impl GraphicsSettings {
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
+        v.extend(self.mip.entries());
         v
     }
 
@@ -958,6 +993,12 @@ impl GraphicsSettings {
         }
         if let Some(c) = get("fog_curve").filter(|c| fog_curve_error(c).is_none()) {
             g.fog.curve = c.to_string();
+        }
+        if let Some(l) = get("mipmap_levels").map(|v| v.to_ascii_lowercase()).map(|v| if v == "off" { "0".to_string() } else { v }).and_then(|v| MIPMAP_LEVELS.iter().find(|(k, _)| *k == v)) {
+            g.mip.levels = l.0.to_string();
+        }
+        if let Some(a) = get("anisotropic").map(|v| v.to_ascii_lowercase()).map(|v| v.trim_end_matches('x').to_string()).and_then(|v| ANISOTROPIC_CHOICES.iter().find(|(k, _)| *k == v)) {
+            g.mip.anisotropic = a.0.to_string();
         }
         g
     }
@@ -1366,7 +1407,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1401,7 +1442,7 @@ mod tests {
             for (start, _) in FOG_STARTS {
                 let g = GraphicsSettings { fog: FogSettings { mode: mode.into(), start: start.into(), curve: "0:0,0.5:0.5,1:1".into() }, ..GraphicsSettings::default() };
                 let text = g.file_text();
-                assert!(text.ends_with(&format!("fog_mode={mode}\nfog_start={start}\nfog_curve=0:0,0.5:0.5,1:1\n")), "{text}");
+                assert!(text.contains(&format!("fog_mode={mode}\nfog_start={start}\nfog_curve=0:0,0.5:0.5,1:1\n")), "{text}");
                 let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { graphics: g.clone(), ..Settings::default() }).unwrap()).unwrap();
                 assert_eq!(back.graphics.fog, g.fog);
             }
@@ -1409,6 +1450,32 @@ mod tests {
         // an unknown choice or a broken curve is written as the default
         let odd = FogSettings { mode: "thick".into(), start: "0.5".into(), curve: "1:1,0:0".into() };
         assert_eq!(odd.entries(), d.entries());
+    }
+
+    #[test]
+    fn the_mipmap_keys_are_off_by_default_and_round_trip_through_the_file() {
+        let d = MipSettings::default();
+        assert_eq!(d.entries(), vec![("mipmap_levels", "0".to_string()), ("anisotropic", "off".to_string())]);
+        // a launcher.json from before the keys has them off; a partial one keeps what it says
+        let old: Settings = serde_json::from_str(r#"{"graphics":{"particle_culling":false}}"#).unwrap();
+        assert_eq!(old.graphics.mip, d);
+        let part: Settings = serde_json::from_str(r#"{"graphics":{"mip":{"levels":"3"}}}"#).unwrap();
+        assert_eq!((part.graphics.mip.levels.as_str(), part.graphics.mip.anisotropic.as_str()), ("3", "off"));
+        for (levels, _) in MIPMAP_LEVELS {
+            for (aniso, _) in ANISOTROPIC_CHOICES {
+                let g = GraphicsSettings { mip: MipSettings { levels: levels.into(), anisotropic: aniso.into() }, ..GraphicsSettings::default() };
+                let text = g.file_text();
+                assert!(text.ends_with(&format!("mipmap_levels={levels}\nanisotropic={aniso}\n")), "{text}");
+                assert_eq!(GraphicsSettings::from_file_text(&text).mip, g.mip);
+            }
+        }
+        // the file's other spellings (the client accepts `off` for the levels and `16x` for the anisotropy)
+        let g = GraphicsSettings::from_file_text("mipmap_levels=off\nanisotropic=16x\n");
+        assert_eq!((g.mip.levels.as_str(), g.mip.anisotropic.as_str()), ("0", "16"));
+        // an unknown choice is written as the default
+        let odd = MipSettings { levels: "9".into(), anisotropic: "3".into() };
+        assert_eq!(odd.entries(), d.entries());
+        assert_eq!(GraphicsSettings::from_file_text("mipmap_levels=9\nanisotropic=3\n").mip, d);
     }
 
     #[test]
@@ -1498,7 +1565,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
     }
 
     #[test]
