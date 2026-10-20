@@ -62,6 +62,15 @@ pub struct Sprite {
 }
 
 impl Sprite {
+    /// A square sprite without frames at `(x, y)`, for the tests of code that reads the layout.
+    #[cfg(test)]
+    pub fn test_sprite(name: &str, x: i32, y: i32, size: i32) -> Sprite {
+        Sprite {
+            name: name.into(), x, y, width: size, height: size, u_min: 0.0, u_max: 0.0, v_min: 0.0, v_max: 0.0,
+            frames: vec![vec![0; (size * size) as usize]], frame_order: Vec::new(), anim: None, flip_h: false,
+        }
+    }
+
     /// `new FlippedSprite(this, true, false)` (doors): the coordinates only, no frames.
     pub fn flipped_h(&self) -> Sprite {
         Sprite {
@@ -494,6 +503,14 @@ pub fn load_sprite(res: &mut crate::resources::Resources, dir: &str, name: &str)
 }
 
 impl Atlas {
+    /// An atlas of these sprites (the last one is `missingno`), for the tests.
+    #[cfg(test)]
+    pub fn test_atlas(width: i32, height: i32, sprites: Vec<Sprite>) -> Atlas {
+        let index = sprites.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
+        let missing = sprites.len() - 1;
+        Atlas { width, height, sprites, index, missing }
+    }
+
     /// Loads and stitches the sprites of `ATLAS_SPRITES` from the resources (`TextureAtlas.loadAndStitch`); a
     /// sprite that cannot be read becomes `missingno`.
     pub fn stitch(res: &mut crate::resources::Resources, max_size: i32) -> Atlas {

@@ -53,6 +53,8 @@ pub struct Device {
     indirect_count: bool,
     /// The descriptor-indexing features of the bindless entity textures are enabled (M1; `Caps::bindless_ready`).
     bindless: bool,
+    /// `samplerAnisotropy` is enabled, and the device's `maxSamplerAnisotropy` (F5); 1.0 without the feature.
+    max_anisotropy: f32,
 }
 
 impl Device {
@@ -132,7 +134,10 @@ impl Device {
         // the bindless entity textures (M1): sampled-image arrays that are indexed by a value from the instance, partially bound, written while
         // bound; enabled where the device has all of it, whatever `vk_tier` says (the option decides whether they are used)
         let bindless = caps.bindless_ready() && instance.api_version() >= vk::API_VERSION_1_2;
+        // anisotropic filtering of the terrain atlas (F5): a sampler may ask for it where the device has the feature
+        let max_anisotropy = if caps.features.sampler_anisotropy { caps.limits.max_sampler_anisotropy.max(1.0) } else { 1.0 };
         let core_features = vk::PhysicalDeviceFeatures::default()
+            .sampler_anisotropy(caps.features.sampler_anisotropy)
             .multi_draw_indirect(indirect_draws)
             .draw_indirect_first_instance(indirect_draws)
             .shader_sampled_image_array_dynamic_indexing(bindless);
@@ -193,6 +198,7 @@ impl Device {
             indirect_draws,
             indirect_count,
             bindless,
+            max_anisotropy,
         }))
     }
 
@@ -244,6 +250,11 @@ impl Device {
     /// True when the descriptor-indexing features of the bindless entity textures are enabled (M1).
     pub fn has_bindless(&self) -> bool {
         self.bindless
+    }
+
+    /// The most anisotropy a sampler may use (the device's `maxSamplerAnisotropy`), 1.0 when `samplerAnisotropy` is not available.
+    pub fn max_anisotropy(&self) -> f32 {
+        self.max_anisotropy
     }
 
     /// True when colour blend enable / equation and colour write mask are dynamic (extended dynamic state 3).
@@ -396,11 +407,24 @@ impl Device {
         aspect: vk::ImageAspectFlags,
         name: &str,
     ) -> Result<Target, VkError> {
+        self.create_target_mips(extent, format, usage, aspect, name, 1)
+    }
+
+    /// [`Device::create_target`] with `mips` mip levels (1 is a plain target); the view covers all of them.
+    pub fn create_target_mips(
+        &self,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+        name: &str,
+        mips: u32,
+    ) -> Result<Target, VkError> {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
             .extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 })
-            .mip_levels(1)
+            .mip_levels(mips.max(1))
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
@@ -428,7 +452,7 @@ impl Device {
             .image(image)
             .view_type(vk::ImageViewType::TYPE_2D)
             .format(format)
-            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(aspect).level_count(1).layer_count(1));
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(aspect).level_count(mips.max(1)).layer_count(1));
         match unsafe { self.raw.create_image_view(&view_info, None) } {
             Ok(v) => target.view = v,
             Err(e) => {

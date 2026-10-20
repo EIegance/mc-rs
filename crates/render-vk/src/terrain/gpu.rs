@@ -80,16 +80,22 @@ pub fn vertex_attributes() -> [vk::VertexInputAttributeDescription; 4] {
 }
 
 pub fn color_range() -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)
+    color_range_levels(1)
 }
 
-/// An image layout transition for a sampled texture that is updated by transfers.
+/// The colour aspect of the first `levels` mip levels.
+pub fn color_range_levels(levels: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(levels).layer_count(1)
+}
+
+/// An image layout transition for a sampled texture of `levels` mip levels that is updated by transfers.
 pub fn image_barrier(
     image: vk::Image,
     old: vk::ImageLayout,
     new: vk::ImageLayout,
     src_access: vk::AccessFlags,
     dst_access: vk::AccessFlags,
+    levels: u32,
 ) -> vk::ImageMemoryBarrier<'static> {
     vk::ImageMemoryBarrier::default()
         .old_layout(old)
@@ -99,7 +105,7 @@ pub fn image_barrier(
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(image)
-        .subresource_range(color_range())
+        .subresource_range(color_range_levels(levels))
 }
 
 /// Rounds `n` up to a multiple of 16 (the offsets of staged data).

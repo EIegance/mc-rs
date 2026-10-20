@@ -1,0 +1,17 @@
+# F5 (mipmaps / anisotropic filtering): a Rust-only scene (no oracle capture) of far terrain at a grazing angle: the grass field, the forest and the
+# water of the saved world of `explore`, at the farthest render distance. `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=explore
+rustonly=1
+seed=13
+x=60.5
+y=75.0
+z=136.5
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

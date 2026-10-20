@@ -66,6 +66,8 @@ const LIMITER_POINTS: &[(&str, &str)] = &[("before_present", "Before Present"), 
 const FOG_MODES: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("preset", "Preset"), ("curve", "Custom Curve")];
 const FOG_STARTS: &[(&str, &str)] = &[("off", "Off"), ("0.8", "0.8"), ("0.6", "0.6"), ("0.4", "0.4"), ("0.2", "0.2")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
+const MIPMAP_LEVELS: &[(&str, &str)] = &[("0", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 
 /// Renderer: the renderer and the Vulkan paths.
 pub const RENDERER: &[Row] = &[
@@ -115,6 +117,8 @@ pub const DETAILS: &[Row] = &[
     row("fps_overlay", "FPS Counter", Control::Toggle, false, false, "A small frame-rate counter at the top left (not in vanilla)."),
     row("fog_scale", "Fog Scale", Control::FogScale, false, false, "Where the fog over the render distance starts and ends, as a share of the game's own (100% is vanilla). Below 100% the world fades out nearer. The fog in water, lava and under Blindness is not changed."),
     row("rod_fix", "Fishing Line Fix", Control::Toggle, false, false, "The fishing line leaves the tip of the rod as it is drawn (first and third person, any FOV, sneaking, riding) instead of vanilla's approximate place. Off is exactly the original."),
+    row("mipmap_levels", "Mipmaps", Control::Choice(MIPMAP_LEVELS), true, true, "The terrain's textures get smaller copies that distant blocks use, so far ground and leaves shimmer less (the original has none, and so is sharper and noisier in the distance). 1 to 4 levels; close up the pixels stay sharp. Cut-out leaves and grass keep their coverage and do not bleed into the next texture."),
+    row("anisotropic", "Anisotropic Filter", Control::Choice(ANISOTROPIC), true, true, "Keeps ground and walls seen at a shallow angle sharp instead of blurred. It works on mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it."),
 ];
 
 /// Lighting.
@@ -329,6 +333,37 @@ mod tests {
         assert_eq!(opts(&file).fog.start.key(), "0.8", "the fifth click is back at the first");
         let mode = row(FOG, "fog_mode");
         assert_eq!(mode.text(&opts("fog_mode=curve")), "Fog Mode: Custom Curve");
+    }
+
+    #[test]
+    fn the_mipmap_rows_cycle_through_their_values_and_are_vulkan_only() {
+        let levels = row(DETAILS, "mipmap_levels");
+        let aniso = row(DETAILS, "anisotropic");
+        let mut file = String::new();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let o = opts(&file);
+            seen.push(levels.text(&o));
+            let Some(Edit::Set(v)) = levels.click(&o, true) else { panic!() };
+            file = format!("mipmap_levels={v}");
+        }
+        assert_eq!(seen, ["Mipmaps: Off", "Mipmaps: 1", "Mipmaps: 2", "Mipmaps: 3", "Mipmaps: 4", "Mipmaps: Off"]);
+        let mut file = String::new();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let o = opts(&file);
+            seen.push(aniso.text(&o));
+            let Some(Edit::Set(v)) = aniso.click(&o, true) else { panic!() };
+            file = format!("anisotropic={v}");
+        }
+        assert_eq!(
+            seen,
+            ["Anisotropic Filter: Off", "Anisotropic Filter: 2x", "Anisotropic Filter: 4x", "Anisotropic Filter: 8x", "Anisotropic Filter: 16x", "Anisotropic Filter: Off"]
+        );
+        for r in [levels, aniso] {
+            assert!(!r.enabled(false, true) && r.enabled(true, true), "{}", r.key);
+            assert!(r.tooltip(true, true).contains("next start"), "{}", r.key);
+        }
     }
 
     #[test]
