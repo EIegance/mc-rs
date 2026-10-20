@@ -662,6 +662,18 @@ pub fn add_probe_entity(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64
                     _ => unreachable!("a mob"),
                 }
             }
+            // T10b (ScenarioNp7endtail2): `extra` 2: `setHealth(1.0F)` and a full diamond armour (`setEquipment(1..4)`: boots, leggings, chestplate, helmet)
+            if extra == 2 {
+                match &mut m {
+                    Entity::PathMob(m) => {
+                        m.living.health = 1.0;
+                        for (slot, id) in [(1, 313), (2, 312), (3, 311), (4, 310)] {
+                            m.living.equipment[slot] = Some(mc_core::item::ItemStack::new(id, 1, 0));
+                        }
+                    }
+                    _ => unreachable!("a mob"),
+                }
+            }
             m
         }
         other => panic!("the probe made an entity of kind {other}"),
