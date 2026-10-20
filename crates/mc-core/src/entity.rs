@@ -2301,6 +2301,9 @@ pub struct LivingBase {
     pub loot: Loot,
     /// `takeFallDamage` hurts (not a chicken's).
     pub fall_damage: bool,
+    /// `AnimalEntity.takeDamage` was called by a fall that hurts (not invulnerable): the animal's tick resets its love, flee
+    /// cooldown and walk target (`World::animal_fall_reset`).
+    pub animal_fall_hit: bool,
     /// `getArmorProtection` (a zombie's natural 2).
     pub armor: i32,
     /// A creeper's `fuse` (its fall damage adds to it).
@@ -2646,6 +2649,7 @@ impl LivingBase {
             death_ticks: 0,
             loot: Loot::None,
             fall_damage: true,
+            animal_fall_hit: false,
             armor: 0,
             creeper_fuse: None,
             creeper_last_fuse: 0,

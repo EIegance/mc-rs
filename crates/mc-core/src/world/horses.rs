@@ -161,6 +161,7 @@ impl World {
         let d = crate::math_helper::ceil_f(distance * 0.5f32 - 3.0f32);
         if d > 0 {
             l.damage_flags = crate::entity::DamageFlags::FALL;
+            l.animal_fall_hit = !e.invulnerable;
             Self::living_take_damage(self, e, l, d as f32, true, false, None);
             // the rider takes the same fall damage
             if let Some(r) = e.rider.filter(|_| !self.remote_mob_move) {
