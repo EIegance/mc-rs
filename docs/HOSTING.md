@@ -87,6 +87,46 @@ port (`--host`, `127.0.0.1` by default), not on every address:
 - `rcon.password`: empty means RCON stays off (the original's warning). A wrong password gets id -1.
 - `query.port`: UDP, default `server-port` (written back with `debug=false`). GameSpy 4: handshake, basic and full stat.
 
+## Server manager (`mc-server-manager.exe`)
+
+A small window (egui, like the launcher) that runs `mc_serve` for you. It sits next to `mc_serve.exe` (in the personal build:
+`MC-RS\`) and keeps everything in its own folder, so the whole thing can be copied to another PC:
+
+```
+mc-server-manager.exe
+mc_serve.exe                 started from the same folder (else target\release of a source checkout)
+servers\<name>\              one profile = one full 1.6.4-style server folder: server.properties, ops.txt, white-list.txt,
+                             banned-players.txt, banned-ips.txt, the world folder (with DIM-1 / DIM1), logs, manager.json
+backups\<name>\<world>-<time>.zip
+```
+
+- **Start / Stop / Restart / Kill**: `mc_serve` runs inside the profile folder (`--host` from the profile's listen address,
+  default `0.0.0.0`; `--jar` for the console's English text when `vendor-private\1.6.4\client.jar` is found). Stop sends `stop`
+  and waits (it saves; killed after 90 s). Closing the window stops every running server first and closes when they are done.
+  Several profiles can run at once on different ports (a clash is refused at start).
+- **Console**: live stdout and stderr (errors red, warnings yellow, your commands blue), a command line (Enter; Up / Down =
+  history) that writes to the server's stdin: `say`, `op`, `save-all`, `stop`, any console command; quick buttons, Copy all, Clear.
+- **Import server folder**: pick an existing 1.6.4 server folder (it needs `server.properties` and / or a world with
+  `level.dat`). The properties, the four list files, the world named by `level-name` (all dimensions, without `session.lock`) and
+  the logs are copied into a new profile; a report lists what was copied and skipped (jars, scripts, plugins, other world
+  folders). The source is never changed. `online-mode=true` is set to `false` in the copy (`mc_serve` is offline only). **Import
+  world folder** makes a profile around a save folder. Importing a server that is running copies a world that may be mid-save:
+  stop it first.
+- **Properties**: every key `mc_serve` reads with its type, default and help, the extension keys (`extended-view-distance`,
+  `max-lod-render-distance`, `simulation-distance`, `share-skins`) in their own group, and "Other keys" (anything else in the
+  file, e.g. keys of later extensions, can be edited, removed or added). Comments, order and unknown keys are kept: only the lines
+  you change are rewritten. The server reads the file at its start.
+- **Players**: who is online (from the log and `list`), Op / Whitelist / Kick / Ban buttons; operators, white list, banned players
+  and IPs. While the server runs the editors send the commands (`op`, `whitelist add`, `ban`, `pardon` ...); stopped, ops and
+  white list are edited in the files.
+- **Worlds**: size and dimensions, Backup to a zip (a running server is told `save-off` / `save-all` first and `save-on`
+  after), Duplicate, Delete (confirmed), and the backups with Restore (server stopped; a world folder of the same name is kept as
+  `<name>.before-restore-<time>`). **Files**: browse the profile folder, read text files (the tail of big logs), open in Explorer.
+  **Extensions**: switches for the extension keys with short descriptions, RCON / query, and the profile's listen address,
+  performance layer (`MC_PERF_LAYER=0` when off) and extra `mc_serve` arguments (`manager.json`).
+- Not covered: the manager does not open ports in the firewall or router (sections 3 to 6 apply), and a manager that crashes leaves
+  its servers running without a console (stop them from the task manager or `stop` over RCON).
+
 ## 3. Windows Firewall (you do this yourself)
 
 The first time `mc_serve.exe` listens on `0.0.0.0`, Windows asks whether to allow it. Allow **Private networks**
