@@ -14,6 +14,7 @@ mod profile_stats;
 mod profiles;
 mod profiles_tab;
 mod rustreport;
+mod shots;
 mod tabs;
 mod version;
 mod worlds;
@@ -23,7 +24,10 @@ use game::{Build, Layout, Running, Settings};
 use profiles::ProfileStore;
 
 fn main() -> eframe::Result {
+    shots::mark_start();
+    let shots = std::env::var_os("MC_LAUNCHER_SHOTS").is_some();
     let options = eframe::NativeOptions {
+        persist_window: !shots,
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("Minecraft 1.6.4 Remake Launcher - {}", version::label()))
             .with_inner_size([860.0, 640.0])
@@ -58,6 +62,8 @@ struct App {
     server: Option<Running>,
     show_server_log: bool,
     error: Option<String>,
+    /// The screenshot mode (`MC_LAUNCHER_SHOTS`), when on.
+    shots: Option<shots::Shots>,
 }
 
 impl App {
@@ -93,6 +99,7 @@ impl App {
             server: None,
             show_server_log: false,
             error: None,
+            shots: shots::Shots::from_env(),
         }
     }
 
@@ -201,6 +208,10 @@ impl eframe::App for App {
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
         self.read_back_graphics(ctx);
+        if let Some(s) = self.shots.as_mut() {
+            const PAGES: [(&str, Tab); 4] = [("play", Tab::Play), ("profiles", Tab::Profiles), ("worlds", Tab::Worlds), ("nbt", Tab::Nbt)];
+            self.tab = PAGES[s.frame(ctx, &PAGES.map(|p| p.0))].1;
+        }
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(6.0);
