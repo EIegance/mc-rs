@@ -10,6 +10,7 @@ Needs vendor-private/1.6.4/server.jar (tools/scripts/setup_reference.py fetch). 
 import argparse
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -75,6 +76,13 @@ def stop_after(cmd, marker, cwd=None, extra_wait=0.0):
     return "".join(out)
 
 
+def free_port():
+    """A port nothing listens on (agents' servers on the shared VM may hold any fixed one)."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=3)
@@ -86,10 +94,10 @@ def main():
     exe = Path(a.exe) if a.exe else ROOT / "target" / "release" / ("mc_serve.exe" if os.name == "nt" else "mc_serve")
     if not exe.exists():
         sys.exit(f"{exe} is not built (cargo build --release -p mc-server)")
-    out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", "25591"], "Done.")
+    out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", str(free_port())], "Done.")
     assert "Stopping the server" in out, out
     shutil.copytree(work / "ours", work / "orig" / "world")
-    (work / "orig" / "server.properties").write_text("online-mode=false\nserver-port=25592\nlevel-name=world\n")
+    (work / "orig" / "server.properties").write_text(f"online-mode=false\nserver-port={free_port()}\nlevel-name=world\n")
     java = s.JDK8 / "bin" / ("java.exe" if os.name == "nt" else "java")
     jar = ROOT / "vendor-private" / "1.6.4" / "server.jar"
     log = stop_after([str(java), "-Xmx1G", "-cp", str(jar), "net.minecraft.server.MinecraftServer", "nogui"], "Done (", cwd=work / "orig")
