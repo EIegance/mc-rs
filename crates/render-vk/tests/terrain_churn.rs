@@ -270,15 +270,17 @@ fn the_self_check_reports_a_range_that_is_not_the_mesh_it_expects() {
     assert!(t.check_expect((0, 0, 0), 0, layer_of(0, quads(&mut rng, 100, 255)).unwrap()));
     frame(&mut r, &t, &[a[0]], &[]);
     t.check_flush();
-    // (a frame read back mid-frame records its transfers twice: one report per copy)
-    let first = t.check_violations();
-    assert!(first >= 1, "{:?}", t.check_messages());
+    // (a frame read back mid-frame records its transfers twice and finds the range twice: it is one violation)
+    assert_eq!(t.check_violations(), 1, "{:?}", t.check_messages());
+    frame(&mut r, &t, &[a[0]], &[]);
+    t.check_flush();
+    assert_eq!(t.check_violations(), 1, "a range that is still wrong is not counted again: {:?}", t.check_messages());
     assert!(t.check_messages()[0].contains("vertex 0 of the range differs"), "{:?}", t.check_messages());
     // a mesh of another size: the range does not hold it
     assert!(t.check_expect((0, 0, 0), 0, layer_of(0, quads(&mut rng, 7, 255)).unwrap()));
     frame(&mut r, &t, &[a[0]], &[]);
     t.check_flush();
-    assert!(t.check_violations() > first, "{:?}", t.check_messages());
+    assert_eq!(t.check_violations(), 2, "{:?}", t.check_messages());
     assert!(t.check_messages().iter().any(|m| m.contains("holds 400 vertices but the mesh has 28")), "{:?}", t.check_messages());
     let counters = r.device().instance().counters();
     drop(r);
