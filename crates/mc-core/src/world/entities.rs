@@ -518,6 +518,9 @@ impl World {
         b.chunk_y = cy;
         b.chunk_z = cz;
         self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(SectionEntry { id: b.id, class });
+        if class == section_class::PLAYER {
+            self.player_slots.push((b.id, cx, cy, cz));
+        }
     }
 
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
@@ -546,7 +549,13 @@ impl World {
         if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
             let list = &mut s[cy.clamp(0, 15) as usize];
             if let Some(p) = list.iter().position(|e| e.id == id) {
-                list.remove(p);
+                let class = list.remove(p).class;
+                if class == section_class::PLAYER {
+                    let cy = cy.clamp(0, 15);
+                    if let Some(q) = self.player_slots.iter().position(|s| *s == (id, cx, cy, cz)) {
+                        self.player_slots.remove(q);
+                    }
+                }
             }
         }
     }

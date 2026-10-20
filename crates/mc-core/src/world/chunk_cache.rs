@@ -126,6 +126,7 @@ impl World {
         // its block entities leave the world's list
         self.be_list.retain(|&(x, _, z)| !(x >> 4 == cx && z >> 4 == cz));
         self.entity_sections.remove(&(cx, cz));
+        self.player_slots.retain(|s| !(s.1 == cx && s.3 == cz));
         // saveChunk: AnvilChunkStorage writes it (its pending ticks within 2 blocks of its columns, in the order the world
         // visits them: the ordered set)
         if let Some(root) = root {
