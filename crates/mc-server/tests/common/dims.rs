@@ -109,6 +109,25 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
     for r in run.records.iter().filter(|r| r.op == "clientpkt").cloned().collect::<Vec<_>>() {
         run.server.queue_incoming(run.idx, r.v(0).i(), r.bytes(1).to_vec());
     }
+    // A respawned player keeps its network id and has new attribute instances (`entadd i:tick i:nid ...` and an `attrhash` for it): the
+    // first hashes of an id are the ones from the start, each later pair takes effect in the tick it was recorded for.
+    let mut attr_timeline: Vec<(i32, i32, (i32, i32))> = Vec::new();
+    {
+        let all: &[mc_golden::Record] = &run.records;
+        run.server.net().attr_hashes.clear();
+        let mut seen_ids = std::collections::HashSet::new();
+        for (j, r) in all.iter().enumerate() {
+            if r.op != "attrhash" {
+                continue;
+            }
+            let (nid, h) = (r.v(0).i(), (r.v(1).i(), r.v(2).i()));
+            if seen_ids.insert(nid) {
+                run.server.net().attr_hashes.insert(nid, h);
+            } else if let Some(e) = all[..j].iter().rev().find(|e| e.op == "entadd" && e.v(1).i() == nid) {
+                attr_timeline.push((e.v(0).i(), nid, h));
+            }
+        }
+    }
     compare(&mut run, 0, &[]);
     let ticks = run.records.iter().filter(|r| r.op == "tickstate").count();
     assert_eq!(ticks, ticks_expected);
@@ -273,6 +292,9 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
             } else {
                 run.server.with_end(set);
             }
+        }
+        for &(_, nid, h) in attr_timeline.iter().filter(|e| e.0 == t) {
+            run.server.net().attr_hashes.insert(nid, h);
         }
         // (an entity the original never made has no recorded attribute hashes: let the run reach the comparison of what was added)
         for nid in 2400..5000 {

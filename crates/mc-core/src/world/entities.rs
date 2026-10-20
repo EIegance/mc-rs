@@ -195,9 +195,10 @@ impl World {
         }
     }
 
-    /// The network id of the ghost of entity `id` (the object that left this world), if there is one.
-    pub fn ghost_network_id(&self, id: u64) -> Option<i32> {
-        self.ghosts.get(&id).map(|g| g.base().network_id)
+    /// Whether the ghost of entity `id` is an object that went on alive through a portal (`setWorld`: its `world` is another one
+    /// now), not one removed from this world (dead and respawned, or gone).
+    pub fn ghost_went_through_portal(&self, id: u64) -> bool {
+        self.ghosts.get(&id).is_some_and(|g| !g.base().removed)
     }
 
     /// An entity as a goal holding a Java reference to it sees it: the one in the world, else the object that left (see
@@ -219,11 +220,12 @@ impl World {
         self.ghosts.is_empty()
     }
 
-    /// The ghosts of the player with network id `nid` become `e`: the object a goal holds is a player that went on in another world
+    /// The ghosts of the player with network id `nid` that are alive in another world become `e`: the object a goal holds is a player that went on in another world
     /// (its entity id there is not the one it has here).
     pub fn refresh_ghost_player(&mut self, nid: i32, e: &Entity) {
         for g in self.ghosts.values_mut() {
-            if matches!(g, Entity::Player(p) if p.base.network_id == nid) {
+            // (a body removed from this world - dead and respawned: the new player keeps its network id - is another object)
+            if matches!(g, Entity::Player(p) if p.base.network_id == nid && !p.base.removed) {
                 *g = e.clone();
             }
         }

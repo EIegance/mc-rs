@@ -833,24 +833,21 @@ impl Net {
                 // `!networkHandler.disconnected`: the connection of the player object that threw it
                 let conn = self.conn_for_eid(ghost).expect("the connection of a thrower that was never in the world");
                 if let Some(idx) = self.players.iter().position(|p| p.conn == conn) {
-                    // `ServerPlayNetworkHandler.teleport`: the player the handler serves now is moved (the old object's angles)
-                    let eid = self.players[idx].eid;
-                    if self.players[idx].dim != world.dimension {
-                        // `thrower.world == this.world` is false for a thrower that went through a portal after throwing: the same
-                        // object (the handler's player), now in another world, so nothing is teleported and no damage is taken. A
-                        // thrower that is a dead body of this world, whose handler serves a respawned player elsewhere, would move
-                        // that player to these coordinates: not ported.
-                        assert_eq!(
-                            world.ghost_network_id(ghost),
-                            Some(self.players[idx].network_id),
-                            "an ender pearl landing in a world its thrower's handler does not serve is not ported"
-                        );
-                    } else {
-                        match world.entity_map.get_mut(&eid) {
-                            Some(Entity::Player(p)) => mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch),
-                            _ => panic!("an ender pearl landing in a world its thrower's handler does not serve is not ported"),
-                        }
-                        world.sync_player_pos(eid, (x, y, z));
+                    // `thrower.world == this.world` is false for a thrower that went through a portal after throwing: the same object
+                    // (the handler's player), now in another world, so nothing is teleported and no damage is taken. A thrower that is a
+                    // dead body of this world has this world still: `ServerPlayerEntity.teleport` -> `networkHandler.teleport` moves
+                    // the player the handler serves now (the respawned one, in whatever dimension) to these coordinates with the old
+                    // object's angles; the body takes the fall damage, dead.
+                    if !world.ghost_went_through_portal(ghost) {
+                        let eid = self.players[idx].eid;
+                        let dim = self.players[idx].dim;
+                        self.with_dimension(world, dim, |w| {
+                            match w.entity_map.get_mut(&eid) {
+                                Some(Entity::Player(p)) => mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch),
+                                _ => panic!("an ender pearl landing for a thrower whose handler's player is not in the world is not ported"),
+                            }
+                            w.sync_player_pos(eid, (x, y, z));
+                        });
                         self.teleport_net(idx, x, y, z, yaw, pitch);
                     }
                 }
