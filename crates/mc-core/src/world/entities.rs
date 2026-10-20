@@ -270,6 +270,14 @@ impl World {
             self.next_network_id -= 1;
             self.preset_network_id = Some(nid);
         }
+        // the same for an ocelot that made its kittens before it was added (`OcelotEntity.initialize` of a spawn egg's and a spawner's)
+        if matches!(&e, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Ocelot) {
+            if let Some(nid) = self.ocelot_pending.take() {
+                self.entity_randoms -= 1;
+                self.next_network_id -= 1;
+                self.preset_network_id = Some(nid);
+            }
+        }
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
         // (an ender dragon's seven parts are entities too: seven more Randoms and network ids, after its own)
@@ -702,7 +710,7 @@ impl World {
         if !self.is_area_loaded_box(x - 32, 0, z - 32, x + 32, 0, z + 32) {
             return;
         }
-        let mut e = self.entity_map[&id].clone();
+        let mut e = self.entity_working_copy(id);
         {
             // `World.tickEntity`: the position before the tick is what the renderers interpolate from
             let b = e.base_mut();
@@ -809,7 +817,9 @@ impl World {
             }
         }
         let in_chunk = e.base().in_chunk;
-        self.entity_map.insert(id, e);
+        if let Some(old) = self.entity_map.insert(id, e) {
+            self.entity_scratch_put(old);
+        }
         // the vehicle ticks its rider (`World.tickEntity(entity.rider)`), or lets it go
         let rider = self.entity_map[&id].base().rider;
         if let (true, Some(r)) = (in_chunk, rider) {
@@ -822,6 +832,27 @@ impl World {
                 }
                 self.entity_map.get_mut(&id).expect("the vehicle").base_mut().rider = None;
             }
+        }
+    }
+
+    /// A copy of the entity `id` to tick (the map keeps the old state, which others read meanwhile): the state of an entity of the
+    /// same kind that an earlier tick replaced is overwritten (`Clone::clone_from` reuses its buffers), else a fresh clone.
+    fn entity_working_copy(&mut self, id: u64) -> Entity {
+        let src = &self.entity_map[&id];
+        let d = std::mem::discriminant(src);
+        if let Some(i) = self.entity_scratch.iter().rposition(|s| std::mem::discriminant(s) == d) {
+            let mut e = self.entity_scratch.swap_remove(i);
+            e.clone_from(src);
+            e
+        } else {
+            src.clone()
+        }
+    }
+
+    /// Keeps the entity a tick replaced as the next working copy (a few per kind are enough).
+    fn entity_scratch_put(&mut self, old: Entity) {
+        if self.entity_scratch.len() < 32 {
+            self.entity_scratch.push(old);
         }
     }
 

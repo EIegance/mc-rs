@@ -5,7 +5,8 @@
 //! (`SpawnerMinecartEntity`, ticked after its `MinecartEntity.tick`, at the cart's floored position).
 //!
 //! Kinds: the mobs of the port and the rideable, chest and furnace minecarts. Not ported (panics): the other minecarts, a spawner
-//! minecart spawned by a spawner, an entry whose NBT has a `Riding` mount.
+//! minecart spawned by a spawner, an entity of the jar that has no `MobKind` (a bat, the golems, items ...), an entry whose NBT has a
+//! `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
 
 use super::*;
 use crate::block_entity::{BlockEntity, MobSpawner, SpawnEntry};
@@ -57,6 +58,18 @@ fn mob_kind_of_name(name: &str) -> Option<MobKind> {
         "EnderDragon" => MobKind::EnderDragon,
         _ => return None,
     })
+}
+
+/// The keys `Entities.register` knows that `kind_of_name` has nothing for (items, projectiles, the other minecarts, a giant, a bat, the golems,
+/// the wither, a crystal ...): `createSilently` makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the
+/// constructor throws, `createSilently` returns null) like any name no entity has.
+fn unported_entity_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Item" | "XPOrb" | "LeashKnot" | "Painting" | "Arrow" | "Snowball" | "Fireball" | "SmallFireball" | "ThrownEnderpearl" | "EyeOfEnderSignal" | "ThrownPotion"
+            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "MinecartTNT"
+            | "MinecartHopper" | "MinecartSpawner" | "Giant" | "WitherBoss" | "Bat" | "SnowMan" | "VillagerGolem" | "EnderCrystal"
+    )
 }
 
 /// `requested.isAssignableFrom(actual class)` for the mobs: a cave spider is a spider, a pigman a zombie, a magma cube a slime.
@@ -156,7 +169,13 @@ impl World {
         let mut spawned = false;
         for _ in 0..s.spawn_count {
             let kind_name = s.get_type();
-            let Some(kind) = kind_of_name(&kind_name) else { panic!("a spawner of {kind_name} is not ported") };
+            let Some(kind) = kind_of_name(&kind_name) else {
+                assert!(!unported_entity_name(&kind_name), "a spawner of {kind_name} is not ported");
+                // Entities.createSilently: no such entity (or an abstract class) gives null: `return`, the delay and the spawner stay as they are
+                // (nothing was drawn, and without a spawn there is no new delay: the next tick tries again)
+                self.spawner_persist(s, x, y, z, owner);
+                return;
+            };
             // Entities.createSilently(type, world) (a mob's constructor draws Math.random(); a cart's nothing)
             let mut e = match kind {
                 SpawnKind::Mob(k) => Entity::PathMob(self.new_animal(k, 0.0, 0.0, 0.0)),
@@ -170,7 +189,7 @@ impl World {
                 .filter(|id| matches!(self.entity_map.get(id), Some(o) if is_kind(kind, o)))
                 .count() as i32;
             if count >= s.max_nearby_entities {
-                self.entity_constructed_unused();
+                self.spawner_unused(kind);
                 self.spawner_delay(s, x, y, z, owner);
                 self.spawner_persist(s, x, y, z, owner);
                 return;
@@ -191,13 +210,24 @@ impl World {
                 self.do_event(None, 2004, x, y, z, 0);
                 spawned = true;
             } else {
-                self.entity_constructed_unused();
+                self.spawner_unused(kind);
             }
         }
         if spawned {
             self.spawner_delay(s, x, y, z, owner);
         }
         self.spawner_persist(s, x, y, z, owner);
+    }
+
+    /// The constructor of a mob or cart that is not added: a network id and an entity Random seed, and an ender dragon's seven parts are
+    /// entities too (seven more of both).
+    fn spawner_unused(&mut self, kind: SpawnKind) {
+        self.entity_constructed_unused();
+        if kind == SpawnKind::Mob(MobKind::EnderDragon) {
+            for _ in 0..7 {
+                self.entity_constructed_unused();
+            }
+        }
     }
 
     /// `MobSpawner.delay()`: the next delay (`min + nextInt(max - min)`), the next entry picked from the potentials (the block

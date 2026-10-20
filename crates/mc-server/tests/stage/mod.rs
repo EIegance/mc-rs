@@ -8,6 +8,7 @@ mod boatfall;
 mod carts;
 mod combat;
 mod cov3;
+mod cov3d;
 mod edge;
 pub mod loadedge;
 mod npdmg;
@@ -413,6 +414,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         np11::apply(&mut run, t);
         cov3::apply(&mut run, t);
         npmob::apply(&mut run, t);
+        cov3d::apply(&mut run, t);
         bent::apply(&mut run, t);
         bent::apply_leash(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick

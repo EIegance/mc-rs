@@ -1,0 +1,12 @@
+# F1-FLAT2: the Presets screen with Overworld (index 3) clicked: its string in the text field, the mouse over Use Preset
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+flatgui=presets:150:225:3:

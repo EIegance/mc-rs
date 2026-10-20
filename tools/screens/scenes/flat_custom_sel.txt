@@ -1,0 +1,12 @@
+# F1-FLAT2: the Customize screen with the second layer selected, the mouse over Remove Layer
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+flatgui=customize:100:198:1:2;7,230x1,5x3,2;3;biome_1,dungeon,decoration,stronghold,mineshaft

@@ -381,6 +381,8 @@ impl World {
                 self.difficulty > 0 && self.is_unobstructed_pub(&b.shape) && self.get_collisions(&b.shape).is_empty() && !self.contains_liquid(&b.shape)
             }
             Entity::PathMob(m) if m.kind == MobKind::Slime => self.slime_can_spawn(m),
+            // VillagerEntity / the golems (PathFinderMobEntity.canSpawn: favour 0.0 >= 0) and EnderDragonEntity (a MobEntity): MobEntity.canSpawn only
+            Entity::PathMob(m) if matches!(m.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem | MobKind::EnderDragon) => self.mob_entity_can_spawn(&b),
             // GhastEntity.canSpawn: the entity's Random first (nextInt(20) == 0), then MobEntity.canSpawn, not peaceful
             Entity::PathMob(m) if m.kind == MobKind::Ghast => {
                 m.living.random.next_int_bounded(20) == 0 && self.mob_entity_can_spawn(&b) && self.difficulty > 0

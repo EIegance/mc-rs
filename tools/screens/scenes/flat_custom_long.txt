@@ -1,0 +1,13 @@
+# F1-FLAT2: the Customize screen with twelve layers (metadata, air, the single bottom and top rows, a scrollbar), scrolled 40 px, the last-but-one selected
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+flatgui=customize:300:198:9:2;7,5x35:14,3x20,2x1,4x44:3,2x9,1x78:5,1x5,1x17,1x24,3x0,1x2;1;village
+flatscroll=40

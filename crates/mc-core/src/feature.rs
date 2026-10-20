@@ -792,3 +792,73 @@ impl DesertWellFeature {
     }
 }
 
+
+/// `ServerWorld.BONUS_CHEST_LOOT_ENTRIES`: stick, planks, log, stone / wooden axe, stone / wooden pickaxe, apple, bread.
+pub fn bonus_chest_loot() -> Vec<crate::item::LootEntry> {
+    use crate::item::{ItemStack, LootEntry};
+    // (item, damage, min, max, weight)
+    const TABLE: [(i32, i32, i32, i32, i32); 9] = [
+        (280, 0, 1, 3, 10),
+        (5, 0, 1, 3, 10),
+        (17, 0, 1, 3, 10),
+        (275, 0, 1, 1, 3),
+        (271, 0, 1, 1, 5),
+        (274, 0, 1, 1, 3),
+        (270, 0, 1, 1, 5),
+        (260, 0, 2, 3, 5),
+        (297, 0, 2, 3, 3),
+    ];
+    TABLE.iter().map(|&(item, damage, min, max, weight)| LootEntry { item: ItemStack::new(item, 1, damage), min, max, weight }).collect()
+}
+
+/// `BonusChestFeature(lootEntries, amountOfLoot)`: from `y` down through air and leaves to the ground, then four tries
+/// (`nextInt(4) - nextInt(4)`, `nextInt(3) - nextInt(3)`, `nextInt(4) - nextInt(4)`) for an air block with a solid top
+/// below: the chest (flag 2) with the loot, and a torch on each side that is air over a solid top (all four test the
+/// solid top below the chest's west neighbour, a bug kept).
+pub struct BonusChestFeature {
+    pub loot: Vec<crate::item::LootEntry>,
+    pub amount: i32,
+}
+
+impl BonusChestFeature {
+    pub fn place(&self, world: &mut World, random: &JavaRandom, x: i32, mut y: i32, z: i32) -> bool {
+        const LEAVES: i32 = 18;
+        const TORCH: i32 = 50;
+        loop {
+            let id = world.get_block(x, y, z);
+            if (id == 0 || id == LEAVES) && y > 1 {
+                y -= 1;
+            } else {
+                break;
+            }
+        }
+        if y < 1 {
+            return false;
+        }
+        y += 1;
+        for _ in 0..4 {
+            let cx = x + random.next_int_bounded(4) - random.next_int_bounded(4);
+            let cy = y + random.next_int_bounded(3) - random.next_int_bounded(3);
+            let cz = z + random.next_int_bounded(4) - random.next_int_bounded(4);
+            if world.is_air(cx, cy, cz) && world.has_solid_top(cx, cy - 1, cz) {
+                world.set_block_with_metadata(cx, cy, cz, CHEST, 0, 2);
+                if world.get_block_entity(cx, cy, cz).is_some() {
+                    let size = crate::block_entity::ChestBlockEntity::SIZE;
+                    let mut stacks = Vec::new();
+                    crate::item::add_loot(random, &self.loot, size, self.amount, |slot, s| stacks.push((slot, s)));
+                    for (slot, s) in stacks {
+                        world.chest_set_item(cx, cy, cz, slot, s);
+                    }
+                }
+                // (the torches: the support test is always at (x - 1, y - 1, z))
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    if world.is_air(cx + dx, cy, cz + dz) && world.has_solid_top(cx - 1, cy - 1, cz) {
+                        world.set_block_with_metadata(cx + dx, cy, cz + dz, TORCH, 0, 2);
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
