@@ -1,8 +1,9 @@
 //! Shared by the join / fly differential tests: the world set-up as PlayerProbe does it, and the packet comparison.
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_golden::{load, Record};
+use mc_golden::{load, Record, Token, Value};
 use mc_server::Server;
+use std::ops::Deref;
 
 #[allow(dead_code)]
 pub mod nether;
@@ -15,9 +16,105 @@ pub const TICK_LCG: i32 = 0x5DEECE6;
 pub const TICK_SOUND_COOLDOWN: i32 = 300;
 pub const KEEPALIVE_SEED: i64 = 4711;
 
+/// The records of a golden by tick. `at_tick(t)` is the records whose first value is `t`, in file order (the records
+/// `iter().filter(|r| r.v(0).i() == t)` yields); `has_op(op)` is `iter().any(|r| r.op == op)`. A slice or a Vec scans;
+/// [`Records`] answers from an index, which is most of the time of a 1900-tick run otherwise (a stage test asks per tick
+/// for some dozens of ops, each a scan of the whole file).
+pub trait Ticks {
+    fn all(&self) -> &[Record];
+    fn at_tick(&self, t: i32) -> Box<dyn Iterator<Item = &Record> + '_>;
+    fn has_op(&self, op: &str) -> bool;
+}
+
+fn scan_at_tick(all: &[Record], t: i32) -> Box<dyn Iterator<Item = &Record> + '_> {
+    Box::new(all.iter().filter(move |r| matches!(r.tokens.first(), Some(Token::Val(Value::I(v))) if *v == t)))
+}
+
+impl Ticks for [Record] {
+    fn all(&self) -> &[Record] {
+        self
+    }
+    fn at_tick(&self, t: i32) -> Box<dyn Iterator<Item = &Record> + '_> {
+        scan_at_tick(self, t)
+    }
+    fn has_op(&self, op: &str) -> bool {
+        self.iter().any(|r| r.op == op)
+    }
+}
+
+impl Ticks for Vec<Record> {
+    fn all(&self) -> &[Record] {
+        self
+    }
+    fn at_tick(&self, t: i32) -> Box<dyn Iterator<Item = &Record> + '_> {
+        scan_at_tick(self, t)
+    }
+    fn has_op(&self, op: &str) -> bool {
+        self.iter().any(|r| r.op == op)
+    }
+}
+
+/// A golden's records (`Run.records`) with the index of [`Ticks`]; derefs to the slice for everything else.
+#[derive(Clone)]
+pub struct Records {
+    all: Vec<Record>,
+    by_tick: std::collections::HashMap<i32, Vec<u32>>,
+    ops: std::collections::HashSet<String>,
+}
+
+impl Records {
+    pub fn new(all: Vec<Record>) -> Self {
+        let mut by_tick: std::collections::HashMap<i32, Vec<u32>> = std::collections::HashMap::new();
+        let mut ops = std::collections::HashSet::new();
+        for (i, r) in all.iter().enumerate() {
+            if let Some(Token::Val(Value::I(t))) = r.tokens.first() {
+                by_tick.entry(*t).or_default().push(i as u32);
+            }
+            if !ops.contains(&r.op) {
+                ops.insert(r.op.clone());
+            }
+        }
+        Records { all, by_tick, ops }
+    }
+
+    /// Empties the golden (the soak tests drop the records they have compared).
+    pub fn clear(&mut self) {
+        self.all.clear();
+        self.by_tick.clear();
+        self.ops.clear();
+    }
+}
+
+impl Ticks for Records {
+    fn all(&self) -> &[Record] {
+        &self.all
+    }
+    fn at_tick(&self, t: i32) -> Box<dyn Iterator<Item = &Record> + '_> {
+        Box::new(self.by_tick.get(&t).into_iter().flatten().map(move |&i| &self.all[i as usize]))
+    }
+    fn has_op(&self, op: &str) -> bool {
+        self.ops.contains(op)
+    }
+}
+
+impl Deref for Records {
+    type Target = [Record];
+    fn deref(&self) -> &[Record] {
+        &self.all
+    }
+}
+
+impl<'a> IntoIterator for &'a Records {
+    type Item = &'a Record;
+    type IntoIter = std::slice::Iter<'a, Record>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.iter()
+    }
+}
+
 #[allow(dead_code)]
 pub struct Run {
-    pub records: Vec<Record>,
+    pub records: Records,
     pub server: Server,
     pub idx: usize,
     pub eid: u64,
@@ -113,7 +210,7 @@ pub fn start_records(records: Vec<Record>, seed: i64) -> Run {
     }
     assert_eq!(server.world.entity_randoms, info.v(4).i() as i64, "entity Randoms made");
     let conn = server.net().players[idx].conn;
-    Run { records, server, idx, eid, conn }
+    Run { records: Records::new(records), server, idx, eid, conn }
 }
 
 /// A block set of the probe between ticks (`World.setBlockWithMetadata`, the probe's flags), through `world_edit_at`: the
@@ -129,15 +226,15 @@ pub fn set_block_at(run: &mut Run, t: i32, x: i32, y: i32, z: i32, id: i32, meta
 type Want = (u8, usize, i64, Option<Vec<u8>>);
 
 /// The packets the original sent at a tick, in order.
-pub fn want_for(records: &[Record], t: i32) -> Vec<Want> {
+pub fn want_for(records: &(impl Ticks + ?Sized), t: i32) -> Vec<Want> {
     want_for_tag(records, t, "sent")
 }
 
 /// The packets the original sent at a tick on the connection whose records are tagged `tag` ("sent", "sent2" ...).
-pub fn want_for_tag(records: &[Record], t: i32, tag: &str) -> Vec<Want> {
+pub fn want_for_tag(records: &(impl Ticks + ?Sized), t: i32, tag: &str) -> Vec<Want> {
     let tagx = format!("{tag}x");
     let mut out = Vec::new();
-    let mut it = records.iter().filter(|r| (r.op == tag || r.op == tagx) && r.v(0).i() == t).peekable();
+    let mut it = records.at_tick(t).filter(|r| (r.op == tag || r.op == tagx) && r.v(0).i() == t).peekable();
     // `sent` lines come with a `sentx` line (the bytes) when short, right after
     while let Some(r) = it.next() {
         if r.op == tag {
@@ -162,7 +259,7 @@ pub fn compare(run: &mut Run, t: i32, ignore: &[u8]) {
 }
 
 /// Compares a connection's packets at tick `t` with the original's records tagged `tag`.
-pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &str, ignore: &[u8]) {
+pub fn compare_sent(records: &(impl Ticks + ?Sized), sent: &[mc_server::Sent], t: i32, tag: &str, ignore: &[u8]) {
     let mine: Vec<Want> = sent.iter().filter(|s| s.tick == t && !ignore.contains(&s.id)).map(|s| (s.id, s.len, s.hash, s.bytes.clone())).collect();
     let want: Vec<Want> = want_for_tag(records, t, tag).into_iter().filter(|w| !ignore.contains(&w.0)).collect();
     let first = (0..mine.len().max(want.len())).find(|&i| match (mine.get(i), want.get(i)) {
@@ -191,17 +288,16 @@ pub fn compare_sent(records: &[Record], sent: &[mc_server::Sent], t: i32, tag: &
 
 /// Sets the ticking-chunk identity hashes the original had for the tick about to run.
 pub fn set_identities(run: &mut Run, k: usize) {
-    let orders: Vec<&Record> = run.records.iter().filter(|r| r.op == "tickorder").collect();
-    let o = orders[k];
+    // (the k-th tickorder is the one of tick k + 1: one per tick, checked by the probe's order of the records)
+    let o = run.records.at_tick(k as i32 + 1).find(|r| r.op == "tickorder").expect("the tickorder of this tick");
     run.server.world.identity_override =
         Some((0..(o.tokens.len() - 1) / 3).map(|j| ((o.v(1 + 3 * j).i(), o.v(2 + 3 * j).i()), o.v(3 + 3 * j).i())).collect());
 }
 
 /// The world's state after a tick, from the `tickstate` record.
 pub fn check_world(run: &mut Run, k: usize) {
-    let s: Vec<&Record> = run.records.iter().filter(|r| r.op == "tickstate").collect();
-    let s = s[k];
     let t = k + 1;
+    let s = run.records.at_tick(t as i32).find(|r| r.op == "tickstate").expect("the tickstate of this tick");
     assert_eq!(run.server.world.random.internal_seed(), s.v(2).l(), "tick {t}: World.random");
     assert_eq!(run.server.world.scheduled_ticks().count() as i32, s.v(3).i(), "tick {t}: pending scheduled ticks");
     assert_eq!(run.server.world.random_tick_lcg, s.v(4).i(), "tick {t}: randomTickLCG");
@@ -210,15 +306,15 @@ pub fn check_world(run: &mut Run, k: usize) {
 /// The `estate` records of tick `t` (PlayerProbe: every non-player entity after the tick, in the world's list order):
 /// network id, position, velocity, yaw, pitch and, for living entities, the head yaw; all bit-identical.
 #[allow(dead_code)]
-pub fn compare_estates(records: &[Record], world: &mut mc_core::world::World, t: i32) -> usize {
+pub fn compare_estates(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32) -> usize {
     compare_estates_op(records, world, t, "estate")
 }
 
 /// [`compare_estates`] for the records named `op` (`nestate`: the Nether's entities).
 #[allow(dead_code)]
-pub fn compare_estates_op(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) -> usize {
+pub fn compare_estates_op(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32, op: &str) -> usize {
     use mc_core::entity::Entity;
-    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
+    let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();
     let have: Vec<&Entity> = world.entity_order.iter().map(|id| &world.entity_map[id]).filter(|e| !matches!(e, Entity::Player(_))).collect();
     let ids = |v: &[&Entity]| v.iter().map(|e| e.base().network_id).collect::<Vec<_>>();
     {
@@ -343,12 +439,12 @@ pub fn nbt_key_diff(w: &mc_core::nbt::NbtCompound, n: &mc_core::nbt::NbtCompound
 /// world's list order): the same entities, the same hashes. Active only when the golden has `enbt` records (older
 /// captures do not). On a difference the port's whole NBT is printed and, when the golden has the `enbtfull` bytes of
 /// that tick (recapture with `ORACLE_ENBTFULL=<t>-<t>`), the key-by-key difference.
-pub fn compare_enbt(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) {
+pub fn compare_enbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32, op: &str) {
     use mc_core::entity::Entity;
-    if !records.iter().any(|r| r.op == op) {
+    if !records.has_op(op) {
         return;
     }
-    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
+    let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();
     let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
     for id in &world.entity_order {
         let e = &world.entity_map[id];
@@ -370,7 +466,7 @@ pub fn compare_enbt(records: &[Record], world: &mut mc_core::world::World, t: i3
             continue;
         }
         let mut msg = format!("{op} tick {t}: entity {nid} (record #{k}, want nid {}): saved NBT differs\n", r.v(1).i());
-        if let Some(f) = records.iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
+        if let Some(f) = records.all().iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
             msg += &nbt_key_diff(&mc_core::nbt::read(f.bytes(2)).unwrap().compound, n);
         } else {
             msg += &format!(" have {n:?}\n (recapture with ORACLE_ENBTFULL={t}-{t} for the original's NBT)\n");
@@ -400,12 +496,12 @@ pub fn pnbt_compound(world: &mc_core::world::World, p: &mc_core::entity::PlayerE
 /// golden has such records (a scenario opts in with `pnbt()`, or ORACLE_PNBT). On a difference the key-by-key difference
 /// (with `pnbtfull`: recapture with `ORACLE_ENBTFULL=<t>-<t>`) and the port's NBT are printed. Writing the data renames the
 /// inventory's stack tags in the original: the port replays it.
-pub fn compare_pnbt(records: &[Record], world: &mut mc_core::world::World, t: i32, op: &str) {
+pub fn compare_pnbt(records: &(impl Ticks + ?Sized), world: &mut mc_core::world::World, t: i32, op: &str) {
     use mc_core::entity::Entity;
-    if !records.iter().any(|r| r.op == op) {
+    if !records.has_op(op) {
         return;
     }
-    let want: Vec<&Record> = records.iter().filter(|r| r.op == op && r.v(0).i() == t).collect();
+    let want: Vec<&Record> = records.at_tick(t).filter(|r| r.op == op && r.v(0).i() == t).collect();
     let mut have: Vec<(i32, mc_core::nbt::NbtCompound)> = Vec::new();
     for id in &world.entity_order {
         if let Entity::Player(p) = &world.entity_map[id] {
@@ -423,7 +519,7 @@ pub fn compare_pnbt(records: &[Record], world: &mut mc_core::world::World, t: i3
             continue;
         }
         let mut msg = format!("{op} tick {t}: player {nid} (record #{k}, want nid {}): saved NBT differs\n", r.v(1).i());
-        if let Some(f) = records.iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
+        if let Some(f) = records.all().iter().find(|f| f.op == full && f.v(0).i() == t && f.v(1).i() == r.v(1).i()) {
             msg += &nbt_key_diff(&mc_core::nbt::read(f.bytes(2)).unwrap().compound, n);
         } else {
             msg += &format!(" have {n:?}\n (recapture with ORACLE_ENBTFULL={t}-{t} ORACLE_PNBT=1 for the original's NBT)\n");

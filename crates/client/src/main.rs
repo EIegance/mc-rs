@@ -1693,6 +1693,23 @@ impl App {
                     g.use_item();
                 }
             }
+            // act:KEYS/YAW/PITCH/R (P8-6 harness; `|` separates the steps): for the next tick only these keys, this look, and the use button held (R = 1)
+            "act" => {
+                let f: Vec<&str> = arg.split('/').collect();
+                if let Some(g) = self.game.as_mut() {
+                    // (a 5th field `pin=X,EYEY,Z,YAW,PITCH,GROUND` puts the body there first, in the same tick)
+                    if let Some(p) = f.get(4).and_then(|p| p.strip_prefix("pin=")) {
+                        let n = nums(p);
+                        g.script_pin(n[0], n[1], n[2], n[3] as f32, n[4] as f32, n.get(5).copied().unwrap_or(0.0) != 0.0);
+                    }
+                    g.script_keys(f.first().copied().unwrap_or(""), 1);
+                    g.script_look(f.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0), f.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0));
+                }
+                if let Some(ctx) = self.ctx.as_mut() {
+                    ctx.mouse_right = f.get(3) == Some(&"1");
+                }
+            }
+
             // leftdown / leftup: the left mouse button is held / let go (digging in survival)
             "leftdown" => {
                 if let Some(ctx) = self.ctx.as_mut() {
@@ -1764,6 +1781,16 @@ impl App {
                 }
             }
             // blocking steps: the script waits here until the condition holds
+            // untiltp:N (P8-6 harness): until N position packets have been applied; the next step then runs in the same call, i.e. right
+            // before the tick after the one that applied the packet
+            "untiltp" => {
+                let n: u32 = arg.parse().unwrap_or(1);
+                if self.game.as_ref().is_some_and(|g| g.script_teleports() >= n) {
+                    self.run_script(event_loop);
+                } else {
+                    self.script.push_front(step.clone());
+                }
+            }
             "untilitem" => {
                 let slot: usize = arg.parse().unwrap_or(0);
                 if !self.game.as_ref().is_some_and(|g| g.player.borrow().menu_slot(slot).is_some()) {

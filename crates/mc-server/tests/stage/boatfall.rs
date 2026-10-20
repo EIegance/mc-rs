@@ -6,7 +6,7 @@ use mc_core::entity::{Entity, MobKind};
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "fallboat" && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| r.op == "fallboat" && r.v(0).i() == t).cloned().collect();
     for r in recs {
         let (x, y, z) = (r.v(1).d(), r.v(2).d(), r.v(3).d());
         let boat = run.server.world.new_boat(x, y, z);

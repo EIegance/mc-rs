@@ -370,6 +370,13 @@ fn trace_cam() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_CAM").is_some())
 }
 
+/// `MC_TRACE_P86=1` (P8-6 harness): one `[p86]` line per tick of a server game with the body, the column of blocks and the held stack
+/// (compared with the original client's `SIM` lines by `tools/scripts/check_p8_6_inside.py`).
+fn trace_p86() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_P86").is_some())
+}
+
 /// Milliseconds since the first call (the trace's clock).
 fn trace_ms() -> u128 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

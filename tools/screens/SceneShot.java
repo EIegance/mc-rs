@@ -126,6 +126,10 @@ public final class SceneShot extends Minecraft {
     private boolean simFrozen;
     private int simFreeze;
     private final java.util.TreeMap<Integer, String> simKeys = new java.util.TreeMap<Integer, String>();
+    /** simlook=&lt;tick&gt;:&lt;yaw&gt;,&lt;pitch&gt;;... (P8-6): the player's angles from live tick N on (set before the tick reads the keys). */
+    private final java.util.TreeMap<Integer, float[]> simLook = new java.util.TreeMap<Integer, float[]>();
+    /** simuse=&lt;tick&gt;:&lt;0|1&gt;;... (P8-6): the use key (right mouse button) held from live tick N on. */
+    private final java.util.TreeMap<Integer, Boolean> simUse = new java.util.TreeMap<Integer, Boolean>();
 
     private SceneShot(Session s, File gameDir, File assets, Properties scene, File out) {
         super(s, Integer.parseInt(scene.getProperty("width", "854")), Integer.parseInt(scene.getProperty("height", "480")),
@@ -146,6 +150,19 @@ public final class SceneShot extends Minecraft {
                 String[] kv = e.trim().split(":", -1);
                 simKeys.put(Integer.parseInt(kv[0].trim()), kv.length > 1 ? kv[1].trim() : "");
             }
+            for (String e : scene.getProperty("simlook", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] kv = e.trim().split(":", -1);
+                    String[] a = kv[1].split(",");
+                    simLook.put(Integer.parseInt(kv[0].trim()), new float[] {Float.parseFloat(a[0].trim()), Float.parseFloat(a[1].trim())});
+                }
+            }
+            for (String e : scene.getProperty("simuse", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] kv = e.trim().split(":", -1);
+                    simUse.put(Integer.parseInt(kv[0].trim()), kv[1].trim().equals("1"));
+                }
+            }
         }
         long time = Long.parseLong(scene.getProperty("time", "6000"));
         commands.add("/gamerule doDaylightCycle false");
@@ -154,6 +171,14 @@ public final class SceneShot extends Minecraft {
         commands.add("/time set " + time);
         String w = scene.getProperty("weather", "clear");
         commands.add(w.equals("clear") ? "/weather clear 1000000" : "/weather " + w + " 1000000");
+        // cmds=/give Oracle 1 64;/gamemode 0 (P8-6): more chat commands, sent after the ones above (every 5 ticks)
+        if (scene.getProperty("cmds") != null) {
+            for (String c : scene.getProperty("cmds").split(";")) {
+                if (!c.trim().isEmpty()) {
+                    commands.add(c.trim());
+                }
+            }
+        }
     }
 
     /** x / y / z = "spawn+N": relative to where the player first appears (scene exploration). */
@@ -168,7 +193,13 @@ public final class SceneShot extends Minecraft {
             }
         }
         System.out.println("SceneShot: camera " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z"));
-        commands.add("/tp " + getSessionName() + " " + scene.getProperty("x") + " " + scene.getProperty("y") + " " + scene.getProperty("z"));
+        // tpfeet=1 (P8-6): the scene's y is the eye of the pinned client player; the server's player is at the feet (its yOffset is 0), so the
+        // command gets y - 1.62 and the server agrees with the client about where the player stands
+        String tpY = scene.getProperty("y");
+        if (scene.getProperty("tpfeet") != null && !scene.getProperty("tpfeet").equals("0")) {
+            tpY = String.valueOf(Math.round((d("y") - 1.62) * 1000000.0) / 1000000.0);
+        }
+        commands.add("/tp " + getSessionName() + " " + scene.getProperty("x") + " " + tpY + " " + scene.getProperty("z"));
         // hand=<id>[:<damage>] (D176): that item in the first hotbar slot, which is selected; the first person hand is drawn
         String hand = scene.getProperty("hand");
         if (hand != null && !hand.split(":")[0].equals("0")) {
@@ -284,11 +315,11 @@ public final class SceneShot extends Minecraft {
             pl.walkAnimationSpeed = pl.lastWalkAnimationSpeed = pl.walkAnimationProgress = 0.0F;
             pl.eyeHeightSneakOffset = 0.0F;
         }
-        if (s >= 1 && !simFrozen) {
+        if (s >= 0 && !simFrozen) {
             System.out.println("SIM s=" + s + " x=" + pl.x + " y=" + pl.y + " z=" + pl.z + " lastX=" + pl.lastX + " lastY=" + pl.lastY + " lastZ=" + pl.lastZ
                 + " off=" + pl.eyeHeightSneakOffset + " limbAmt=" + pl.walkAnimationSpeed + " lastLimbAmt=" + pl.lastWalkAnimationSpeed
                 + " limbSwing=" + pl.walkAnimationProgress + " yaw=" + pl.yaw + " bodyYaw=" + pl.bodyYaw + " lastBodyYaw=" + pl.lastBodyYaw + " ticks=" + pl.ticks
-                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying);
+                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simColumn(pl));
         }
         if (s >= simFreeze && s >= 1 && !simFrozen) {
             simFrozen = true;
@@ -306,6 +337,27 @@ public final class SceneShot extends Minecraft {
         this.options.rightKey.pressed = k.indexOf('r') >= 0;
         this.options.jumpKey.pressed = k.indexOf('j') >= 0;
         this.options.sneakKey.pressed = k.indexOf('s') >= 0;
+        java.util.Map.Entry<Integer, float[]> le = simLook.floorEntry(s + 1);
+        if (le != null) {
+            pl.yaw = le.getValue()[0];
+            pl.pitch = le.getValue()[1];
+        }
+        java.util.Map.Entry<Integer, Boolean> ue = simUse.floorEntry(s + 1);
+        this.options.useKey.pressed = ue != null && ue.getValue();
+    }
+
+    /** P8-6: the client world's blocks in the player's column (y 3 up to 30, the non-air ones as y:id/meta) and the held stack. */
+    private String simColumn(net.minecraft.entity.living.player.PlayerEntity pl) {
+        StringBuilder b = new StringBuilder(" vx=" + pl.velocityX + " vz=" + pl.velocityZ + " col=");
+        int bx = MathHelper.floor(pl.x), bz = MathHelper.floor(pl.z);
+        for (int y = 3; y <= 30; y++) {
+            int id = this.world.getBlock(bx, y, bz);
+            if (id != 0) {
+                b.append(y).append(':').append(id).append('/').append(this.world.getBlockMetadata(bx, y, bz)).append(',');
+            }
+        }
+        net.minecraft.item.ItemStack held = pl.inventory.getSelectedItem();
+        return b.append(" held=").append(held == null ? "-" : held.id + "x" + held.size).toString();
     }
 
     private void pin() throws Exception {

@@ -1,0 +1,20 @@
+# P8-6 (check_p8_6_inside.py): glass, 40 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=inblock
+seed=1
+x=272.3
+y=5.620001
+z=248.5
+yaw=0
+pitch=0
+tpfeet=1
+time=6000
+weather=clear
+wait=170
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:
+simlook=1:0.0,0.0
+simuse=1:0
+simfreeze=40

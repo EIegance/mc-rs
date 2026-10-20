@@ -1486,7 +1486,8 @@ impl World {
 
     /// `SlabItem.useOn` for a single slab item before `BlockItem.useOn`: merging into the clicked slab (`Some(true)`),
     /// into the one next to it, or `None` to go on with the plain placement.
-    fn slab_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32) -> Option<bool> {
+    #[allow(clippy::too_many_arguments)]
+    fn slab_item_use_on(&mut self, _p: &PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32, all: &[crate::entity::Aabb]) -> Option<bool> {
         if stack.size == 0 {
             return Some(false);
         }
@@ -1498,7 +1499,7 @@ impl World {
         let kind = meta & 7;
         let top = meta & 8 != 0;
         if ((face == 1 && !top) || (face == 0 && top)) && clicked == single && kind == stack.metadata {
-            self.slab_merge(stack, double, kind, x, y, z);
+            self.slab_merge(stack, double, kind, x, y, z, all);
             return Some(true);
         }
         // combineSlabs: the cell the click points at
@@ -1515,16 +1516,17 @@ impl World {
         let other = self.get_block(cx, cy, cz);
         let other_kind = self.get_block_metadata(cx, cy, cz) & 7;
         if other == single && other_kind == stack.metadata {
-            self.slab_merge(stack, double, other_kind, cx, cy, cz);
+            self.slab_merge(stack, double, other_kind, cx, cy, cz, all);
             return Some(true);
         }
         None
     }
 
     /// The merge of `SlabItem`: the double slab replaces the single one if nothing blocks its box.
-    fn slab_merge(&mut self, stack: &mut crate::item::ItemStack, double: i32, kind: i32, x: i32, y: i32, z: i32) {
+    #[allow(clippy::too_many_arguments)]
+    fn slab_merge(&mut self, stack: &mut crate::item::ItemStack, double: i32, kind: i32, x: i32, y: i32, z: i32, all: &[crate::entity::Aabb]) {
         let shape = self.collision_shape(double, x, y, z).expect("a double slab's box");
-        if self.is_unobstructed_pub(&shape) && self.set_block_with_metadata(x, y, z, double, kind, 3) {
+        if self.is_unobstructed_pub(&shape) && !all.iter().any(|o| o.intersects(&shape)) && self.set_block_with_metadata(x, y, z, double, kind, 3) {
             let b = crate::block::by_id(double).expect("registered");
             self.place_sound(b, x, y, z);
             stack.size -= 1;
@@ -1573,7 +1575,29 @@ impl World {
     /// `BlockItem.useOn(stack, player, world, x, y, z, face, faceX, faceY, faceZ)` for the block items listed in
     /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
     #[allow(clippy::too_many_arguments)]
-    pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, mut x: i32, mut y: i32, mut z: i32, mut face: i32, face_x: f32, face_y: f32, face_z: f32) -> bool {
+    pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32, face_x: f32, face_y: f32, face_z: f32) -> bool {
+        self.block_item_use_on_among(p, stack, x, y, z, face, face_x, face_y, face_z, &[], &[])
+    }
+
+    /// `block_item_use_on` on a client world (`ClientPlayerInteractionManager.useBlock` runs the held item's `useOn` on its own world after
+    /// it sent the click): the entities are not in this world's table. `others`: the boxes of the entities that block building except the
+    /// player (`canPlace(..., entity = player)` ignores it); `all`: the same plus the player's own box (what `isUnobstructed(box)` with no
+    /// entity - the snow layer, a slab merging - counts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_item_use_on_among(
+        &mut self,
+        p: &mut PlayerEntity,
+        stack: &mut crate::item::ItemStack,
+        mut x: i32,
+        mut y: i32,
+        mut z: i32,
+        mut face: i32,
+        face_x: f32,
+        face_y: f32,
+        face_z: f32,
+        others: &[crate::entity::Aabb],
+        all: &[crate::entity::Aabb],
+    ) -> bool {
         let block = stack.id;
         match block {
             383 => return self.spawn_egg_item_use_on(p, stack, x, y, z, face),
@@ -1614,7 +1638,7 @@ impl World {
                 let m = self.get_block_metadata(x, y, z);
                 let layers = m & 7;
                 let shape = self.collision_shape(78, x, y, z).expect("a snow layer's box");
-                if layers <= 6 && self.is_unobstructed_pub(&shape) && self.set_block_metadata(x, y, z, (layers + 1) | (m & -8), 2) {
+                if layers <= 6 && self.is_unobstructed_pub(&shape) && !all.iter().any(|o| o.intersects(&shape)) && self.set_block_metadata(x, y, z, (layers + 1) | (m & -8), 2) {
                     self.place_sound(b, x, y, z);
                     stack.size -= 1;
                     return true;
@@ -1622,7 +1646,7 @@ impl World {
             }
         }
         if matches!(block, 44 | 126) {
-            if let Some(r) = self.slab_item_use_on(p, stack, x, y, z, face) {
+            if let Some(r) = self.slab_item_use_on(p, stack, x, y, z, face, all) {
                 return r;
             }
         }
@@ -1648,7 +1672,7 @@ impl World {
         if y == 255 && b.material.props().solid {
             return false;
         }
-        if !self.can_place(block, x, y, z, face, p.base.id) {
+        if !self.can_place_among(block, x, y, z, face, p.base.id, others) {
             return false;
         }
         // getBlockMetadata(damage) (item_block_meta), then getPlacementMetadata
