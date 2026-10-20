@@ -353,8 +353,12 @@ fn quad_uv(x: (f32, f32), y: (f32, f32), z: f32, u: (f32, f32), v: (f32, f32)) -
 
 /// A terrain pass of layer 0 from a camera `dx` blocks to the right of the quads' middle, 6 blocks away.
 fn terrain_pass(rig: &Rig, dx: f64, handles: &[u32]) {
+    terrain_pass_layer(rig, 0, dx, handles);
+}
+
+fn terrain_pass_layer(rig: &Rig, layer: usize, dx: f64, handles: &[u32]) {
     let p = PassParams {
-        layer: 0,
+        layer,
         depth_only: false,
         cam: (8.0 + dx, 8.0, 14.0),
         proj: perspective(70.0, W as f32 / H as f32, 0.05, 256.0),
@@ -419,6 +423,8 @@ fn msaa_gives_the_texel_edge_of_a_cutout_a_soft_pixel_and_without_it_the_edge_is
     let soft = middle_row(&cutout_frame(&rig, -0.03));
     let in_between: Vec<u8> = soft.iter().copied().filter(|r| *r > 16 && *r < 240).collect();
     assert_eq!(in_between.len(), 1, "one pixel of the boundary column is partly covered: {soft:?}");
+    // a quarter of the pixel passes the alpha test at its four places: a quarter of 255 (the sample count may round it)
+    assert!((40..=90).contains(&in_between[0]), "about a quarter coverage: {}", in_between[0]);
     // everything else is as hard as before
     assert!(soft.iter().filter(|r| **r != 255 && **r != 0).count() == 1, "{soft:?}");
     // and the quad's red side is the same red
@@ -474,4 +480,94 @@ fn emulated_draws_and_the_terrain_share_the_multisampled_depth() {
     assert_eq!(px(&p, 80, 48)[..3], [0, 255, 0], "the terrain around it");
     rig.end();
     rig.finish();
+}
+
+#[test]
+fn a_translucent_terrain_layer_is_blended_not_dithered_by_the_coverage() {
+    // layer 1 (water, ice): vertex alpha 128 over black gives half the colour in every pixel; alpha-to-coverage there would halve it again
+    for mode in [AaMode::Off, AaMode::Msaa(4)] {
+        let Some(rig) = Rig::new(mode) else { return };
+        let corners = [[4.0f32, 4.0], [12.0, 4.0], [12.0, 12.0], [4.0, 12.0]];
+        let words: Vec<u32> = corners.iter().flat_map(|c| vert([c[0], c[1], 8.0], [0.75, 0.25], [255, 255, 255, 128])).collect();
+        let layer = Arc::new(compact(&words, 4, 7, true, true, true));
+        let h = rig.terrain.upload_section((0, 0, 0), 0, [None, Some(layer)]);
+        rig.begin();
+        rig.emu.world_begin();
+        setup_3d(&rig);
+        terrain_pass_layer(&rig, 1, 0.0, &[h[1]]);
+        rig.emu.world_done();
+        let p = rig.read();
+        let g = px(&p, 64, 48)[1];
+        assert!((120..=136).contains(&g), "{mode:?}: half of the green, not a quarter: {g}");
+        rig.end();
+        rig.finish();
+    }
+}
+
+#[test]
+fn world_begin_twice_and_an_empty_world_leave_the_frame_alone() {
+    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+        let Some(rig) = Rig::new(mode) else { return };
+        rig.begin();
+        rig.setup_2d();
+        rig.emu.world_begin();
+        rig.emu.world_begin();
+        // nothing is drawn in the world: the frame is what it was before it
+        rig.emu.world_done();
+        rig.emu.world_done();
+        rig.color([0.0, 0.0, 1.0]);
+        rig.triangle([0.0, 0.0], [10.0, 0.0], [0.0, 10.0]);
+        let p = rig.read();
+        assert_eq!(px(&p, 1, H - 2)[..3], [0, 0, 255], "{mode:?}");
+        assert_eq!(px(&p, 100, 20)[..3], [0, 0, 0], "{mode:?}");
+        rig.end();
+        // a world with drawing after a doubled begin
+        rig.begin();
+        rig.setup_2d();
+        rig.emu.world_begin();
+        rig.setup_2d();
+        rig.emu.world_begin();
+        rig.color([1.0, 0.0, 0.0]);
+        rig.triangle([4.0, 4.0], [58.0, 10.0], [20.0, 90.0]);
+        rig.emu.world_done();
+        let p = rig.read();
+        assert_eq!(px(&p, 27, 60)[..3], [255, 0, 0], "{mode:?}: the world is there");
+        rig.end();
+        rig.finish();
+    }
+}
+
+#[test]
+fn the_targets_are_made_again_when_the_size_changes() {
+    for mode in [AaMode::Msaa(4), AaMode::Fxaa] {
+        let Some(rig) = Rig::new(mode) else { return };
+        rig.r.lock().unwrap().resize(64, 48);
+        rig.begin();
+        let e = &rig.emu;
+        unsafe {
+            e.Viewport(0, 0, 64, 48);
+            e.MatrixMode(gl::PROJECTION);
+            e.LoadIdentity();
+            e.Ortho(0.0, 64.0, 0.0, 48.0, -10.0, 10.0);
+            e.MatrixMode(gl::MODELVIEW);
+            e.LoadIdentity();
+            e.ClearColor(0.0, 0.0, 0.0, 1.0);
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        }
+        e.world_begin();
+        unsafe { e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT) };
+        rig.color([0.0, 1.0, 0.0]);
+        rig.triangle([2.0, 2.0], [62.0, 2.0], [2.0, 46.0]);
+        e.world_done();
+        let mut buf = vec![0u8; 64 * 48 * 4];
+        unsafe {
+            e.PixelStorei(gl::PACK_ALIGNMENT, 1);
+            e.ReadPixels(0, 0, 64, 48, gl::RGBA, gl::UNSIGNED_BYTE, buf.as_mut_ptr() as *mut _);
+        }
+        // (GL row 0 is the bottom: the triangle's corner is there)
+        assert_eq!(buf[(5 * 64 + 5) * 4 + 1], 255, "{mode:?}: the triangle is drawn at the new size");
+        assert_eq!(buf[(40 * 64 + 60) * 4 + 1], 0, "{mode:?}: and the far corner is empty");
+        rig.end();
+        rig.finish();
+    }
 }
