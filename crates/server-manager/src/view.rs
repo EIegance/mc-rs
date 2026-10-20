@@ -1,0 +1,153 @@
+//! What the UI holds for the selected profile: the properties being edited, the manager settings, the lists, worlds and files.
+
+use crate::layout::Layout;
+use crate::lists::{self, Entry, ListKind};
+use crate::profiles::ProfileSettings;
+use crate::props::PropsFile;
+use crate::worlds::{self, WorldInfo};
+use std::path::PathBuf;
+
+pub struct ProfileView {
+    pub name: String,
+    pub dir: PathBuf,
+    pub backups_dir: PathBuf,
+    pub props: PropsFile,
+    /// The bytes of server.properties as last read or written (the editor is "dirty" when `props` differs).
+    pub props_disk: Vec<u8>,
+    pub props_error: Option<String>,
+    pub settings: ProfileSettings,
+    settings_disk: ProfileSettings,
+    pub lists: Vec<(ListKind, Vec<Entry>)>,
+    pub list_inputs: [String; 4],
+    /// The egui clock when the lists were read.
+    pub lists_read: f64,
+    /// The egui clock when server.properties was last compared with the file.
+    pub props_polled: f64,
+    pub worlds: Vec<WorldInfo>,
+    pub backups: Vec<(PathBuf, u64)>,
+    pub files: FilesState,
+    pub new_key: String,
+    pub new_value: String,
+}
+
+#[derive(Default)]
+pub struct FilesState {
+    /// The folder shown, relative to the profile folder.
+    pub rel: PathBuf,
+    /// `(name, is_dir, size)`.
+    pub entries: Vec<(String, bool, u64)>,
+    pub open: Option<(PathBuf, String)>,
+}
+
+impl ProfileView {
+    pub fn load(layout: &Layout, name: &str) -> Self {
+        let dir = layout.profile_dir(name);
+        let mut v = Self {
+            name: name.to_string(),
+            backups_dir: layout.backups_dir.join(name),
+            props: PropsFile::default(),
+            props_disk: Vec::new(),
+            props_error: None,
+            settings: ProfileSettings::load(&dir),
+            settings_disk: ProfileSettings::load(&dir),
+            lists: Vec::new(),
+            list_inputs: Default::default(),
+            lists_read: f64::NEG_INFINITY,
+            props_polled: 0.0,
+            worlds: Vec::new(),
+            backups: Vec::new(),
+            files: FilesState::default(),
+            new_key: String::new(),
+            new_value: String::new(),
+            dir,
+        };
+        v.reload_props();
+        v.reload_lists(0.0);
+        v.reload_worlds();
+        v.reload_files();
+        v
+    }
+
+    pub fn props_path(&self) -> PathBuf {
+        self.dir.join("server.properties")
+    }
+
+    pub fn reload_props(&mut self) {
+        match std::fs::read(self.props_path()) {
+            Ok(bytes) => {
+                self.props = PropsFile::parse(&bytes);
+                self.props_disk = bytes;
+                self.props_error = None;
+            }
+            Err(_) => {
+                // no file yet: the server writes one at its first start; the editor starts from nothing
+                self.props = PropsFile::default();
+                self.props_disk = self.props.to_bytes();
+                self.props_error = None;
+            }
+        }
+    }
+
+    /// The server rewrites the file (it adds the defaults at its start, `whitelist on` writes `white-list`): while nothing is being edited,
+    /// the editor takes the file's new content, so a later Save does not undo it. Looks every two seconds.
+    pub fn poll_props(&mut self, now: f64) {
+        if now - self.props_polled < 2.0 {
+            return;
+        }
+        self.props_polled = now;
+        if !self.props_dirty() && std::fs::read(self.props_path()).is_ok_and(|b| b != self.props_disk) {
+            self.reload_props();
+        }
+    }
+
+    pub fn props_dirty(&self) -> bool {
+        self.props.to_bytes() != self.props_disk
+    }
+
+    pub fn save_props(&mut self) {
+        let bytes = self.props.to_bytes();
+        match std::fs::write(self.props_path(), &bytes) {
+            Ok(()) => {
+                self.props_disk = bytes;
+                self.props_error = None;
+            }
+            Err(e) => self.props_error = Some(format!("server.properties: {e}")),
+        }
+    }
+
+    /// Writes `manager.json` when the settings changed.
+    pub fn persist_settings(&mut self) {
+        if self.settings != self.settings_disk && self.settings.save(&self.dir).is_ok() {
+            self.settings_disk = self.settings.clone();
+        }
+    }
+
+    pub fn reload_lists(&mut self, now: f64) {
+        self.lists = ListKind::ALL.iter().map(|k| (*k, lists::read(&self.dir.join(k.file())))).collect();
+        self.lists_read = now;
+    }
+
+    pub fn reload_worlds(&mut self) {
+        self.worlds = worlds::list(&self.dir);
+        self.backups = worlds::list_backups(&self.backups_dir);
+    }
+
+    pub fn reload_files(&mut self) {
+        let dir = self.dir.join(&self.files.rel);
+        let mut v: Vec<(String, bool, u64)> = std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.path().is_dir(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect())
+            .unwrap_or_default();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        self.files.entries = v;
+    }
+
+    /// The `level-name` of the properties (the world the server runs).
+    pub fn level_name(&self) -> String {
+        self.props.get("level-name").filter(|n| !n.is_empty()).unwrap_or("world").to_string()
+    }
+}
+
+/// The port a profile's server will listen on, read from its file (for the "port already used" check at start).
+pub fn port_of(profile_dir: &std::path::Path) -> u16 {
+    PropsFile::load(&profile_dir.join("server.properties")).ok().and_then(|p| p.get("server-port").and_then(|v| v.parse().ok())).unwrap_or(25565)
+}

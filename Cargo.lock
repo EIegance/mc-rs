@@ -2831,6 +2831,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "server-manager"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "png",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
