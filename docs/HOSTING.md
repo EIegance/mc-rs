@@ -54,6 +54,15 @@ on|off` writes it back). Offline accounts only: online-mode=true is ignored with
 (spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, allow-nether=false,
 enable-command-block, max-build-height other than 256, hardcore=true, level-type=FLAT) stops the start and names the line.
 
+Spawning and spawn point (extensions, not vanilla):
+
+- `monster-spawn-max-light` (0..15, read only when the file has it; vanilla is 7): hostile mobs spawn only where the light is at
+  most this. `monster-spawn-max-light=0` means they spawn only in complete darkness. The random draws of vanilla's check are kept, so
+  7 (and anything above it, which changes nothing) is vanilla. Swamp slimes follow the same cap. Passive animals are not affected.
+- `/setworldspawn [x y z]` (console, op at level 2, or rcon; no coordinates = the executor's block, the console's is 0 0 0) sets the
+  world spawn of the overworld, saves it with the level data and tells every player. It is not listed by `/help` or tab completion,
+  so the vanilla help output is unchanged. Vanilla 1.6.4 has no such command: a vanilla client sees only the chat reply.
+
 View distance (extensions, not vanilla; both keys are read only when the file has them, and the server never writes them):
 
 - `view-distance` stays limited to vanilla's 15 (vanilla 1.6.4 refuses more; the server limits it and says so at start). Add

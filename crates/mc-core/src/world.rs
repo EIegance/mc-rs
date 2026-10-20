@@ -137,6 +137,11 @@ impl LightType {
 pub const VANILLA_SIMULATION_DISTANCE: i32 = 7;
 /// The extension setting's accepted values (a bigger one generates chunks far outside the view distance).
 pub const SIMULATION_DISTANCE_RANGE: std::ops::RangeInclusive<i32> = 1..=15;
+/// Vanilla's cap on the brightness a hostile mob spawns at: `MonsterEntity.canSpawnAtLightLevel` compares it with `nextInt(8)`,
+/// which is at most 7. The default of [`World::monster_spawn_max_light`].
+pub const VANILLA_MONSTER_SPAWN_MAX_LIGHT: i32 = 7;
+/// The extension `monster-spawn-max-light` accepts 0..=15 (above 7 changes nothing: vanilla's threshold never exceeds 7).
+pub const MONSTER_SPAWN_MAX_LIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=15;
 
 /// `Directions.X_OFFSET` / `Y_OFFSET` / `Z_OFFSET` (down, up, north, south, west, east).
 const DX: [i32; 6] = [0, 0, 0, 0, -1, 1];
@@ -533,6 +538,10 @@ pub struct World {
     /// the same square plus its edge ring). [`VANILLA_SIMULATION_DISTANCE`] (7) is vanilla; the multiplayer client's own ticking set
     /// (`ClientWorld.tickChunks`) keeps 7.
     pub simulation_distance: i32,
+    /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): hostile mobs spawn only at a brightness at most this
+    /// (`MonsterEntity.canSpawnAtLightLevel`, and the swamp slimes), as well as under vanilla's `nextInt(8)` threshold. Every draw of
+    /// the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
+    pub monster_spawn_max_light: i32,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
@@ -889,6 +898,7 @@ impl World {
             horse_group: None,
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
+            monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
