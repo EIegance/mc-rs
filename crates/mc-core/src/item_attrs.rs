@@ -5,7 +5,7 @@
 //! to the attribute instance its name names (`AbstractEntityAttributeContainer.get`: the lower-cased name, then the display
 //! name), when the entity has that attribute registered.
 
-use crate::entity::{attribute_value, item_attack_modifier, AttrMod, LivingBase};
+use crate::entity::{attribute_value, item_attack_modifier, AttrMod, LivingBase, ModList};
 use crate::item::ItemStack;
 use crate::nbt::{Nbt, NbtCompound};
 use mc_jvm::JString;
@@ -181,7 +181,7 @@ fn slot_of(name: &JString, reg: Registered) -> Option<Slot> {
 
 /// `ModifiableEntityAttributeInstance.removeModifier` (`add` false), and `addModifier` after it (`add` true, as
 /// `AbstractEntityAttributeContainer.addModifiers` does): the modifier with the UUID goes, the new one comes last.
-fn put(list: &mut Vec<AttrMod>, m: &AttrMod, add: bool) {
+fn put(list: &mut ModList, m: &AttrMod, add: bool) {
     list.retain(|x| x.id != m.id);
     if add {
         list.push(m.clone());
@@ -192,7 +192,7 @@ fn put(list: &mut Vec<AttrMod>, m: &AttrMod, add: bool) {
 /// attack damage modifiers are `attack` (the player keeps them outside its `LivingBase`); a mob's are `l.attack_mods`. A change
 /// of a tracked attribute (the maximum health, the movement speed) sets its dirty flag, as `markDirty` does, whether or not the
 /// modifier was there. The maximum health is recomputed from its base (`getBase`), the knockback resistance clamped to 0 .. 1.
-pub fn apply_entries(l: &mut LivingBase, attack: Option<&mut Vec<AttrMod>>, reg: Registered, entries: &[(JString, AttrMod)], add: bool) {
+pub fn apply_entries(l: &mut LivingBase, attack: Option<&mut ModList>, reg: Registered, entries: &[(JString, AttrMod)], add: bool) {
     let mut attack = attack;
     for (name, m) in entries {
         let Some(slot) = slot_of(name, reg) else { continue };
@@ -225,7 +225,7 @@ pub fn apply_entries(l: &mut LivingBase, attack: Option<&mut Vec<AttrMod>>, reg:
 
 /// `LivingEntity.onUpdate`'s swap of one equipment slot whose stack changed: `removeModifiers` of the stack it had (when it had
 /// one), then `addModifiers` of the new one (when there is one).
-pub fn swap_equipment(l: &mut LivingBase, attack: Option<&mut Vec<AttrMod>>, reg: Registered, prev: Option<&ItemStack>, cur: Option<&ItemStack>) {
+pub fn swap_equipment(l: &mut LivingBase, attack: Option<&mut ModList>, reg: Registered, prev: Option<&ItemStack>, cur: Option<&ItemStack>) {
     let mut attack = attack;
     if let Some(p) = prev {
         apply_entries(l, attack.as_deref_mut(), reg, &stack_modifiers(p), false);

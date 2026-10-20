@@ -41,8 +41,8 @@ fn attrmod2_matches_oracle() {
             let recs: Vec<_> = run.records.iter().filter(|r| r.op == "a2save" && r.v(0).i() == t).cloned().collect();
             for r in recs {
                 let id = mob_id(run, r.v(1).i());
-                let e = run.server.world.entity_map[&id].clone();
-                let mut n = mc_core::entity_nbt::write_entity(&e).expect("saved");
+                // (the chunk's save: the NBT, and the equipment's modifiers coming off the live attributes and going on again)
+                let mut n = mc_core::entity_nbt::save_entity(&mut run.server.world, id, false).expect("saved");
                 n.put("UUIDMost", mc_core::nbt::Nbt::Long(0));
                 n.put("UUIDLeast", mc_core::nbt::Nbt::Long(0));
                 let ours = mc_core::nbt::write_ref(&mc_jvm::JString::from(""), &n).expect("encodes");
@@ -63,12 +63,6 @@ fn attrmod2_matches_oracle() {
                     panic!("tick {t}: the zombie's save data differs");
                 }
                 saved += 1;
-                // (writing a mob's data takes the modifiers of its equipment off its attributes and puts them back: each marks the
-                // attribute dirty, so the tracker sends the maximum health and the movement speed next tick; the port's write works on a copy)
-                if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
-                    m.living.max_health_dirty = true;
-                    m.living.speed_dirty = true;
-                }
             }
         }),
         after: Box::new(|_, _| {}),

@@ -413,9 +413,9 @@ fn effect_of_packet(effect: i32, duration: i32, amplifier: i32) -> mc_core::enti
     inst
 }
 
-fn mods_of(wire: &WireMods) -> Vec<mc_core::entity::AttrMod> {
+fn mods_of(wire: &WireMods) -> mc_core::entity::ModList {
     // (`new AttributeModifier(id, "Unknown synced attribute modifier", value, operation)`)
-    wire.iter().map(|&(amount, operation, id)| mc_core::entity::AttrMod { name: mc_jvm::JString::from("Unknown synced attribute modifier"), amount, operation, id }).collect()
+    wire.iter().map(|&(amount, operation, id)| mc_core::entity::AttrMod { name: mc_jvm::JString::from("Unknown synced attribute modifier"), amount, operation, id }).collect::<Vec<_>>().into()
 }
 
 /// `ClientNetworkHandler.handleEntityAttributes` for the local player: each attribute the packet names gets the packet's base value and
