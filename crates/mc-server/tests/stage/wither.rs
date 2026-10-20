@@ -38,7 +38,7 @@ fn make_mob(w: &mut World, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> Entit
 
 /// Replays this tick's records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "wdiff" | "wmob" | "wsummon" | "wmove" | "whealth") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "wdiff" | "wmob" | "wsummon" | "wmove" | "whealth") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "wdiff" => run.server.world.difficulty = r.v(1).i(),
@@ -86,7 +86,7 @@ pub fn apply(run: &mut Run, t: i32) {
 pub fn check_nbt(run: &mut Run, t: i32) -> usize {
     use mc_core::nbt;
     use mc_jvm::JString;
-    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "wnbt" && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| r.op == "wnbt" && r.v(0).i() == t).cloned().collect();
     for r in &recs {
         let nid = r.v(1).i();
         let want = r.bytes(2).to_vec();

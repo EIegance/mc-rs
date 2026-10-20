@@ -10,6 +10,7 @@ mod edge;
 pub mod loadedge;
 mod npdmg;
 mod npfall;
+mod npmob;
 mod npride;
 pub mod wither;
 
@@ -44,7 +45,7 @@ fn enchanted(id: i32, count: i32, damage: i32, r: &mc_golden::Record, first: usi
 /// distance, on ground, health, food, saturation, exhaustion), as raw bits. `run_stage` does not compare it by itself.
 #[allow(dead_code)]
 pub fn compare_pstate(run: &mut Run, t: i32) {
-    let s = run.records.iter().find(|r| r.op == "pstate" && r.v(0).i() == t).cloned().expect("a pstate record");
+    let s = run.records.at_tick(t).find(|r| r.op == "pstate" && r.v(0).i() == t).cloned().expect("a pstate record");
     let p = player_mut(run).clone();
     let have: Vec<u64> = vec![
         p.base.x.to_bits(),
@@ -92,23 +93,23 @@ pub fn check_scoreboard(run: &mut Run, t: i32) {
     fn bytes(sb: &mc_core::scoreboard::Scoreboard) -> Vec<u8> {
         mc_core::nbt::write_ref(&mc_jvm::JString::new(), &sb.to_nbt()).expect("the scoreboard NBT")
     }
-    if let Some(r) = run.records.iter().find(|r| r.op == "sbdirty" && r.v(0).i() == t + 1) {
+    if let Some(r) = run.records.at_tick(t + 1).find(|r| r.op == "sbdirty" && r.v(0).i() == t + 1) {
         assert_eq!(run.server.world.scoreboard.dirty, r.v(1).z(), "tick {t}: the scoreboard's saved data marked dirty");
         run.server.world.scoreboard.dirty = false;
     }
-    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "sbnbt" && r.v(0).i() == t + 1).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t + 1).filter(|r| r.op == "sbnbt" && r.v(0).i() == t + 1).cloned().collect();
     for r in recs {
         let want = r.bytes(1).to_vec();
         assert_eq!(bytes(&run.server.world.scoreboard), want, "tick {t}: scoreboard.dat as the server writes it");
-        let want2 = run.records.iter().find(|q| q.op == "sbnbt2" && q.v(0).i() == t + 1).expect("the sbnbt2 record").bytes(1).to_vec();
+        let want2 = run.records.at_tick(t + 1).find(|q| q.op == "sbnbt2" && q.v(0).i() == t + 1).expect("the sbnbt2 record").bytes(1).to_vec();
         let mut sb = mc_core::scoreboard::Scoreboard::new();
-        for h in run.records.iter().filter(|q| q.op == "objhash2" && q.v(0).i() == t + 1) {
+        for h in run.records.at_tick(t + 1).filter(|q| q.op == "objhash2" && q.v(0).i() == t + 1) {
             let name = String::from_utf16(h.units(1)).expect("an objective name");
             sb.hash_hints.entry(name).or_default().push_back(h.v(2).i());
         }
         let parsed = mc_core::nbt::read(&want).expect("the recorded NBT");
         sb.read_nbt(&parsed.compound);
-        let want_dirty = run.records.iter().find(|q| q.op == "sbdirty2" && q.v(0).i() == t + 1).expect("the sbdirty2 record").v(1).z();
+        let want_dirty = run.records.at_tick(t + 1).find(|q| q.op == "sbdirty2" && q.v(0).i() == t + 1).expect("the sbdirty2 record").v(1).z();
         assert_eq!(sb.dirty, want_dirty, "tick {t}: a scoreboard that was read is not dirty");
         assert_eq!(bytes(&sb), want2, "tick {t}: scoreboard.dat read back and written again");
     }
@@ -185,13 +186,13 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
     for k in 0..ticks {
         let t = k as i32 + 1;
         // a third player the scenario logs in (D199: `login3 i:tick`; its connection's packets are `sent3`)
-        if run.records.iter().any(|r| r.op == "login3" && r.v(0).i() == t) {
+        if run.records.at_tick(t).any(|r| r.op == "login3" && r.v(0).i() == t) {
             let i = run.server.login_at("probe3", t);
             third = Some(run.server.net().players[i].eid);
         }
         // the save file of the second player (D199: `playerdat i:tick <gzip hex>`, written before its login at 40; the
         // scenario's `Riding` compound is read by `PlayerManager.onLogin`)
-        for r in run.records.iter().filter(|r| r.op == "playerdat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "playerdat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let dir = std::env::temp_dir().join(format!("mc-stage-players-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("the players directory");
@@ -200,7 +201,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         }
         // a boat or rideable minecart the scenario adds between ticks, perhaps `teleporting`, in a chunk that is not loaded (D199:
         // `addfar i:tick d:x d:y d:z i:cart i:teleporting i:result`)
-        for r in run.records.iter().filter(|r| r.op == "addfar" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "addfar" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z) = (r.v(1).d(), r.v(2).d(), r.v(3).d());
             let mut e = if r.v(4).i() == 1 { run.server.world.new_minecart(0, x, y, z) } else { run.server.world.new_boat(x, y, z) };
             e.base_mut().teleporting = r.v(5).i() == 1;
@@ -208,7 +209,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             assert_eq!(added as i32, r.v(6).i(), "tick {t}: World.addEntity of a vehicle in a chunk that is not loaded");
         }
         // a minecart of a variant the scenario adds between ticks (`addmc i:tick i:variant d:x d:y d:z`; a hopper cart is variant 5)
-        for r in run.records.iter().filter(|r| r.op == "addmc" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "addmc" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let e = run.server.world.new_minecart(r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d());
             assert!(run.server.add_entity_at(e, t), "tick {t}: a minecart is added");
         }
@@ -245,7 +246,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             }
         }
         // D196: blocks set, mobs dropped in and the mobGriefing rule changed between ticks
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "wweather" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit" | "p2give") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "putlate" | "mobat" | "rule" | "wweather" | "settime" | "health" | "chestset" | "chestname" | "cset" | "csetname" | "skull" | "dpin" | "fall" | "wbolt" | "p2health" | "p2at" | "p2quit" | "p2give") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 // a dispenser's own Random, `new Random()` in vanilla, pinned to a seed: dpin i:tick i:x i:y i:z l:seed
                 "dpin" => match run.server.world.get_block_entity(r.v(1).i(), r.v(2).i(), r.v(3).i()) {
@@ -353,15 +354,15 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             }
         }
         // a console line the scenario queues (D199: `console i:tick u:<UTF-16>`; it runs at the end of the tick's worlds)
-        for r in run.records.iter().filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "console" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let line = String::from_utf16(r.units(1)).expect("a console line");
             run.server.net().pending_console.push(line);
         }
         // the game mode the scenario sets before the tick (D193: ServerPlayerEntity.setGameMode)
-        for r in run.records.iter().filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "gamemode" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             run.server.set_game_mode_at(run.idx, t, r.v(1).i());
         }
-        for r in run.records.iter().filter(|r| matches!(r.op.as_str(), "give" | "givenamed" | "food" | "armor") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "give" | "givenamed" | "food" | "armor") && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             match r.op.as_str() {
                 "give" => {
                     let st = enchanted(r.v(2).i(), r.v(3).i(), r.v(4).i(), &r, 6, r.v(5).i() as usize);
@@ -380,13 +381,13 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             }
         }
         // D208: a primed TNT set on fire (`tntfire i:tick d:x d:y d:z i:seconds`: `setOnFireFor`)
-        for r in run.records.iter().filter(|r| r.op == "tntfire" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "tntfire" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let mut e = mc_core::entity::PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());
             e.base.on_fire_timer = r.v(4).i() * 20;
             assert!(run.server.add_entity_at(mc_core::entity::Entity::PrimedTnt(e), t));
         }
         // D208 (fixes2): an arrow the scenario shoots (`arrowat i:tick d:x d:y d:z d:dx d:dy d:dz f:force f:scale`: `dispense`)
-        for r in run.records.iter().filter(|r| r.op == "arrowat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "arrowat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let mut a = mc_core::entity::ArrowEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), run.server.world.entity_randoms);
             a.dispense(r.v(4).d(), r.v(5).d(), r.v(6).d(), r.v(7).f(), r.v(8).f());
             assert!(run.server.add_entity_at(Entity::Arrow(a), t));
@@ -401,12 +402,13 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         npdmg::apply(&mut run, t);
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
+        npmob::apply(&mut run, t);
         // the time of day the scenario sets (`wtime i:tick l:time`) and the mobs it adds with worn pieces (D194: `mobeq i:tick
         // i:kind d:x d:y d:z f:yaw i:n (i:slot i:id i:damage i:ench i:level){n}`, ench -1: none; not initialized)
-        for r in run.records.iter().filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "wtime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             run.server.world.day_time = r.v(1).l();
         }
-        for r in run.records.iter().filter(|r| r.op == "mobeq" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "mobeq" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
             let mk = match kind {
                 54 => mc_core::entity::MobKind::Zombie,
@@ -426,7 +428,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
             assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
         }
         // a pig the scenario adds before the tick (D194: `pig i:tick d:x d:y d:z f:yaw`, not initialized)
-        for r in run.records.iter().filter(|r| r.op == "pig" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+        for r in run.records.at_tick(t).filter(|r| r.op == "pig" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
             let mut m = run.server.world.new_animal(mc_core::entity::MobKind::Pig, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);

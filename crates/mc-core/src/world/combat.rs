@@ -665,13 +665,8 @@ impl World {
     /// `PlayerEntity.attack(target)` on a minecart or a boat (not living: no enchantment bonus or critical hit, no item
     /// wear): `takeDamage(DamageSource.player(this), damage)`, knockback when sprinting, the fatigue.
     fn player_attack_vehicle(&mut self, p: &mut PlayerEntity, target: u64) {
-        // the attack damage attribute: base 1, the held item's modifiers (operation 0: added)
-        let mut dmg = 1.0f64;
-        for m in &p.attack_mods {
-            assert!(m.operation == 0, "an attack damage modifier of operation {} is not ported", m.operation);
-            dmg += m.amount;
-        }
-        let dmg = dmg as f32;
+        // the attack damage attribute: base 1 and every modifier (added; times the sum; times each: Strength is operation 2)
+        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
         let knockback = if p.base.sprinting { 1 } else { 0 };
         if dmg > 0.0 {
             // (the vehicle stays in the world while it takes the damage: its rider is put back on it)

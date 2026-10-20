@@ -368,8 +368,12 @@ impl World {
                 c.living.leeched_navigation = true;
             }
             // updateForLeashLength: a horse stops eating hay beyond 6 blocks
-            if c.kind == MobKind::Horse {
-                assert!(!(d > 6.0f32 && c.living.horse.as_ref().is_some_and(|h| h.flags & 32 != 0)), "a leashed horse eating hay is not ported");
+            if c.kind == MobKind::Horse && d > 6.0f32 {
+                // HorseBaseEntity.updateForLeashLength: setEatingHay(false) = setHorseFlag(32, false)
+                let h = c.living.horse.as_mut().expect("a horse");
+                if h.flag(32) {
+                    h.set_flag(32, false);
+                }
             }
             if d > 4.0f32 {
                 let safe_fall = self.mob_safe_fall(&c.living, c.mob.attack_target);
