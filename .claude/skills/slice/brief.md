@@ -34,7 +34,7 @@ These are defaults, not limits. Pick the setup the scenario needs: natural terra
 - **Make it robust.** Give each check a hard timeout that fits it (about 60-90 s for a short interaction, longer for a long run). Kill what the check started in a `finally`. Do not retry in a loop. Detect unexpected death, stuck screens or unreachable targets and fail fast with the reason. Those are harness or setup failures, not divergences. A death you are testing is a result, not an abort.
 
 ## Where to run
-Heavy jobs (captures, testpar, mutation runs) run on the GCP VM via `tools/scripts/remote.py ... --vm gcp`; the PC is
+Heavy jobs (captures, testpar, mutation runs) run on the AWS VM via `tools/scripts/remote.py ...` (default `--vm aws`; mutation runs `--vm oracle`); the PC is
 for editing, `cargo check`, one final clippy and GPU screenshot tests (`screens.py`). No load generators on the PC.
 
 ## Files you own
@@ -43,8 +43,8 @@ for editing, `cargo check`, one final clippy and GPU screenshot tests (`screens.
 Scope: <"stay within the brief" | "extend freely">.
 
 ## Done (all required; a report missing one is sent back)
-1. The test command and its pass line (`identical` / `N passed, 0 failed`), on GCP for heavy runs.
-2. `python -I tools/scripts/remote.py clippy --vm gcp` prints `CLIPPY OK` (both passes, the whole workspace; never `remote.py verify` from a worktree).
+1. The test command and its pass line (`identical` / `N passed, 0 failed`), on the AWS VM for heavy runs.
+2. `python -I tools/scripts/remote.py clippy --vm aws` prints `CLIPPY OK` (both passes, the whole workspace; never `remote.py verify` from a worktree).
 3. One conventional commit in the worktree.
 4. `docs/decisions/pending/<slug>.md` if anything was non-obvious.
 5. No helper processes left running.

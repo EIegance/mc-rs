@@ -276,12 +276,14 @@ class OverlayTests(Repo):
         def answer(vm):
             if vm == "gcp":
                 return 0, ["s-agent-abc: PROMOTED 3 1048576: a.golden", "SKIPPED s-agent-abd: a process runs in it"]
+            if vm == "aws":
+                return 0, []
             return 255, ["ssh: connect to host failed"]
         calls = self.fake_remote(answer)
         c = self.ctx(["agent-abc", "agent-abd"])
         land.step_promote_vm(c)
         self.assertEqual(calls[0], ("gcp", ["s-agent-abc", "s-agent-abd"]))
-        self.assertEqual({v for v, _ in calls}, {"gcp", "oracle"})
+        self.assertEqual({v for v, _ in calls}, {"gcp", "oracle", "aws"})
         self.assertEqual(c.promoted, 3)
         self.assertEqual(c.promote_warn, ["gcp s-agent-abd busy", "oracle unreachable"])
         self.assertEqual(land.goldens_note(c), "golden overlays promoted (3 files), overlay NOT promoted: gcp s-agent-abd busy, oracle unreachable")

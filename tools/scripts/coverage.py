@@ -2,7 +2,7 @@
 """
 coverage.py - code coverage of the whole test suite (the oracle differential tests included), measured on a VM.
 
-  coverage.py run [--vm gcp] [-p PKG]... [-k SUBSTR]... [--keep]
+  coverage.py run [--vm aws] [-p PKG]... [-k SUBSTR]... [--keep]
         sync + a coverage build (`-C instrument-coverage`, release profile, own target dir) and the whole testpar suite of
         mc-core / mc-server / mc-net on the VM (goldens never leave it), then `analyse` there; the summary comes back to
         U:/mcwt/reports/coverage-<name>-<vm>.json (+ .txt). The target dir (10-25 GB) is removed afterwards unless --keep.
@@ -339,7 +339,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run")
-    p.add_argument("--vm", default="gcp", choices=("gcp", "oracle"))
+    p.add_argument("--vm", default="aws", choices=("aws", "oracle", "gcp"))
     p.add_argument("-p", "--package", action="append")
     p.add_argument("-k", action="append", default=[])
     p.add_argument("--keep", action="store_true")
