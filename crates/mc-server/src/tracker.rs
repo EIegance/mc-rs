@@ -835,12 +835,24 @@ impl Net {
                 if let Some(idx) = self.players.iter().position(|p| p.conn == conn) {
                     // `ServerPlayNetworkHandler.teleport`: the player the handler serves now is moved (the old object's angles)
                     let eid = self.players[idx].eid;
-                    match world.entity_map.get_mut(&eid) {
-                        Some(Entity::Player(p)) => mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch),
-                        _ => panic!("an ender pearl landing in a world its thrower's handler does not serve is not ported"),
+                    if self.players[idx].dim != world.dimension {
+                        // `thrower.world == this.world` is false for a thrower that went through a portal after throwing: the same
+                        // object (the handler's player), now in another world, so nothing is teleported and no damage is taken. A
+                        // thrower that is a dead body of this world, whose handler serves a respawned player elsewhere, would move
+                        // that player to these coordinates: not ported.
+                        assert_eq!(
+                            world.ghost_network_id(ghost),
+                            Some(self.players[idx].network_id),
+                            "an ender pearl landing in a world its thrower's handler does not serve is not ported"
+                        );
+                    } else {
+                        match world.entity_map.get_mut(&eid) {
+                            Some(Entity::Player(p)) => mc_core::world::World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch),
+                            _ => panic!("an ender pearl landing in a world its thrower's handler does not serve is not ported"),
+                        }
+                        world.sync_player_pos(eid, (x, y, z));
+                        self.teleport_net(idx, x, y, z, yaw, pitch);
                     }
-                    world.sync_player_pos(eid, (x, y, z));
-                    self.teleport_net(idx, x, y, z, yaw, pitch);
                 }
             }
             EntityEvent::Teleport { player, x, y, z, yaw, pitch } => {
