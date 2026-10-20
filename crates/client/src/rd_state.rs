@@ -3,8 +3,6 @@
 
 use crate::render_world::WINDOW_CUSTOM;
 
-/// Samples (10 ticks apart) in a row that must see less than the radius before it is lowered.
-pub const SAMPLES_TO_LOWER: u32 = 3;
 /// Ticks a moved window key must stay before the window and the mesh queue are made again.
 pub const TICKS_TO_APPLY: u32 = 10;
 /// The fog never closes in below this many chunks (nothing has arrived yet).
@@ -17,23 +15,17 @@ pub fn axis_runs_min(has: impl Fn(i32, i32) -> bool, px: i32, pz: i32, limit: i3
     run(1, 0).min(run(-1, 0)).min(run(0, 1)).min(run(0, -1))
 }
 
-/// One sample of the served radius: `seen` at least the radius raises it at once; less lowers it only after [`SAMPLES_TO_LOWER`] samples in a row
-/// (the front of the window is loaded a ring at a time while the player walks). Returns the radius and the count of low samples.
-pub fn served_step(radius: i32, low: u32, seen: i32) -> (i32, u32) {
-    if seen >= radius {
-        return (seen, 0);
-    }
-    if low + 1 >= SAMPLES_TO_LOWER {
-        (seen, 0)
-    } else {
-        (radius, low + 1)
-    }
+/// One sample of the served radius, the server's view distance as far as it has been seen: the highest radius any sample saw (P8-5). It never falls,
+/// whatever is loaded at the moment (chunks arrive a ring at a time, a walk leaves the back ring behind): the fog must not move with the loaded set.
+pub fn served_step(radius: i32, seen: i32) -> i32 {
+    radius.max(seen)
 }
 
-/// The fog's far distance in blocks: the render distance's `blocks`, and with a custom render distance in a world no more than what the server
-/// sends (`served` chunks, never below [`MIN_SERVED`]).
-pub fn fog_far(blocks: i32, custom: bool, in_world: bool, served: i32) -> i32 {
-    if !custom || !in_world {
+/// The fog's far distance in blocks: the render distance's `blocks`; on a server (`on_server`, not the integrated one, whose view distance is the
+/// render distance itself) with a custom render distance in a world no more than the server's view distance (`served` chunks, see
+/// [`served_step`], never below [`MIN_SERVED`]).
+pub fn fog_far(blocks: i32, custom: bool, in_world: bool, on_server: bool, served: i32) -> i32 {
+    if !custom || !in_world || !on_server {
         return blocks;
     }
     blocks.min(served.max(MIN_SERVED) * 16)
@@ -90,39 +82,57 @@ mod tests {
     }
 
     #[test]
-    fn the_served_radius_rises_at_once_and_falls_after_three_low_samples() {
-        assert_eq!(served_step(5, 0, 7), (7, 0));
-        assert_eq!(served_step(5, 2, 5), (5, 0), "as much: the low count starts over");
-        assert_eq!(served_step(5, 0, 4), (5, 1));
-        assert_eq!(served_step(5, 1, 4), (5, 2));
-        assert_eq!(served_step(5, 2, 4), (4, 0), "the third low sample lowers it");
-        assert_eq!(served_step(0, 0, 0), (0, 0));
-        // a walk: the ring at the front is missing for two samples, then loaded
-        let mut s = (10, 0);
-        for seen in [9, 9, 10, 9, 9, 10] {
-            s = served_step(s.0, s.1, seen);
-            assert_eq!(s.0, 10);
+    fn the_served_radius_only_rises() {
+        assert_eq!(served_step(5, 7), 7);
+        assert_eq!(served_step(5, 5), 5);
+        assert_eq!(served_step(5, 4), 5, "what is loaded now does not lower what the server has been seen to send");
+        assert_eq!(served_step(0, 0), 0);
+        // a join (the rings arrive one after another), then a long walk with the back ring gone and the front ring loading: the radius never moves back
+        let mut r = 0;
+        let mut seen_radii = Vec::new();
+        for seen in [0, 1, 2, 4, 7, 10, 9, 9, 10, 8, 3, 0, 9] {
+            r = served_step(r, seen);
+            seen_radii.push(r);
         }
+        assert_eq!(seen_radii, [0, 1, 2, 4, 7, 10, 10, 10, 10, 10, 10, 10, 10]);
     }
 
     #[test]
-    fn the_fog_ends_where_the_chunks_end_with_a_custom_distance_only() {
-        // a custom distance in a world: the smaller of the two
-        assert_eq!(fog_far(512, true, true, 10), 160);
-        assert_eq!(fog_far(128, true, true, 10), 128);
-        assert_eq!(fog_far(512, true, true, 0), 32, "nothing has arrived: two chunks");
-        assert_eq!(fog_far(512, true, true, 1), 32);
-        assert_eq!(fog_far(512, true, true, 3), 48);
+    fn the_fog_is_the_render_distance_and_on_a_server_no_more_than_its_view_distance() {
+        // a custom distance on a server: the smaller of the two
+        assert_eq!(fog_far(512, true, true, true, 10), 160);
+        assert_eq!(fog_far(128, true, true, true, 10), 128);
+        assert_eq!(fog_far(512, true, true, true, 0), 32, "nothing has arrived: two chunks");
+        assert_eq!(fog_far(512, true, true, true, 1), 32);
+        assert_eq!(fog_far(512, true, true, true, 3), 48);
+        // single player (the integrated server): the render distance, whatever is loaded
+        for served in [0, 1, 3, 10, 40] {
+            assert_eq!(fog_far(512, true, true, false, served), 512);
+        }
         // a preset (GL, or no value): untouched, whatever arrived
-        assert_eq!(fog_far(256, false, true, 3), 256);
+        assert_eq!(fog_far(256, false, true, true, 3), 256);
         // a viewed scene without a world
-        assert_eq!(fog_far(512, true, false, 3), 512);
+        assert_eq!(fog_far(512, true, false, true, 3), 512);
+    }
+
+    #[test]
+    fn the_fog_does_not_move_while_chunks_load_or_the_player_walks() {
+        // a server with view distance 10, an own setting of 32: the loaded run of chunks grows to 10 and then wobbles by one while walking
+        let mut served = 0;
+        let mut fogs = Vec::new();
+        for seen in [0, 0, 3, 6, 9, 10, 10, 9, 10, 9, 8, 10, 9, 10] {
+            served = served_step(served, seen);
+            fogs.push(fog_far(512, true, true, true, served));
+        }
+        // it widens during the join, then stays
+        assert!(fogs.windows(2).all(|w| w[0] <= w[1]), "{fogs:?}");
+        assert!(fogs[5..].iter().all(|&f| f == 160), "{fogs:?}");
     }
 
     #[test]
     fn a_moved_key_is_applied_after_ten_ticks_and_a_further_move_starts_over() {
         let mut p = (0, 0);
-        assert_eq!((TICKS_TO_APPLY, SAMPLES_TO_LOWER, MIN_SERVED), (10, 3, 2), "half a second, 1.5 s, two chunks");
+        assert_eq!((TICKS_TO_APPLY, MIN_SERVED), (10, 2), "half a second, two chunks");
         for tick in 1..10 {
             let (np, apply) = debounce(p, 112);
             p = np;
