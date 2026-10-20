@@ -1616,6 +1616,8 @@ impl Default for TameState {
 #[derive(Clone, Debug)]
 pub struct HorseState {
     pub flags: i32,
+    /// How often `flags` changed (data watcher entry 16): the entry is dirty after a change even when it is back at the value it had.
+    pub flags_version: u32,
     pub htype: i32,
     pub variant: i32,
     pub owner: String,
@@ -1661,6 +1663,7 @@ impl Default for HorseState {
     fn default() -> Self {
         Self {
             flags: 0,
+            flags_version: 0,
             htype: 0,
             variant: 0,
             owner: String::new(),
@@ -1698,10 +1701,15 @@ impl HorseState {
     }
 
     pub fn set_flag(&mut self, f: i32, v: bool) {
+        let before = self.flags;
         if v {
             self.flags |= f;
         } else {
             self.flags &= !f;
+        }
+        // `setHorseFlag` is an `update(16, ..)` of the data watcher: dirty when the value changed, and it stays dirty if it changes back
+        if self.flags != before {
+            self.flags_version += 1;
         }
     }
 
@@ -1937,7 +1945,7 @@ pub struct PlayerEntity {
     /// `LivingEntity.itemsInHands`: the equipment as last seen (held item, boots .. helmet), and the attack damage
     /// modifiers the held tool or weapon gave.
     pub last_equipment: [Option<crate::item::ItemStack>; 5],
-    pub attack_mods: Vec<AttrMod>,
+    pub attack_mods: ModList,
     /// `itemInUse` (as the inventory slot it is in) and `itemUseTimer`.
     pub item_in_use: Option<usize>,
     pub item_use_timer: i32,
@@ -2071,54 +2079,139 @@ fn uuid_hash(id: (i64, i64)) -> i32 {
     ((hilo >> 32) as i32) ^ (hilo as i32)
 }
 
+/// The modifiers of one attribute instance (`ModifiableEntityAttributeInstance`): the insertion order, and how large each
+/// operation's `HashSet` (`modifiersByOperation`) has been. A Java `HashSet` never gives its table back: it doubles when a
+/// 13th (25th ..) element goes in and stays that size after elements leave, and the table size decides the order of the
+/// iteration (the packet's and the NBT's modifier lists, `computeValue`'s sums). So `peak` counts the most elements each
+/// operation's set ever held.
+#[derive(Clone, Debug, Default)]
+pub struct ModList {
+    list: Vec<AttrMod>,
+    peak: [usize; 3],
+}
+
+impl ModList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `addModifier` (the caller removes an equal UUID first, as the original throws on a repeated one): the new modifier is last
+    /// in its set.
+    pub fn push(&mut self, m: AttrMod) {
+        let op = m.operation;
+        self.list.push(m);
+        if (0..3).contains(&op) {
+            let n = self.list.iter().filter(|x| x.operation == op).count();
+            let p = &mut self.peak[op as usize];
+            *p = (*p).max(n);
+        }
+    }
+
+    /// `removeModifier` of every modifier the closure drops (the table sizes stay).
+    pub fn retain<F: FnMut(&AttrMod) -> bool>(&mut self, f: F) {
+        self.list.retain(f);
+    }
+
+    pub fn remove(&mut self, i: usize) -> AttrMod {
+        self.list.remove(i)
+    }
+
+    /// `clearModifiers` (the table sizes stay).
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+
+    /// The table size of the `HashSet` of one operation: 16 buckets, doubled when a 13th (25th ..) element went in.
+    fn table(&self, op: usize) -> usize {
+        table_size(self.peak[op])
+    }
+
+    /// `getModifiers(operation)` in the iteration order of its `HashSet`: by bucket of its table (`HashMap.hash` of the UUID's
+    /// hash), a bucket in insertion order (a resize splits a bucket without reordering it).
+    pub fn of_operation(&self, op: i32) -> Vec<&AttrMod> {
+        let mut set: Vec<&AttrMod> = self.list.iter().filter(|m| m.operation == op).collect();
+        if (0..3).contains(&op) {
+            let cap = self.table(op as usize);
+            set.sort_by_key(|m| hash_bucket(m, cap));
+        }
+        set
+    }
+}
+
+impl std::ops::Deref for ModList {
+    type Target = [AttrMod];
+    fn deref(&self) -> &[AttrMod] {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for ModList {
+    fn deref_mut(&mut self) -> &mut [AttrMod] {
+        &mut self.list
+    }
+}
+
+impl From<Vec<AttrMod>> for ModList {
+    fn from(v: Vec<AttrMod>) -> Self {
+        let mut l = ModList::new();
+        for m in v {
+            l.push(m);
+        }
+        l
+    }
+}
+
+/// The table of a Java 8 `HashSet` that held at most `n` elements: 16 buckets, doubled when the size passes 3/4 of it.
+fn table_size(n: usize) -> usize {
+    let mut cap = 16usize;
+    while n > cap * 3 / 4 {
+        cap *= 2;
+    }
+    cap
+}
+
+fn hash_bucket(m: &AttrMod, cap: usize) -> usize {
+    let h = uuid_hash(m.id);
+    ((h ^ ((h as u32) >> 16) as i32) as usize) & (cap - 1)
+}
+
 /// The order `ModifiableEntityAttributeInstance.getModifiers()` gives the modifiers in (the order a packet or the NBT
 /// lists them in): a new `HashSet` filled with the operation 0 set, then the operation 1 and the operation 2 sets, each
-/// a `HashSet` of its own. Buckets of a table of 16 by `AttributeModifier.hashCode()` (the UUID's), a bucket in insertion
-/// order; `mods` is the instance's insertion order (a modifier removed and added again is last).
-pub fn java_modifier_order(mods: &[AttrMod]) -> Vec<AttrMod> {
-    // A Java 8 HashSet: a table of 16 buckets that doubles when a 13th (25th ..) element goes in; a resize keeps the order of the
-    // elements that share a bucket. So the order is: by bucket of the final table, ties in the filling order.
-    let table = |n: usize| {
-        let mut cap = 16usize;
-        while n > cap * 3 / 4 {
-            cap *= 2;
-        }
-        cap
-    };
-    let bucket = |m: &AttrMod, cap: usize| {
-        let h = uuid_hash(m.id);
-        ((h ^ ((h as u32) >> 16) as i32) as usize) & (cap - 1)
-    };
+/// a `HashSet` of its own (in its own table size: see [`ModList`]).
+pub fn java_modifier_order(mods: &ModList) -> Vec<AttrMod> {
     // each operation's own set, iterated in its own table's order ...
     let mut v: Vec<&AttrMod> = Vec::new();
     for op in 0..3 {
-        let mut set: Vec<&AttrMod> = mods.iter().filter(|m| m.operation == op).collect();
-        let cap = table(set.len());
-        set.sort_by_key(|m| bucket(m, cap));
-        v.extend(set);
+        v.extend(mods.of_operation(op));
     }
-    // ... poured into a new HashSet in that order (the stable sort by bucket: ties stay in the filling order)
-    let cap = table(v.len());
-    v.sort_by_key(|m| bucket(m, cap));
+    // ... poured into a new HashSet in that order (a table of 16 growing as it fills: by bucket of the final table, ties in
+    // the filling order)
+    let cap = table_size(v.len());
+    v.sort_by_key(|m| hash_bucket(m, cap));
     v.into_iter().cloned().collect()
 }
 
-/// `ModifiableAttributeInstance.computeValue()` clamped at 0 by a `RangedAttribute` (modifiers of one operation in the
-/// order given): the base plus the modifiers of operation 0, then operation 1 (times that base) and operation 2
+/// `ModifiableAttributeInstance.computeValue()` clamped at 0 by a `RangedAttribute` (the modifiers of one operation in
+/// the order of their set): the base plus the modifiers of operation 0, then operation 1 (times that base) and operation 2
 /// (multiplying the total).
-pub fn attribute_value(base: f64, mods: &[AttrMod]) -> f64 {
+pub fn attribute_value(base: f64, mods: &ModList) -> f64 {
+    compute_value(base, mods).max(0.0)
+}
+
+/// `computeValue()` before the attribute's clamp.
+pub fn compute_value(base: f64, mods: &ModList) -> f64 {
     let mut base = base;
-    for m in mods.iter().filter(|m| m.operation == 0) {
+    for m in mods.of_operation(0) {
         base += m.amount;
     }
     let mut r = base;
-    for m in mods.iter().filter(|m| m.operation == 1) {
+    for m in mods.of_operation(1) {
         r += base * m.amount;
     }
-    for m in mods.iter().filter(|m| m.operation == 2) {
+    for m in mods.of_operation(2) {
         r *= 1.0 + m.amount;
     }
-    r.max(0.0)
+    r
 }
 
 impl AttrMod {
@@ -2317,10 +2410,10 @@ pub struct LivingBase {
     /// The `followRange` attribute's base and modifiers (the navigation uses the computed value), the zombie's
     /// reinforcement chance, the attack damage base (monsters), what `MobEntity` keeps for NBT.
     pub follow_base: f64,
-    pub follow_mods: Vec<AttrMod>,
+    pub follow_mods: ModList,
     /// The movement-speed attribute's modifiers (the sprinting boost) and whether the attribute changed since the
     /// tracker last sent it (`ServerAttributeContainer`'s changed set).
-    pub speed_mods: Vec<AttrMod>,
+    pub speed_mods: ModList,
     pub speed_dirty: bool,
     /// The maximum health attribute changed since the tracker last sent it (a wolf being tamed).
     pub max_health_dirty: bool,
@@ -2344,23 +2437,23 @@ pub struct LivingBase {
     /// The maximum health attribute's base when it has modifiers (a leader zombie's "Leader zombie bonus"), and those
     /// modifiers; `max_health` is the computed value.
     pub health_base: Option<f64>,
-    pub health_mods: Vec<AttrMod>,
+    pub health_mods: ModList,
     /// The base of the `zombie.spawnReinforcements` attribute and its modifiers (the leader bonus, the reinforcement charges).
     pub reinforcements: f64,
     /// The zombie's `(attackTarget, walkTarget)` as its AI left them this tick (the mob fields live outside this struct while the
     /// move runs): what `ZombieEntity.takeDamage` reads when a fall, a fire or the like hurts it.
     pub view_attack_target: Option<u64>,
     pub view_walk_target: Option<u64>,
-    pub reinforce_mods: Vec<AttrMod>,
+    pub reinforce_mods: ModList,
     pub attack_damage: Option<f64>,
     /// The attack damage modifiers of the held tool or weapon (a mob's `LivingEntity.tick` equipment sync applies them).
-    pub attack_mods: Vec<AttrMod>,
+    pub attack_mods: ModList,
     pub pickup_loot: bool,
     /// The `KNOCKBACK_RESISTANCE` attribute's value (a zombie's spawn bonus) and its modifiers.
     pub kb_resist: f64,
     /// `generic.knockbackResistance`'s base value (0 unless a save file says otherwise).
     pub kb_base: f64,
-    pub kb_mods: Vec<AttrMod>,
+    pub kb_mods: ModList,
     pub custom_name: mc_jvm::JString,
     pub custom_name_visible: bool,
     /// `MobEntity.leashed` and `leashHolder` (an entity id, its network id for the packets, and what `writeCustomNbt` saves of
@@ -2484,35 +2577,13 @@ impl LivingBase {
     /// The `ATTACK_DAMAGE` attribute's value (`computeValue`) of a monster.
     pub fn attack_damage_value(&self) -> Option<f64> {
         let d = self.attack_damage?;
-        let mut base = d;
-        for m in self.attack_mods.iter().filter(|m| m.operation == 0) {
-            base += m.amount;
-        }
-        let mut r = base;
-        for m in self.attack_mods.iter().filter(|m| m.operation == 1) {
-            r += base * m.amount;
-        }
-        for m in self.attack_mods.iter().filter(|m| m.operation == 2) {
-            r *= 1.0 + m.amount;
-        }
-        Some(r.max(0.0))
+        Some(attribute_value(d, &self.attack_mods))
     }
 
     /// The `MOVEMENT_SPEED` attribute's value (`computeValue`): the base plus the modifiers of operation 0, then
     /// operation 1 (times the base) and operation 2 (multiplying the total).
     pub fn speed_attribute(&self) -> f64 {
-        let mut base = self.movement_speed;
-        for m in self.speed_mods.iter().filter(|m| m.operation == 0) {
-            base += m.amount;
-        }
-        let mut r = base;
-        for m in self.speed_mods.iter().filter(|m| m.operation == 1) {
-            r += base * m.amount;
-        }
-        for m in self.speed_mods.iter().filter(|m| m.operation == 2) {
-            r *= 1.0 + m.amount;
-        }
-        r
+        compute_value(self.movement_speed, &self.speed_mods)
     }
 }
 
@@ -2656,8 +2727,8 @@ impl LivingBase {
             creeper_dir: -1,
             ai_enabled: true,
             follow_base: 16.0,
-            follow_mods: Vec::new(),
-            speed_mods: Vec::new(),
+            follow_mods: ModList::new(),
+            speed_mods: ModList::new(),
             speed_dirty: false,
             max_health_dirty: false,
             is_witch: false,
@@ -2670,16 +2741,16 @@ impl LivingBase {
             fire_protection: 0,
             is_ocelot: false,
             health_base: None,
-            health_mods: Vec::new(),
+            health_mods: ModList::new(),
             kb_resist: 0.0,
             kb_base: 0.0,
-            kb_mods: Vec::new(),
+            kb_mods: ModList::new(),
             reinforcements: 0.0,
             view_attack_target: None,
             view_walk_target: None,
-            reinforce_mods: Vec::new(),
+            reinforce_mods: ModList::new(),
             attack_damage: None,
-            attack_mods: Vec::new(),
+            attack_mods: ModList::new(),
             pickup_loot: false,
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
@@ -3323,5 +3394,49 @@ impl Entity {
             Entity::Minecart(_) | Entity::Boat(_) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod mod_list_tests {
+    use super::*;
+
+    fn m(op: i32, id: (i64, i64)) -> AttrMod {
+        AttrMod { name: mc_jvm::JString::from("t"), amount: 1.0, operation: op, id }
+    }
+
+    /// Two UUIDs of one bucket of a 16-table, the first above the second in a 32-table (`ScenarioAttrmod2.C12`).
+    const X: (i64, i64) = (-4959479170494263828, 8125632086620913793);
+    const Y: (i64, i64) = (-8748301281512856498, -2530919740621126636);
+
+    fn ids(l: &ModList) -> Vec<(i64, i64)> {
+        java_modifier_order(l).iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn a_set_that_grew_keeps_its_table() {
+        let mut fresh = ModList::new();
+        fresh.push(m(0, X));
+        fresh.push(m(0, Y));
+        // a 16-table: one bucket, the put order
+        assert_eq!(ids(&fresh), vec![X, Y]);
+        let mut grown = ModList::new();
+        for k in 0..13 {
+            grown.push(m(0, (k + 100, 7)));
+        }
+        grown.retain(|_| false);
+        grown.push(m(0, X));
+        grown.push(m(0, Y));
+        // 13 elements went in: a 32-table, Y's bucket below X's
+        assert_eq!(ids(&grown), vec![Y, X]);
+        // the peak is per operation: the set of the other operation is a 16-table
+        let mut other = ModList::new();
+        for k in 0..13 {
+            other.push(m(0, (k + 100, 7)));
+        }
+        other.retain(|_| false);
+        other.push(m(1, X));
+        other.push(m(1, Y));
+        assert_eq!(ids(&other), vec![X, Y]);
     }
 }

@@ -93,6 +93,8 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
     let states: Vec<_> = run.records.iter().filter(|r| r.op == "pstate").cloned().collect();
     assert_eq!(states.len(), ticks_expected);
     let mut total = 0usize;
+    // T10b (ScenarioNp7endrain): a second player that joins at 40 and stays in the overworld (`clientpkt2`, `sent2`), as `oracle_actions` has it
+    let mut second: Option<u64> = None;
     // (the last tick is not run: the probe records the End's ticking chunks - with their identity hashes - at the start of the
     // next iteration, which does not exist for it)
     #[allow(clippy::needless_range_loop)]
@@ -161,6 +163,12 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
         for r in run.records.iter().filter(|r| r.op == "settime" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             run.server.world.day_time = r.v(1).l();
         }
+        // T10b: damage that leaves the player alive (`pdmg2 i:tick f:amount z:took`)
+        for r in run.records.iter().filter(|r| r.op == "pdmg2" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let idx = run.idx;
+            let took = run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, r.v(1).f());
+            assert_eq!(took, r.v(2).z(), "tick {t}: the void damage taken");
+        }
         for r in run.records.iter().filter(|r| r.op == "pdmg" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let idx = run.idx;
             let took = run.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
@@ -197,6 +205,23 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);
             run.server.world_edit_in_at(1, t, |w| make_end_mob(w, kind, x, y, z, yaw, init));
         }
+        // T10b (ScenarioNp7endrain): `EndPortalBlock.forcePlace` set (an end portal block stays where it is put in the End: `endforce i:tick`)
+        for _ in run.records.at_tick(t).filter(|r| r.op == "endforce" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.with_end(|w| w.end_portal_force_place = true);
+        }
+        // T10b (ScenarioNp7endrain): a mob made in the End on fire (`setFire(seconds)`), the overworld's weather (`wweather i:tick i:raining i:rainTime`)
+        for r in run.records.at_tick(t).filter(|r| r.op == "xmobfire" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            let (kind, x, y, z, yaw, seconds) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i());
+            run.server.world_edit_in_at(1, t, |w| {
+                let mut e = super::make_mob(w, kind, x, y, z, yaw);
+                e.base_mut().on_fire_timer = seconds * 20;
+                assert!(w.add_entity(e));
+            });
+        }
+        for r in run.records.at_tick(t).filter(|r| r.op == "wweather" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
+            run.server.world.weather.raining = r.v(1).i() != 0;
+            run.server.world.weather.rain_time = r.v(2).i();
+        }
         for r in run.records.at_tick(t).filter(|r| r.op == "xsetb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, id, meta, flags) = (r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
             run.server.world_edit_in_at(1, t, |w| {
@@ -205,6 +230,13 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
         }
         for r in run.records.at_tick(t).filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             set_block_at(&mut run, t, r.v(1).i(), r.v(2).i(), r.v(3).i(), r.v(4).i(), r.v(5).i(), r.v(6).i());
+        }
+        if t == 40 && run.records.iter().any(|r| r.op == "clientpkt2") {
+            let i = run.server.login_at("probe2", t);
+            second = Some(run.server.net().players[i].eid);
+            for r in run.records.iter().filter(|r| r.op == "clientpkt2").cloned().collect::<Vec<_>>() {
+                run.server.queue_incoming(i, r.v(0).i(), r.bytes(1).to_vec());
+            }
         }
         before(&mut run, t);
         // the gamerule doMobSpawning, as the probe set it (it is shared by the worlds)
@@ -282,6 +314,12 @@ pub fn run_end_world(golden: &str, spawn_monsters: bool, ticks_expected: usize, 
             });
         }
         compare(&mut run, t, &[]);
+        if let Some(eid) = second {
+            let net = run.server.net();
+            let sent2 = net.players.iter().chain(net.departed.iter()).find(|p| p.eid == eid).expect("the second player").sent.clone();
+            compare_sent(&run.records, &sent2, t, "sent2", &[]);
+            total += want_for_tag(&run.records, t, "sent2").len();
+        }
         assert!(!run.server.net().players.is_empty(), "tick {t}: the player is gone");
         let p = player_of(&mut run);
         // (the probe's own player object is the old one after the respawn: its state is not the new player's)

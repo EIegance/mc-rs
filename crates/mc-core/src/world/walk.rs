@@ -51,18 +51,7 @@ impl World {
     /// The `MOVEMENT_SPEED` attribute's value: the base (the walk speed), plus the modifiers of operation 0, then
     /// operation 1 (times the base) and operation 2 (multiplying the total).
     pub fn walk_attribute(p: &PlayerEntity) -> f64 {
-        let mut base = p.abilities.walk_speed as f64;
-        for m in p.living.speed_mods.iter().filter(|m| m.operation == 0) {
-            base += m.amount;
-        }
-        let mut r = base;
-        for m in p.living.speed_mods.iter().filter(|m| m.operation == 1) {
-            r += base * m.amount;
-        }
-        for m in p.living.speed_mods.iter().filter(|m| m.operation == 2) {
-            r *= 1.0 + m.amount;
-        }
-        r
+        crate::entity::compute_value(p.abilities.walk_speed as f64, &p.living.speed_mods)
     }
 
     /// `getSpeed()` / `setSpeed((float) attribute.get())`.
