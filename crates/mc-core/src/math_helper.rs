@@ -14,7 +14,7 @@ fn sine_table() -> &'static [f32; TABLE_SIZE] {
         let mut t = Box::new([0.0f32; TABLE_SIZE]);
         for (i, v) in t.iter_mut().enumerate() {
             // (float)Math.sin(i * Math.PI * 2.0 / 65536.0), evaluated in the same order as Java.
-            *v = ((i as i32) as f64 * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32;
+            *v = mc_jvm::java_math::sin((i as i32) as f64 * std::f64::consts::PI * 2.0 / 65536.0) as f32;
         }
         t
     })
@@ -34,11 +34,11 @@ pub fn cos(x: f32) -> f32 {
 }
 
 pub fn sqrt_f(x: f32) -> f32 {
-    (x as f64).sqrt() as f32
+    mc_jvm::java_math::sqrt(x as f64) as f32
 }
 
 pub fn sqrt_d(x: f64) -> f32 {
-    x.sqrt() as f32
+    mc_jvm::java_math::sqrt(x) as f32
 }
 
 pub fn floor_f(x: f32) -> i32 {

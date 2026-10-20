@@ -17,9 +17,13 @@
 //! Platforms other than Windows and Linux x86_64 use the Windows column (no oracle exists for them).
 
 use crate::strict_trig;
+use crate::soft_math;
 
 /// True when [`sin`] / [`cos`] use the x87 instructions and the invalid-`%` NaN has its sign bit set (Linux x86_64).
-pub const LINUX_X87: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+///
+/// aarch64 Linux (the AWS / Oracle build VMs) takes the Linux column too, because the goldens are the x86_64 Linux JVM's:
+/// it has no x87 unit, so [`soft_math`] models `fsin` / `fcos` (D-pending arm-float-parity).
+pub const LINUX_X87: bool = cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod x87 {
@@ -68,10 +72,13 @@ mod x87 {
 /// `Math.sin(x)`.
 #[inline]
 pub fn sin(x: f64) -> f64 {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     if x.abs() < std::f64::consts::FRAC_PI_4 {
         // HotSpot's trigfunc compares |x| with the double pi/4; the boundary records of javamath2 pin the test
+        #[cfg(target_arch = "x86_64")]
         return x87::fsin(x);
+        #[cfg(not(target_arch = "x86_64"))]
+        return soft_math::fsin(x);
     }
     strict_trig::sin(x)
 }
@@ -79,9 +86,12 @@ pub fn sin(x: f64) -> f64 {
 /// `Math.cos(x)`.
 #[inline]
 pub fn cos(x: f64) -> f64 {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     if x.abs() < std::f64::consts::FRAC_PI_4 {
+        #[cfg(target_arch = "x86_64")]
         return x87::fcos(x);
+        #[cfg(not(target_arch = "x86_64"))]
+        return soft_math::fcos(x);
     }
     strict_trig::cos(x)
 }
@@ -94,13 +104,77 @@ pub fn pow2(x: f64) -> f64 {
     x * x
 }
 
-/// `Math.pow(x, y)` for the sites that use it with a base of 2 (`NoteBlock` pitch, the ender dragon's wings): the
-/// platform libm's `pow`, which is correctly rounded to within an ulp. Java's own `pow` is x87-based on Linux and
-/// differs on ~10 % of `2^y` inputs by an ulp; every site casts the result to `float`, which hides it (checked in
-/// `oracle_java_math` over the recorded `mpowg` inputs).
+/// `Math.pow(x, y)` for the sites that use it with a base of 2 (`NoteBlock` pitch, the ender dragon's wings): `2^y`
+/// correctly rounded by [`soft_math::exp2`] (no platform libm: its `pow` differs between glibc / musl / macOS / MSVC).
+/// Java's own `pow` is x87-based on Linux and differs on ~10 % of `2^y` inputs by an ulp; every site casts the result to
+/// `float`, which hides it (checked in `oracle_java_math` over the recorded `mpowg` inputs). Other bases are not ported.
 #[inline]
 pub fn pow(x: f64, y: f64) -> f64 {
-    x.powf(y)
+    if x != 2.0 {
+        panic!("Math.pow with a base other than 2.0 is not ported");
+    }
+    soft_math::exp2(y)
+}
+
+/// The NaN an invalid operation (`0.0 / 0.0`, `inf - inf`, `sqrt(-1)`) produces on x86: the "default NaN", sign bit SET
+/// (`0xFFF8000000000000`). aarch64 hardware produces the positive `0x7FF8...` instead, so every site where the port can
+/// divide or take a root of a value that may be zero / negative goes through [`div`], [`sqrt`] ... and gets the x86 bits on
+/// every platform (the bits are observable: `Double.doubleToRawLongBits` in the oracle's entity records, D-pending arm-float-parity).
+pub const X86_DEFAULT_NAN64: f64 = f64::from_bits(0xFFF8_0000_0000_0000);
+
+/// [`X86_DEFAULT_NAN64`] for `float`.
+pub const X86_DEFAULT_NAN32: f32 = f32::from_bits(0xFFC0_0000);
+
+/// The result `r` of an operation on `a` and `b`, with the x86 NaN bits: a NaN made from two non-NaN operands (an invalid
+/// operation) is the x86 default NaN; a NaN operand is propagated by the hardware the same way on both architectures
+/// (quieted, payload and sign kept).
+#[inline]
+pub fn x86_nan64(r: f64, a: f64, b: f64) -> f64 {
+    if r.is_nan() && !a.is_nan() && !b.is_nan() {
+        X86_DEFAULT_NAN64
+    } else {
+        r
+    }
+}
+
+/// [`x86_nan64`] for `float`.
+#[inline]
+pub fn x86_nan32(r: f32, a: f32, b: f32) -> f32 {
+    if r.is_nan() && !a.is_nan() && !b.is_nan() {
+        X86_DEFAULT_NAN32
+    } else {
+        r
+    }
+}
+
+/// Java `double / double`: `0.0 / 0.0` and `inf / inf` give the x86 default NaN (negative) on every platform.
+#[inline]
+pub fn div(a: f64, b: f64) -> f64 {
+    x86_nan64(a / b, a, b)
+}
+
+/// Java `float / float`, see [`div`].
+#[inline]
+pub fn divf(a: f32, b: f32) -> f32 {
+    x86_nan32(a / b, a, b)
+}
+
+/// Java `a - b` for doubles: `inf - inf` gives the x86 default NaN.
+#[inline]
+pub fn sub(a: f64, b: f64) -> f64 {
+    x86_nan64(a - b, a, b)
+}
+
+/// Java `a * b` for doubles: `0 * inf` gives the x86 default NaN.
+#[inline]
+pub fn mul(a: f64, b: f64) -> f64 {
+    x86_nan64(a * b, a, b)
+}
+
+/// `Math.sqrt(x)`: IEEE square root (identical everywhere); the root of a negative number is the x86 default NaN.
+#[inline]
+pub fn sqrt(x: f64) -> f64 {
+    x86_nan64(x.sqrt(), x, 0.0)
 }
 
 /// Java `float %` (`frem`). Same value as Rust `%` (truncated remainder, exact), but the NaN bit patterns are the

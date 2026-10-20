@@ -84,6 +84,7 @@ fi
 if ls "$ROOT"/rust-toolchain* >/dev/null 2>&1; then
     rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install   # installs the file's toolchain
 fi
+rustup component add clippy >/dev/null   # remote.py clippy / verify need it (the minimal profile has none); idempotent
 log "$(cargo --version), $(rustc --version)"
 done_step
 

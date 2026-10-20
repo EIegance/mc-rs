@@ -176,7 +176,7 @@ def encode(text, raw):
 def main(argv):
     # Mutation runs never run on the user's Windows PC (user, 2026-10-15): slower than the VM and they starve other work.
     if os.name == "nt" and os.environ.get("MCR_ALLOW_LOCAL_MUTATE") != "1":
-        print("[mutate] refused on the PC: run it on the VM - python -I tools/scripts/remote.py mutate <file> --test <t> --vm gcp")
+        print("[mutate] refused on the PC: run it on the VM - python -I tools/scripts/remote.py mutate <file> --test <t> --vm oracle")
         return 2
     ap = argparse.ArgumentParser()
     ap.add_argument("mutants")

@@ -4,18 +4,28 @@
 //! doubles (NaN signs, infinities, signed zeros), Math.pow(x, 2.0) and the 2^y of NoteBlock / the dragon's wings.
 
 use mc_golden::load;
-use mc_jvm::java_math;
+use mc_jvm::{java_math, soft_math};
 
 #[test]
 fn java_math_matches_oracle() {
     let (mut sins, mut coss, mut frems, mut drems, mut pow2s, mut powgs) = (0, 0, 0, 0, 0, 0);
     let (mut pow2_off, mut powg_off, mut powg_float_off) = (0, 0, 0);
+    let (mut soft_off, mut soft_n) = (0, 0);
     for r in load("javamath2.golden") {
         match r.op.as_str() {
             "msin" | "mcos" => {
                 let x = r.v(0).d();
                 let got = if r.op == "msin" { java_math::sin(x) } else { java_math::cos(x) };
                 assert_eq!(got.to_bits(), r.v(1).d_bits(), "line {}: {}({x:e} = {:016x}) = {got:e}", r.line, r.op, x.to_bits());
+                if java_math::LINUX_X87 && x.abs() < std::f64::consts::FRAC_PI_4 {
+                    // the software model of the x87 (what aarch64 runs) must give the same bits as the recorded x86 run
+                    let soft = if r.op == "msin" { soft_math::fsin(x) } else { soft_math::fcos(x) };
+                    if soft.to_bits() != r.v(1).d_bits() {
+                        eprintln!("SOFT MISMATCH line {}: {}({:016x}) soft {:016x} golden {:016x}", r.line, r.op, x.to_bits(), soft.to_bits(), r.v(1).d_bits());
+                        soft_off += 1;
+                    }
+                    soft_n += 1;
+                }
                 if r.op == "msin" {
                     sins += 1
                 } else {
@@ -46,12 +56,16 @@ fn java_math_matches_oracle() {
             "mpowg" => {
                 // the 2^y sites cast to float: the Rust pow may be an ulp off Java's, the float must be identical
                 let (x, y) = (r.v(0).d(), r.v(1).d());
-                let (got, want) = (java_math::pow(x, y), r.v(2).d());
-                if got.to_bits() != want.to_bits() {
-                    powg_off += 1;
-                }
-                if x == 2.0 && (got as f32).to_bits() != (want as f32).to_bits() {
-                    powg_float_off += 1;
+                // (only the base 2 of the game's sites is ported; the other recorded bases are counted, not run)
+                let want = r.v(2).d();
+                if x == 2.0 {
+                    let got = java_math::pow(x, y);
+                    if got.to_bits() != want.to_bits() {
+                        powg_off += 1;
+                    }
+                    if (got as f32).to_bits() != (want as f32).to_bits() {
+                        powg_float_off += 1;
+                    }
                 }
                 powgs += 1;
             }
@@ -59,6 +73,7 @@ fn java_math_matches_oracle() {
         }
     }
     assert!(sins > 50_000 && coss > 50_000 && frems > 500 && drems > 500 && pow2s == 150 && powgs == 150);
+    assert_eq!(soft_off, 0, "the x87 software model differs from the recorded run on {soft_off} of {soft_n} x87-range inputs");
     assert_eq!(powg_float_off, 0, "Math.pow(2, y) cast to float differs from the platform pow");
     if cfg!(windows) {
         assert_eq!(pow2_off, 0, "Math.pow(x, 2.0) is not x * x on Windows");

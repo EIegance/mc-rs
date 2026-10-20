@@ -96,6 +96,9 @@ pub struct DedicatedSettings {
     /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 32 (the owner's choice). Default false
     /// (vanilla); read only when the file has it, and never written to a file that lacks it.
     pub extended_view_distance: bool,
+    /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
+    /// Vanilla is 7 (its `nextInt(8)` threshold); read only when the file has the key, and never written back.
+    pub monster_spawn_max_light: i32,
     /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
     /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
     pub max_lod_render_distance: i32,
@@ -169,6 +172,7 @@ impl DedicatedSettings {
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
         let view_distance_requested = p.get_int("view-distance", 10);
         let extended_view_distance = p.contains("extended-view-distance") && p.get_bool("extended-view-distance", false);
+        let monster_spawn_max_light = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -212,6 +216,7 @@ impl DedicatedSettings {
             view_distance,
             view_distance_requested,
             extended_view_distance,
+            monster_spawn_max_light,
             max_lod_render_distance,
             simulation_distance,
             share_skins,
@@ -261,6 +266,9 @@ impl DedicatedSettings {
                 self.view_distance
             ));
         }
+        if self.monster_spawn_max_light != mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT {
+            v.push(format!("monster-spawn-max-light={}: an extension: hostile mobs spawn only at a light of at most this (vanilla 1.6.4: at most 7, drawn at random); above 7 it changes nothing", self.monster_spawn_max_light));
+        }
         if self.extended_view_distance {
             v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
@@ -274,6 +282,34 @@ impl DedicatedSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monster_spawn_max_light_is_read_only_when_present_and_clamped_to_0_15() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.monster_spawn_max_light, p.store_text(0))
+        };
+        // vanilla: absent is 7, and the file does not gain the key
+        let (v, file) = read(b"");
+        assert_eq!(v, 7);
+        assert!(!file.contains("monster-spawn-max-light"), "{file}");
+        assert_eq!(read(b"monster-spawn-max-light=0\n").0, 0);
+        assert_eq!(read(b"monster-spawn-max-light=5\n").0, 5);
+        assert_eq!(read(b"monster-spawn-max-light=99\n").0, 15);
+        assert_eq!(read(b"monster-spawn-max-light=-3\n").0, 0);
+        assert_eq!(read(b"monster-spawn-max-light=perhaps\n").0, 7);
+    }
+
+    #[test]
+    fn monster_spawn_max_light_gives_a_notice_only_when_it_changes_something() {
+        let mut p = ServerProperties::from_text(b"monster-spawn-max-light=0\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert!(s.notices().iter().any(|n| n.starts_with("monster-spawn-max-light=0")));
+        let mut p = ServerProperties::from_text(b"").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert!(!s.notices().iter().any(|n| n.contains("monster-spawn-max-light")));
+    }
 
     #[test]
     fn the_seed_is_read_like_dedicated_server() {

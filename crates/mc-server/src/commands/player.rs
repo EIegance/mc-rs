@@ -3,6 +3,7 @@
 use super::{jv, CmdErr, Net, Source, Tx, R};
 use crate::handler::with_player;
 use mc_core::entity::Entity;
+use mc_net::packets_gen::SpawnPoint;
 use mc_core::world::World;
 
 /// `StatusEffect.BY_ID[id].getTranslationKey()` (1 to 23).
@@ -414,6 +415,33 @@ impl Net {
             });
         });
         self.send_success(src, 0, "commands.spawnpoint.success", vec![Tx::lit(name), Tx::int(pos.0 as i64), Tx::int(pos.1 as i64), Tx::int(pos.2 as i64)]);
+        Ok(())
+    }
+
+    // ---- setworldspawn (PT3, an extension: 1.7's command, not in 1.6.4)
+
+    /// `/setworldspawn [x y z]`: the overworld's spawn point (`WorldInfo.setSpawnPosition`), saved with the level data (`save_requested`,
+    /// as `save-all`), and told to every player (packet 6). Without coordinates: the executor's block (the console's is the origin).
+    pub(super) fn cmd_setworldspawn(&mut self, world: &mut World, src: &Source, args: &[String]) -> R<()> {
+        let pos = match args.len() {
+            0 => self.source_block_pos(world, src),
+            3 => {
+                let big = 30_000_000;
+                (Self::parse_int_range(&args[0], -big, big)?, Self::parse_int_range(&args[1], 0, 256)?, Self::parse_int_range(&args[2], -big, big)?)
+            }
+            _ => {
+                // (a plain line: the usage is not in the lang file the clients have)
+                self.source_message(src, &Tx::lit("Usage: /setworldspawn [x y z]").red());
+                return Ok(());
+            }
+        };
+        self.in_dim(world, 0, |_, w| w.spawn_point = pos);
+        self.save_requested = true;
+        let tick = self.ticks;
+        for i in 0..self.players.len() {
+            self.send(i, tick, &SpawnPoint { x: pos.0, y: pos.1, z: pos.2 });
+        }
+        self.source_message(src, &Tx::lit(format!("Set the world spawn point to {}, {}, {}", pos.0, pos.1, pos.2)));
         Ok(())
     }
 
