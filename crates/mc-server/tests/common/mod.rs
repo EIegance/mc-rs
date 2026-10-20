@@ -330,6 +330,12 @@ pub fn compare_estates_op(records: &(impl Ticks + ?Sized), world: &mut mc_core::
             // (a long list in full is unreadable: the ids on one side only, and whether the common ones are in the same order)
             let only_h: Vec<_> = h.iter().filter(|i| !w.contains(i)).collect();
             let only_w: Vec<_> = w.iter().filter(|i| !h.contains(i)).collect();
+            if only_h.is_empty() && only_w.is_empty() {
+                // (the same entities in another order: the first position that differs, with its neighbourhood)
+                let k = h.iter().zip(&w).position(|(a, b)| a != b).unwrap_or(0);
+                let (lo, hi) = (k.saturating_sub(3), (k + 6).min(h.len()));
+                panic!("tick {t}: the entities are in another order: from #{lo} here {:?} there {:?}", &h[lo..hi], &w[lo..hi]);
+            }
             panic!("tick {t}: the entities ({} here, {} there): only here {only_h:?}, only there {only_w:?}", h.len(), w.len());
         }
     }

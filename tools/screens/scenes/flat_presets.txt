@@ -1,0 +1,13 @@
+# F1-FLAT2: the Presets screen opened from a default Customize screen: the text field holds the default string (so Use Preset is enabled), no entry selected, the mouse over the list
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+flatgui=presets:60:100:-1:
+flatdump=|garbage|7,2x3,2|2;7,3x1,52x24,8x12;2;village(size=2 distance=10),biome_1(distance=9),mineshaft(chance=0.6),stronghold(distance=1.5 count=4 spread=2),dungeon,decoration,lava_lake|2;7,5x35:14,3x20;4;village(size=3),lake,decoration,biome_1|2;7;1;a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r(x=1 y=2 z=3 w=4 v=5 u=6 t=7 s=8 r=9 q=10 p=11 o=12 n=13 m=14)|2;7;1;village,village(a=1),Village,Lake|1;3x2,60x0:5,300x1;21;lake,lava_lake,dungeon,decoration|2;7,2x3,2;1;|2;7,2x3,2;1|2;7,5x35:14,3x20;4;village(size=3 size=4 distance=8),biome_1(a=b=c d)

@@ -454,6 +454,8 @@ pub struct World {
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
     pub has_vehicles: bool,
+    /// The entities `tick_entity_with` has replaced in `entity_map`, kept as the next ticks' working copies (their buffers are reused).
+    entity_scratch: Vec<crate::entity::Entity>,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
     /// A log of the positions whose block or metadata changed, kept only while `track_dirty` is set (the client uses
@@ -495,6 +497,9 @@ pub struct World {
     /// before `addEntity` for a spawn egg and a spawner): the skeleton's key, and the spider's network id, reserved when the
     /// jockey was made; the spider's add takes that id and links the riding (see `World::add_entity_id`).
     pub jockey_pending: Option<(u64, i32)>,
+    /// An ocelot whose kittens were made by its `initialize` before it was added (a spawn egg, a spawner): the network id its constructor took,
+    /// reserved before the kittens' (see `World::ocelot_initialize`); the ocelot's add takes it back.
+    pub ocelot_pending: Option<i32>,
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
@@ -864,6 +869,7 @@ impl World {
             map_count: None,
             idle_timeout: 0,
             has_vehicles: false,
+            entity_scratch: Vec::new(),
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,
@@ -881,6 +887,7 @@ impl World {
             preset_network_id: None,
             preset_entity_key: None,
             jockey_pending: None,
+            ocelot_pending: None,
             container_randoms: HashMap::new(),
             container_seed: 6000,
             entity_add_log: Vec::new(),
