@@ -638,9 +638,9 @@ impl World {
         e.velocity_x /= 2.0;
         e.velocity_y /= 2.0;
         e.velocity_z /= 2.0;
-        e.velocity_x -= dx / len as f64 * f as f64;
+        e.velocity_x -= mc_jvm::java_math::div(dx, len as f64) * f as f64;
         e.velocity_y += f as f64;
-        e.velocity_z -= dz / len as f64 * f as f64;
+        e.velocity_z -= mc_jvm::java_math::div(dz, len as f64) * f as f64;
         if e.velocity_y > 0.4f32 as f64 {
             e.velocity_y = 0.4f32 as f64;
         }

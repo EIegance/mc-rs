@@ -215,9 +215,9 @@ impl World {
                 let (dx, dz) = (b.x - cx, b.z - cz);
                 let dist2 = dx * dx + dz * dz;
                 // Entity.addVelocity
-                b.velocity_x += dx / dist2 * 4.0;
+                b.velocity_x += mc_jvm::java_math::div(dx, dist2) * 4.0;
                 b.velocity_y += 0.2f32 as f64;
-                b.velocity_z += dz / dist2 * 4.0;
+                b.velocity_z += mc_jvm::java_math::div(dz, dist2) * 4.0;
                 b.velocity_dirty = true;
             }
         }
@@ -317,7 +317,7 @@ impl World {
         if d.needs_new_target || dist2 < 100.0 || dist2 > 22500.0 || c.base.colliding_horizontally || c.base.colliding_vertically {
             self.dragon_choose_target(c, &mut d);
         }
-        let mut climb = dy / sqrt_d(dx * dx + dz * dz) as f64;
+        let mut climb = mc_jvm::java_math::div(dy, sqrt_d(dx * dx + dz * dz) as f64);
         let limit = 0.6f32 as f64;
         if climb < -limit {
             climb = -limit;

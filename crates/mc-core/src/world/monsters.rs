@@ -552,7 +552,7 @@ impl World {
 
     /// `MonsterEntity.canSpawnAtLightLevel()` (the mob's own Random: the sky light against `nextInt(32)`, then the
     /// brightness - at the thunderstorm's darkness - against `nextInt(8)`).
-    pub(super) fn monster_light_ok(&mut self, b: &crate::entity::EntityBase, l: &crate::entity::LivingBase) -> bool {
+    pub fn monster_light_ok(&mut self, b: &crate::entity::EntityBase, l: &crate::entity::LivingBase) -> bool {
         let (x, y, z) = (floor_d(b.x), floor_d(b.shape.min_y), floor_d(b.z));
         if self.get_light(LightType::Sky, x, y, z) > l.random.next_int_bounded(32) {
             return false;
@@ -564,7 +564,9 @@ impl World {
             level = self.get_raw_brightness(x, y, z);
             self.ambient_darkness = old;
         }
-        level <= l.random.next_int_bounded(8)
+        // (the draw is made whatever the cap: the extension `monster-spawn-max-light` only lowers the threshold, at 7 it is vanilla)
+        let threshold = l.random.next_int_bounded(8).min(self.monster_spawn_max_light);
+        level <= threshold
     }
 
     /// `SlimeEntity.canSpawn()`.
@@ -580,7 +582,7 @@ impl World {
                 && y < 70.0
                 && m.living.random.next_float() < 0.5f32
                 && m.living.random.next_float() < self.moon_size()
-                && self.get_raw_brightness(x, floor_d(m.base.y), z) <= m.living.random.next_int_bounded(8)
+                && self.get_raw_brightness(x, floor_d(m.base.y), z) <= m.living.random.next_int_bounded(8).min(self.monster_spawn_max_light)
             {
                 return self.mob_entity_can_spawn_pub(&m.base);
             }

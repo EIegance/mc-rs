@@ -229,6 +229,8 @@ def step_regen_np(c):
     if not existing_generated(c) or not c.git("status", "--porcelain", "--", *existing_generated(c))[1].strip():
         return
     c.git("add", "--", *existing_generated(c), check="regen-np")
+    if c.git("diff", "--cached", "--quiet")[0] == 0:  # only line endings differed: nothing staged
+        return
     c.git("commit", "-m", f"docs: regenerate NOT_PORTED\n\n{TRAILER}", check="regen-np")
     c.regenerated = True
 
