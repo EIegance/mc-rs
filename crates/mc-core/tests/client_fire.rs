@@ -36,3 +36,17 @@ fn a_server_players_flag_follows_its_timer() {
     world.player_tick_player(&mut p);
     assert!(p.base.fire_flag && p.base.on_fire_timer == 99);
 }
+
+#[test]
+fn a_client_in_lava_takes_no_damage_of_its_own_but_has_the_timer_after_the_tick() {
+    // `takeLavaDamage`: `takeDamage` is false on a client (`LivingEntity.damage`); `setOnFireFor(15)` still sets the timer, which
+    // `isOnFire()` reads at the draw until the next tick's `baseTick` puts it to 0
+    let (mut world, mut p) = client_player();
+    let (x, y, z) = (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32);
+    for dy in 0..2 {
+        world.set_block_with_metadata(x, y + dy, z, 11, 0, 2);
+    }
+    world.player_tick_player(&mut p);
+    assert_eq!(p.living.health, p.living.max_health, "no damage on a client");
+    assert!(p.base.on_fire_timer > 0, "set on fire for 15 seconds: {}", p.base.on_fire_timer);
+}
