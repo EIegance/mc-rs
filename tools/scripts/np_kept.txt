@@ -1,0 +1,145 @@
+# Kept D sites: the "not ported" panic stays on purpose (unreachable from play, or vanilla throws too).
+# Read by tools/scripts/np_triage.py (class "D (kept)"); checked by np_triage.py --check; rendered into docs/NOT_PORTED.md.
+# Format, one site family per line:   <file>:<message substring> | <reason> | <note that proved it>
+#   file: path relative to the repo root (no colon in it); the substring must occur in the panic's message literal.
+# np1..np8 = docs/decisions/pending/np<N>-*.md (reachability audit of the NP batches, oracle-backed where it says so).
+# np0-rule = NP0 triage rule D1 (vanilla throws on malformed / unregistered data) or D2 (the object the site names is
+#   gone). Those sites were classified by message only (docs/reports/np-triage.md, NP0); not audited one by one.
+
+# --- np1: block arms (18 sites) ---
+crates/mc-core/src/block_logic.rs:canSurvive of block | every caller passes a fixed id that has an arm | np1-block-arms
+crates/mc-core/src/block_logic.rs:canBePlaced of block | every caller passes a fixed id that has an arm | np1-block-arms
+crates/mc-core/src/world/liquid.rs:neighborChanged of block | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms
+crates/mc-core/src/world/liquid.rs:tick of block | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms
+crates/mc-core/src/world.rs:block callbacks not ported yet | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms
+crates/mc-core/src/world/entities.rs:falling block {} landing | only FallingBlock ids and the dragon egg make falling entities | np1-block-arms
+crates/mc-core/src/world/entities.rs:step sounds / onSteppedOn | every move_entity caller passes makes_steps = false | np1-block-arms
+crates/mc-core/src/world/entities.rs:collision box of block | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms
+crates/mc-core/src/world/mining.rs:mining a TripwireBlock without its player | player_mine_block has no callers | np1-block-arms
+crates/mc-core/src/world/mining.rs:a brewing stand over | a block entity of another class cannot sit under the block (setBlock removes it) | np1-block-arms
+crates/mc-core/src/world/mining.rs:a {} over | same (dispenser / dropper over another block entity) | np1-block-arms
+crates/mc-core/src/world/mining.rs:a hopper over | same | np1-block-arms
+crates/mc-core/src/world/mining.rs:a beacon over | same | np1-block-arms
+crates/mc-core/src/world/mining.rs:a command block over | same | np1-block-arms
+crates/mc-core/src/world/pistons.rs:Block.doEvent of block | block events are added only by blocks that have arms | np1-block-arms
+crates/mc-core/src/world/pistons.rs:block entity of block {id} | BlockEntity::create covers every has_block_entity id | np1-block-arms
+crates/mc-core/src/world/redstone.rs:signal of block {id} | all 19 is_signal_source ids have arms | np1-block-arms
+crates/mc-core/src/world/redstone_io.rs:use of block {other} | only levers and buttons reach use_block from play | np1-block-arms
+
+# --- np2: closed sets and small guards (9 sites) ---
+crates/mc-core/src/world/spawner.rs:natural spawning of | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets
+crates/mc-core/src/populate.rs:creature spawn entries of biome | biome above 22: vanilla's biomeList[id] is null and throws too | np2-closed-sets
+crates/mc-core/src/world/mobs.rs:the population of | the caller draws names only from creature_entries | np2-closed-sets
+crates/mc-core/src/world/monsters.rs:initializing a | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets
+crates/mc-core/src/world/monsters.rs:turning into a wither skeleton after its first tick | the callers run before any tick | np2-closed-sets
+crates/mc-server/src/integrated.rs:a second login on the memory connection | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets
+crates/mc-server/src/commands/text.rs:a colored sibling text | the only Seq is built in basic.rs and passed to source_message | np2-closed-sets
+crates/mc-server/src/commands/text.rs:an italic sibling text | same | np2-closed-sets
+crates/mc-server/src/commands/basic.rs:/publish without an integrated server | publish is registered only in the singleplayer list (lan is set) | np2-closed-sets
+
+# --- np3: who hurts what (16 sites) ---
+crates/mc-core/src/world/combat.rs:a {kind:?} attacking | callers are the melee goals and the old AI kinds that have melee | np3-damage-matrix
+crates/mc-core/src/world/combat.rs:a monster attacking | a target is a goal's target (living) or the walk target = getAttacker() (alive) | np3-damage-matrix
+crates/mc-core/src/world/golems.rs:a mob hurting {other:?} | golem callers pass living targets or entities with a collision box | np3-damage-matrix
+crates/mc-core/src/world/hazards.rs:the death message of damage source | the only unmapped PlayerDamage name is "thrown" (damage 0, never recorded) | np3-damage-matrix
+crates/mc-core/src/world/hazards.rs:the fall location | next_fall_location is only ladder / vines / water | np3-damage-matrix
+crates/mc-core/src/world/hazards.rs:an attacker of that kind | attacker ids are living entities or removed names | np3-damage-matrix
+crates/mc-core/src/world/nether_mobs.rs:a probe projectile shot by | probe-only helper | np3-damage-matrix
+crates/mc-core/src/world/nether_mobs.rs:a fireball hurting | fireballs find only hasCollision() entities | np3-damage-matrix
+crates/mc-core/src/world/nether_mobs.rs:the look vector of | the attacker of a deflection is a player or a mob | np3-damage-matrix
+crates/mc-core/src/world/ocelot.rs:an ocelot hurting | the ocelot's only target goal is UntamedActiveTargetGoal(Chicken) | np3-damage-matrix
+crates/mc-core/src/world/old_ai.rs:the old AI's findTarget | the old AI kinds are exactly the matched ones | np3-damage-matrix
+crates/mc-core/src/world/projectiles.rs:an arrow whose shooter is neither a player nor a mob | only a player, a skeleton or nobody shoots an arrow | np3-damage-matrix
+crates/mc-core/src/world/witch.rs:a witch attacking | a witch targets players and living attackers only | np3-damage-matrix
+crates/mc-core/src/world/wither.rs:hitting an ender dragon part | only a wither shoots a skull; ProjectileEntity.tick removes a skull whose shooter is removed | np3-damage-matrix
+crates/mc-core/src/world/wither.rs:shooter is {other:?} is not ported | same | np3-damage-matrix
+
+# --- np4: item / vehicle / rider arms (11 sites) ---
+crates/mc-core/src/world/boats.rs:a boat meeting | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/vehicles.rs:a minecart meeting {other:?} | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/vehicles.rs:a minecart meeting {hz:?} | same | np4-item-vehicle-rider-arms
+crates/mc-core/src/entity_nbt.rs:minecart variant {v} | carts are made with variants 0, 1, 2, 3, 5; type 4 is opaque NBT | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/vehicles.rs:minecart variant {other} | same | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/vehicles.rs:the minecart item {other} | the five minecart items are the only ones that make carts | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/pig_ride.rs:a pig ridden by something but a player | PlayerControlGoal.canStart needs a player rider | np4-item-vehicle-rider-arms
+crates/mc-core/src/world/mining.rs:placing item {block} | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms
+crates/mc-server/src/interact.rs:using item {id} | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms
+crates/mc-server/src/commands/mod.rs:the command {other} | run_command looks up the 41-name registry, which are the arms | np4-item-vehicle-rider-arms
+crates/mc-server/src/handler.rs:handling packet {other} | the socket layer queues exactly HANDLED_IDS | np4-item-vehicle-rider-arms
+
+# --- np5: enchant / potion / map data (4 sites) ---
+crates/mc-core/src/enchant.rs:enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data
+crates/mc-core/src/world/maps.rs:a map with another number of colours | vanilla keeps the array, then ArrayIndexOutOfBounds in the server tick | np5-enchant-potion-map-data
+
+# --- np6: mob AI states (7 sites) ---
+crates/mc-core/src/world/mobs.rs:a mob's movement control | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states
+crates/mc-core/src/world/mobs.rs:a mob's look control | same | np6-mob-ai-states
+crates/mc-core/src/world/mobs.rs:bodyMovement without a mob | the only None caller is a player (ai_enabled false) | np6-mob-ai-states
+crates/mc-core/src/world/old_ai.rs:a fleeing mob's speed bonus ending | fastMovementCooldown is set only by AnimalEntity.takeDamage, never in old AI | np6-mob-ai-states
+crates/mc-core/src/world/client_mobs.rs:a jump of a ridden horse on a client | jumpStrength is set only by the server's packet handler | np6-mob-ai-states
+crates/mc-core/src/world/horse_ride.rs:a bat thrown off a horse | only a crafted Riding tag reaches it | np6-mob-ai-states
+crates/mc-server/src/menu_net.rs:a horse menu over a chest flag | vanilla throws AIOOBE when the menu reads slot 2 | np6-mob-ai-states
+
+# --- np7: dimension and portals (7 sites) ---
+crates/mc-server/src/dimension.rs:changing dimension from | the (from, to) pair comes from the portal travel functions only | np7-dimension-portals
+crates/mc-server/src/dimension.rs:a dead entity changing dimension | every queue site checks removed first | np7-dimension-portals
+crates/mc-server/src/handler.rs:a player changing dimension outside the server's tick | hoist and base tick read the same portal state | np7-dimension-portals
+crates/mc-core/src/world/beds.rs:sleeping outside the overworld | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals
+crates/mc-core/src/world/projectiles.rs:an arrow stuck in a nether portal block | nether portal block 90 has no collision shape: never hit | np7-dimension-portals
+
+# --- np8: tick-order edge cases (1 site) ---
+crates/mc-core/src/world/lightning.rs:a global entity added while | addGlobalEntity has one caller, ServerWorld.tickChunks, outside World.tickEntities | np8-tick-order-edge-cases
+
+# --- np0-rule: NP0 triage rules D1 / D2 (54 sites, by message) ---
+crates/mc-core/src/world/mining.rs:an enchanting table over | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:a StoredEnchantments tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:an ench tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:an enchantment that is not a compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:an enchantment tag of another type | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:a written book whose title is not a string | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/anvil.rs:a SkullOwner that is not a string | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/enchant.rs:WeightedPicker returned null | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/enchant.rs:an ench tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/enchant.rs:a StoredEnchantments tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/enchant.rs:a stored enchantment that is not a compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/enchant.rs:a stored enchantment tag of another type | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/entity_nbt.rs:a villager's offers with an unregistered item | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/scoreboard.rs:a scoreboard list entry that is no compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/scoreboard.rs:an unknown criterion in scoreboard.dat | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/scoreboard.rs:a score of an unknown objective | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/scoreboard.rs:a team member that is no string | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/block_entities.rs:a command that removes its own command block | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/explosion.rs:an explosion credited to an igniter that was never a player | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/explosion.rs:a vehicle blown up by an igniter that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/fishing.rs:a bobber hooked to an ender dragon part whose dragon is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/fishing.rs:a fishing bobber that is gone but still held | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/fishing.rs:a fishing bobber that could not be added | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/golems.rs:a villager killed by an attacker that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/hoppers.rs:a dropper facing | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/hoppers.rs:a hopper facing | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/leash.rs:a leash holder without a UUID | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/lightning.rs:a lightning bolt striking an entity that is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/maps.rs:a map over an unloaded chunk | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/mob_spawner.rs:a spawner entry that does not read back | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/monsters.rs:an enchantment entry that is not a compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/monsters.rs:an enchantment tag of another type | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/potions.rs:a CustomPotionEffects that is no list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/potions.rs:a custom potion effect that is no compound | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/potions.rs:a potion whose thrower was never in the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/projectiles.rs:a throwable whose thrower is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/projectiles.rs:an ender pearl whose thrower is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/projectiles.rs:an arrow whose shooter (entity {sid}) is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/projectiles.rs:releasing an item that left its slot | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/protection.rs:an enchantment id outside 0..255 | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-core/src/world/reinforce.rs:a reinforcement added in an unloaded chunk | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/sb.rs:the attacking player of that damage source is out of the entity map | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/sb.rs:the killer {id} is out of the entity map | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/silverfish.rs:a silverfish made in an unloaded chunk | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/trade.rs:a trader that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/vehicles.rs:dismounting from a vehicle that is not in the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-core/src/world/wither.rs:a skull's target that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-server/src/interact.rs:mining a block that startMining removed | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-server/src/interact.rs:a command with an unpaired surrogate | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
+crates/mc-server/src/menu_net.rs:a trader that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-server/src/menu_net.rs:a horse that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
+crates/mc-server/src/menu_net.rs:a minecart that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
