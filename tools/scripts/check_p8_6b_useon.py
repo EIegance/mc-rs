@@ -82,7 +82,8 @@ def scene_text(name):
 
 def port_script(name):
     c = uc.CASES[name]
-    steps = []
+    # (the server's spawn protection, 60 ticks, has run out: the original's trace starts 100 ticks into the world, a hurt then counts)
+    steps = ["wait:60"]
     if c["give"]:
         steps += [f"say:{c['give'].format(n=NAME)}", "wait:5"]
     x, z = uc.spot(name)
@@ -118,6 +119,11 @@ def parse_port(log):
             continue
         if k and line.startswith("[p86]") and k not in out:
             out[k] = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+        elif k > 1 and line.startswith("[p86v]") and (k - 1) in out:
+            # The original's `ClientWorld.tick` runs the connection's packets AFTER the entities' tick and its trace line comes after that; this
+            # body applies them at the start of the next step, before its tick. The velocity packet of the own entity (a hurt: fire, a blow)
+            # therefore shows in the original's line of the tick before (P8-6c: the fire's 2.5e-5 in vy was this, not the server).
+            out[k - 1].update(dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
     return out
 
 

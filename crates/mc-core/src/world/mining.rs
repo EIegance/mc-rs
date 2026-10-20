@@ -1572,7 +1572,10 @@ impl World {
     /// `PLACEABLE_ITEMS` (the item's id is the block's; `SlabItem` merges first).
     #[allow(clippy::too_many_arguments)]
     pub fn block_item_use_on(&mut self, p: &mut PlayerEntity, stack: &mut crate::item::ItemStack, x: i32, y: i32, z: i32, face: i32, face_x: f32, face_y: f32, face_z: f32) -> bool {
-        self.block_item_use_on_among(p, stack, x, y, z, face, face_x, face_y, face_z, &[], &[])
+        // (the player is out of the entity table while its packet is handled; `PlaceableItem` (cake, repeater, comparator, pot, cauldron,
+        // brewing stand), `SlabItem`'s merge and the snow layer's pass no entity to `isUnobstructed`, so the placer's own box counts there)
+        let own = [p.base.shape];
+        self.block_item_use_on_among(p, stack, x, y, z, face, face_x, face_y, face_z, &[], &own)
     }
 
     /// `ItemStack.useOn` of the held item on a client world (`ClientPlayerInteractionManager.useBlock` after the click went out): every item
