@@ -466,6 +466,8 @@ mod tests {
         let mut submitted = 0u64;
         // (tag, region, layer, first, count, slot) of what was removed and may still be read
         let mut held: Vec<(u64, RegionKey, usize, u32, u32, u32)> = Vec::new();
+        // in the game a frame's frees come after the frees made before it began, so tags never decrease (alloc.rs asserts it)
+        let mut in_frame = false;
         for step in 0..6000 {
             if rng.int(0, 3) == 0 {
                 // a frame begins: the frames up to `threshold` are done
@@ -473,9 +475,12 @@ mod tests {
                 b.release_upto(threshold);
                 held.retain(|h| h.0 > threshold);
                 submitted += 1;
+                in_frame = false;
             }
-            // a free made between frames has the tag of the last submitted frame, one made while a frame is in progress that frame's
-            let tag = submitted + rng.int(0, 1);
+            // a free made between frames has the tag of the last submitted frame, one made while a frame is in progress that frame's;
+            // once the frame has started recording, later frees in this step range keep its tag
+            in_frame |= rng.int(0, 1) == 1;
+            let tag = submitted + u64::from(in_frame);
             let key: SectionKey = (rng.int(0, 15) as i32 - 4, rng.int(0, 2) as i32, rng.int(0, 15) as i32 - 4);
             let hold = |held: &mut Vec<_>, b: &Book, slot: u32, tag: u64| {
                 if let Some(r) = b.section(slot) {
