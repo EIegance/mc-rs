@@ -24,10 +24,15 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
-## GCP SHUTDOWN (user 2026-10-20 ~16:00 UTC)
-Finish the running GCP work (lands, F1-RCON, COV3a) + ONE more task (COV3b), then MIGRATE (Haiku): pull GCP-only goldens to the PC
-oracle/golden + D:\mc-golden-backup, push the full golden set to the Oracle VM, switch land.py verify / porter.md / brief template /
-COMMANDS / WORKFLOW from --vm gcp to --vm oracle (+ the PC), archive GCP reports to D:\mc-offload. After that: Oracle VM + PC only.
+## GCP SHUTDOWN (user 2026-10-20) — state at 18:15 UTC
+- DONE: all GCP goldens pulled to D:\mc-golden-backup\gcp (324 files, 9.6 GB) and restored into the PC's oracle/golden; GCP reports +
+  perfbench archived to D:\mc-offload\gcp-final. Last GCP land: COV3a + F1-RCON (land.py --vm gcp, running; if GCP vanished, re-verify
+  on the PC: python -I tools/scripts/verify.py ... or land.py --vm aws once AWS passes).
+- NEW HEAVY VM: AWS x86_64 18.119.11.132 (`--vm aws`, key ~/.ssh/mcrs-aws.pem, 16 cores, 61 GB, 290 GB; $200 credits for ~1 week;
+  remind the user to TERMINATE it + delete the volume before credits end). Setup agent af77182a9c466bde7 (branch
+  worktree-agent-af77182a9c466bde7: defaults -> aws) is redoing setup + goldens + acceptance verify on it; land that branch when VERIFY OK.
+- ARM parity agent ac4f27b37ae492ffd (deterministic math / NaN bits; matters for the Arm Oracle VM) running; NOT blocking since AWS is x86.
+- Next work after that: COV3c-e, COV4, F1-FLAT2, NP3b leftovers; AA parked; usage temp cap 18 %/window toward ~98 % weekly.
 
 ## LAST GCP NIGHT 2026-10-20 (user): port everything server-side, run the checks, server rock solid. AA PARKED (F2 done, unlanded; F2b stopped; F3 / F4 later)
 Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (mob AI) -> NP8 (tick-order, architect review) -> NP2b / NP3b leads -> NP-end (generated NOT_PORTED + check). Goldens: GCP pull to D: (backup_goldens.py --vm gcp) running; then the Oracle VM. Full mutation / soak runs on GCP while it lasts.
