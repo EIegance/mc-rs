@@ -7,13 +7,14 @@
 mod common;
 mod stage;
 
+use common::Ticks;
 use mc_core::entity::Entity;
 
 fn spawnprot(golden: &str, name: &str) {
     stage::run_stage(golden, 1900, name, |run, t| {
         // the records of the next tick are applied now: the probe does them between ticks
         let next = t + 1;
-        let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "wspawn" | "give2") && r.v(0).i() == next).cloned().collect();
+        let recs: Vec<_> = run.records.at_tick(next).filter(|r| matches!(r.op.as_str(), "wspawn" | "give2")).cloned().collect();
         for r in recs {
             if r.op == "wspawn" {
                 run.server.world.spawn_point = (r.v(1).i(), r.v(2).i(), r.v(3).i());

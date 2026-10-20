@@ -13,7 +13,7 @@ thread_local! {
 
 /// Replays this tick's minecart records (before the tick).
 pub fn apply(run: &mut Run, t: i32) {
-    let recs: Vec<_> = run.records.iter().filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall" | "cartmeta" | "cartput") && r.v(0).i() == t).cloned().collect();
+    let recs: Vec<_> = run.records.at_tick(t).filter(|r| matches!(r.op.as_str(), "cart" | "cartitem" | "cartname" | "cartreload" | "cartfuel" | "cartvel" | "cartcname" | "cartitemat" | "cartreloadall" | "cartmeta" | "cartput") && r.v(0).i() == t).cloned().collect();
     for r in recs {
         match r.op.as_str() {
             "cart" => {

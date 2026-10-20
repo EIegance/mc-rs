@@ -40,7 +40,7 @@ impl Mp {
 
     /// Replays this tick's records (before the tick).
     pub fn apply(&mut self, run: &mut Run, t: i32) {
-        let recs: Vec<_> = run.records.iter().filter(|r| OPS.contains(&r.op.as_str()) && r.v(0).i() == t).cloned().collect();
+        let recs: Vec<_> = run.records.at_tick(t).filter(|r| OPS.contains(&r.op.as_str()) && r.v(0).i() == t).cloned().collect();
         for r in recs {
             match r.op.as_str() {
                 "mplogin" => {
