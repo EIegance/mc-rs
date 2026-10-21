@@ -329,12 +329,9 @@ pub struct EmuOptions {
     /// `vk_tier` (`MC_VK_TIER`, else the client's option): the modern tier uses the bindless entity textures where the device can.
     pub tier: TierRequest,
     /// `MC_EMU_ENTITY_INDIRECT=1`: a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` instead of one `vkCmdDrawIndexed` per run
-    /// of one mesh. The same picture; it costs more CPU for batches of a few runs on the one driver measured (N1c), so it is not forced.
+    /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off. (EP, 2026-10-21: with batches of ~31 runs
+    /// in a 500-mob scene the emulator's recording time drops 0.28 -> 0.17 ms per frame, but the frame's CPU time does not move: still off.)
     pub entity_indirect: bool,
-    /// The client's default (`MC_EMU_ENTITY_INDIRECT` unset): a bindless batch of at least [`crate::entities::INDIRECT_MIN_RUNS`] runs is drawn
-    /// by the indirect call, a smaller one by direct draws (the recording of a 500-mob scene's batches, ~31 runs each: 0.28 -> 0.17 ms per frame).
-    /// `MC_EMU_ENTITY_INDIRECT=0`: never.
-    pub entity_indirect_auto: bool,
     /// Merge consecutive draws under the same state into one draw (`gui_path=native`, N2; `MC_EMU_MERGE_DRAWS=0|1` wins): see `merge`.
     pub merge_draws: bool,
     /// Merge consecutive draws of a display list when it is compiled (`sky_path=native`, N5; `MC_EMU_MERGE_LISTS=0|1` wins).
@@ -370,8 +367,7 @@ impl EmuOptions {
             static_blend: std::env::var("MC_EMU_EDS3").is_ok_and(|v| v.trim() == "0"),
             profile_every: profile::parse_every(std::env::var("MC_EMU_PROFILE").ok().as_deref()),
             tier: crate::caps::tier_request(),
-            entity_indirect: env_flag("MC_EMU_ENTITY_INDIRECT") == Some(true),
-            entity_indirect_auto: env_flag("MC_EMU_ENTITY_INDIRECT").is_none(),
+            entity_indirect: std::env::var("MC_EMU_ENTITY_INDIRECT").is_ok_and(|v| v.trim() == "1"),
             merge_draws: env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(merge_request().0),
             merge_lists: env_flag("MC_EMU_MERGE_LISTS").unwrap_or(merge_request().1),
         }
@@ -402,7 +398,6 @@ impl Emu {
         );
         let mut inner = Inner::new(Some(gpu), Arc::downgrade(renderer), Profile::new(options.profile_every));
         inner.ent.indirect = options.entity_indirect;
-        inner.ent.indirect_auto = options.entity_indirect_auto;
         inner.merge.draws = options.merge_draws;
         inner.merge.lists = options.merge_lists;
         if options.merge_draws || options.merge_lists {
