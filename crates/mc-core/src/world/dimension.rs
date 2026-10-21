@@ -175,6 +175,38 @@ impl World {
             .collect()
     }
 
+    /// What this world remembers of the entities that left it (their last positions, names and eye heights), for an entity that crosses
+    /// over holding on to Java objects (a villager's mate that was killed, a skeleton's shooter): the same objects in the destination,
+    /// with the position they had when they left. Only mobs, bats, throwables and arrows keep such references (an item or an orb does not).
+    #[allow(clippy::type_complexity)]
+    pub fn foreign_removed_of(&self, e: &Entity) -> Option<(Vec<(u64, (f64, f64, f64))>, Vec<(u64, &'static str)>, Vec<(u64, f32)>)> {
+        if !matches!(e, Entity::PathMob(_) | Entity::Bat(_) | Entity::Thrown(_) | Entity::Arrow(_)) {
+            return None;
+        }
+        Some((
+            self.removed_order.iter().filter_map(|id| self.removed_positions.get(id).map(|p| (*id, *p))).collect(),
+            self.removed_names.iter().map(|(k, v)| (*k, *v)).collect(),
+            self.removed_eyes.iter().map(|(k, v)| (*k, *v)).collect(),
+        ))
+    }
+
+    /// [`World::foreign_removed_of`] arrives: what this world knows for itself stays.
+    #[allow(clippy::type_complexity)]
+    pub fn adopt_foreign_removed(&mut self, r: Option<(Vec<(u64, (f64, f64, f64))>, Vec<(u64, &'static str)>, Vec<(u64, f32)>)>) {
+        let Some((positions, names, eyes)) = r else { return };
+        for (id, p) in positions {
+            if !self.removed_positions.contains_key(&id) {
+                self.remember_removed(id, p);
+            }
+        }
+        for (id, n) in names {
+            self.removed_names.entry(id).or_insert(n);
+        }
+        for (id, h) in eyes {
+            self.removed_eyes.entry(id).or_insert(h);
+        }
+    }
+
     /// The entities of another world, as the mobs that cross over see them (see [`World::foreign_refs_of`]): ghosts of this world. A player
     /// that is in this world is the one this world has, not the source's copy.
     pub fn adopt_foreign_players(&mut self, refs: Vec<(u64, Entity)>) {

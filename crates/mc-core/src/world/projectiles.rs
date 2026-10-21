@@ -325,8 +325,8 @@ impl World {
         // true; only a thrower that is a player (the source's attacker) goes on to hurt the dragon (a dispensed one has none)
         if let Some((did, part)) = super::dragon::dragon_part_of(hid) {
             let source = match thrower {
-                Some(tid) if matches!(self.entity_map.get(&tid), Some(Entity::Player(_))) || (!self.entity_map.contains_key(&tid) && self.player_names.contains_key(&tid)) => {
-                    let (x, y, z) = match self.entity_map.get(&tid) {
+                Some(tid) if matches!(self.entity_or_ghost(tid), Some(Entity::Player(_))) || (!self.entity_map.contains_key(&tid) && self.player_names.contains_key(&tid)) => {
+                    let (x, y, z) = match self.entity_or_ghost(tid) {
                         Some(e) => (e.base().x, e.base().y, e.base().z),
                         None => match self.removed_positions.get(&tid) {
                             Some(p) => *p,
@@ -345,9 +345,11 @@ impl World {
         let hit_player = matches!(self.entity_map.get(&hid), Some(Entity::Player(_)));
         let Some(mut target) = (if hit_player { self.entity_map.get(&hid).cloned() } else { self.entity_map.remove(&hid) }) else { return false };
         let result;
-        let attacker = thrower.map(|tid| match self.entity_map.get(&tid) {
+        // (the thrower is a Java reference: a player in the other dimension, or one that left, is still the object `getThrower()` returns)
+        let attacker = thrower.map(|tid| match self.entity_or_ghost(tid) {
             Some(Entity::Player(sp)) => Attacker { id: tid, x: sp.base.x, y: sp.base.y, z: sp.base.z, player: true, living: true, looting: super::monsters::ench_level(sp.inventory.items[sp.selected_slot as usize].as_ref(), 21) },
             Some(Entity::PathMob(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
+            Some(Entity::Bat(sm)) => Attacker { id: tid, x: sm.base.x, y: sm.base.y, z: sm.base.z, player: false, living: true, looting: 0 },
             // a thrower that died keeps its last position
             _ => match self.removed_positions.get(&tid) {
                 Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false, living: true, looting: 0 },
@@ -390,7 +392,7 @@ impl World {
             // MinecartEntity.takeDamage(thrown, 0): as a boat's below
             Entity::Minecart(m) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
                 Some(tid) => {
-                    let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
+                    let Some(Entity::Player(mut tp)) = self.entity_map.get(&tid).cloned() else { unreachable!("the thrower is a player") };
                     result = self.minecart_take_damage(m, 0.0, Some(&mut tp));
                     self.entity_map.insert(tid, Entity::Player(tp));
                 }
@@ -403,7 +405,7 @@ impl World {
             // among them is remounted through it, as vanilla's `rider.startRiding`).
             Entity::Boat(b) => match thrower.filter(|t| matches!(self.entity_map.get(t), Some(Entity::Player(_)))) {
                 Some(tid) => {
-                    let Some(Entity::Player(mut tp)) = self.entity_map.remove(&tid) else { unreachable!("the thrower is a player") };
+                    let Some(Entity::Player(mut tp)) = self.entity_map.get(&tid).cloned() else { unreachable!("the thrower is a player") };
                     result = self.boat_take_damage(b, 0.0, Some(&mut tp));
                     self.entity_map.insert(tid, Entity::Player(tp));
                 }
@@ -1149,7 +1151,7 @@ impl World {
         a.shooter = Some(shooter.id);
         a.shooter_network_id = shooter.network_id;
         let (tx, _, tz, _, tmin_y, _) = self.target_body(target).expect("a living target");
-        let th = self.entity_map[&target].base().height;
+        let th = self.entity_or_ghost(target).expect("a living target").base().height;
         a.base.y = shooter.y + eye as f64 - 0.1f32 as f64;
         let dx = tx - shooter.x;
         let dy = tmin_y + (th / 3.0f32) as f64 - a.base.y;

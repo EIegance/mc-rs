@@ -348,6 +348,7 @@ impl Net {
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
         // (what the mob holds on to in this world: the same Java objects in the destination)
         let players = world.foreign_refs_of(&old);
+        let removed = world.foreign_removed_of(&old);
         // PlayerManager.changeDimension: x and z divided by 8 (into the Nether) or multiplied; the old world's tickEntity(entity,
         // false) only files the entity into a chunk list of the world it is leaving
         let (nx, nz) = if to == -1 { (ox / 8.0, oz / 8.0) } else { (ox * 8.0, oz * 8.0) };
@@ -356,6 +357,7 @@ impl Net {
         let cz = (nz as i32).clamp(-29999872, 29999872) as f64;
         self.swap_to(world, to);
         world.adopt_foreign_players(players);
+        world.adopt_foreign_removed(removed);
         // toWorld.addEntity(entity): where its chunk is loaded; the trackers see it at the scaled position
         let added = if alive { world.add_existing_entity(old.clone()) } else { None };
         self.drain_entity_events(world);
