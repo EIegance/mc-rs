@@ -363,6 +363,18 @@ impl ChatScreen {
         self.field.write(&ctx.font, &pick);
     }
 
+    /// `SleepingChatScreen.keyPressed` for Enter: `sendChat(trimmed)` when not empty, the field is cleared and the scroll reset; the
+    /// line is not kept in the history and the screen stays open.
+    pub fn send_line_and_clear(&mut self, ctx: &Ctx) {
+        let text = self.field.text();
+        let text = text.trim_matches(|c: char| c <= ' ');
+        if !text.is_empty() {
+            self.chat.borrow_mut().outgoing.push(text.to_string());
+        }
+        self.field.set_text(&ctx.font, "");
+        self.chat.borrow_mut().reset_scroll();
+    }
+
     /// `setMessageHistory(messages)`: the server's answer to a Tab.
     fn set_message_history(&mut self, ctx: &Ctx, messages: Vec<String>) {
         if self.completed {

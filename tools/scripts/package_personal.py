@@ -31,7 +31,7 @@ rem Starts the Rust 1.6.4 client. Multiplayer > Direct Connect > the host's addr
 cd /d "%~dp0"
 set /p NAME=Username (offline, any name):
 if "%NAME%"=="" set NAME=Player
-start "" mc-client.exe --jar "vendor-private\1.6.4\client.jar" --gameDir "game" --username "%NAME%"
+start "" mc-client.exe --jar "vendor-private\1.6.4\client.jar" --gameDir "game" --username "%NAME%" --user
 """
 
 HOST_BAT = r"""@echo off

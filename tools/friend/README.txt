@@ -35,11 +35,12 @@ then press Play on it once and close the game. That downloads, into %APPDATA%\.m
 -------------------------------
 Option A - start the client directly (simplest). Make a file play.bat in this folder with one line:
 
-  mc-client.exe --jar "%APPDATA%\.minecraft\versions\1.6.4\1.6.4.jar" --gameDir "%~dp0game" --username YourName
+  mc-client.exe --jar "%APPDATA%\.minecraft\versions\1.6.4\1.6.4.jar" --gameDir "%~dp0game" --username YourName --user
 
   --jar      your own 1.6.4 client jar (any path; the file name does not matter)
   --gameDir  where options.txt, saves\ and resourcepacks\ go (here: a "game" folder next to play.bat)
   --username your name in multiplayer (offline account: the name is the identity, there is no password)
+  --user     required for play: without it the client opens as a background test window (no focus, no mouse grab)
 
 Sounds are found by themselves in %APPDATA%\.minecraft\assets\virtual\legacy (or in <gameDir>\assets\virtual\legacy).
 If yours are elsewhere, set MC_ASSETS to the folder that contains "sound", e.g. add a line before the

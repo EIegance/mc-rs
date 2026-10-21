@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import oracle as o  # noqa: E402
 import setup_reference as s  # noqa: E402
 
@@ -37,13 +38,7 @@ OPTIONS = {
 }
 
 
-def no_activate():
-    if os.name != "nt":
-        return None
-    si = subprocess.STARTUPINFO()
-    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
-    return si
+no_activate = bgproc.no_activate  # (kept for the scripts that import it; the one helper is bgproc.py)
 
 
 def compile_bench():
@@ -90,7 +85,7 @@ def gen(a):
     cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx2G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}", "-cp", cp,
            "perf.PerfBench", str(spec), str(game), str(s.ASSETS / "virtual" / "legacy"), str(WORK / "unused.csv")]
     t = time.time()
-    r = subprocess.run(cmd, cwd=game, startupinfo=no_activate(), timeout=1800, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, timeout=1800, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (WORK / "gen.log").write_text(r.stdout, encoding="utf-8")
     save = game / "saves" / "bench"
     if not save.exists():
@@ -130,7 +125,7 @@ def run(a):
             env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_FRAME_LOG=str(RESULTS / f"{tag}.frames"), MC_NO_FOCUS="1",
                        MC_INTEGRATED_VIEW=str(a.view), **dict(kv.split("=", 1) for kv in a.env))
         with open(log, "w", encoding="utf-8") as lf:
-            proc = subprocess.Popen(cmd, cwd=game, env=env, startupinfo=no_activate(), stdout=lf, stderr=subprocess.STDOUT)
+            proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)
             proc.wait(timeout=a.timeout)
     finally:
         if proc is not None and proc.poll() is None:
