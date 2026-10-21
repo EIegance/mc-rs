@@ -330,9 +330,15 @@ impl Listener {
                 std::mem::take(&mut p.outbox)
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
-                let p = net.departed.remove(i);
+                let mut p = net.departed.remove(i);
                 c.player = None;
                 c.close_after_flush = true;
+                // (`NetworkManager.serverShutdown` after the 255: what the removal sends the kicked player later - the chunk unloads, its
+                // own "left the game" - is dropped, as `closed_at` records. The original client fails in its world tick on a chat
+                // line that follows the kick: a kicked or banned original client crashed.)
+                if let Some(n) = p.closed_at {
+                    p.outbox.truncate(n);
+                }
                 p.outbox
             } else {
                 Vec::new()
