@@ -528,14 +528,14 @@ fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
         if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
             let frame = crate::flight::frame_number();
             emu.post_pure(|| 0, move |i| {
-                let on = |cap: u32| i.c_is_enabled(cap) as u8;
+                let on = |cap: u32| i.c_is_enabled(cap);
                 let get = |pname: u32| i.c_get(pname).unwrap_or_default();
                 let mut color = [0.0f32; 4];
                 for (c, v) in color.iter_mut().zip(get(gl::CURRENT_COLOR)) {
                     *c = v as f32;
                 }
                 let int = |pname: u32| get(pname).first().map_or(0, |v| v.round() as i32);
-                let text = flight_gl_text(|cap| on(cap), color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
+                let text = flight_gl_text(on, color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
                 crate::flight::entity_detail(frame, order, text);
             });
         } else {
