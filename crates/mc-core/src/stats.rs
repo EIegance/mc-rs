@@ -526,27 +526,36 @@ pub enum Deserialized {
     Null,
 }
 
-/// `PlayerStats.deserialize(data)`: `data` is the file's lines joined without line breaks.
+/// `PlayerStats.deserialize(data)`: `data` is the file's lines joined without line breaks. The JSON is read as argo's `JdomParser`
+/// reads it (`stats_json`).
 pub fn deserialize(data: &str, uuids: &UuidMap) -> Deserialized {
-    let mut p = Json { s: data.as_bytes(), i: 0 };
-    let root = match p.parse_root() {
+    use crate::stats_json::{self as json, Node};
+    let root = match json::parse(data) {
         Ok(v) => v,
         // InvalidSyntaxException: printStackTrace, then the (empty) map
-        Err(JsonError::Syntax) => return Deserialized::Stats(HashMap::new()),
+        Err(_) => return Deserialized::Stats(HashMap::new()),
     };
-    let JsonNode::Object(fields) = &root else { return Deserialized::Null };
-    let Some(JsonNode::Array(changes)) = fields.iter().find(|(k, _)| k == "stats-change").map(|(_, v)| v) else { return Deserialized::Null };
+    let field = |fields: &[(Vec<u16>, Node)], name: &str| -> Option<Node> {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone())
+    };
+    // (getArrayNode on the root: an exception when it is not an object with an array "stats-change")
+    let Node::Object(fields) = &root else { return Deserialized::Null };
+    let Some(Node::Array(changes)) = field(fields, "stats-change") else { return Deserialized::Null };
     let mut out = HashMap::new();
     let mut sums = String::new();
-    for node in changes {
-        let JsonNode::Object(entry) = node else { return Deserialized::Null };
-        let Some((key, value)) = entry.first() else { return Deserialized::Null };
-        let Ok(id) = key.parse::<i32>() else { return Deserialized::Null };
+    for node in &changes {
+        let Node::Object(entry) = node else { return Deserialized::Null };
+        // (`getFields().entrySet().iterator().next()`: the first entry of a HashMap, not the first in the file)
+        let keys: Vec<&[u16]> = entry.iter().map(|(k, _)| k.as_slice()).collect();
+        let Some(first) = json::first_of_copy(&keys) else { return Deserialized::Null };
+        let (key, value) = &entry[first];
+        let Some(id) = json::java_parse_int(key, 10) else { return Deserialized::Null };
         let text = match value {
-            JsonNode::Number(t) | JsonNode::String(t) => t,
+            Node::Number(t) | Node::String(t) => t,
             _ => return Deserialized::Null,
         };
-        let Ok(amount) = text.parse::<i32>() else { return Deserialized::Null };
+        let Some(amount) = json::java_parse_int(text, 10) else { return Deserialized::Null };
         let known = is_known(id);
         if !known {
             unknown_ids().lock().unwrap().insert(id);
@@ -556,166 +565,13 @@ pub fn deserialize(data: &str, uuids: &UuidMap) -> Deserialized {
             out.insert(id, amount);
         }
     }
-    let Some(JsonNode::String(checksum)) = fields.iter().find(|(k, _)| k == "checksum").map(|(_, v)| v) else { return Deserialized::Null };
-    if md5_digest("local", &sums) != *checksum {
+    let Some(Node::String(checksum)) = field(fields, "checksum") else { return Deserialized::Null };
+    let want: Vec<u16> = md5_digest("local", &sums).encode_utf16().collect();
+    if want != checksum {
         eprintln!("CHECKSUM MISMATCH");
         return Deserialized::Null;
     }
     Deserialized::Stats(out)
-}
-
-enum JsonError {
-    /// `InvalidSyntaxException`.
-    Syntax,
-}
-
-enum JsonNode {
-    Object(Vec<(String, JsonNode)>),
-    Array(Vec<JsonNode>),
-    String(String),
-    Number(String),
-    Other,
-}
-
-/// A strict JSON reader for what `JdomParser` reads here (objects keep their order).
-struct Json<'a> {
-    s: &'a [u8],
-    i: usize,
-}
-
-impl Json<'_> {
-    fn ws(&mut self) {
-        while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\t' | b'\r' | b'\n') {
-            self.i += 1;
-        }
-    }
-
-    fn parse_root(&mut self) -> Result<JsonNode, JsonError> {
-        self.ws();
-        let v = self.value()?;
-        self.ws();
-        if self.i != self.s.len() {
-            return Err(JsonError::Syntax);
-        }
-        Ok(v)
-    }
-
-    fn value(&mut self) -> Result<JsonNode, JsonError> {
-        self.ws();
-        match self.s.get(self.i).copied() {
-            Some(b'{') => {
-                self.i += 1;
-                let mut fields = Vec::new();
-                self.ws();
-                if self.s.get(self.i) == Some(&b'}') {
-                    self.i += 1;
-                    return Ok(JsonNode::Object(fields));
-                }
-                loop {
-                    self.ws();
-                    let JsonNode::String(k) = self.string()? else { return Err(JsonError::Syntax) };
-                    self.ws();
-                    if self.s.get(self.i) != Some(&b':') {
-                        return Err(JsonError::Syntax);
-                    }
-                    self.i += 1;
-                    let v = self.value()?;
-                    fields.push((k, v));
-                    self.ws();
-                    match self.s.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b'}') => {
-                            self.i += 1;
-                            return Ok(JsonNode::Object(fields));
-                        }
-                        _ => return Err(JsonError::Syntax),
-                    }
-                }
-            }
-            Some(b'[') => {
-                self.i += 1;
-                let mut items = Vec::new();
-                self.ws();
-                if self.s.get(self.i) == Some(&b']') {
-                    self.i += 1;
-                    return Ok(JsonNode::Array(items));
-                }
-                loop {
-                    items.push(self.value()?);
-                    self.ws();
-                    match self.s.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b']') => {
-                            self.i += 1;
-                            return Ok(JsonNode::Array(items));
-                        }
-                        _ => return Err(JsonError::Syntax),
-                    }
-                }
-            }
-            Some(b'"') => self.string(),
-            Some(b'-' | b'0'..=b'9') => {
-                let start = self.i;
-                self.i += 1;
-                while self.i < self.s.len() && matches!(self.s[self.i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
-                    self.i += 1;
-                }
-                Ok(JsonNode::Number(String::from_utf8_lossy(&self.s[start..self.i]).into_owned()))
-            }
-            Some(_) => {
-                for word in ["true", "false", "null"] {
-                    if self.s[self.i..].starts_with(word.as_bytes()) {
-                        self.i += word.len();
-                        return Ok(JsonNode::Other);
-                    }
-                }
-                Err(JsonError::Syntax)
-            }
-            None => Err(JsonError::Syntax),
-        }
-    }
-
-    fn string(&mut self) -> Result<JsonNode, JsonError> {
-        if self.s.get(self.i) != Some(&b'"') {
-            return Err(JsonError::Syntax);
-        }
-        self.i += 1;
-        let mut out = Vec::new();
-        loop {
-            match self.s.get(self.i).copied() {
-                None => return Err(JsonError::Syntax),
-                Some(b'"') => {
-                    self.i += 1;
-                    return Ok(JsonNode::String(String::from_utf8_lossy(&out).into_owned()));
-                }
-                Some(b'\\') => {
-                    let c = self.s.get(self.i + 1).copied().ok_or(JsonError::Syntax)?;
-                    self.i += 2;
-                    match c {
-                        b'"' | b'\\' | b'/' => out.push(c),
-                        b'b' => out.push(8),
-                        b'f' => out.push(12),
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'u' => {
-                            let hex = self.s.get(self.i..self.i + 4).ok_or(JsonError::Syntax)?;
-                            let code = u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| JsonError::Syntax)?, 16).map_err(|_| JsonError::Syntax)?;
-                            self.i += 4;
-                            let ch = char::from_u32(code).unwrap_or('\u{fffd}');
-                            let mut buf = [0u8; 4];
-                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                        }
-                        _ => return Err(JsonError::Syntax),
-                    }
-                }
-                Some(c) => {
-                    out.push(c);
-                    self.i += 1;
-                }
-            }
-        }
-    }
 }
 
 // ---- `PlayerStats`

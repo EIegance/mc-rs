@@ -468,7 +468,7 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
 
 /// `SavedDataStorage.saveAllData` for the maps: `data/map_N.dat` (gzip, `{data: ...}`) of each changed one, and
 /// `data/idcounts.dat` (uncompressed: the last id handed out for "map").
-fn save_maps(server: &mut Server, dir: &std::path::Path) {
+pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
     use mc_core::nbt::{Nbt, NbtCompound};
     let data = dir.join("data");
     let ids: Vec<i32> = server.world.maps.iter().filter(|(_, m)| m.dirty).map(|(id, _)| *id).collect();
