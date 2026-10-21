@@ -48,22 +48,8 @@ use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint}
 pub const BOOL_KEYS: [(&str, bool); 4] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false), ("slab_shading_fix", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 14] = [
-    "renderer",
-    "particle_culling",
-    "rod_fix",
-    "client_relight",
-    "slab_shading_fix",
-    "fps_limit",
-    "frame_limiter",
-    "limiter_point",
-    "terrain_path",
-    "particle_path",
-    "gui_path",
-    "sky_path",
-    "render_distance",
-    "render_distance_gl",
-];
+const KNOWN_KEYS: [&str; 15] =
+    ["renderer", "particle_culling", "rod_fix", "client_relight", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "terrain_path", "particle_path", "gui_path", "sky_path", "item_path", "render_distance", "render_distance_gl"];
 
 /// How the Vulkan renderer draws a subsystem (`terrain_path`, `particle_path`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +87,9 @@ pub struct GfxOptions {
     /// `sky_path` (N5; only the Vulkan renderer reads it): the draws of a display list merged when it is compiled (the sky, star and void
     /// lists: 169 tiles are one draw).
     pub sky_path: DrawPath,
+    /// `item_path` (N3; only the Vulkan renderer reads it): the extruded sprites of dropped, held and framed items (and their glint) are
+    /// meshes made once and drawn as instances, like the model parts of `entity_path`.
+    pub item_path: DrawPath,
     /// `particle_culling`.
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
@@ -143,6 +132,7 @@ impl Default for GfxOptions {
             entity_path: DrawPath::Native,
             gui_path: DrawPath::Native,
             sky_path: DrawPath::Native,
+            item_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
             vk_tier: VkTier::Auto,
@@ -222,7 +212,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             warnings.push(format!("renderer '{v}' is not available, using gl"));
         }
     }
-    for (key, slot) in [("terrain_path", &mut o.terrain_path), ("particle_path", &mut o.particle_path), ("gui_path", &mut o.gui_path), ("sky_path", &mut o.sky_path)] {
+    for (key, slot) in [("terrain_path", &mut o.terrain_path), ("particle_path", &mut o.particle_path), ("gui_path", &mut o.gui_path), ("sky_path", &mut o.sky_path), ("item_path", &mut o.item_path)] {
         if let Some(v) = value(key) {
             match DrawPath::parse(&v) {
                 Some(p) => *slot = p,
@@ -854,7 +844,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -936,6 +926,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("entity_path".into(), o.entity_path.key().into()));
     v.push(("gui_path".into(), o.gui_path.key().into()));
     v.push(("sky_path".into(), o.sky_path.key().into()));
+    v.push(("item_path".into(), o.item_path.key().into()));
     for (g, pct) in PARTICLE_GROUPS.iter().zip(o.particles.amounts) {
         v.push((format!("particle_amount_{g}"), pct.to_string()));
     }
@@ -1143,6 +1134,7 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     note(start.entity_path != now.entity_path, "entity_path");
     note(start.gui_path != now.gui_path, "gui_path");
     note(start.sky_path != now.sky_path, "sky_path");
+    note(start.item_path != now.item_path, "item_path");
     note(start.gpu_culling != now.gpu_culling, "gpu_culling");
     note(start.client_relight != now.client_relight, "client_relight");
     note(start.slab_shading_fix != now.slab_shading_fix, "slab_shading_fix");
@@ -1748,6 +1740,27 @@ mod entity_path_tests {
         // it does not touch the other paths
         let (o, _) = options("entity_path=emulated", &[]);
         assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
+    }
+
+    #[test]
+    fn item_path_is_native_unless_the_file_or_the_environment_says_otherwise() {
+        assert_eq!(options("", &[]).0.item_path, DrawPath::Native);
+        for (text, want) in [("native", DrawPath::Native), ("emulated", DrawPath::Emulated)] {
+            let (o, w) = options(&format!("item_path={text}"), &[]);
+            assert_eq!((o.item_path, w.len()), (want, 0), "{text}");
+        }
+        assert_eq!(options("item_path=emulated", &[("MC_GFX_ITEM_PATH", "native")]).0.item_path, DrawPath::Native);
+        assert_eq!(options("", &[("MC_GFX_ITEM_PATH", "emulated")]).0.item_path, DrawPath::Emulated);
+        let (o, w) = options("item_path=fast", &[]);
+        assert_eq!((o.item_path, w.len()), (DrawPath::Native, 1));
+        assert!(w[0].contains("item_path"), "{w:?}");
+        // it does not touch the other paths
+        let (o, _) = options("item_path=emulated", &[]);
+        assert_eq!((o.entity_path, o.gui_path, o.sky_path), (DrawPath::Native, DrawPath::Native, DrawPath::Native));
+        // it is written to the file and a change of it asks for a restart
+        let on = GfxOptions { item_path: DrawPath::Emulated, ..GfxOptions::default() };
+        assert!(entries(&on).contains(&("item_path".to_string(), "emulated".to_string())));
+        assert!(restart_keys(&GfxOptions::default(), &on).contains(&"item_path"));
     }
 }
 

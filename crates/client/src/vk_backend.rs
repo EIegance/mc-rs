@@ -227,6 +227,15 @@ mod real {
                 None => eprintln!("[client] gui_path is native but the emulator is not there: the glyphs are GL calls"),
             }
         }
+        // the native items (N3): the extruded item sprites become meshes and instances of the entity path
+        if paths.item_path == DrawPath::Native {
+            match render_vk::emu::active() {
+                Some(emu) => {
+                    crate::item_sink::install(Box::new(crate::vk_item_sink::NativeItemSink::new(emu)));
+                }
+                None => eprintln!("[client] item_path is native but the emulator is not there: the item sprites are tesselator batches"),
+            }
+        }
         Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation })
     }
 

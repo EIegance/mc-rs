@@ -15,6 +15,7 @@ use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, Quadruped, Slime, Spider, Squid, DEG};
 use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, Ocelot, Silverfish, SnowGolem, Villager, Witch};
 use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
+use crate::entity_sink::mx;
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::skins;
 use crate::Ctx;
@@ -2409,76 +2410,171 @@ pub(crate) fn tvd(x: f64, y: f64, z: f64, u: f32, v: f32) {
 /// `tesselator.end()`: draws the batch.
 pub(crate) fn tb_end() {
     TB.with(|t| {
-        t.borrow_mut().end();
+        let mut t = t.borrow_mut();
+        if CAPTURE.with(|c| c.borrow().is_some()) {
+            capture_batch(&mut t);
+        } else {
+            t.end();
+        }
     });
 }
 
+thread_local! {
+    /// N3 (`item_path=native`): the finished batches of the shape code of `item_render`, as mesh bytes, until they are drawn as one mesh
+    /// (`capture_flush`). `None` outside such a shape.
+    static CAPTURE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+/// Starts collecting the tesselator batches `tb_end` finishes (true), to draw them as one cached mesh at the next [`capture_flush`]; false
+/// when the native item path is off or a capture is on already. The caller must call [`capture_end`] when it returns true.
+pub(crate) fn capture_begin() -> bool {
+    if crate::item_sink::sink().is_none() {
+        return false;
+    }
+    CAPTURE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_some() {
+            return false;
+        }
+        *c = Some(Vec::new());
+        true
+    })
+}
+
+/// Whether a capture is on.
+pub(crate) fn capturing() -> bool {
+    CAPTURE.with(|c| c.borrow().is_some())
+}
+
+/// Draws what was collected as one mesh (nothing when nothing was, or outside a capture). The caller changes the GL state the quads are drawn
+/// under only after this.
+pub(crate) fn capture_flush() {
+    let Some(sink) = crate::item_sink::sink() else { return };
+    let mesh = CAPTURE.with(|c| match c.borrow_mut().as_mut() {
+        Some(bytes) if !bytes.is_empty() => {
+            let mesh = crate::item_sink::content_mesh(sink, bytes);
+            bytes.clear();
+            Some(mesh)
+        }
+        _ => None,
+    });
+    if let Some(mesh) = mesh {
+        sink.draw(mesh);
+    }
+}
+
+/// Ends the capture started by [`capture_begin`], drawing what is left.
+pub(crate) fn capture_end() {
+    capture_flush();
+    CAPTURE.with(|c| *c.borrow_mut() = None);
+}
+
+/// A finished batch inside a capture: a batch the meshes can hold joins the collected bytes, any other is drawn at once (after what came before).
+fn capture_batch(t: &mut render_gl::Tesselator) {
+    let b = t.take();
+    if crate::item_sink::eligible(&b) {
+        CAPTURE.with(|c| {
+            if let Some(bytes) = c.borrow_mut().as_mut() {
+                crate::item_sink::append_mesh_bytes(bytes, &b);
+            }
+        });
+    } else {
+        capture_flush();
+        b.draw();
+    }
+    // (the vertex array goes back to the tesselator: the next batch reuses its allocation)
+    let mut data = b.data;
+    data.clear();
+    t.set_buffer(data);
+}
+
+/// `draw_extruded`'s geometry: the six tesselator batches of the item slab (the two faces, then the four sides, one quad per pixel edge),
+/// each handed to `end` (vanilla's `tesselator.end()`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extruded_batches(t: &mut render_gl::Tesselator, u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32, end: &mut dyn FnMut(&mut render_gl::Tesselator)) {
+    let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
+    t.begin();
+    t.normal(0.0, 0.0, 1.0);
+    tvx(t, 0.0, 0.0, 0.0, u0, v1);
+    tvx(t, 1.0, 0.0, 0.0, u1, v1);
+    tvx(t, 1.0, 1.0, 0.0, u1, v0);
+    tvx(t, 0.0, 1.0, 0.0, u0, v0);
+    end(t);
+    t.begin();
+    t.normal(0.0, 0.0, -1.0);
+    tvx(t, 0.0, 1.0, 0.0 - depth, u0, v0);
+    tvx(t, 1.0, 1.0, 0.0 - depth, u1, v0);
+    tvx(t, 1.0, 0.0, 0.0 - depth, u1, v1);
+    tvx(t, 0.0, 0.0, 0.0 - depth, u0, v1);
+    end(t);
+    let var8 = 0.5 * (u0 - u1) / width as f32;
+    let var9 = 0.5 * (v1 - v0) / height as f32;
+    t.begin();
+    t.normal(-1.0, 0.0, 0.0);
+    for i in 0..width {
+        let var11 = i as f32 / width as f32;
+        let var12 = u0 + (u1 - u0) * var11 - var8;
+        tvx(t, var11, 0.0, 0.0 - depth, var12, v1);
+        tvx(t, var11, 0.0, 0.0, var12, v1);
+        tvx(t, var11, 1.0, 0.0, var12, v0);
+        tvx(t, var11, 1.0, 0.0 - depth, var12, v0);
+    }
+    end(t);
+    t.begin();
+    t.normal(1.0, 0.0, 0.0);
+    for i in 0..width {
+        let var17 = i as f32 / width as f32;
+        let var20 = u0 + (u1 - u0) * var17 - var8;
+        let var23 = var17 + 1.0 / width as f32;
+        tvx(t, var23, 1.0, 0.0 - depth, var20, v0);
+        tvx(t, var23, 1.0, 0.0, var20, v0);
+        tvx(t, var23, 0.0, 0.0, var20, v1);
+        tvx(t, var23, 0.0, 0.0 - depth, var20, v1);
+    }
+    end(t);
+    t.begin();
+    t.normal(0.0, 1.0, 0.0);
+    for i in 0..height {
+        let var18 = i as f32 / height as f32;
+        let var21 = v1 + (v0 - v1) * var18 - var9;
+        let var24 = var18 + 1.0 / height as f32;
+        tvx(t, 0.0, var24, 0.0, u0, var21);
+        tvx(t, 1.0, var24, 0.0, u1, var21);
+        tvx(t, 1.0, var24, 0.0 - depth, u1, var21);
+        tvx(t, 0.0, var24, 0.0 - depth, u0, var21);
+    }
+    end(t);
+    t.begin();
+    t.normal(0.0, -1.0, 0.0);
+    for i in 0..height {
+        let var19 = i as f32 / height as f32;
+        let var22 = v1 + (v0 - v1) * var19 - var9;
+        tvx(t, 1.0, var19, 0.0, u1, var22);
+        tvx(t, 0.0, var19, 0.0, u0, var22);
+        tvx(t, 0.0, var19, 0.0 - depth, u0, var22);
+        tvx(t, 1.0, var19, 0.0 - depth, u1, var22);
+    }
+    end(t);
+}
+
+/// `draw_extruded` (N3): the slab of an item sprite. With the Vulkan renderer's `item_path=native` it is a mesh made once per sprite (the six
+/// batches' vertices, in order) drawn as an instance (`item_sink`); otherwise the six tesselator batches, as vanilla draws them.
 pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
+    if let Some(sink) = crate::item_sink::sink() {
+        let key = ([u0.to_bits(), v0.to_bits(), u1.to_bits(), v1.to_bits()], [width, height], depth.to_bits());
+        let mesh = crate::item_sink::extruded_mesh(sink, key, || {
+            let mut t = render_gl::Tesselator::new();
+            let mut batches = Vec::with_capacity(6);
+            extruded_batches(&mut t, u0, v0, u1, v1, width, height, depth, &mut |t| batches.push(t.take()));
+            batches
+        });
+        sink.draw(mesh);
+        return;
+    }
     TB.with(|tb| {
-        let mut t = tb.borrow_mut();
-        let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
-        t.begin();
-        t.normal(0.0, 0.0, 1.0);
-        tvx(&mut t, 0.0, 0.0, 0.0, u0, v1);
-        tvx(&mut t, 1.0, 0.0, 0.0, u1, v1);
-        tvx(&mut t, 1.0, 1.0, 0.0, u1, v0);
-        tvx(&mut t, 0.0, 1.0, 0.0, u0, v0);
-        t.end();
-        t.begin();
-        t.normal(0.0, 0.0, -1.0);
-        tvx(&mut t, 0.0, 1.0, 0.0 - depth, u0, v0);
-        tvx(&mut t, 1.0, 1.0, 0.0 - depth, u1, v0);
-        tvx(&mut t, 1.0, 0.0, 0.0 - depth, u1, v1);
-        tvx(&mut t, 0.0, 0.0, 0.0 - depth, u0, v1);
-        t.end();
-        let var8 = 0.5 * (u0 - u1) / width as f32;
-        let var9 = 0.5 * (v1 - v0) / height as f32;
-        t.begin();
-        t.normal(-1.0, 0.0, 0.0);
-        for i in 0..width {
-            let var11 = i as f32 / width as f32;
-            let var12 = u0 + (u1 - u0) * var11 - var8;
-            tvx(&mut t, var11, 0.0, 0.0 - depth, var12, v1);
-            tvx(&mut t, var11, 0.0, 0.0, var12, v1);
-            tvx(&mut t, var11, 1.0, 0.0, var12, v0);
-            tvx(&mut t, var11, 1.0, 0.0 - depth, var12, v0);
-        }
-        t.end();
-        t.begin();
-        t.normal(1.0, 0.0, 0.0);
-        for i in 0..width {
-            let var17 = i as f32 / width as f32;
-            let var20 = u0 + (u1 - u0) * var17 - var8;
-            let var23 = var17 + 1.0 / width as f32;
-            tvx(&mut t, var23, 1.0, 0.0 - depth, var20, v0);
-            tvx(&mut t, var23, 1.0, 0.0, var20, v0);
-            tvx(&mut t, var23, 0.0, 0.0, var20, v1);
-            tvx(&mut t, var23, 0.0, 0.0 - depth, var20, v1);
-        }
-        t.end();
-        t.begin();
-        t.normal(0.0, 1.0, 0.0);
-        for i in 0..height {
-            let var18 = i as f32 / height as f32;
-            let var21 = v1 + (v0 - v1) * var18 - var9;
-            let var24 = var18 + 1.0 / height as f32;
-            tvx(&mut t, 0.0, var24, 0.0, u0, var21);
-            tvx(&mut t, 1.0, var24, 0.0, u1, var21);
-            tvx(&mut t, 1.0, var24, 0.0 - depth, u1, var21);
-            tvx(&mut t, 0.0, var24, 0.0 - depth, u0, var21);
-        }
-        t.end();
-        t.begin();
-        t.normal(0.0, -1.0, 0.0);
-        for i in 0..height {
-            let var19 = i as f32 / height as f32;
-            let var22 = v1 + (v0 - v1) * var19 - var9;
-            tvx(&mut t, 1.0, var19, 0.0, u1, var22);
-            tvx(&mut t, 0.0, var19, 0.0, u0, var22);
-            tvx(&mut t, 0.0, var19, 0.0 - depth, u0, var22);
-            tvx(&mut t, 1.0, var19, 0.0 - depth, u1, var22);
-        }
-        t.end();
+        extruded_batches(&mut tb.borrow_mut(), u0, v0, u1, v1, width, height, depth, &mut |t| {
+            t.end();
+        });
     });
 }
 
@@ -2515,6 +2611,8 @@ fn render_item(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f6
 
 /// `ItemRenderer.render` with `forceRotation` (the item an item frame shows: no spin, no `bobOffset`, a larger scale).
 pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f64, f64, f64), v: &View, bright: f32, force: bool) {
+    // (N3: with the native item sink the matrix calls of this function and the draws below are one native region)
+    let _region = item_render::region();
     let stack = &it.stack;
     // (`ItemFrameRenderer.renderDisplayItem` renders its item through `EntityRenderDispatcher.render(item, 0, 0, 0, 0, 0)`: tickDelta 0)
     let t = if force { 0.0 } else { v.partial };
@@ -2538,42 +2636,40 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
     let random = mc_jvm::JavaRandom::new(187);
     let gui = item_render::gui(stack);
     unsafe {
-        gl::PushMatrix();
-        gl::Translatef(d.0 as f32, d.1 as f32 + var11, d.2 as f32);
+        mx::push();
+        mx::translate(d.0 as f32, d.1 as f32 + var11, d.2 as f32);
         gl::Enable(RESCALE_NORMAL);
     }
     let block = gui.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| item_render::block_gui(stack.id, stack.metadata));
     if block.is_some() {
         unsafe {
-            gl::Rotatef(var12, 0.0, 1.0, 0.0);
+            mx::rotate(var12, 0.0, 1.0, 0.0);
             if force {
-                gl::Scalef(1.25, 1.25, 1.25);
-                gl::Translatef(0.0, 0.05, 0.0);
-                gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
+                mx::scale(1.25, 1.25, 1.25);
+                mx::translate(0.0, 0.05, 0.0);
+                mx::rotate(-90.0, 0.0, 1.0, 0.0);
             }
             let s = 0.25f32;
-            gl::Scalef(s, s, s);
+            mx::scale(s, s, s);
             for i in 0..copies {
-                gl::PushMatrix();
+                mx::push();
                 if i > 0 {
                     let x = (random.next_float() * 2.0 - 1.0) * 0.2 / s;
                     let y = (random.next_float() * 2.0 - 1.0) * 0.2 / s;
                     let z = (random.next_float() * 2.0 - 1.0) * 0.2 / s;
-                    gl::Translatef(x, y, z);
+                    mx::translate(x, y, z);
                 }
                 gl::Color4f(bright, bright, bright, 1.0);
                 item_render::render_block_as_item(ctx, stack.id, stack.metadata, bright);
-                gl::PopMatrix();
+                mx::pop();
             }
         }
     } else {
-        unsafe {
-            if force {
-                gl::Scalef(0.5128205, 0.5128205, 0.5128205);
-                gl::Translatef(0.0, -0.05, 0.0);
-            } else {
-                gl::Scalef(0.5, 0.5, 0.5);
-            }
+        if force {
+            mx::scale(0.5128205, 0.5128205, 0.5128205);
+            mx::translate(0.0, -0.05, 0.0);
+        } else {
+            mx::scale(0.5, 0.5, 0.5);
         }
         let layered = gui.is_some_and(|g| g.layered);
         for pass in 0..(if layered { 2 } else { 1 }) {
@@ -2586,8 +2682,8 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(atlas, sprite);
             if v.fancy {
                 unsafe {
-                    gl::PushMatrix();
-                    gl::Rotatef(if force { 180.0 } else { var12 }, 0.0, 1.0, 0.0);
+                    mx::push();
+                    mx::rotate(if force { 180.0 } else { var12 }, 0.0, 1.0, 0.0);
                     let depth = 0.0625f32;
                     let layers = if n < 2 {
                         1
@@ -2598,9 +2694,9 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                     } else {
                         4
                     };
-                    gl::Translatef(-0.5, -0.25, -((depth + 0.021875) * layers as f32 / 2.0));
+                    mx::translate(-0.5, -0.25, -((depth + 0.021875) * layers as f32 / 2.0));
                     for _ in 0..layers {
-                        gl::Translatef(0.0, 0.0, depth + 0.021875);
+                        mx::translate(0.0, 0.0, depth + 0.021875);
                         // (`this.bindTexture(...)` at the top of each layer: the glint below leaves its own texture bound)
                         ctx.bind_atlas_sprite(atlas, sprite);
                         gl::Color4f(c[0], c[1], c[2], 1.0);
@@ -2610,25 +2706,25 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
                             crate::equipment_render::hand_glint(ctx, 255);
                         }
                     }
-                    gl::PopMatrix();
+                    mx::pop();
                 }
             } else {
                 let rnd = mc_jvm::JavaRandom::new(187);
                 for i in 0..copies {
                     unsafe {
-                        gl::PushMatrix();
+                        mx::push();
                         if i > 0 {
                             let x = (rnd.next_float() * 2.0 - 1.0) * 0.3;
                             let y = (rnd.next_float() * 2.0 - 1.0) * 0.3;
                             let z = (rnd.next_float() * 2.0 - 1.0) * 0.3;
-                            gl::Translatef(x, y, z);
+                            mx::translate(x, y, z);
                         }
                         if !force {
-                            gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+                            mx::rotate(180.0 - v.yaw, 0.0, 1.0, 0.0);
                         }
                         gl::Color4f(c[0], c[1], c[2], 1.0);
                         billboard_quad(u_min, v_max, u_max, v_min);
-                        gl::PopMatrix();
+                        mx::pop();
                     }
                 }
             }
@@ -2636,12 +2732,14 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
     }
     unsafe {
         gl::Disable(RESCALE_NORMAL);
-        gl::PopMatrix();
+        mx::pop();
     }
 }
 
 /// The unit sprite quad of the item renderers: `(0 - 0.5, 0 - 0.25)` to `(1 - 0.5, 1 - 0.25)`, normal up.
 fn billboard_quad(u0: f32, v_bottom: f32, u1: f32, v_top: f32) {
+    // (N3: with the native item sink the quad is a cached mesh, drawn under the native matrix region the item code may have open)
+    let capture = capture_begin();
     tb_begin();
     tb_normal(0.0, 1.0, 0.0);
     tv(0.0 - 0.5, 0.0 - 0.25, 0.0, u0, v_bottom);
@@ -2649,6 +2747,9 @@ fn billboard_quad(u0: f32, v_bottom: f32, u1: f32, v_top: f32) {
     tv(1.0 - 0.5, 1.0 - 0.25, 0.0, u1, v_top);
     tv(0.0 - 0.5, 1.0 - 0.25, 0.0, u0, v_top);
     tb_end();
+    if capture {
+        capture_end();
+    }
 }
 
 /// `ExperienceOrbEntity.getSize()`.

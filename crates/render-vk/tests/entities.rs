@@ -607,6 +607,101 @@ fn no_region_is_opened_when_the_matrix_calls_are_not_the_modelviews() {
     }
 }
 
+/// N3: the quads of `part_quads` as a tesselator batch (`GL_QUADS`, textured, with normals, no colour: eight words a vertex) and as mesh bytes
+/// (a white colour word, a zero lightmap word), the way `item_sink` makes them.
+fn item_batch() -> (Vec<u32>, Vec<u8>) {
+    let mut words = Vec::new();
+    for (pos, uv, n) in part_quads() {
+        let normal = u32::from(n[0] as u8) | u32::from(n[1] as u8) << 8 | u32::from(n[2] as u8) << 16;
+        for k in 0..4 {
+            words.extend_from_slice(&[pos[k][0].to_bits(), pos[k][1].to_bits(), pos[k][2].to_bits(), uv[k][0].to_bits(), uv[k][1].to_bits(), 0, normal, 0]);
+        }
+    }
+    let mut bytes = Vec::new();
+    for v in words.chunks(8) {
+        for (i, w) in v.iter().enumerate() {
+            bytes.extend_from_slice(&match i {
+                5 => 0xFFFF_FFFF,
+                7 => 0,
+                _ => *w,
+            }
+            .to_le_bytes());
+        }
+    }
+    (words, bytes)
+}
+
+fn an_item_mesh_gives_the_vertex_array_picture_and_leaves_the_current_values_on(tier: Mode) {
+    use render_vk::emu::gui::TessFlags;
+    let Some(rig) = Rig::new(tier, 96, 96) else { return };
+    let e = &rig.emu;
+    rig.begin();
+    setup_scene(&rig);
+    let (words, bytes) = item_batch();
+    let f = TessFlags { textured: true, colored: false, has_brightness: false, has_normals: true };
+    let mesh = e.entity_register_plain(bytes);
+    assert_ne!(mesh, u32::MAX);
+    // the current values a tesselator batch leaves alone
+    unsafe {
+        e.Normal3f(0.0, 0.0, 1.0);
+        e.TexCoord2f(0.25, 0.75);
+    }
+    let before = current(e);
+    // the batch as the emulator draws it today (a vertex array under the current colour, normal and lightmap coordinate)
+    six_parts(&rig, &|| unsafe { e.tess_draw(gl::QUADS, &words, 12, f, 6) });
+    let emulated = rig.read();
+    assert_eq!(current(e), before);
+    unsafe { e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT) };
+    let (b0, i0) = (rig.stat(|t| t.entity_batches), rig.stat(|t| t.entity_instances));
+    six_parts(&rig, &|| e.entity_draw(mesh, 6));
+    let native = rig.read();
+    // a mesh made for vertex-array draws leaves the current normal and texture coordinate as they were
+    assert_eq!(current(e), before);
+    let (batches, instances) = (rig.stat(|t| t.entity_batches) - b0, rig.stat(|t| t.entity_instances) - i0);
+    let lit = emulated.chunks(4).filter(|p| p[..3] != [26, 51, 77]).count();
+    assert!(lit > 1500, "the scene must show the items ({lit} pixels)");
+    let (worst, differing) = max_diff(&emulated, &native);
+    assert!(worst <= 1, "the item mesh differs from the vertex-array draw by {worst} at {differing} bytes");
+    assert_eq!((batches, instances), (1, 6), "the six items are one batch");
+    // the enchantment glint over the slab: unit 0's texture matrix scrolls and turns the coordinates, the light is off, the blend adds
+    let glint = |draw: &dyn Fn()| {
+        unsafe {
+            e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            e.Disable(gl::LIGHTING);
+            e.Enable(gl::BLEND);
+            e.BlendFunc(gl::SRC_COLOR, gl::ONE);
+            e.MatrixMode(gl::TEXTURE);
+            e.PushMatrix();
+            e.Scalef(0.125, 0.125, 0.125);
+            e.Translatef(1.5, 0.0, 0.0);
+            e.Rotatef(-50.0, 0.0, 0.0, 1.0);
+            e.MatrixMode(gl::MODELVIEW);
+        }
+        six_parts(&rig, draw);
+        unsafe {
+            e.MatrixMode(gl::TEXTURE);
+            e.PopMatrix();
+            e.MatrixMode(gl::MODELVIEW);
+            e.Disable(gl::BLEND);
+            e.Enable(gl::LIGHTING);
+        }
+        rig.read()
+    };
+    let glint_emulated = glint(&|| unsafe { e.tess_draw(gl::QUADS, &words, 12, f, 6) });
+    let glint_native = glint(&|| e.entity_draw(mesh, 6));
+    let (worst, differing) = max_diff(&glint_emulated, &glint_native);
+    assert!(worst <= 1, "the glint over the item mesh differs from the vertex-array draw by {worst} at {differing} bytes");
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn an_item_mesh_gives_the_vertex_array_picture_and_leaves_the_current_values() {
+    for tier in TIERS {
+        an_item_mesh_gives_the_vertex_array_picture_and_leaves_the_current_values_on(tier);
+    }
+}
+
 /// What one run of a textured scene on a tier gave.
 struct Run {
     picture: Vec<u8>,

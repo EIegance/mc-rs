@@ -828,7 +828,15 @@ impl Net {
         // a player on a vehicle: the vehicle is removed at once (and its tracking ends), then the player gets off it
         // (`removeEntity(player)` -> `startRiding(null)`: `dismountRider` beside the vehicle's last position, the
         // attach and teleport packets to the connection that is going away)
-        if let Some(v) = world.entity_map[&eid].base().vehicle {
+        let vehicle = world.entity_map[&eid].base().vehicle;
+        if vehicle.is_some_and(|v| !world.entity_map.contains_key(&v)) {
+            // (the vehicle was removed in this very tick - a boat broken, a cart destroyed - and left the map: the rider's field is cleared
+            // by its next `Entity.tick`, which the connection's end pre-empts; `removeEntity(vehicle)` finds nothing to remove. Found by the
+            // chaos soak. The dismount's packets would only go to the closing connection)
+            if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
+                p.base.vehicle = None;
+            }
+        } else if let Some(v) = vehicle {
             let gone = world.remove_entity_now(v).expect("the vehicle");
             world.removed_entities.insert(v, gone);
             self.on_entity_removed(world, v);
@@ -869,10 +877,13 @@ impl Net {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
         let mut nbt = mc_core::entity_nbt::write_player(p);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
+        // (`vehicle.writeNbt(riding)` is false for a vehicle that was removed: the rider still points at it until its next tick
+        // clears the field (`Entity.tick`), and the removed vehicle has left the entity map - a boat broken or a cart destroyed under a
+        // player whose connection ends in the same tick; found by the chaos soak)
         if let Some(v) = p.base.vehicle {
-            let ve = world.entity_map.get(&v).expect("the vehicle of a saved player");
-            let riding = mc_core::entity_nbt::write_entity_with_rider(ve).expect("a vehicle that can be saved");
-            nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
+            if let Some(riding) = world.entity_map.get(&v).and_then(mc_core::entity_nbt::write_entity_with_rider) {
+                nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
+            }
         }
         // `IntegratedPlayerManager.save`: the owner's data is kept for level.dat (`getSingleplayerData`), then `super.save` writes the file
         if self.is_owner(name) {
