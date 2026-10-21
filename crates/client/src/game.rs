@@ -290,6 +290,22 @@ pub struct Game {
     particles: crate::particles::ParticleManager,
 }
 
+/// `Minecraft.runTick`: a left click runs `handleMouseClick(0)` only when the player is not using an item (`hasItemInUse`).
+fn attack_click_runs(item_in_use: bool) -> bool {
+    !item_in_use
+}
+
+#[cfg(test)]
+mod attack_click_tests {
+    use super::attack_click_runs;
+
+    #[test]
+    fn eating_or_drinking_drops_the_left_click() {
+        assert!(attack_click_runs(false), "nothing in use: the click runs");
+        assert!(!attack_click_runs(true), "an item in use: no swing, attack or mining start");
+    }
+}
+
 /// `getHealth()` and `getMaxHealth()` of a living entity (None for the others: carts, boats).
 fn living_health(e: &Entity) -> Option<(f32, f32)> {
     match e {
@@ -1648,7 +1664,10 @@ impl Game {
     /// creative: the block goes, 5 ticks of cooldown). Holding the button goes on in the tick.
     pub fn break_block(&mut self) {
         // (a viewed scene has no one to click: only a server game's click does anything)
-        if self.remote.is_some() {
+        // `Minecraft.runTick`: while `player.hasItemInUse()` the attack clicks are consumed and dropped (`handleMouseClick(0)` never
+        // runs: no swing, no attack, no start of mining). The held button still ticks the mining (`handleMouseDown`), not gated here.
+        let using = self.body.as_ref().is_some_and(|b| b.item_in_use.is_some());
+        if self.remote.is_some() && attack_click_runs(using) {
             self.remote_break_block();
         }
     }
