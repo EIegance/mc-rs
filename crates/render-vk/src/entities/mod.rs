@@ -39,7 +39,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use self::batch::{batchable, calls_into, indirect_command, runs_into, Call, Prep, Run, INDIRECT_STRIDE, PART_INPUTS};
-use self::instance::{is_affine, Instance, NrmCache, INSTANCE_SIZE};
+use self::instance::{is_affine, Instance, INSTANCE_SIZE};
 use self::mesh::ArenaPlan;
 use crate::emu::glenum as g;
 use crate::emu::matrix::Mat4;
@@ -102,8 +102,6 @@ pub struct EntityState {
     pub(crate) indirect: bool,
     /// ... or only when the batch has at least [`INDIRECT_MIN_RUNS`] runs (`EmuOptions::entity_indirect_auto`).
     pub(crate) indirect_auto: bool,
-    /// The last normal matrix (most parts of a model share their entity's 3x3).
-    nrm: NrmCache,
     /// The instance buffer of the last batch and its descriptor set (a frame's batches mostly sit in one ring chunk).
     inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
@@ -121,7 +119,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, indirect_auto: false, nrm: NrmCache::default(), inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, indirect_auto: false, inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -245,7 +243,7 @@ impl Inner {
         }
         let tx = self.ent.cur.as_ref().map_or([0; 2], |c| c.tx);
         let st = &self.st;
-        let mut inst = Instance::new_cached(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1], &mut self.ent.nrm);
+        let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
         inst.tex = tx;
         inst.write_to(&mut self.ent.bytes);
         self.ent.ids.push(mesh);
