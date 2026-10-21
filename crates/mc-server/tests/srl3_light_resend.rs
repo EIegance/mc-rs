@@ -286,6 +286,74 @@ fn start_run() -> Run {
     run
 }
 
+/// The chunks of the player's view within 3 chunks of the player, sorted.
+fn near_chunks(run: &mut Run) -> Vec<(i32, i32)> {
+    let eid = run.server.net().players[run.idx].eid;
+    let (px, pz) = match &run.server.world.entity_map[&eid] {
+        mc_core::entity::Entity::Player(p) => (p.base.x, p.base.z),
+        _ => unreachable!(),
+    };
+    let (pcx, pcz) = ((px as i32) >> 4, (pz as i32) >> 4);
+    let mut keys: Vec<(i32, i32)> = run.server.net().chunk_map.holders.keys().copied().collect();
+    keys.retain(|&(cx, cz)| (cx - pcx).abs() <= 3 && (cz - pcz).abs() <= 3);
+    keys.sort_unstable();
+    keys
+}
+
+/// SRL2-4: light far from the player waits (until a player is near, or the chunk has been quiet for a long time), and a section
+/// that changed a few cells is not worth a packet.
+#[test]
+fn far_and_small_light_waits() {
+    let mut run = start_run();
+    let mut client = Client::new();
+    for _ in 0..140 {
+        run.server.tick();
+    }
+    assert!(run.server.net().players[run.idx].pending_chunks.is_empty(), "the chunks reached the player");
+    run.server.world.server_relight = true;
+    for _ in 0..40 {
+        run.server.tick();
+    }
+    client.ingest(sent_of(&mut run));
+    client.partials.clear();
+    let near = near_chunks(&mut run);
+    let mut far: Vec<(i32, i32)> = run.server.net().chunk_map.holders.keys().copied().filter(|k| !near.contains(k)).collect();
+    far.sort_unstable();
+    let far: Vec<(i32, i32)> = far.into_iter().filter(|&(cx, cz)| run.server.world.chunk(cx, cz).is_some_and(|c| c.sections[4].is_some())).collect();
+    // (the player stands near the spawn at the surface: a chunk 7 or more chunks away is further than 64 blocks)
+    let (pcx, pcz) = (near[near.len() / 2].0, near[near.len() / 2].1);
+    let far: Vec<(i32, i32)> = far.into_iter().filter(|&(cx, cz)| (cx - pcx).abs().max((cz - pcz).abs()) >= 8).take(3).collect();
+    assert_eq!(far.len(), 3, "the view has far chunks");
+    let nearby = near.iter().copied().find(|&(cx, cz)| run.server.world.chunk(cx, cz).is_some_and(|c| c.sections[4].is_some())).unwrap();
+    let small = near.iter().copied().rev().find(|&(cx, cz)| (cx, cz) != nearby && run.server.world.chunk(cx, cz).is_some_and(|c| c.sections[4].is_some())).unwrap();
+    for &(cx, cz) in &far {
+        run.server.world.light_mark(cx, cz, 4);
+    }
+    run.server.world.light_mark(nearby.0, nearby.1, 4);
+    run.server.world.light_mark_cells_for_tests(small.0, small.1, 4, 3);
+    let t0 = run.server.net().ticks;
+    for _ in 0..100 {
+        run.server.tick();
+    }
+    client.ingest(sent_of(&mut run));
+    let got = |k: (i32, i32)| client.partials.iter().any(|p| (p.1, p.2) == k && p.3 & 1 << 4 != 0);
+    assert!(got(nearby), "the near section is sent");
+    assert!(!got(small), "3 changed cells are not worth a packet");
+    assert_eq!(run.server.world.light_marks(small.0, small.1), None, "the dust is dropped");
+    for &k in &far {
+        assert!(!got(k), "{k:?}: far light waits");
+        assert!(run.server.world.light_marks(k.0, k.1).is_some(), "{k:?}: and stays marked");
+    }
+    // after the long quiet it is sent anyway
+    for _ in 0..mc_server::chunk_map::LIGHT_FAR_QUIET {
+        run.server.tick();
+    }
+    client.ingest(sent_of(&mut run));
+    for &k in &far {
+        assert!(client.partials.iter().any(|p| (p.1, p.2) == k && p.3 & 1 << 4 != 0 && p.0 > t0 + 100), "{k:?}: sent after the long quiet");
+    }
+}
+
 #[test]
 fn resend_budget_and_timing() {
     let mut run = start_run();
@@ -301,11 +369,10 @@ fn resend_budget_and_timing() {
     }
     client.ingest(sent_of(&mut run));
     client.partials.clear();
-    // 40 chunks of the player's view have light written in section 4 now
-    let mut keys: Vec<(i32, i32)> = run.server.net().chunk_map.holders.keys().copied().collect();
-    keys.sort_unstable();
+    // 40 chunks of the player's view, near the player, have light written in section 4 now (SRL2-4: light far from the player waits)
+    let mut keys = near_chunks(&mut run);
     keys.retain(|&(cx, cz)| run.server.world.chunk(cx, cz).is_some_and(|c| c.sections[4].is_some()));
-    let marked: Vec<(i32, i32)> = keys.into_iter().step_by(3).take(40).collect();
+    let marked: Vec<(i32, i32)> = keys.into_iter().take(40).collect();
     assert_eq!(marked.len(), 40);
     let t0 = run.server.net().ticks;
     for &(cx, cz) in &marked {
@@ -336,7 +403,7 @@ fn resend_budget_and_timing() {
     for k in marked.iter().filter(|k| !natural.contains(*k)) {
         let v = first.get(k).unwrap_or_else(|| panic!("chunk {k:?} never got its light"));
         assert!(v[0] >= t0 + 10, "{k:?}: sent at {} though its light was written at {t0} (10 ticks of quiet first)", v[0]);
-        assert!(v[0] <= t0 + 10 + 8, "{k:?}: sent at {} (40 chunks at 8 a tick fit in 5 ticks, natural writes may add a few)", v[0]);
+        assert!(v[0] <= t0 + 10 + 4 + 8, "{k:?}: sent at {} (40 chunks at 8 a tick fit in 5 ticks, a chunk is looked at every 5th tick, natural writes may add a few)", v[0]);
         for w in v.windows(2) {
             assert!(w[1] - w[0] >= 20, "{k:?}: resent after {} ticks", w[1] - w[0]);
         }

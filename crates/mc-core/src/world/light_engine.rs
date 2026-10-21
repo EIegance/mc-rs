@@ -85,6 +85,8 @@ pub(crate) struct Engine {
     dec: [Vec<u64>; 2],
     /// Per window chunk, the sections whose light a write changed during this run.
     pub changed: [u16; 9],
+    /// (experiment) writes per window chunk and section.
+    pub writes: [[u16; 16]; 9],
 }
 
 impl Engine {
@@ -100,6 +102,7 @@ impl Engine {
     pub(crate) unsafe fn start(&mut self, win: [*mut Chunk; 9], has_sky: bool) {
         self.has_sky = has_sky;
         self.changed = [0; 9];
+        self.writes = [[0; 16]; 9];
         self.secs.clear();
         self.secs.resize(144, MISSING);
         for (slot, &p) in win.iter().enumerate() {
@@ -214,6 +217,8 @@ impl Engine {
             if old != v {
                 *p = nb as u8;
                 self.changed[slot] |= 1 << (y >> 4);
+                let w = &mut self.writes[slot][(y >> 4) as usize];
+                *w = w.saturating_add(1);
             }
         }
     }
