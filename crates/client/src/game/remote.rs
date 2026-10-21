@@ -1084,6 +1084,8 @@ impl Game {
             _ => None,
         }));
         world.client_tick_chunks(&players);
+        // (a spawner's `isNearPlayer` asks the same players)
+        world.client_players = players;
         // `PlayerEntity.fishingBobber` of the local player: the first person hand shows the cast rod and the third person body a stick
         if let Some(b) = self.body.as_mut() {
             b.fish_hook = r.net.entities.own_hook;

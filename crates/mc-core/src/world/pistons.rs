@@ -79,7 +79,7 @@ impl World {
                 true
             }
             // BlockWithBlockEntity.doEvent: the block entity that is at the place gets it, whatever block the packet names
-            54 | 146 | 130 => {
+            54 | 146 | 130 | 52 => {
                 self.block_entity_do_event(x, y, z, kind, data);
                 true
             }

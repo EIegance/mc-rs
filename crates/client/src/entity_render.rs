@@ -618,8 +618,9 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
                 }
             };
             let eq = mob_equip(&m.living);
-            // BlazeEntity / MagmaCubeEntity.getLightLevel: 15728880 (full bright)
-            if matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
+            // BlazeEntity / MagmaCubeEntity.getLightLevel: 15728880 (full bright; only `render(entity, tickDelta)` asks for it: the
+            // six-argument call of a spawner's display mob keeps the block's light)
+            if at.is_none() && matches!(kind, Kind::Blaze | Kind::MagmaCube { .. }) {
                 render_gl::set_lightmap_coords(240.0, 240.0);
             }
             set_mob_name(&m.living, &m.base, crate::name_target::kind_name(m.kind), v.target);
