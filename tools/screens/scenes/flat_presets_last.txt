@@ -1,0 +1,13 @@
+# F1-FLAT2: the Presets screen scrolled to the end, Redstone Ready (index 7) clicked, the mouse over Cancel
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+flatgui=presets:280:225:7:
+flatscroll=200

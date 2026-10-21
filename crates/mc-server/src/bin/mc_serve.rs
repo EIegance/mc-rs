@@ -151,6 +151,7 @@ fn main() {
         view_distance: view,
         simulation_distance: simulation,
         monster_spawn_max_light: s.monster_spawn_max_light,
+        server_relight: s.server_relight,
         max_players: max,
         spawn_protection,
         allow_flight,
@@ -238,7 +239,10 @@ fn main() {
     });
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
+    // `MC_TICKSTAT=SECONDS`: the tick times and the memory every SECONDS (a playtest aid; nothing else changes)
+    let mut tickstat = mc_server::tickstat::TickStat::from_env();
     loop {
+        let work_started = Instant::now();
         // `MinecraftServer.run`: whatever the tick loop throws is caught here (a panic: a feature that is not ported)
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             while let Ok(cmd) = rx.try_recv() {
@@ -263,8 +267,29 @@ fn main() {
             }
             stop
         }));
+        if let Some(t) = tickstat.as_mut() {
+            let n = host.server.net();
+            t.record(work_started.elapsed(), n.players.len(), n.ticks);
+        }
         match step {
-            Ok(true) => return,
+            Ok(true) => {
+                if let Some(t) = tickstat.as_mut() {
+                    t.report("final");
+                }
+                // `PlayerManager.onServerClosed` (`MinecraftServer.shutdown`): everybody still in is kicked with "Server closed"
+                // (the worlds and players are saved already), and the kicks are written before the process ends
+                let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.server.close_connections("Server closed");
+                    for _ in 0..10 {
+                        listener.borrow_mut().poll(&mut host.server);
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                }));
+                if closed.is_err() {
+                    eprintln!("(the players could not be told that the server closed)");
+                }
+                return;
+            }
             Ok(false) => {}
             Err(payload) => {
                 host.crash(payload);

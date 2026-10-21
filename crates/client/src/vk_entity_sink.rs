@@ -108,6 +108,19 @@ pub fn scale(x: f32, y: f32, z: f32) -> bool {
     })
 }
 
+/// Draws mesh `handle` of `emu` under the matrix the model code has built: the native stack's top inside a region, the emulator's modelview
+/// outside one (the item sink's draws, N3).
+pub fn draw_mesh(emu: &Emu, handle: u32) {
+    let tag = render_gl::emu_tag::get() as usize;
+    with(|m| {
+        if m.is_active() {
+            emu.entity_draw_at(handle, tag, m.top());
+        } else {
+            emu.entity_draw(handle, tag);
+        }
+    });
+}
+
 pub struct NativeEntitySink {
     emu: Arc<Emu>,
 }
@@ -131,13 +144,6 @@ impl EntitySink for NativeEntitySink {
     }
 
     fn draw(&self, handle: u32) {
-        let tag = render_gl::emu_tag::get() as usize;
-        with(|m| {
-            if m.is_active() {
-                self.emu.entity_draw_at(handle, tag, m.top());
-            } else {
-                self.emu.entity_draw(handle, tag);
-            }
-        });
+        draw_mesh(&self.emu, handle);
     }
 }

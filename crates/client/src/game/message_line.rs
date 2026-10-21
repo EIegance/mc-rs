@@ -13,6 +13,7 @@ pub fn diagnostic_line(text: &str) -> String {
 /// Writes a port diagnostic to stderr: nothing on screen, nothing in the chat.
 pub fn diagnostic(text: &str) {
     eprintln!("{}", diagnostic_line(text));
+    crate::flight::event("warn", format_args!("{text}"));
 }
 
 #[cfg(test)]

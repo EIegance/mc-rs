@@ -23,14 +23,18 @@ pub enum Tag {
     BlockEntities,
     Hand,
     Particles,
+    /// Entity shadows (`EntityRenderer.renderShadow`; part of the `entities` span).
+    Shadows,
+    /// Name tags over entities (`LivingEntityRenderer.renderNameTag`, the background; the letters are `text`).
+    NameTags,
 }
 
 /// The number of tags (the profile's table size).
-pub const COUNT: usize = 10;
+pub const COUNT: usize = 12;
 
 impl Tag {
     pub const ALL: [Tag; COUNT] =
-        [Tag::Other, Tag::Gui, Tag::Text, Tag::Hud, Tag::Sky, Tag::Terrain, Tag::Entities, Tag::BlockEntities, Tag::Hand, Tag::Particles];
+        [Tag::Other, Tag::Gui, Tag::Text, Tag::Hud, Tag::Sky, Tag::Terrain, Tag::Entities, Tag::BlockEntities, Tag::Hand, Tag::Particles, Tag::Shadows, Tag::NameTags];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -44,6 +48,8 @@ impl Tag {
             Tag::BlockEntities => "block_entities",
             Tag::Hand => "hand",
             Tag::Particles => "particles",
+            Tag::Shadows => "shadows",
+            Tag::NameTags => "name_tags",
         }
     }
 

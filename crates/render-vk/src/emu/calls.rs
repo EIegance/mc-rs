@@ -8,7 +8,7 @@ use super::list::{self, Batch, Compiling, DisplayList, Op};
 use super::matrix::{Mat4, StackError};
 use super::pipeline::blend_factor;
 use super::rec::{DrawArgs, TexData};
-use super::state::{cap_not_drawn, VertexInputs, VERTEX_STRIDE};
+use super::state::{cap_bit, cap_not_drawn, VertexInputs, VERTEX_STRIDE};
 use super::texture::{source_len, source_row_stride, Source, Texture};
 use super::Inner;
 
@@ -63,6 +63,18 @@ impl Inner {
                 self.unsupported(what);
             }
         }
+    }
+
+    /// Whether `glEnable(cap)` (`on`) / `glDisable(cap)` sets what is set already and does nothing else: a capability the state keeps, on a
+    /// texture unit the emulator has, that is not `GL_COLOR_MATERIAL` (turning it on copies the colour into the material each time) and not
+    /// one counted as not drawn.
+    pub fn enable_is_noop(&self, cap: u32, on: bool) -> bool {
+        let known = if cap == g::TEXTURE_2D {
+            self.st.active_unit < 2
+        } else {
+            cap_bit(cap).is_some() && !(matches!(cap, g::TEXTURE_GEN_S..=g::TEXTURE_GEN_Q) && self.st.active_unit != 0)
+        };
+        known && cap != g::COLOR_MATERIAL && cap_not_drawn(cap).is_none() && self.st.cap(cap) == on
     }
 
     pub fn c_is_enabled(&self, cap: u32) -> u8 {
@@ -574,7 +586,7 @@ impl Inner {
         }
         let Some(name) = self.bound_texture() else { return };
         // (the parts drawn so far sample the texture as it was)
-        self.flush_entities();
+        self.flush_batches();
         let Some(gpu) = self.gpu.as_mut() else { return };
         let t = gpu.textures.entry(name).or_default();
         // (the other parameters - max level, lod bias, border colour - change nothing the emulator samples)
@@ -728,7 +740,9 @@ impl Inner {
         if self.comp.is_some() || list == 0 || !matches!(mode, g::COMPILE | g::COMPILE_AND_EXECUTE) {
             return;
         }
-        self.comp = Some(Compiling::new(list, mode));
+        let mut c = Compiling::new(list, mode);
+        c.list.merge = self.merge.lists;
+        self.comp = Some(c);
     }
 
     /// `glEndList`: the list is stored (replacing one of the same name, whose mesh is retired once the frames in flight are done with it).

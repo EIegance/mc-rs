@@ -17,6 +17,7 @@ use super::gpu::{Dead, Gpu};
 use super::lines::{self, LineParams};
 use super::list::{DisplayList, DrawOp};
 use super::matrix::Mat4;
+use super::merge::{canonical_push, expand_into, joinable, Bound as MergeBound, Cur as MergeCur, MergeState, MAX_BATCH};
 use super::pipeline::{write_mask_bits, write_mask_flags, blend_equation, BlendKey, DynState, PipelineKey, Prim};
 use super::profile::Profile;
 use super::ring::Buffer;
@@ -54,6 +55,11 @@ pub struct FrameState {
     /// The uniform block last written to the ring, and where.
     last_ub: Option<[u8; UB_SIZE]>,
     ub_loc: Option<(vk::Buffer, u32)>,
+    /// The one written before it, and where (EP2: draws that alternate between two states, a mob's parts and its shadow, the parts and a
+    /// name tag, bind the two blocks again instead of writing a copy each time).
+    prev_ub: Option<([u8; UB_SIZE], (vk::Buffer, u32))>,
+    /// The descriptor set of the last uniform ring chunk bound.
+    ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -61,23 +67,49 @@ impl FrameState {
     /// Binds the uniform block `ub`: a new slice of the ring when it differs from the last one written.
     pub(crate) fn bind_uniform(&mut self, gpu: &mut Gpu, prof: &mut Profile, ub: &[u8; UB_SIZE]) -> Result<(), VkError> {
         let dev = Arc::clone(&gpu.device);
-        let (slot, cmd) = (self.ctx.slot, self.ctx.cmd);
+        let slot = self.ctx.slot;
         if self.last_ub.as_ref() != Some(ub) || self.ub_loc.is_none() {
+            if let (Some((prev, loc)), Some(last), Some(last_loc)) = (self.prev_ub.as_ref(), self.last_ub, self.ub_loc) {
+                if prev == ub {
+                    // (the block before the last one: still in the ring, where it was written this frame)
+                    let loc = *loc;
+                    self.prev_ub = Some((last, last_loc));
+                    self.last_ub = Some(*ub);
+                    self.ub_loc = Some(loc);
+                    return self.bind_ub_loc(gpu, prof);
+                }
+            }
             let sl = gpu.slots[slot].uniform.alloc(&dev, gpu.ubo_stride, gpu.ubo_stride)?;
             if sl.ptr.is_null() {
                 return Err(VkError::Alloc("the uniform ring is not mapped".into()));
             }
             // SAFETY: the slice is `ubo_stride >= UB_SIZE` writable bytes
             unsafe { std::ptr::copy_nonoverlapping(ub.as_ptr(), sl.ptr, UB_SIZE) };
+            if let (Some(last), Some(last_loc)) = (self.last_ub, self.ub_loc) {
+                self.prev_ub = Some((last, last_loc));
+            }
             self.last_ub = Some(*ub);
             self.ub_loc = Some((sl.buffer, sl.offset as u32));
         }
+        self.bind_ub_loc(gpu, prof)
+    }
+
+    /// Binds the uniform block at `ub_loc` (its chunk's set at its offset) unless it is bound.
+    fn bind_ub_loc(&mut self, gpu: &mut Gpu, prof: &mut Profile) -> Result<(), VkError> {
+        let cmd = self.ctx.cmd;
         if let Some((buffer, offset)) = self.ub_loc {
-            let set = gpu.ubo_set(buffer)?;
+            let set = match self.ubo_set {
+                Some((b, s)) if b == buffer => s,
+                _ => {
+                    let s = gpu.ubo_set(buffer)?;
+                    self.ubo_set = Some((buffer, s));
+                    s
+                }
+            };
             if self.bound.ubo != Some((set, offset)) {
                 // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
                 unsafe {
-                    dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
+                    gpu.device.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
                 }
                 self.bound.ubo = Some((set, offset));
                 prof.totals_mut().uniform_binds += 1;
@@ -127,7 +159,7 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None }
+        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None }
     }
 
     /// Starts a rendering scope on the colour and depth targets: the first of the frame clears (colour black, depth 0 = far), the later
@@ -170,6 +202,7 @@ impl FrameState {
         self.bound = Bound::default();
         self.last_ub = None;
         self.ub_loc = None;
+        self.prev_ub = None;
     }
 
     /// Sets the viewport (GL's origin is bottom-left: the viewport is flipped with a negative height, which also keeps GL's winding) and
@@ -367,6 +400,20 @@ fn draw_inner(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, tag: us
     Ok(())
 }
 
+/// Records the batch of merged draws `m` holds (one triangle list) and empties it.
+fn record_merged(gpu: &mut Gpu, frame: &mut FrameState, prof: &mut Profile, unsup: &mut super::Unsupported, m: &mut MergeState) {
+    let Some(cur) = m.cur.take() else { return };
+    let n = m.verts.len() / VERTEX_STRIDE;
+    if n > 0 {
+        let b = &cur.bound;
+        let p = Prepared { prim: Prim::Triangles, n, src: VertexSource::Bytes(&m.verts), key: b.key, dynst: b.dynst, ub: b.ub, push: b.push, tex: b.tex, viewport: b.viewport };
+        if let Err(err) = draw_inner(gpu, frame, prof, cur.tag, &p) {
+            unsup.error("a merged draw", &err);
+        }
+    }
+    m.verts.clear();
+}
+
 /// The part of a `glCopyTexSubImage2D` that lies inside both the framebuffer and the texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CopyRegion {
@@ -493,12 +540,15 @@ impl Inner {
         self.emit(Emit { prim, src, n, inputs, color, uv1, extra: Extra::default() });
     }
 
-    /// Turns the state and `e` into a [`Prepared`] draw and records it.
+    /// Turns the state and `e` into a [`Prepared`] draw and records it (or, with draw merging on, joins it to the batch of draws under the
+    /// same state: `merge`).
     fn emit(&mut self, e: Emit<'_>) {
         // (the model parts drawn so far come first)
         self.flush_entities();
         let tag = self.tag;
-        let Inner { st, gpu, frame, prof, unsup, .. } = self;
+        let join = self.merge.draws && !e.extra.clip_space && e.extra.blend.is_none() && !e.extra.solid && joinable(e.prim, e.n);
+        let epoch = self.epoch;
+        let Inner { st, gpu, frame, prof, unsup, merge: mst, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
             unsup.dropped_without_frame += 1;
             return;
@@ -526,20 +576,51 @@ impl Inner {
         } else {
             push.flags |= FLAG_SOLID;
         }
-        let p = Prepared {
-            prim: e.prim,
-            n: e.n,
-            src: e.src,
-            key: PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend),
-            dynst,
-            ub,
-            push,
-            tex,
-            viewport: st.viewport,
-        };
+        let key = PipelineKey::for_parts(frame.ctx.color_format, blend, mask, gpu.dyn_blend);
+        if let (true, VertexSource::Bytes(bytes)) = (join, e.src) {
+            dynst.topology = vk::PrimitiveTopology::TRIANGLE_LIST;
+            let bound = MergeBound { key, dynst, ub, push, push_bytes: canonical_push(&push), tex, viewport: st.viewport };
+            if !mst.cur.as_ref().is_some_and(|c| c.bound.same(&bound)) {
+                record_merged(gpu, frame, prof, unsup, mst);
+                mst.cur = Some(MergeCur { bound, tag, epoch, mv: *st.modelview.top(), color: e.color, uv1: e.uv1, inputs: e.inputs });
+                prof.totals_mut().merge_batches += 1;
+            } else if let Some(c) = mst.cur.as_mut() {
+                (c.epoch, c.mv, c.color, c.uv1, c.inputs) = (epoch, *st.modelview.top(), e.color, e.uv1, e.inputs);
+            }
+            prof.totals_mut().merge_joined += 1;
+            expand_into(e.prim, bytes, e.n, &mut mst.verts);
+            if mst.verts.len() >= MAX_BATCH * VERTEX_STRIDE {
+                record_merged(gpu, frame, prof, unsup, mst);
+            }
+            return;
+        }
+        // (the batch of merged draws comes first)
+        record_merged(gpu, frame, prof, unsup, mst);
+        let p = Prepared { prim: e.prim, n: e.n, src: e.src, key, dynst, ub, push, tex, viewport: st.viewport };
         if let Err(err) = draw_inner(gpu, frame, prof, tag, &p) {
             unsup.error("a draw", &err);
         }
+    }
+
+    /// Records the batch of merged draws in progress (`merge`). Called before the emulator records anything else.
+    pub(crate) fn flush_merge(&mut self) {
+        if self.merge.cur.is_none() {
+            return;
+        }
+        let Inner { gpu, frame, prof, unsup, merge, .. } = self;
+        match (gpu.as_mut(), frame.as_mut()) {
+            (Some(gpu), Some(frame)) => record_merged(gpu, frame, prof, unsup, merge),
+            _ => {
+                merge.cur = None;
+                merge.verts.clear();
+            }
+        }
+    }
+
+    /// Records whatever is waiting to be batched (the entity parts, the merged draws: at most one of the two is ever pending).
+    pub(crate) fn flush_batches(&mut self) {
+        self.flush_entities();
+        self.flush_merge();
     }
 
     /// One recorded draw of a list: its vertices are in the list's static mesh (uploaded now if this is the first replay).
@@ -596,7 +677,7 @@ impl Inner {
     /// `glCopyTexSubImage2D`: the frame so far into the texture `name`. The rendering scope ends for the blit (a flip: GL's rows start at the
     /// bottom) and the next draw begins another with `LOAD` ops.
     pub(super) fn copy_tex_sub_image(&mut self, name: u32, off: (i32, i32), rect: (i32, i32, i32, i32)) {
-        self.flush_entities();
+        self.flush_batches();
         let Inner { gpu, frame, prof, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {
             unsup.dropped_without_frame += 1;
@@ -614,7 +695,7 @@ impl Inner {
 
     /// `glClear`: the colour and depth of the whole target, in the middle of the frame (`vkCmdClearAttachments` inside the scope).
     pub(super) fn clear(&mut self, mask: u32) {
-        self.flush_entities();
+        self.flush_batches();
         use super::glenum as g;
         if mask & g::STENCIL_BUFFER_BIT != 0 {
             self.unsupported("glClear of the stencil buffer");
@@ -667,7 +748,7 @@ impl Inner {
     /// Writes `w x h` pixels at (`x`, `y`) of texture `name`'s image (which exists). In a frame: staged and recorded (see the module docs);
     /// between frames: queued as RGBA until the next frame begins.
     pub(super) fn write_texture(&mut self, name: u32, rect: (u32, u32, u32, u32), data: TexData<'_>) {
-        self.flush_entities();
+        self.flush_batches();
         let (x, y, w, h) = rect;
         let bytes = w as usize * h as usize * 4;
         if bytes == 0 {
@@ -719,7 +800,7 @@ impl Inner {
 
     /// The uploads queued between frames go to the new frame's `upload_cmd`, in order.
     pub(super) fn flush_pending(&mut self) {
-        self.flush_entities();
+        self.flush_batches();
         let Inner { gpu, frame, prof, unsup, pending, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else { return };
         if pending.is_empty() {
@@ -752,7 +833,7 @@ impl Inner {
 
     /// A texture's image is replaced or the texture is deleted: the old image and its descriptor sets go once the frames that may use them are done.
     pub(super) fn retire_image(&mut self, name: u32, delete: bool) {
-        self.flush_entities();
+        self.flush_batches();
         let serial = self.last_serial;
         self.pending.retain(|p| p.name != name);
         let Some(gpu) = self.gpu.as_mut() else { return };
@@ -774,7 +855,7 @@ impl Inner {
     /// `glReadPixels` of the frame so far (RGB or RGBA bytes, rows bottom-up as GL). The rendering scope ends, the frame is submitted and
     /// waited for, and the frame resumes with `LOAD` ops.
     pub(super) fn read_pixels(&mut self, rect: (i32, i32, i32, i32), bytes_per_pixel: usize, out: &mut [u8], row_bytes: usize) {
-        self.flush_entities();
+        self.flush_batches();
         let (x, y, w, h) = rect;
         let Inner { gpu, frame, renderer, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_mut(), frame.as_mut()) else {

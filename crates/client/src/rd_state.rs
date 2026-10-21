@@ -5,8 +5,6 @@ use crate::render_world::WINDOW_CUSTOM;
 
 /// Ticks a moved window key must stay before the window and the mesh queue are made again.
 pub const TICKS_TO_APPLY: u32 = 10;
-/// The fog never closes in below this many chunks (nothing has arrived yet).
-pub const MIN_SERVED: i32 = 2;
 
 /// The smallest of the four runs of loaded chunks (`has(x, z)`) that start next to the player's chunk (`px`, `pz`) and go out along the axes, each
 /// counted up to `limit`: how far the server sends in every direction.
@@ -21,14 +19,10 @@ pub fn served_step(radius: i32, seen: i32) -> i32 {
     radius.max(seen)
 }
 
-/// The fog's far distance in blocks: the render distance's `blocks`; on a server (`on_server`, not the integrated one, whose view distance is the
-/// render distance itself) with a custom render distance in a world no more than the server's view distance (`served` chunks, see
-/// [`served_step`], never below [`MIN_SERVED`]).
-pub fn fog_far(blocks: i32, custom: bool, in_world: bool, on_server: bool, served: i32) -> i32 {
-    if !custom || !in_world || !on_server {
-        return blocks;
-    }
-    blocks.min(served.max(MIN_SERVED) * 16)
+/// The fog's far distance in blocks: the render distance's `blocks`, as vanilla (`GameRenderer.farPlaneDistance`): it never follows what the
+/// server has sent (user 2026-10-20: a fog that crept outward while chunks arrived). The other arguments are kept for the callers and unused.
+pub fn fog_far(blocks: i32, _custom: bool, _in_world: bool, _on_server: bool, _served: i32) -> i32 {
+    blocks
 }
 
 /// `GameOptions::window_key`: the preset (`viewDistance`, 0..=3), or with a custom render distance of `custom` chunks the key [`WINDOW_CUSTOM`] + chunks.
@@ -98,41 +92,19 @@ mod tests {
     }
 
     #[test]
-    fn the_fog_is_the_render_distance_and_on_a_server_no_more_than_its_view_distance() {
-        // a custom distance on a server: the smaller of the two
-        assert_eq!(fog_far(512, true, true, true, 10), 160);
-        assert_eq!(fog_far(128, true, true, true, 10), 128);
-        assert_eq!(fog_far(512, true, true, true, 0), 32, "nothing has arrived: two chunks");
-        assert_eq!(fog_far(512, true, true, true, 1), 32);
-        assert_eq!(fog_far(512, true, true, true, 3), 48);
-        // single player (the integrated server): the render distance, whatever is loaded
+    fn the_fog_is_the_render_distance_whatever_the_server_has_sent() {
         for served in [0, 1, 3, 10, 40] {
-            assert_eq!(fog_far(512, true, true, false, served), 512);
+            for (custom, in_world, on_server) in [(true, true, true), (true, true, false), (false, true, true), (true, false, true)] {
+                assert_eq!(fog_far(512, custom, in_world, on_server, served), 512);
+            }
         }
-        // a preset (GL, or no value): untouched, whatever arrived
-        assert_eq!(fog_far(256, false, true, true, 3), 256);
-        // a viewed scene without a world
-        assert_eq!(fog_far(512, true, false, true, 3), 512);
-    }
-
-    #[test]
-    fn the_fog_does_not_move_while_chunks_load_or_the_player_walks() {
-        // a server with view distance 10, an own setting of 32: the loaded run of chunks grows to 10 and then wobbles by one while walking
-        let mut served = 0;
-        let mut fogs = Vec::new();
-        for seen in [0, 0, 3, 6, 9, 10, 10, 9, 10, 9, 8, 10, 9, 10] {
-            served = served_step(served, seen);
-            fogs.push(fog_far(512, true, true, true, served));
-        }
-        // it widens during the join, then stays
-        assert!(fogs.windows(2).all(|w| w[0] <= w[1]), "{fogs:?}");
-        assert!(fogs[5..].iter().all(|&f| f == 160), "{fogs:?}");
+        assert_eq!(fog_far(128, true, true, true, 10), 128);
     }
 
     #[test]
     fn a_moved_key_is_applied_after_ten_ticks_and_a_further_move_starts_over() {
         let mut p = (0, 0);
-        assert_eq!((TICKS_TO_APPLY, MIN_SERVED), (10, 2), "half a second, two chunks");
+        assert_eq!(TICKS_TO_APPLY, 10, "half a second");
         for tick in 1..10 {
             let (np, apply) = debounce(p, 112);
             p = np;

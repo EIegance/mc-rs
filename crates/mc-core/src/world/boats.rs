@@ -481,11 +481,15 @@ impl World {
     /// `rider.takeFallDamage(distance)` of a vehicle's rider: a player (none when it may fly) or a mob (`LivingEntity`, with
     /// the creeper fuse; a chicken, a golem, a bat and the like take none).
     pub(super) fn rider_take_fall_damage(&mut self, rider: u64, distance: f32) {
+        // (a player stays in the map while it is hurt, the hurt copy replaces it: the fall may kill it, its inventory spills as
+        // new entities, and the tracker offers them to every player of the world, this one among them, reading its position)
+        if let Some(Entity::Player(mut p)) = self.entity_map.get(&rider).cloned() {
+            self.player_take_fall_damage(&mut p, distance);
+            self.entity_map.insert(rider, Entity::Player(p));
+            return;
+        }
         match self.entity_map.remove(&rider) {
-            Some(Entity::Player(mut p)) => {
-                self.player_take_fall_damage(&mut p, distance);
-                self.entity_map.insert(rider, Entity::Player(p));
-            }
+            Some(Entity::Player(_)) => unreachable!("handled above"),
             Some(Entity::PathMob(mut m)) => {
                 if m.living.fall_damage {
                     self.living_take_fall_damage(&mut m.base, &mut m.living, distance);

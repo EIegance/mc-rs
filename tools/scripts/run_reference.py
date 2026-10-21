@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 RUN = s.ROOT / "run"
@@ -82,7 +83,8 @@ def run_client(args):
         host, _, port = args.server.partition(":")
         cmd += ["--server", host, "--port", port or "25565"]
     print("$", " ".join(cmd), flush=True)
-    return subprocess.call(cmd, cwd=game_dir)
+    # the original client's window opens in the background: no focus, no cursor grab (D216 / bgproc.py)
+    return bgproc.call_background(cmd, cwd=game_dir)
 
 
 def main():

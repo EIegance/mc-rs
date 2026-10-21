@@ -1,13 +1,27 @@
 //! A world directory on disk: Anvil region files (`region/r.X.Z.mca`, through [`crate::region::RegionFile`]) and
 //! `level.dat`. Chunks are read when the world loads one it does not have and written when it unloads or saves one;
 //! region files are kept in memory and written back by [`RegionStorage::flush`].
+//!
+//! Two modes (`RegionStorage::set_async_io`):
+//! - **inline** (the default of `RegionStorage::new`): a write compresses the chunk and puts it into the region file in
+//!   memory on the calling thread; `flush` writes the changed files.
+//! - **queued** (the servers): the vanilla mechanism of `AnvilChunkStorage`. The chunk's NBT is built on the tick thread (at
+//!   the moment vanilla builds it: the state is captured there) and `write_owned` queues the tree (`chunkSaveQueue` /
+//!   `queuedChunks`: a chunk queued twice keeps its place in the queue and gets the newer data); one "File IO Thread"
+//!   takes them in order, encodes them (`NbtIo.write`), compresses them and puts them into the region file, and drops
+//!   the tree. `read` looks into the queue first (`loadChunk`), so a chunk
+//!   saved and loaded again before it was written comes back from the queue. `flush` (`ChunkIo.waitUntilFinished` +
+//!   `RegionIo.flush`) waits until the queue is empty and the changed region files are on disk; `flush_async` only asks
+//!   the IO thread to write them once the queue is empty (the 900-tick autosave).
 
 use super::*;
 use crate::nbt::{Nbt, NbtList};
 use crate::pending_ticks::OrderedTick;
 use crate::region::{MemFile, RegionFile};
 use mc_jvm::JString;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// The pending ticks each chunk's save writes, by chunk position, in the ordered set's order ([`World::tick_index`]).
 pub(super) type TickIndex = crate::pos_hash::ChunkMap<Vec<crate::chunk::TickEntry>>;
@@ -18,39 +32,52 @@ const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
 /// `RegionIo.getRegionFile`: with this many files open, all are closed.
 const MAX_OPEN_REGIONS: usize = 256;
 
-/// The region files of one dimension's directory.
-pub struct RegionStorage {
-    pub dir: PathBuf,
-    regions: crate::pos_hash::ChunkMap<RegionFile<MemFile>>,
-    dirty: crate::pos_hash::PosSet<(i32, i32)>,
-    /// The performance layer's read-ahead and write-behind compression (made on the first write or read-ahead when
-    /// the layer is on).
-    #[cfg(feature = "perf-layer")]
-    io: Option<crate::perf::region_io::RegionIo>,
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn now_secs() -> i32 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i32).unwrap_or(0)
 }
 
-impl RegionStorage {
-    pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self {
-            dir: dir.into(),
-            regions: Default::default(),
-            dirty: Default::default(),
-            #[cfg(feature = "perf-layer")]
-            io: None,
-        }
+/// What `MC_REGION_IO` asks for: `async` / `sync` (anything else: no preference).
+fn io_mode_from_env() -> Option<bool> {
+    match std::env::var("MC_REGION_IO").ok().as_deref() {
+        Some("async") => Some(true),
+        Some("sync") => Some(false),
+        _ => None,
     }
+}
 
-    /// Slice M1: the region files held in memory and their bytes (the leak hunt's counters).
-    pub fn mem_stats(&self) -> (usize, usize) {
-        (self.regions.len(), self.regions.values().map(|r| r.file().data.len()).sum())
-    }
+/// The region files held in memory (the `RegionFileCache`): behind a mutex because the IO thread writes into them while
+/// the tick thread reads from them (vanilla's `RegionFile` methods are `synchronized` for the same reason).
+struct Core {
+    dir: PathBuf,
+    regions: crate::pos_hash::ChunkMap<RegionFile<MemFile>>,
+    /// The regions whose memory differs from the disk, with the generation of their last change (a flush that wrote an
+    /// older state leaves the region changed).
+    dirty: crate::pos_hash::PosMap<(i32, i32), u64>,
+    generation: u64,
+    /// Writes applied per region (a read-ahead of an older state is not used).
+    epochs: crate::pos_hash::PosMap<(i32, i32), u64>,
+    /// Held while a region file is written to disk (and by a close that writes changed regions): a region leaves memory
+    /// only after the write of its file ended, so a reopen reads the newest file.
+    disk: Arc<Mutex<()>>,
+}
 
+impl Core {
     fn path(&self, rx: i32, rz: i32) -> PathBuf {
         self.dir.join("region").join(format!("r.{rx}.{rz}.mca"))
+    }
+
+    fn mark_dirty(&mut self, key: (i32, i32)) {
+        self.generation += 1;
+        self.dirty.insert(key, self.generation);
+    }
+
+    #[cfg(feature = "perf-layer")]
+    fn epoch(&self, key: (i32, i32)) -> u64 {
+        self.epochs.get(&key).copied().unwrap_or(0)
     }
 
     /// The region file of chunk (cx, cz), opened (from disk, in memory) on first use; `None` when the file is damaged the way
@@ -98,8 +125,11 @@ impl RegionStorage {
     /// when that fails); reopening one reads the file just written, the same bytes the original's `RandomAccessFile` holds.
     fn close_all_regions(&mut self) {
         let _ = std::fs::create_dir_all(self.dir.join("region"));
+        // (the IO thread may be writing a region file: its write ends before any region is dropped)
+        let disk = self.disk.clone();
+        let _disk = lock(&disk);
         // (a key that is changed but not open - its write is just being made or queued - stays changed)
-        for key in self.dirty.iter().copied().filter(|k| self.regions.contains_key(k)).collect::<Vec<_>>() {
+        for key in self.dirty.keys().copied().filter(|k| self.regions.contains_key(k)).collect::<Vec<_>>() {
             match self.write_region(key) {
                 Ok(()) => {
                     self.dirty.remove(&key);
@@ -108,35 +138,319 @@ impl RegionStorage {
             }
         }
         let dirty = &self.dirty;
-        self.regions.retain(|k, _| dirty.contains(k));
+        self.regions.retain(|k, _| dirty.contains_key(k));
     }
 
     /// Writes one region file: to `<file>.tmp` first, then renamed over the original, so a crash or a full disk in the middle of
     /// the write leaves the old file whole (the bytes are the same as a direct write).
     fn write_region(&self, key: (i32, i32)) -> std::io::Result<()> {
-        use std::io::Write;
         let Some(r) = self.regions.get(&key) else { return Ok(()) };
-        let path = self.path(key.0, key.1);
-        let mut tmp_name = path.file_name().expect("a region file name").to_os_string();
-        tmp_name.push(".tmp");
-        let tmp = path.with_file_name(tmp_name);
-        let result = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&r.file().data)?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, &path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        write_file_atomically(&self.path(key.0, key.1), &r.file().data)
+    }
+
+    /// Puts a compressed chunk into its region file (`RegionFile.write`), marking the region changed. Returns the sectors
+    /// the chunk had and has, or `None` when the region file is damaged (the chunk is not saved).
+    fn apply_write(&mut self, cx: i32, cz: i32, compressed: &[u8]) -> Option<((i32, i32), (i32, i32))> {
+        let key = (cx >> 5, cz >> 5);
+        // (the region may have been closed since the write was queued: it is written again)
+        self.mark_dirty(key);
+        let Some(r) = self.region(cx, cz) else {
+            eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged");
+            return None;
+        };
+        let old = r.location(cx & 31, cz & 31).unwrap_or(0);
+        r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
+        let new = r.location(cx & 31, cz & 31).unwrap_or(0);
+        *self.epochs.entry(key).or_insert(0) += 1;
+        Some(((old >> 8, old & 0xFF), (new >> 8, new & 0xFF)))
+    }
+}
+
+fn write_file_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp_name = path.file_name().expect("a region file name").to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Writes the changed region files to disk, one at a time (each through a temporary file, see [`write_file_atomically`]; the
+/// memory of a region is copied under the lock, the file is written without it). Every file is tried; the ones that failed
+/// stay changed, and the first error is returned.
+fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
+    let (dir, disk, keys) = {
+        let core = lock(&shared.core);
+        (core.dir.clone(), core.disk.clone(), core.dirty.keys().copied().collect::<Vec<_>>())
+    };
+    if keys.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir.join("region"))?;
+    let mut first_error = None;
+    for key in keys {
+        let mut core = lock(&shared.core);
+        let Some(&generation) = core.dirty.get(&key) else { continue };
+        let Some(r) = core.regions.get(&key) else {
+            // changed but not open (its write was dropped: the region file is damaged): nothing to write
+            core.dirty.remove(&key);
+            continue;
+        };
+        let data = r.file().data.clone();
+        let path = core.path(key.0, key.1);
+        let held = lock(&disk);
+        drop(core);
+        let result = write_file_atomically(&path, &data);
+        drop(held);
+        match result {
+            Ok(()) => {
+                let mut core = lock(&shared.core);
+                if core.dirty.get(&key) == Some(&generation) {
+                    core.dirty.remove(&key);
+                }
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
         }
-        result
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+type QueuedChunk = Arc<Mutex<NbtCompound>>;
+
+/// `AnvilChunkStorage.chunkSaveQueue` + `queuedChunks`, and the IO thread's requests.
+#[derive(Default)]
+struct IoQueue {
+    /// The queued chunks, oldest first (each once).
+    order: VecDeque<(i32, i32)>,
+    /// The NBT of each queued chunk (behind a mutex: a list's tag type is a `Cell`, and the tick thread may read the tree while
+    /// the IO thread encodes it). A chunk leaves the map after its data is in the region file.
+    pending: HashMap<(i32, i32), QueuedChunk>,
+    flush_requested: u64,
+    flush_done: u64,
+    flush_error: Option<(std::io::ErrorKind, String)>,
+    /// The IO thread died of a panic (a region file that cannot be read, ...): the tick thread panics with this.
+    failed: Option<String>,
+    shutdown: bool,
+    /// Tests: the IO thread takes no job while this is set.
+    #[cfg(test)]
+    paused: bool,
+}
+
+struct Shared {
+    core: Mutex<Core>,
+    queue: Mutex<IoQueue>,
+    /// The IO thread waits here for chunks, a flush request or the end.
+    wake: Condvar,
+    /// The tick thread waits here for the queue to drain.
+    idle: Condvar,
+}
+
+/// The "File IO Thread" (`ChunkIo.run`, without its 10 ms pause between chunks): takes the oldest queued chunk, compresses it
+/// without any lock, puts it into its region file, and drops it from the queue unless it was queued again meanwhile; with an
+/// empty queue it writes the changed region files when asked to.
+fn io_thread(shared: Arc<Shared>) {
+    enum Job {
+        Write((i32, i32), QueuedChunk),
+        Flush(u64),
+    }
+    let body = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
+        let job = {
+            let mut q = lock(&shared.queue);
+            loop {
+                if q.shutdown {
+                    return;
+                }
+                #[cfg(test)]
+                if q.paused {
+                    q = shared.wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                }
+                if let Some(&key) = q.order.front() {
+                    break Job::Write(key, q.pending[&key].clone());
+                }
+                if q.flush_requested > q.flush_done {
+                    break Job::Flush(q.flush_requested);
+                }
+                q = shared.wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        match job {
+            Job::Write(key, data) => {
+                let encoded = crate::nbt::write_ref(&JString::new(), &lock(&data)).expect("chunk NBT encodes");
+                let compressed = crate::compression::zlib_compress(&encoded);
+                drop(encoded);
+                lock(&shared.core).apply_write(key.0, key.1, &compressed);
+                let mut q = lock(&shared.queue);
+                // (the tree is dropped here, off the tick thread, unless the chunk was queued again)
+                let done = if q.pending.get(&key).is_some_and(|now| Arc::ptr_eq(now, &data)) {
+                    q.order.pop_front();
+                    q.pending.remove(&key)
+                } else {
+                    None
+                };
+                if q.pending.is_empty() {
+                    shared.idle.notify_all();
+                }
+                drop(q);
+                drop(done);
+                drop(data);
+            }
+            Job::Flush(n) => {
+                let result = flush_dirty(&shared);
+                if let Err(e) = &result {
+                    eprintln!("Saving the region files failed: {e}");
+                }
+                let mut q = lock(&shared.queue);
+                q.flush_done = n;
+                q.flush_error = result.err().map(|e| (e.kind(), e.to_string()));
+                shared.idle.notify_all();
+            }
+        }
+    }));
+    if let Err(p) = body {
+        let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into());
+        lock(&shared.queue).failed = Some(msg);
+        shared.idle.notify_all();
+    }
+}
+
+/// The region files of one dimension's directory.
+pub struct RegionStorage {
+    pub dir: PathBuf,
+    shared: Arc<Shared>,
+    /// Queued mode (see the module docs).
+    async_io: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// The performance layer's read-ahead and write-behind compression (made on the first write or read-ahead when
+    /// the layer is on). Queued mode uses its read-ahead only.
+    #[cfg(feature = "perf-layer")]
+    io: Option<crate::perf::region_io::RegionIo>,
+    /// Queued mode: the region's write count when a read-ahead was made.
+    #[cfg(feature = "perf-layer")]
+    read_epochs: crate::pos_hash::ChunkMap<u64>,
+}
+
+impl RegionStorage {
+    /// Inline mode, unless `MC_REGION_IO=async`.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        let core = Core {
+            dir: dir.clone(),
+            regions: Default::default(),
+            dirty: Default::default(),
+            generation: 0,
+            epochs: Default::default(),
+            disk: Arc::new(Mutex::new(())),
+        };
+        let shared = Arc::new(Shared { core: Mutex::new(core), queue: Mutex::new(IoQueue::default()), wake: Condvar::new(), idle: Condvar::new() });
+        Self {
+            dir,
+            shared,
+            async_io: io_mode_from_env() == Some(true),
+            thread: None,
+            #[cfg(feature = "perf-layer")]
+            io: None,
+            #[cfg(feature = "perf-layer")]
+            read_epochs: Default::default(),
+        }
+    }
+
+    /// A server's storage: queued mode, unless `MC_REGION_IO=sync`.
+    pub fn new_server(dir: impl Into<PathBuf>) -> Self {
+        let mut s = Self::new(dir);
+        s.set_async_io(io_mode_from_env() != Some(false));
+        s
+    }
+
+    /// Switches the mode; going back to inline waits for the queue first.
+    pub fn set_async_io(&mut self, on: bool) {
+        if !on && self.async_io {
+            let _ = self.flush();
+            self.stop_thread();
+        }
+        self.async_io = on;
+    }
+
+    pub fn is_async_io(&self) -> bool {
+        self.async_io
+    }
+
+    fn stop_thread(&mut self) {
+        if let Some(t) = self.thread.take() {
+            lock(&self.shared.queue).shutdown = true;
+            self.shared.wake.notify_all();
+            let _ = t.join();
+            lock(&self.shared.queue).shutdown = false;
+        }
+    }
+
+    fn ensure_thread(&mut self) {
+        if self.thread.is_none() {
+            let shared = self.shared.clone();
+            self.thread = Some(std::thread::Builder::new().name("File IO Thread".into()).spawn(move || io_thread(shared)).expect("the File IO Thread starts"));
+        }
+    }
+
+    /// A panic of the IO thread (an unreadable region file, a chunk the region cannot take) stops the tick thread, as the
+    /// same failure does in inline mode.
+    fn check_io(&self) {
+        if let Some(msg) = lock(&self.shared.queue).failed.clone() {
+            panic!("the File IO Thread failed: {msg}");
+        }
+    }
+
+    /// The queued NBT of the chunk, if it is waiting to be written (`loadChunk`'s look into `chunkSaveQueue`).
+    fn queued(&self, cx: i32, cz: i32) -> Option<QueuedChunk> {
+        lock(&self.shared.queue).pending.get(&(cx, cz)).cloned()
+    }
+
+    /// Chunks waiting for the IO thread.
+    pub fn queued_chunks(&self) -> usize {
+        lock(&self.shared.queue).pending.len()
+    }
+
+    /// Slice M1: the region files held in memory and their bytes (the leak hunt's counters).
+    pub fn mem_stats(&self) -> (usize, usize) {
+        let core = lock(&self.shared.core);
+        (core.regions.len(), core.regions.values().map(|r| r.file().data.len()).sum())
     }
 
     /// The chunk's root compound (`{Level: ...}`), if the region file has it.
     pub fn read(&mut self, cx: i32, cz: i32) -> Option<NbtCompound> {
+        if self.async_io {
+            self.check_io();
+            // `AnvilChunkStorage.loadChunk`: a chunk still in the save queue is read from there
+            if let Some(tree) = self.queued(cx, cz) {
+                // (what a read of the written file gives: the tree through its bytes)
+                let bytes = crate::nbt::write_ref(&JString::new(), &lock(&tree)).expect("chunk NBT encodes");
+                return crate::nbt::read(&bytes).ok().map(|n| n.compound);
+            }
+            #[cfg(feature = "perf-layer")]
+            if let Some(epoch) = self.read_epochs.remove(&(cx, cz)) {
+                let key = (cx >> 5, cz >> 5);
+                // (used only while no write reached the region since: else the bytes may have changed)
+                if lock(&self.shared.core).epoch(key) == epoch {
+                    if let Some(r) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
+                        return r;
+                    }
+                } else if let Some(io) = self.io.as_mut() {
+                    io.invalidate(cx, cz, key, &[]);
+                }
+            }
+        }
         #[cfg(feature = "perf-layer")]
-        {
+        if !self.async_io {
             // every queued write of the region first (a read sees the writes before it); then a read-ahead of the
             // bytes as they are now, if one was made
             self.apply_pending(Some((cx >> 5, cz >> 5)));
@@ -144,20 +458,54 @@ impl RegionStorage {
                 return r;
             }
         }
-        let r = self.region(cx, cz)?;
+        let mut core = lock(&self.shared.core);
+        let r = core.region(cx, cz)?;
         let s = r.chunk_stream(cx & 31, cz & 31)?;
         s.read_nbt().ok().map(|n| n.compound)
     }
 
-    /// Whether the region file has the chunk (opens the region in memory, as a read would; nothing is written).
+    /// Whether the region file has the chunk (opens the region in memory, as a read would; nothing is written) or it is queued.
     pub fn has_chunk(&mut self, cx: i32, cz: i32) -> bool {
-        self.region(cx, cz).is_some_and(|r| r.has_chunk(cx & 31, cz & 31).unwrap_or(false))
+        if self.async_io && self.queued(cx, cz).is_some() {
+            return true;
+        }
+        lock(&self.shared.core).region(cx, cz).is_some_and(|r| r.has_chunk(cx & 31, cz & 31).unwrap_or(false))
     }
 
-    /// Writes the chunk's root compound.
+    /// [`RegionStorage::write_owned`] for a compound the caller keeps (copied in queued mode).
     pub fn write(&mut self, cx: i32, cz: i32, root: &NbtCompound) {
+        if self.async_io {
+            self.write_owned(cx, cz, root.clone());
+        } else {
+            self.write_inline(cx, cz, root);
+        }
+    }
+
+    /// Writes the chunk's root compound: handed to the IO thread (queued mode: `AnvilChunkStorage.saveChunk`'s
+    /// `queueChunkSave`; the thread encodes, compresses and drops it) or (inline) encoded, compressed and put into the region
+    /// file here.
+    pub fn write_owned(&mut self, cx: i32, cz: i32, root: NbtCompound) {
+        if !self.async_io {
+            self.write_inline(cx, cz, &root);
+            return;
+        }
+        self.check_io();
+        self.ensure_thread();
+        let mut q = lock(&self.shared.queue);
+        // a chunk queued again keeps its place and gets the newer data
+        let replaced = q.pending.insert((cx, cz), Arc::new(Mutex::new(root)));
+        if replaced.is_none() {
+            q.order.push_back((cx, cz));
+        }
+        drop(q);
+        // (the tree it replaced is dropped here, as vanilla's list entry would be collected)
+        drop(replaced);
+        self.shared.wake.notify_one();
+    }
+
+    fn write_inline(&mut self, cx: i32, cz: i32, root: &NbtCompound) {
         let bytes = crate::nbt::write_ref(&JString::new(), root).expect("chunk NBT encodes");
-        self.dirty.insert((cx >> 5, cz >> 5));
+        lock(&self.shared.core).mark_dirty((cx >> 5, cz >> 5));
         #[cfg(feature = "perf-layer")]
         if let Some(io) = self.layer_io() {
             // compressed by a worker; written in order (as soon as it is ready, at the latest before the region is
@@ -168,7 +516,7 @@ impl RegionStorage {
             }
             return;
         }
-        match self.region(cx, cz) {
+        match lock(&self.shared.core).region(cx, cz) {
             Some(r) => r.write_chunk_nbt(cx & 31, cz & 31, &bytes).expect("the region file takes the chunk"),
             None => eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged"),
         }
@@ -197,17 +545,9 @@ impl RegionStorage {
     #[cfg(feature = "perf-layer")]
     fn apply_write(&mut self, cx: i32, cz: i32, compressed: &[u8]) {
         let key = (cx >> 5, cz >> 5);
-        // (the region may have been closed since the write was queued: it is written again)
-        self.dirty.insert(key);
-        let Some(r) = self.region(cx, cz) else {
-            eprintln!("the chunk {cx},{cz} is not saved: its region file is damaged");
-            return;
-        };
-        let old = r.location(cx & 31, cz & 31).unwrap_or(0);
-        r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
-        let new = r.location(cx & 31, cz & 31).unwrap_or(0);
+        let Some((old, new)) = lock(&self.shared.core).apply_write(cx, cz, compressed) else { return };
         if let Some(io) = self.io.as_mut() {
-            io.invalidate(cx, cz, key, &[(old >> 8, old & 0xFF), (new >> 8, new & 0xFF)]);
+            io.invalidate(cx, cz, key, &[old, new]);
         }
     }
 
@@ -234,15 +574,30 @@ impl RegionStorage {
         if self.layer_io().is_none_or(|io| io.has_read_ahead(cx, cz)) {
             return;
         }
-        self.apply_pending(Some((cx >> 5, cz >> 5)));
-        let Some(r) = self.region(cx, cz) else { return };
-        let loc = r.location(cx & 31, cz & 31).unwrap_or(0);
-        if loc == 0 {
-            return;
+        if self.async_io {
+            // (a queued chunk is read from the queue)
+            if self.queued(cx, cz).is_some() {
+                return;
+            }
+        } else {
+            self.apply_pending(Some((cx >> 5, cz >> 5)));
         }
-        let Some(stream) = r.chunk_stream(cx & 31, cz & 31) else { return };
-        let span = crate::perf::region_io::Span { region: (cx >> 5, cz >> 5), start: loc >> 8, count: loc & 0xFF };
-        self.io.as_mut().unwrap().read_ahead(cx, cz, span, stream);
+        let key = (cx >> 5, cz >> 5);
+        let (loc, stream, epoch) = {
+            let mut core = lock(&self.shared.core);
+            let epoch = core.epoch(key);
+            let Some(r) = core.region(cx, cz) else { return };
+            let loc = r.location(cx & 31, cz & 31).unwrap_or(0);
+            if loc == 0 {
+                return;
+            }
+            let Some(stream) = r.chunk_stream(cx & 31, cz & 31) else { return };
+            (loc, stream, epoch)
+        };
+        let span = crate::perf::region_io::Span { region: key, start: loc >> 8, count: loc & 0xFF };
+        if self.io.as_mut().unwrap().read_ahead(cx, cz, span, stream) && self.async_io {
+            self.read_epochs.insert((cx, cz), epoch);
+        }
     }
 
     /// The layer's counters: (reads, writes).
@@ -251,27 +606,65 @@ impl RegionStorage {
         self.io.as_ref().map(|io| io.stats())
     }
 
-    /// Writes the changed region files to disk (each through a temporary file, see `write_region`). Every file is tried; the
-    /// ones that failed stay changed, and the first error is returned.
+    /// Queued mode: asks the IO thread to write the changed region files once the queue is empty (returns at once).
+    pub fn flush_async(&mut self) {
+        if !self.async_io {
+            let _ = self.flush();
+            return;
+        }
+        self.check_io();
+        self.ensure_thread();
+        lock(&self.shared.queue).flush_requested += 1;
+        self.shared.wake.notify_one();
+    }
+
+    /// `ChunkIo.waitUntilFinished`: waits until every queued chunk is in its region file and every asked flush is done.
+    pub fn wait_for_finish(&self) {
+        let mut q = lock(&self.shared.queue);
+        while !(q.pending.is_empty() && q.flush_done >= q.flush_requested) && q.failed.is_none() {
+            q = self.shared.idle.wait(q).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(q);
+        self.check_io();
+    }
+
+    /// Writes the changed region files to disk (each through a temporary file, see `write_file_atomically`), after the queue
+    /// has been written (`waitUntilFinished` + `RegionIo.flush`). Every file is tried; the ones that failed stay changed, and
+    /// the first error is returned.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        if self.async_io && self.thread.is_some() {
+            self.flush_async();
+            self.wait_for_finish();
+            return match lock(&self.shared.queue).flush_error.take() {
+                Some((kind, msg)) => Err(std::io::Error::new(kind, msg)),
+                None => Ok(()),
+            };
+        }
         #[cfg(feature = "perf-layer")]
         self.apply_pending(None);
-        if self.dirty.is_empty() {
-            return Ok(());
-        }
-        std::fs::create_dir_all(self.dir.join("region"))?;
-        let mut first_error = None;
-        for key in self.dirty.iter().copied().collect::<Vec<_>>() {
-            match self.write_region(key) {
-                Ok(()) => {
-                    self.dirty.remove(&key);
-                }
-                Err(e) => {
-                    first_error.get_or_insert(e);
-                }
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+        flush_dirty(&self.shared)
+    }
+
+    #[cfg(test)]
+    fn close_all_regions(&mut self) {
+        lock(&self.shared.core).close_all_regions();
+    }
+
+    #[cfg(test)]
+    fn region_bytes(&self, key: (i32, i32)) -> Option<Vec<u8>> {
+        lock(&self.shared.core).regions.get(&key).map(|r| r.file().data.clone())
+    }
+
+    #[cfg(test)]
+    fn held_regions(&self) -> usize {
+        lock(&self.shared.core).regions.len()
+    }
+}
+
+impl Drop for RegionStorage {
+    /// The IO thread ends (what is still queued is dropped, as the memory of an inline storage is).
+    fn drop(&mut self) {
+        self.stop_thread();
     }
 }
 
@@ -380,8 +773,8 @@ impl World {
         let mut out = Vec::new();
         if let Some(s) = self.entity_sections.get(&(cx, cz)) {
             for list in s.iter() {
-                for id in list {
-                    if let Some(e) = self.entity_map.get(id) {
+                for en in list {
+                    if let Some(e) = self.entity_map.get(&en.id) {
                         if !e.base().removed {
                             if let Some(n) = crate::entity_nbt::write_entity_for_chunk(self, e) {
                                 out.push(n);
@@ -401,11 +794,36 @@ impl World {
         self.chunk_root_indexed(cx, cz, &ents, None)
     }
 
-    /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk.
+    /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk. With the
+    /// queued storage (the servers) this waits for the IO thread (`ChunkIo.waitUntilFinished`, `RegionIo.flush`).
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
+        if !self.queue_all_chunks() {
+            return Ok(());
+        }
+        self.storage.as_mut().unwrap().flush()
+    }
+
+    /// The 900-tick autosave: the same chunk saves as [`World::save_all_chunks`] (every NBT is built and encoded here, now), but
+    /// with the queued storage the IO thread writes them and the region files after this returns, as vanilla's does.
+    pub fn autosave_chunks(&mut self) {
+        if !self.queue_all_chunks() {
+            return;
+        }
+        self.storage.as_mut().unwrap().flush_async();
+    }
+
+    /// `ChunkIo.waitUntilFinished` for this world's storage: every queued chunk is in its region file.
+    pub fn wait_chunk_io(&self) {
+        if let Some(s) = self.storage.as_ref() {
+            s.wait_for_finish();
+        }
+    }
+
+    /// Hands every loaded chunk to the storage (false: there is none).
+    fn queue_all_chunks(&mut self) -> bool {
         self.touch_saved_tags();
         if self.storage.is_none() {
-            return Ok(());
+            return false;
         }
         let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         keys.sort();
@@ -416,10 +834,10 @@ impl World {
         for (cx, cz) in keys {
             let ents = self.chunk_entities_nbt(cx, cz);
             let root = self.chunk_root_indexed(cx, cz, &ents, index.as_ref());
-            self.storage.as_mut().unwrap().write(cx, cz, &root);
+            self.storage.as_mut().unwrap().write_owned(cx, cz, root);
         }
         debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while saving");
-        self.storage.as_mut().unwrap().flush()
+        true
     }
 
     /// level.dat for the running world (`WorldData.writeNbt`, no player data): the new-world fields with the world's
@@ -834,7 +1252,7 @@ mod region_safety {
         s.flush().unwrap();
         let file = dir.join("region").join("r.0.0.mca");
         let first = std::fs::read(&file).unwrap();
-        assert_eq!(first, s.regions[&(0, 0)].file().data, "the file is the region's bytes");
+        assert_eq!(first, s.region_bytes((0, 0)).unwrap(), "the file is the region's bytes");
         assert!(!dir.join("region").join("r.0.0.mca.tmp").exists(), "no temporary file is left");
         // the temporary name is taken by a directory: the write fails, the real file is not touched, the region stays changed
         std::fs::create_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
@@ -881,12 +1299,12 @@ mod region_safety {
         // 300 regions, written but not flushed: the 257th open file closes them all (writing the changed ones)
         for i in 0..300 {
             s.write(i * 32, 0, &root(i * 32, 0));
-            assert!(s.regions.len() <= MAX_OPEN_REGIONS, "{} regions held", s.regions.len());
+            assert!(s.held_regions() <= MAX_OPEN_REGIONS, "{} regions held", s.held_regions());
         }
         for i in 0..300 {
             let r = s.read(i * 32, 0).unwrap_or_else(|| panic!("region {i} lost its chunk"));
             assert_eq!(xpos(&r), i * 32);
-            assert!(s.regions.len() <= MAX_OPEN_REGIONS);
+            assert!(s.held_regions() <= MAX_OPEN_REGIONS);
         }
         s.flush().unwrap();
         let files = std::fs::read_dir(dir.join("region")).unwrap().count();
@@ -917,6 +1335,185 @@ mod region_safety {
         assert_eq!(ra.len(), rb.len());
         assert_eq!(ra[..4096], rb[..4096]);
         assert_eq!(ra[8192..], rb[8192..]);
+    }
+}
+
+#[cfg(test)]
+mod queued_io {
+    //! The queued mode (`AnvilChunkStorage`'s save queue and the File IO Thread): a chunk saved and read again before it is
+    //! written comes back from the queue, the files written are the inline ones, the failures of the thread reach the tick thread.
+    use super::*;
+    use crate::chunk::Chunk;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mc-qio-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn root(cx: i32, cz: i32, time: i64) -> NbtCompound {
+        let level = Chunk::empty(cx, cz).write_nbt(time, true, &[]);
+        let mut root = NbtCompound::new();
+        root.put("Level", Nbt::Compound(level));
+        root
+    }
+
+    fn last_update(root: &NbtCompound) -> i64 {
+        match root.get_compound("Level").and_then(|l| l.get("LastUpdate")) {
+            Some(Nbt::Long(v)) => *v,
+            other => panic!("LastUpdate: {other:?}"),
+        }
+    }
+
+    fn pause(s: &RegionStorage, on: bool) {
+        lock(&s.shared.queue).paused = on;
+        s.shared.wake.notify_all();
+    }
+
+    fn queued() -> RegionStorage {
+        let mut s = RegionStorage::new(scratch("unused"));
+        s.set_async_io(true);
+        s
+    }
+
+    #[test]
+    fn a_chunk_saved_and_read_again_before_it_is_written_comes_back_from_the_queue() {
+        let dir = scratch("pending");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        // one write goes through so the thread exists; then it is parked
+        s.write(9, 9, &root(9, 9, 1));
+        s.wait_for_finish();
+        pause(&s, true);
+        s.write(1, 2, &root(1, 2, 100));
+        assert_eq!(s.queued_chunks(), 1);
+        assert!(s.has_chunk(1, 2), "a queued chunk exists");
+        assert_eq!(last_update(&s.read(1, 2).expect("the queued data")), 100);
+        // saved again while it waits: the newer data, the same place in the queue
+        s.write(3, 3, &root(3, 3, 5));
+        s.write(1, 2, &root(1, 2, 200));
+        assert_eq!(s.queued_chunks(), 2);
+        assert_eq!(last_update(&s.read(1, 2).unwrap()), 200);
+        assert_eq!(lock(&s.shared.queue).order.iter().copied().collect::<Vec<_>>(), vec![(1, 2), (3, 3)]);
+        // nothing of it is in the region file yet
+        assert!(lock(&s.shared.core).region(1, 2).is_some_and(|r| !r.has_chunk(1, 2).unwrap()));
+        pause(&s, false);
+        s.flush().unwrap();
+        assert_eq!(s.queued_chunks(), 0);
+        assert_eq!(last_update(&s.read(1, 2).unwrap()), 200);
+        // and it is on disk
+        let mut again = RegionStorage::new(&dir);
+        assert_eq!(last_update(&again.read(1, 2).unwrap()), 200);
+        assert_eq!(last_update(&again.read(3, 3).unwrap()), 5);
+        assert_eq!(last_update(&again.read(9, 9).unwrap()), 1);
+    }
+
+    #[test]
+    fn the_queued_files_are_the_inline_ones() {
+        // (a chunk queued twice before the thread took it is written once - vanilla's `queuedChunks` - so a chunk written
+        // again comes after a flush)
+        let first = [(0, 0, 1), (1, 0, 2), (0, 1, 3), (31, 31, 4), (2, 2, 6), (40, 3, 7), (70, 70, 9)];
+        let second = [(1, 0, 5), (0, 0, 8), (31, 31, 9), (3, 3, 3)];
+        let run = |name: &str, queued: bool| {
+            let dir = scratch(name);
+            let mut s = RegionStorage::new(&dir);
+            s.set_async_io(queued);
+            for writes in [&first[..], &second[..]] {
+                for &(cx, cz, t) in writes {
+                    s.write(cx, cz, &root(cx, cz, t));
+                }
+                s.flush().unwrap();
+            }
+            drop(s);
+            let mut files = Vec::new();
+            for (rx, rz) in [(0, 0), (1, 0), (2, 2)] {
+                files.push(std::fs::read(dir.join("region").join(format!("r.{rx}.{rz}.mca"))).unwrap());
+            }
+            files
+        };
+        let (a, b) = (run("inline", false), run("queued", true));
+        for (fa, fb) in a.iter().zip(&b) {
+            // (the save times come from the clock: the sector table and the sectors are compared)
+            assert_eq!(fa.len(), fb.len());
+            assert!(fa[..4096] == fb[..4096], "the sector tables differ");
+            assert!(fa[8192..] == fb[8192..], "the sectors differ");
+        }
+    }
+
+    #[test]
+    fn a_flush_error_of_the_thread_reaches_the_caller_and_the_region_stays_changed() {
+        let dir = scratch("flusherr");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        s.write(1, 2, &root(1, 2, 1));
+        s.flush().unwrap();
+        let file = dir.join("region").join("r.0.0.mca");
+        let first = std::fs::read(&file).unwrap();
+        std::fs::create_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
+        s.write(5, 6, &root(5, 6, 2));
+        assert!(s.flush().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        std::fs::remove_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
+        s.flush().unwrap();
+        assert_ne!(std::fs::read(&file).unwrap(), first);
+    }
+
+    #[test]
+    #[should_panic(expected = "File IO Thread failed")]
+    fn an_unreadable_region_file_stops_the_tick_thread_through_the_io_thread() {
+        let dir = scratch("unreadable");
+        std::fs::create_dir_all(dir.join("region").join("r.0.0.mca")).unwrap();
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        s.write(0, 0, &root(0, 0, 1));
+        let _ = s.flush();
+    }
+
+    #[test]
+    fn at_most_256_regions_are_held_with_the_thread_writing() {
+        let dir = scratch("evict");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        for i in 0..300 {
+            s.write(i * 32, 0, &root(i * 32, 0, i as i64));
+            assert!(s.held_regions() <= MAX_OPEN_REGIONS);
+        }
+        for i in 0..300 {
+            let r = s.read(i * 32, 0).unwrap_or_else(|| panic!("region {i} lost its chunk"));
+            assert_eq!(last_update(&r), i as i64);
+            assert!(s.held_regions() <= MAX_OPEN_REGIONS);
+        }
+        s.flush().unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("region")).unwrap().count(), 300, "one file per region, no temporary files");
+        let mut again = RegionStorage::new(&dir);
+        for i in 0..300 {
+            assert_eq!(last_update(&again.read(i * 32, 0).unwrap()), i as i64);
+        }
+    }
+
+    #[test]
+    fn an_async_flush_writes_the_files_after_the_queue_without_the_caller_waiting() {
+        let dir = scratch("autosave");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        pause(&s, true);
+        s.write(1, 2, &root(1, 2, 7));
+        s.flush_async();
+        // parked thread: the caller was not held up, and nothing is on disk
+        assert!(!dir.join("region").exists());
+        pause(&s, false);
+        s.wait_for_finish();
+        assert!(dir.join("region").join("r.0.0.mca").exists());
+        let mut again = RegionStorage::new(&dir);
+        assert_eq!(last_update(&again.read(1, 2).unwrap()), 7);
+    }
+
+    #[test]
+    fn dropping_a_storage_with_a_parked_thread_ends_the_thread() {
+        let mut s = queued();
+        pause(&s, true);
+        s.write(1, 2, &root(1, 2, 7));
+        drop(s);
     }
 }
 

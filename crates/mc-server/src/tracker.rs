@@ -1222,6 +1222,11 @@ impl Net {
         if nid == player {
             return;
         }
+        // (a viewer that left - a dead player's body still in the world and moving, found by the PT1 soak - has a closed handler: the
+        // original's `updatePlayer` on it changes nothing anybody sees)
+        if !self.players.iter().any(|p| p.network_id == player) {
+            return;
+        }
         let (range, lx, lz, eid) = {
             let t = self.tracked_mut(nid);
             (t.range, t.last_x, t.last_z, t.eid)

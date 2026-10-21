@@ -11,3 +11,6 @@ To start a new milestone, edit `VERSION` by hand to `0.N+1.0`.
 | 0.6.1 | 2026-10-19 | 01a19453 | personal | - |
 | 0.6.2 | 2026-10-19 | ef6ccf81 | personal | Vulkan renderer (native terrain/particles/entities, GPU culling), fog presets + curve, render distance to 32, smooth frame limiter + FPS slider, detail toggles, relight option, bed + menu-sound fixes |
 | 0.6.3 | 2026-10-19 | a4a79714 | personal | in-game Rust Graphics screens (Video Settings: Rust Graphics bottom right, VSync left, FPS + render-distance sliders), fog-curve editor, settings persist |
+| 0.6.4 | 2026-10-20 | 9af97406 | personal | server playtest: server manager app (console, extensions, worlds, files, import a 1.6.4 server folder), monster-spawn-max-light extension, /setworldspawn + World spawn field, ARM float parity, spawner minecarts |
+| 0.6.5 | 2026-10-21 | fc428e2f | personal | server playtest 2: PT1 multiplayer crash fixes (kick/ban/stop crash of vanilla clients, monster-hit and tracker panics, stop kicks with Server closed), launcher redesign + Extensions page, SP4 mob tick speed-up, superflat Customize/Presets + bonus chest, COV3c/COV3d fixes (unverified full suite: built before verify) |
+| 0.6.6 | 2026-10-21 | 8b47f65a | personal | fog follows the render distance only (vanilla rule), on top of v0.6.5 fc428e2f |

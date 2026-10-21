@@ -1,0 +1,112 @@
+# EP (entity path) bench: 64 mobs and 32 dropped items within shadow range (16 blocks) of the camera of occl_open, fancy graphics:
+# every entity has a shadow (MC_EMU_PROFILE, the sampling profiler). `rustonly=1` keeps it out of the oracle / diff runs; `golden=occl_open`
+# gives it that scene's saved world. Not a look scene.
+golden=occl_open
+rustonly=1
+world=ents
+seed=1
+x=26.0
+y=9.0
+z=-4.0
+yaw=0
+pitch=35
+time=6000
+weather=clear
+wait=200
+opt.fancyGraphics=true
+e1=pig 20.0 4 1.0 yaw=37
+e2=cow 21.6 4 1.0 yaw=74
+e3=zombie 23.2 4 1.0 yaw=111
+e4=skeleton 24.8 4 1.0 yaw=148
+e5=creeper 26.4 4 1.0 yaw=185
+e6=spider 28.0 4 1.0 yaw=222
+e7=sheep 29.6 4 1.0 yaw=259
+e8=villager 31.2 4 1.0 yaw=296
+e9=chicken 20.0 4 2.5 yaw=333
+e10=wolf 21.6 4 2.5 yaw=10
+e11=pig 23.2 4 2.5 yaw=47
+e12=cow 24.8 4 2.5 yaw=84
+e13=zombie 26.4 4 2.5 yaw=121
+e14=skeleton 28.0 4 2.5 yaw=158
+e15=creeper 29.6 4 2.5 yaw=195
+e16=spider 31.2 4 2.5 yaw=232
+e17=sheep 20.0 4 4.0 yaw=269
+e18=villager 21.6 4 4.0 yaw=306
+e19=chicken 23.2 4 4.0 yaw=343
+e20=wolf 24.8 4 4.0 yaw=20
+e21=pig 26.4 4 4.0 yaw=57
+e22=cow 28.0 4 4.0 yaw=94
+e23=zombie 29.6 4 4.0 yaw=131
+e24=skeleton 31.2 4 4.0 yaw=168
+e25=creeper 20.0 4 5.5 yaw=205
+e26=spider 21.6 4 5.5 yaw=242
+e27=sheep 23.2 4 5.5 yaw=279
+e28=villager 24.8 4 5.5 yaw=316
+e29=chicken 26.4 4 5.5 yaw=353
+e30=wolf 28.0 4 5.5 yaw=30
+e31=pig 29.6 4 5.5 yaw=67
+e32=cow 31.2 4 5.5 yaw=104
+e33=zombie 20.0 4 7.0 yaw=141
+e34=skeleton 21.6 4 7.0 yaw=178
+e35=creeper 23.2 4 7.0 yaw=215
+e36=spider 24.8 4 7.0 yaw=252
+e37=sheep 26.4 4 7.0 yaw=289
+e38=villager 28.0 4 7.0 yaw=326
+e39=chicken 29.6 4 7.0 yaw=3
+e40=wolf 31.2 4 7.0 yaw=40
+e41=pig 20.0 4 8.5 yaw=77
+e42=cow 21.6 4 8.5 yaw=114
+e43=zombie 23.2 4 8.5 yaw=151
+e44=skeleton 24.8 4 8.5 yaw=188
+e45=creeper 26.4 4 8.5 yaw=225
+e46=spider 28.0 4 8.5 yaw=262
+e47=sheep 29.6 4 8.5 yaw=299
+e48=villager 31.2 4 8.5 yaw=336
+e49=chicken 20.0 4 10.0 yaw=13
+e50=wolf 21.6 4 10.0 yaw=50
+e51=pig 23.2 4 10.0 yaw=87
+e52=cow 24.8 4 10.0 yaw=124
+e53=zombie 26.4 4 10.0 yaw=161
+e54=skeleton 28.0 4 10.0 yaw=198
+e55=creeper 29.6 4 10.0 yaw=235
+e56=spider 31.2 4 10.0 yaw=272
+e57=sheep 20.0 4 11.5 yaw=309
+e58=villager 21.6 4 11.5 yaw=346
+e59=chicken 23.2 4 11.5 yaw=23
+e60=wolf 24.8 4 11.5 yaw=60
+e61=pig 26.4 4 11.5 yaw=97
+e62=cow 28.0 4 11.5 yaw=134
+e63=zombie 29.6 4 11.5 yaw=171
+e64=skeleton 31.2 4 11.5 yaw=208
+e65=item 19.5 4.1 0.5 id=1 count=1 age=10 hover=0.0
+e66=item 21.2 4.1 0.5 id=4 count=1 age=11 hover=0.3
+e67=item 22.9 4.1 0.5 id=264 count=1 age=12 hover=0.6
+e68=item 24.6 4.1 0.5 id=276 count=1 age=13 hover=0.9
+e69=item 26.3 4.1 0.5 id=1 count=1 age=14 hover=1.2
+e70=item 28.0 4.1 0.5 id=4 count=1 age=15 hover=1.5
+e71=item 29.7 4.1 0.5 id=264 count=1 age=16 hover=1.8
+e72=item 31.4 4.1 0.5 id=276 count=1 age=17 hover=2.1
+e73=item 19.5 4.1 3.6 id=1 count=1 age=18 hover=2.4
+e74=item 21.2 4.1 3.6 id=4 count=1 age=19 hover=2.7
+e75=item 22.9 4.1 3.6 id=264 count=1 age=20 hover=3.0
+e76=item 24.6 4.1 3.6 id=276 count=1 age=21 hover=3.3
+e77=item 26.3 4.1 3.6 id=1 count=1 age=22 hover=3.6
+e78=item 28.0 4.1 3.6 id=4 count=1 age=23 hover=3.9
+e79=item 29.7 4.1 3.6 id=264 count=1 age=24 hover=4.2
+e80=item 31.4 4.1 3.6 id=276 count=1 age=25 hover=4.5
+e81=item 19.5 4.1 6.7 id=1 count=1 age=26 hover=4.8
+e82=item 21.2 4.1 6.7 id=4 count=1 age=27 hover=5.1
+e83=item 22.9 4.1 6.7 id=264 count=1 age=28 hover=5.4
+e84=item 24.6 4.1 6.7 id=276 count=1 age=29 hover=5.7
+e85=item 26.3 4.1 6.7 id=1 count=1 age=30 hover=6.0
+e86=item 28.0 4.1 6.7 id=4 count=1 age=31 hover=6.3
+e87=item 29.7 4.1 6.7 id=264 count=1 age=32 hover=6.6
+e88=item 31.4 4.1 6.7 id=276 count=1 age=33 hover=6.9
+e89=item 19.5 4.1 9.8 id=1 count=1 age=34 hover=7.2
+e90=item 21.2 4.1 9.8 id=4 count=1 age=35 hover=7.5
+e91=item 22.9 4.1 9.8 id=264 count=1 age=36 hover=7.8
+e92=item 24.6 4.1 9.8 id=276 count=1 age=37 hover=8.1
+e93=item 26.3 4.1 9.8 id=1 count=1 age=38 hover=8.4
+e94=item 28.0 4.1 9.8 id=4 count=1 age=39 hover=8.7
+e95=item 29.7 4.1 9.8 id=264 count=1 age=40 hover=9.0
+e96=item 31.4 4.1 9.8 id=276 count=1 age=41 hover=9.3

@@ -1,0 +1,20 @@
+# P7-12: third person (F5) under a stone roof (world ents_shade: y 7, x 10..26, z 4..14): the own player stands at the roof's edge, players and mobs
+# at different depths under it and one in the open; the sky light at the entity falls off from the roof's edge
+world=ents_shade
+seed=1
+x=18.5
+y=5.62
+z=16.5
+yaw=180
+pitch=15
+time=6000
+weather=clear
+wait=200
+view=1
+e1=player 12.0 4 12.0 yaw=90 helmet=306 chest=307 legs=308 boots=309
+e2=player 15.0 4 10.0 yaw=270 held=276
+e3=pig 18.0 4 8.0 yaw=0
+e4=zombie 21.0 4 12.5 yaw=180 held=267
+e5=player 24.0 4 9.0 yaw=0
+e6=cow 28.5 4 11.0 yaw=45
+e7=player 9.0 4 11.0 yaw=180

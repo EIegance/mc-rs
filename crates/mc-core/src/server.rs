@@ -23,7 +23,7 @@ fn surface_block(world: &mut World, x: i32, z: i32) -> i32 {
     world.get_block(x, y, z)
 }
 
-/// `ServerWorld.initSpawnPoint` (overworld, no bonus chest): `findBiome(0, 0, 256, spawn biomes, new Random(seed))`,
+/// `ServerWorld.initSpawnPoint` (overworld; the bonus chest is [`place_bonus_chest`], the caller's step after it): `findBiome(0, 0, 256, spawn biomes, new Random(seed))`,
 /// then random steps (`nextInt(64) - nextInt(64)`) until the surface block is grass (at most 1000), y 64. Every
 /// probe of the surface loads (generates and possibly populates) chunks.
 pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
@@ -46,6 +46,25 @@ pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
         }
     }
     (x, spawn_y, z)
+}
+
+/// `ServerWorld.placeBonusChest`: up to ten tries around the spawn point (`World.random`: `nextInt(6) - nextInt(6)` for x then z)
+/// at the surface height + 1, each a `BonusChestFeature` of the bonus loot table with 10 picks, the first that places ends it.
+/// Returns the number of tries made (1 to 10; 10 also when none placed the chest).
+pub fn place_bonus_chest(world: &mut World, spawn: (i32, i32, i32)) -> usize {
+    let feature = crate::feature::BonusChestFeature { loot: crate::feature::bonus_chest_loot(), amount: 10 };
+    let random = world.random.clone();
+    let mut tries = 0;
+    for _ in 0..10 {
+        tries += 1;
+        let x = spawn.0 + random.next_int_bounded(6) - random.next_int_bounded(6);
+        let z = spawn.2 + random.next_int_bounded(6) - random.next_int_bounded(6);
+        let y = world.get_surface_height(x, z) + 1;
+        if feature.place(world, &random, x, y, z) {
+            break;
+        }
+    }
+    tries
 }
 
 /// `MinecraftServer.prepareWorlds`: load the 25x25 chunks around the spawn point, x outer, z inner.
@@ -74,10 +93,19 @@ pub fn prepare_spawn_area(world: &mut World, spawn: (i32, i32, i32)) {
 
 /// [`start_with`] for a superflat world (`level-type=FLAT`, `generator-settings` = `options`).
 pub fn start_flat(seed: i64, options: &str, structures: bool) -> StartedWorld {
+    start_flat_bonus(seed, options, structures, false)
+}
+
+/// [`start_flat`] with the bonus chest of `WorldSettings.enableBonusChest` (`ServerWorld.initSpawnPoint`: placed right after the
+/// spawn search, before the spawn area is prepared).
+pub fn start_flat_bonus(seed: i64, options: &str, structures: bool, bonus_chest: bool) -> StartedWorld {
     let mut world = World::new(true);
     world.generator_flat = true;
     world.source = Some(Box::new(ChunkSource::new_flat(seed, options, structures)));
     let spawn = init_spawn_point(&mut world, seed);
+    if bonus_chest {
+        place_bonus_chest(&mut world, spawn);
+    }
     prepare_spawn_area(&mut world, spawn);
     world.spawn_point = spawn;
     StartedWorld { world, spawn }
@@ -91,9 +119,17 @@ pub fn start(seed: i64, generator_type: WorldGeneratorType) -> StartedWorld {
 
 /// [`start`] with `generate-structures` given.
 pub fn start_with(seed: i64, generator_type: WorldGeneratorType, structures: bool) -> StartedWorld {
+    start_with_bonus(seed, generator_type, structures, false)
+}
+
+/// [`start_with`] with the bonus chest (see [`start_flat_bonus`]).
+pub fn start_with_bonus(seed: i64, generator_type: WorldGeneratorType, structures: bool, bonus_chest: bool) -> StartedWorld {
     let mut world = World::new(true);
     world.source = Some(Box::new(ChunkSource::new(seed, generator_type, structures)));
     let spawn = init_spawn_point(&mut world, seed);
+    if bonus_chest {
+        place_bonus_chest(&mut world, spawn);
+    }
     prepare_spawn_area(&mut world, spawn);
     world.spawn_point = spawn;
     StartedWorld { world, spawn }

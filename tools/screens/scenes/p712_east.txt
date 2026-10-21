@@ -1,0 +1,20 @@
+# P7-12: third person (F5) beside the pond in daylight, looking north: the own player and a row of players / mobs facing +x / -x / +z / -z (the
+# standard item lighting's two lights are fixed in the WORLD, so the faces' brightness depends on the way a model faces)
+world=pond
+seed=1
+x=28.5
+y=5.62
+z=13.5
+yaw=180
+pitch=18
+time=6000
+weather=clear
+wait=200
+view=1
+e1=player 25.0 4 8.0 yaw=90 helmet=306 chest=307 legs=308 boots=309
+e2=player 27.0 4 8.0 yaw=270 held=276
+e3=player 29.0 4 8.0 yaw=0
+e4=player 31.0 4 8.0 yaw=180 sneak=1
+e5=pig 26.0 4 10.5 yaw=90
+e6=zombie 28.0 4 10.5 yaw=270 held=267
+e7=cow 30.5 4 10.5 yaw=0

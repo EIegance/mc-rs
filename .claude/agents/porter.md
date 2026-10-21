@@ -71,6 +71,8 @@ the coordinator merges. In the main checkout: do not commit.
   `~/mcwt/target-s-agent-<your id>*` and any `target0..4` you created (the coordinator's land rebuilds in its own dir).
   Several agents share the PC GPU: keep your processes / ports / dirs separate and kill only your own.
 
+- Windows: never start a game client window (Rust `mc-client`, the original Java client) except through `tools/scripts/bgproc.py` (`popen_background` / `run_background`) or the test harness (screens.py, check_*.py): no focus, no cursor grab on the user's PC. The Rust client is a background test window unless started with `--user`; never pass `--user`.
+
 ## Decision entry
 Write it to a NEW file `docs/decisions/pending/<your-branch-slug>.md` (heading `## D-pending: <title>`; what, why,
 alternatives, evidence; <= 40 lines). Never edit docs/DECISIONS.md: the coordinator files and numbers it, which

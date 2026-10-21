@@ -45,6 +45,8 @@ pub struct HostConfig {
     /// The extension `monster-spawn-max-light` (PT3): the brightness at most which hostile mobs spawn
     /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT`], 7, is vanilla); applied to the three dimensions.
     pub monster_spawn_max_light: i32,
+    /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
+    pub server_relight: bool,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -116,10 +118,14 @@ impl Host {
                 } else {
                     world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
                 }
-                world.storage = Some(RegionStorage::new(&dir));
+                world.storage = Some(RegionStorage::new_server(&dir));
                 load_villages(&mut world, &dir);
                 load_scoreboard(&mut world, &dir);
                 load_maps(&mut world, &dir);
+                // (`StructureFeature.loadSavedData` runs at the first `place`, which the spawn area's generation makes)
+                if let Some(source) = world.source.as_mut() {
+                    load_structure_files(source, &dir);
+                }
                 // (`WorldData.playerData`: the `Player` compound of level.dat, for an integrated server's owner)
                 player_data = data.player.clone();
                 // GameRules (level.dat)
@@ -151,7 +157,7 @@ impl Host {
                 };
                 let mut world = started.world;
                 world.seed_unpinned(t);
-                world.storage = Some(RegionStorage::new(&dir));
+                world.storage = Some(RegionStorage::new_server(&dir));
                 let level = NewLevel {
                     seed: cfg.seed,
                     generator_name: type_key.into(),
@@ -180,15 +186,26 @@ impl Host {
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
         apply_world_rules(&mut world, &cfg, level.hardcore);
+        // (`SavedDataStorage.getNextCount` writes `data/idcounts.dat` at once; the three dimensions share one storage)
+        world.id_counts_file = Some(dir.join("data").join("idcounts.dat"));
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
         // the Nether: its Randoms are unseeded in the original
         server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
-        server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
+        server.with_nether(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM-1"))));
+        server.with_nether(|w| w.id_counts_file = Some(dir.join("data").join("idcounts.dat")));
         // the End: likewise (its chunks under DIM1)
         server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
-        server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
+        server.with_end(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM1"))));
+        server.with_end(|w| w.id_counts_file = Some(dir.join("data").join("idcounts.dat")));
+        // (the Nether's fortress is in the overworld's `data/Fortress.dat`: its `ReadOnlyServerWorld` uses that `SavedDataStorage`)
+        server.with_nether(|w| {
+            if let Some(source) = w.source.as_mut() {
+                load_structure_files(source, &dir);
+            }
+        });
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
+        server.set_server_relight(cfg.server_relight);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -208,7 +225,7 @@ impl Host {
         setup(server.net(), &level);
         std::fs::create_dir_all(&dir).expect("the world directory");
         if !integrated || dat.is_none() && old.is_none() {
-            write_world(&mut server, &dir, &level);
+            write_world(&mut server, &dir, &level, true);
         }
         Ok(Host { server, level, dir, files: cfg.files })
     }
@@ -240,7 +257,7 @@ impl Host {
             if self.server.net().saving_disabled {
                 self.server.save_players();
             } else {
-                self.save(false);
+                self.autosave();
             }
         }
         // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
@@ -262,6 +279,23 @@ impl Host {
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
+        self.save_worlds(true);
+    }
+
+    /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
+    /// writes them and the region files while the server goes on ticking (every NBT is built on the tick thread, now).
+    pub fn autosave(&mut self) {
+        self.save_worlds(false);
+    }
+
+    /// `ChunkIo.waitUntilFinished` for the three dimensions: everything queued is in the region files (before a world's folder is deleted).
+    pub fn wait_chunk_io(&mut self) {
+        self.server.world.wait_chunk_io();
+        self.server.with_nether(|w| w.wait_chunk_io());
+        self.server.with_end(|w| w.wait_chunk_io());
+    }
+
+    fn save_worlds(&mut self, wait: bool) {
         // (`deleteWorldAndStop` set `stopping`: `saveWorlds` does nothing from then on)
         if self.server.net().delete_world_requested {
             return;
@@ -270,7 +304,7 @@ impl Host {
         if self.server.net().dedicated {
             self.level.game_type = self.server.net().default_game_mode;
         }
-        write_world(&mut self.server, &self.dir, &self.level);
+        write_world(&mut self.server, &self.dir, &self.level, wait);
     }
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
@@ -327,22 +361,30 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
     }
 }
 
-fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
+/// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
+fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool) {
     server.save_players();
-    if let Err(e) = server.world.save_all_chunks() {
-        eprintln!("Saving the chunks failed: {e}");
-    }
-    // (the Nether's chunks: DIM-1/region)
-    if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
-        eprintln!("Saving the Nether's chunks failed: {e}");
-    }
-    // (the End's chunks: DIM1/region)
-    if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
-        eprintln!("Saving the End's chunks failed: {e}");
+    if wait {
+        if let Err(e) = server.world.save_all_chunks() {
+            eprintln!("Saving the chunks failed: {e}");
+        }
+        // (the Nether's chunks: DIM-1/region)
+        if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
+            eprintln!("Saving the Nether's chunks failed: {e}");
+        }
+        // (the End's chunks: DIM1/region)
+        if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
+            eprintln!("Saving the End's chunks failed: {e}");
+        }
+    } else {
+        server.world.autosave_chunks();
+        server.with_nether(|w| w.autosave_chunks());
+        server.with_end(|w| w.autosave_chunks());
     }
     save_villages(server, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
+    save_structures(server, dir);
     // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
     let mut stamped = level.clone();
     stamped.last_played = now_millis();
@@ -448,13 +490,69 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
             Err(e) => eprintln!("Saving map_{id} failed: {e}"),
         }
     }
-    if let Some(count) = server.world.map_count {
-        let mut c = NbtCompound::new();
-        c.put("map", Nbt::Short(count));
-        if let Ok(raw) = mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c) {
-            let _ = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(data.join("idcounts.dat"), raw));
+    // (`idcounts.dat` is not written here: `getNextCount` wrote it when the id was handed out, `World::saved_data_count_map`)
+}
+
+/// `SavedDataStorage.saveAllData` for the structure features: `data/<Name>.dat` (gzip, `{data: {Features: ...}}`) of each feature
+/// whose `SavedFeatureData` is dirty (a start was made or post-processed since the last save): the overworld's mineshaft, village,
+/// stronghold and temple, and the Nether's fortress (which the Nether keeps in the overworld's storage). The flag is cleared
+/// whether or not the file could be written, as the original does.
+pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
+    let mut dirty = server.world.source.as_mut().map(|s| s.take_dirty_structure_data()).unwrap_or_default();
+    if has_nether(server) {
+        dirty.extend(server.with_nether(|w| w.source.as_mut().map(|s| s.take_dirty_structure_data()).unwrap_or_default()));
+    }
+    for (name, features) in dirty {
+        use mc_core::nbt::Nbt;
+        let mut root = mc_core::nbt::NbtCompound::new();
+        root.put("data", Nbt::Compound(features));
+        let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Saving {name}.dat failed: {e:?}");
+                continue;
+            }
+        };
+        let gz = mc_core::compression::gzip_compress(&raw);
+        let data = dir.join("data");
+        let tmp = data.join(format!("{name}.dat.tmp"));
+        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("{name}.dat"))));
+        if let Err(e) = result {
+            eprintln!("Saving {name}.dat failed: {e}");
         }
     }
+}
+
+/// `StructureFeature.loadSavedData` for every feature of a chunk source: `data/<Name>.dat` read into the feature's `structures`
+/// (see `StructureFeature::load_saved_data`). The original reads it at the feature's first use; the world is not generated
+/// before. A file that cannot be read is reported and the feature starts empty, as `SavedDataStorage.load` does.
+pub fn load_structure_files(source: &mut mc_core::world::ChunkSource, dir: &std::path::Path) {
+    for name in source.structure_data_names() {
+        let Ok(bytes) = std::fs::read(dir.join("data").join(format!("{name}.dat"))) else { continue };
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => source.load_structure_data(name, root.compound.get_compound("data").unwrap_or(&mc_core::nbt::NbtCompound::new())),
+            Err(e) => eprintln!("Failed to load {name}.dat: {e:?}"),
+        }
+    }
+}
+
+/// [`load_structure_files`] for the overworld's and the Nether's features of a running server (a test reloads a world this way).
+pub fn load_structures(server: &mut Server, dir: &std::path::Path) {
+    if let Some(s) = server.world.source.as_mut() {
+        load_structure_files(s, dir);
+    }
+    if has_nether(server) {
+        server.with_nether(|w| {
+            if let Some(s) = w.source.as_mut() {
+                load_structure_files(s, dir);
+            }
+        });
+    }
+}
+
+/// Whether the server has a Nether (a test server may not).
+fn has_nether(server: &mut Server) -> bool {
+    server.world.dimension == -1 || server.net().others.iter().any(|o| o.world.dimension == -1)
 }
 
 /// `World.<init>` / `SavedDataStorage`: `idcounts.dat` and every `data/map_N.dat` (the original loads a map when an item asks
@@ -565,6 +663,7 @@ mod tests {
             view_distance: 4,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            server_relight: false,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,
@@ -739,11 +838,13 @@ mod tests {
             assert!(!w.join("data").join("idcounts.dat").exists());
             host.server.world.villages.dirty = true;
             host.server.world.scoreboard.dirty = true;
-            host.server.world.map_count = Some(5);
+            // (`getNextCount` writes idcounts.dat at once, before any save)
+            host.server.world.map_count = Some(4);
+            assert_eq!(host.server.world.saved_data_count_map(), 5);
+            assert!(w.join("data").join("idcounts.dat").exists());
             host.save(false);
             assert!(w.join("data").join("villages.dat").exists());
             assert!(w.join("data").join("scoreboard.dat").exists());
-            assert!(w.join("data").join("idcounts.dat").exists());
             // (written, so no longer dirty: the next save leaves the files alone)
             assert!(!host.server.world.villages.dirty);
             assert!(!host.server.world.scoreboard.dirty);

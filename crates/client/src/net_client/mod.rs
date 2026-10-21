@@ -7,6 +7,7 @@ pub mod chunks;
 pub mod conn;
 pub mod entities;
 pub mod interaction;
+pub mod mining_progress;
 pub mod text;
 
 use conn::{Connection, OpenError, Raw};
@@ -156,6 +157,8 @@ pub enum Event {
     Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
     Attach { rider: i32, vehicle: i32 },
+    /// `handleBlockMiningProgress` (55): another player's block-break progress (`world.updateBlockMiningProgress`).
+    MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
     /// The skin of another player, relayed by the server (`MCRS|Skin`, an extension): the name and the 64x32 RGBA sheet.
@@ -179,9 +182,13 @@ pub enum Event {
     /// `handleEntityData` (40) of the player's own entity: its synced flags (0) carry the invisibility bit (5,
     /// `Entity.setInvisible`), which `Entity.isInvisible` reads on the client's own body (the first person hand, the F5 model).
     SelfInvisible(bool),
+    /// `handleEntityData` (40) of the player's own entity: its synced health (6), which `getHealth()` reads.
+    SelfHealthData(f32),
     /// `handleEntityData` (40) of the player's own entity: bit 0 of its synced flags (0), `Entity.getFlag(0)`, which `isOnFire()` reads
     /// on a client (the timer is 0 there: `Entity.baseTick`) - the first person fire overlay and the F5 flames.
     SelfFire(bool),
+    /// Synced data 9 of the local player (`LivingEntity.getStuckArrows`): the arrows its body shows in the third person views.
+    SelfArrows(i32),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handlePlayerSleep` (17) with action 0: `((PlayerEntity) getEntity(id)).trySleep(x, y, z)` - the entity is the player's own or
@@ -554,6 +561,8 @@ impl Remote {
                     self.entities.own_hook = None;
                     self.entities.local_ride = None;
                 }
+                // respawnPlayer: the new player goes to the end of the world's entities (P7-12: the draw order)
+                self.entities.own_joined();
                 ev.push(Event::Respawn { dimension: p.dimension, difficulty: p.difficulty, game_mode: p.gameMode.map_or(0, |g| g.id()) });
             }
             13 => {
@@ -685,11 +694,13 @@ impl Remote {
                 let p: EntityData = raw.parse();
                 self.entities.data(p.id, &p.dataEntries);
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
-                    let (mut color, mut ambient, mut invisible, mut burning) = (None, None, None, None);
+                    let (mut color, mut ambient, mut invisible, mut burning, mut arrows) = (None, None, None, None, None);
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
+                            (6, Some(mc_net::packets::SyncedValue::Float(h))) => ev.push(Event::SelfHealthData(*h)),
                             (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
                             (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
+                            (9, Some(mc_net::packets::SyncedValue::Byte(b))) => arrows = Some(*b as i32),
                             // `Entity.isInvisible`: bit 5 of synced data 0
                             (0, Some(mc_net::packets::SyncedValue::Byte(b))) => {
                                 invisible = Some(*b & 0x20 != 0);
@@ -704,6 +715,9 @@ impl Remote {
                     }
                     if let Some(v) = invisible {
                         ev.push(Event::SelfInvisible(v));
+                    }
+                    if let Some(n) = arrows {
+                        ev.push(Event::SelfArrows(n));
                     }
                     if let Some(v) = burning {
                         ev.push(Event::SelfFire(v));
@@ -791,6 +805,10 @@ impl Remote {
             60 => {
                 let p: mc_net::packets::Explosion = raw.parse();
                 ev.push(explosion_event(&p, world));
+            }
+            55 => {
+                let p: mc_net::packets_gen::BlockMiningProgress = raw.parse();
+                ev.push(Event::MiningProgress { id: p.id, x: p.x, y: p.y, z: p.z, progress: p.progress });
             }
             61 => {
                 let p: WorldEvent = raw.parse();
@@ -1317,6 +1335,7 @@ mod tests {
             view_distance: 3,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            server_relight: false,
             max_players: 8,
             spawn_protection: 0,
             allow_flight: true,
@@ -1655,6 +1674,90 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::SelfInvisible(false))), "the invisibility goes with its removal");
     }
 
+    /// P7-7 (reopened): the own player's health reaches the game by packet 8 and by the synced data 6 of packet 40 (in the server's
+    /// order). Walking the events as `damageTo` would (`getHealth()` is the last value of either): a poison's damage is a loss packet 8
+    /// sees, and the regeneration after it (a healed player, 30 seconds) never is one.
+    #[test]
+    fn the_own_health_events_shake_for_damage_only() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        server.host.server.net().cheats = true;
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, ticks: usize| {
+            let mut events = Vec::new();
+            for _ in 0..ticks {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    if let Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } = e {
+                        at = Some((x, eye_y, feet_y, z, yaw, pitch));
+                    }
+                    events.push(e);
+                }
+            }
+            events
+        };
+        // (the last health either packet gave, the shakes, the losses and the gains of the server)
+        let mut health = Some(20.0f32);
+        let (mut shakes, mut losses, mut gains) = (0, 0, 0);
+        let mut tally = |events: Vec<Event>| {
+            for e in events {
+                match e {
+                    Event::SelfHealthData(h) => {
+                        if health.is_some_and(|old| h < old) {
+                            losses += 1;
+                        }
+                        health = Some(h);
+                    }
+                    Event::Health { health: h, .. } => {
+                        if let Some(old) = health {
+                            if h < old {
+                                shakes += 1;
+                                losses += 1;
+                            } else if h > old {
+                                gains += 1;
+                            }
+                        }
+                        health = Some(h);
+                    }
+                    _ => {}
+                }
+            }
+            (shakes, losses, gains)
+        };
+        let events = run(&mut remote, &mut server, 10);
+        tally(events);
+        remote.send_chat("/effect McLocal 19 10 0");
+        let events = run(&mut remote, &mut server, 260);
+        let (shakes, losses, _) = tally(events);
+        assert!(shakes >= 1, "the poison hurt: shakes {shakes} losses {losses}");
+        assert_eq!(shakes, losses, "every loss of the server reached packet 8 before the data ({shakes} of {losses})");
+        // the poison is over: the player heals (the golden apple's regeneration) - no shake
+        let before = shakes;
+        remote.send_chat("/effect McLocal 10 10 1");
+        let events = run(&mut remote, &mut server, 300);
+        let (shakes, _, gains) = tally(events);
+        assert!(gains >= 1, "the regeneration healed");
+        assert_eq!(shakes, before, "a regeneration is no damage");
+    }
+
     /// P8-7: the player's own fire. The server sets bit 0 of the synced flags (0) of a burning player and sends it to the player too (packet
     /// 40); `Entity.isOnFire()` of the client's own body reads it (a client's timer is 0), which the overlay and the F5 flames draw.
     #[test]
@@ -1706,6 +1809,56 @@ mod tests {
         assert_eq!(fire.last(), Some(&true), "the flag came to the own player: {fire:?}");
         run(&mut remote, &mut server, 80, &mut fire);
         assert_eq!(fire.last(), Some(&false), "and went when the fire was out: {fire:?}");
+    }
+
+    /// P7-12: the arrows stuck in the player's own body. The server sends synced data 9 (`getStuckArrows`) to the player too (packet 40);
+    /// the client's own body takes it (`renderStuckArrows` draws them in the third person views and sets the lights again after them).
+    #[test]
+    fn the_own_player_gets_its_stuck_arrows_by_the_synced_data() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut arrows: Vec<i32> = Vec::new();
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, n: usize, arrows: &mut Vec<i32>| {
+            for _ in 0..n {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    match e {
+                        Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } => at = Some((x, eye_y, feet_y, z, yaw, pitch)),
+                        Event::SelfArrows(n) => arrows.push(n),
+                        _ => {}
+                    }
+                }
+            }
+        };
+        run(&mut remote, &mut server, 10, &mut arrows);
+        assert!(arrows.iter().all(|&n| n == 0), "none yet: {arrows:?}");
+        let eid = server.host.server.net().players[0].eid;
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| match w.entity_map.get_mut(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => p.living.stuck_arrows = 3,
+            _ => panic!("the player is in the overworld"),
+        });
+        run(&mut remote, &mut server, 10, &mut arrows);
+        assert_eq!(arrows.last(), Some(&3), "the count came to the own player: {arrows:?}");
     }
 
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the

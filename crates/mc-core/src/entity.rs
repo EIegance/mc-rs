@@ -190,7 +190,7 @@ impl Aabb {
 }
 
 /// The `Entity` fields `move` reads and writes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct EntityBase {
     /// Identity in the world (stands in for the Java object reference), assigned by `World::add_entity`.
     pub id: u64,
@@ -292,6 +292,225 @@ pub struct EntityBase {
     /// The `fallDistance` `checkFallDamage` handed to `takeFallDamage` on the last move (0: none), for the entities that
     /// override it (a falling anvil).
     pub landed_fall: f32,
+}
+
+#[allow(clippy::clone_on_copy)]
+impl Clone for EntityBase {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            network_id: self.network_id.clone(),
+            velocity_dirty: self.velocity_dirty.clone(),
+            damaged: self.damaged.clone(),
+            teleporting: self.teleporting.clone(),
+            fire_flag: self.fire_flag.clone(),
+            invisible: self.invisible.clone(),
+            fire_flag_history: self.fire_flag_history.clone(),
+            sneak_history: self.sneak_history.clone(),
+            uuid: self.uuid.clone(),
+            invulnerable: self.invulnerable.clone(),
+            portal_cooldown: self.portal_cooldown.clone(),
+            dimension: self.dimension.clone(),
+            in_portal: self.in_portal.clone(),
+            portal_time: self.portal_time.clone(),
+            facing: self.facing.clone(),
+            portal_player: self.portal_player.clone(),
+            yaw: self.yaw.clone(),
+            first_tick: self.first_tick.clone(),
+            in_chunk: self.in_chunk.clone(),
+            chunk_x: self.chunk_x.clone(),
+            chunk_y: self.chunk_y.clone(),
+            chunk_z: self.chunk_z.clone(),
+            x: self.x.clone(),
+            y: self.y.clone(),
+            z: self.z.clone(),
+            prev_x: self.prev_x.clone(),
+            prev_y: self.prev_y.clone(),
+            prev_z: self.prev_z.clone(),
+            velocity_x: self.velocity_x.clone(),
+            velocity_y: self.velocity_y.clone(),
+            velocity_z: self.velocity_z.clone(),
+            shape: self.shape.clone(),
+            width: self.width.clone(),
+            height: self.height.clone(),
+            eye_height: self.eye_height.clone(),
+            eye_height_sneak_offset: self.eye_height_sneak_offset.clone(),
+            in_water: self.in_water.clone(),
+            sneaking: self.sneaking.clone(),
+            sprinting: self.sprinting.clone(),
+            using_item: self.using_item.clone(),
+            step_height: self.step_height.clone(),
+            on_ground: self.on_ground.clone(),
+            colliding_horizontally: self.colliding_horizontally.clone(),
+            colliding_vertically: self.colliding_vertically.clone(),
+            colliding: self.colliding.clone(),
+            fall_distance: self.fall_distance.clone(),
+            in_cobweb: self.in_cobweb.clone(),
+            immovable: self.immovable.clone(),
+            no_clip: self.no_clip.clone(),
+            on_fire_timer: self.on_fire_timer.clone(),
+            safe_on_fire_time: self.safe_on_fire_time.clone(),
+            immune_to_fire: self.immune_to_fire.clone(),
+            pending_dimension: self.pending_dimension.clone(),
+            portal_rest: self.portal_rest.clone(),
+            lava_blind: self.lava_blind.clone(),
+            removed: self.removed.clone(),
+            ticks: self.ticks.clone(),
+            ignores_cobweb: self.ignores_cobweb.clone(),
+            walk_distance: self.walk_distance.clone(),
+            distance_moved: self.distance_moved.clone(),
+            blocks_walked_on: self.blocks_walked_on.clone(),
+            vehicle: self.vehicle.clone(),
+            rider: self.rider.clone(),
+            riding_yaw_delta: self.riding_yaw_delta.clone(),
+            riding_pitch_delta: self.riding_pitch_delta.clone(),
+            blocks_building: self.blocks_building.clone(),
+            landed_fall: self.landed_fall.clone(),
+        }
+    }
+
+    /// Field by field, so the buffers `self` holds are reused (the entity tick keeps a scratch copy: `World::tick_entity_with`).
+    fn clone_from(&mut self, source: &Self) {
+        // (every field named, so a new one is a compile error here)
+        let EntityBase {
+            id: _,
+            network_id: _,
+            velocity_dirty: _,
+            damaged: _,
+            teleporting: _,
+            fire_flag: _,
+            invisible: _,
+            fire_flag_history: _,
+            sneak_history: _,
+            uuid: _,
+            invulnerable: _,
+            portal_cooldown: _,
+            dimension: _,
+            in_portal: _,
+            portal_time: _,
+            facing: _,
+            portal_player: _,
+            yaw: _,
+            first_tick: _,
+            in_chunk: _,
+            chunk_x: _,
+            chunk_y: _,
+            chunk_z: _,
+            x: _,
+            y: _,
+            z: _,
+            prev_x: _,
+            prev_y: _,
+            prev_z: _,
+            velocity_x: _,
+            velocity_y: _,
+            velocity_z: _,
+            shape: _,
+            width: _,
+            height: _,
+            eye_height: _,
+            eye_height_sneak_offset: _,
+            in_water: _,
+            sneaking: _,
+            sprinting: _,
+            using_item: _,
+            step_height: _,
+            on_ground: _,
+            colliding_horizontally: _,
+            colliding_vertically: _,
+            colliding: _,
+            fall_distance: _,
+            in_cobweb: _,
+            immovable: _,
+            no_clip: _,
+            on_fire_timer: _,
+            safe_on_fire_time: _,
+            immune_to_fire: _,
+            pending_dimension: _,
+            portal_rest: _,
+            lava_blind: _,
+            removed: _,
+            ticks: _,
+            ignores_cobweb: _,
+            walk_distance: _,
+            distance_moved: _,
+            blocks_walked_on: _,
+            vehicle: _,
+            rider: _,
+            riding_yaw_delta: _,
+            riding_pitch_delta: _,
+            blocks_building: _,
+            landed_fall: _,
+        } = source;
+        self.id.clone_from(&source.id);
+        self.network_id.clone_from(&source.network_id);
+        self.velocity_dirty.clone_from(&source.velocity_dirty);
+        self.damaged.clone_from(&source.damaged);
+        self.teleporting.clone_from(&source.teleporting);
+        self.fire_flag.clone_from(&source.fire_flag);
+        self.invisible.clone_from(&source.invisible);
+        self.fire_flag_history.clone_from(&source.fire_flag_history);
+        self.sneak_history.clone_from(&source.sneak_history);
+        self.uuid.clone_from(&source.uuid);
+        self.invulnerable.clone_from(&source.invulnerable);
+        self.portal_cooldown.clone_from(&source.portal_cooldown);
+        self.dimension.clone_from(&source.dimension);
+        self.in_portal.clone_from(&source.in_portal);
+        self.portal_time.clone_from(&source.portal_time);
+        self.facing.clone_from(&source.facing);
+        self.portal_player.clone_from(&source.portal_player);
+        self.yaw.clone_from(&source.yaw);
+        self.first_tick.clone_from(&source.first_tick);
+        self.in_chunk.clone_from(&source.in_chunk);
+        self.chunk_x.clone_from(&source.chunk_x);
+        self.chunk_y.clone_from(&source.chunk_y);
+        self.chunk_z.clone_from(&source.chunk_z);
+        self.x.clone_from(&source.x);
+        self.y.clone_from(&source.y);
+        self.z.clone_from(&source.z);
+        self.prev_x.clone_from(&source.prev_x);
+        self.prev_y.clone_from(&source.prev_y);
+        self.prev_z.clone_from(&source.prev_z);
+        self.velocity_x.clone_from(&source.velocity_x);
+        self.velocity_y.clone_from(&source.velocity_y);
+        self.velocity_z.clone_from(&source.velocity_z);
+        self.shape.clone_from(&source.shape);
+        self.width.clone_from(&source.width);
+        self.height.clone_from(&source.height);
+        self.eye_height.clone_from(&source.eye_height);
+        self.eye_height_sneak_offset.clone_from(&source.eye_height_sneak_offset);
+        self.in_water.clone_from(&source.in_water);
+        self.sneaking.clone_from(&source.sneaking);
+        self.sprinting.clone_from(&source.sprinting);
+        self.using_item.clone_from(&source.using_item);
+        self.step_height.clone_from(&source.step_height);
+        self.on_ground.clone_from(&source.on_ground);
+        self.colliding_horizontally.clone_from(&source.colliding_horizontally);
+        self.colliding_vertically.clone_from(&source.colliding_vertically);
+        self.colliding.clone_from(&source.colliding);
+        self.fall_distance.clone_from(&source.fall_distance);
+        self.in_cobweb.clone_from(&source.in_cobweb);
+        self.immovable.clone_from(&source.immovable);
+        self.no_clip.clone_from(&source.no_clip);
+        self.on_fire_timer.clone_from(&source.on_fire_timer);
+        self.safe_on_fire_time.clone_from(&source.safe_on_fire_time);
+        self.immune_to_fire.clone_from(&source.immune_to_fire);
+        self.pending_dimension.clone_from(&source.pending_dimension);
+        self.portal_rest.clone_from(&source.portal_rest);
+        self.lava_blind.clone_from(&source.lava_blind);
+        self.removed.clone_from(&source.removed);
+        self.ticks.clone_from(&source.ticks);
+        self.ignores_cobweb.clone_from(&source.ignores_cobweb);
+        self.walk_distance.clone_from(&source.walk_distance);
+        self.distance_moved.clone_from(&source.distance_moved);
+        self.blocks_walked_on.clone_from(&source.blocks_walked_on);
+        self.vehicle.clone_from(&source.vehicle);
+        self.rider.clone_from(&source.rider);
+        self.riding_yaw_delta.clone_from(&source.riding_yaw_delta);
+        self.riding_pitch_delta.clone_from(&source.riding_pitch_delta);
+        self.blocks_building.clone_from(&source.blocks_building);
+        self.landed_fall.clone_from(&source.landed_fall);
+    }
 }
 
 impl EntityBase {
@@ -1079,7 +1298,7 @@ impl HangingEntity {
 /// [`MobKind`], and `Thrown` / `Fireball` cover several projectile classes. The world ticks a clone and stores it back,
 /// so a variant's state must be `Clone`; a mod entity (planned) follows the same rule.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Entity {
     FallingBlock(FallingBlockEntity),
     Item(ItemEntity),
@@ -1103,6 +1322,39 @@ pub enum Entity {
     Minecart(MinecartEntity),
     Boat(BoatEntity),
     Hanging(HangingEntity),
+}
+
+impl Clone for Entity {
+    fn clone(&self) -> Self {
+        match self {
+            Entity::FallingBlock(x) => Entity::FallingBlock(x.clone()),
+            Entity::Item(x) => Entity::Item(x.clone()),
+            Entity::PrimedTnt(x) => Entity::PrimedTnt(x.clone()),
+            Entity::Firework(x) => Entity::Firework(x.clone()),
+            Entity::Thrown(x) => Entity::Thrown(x.clone()),
+            Entity::Bobber(x) => Entity::Bobber(x.clone()),
+            Entity::Arrow(x) => Entity::Arrow(x.clone()),
+            Entity::Fireball(x) => Entity::Fireball(x.clone()),
+            Entity::XpOrb(x) => Entity::XpOrb(x.clone()),
+            Entity::Bat(x) => Entity::Bat(x.clone()),
+            Entity::PathMob(x) => Entity::PathMob(x.clone()),
+            Entity::Player(x) => Entity::Player(x.clone()),
+            Entity::EnderEye(x) => Entity::EnderEye(x.clone()),
+            Entity::Crystal(x) => Entity::Crystal(x.clone()),
+            Entity::Minecart(x) => Entity::Minecart(x.clone()),
+            Entity::Boat(x) => Entity::Boat(x.clone()),
+            Entity::Hanging(x) => Entity::Hanging(x.clone()),
+        }
+    }
+
+    /// The entity tick's scratch copy ([`World::tick_entity_with`]) is overwritten with the entity's state: a mob keeps the buffers it has
+    /// (goal lists, modifiers, names) instead of allocating them again. Any other variant, or a different one, is a plain clone.
+    fn clone_from(&mut self, source: &Self) {
+        match (&mut *self, source) {
+            (Entity::PathMob(a), Entity::PathMob(b)) => a.clone_from(b),
+            _ => *self = source.clone(),
+        }
+    }
 }
 
 /// A goal of a mob's goal selector, with its own state.
@@ -1293,20 +1545,46 @@ pub enum TargetGoal {
 }
 
 /// The target selector: the same `GoalSelector.tick` logic over [`TargetGoal`]s.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct TargetSelector {
     pub goals: Vec<(i32, TargetGoal)>,
     pub active: Vec<usize>,
     pub ticks: i32,
 }
 
+impl Clone for TargetSelector {
+    fn clone(&self) -> Self {
+        Self { goals: self.goals.clone(), active: self.active.clone(), ticks: self.ticks }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let TargetSelector { goals: _, active: _, ticks: _ } = source;
+        self.goals.clone_from(&source.goals);
+        self.active.clone_from(&source.active);
+        self.ticks = source.ticks;
+    }
+}
+
 /// `GoalSelector`: (priority, goal) in insertion order, the active goals (indices, in activation order), the tick
 /// counter.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct GoalSelector {
     pub goals: Vec<(i32, Goal)>,
     pub active: Vec<usize>,
     pub ticks: i32,
+}
+
+impl Clone for GoalSelector {
+    fn clone(&self) -> Self {
+        Self { goals: self.goals.clone(), active: self.active.clone(), ticks: self.ticks }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let GoalSelector { goals: _, active: _, ticks: _ } = source;
+        self.goals.clone_from(&source.goals);
+        self.active.clone_from(&source.active);
+        self.ticks = source.ticks;
+    }
 }
 
 /// The animals ported so far.
@@ -1831,7 +2109,7 @@ pub struct SquidState {
 /// 4 health, speed 0.25, flaps, lays eggs), pig (0.9 x 0.9, 10, 0.25), cow (0.9 x 1.3, 10, 0.2F), sheep (0.9 x 1.3, 8,
 /// 0.23F, eats grass) - or monsters (`MonsterEntity`): zombie (0.6 x 1.8, 20, 0.23F, armor 2, burns in daylight),
 /// skeleton (0.6 x 1.8, 20, 0.25, burns, avoids the sun), creeper (0.6 x 1.8, 20, 0.25, a fuse).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PathMob {
     pub kind: MobKind,
     pub base: EntityBase,
@@ -1878,6 +2156,135 @@ pub struct PathMob {
     /// `SilverfishEntity.delay`: the call for help counting down.
     pub silverfish_delay: i32,
     pub witch: WitchState,
+}
+
+#[allow(clippy::clone_on_copy)]
+impl Clone for PathMob {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+            base: self.base.clone(),
+            living: self.living.clone(),
+            mob: self.mob.clone(),
+            nav: self.nav.clone(),
+            mv: self.mv.clone(),
+            look: self.look.clone(),
+            goals: self.goals.clone(),
+            targets: self.targets.clone(),
+            flap_progress: self.flap_progress.clone(),
+            flap_speed: self.flap_speed.clone(),
+            last_flap_speed: self.last_flap_speed.clone(),
+            last_flap_progress: self.last_flap_progress.clone(),
+            flapping: self.flapping.clone(),
+            lay_egg_cooldown: self.lay_egg_cooldown.clone(),
+            age: self.age.clone(),
+            in_love: self.in_love.clone(),
+            breeding_ticks: self.breeding_ticks.clone(),
+            eat_grass_timer: self.eat_grass_timer.clone(),
+            old_path: self.old_path.clone(),
+            fast_movement_cooldown: self.fast_movement_cooldown.clone(),
+            squid: self.squid.clone(),
+            slime: self.slime.clone(),
+            ender: self.ender.clone(),
+            pigman: self.pigman.clone(),
+            ghast: self.ghast.clone(),
+            blaze: self.blaze.clone(),
+            skeleton_type: self.skeleton_type.clone(),
+            creeper_powered: self.creeper_powered.clone(),
+            creeper_fuse_time: self.creeper_fuse_time.clone(),
+            creeper_radius: self.creeper_radius.clone(),
+            zombie_baby: self.zombie_baby.clone(),
+            zombie_villager: self.zombie_villager.clone(),
+            zombie_conversion: self.zombie_conversion.clone(),
+            tame: self.tame.clone(),
+            vil: self.vil.clone(),
+            silverfish_delay: self.silverfish_delay.clone(),
+            witch: self.witch.clone(),
+        }
+    }
+
+    /// Field by field, so the buffers `self` holds are reused (the entity tick keeps a scratch copy: `World::tick_entity_with`).
+    fn clone_from(&mut self, source: &Self) {
+        // (every field named, so a new one is a compile error here)
+        let PathMob {
+            kind: _,
+            base: _,
+            living: _,
+            mob: _,
+            nav: _,
+            mv: _,
+            look: _,
+            goals: _,
+            targets: _,
+            flap_progress: _,
+            flap_speed: _,
+            last_flap_speed: _,
+            last_flap_progress: _,
+            flapping: _,
+            lay_egg_cooldown: _,
+            age: _,
+            in_love: _,
+            breeding_ticks: _,
+            eat_grass_timer: _,
+            old_path: _,
+            fast_movement_cooldown: _,
+            squid: _,
+            slime: _,
+            ender: _,
+            pigman: _,
+            ghast: _,
+            blaze: _,
+            skeleton_type: _,
+            creeper_powered: _,
+            creeper_fuse_time: _,
+            creeper_radius: _,
+            zombie_baby: _,
+            zombie_villager: _,
+            zombie_conversion: _,
+            tame: _,
+            vil: _,
+            silverfish_delay: _,
+            witch: _,
+        } = source;
+        self.kind.clone_from(&source.kind);
+        self.base.clone_from(&source.base);
+        self.living.clone_from(&source.living);
+        self.mob.clone_from(&source.mob);
+        self.nav.clone_from(&source.nav);
+        self.mv.clone_from(&source.mv);
+        self.look.clone_from(&source.look);
+        self.goals.clone_from(&source.goals);
+        self.targets.clone_from(&source.targets);
+        self.flap_progress.clone_from(&source.flap_progress);
+        self.flap_speed.clone_from(&source.flap_speed);
+        self.last_flap_speed.clone_from(&source.last_flap_speed);
+        self.last_flap_progress.clone_from(&source.last_flap_progress);
+        self.flapping.clone_from(&source.flapping);
+        self.lay_egg_cooldown.clone_from(&source.lay_egg_cooldown);
+        self.age.clone_from(&source.age);
+        self.in_love.clone_from(&source.in_love);
+        self.breeding_ticks.clone_from(&source.breeding_ticks);
+        self.eat_grass_timer.clone_from(&source.eat_grass_timer);
+        self.old_path.clone_from(&source.old_path);
+        self.fast_movement_cooldown.clone_from(&source.fast_movement_cooldown);
+        self.squid.clone_from(&source.squid);
+        self.slime.clone_from(&source.slime);
+        self.ender.clone_from(&source.ender);
+        self.pigman.clone_from(&source.pigman);
+        self.ghast.clone_from(&source.ghast);
+        self.blaze.clone_from(&source.blaze);
+        self.skeleton_type.clone_from(&source.skeleton_type);
+        self.creeper_powered.clone_from(&source.creeper_powered);
+        self.creeper_fuse_time.clone_from(&source.creeper_fuse_time);
+        self.creeper_radius.clone_from(&source.creeper_radius);
+        self.zombie_baby.clone_from(&source.zombie_baby);
+        self.zombie_villager.clone_from(&source.zombie_villager);
+        self.zombie_conversion.clone_from(&source.zombie_conversion);
+        self.tame.clone_from(&source.tame);
+        self.vil.clone_from(&source.vil);
+        self.silverfish_delay.clone_from(&source.silverfish_delay);
+        self.witch.clone_from(&source.witch);
+    }
 }
 
 /// `PlayerAbilities`.
@@ -2068,12 +2475,26 @@ pub enum Loot {
 
 /// An `AttributeModifier` (operation 0: add to the base, 1: add base times the amount, 2: multiply the total by 1 +
 /// amount); the id is random in the original.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AttrMod {
     pub name: mc_jvm::JString,
     pub amount: f64,
     pub operation: i32,
     pub id: (i64, i64),
+}
+
+impl Clone for AttrMod {
+    fn clone(&self) -> Self {
+        Self { name: self.name.clone(), amount: self.amount, operation: self.operation, id: self.id }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let AttrMod { name: _, amount: _, operation: _, id: _ } = source;
+        self.name.clone_from(&source.name);
+        self.amount = source.amount;
+        self.operation = source.operation;
+        self.id = source.id;
+    }
 }
 
 /// `UUID.hashCode()`.
@@ -2087,10 +2508,22 @@ fn uuid_hash(id: (i64, i64)) -> i32 {
 /// 13th (25th ..) element goes in and stays that size after elements leave, and the table size decides the order of the
 /// iteration (the packet's and the NBT's modifier lists, `computeValue`'s sums). So `peak` counts the most elements each
 /// operation's set ever held.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ModList {
     list: Vec<AttrMod>,
     peak: [usize; 3],
+}
+
+impl Clone for ModList {
+    fn clone(&self) -> Self {
+        Self { list: self.list.clone(), peak: self.peak }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let ModList { list: _, peak: _ } = source;
+        self.list.clone_from(&source.list);
+        self.peak = source.peak;
+    }
 }
 
 impl ModList {
@@ -2270,7 +2703,7 @@ impl DamageFlags {
 }
 
 /// The `LivingEntity` fields a mob's tick reads and writes (beyond `Entity`'s), and the entity's own Random.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LivingBase {
     pub health: f32,
     pub max_health: f32,
@@ -2506,6 +2939,471 @@ pub struct LivingBase {
     /// A player's hazards met while moving (`Entity.move`'s cactus and fire, its fizz): the entity code has no
     /// `PlayerEntity` to take damage with, so they wait here (in order) for the player code to drain; `None` for a mob.
     pub hazard_ops: Option<Vec<HazardOp>>,
+}
+
+#[allow(clippy::clone_on_copy)]
+impl Clone for LivingBase {
+    fn clone(&self) -> Self {
+        Self {
+            health: self.health.clone(),
+            max_health: self.max_health.clone(),
+            pitch: self.pitch.clone(),
+            last_pitch: self.last_pitch.clone(),
+            last_yaw: self.last_yaw.clone(),
+            head_yaw: self.head_yaw.clone(),
+            last_head_yaw: self.last_head_yaw.clone(),
+            body_yaw: self.body_yaw.clone(),
+            last_body_yaw: self.last_body_yaw.clone(),
+            last_x: self.last_x.clone(),
+            last_y: self.last_y.clone(),
+            last_z: self.last_z.clone(),
+            in_water: self.in_water.clone(),
+            breath: self.breath.clone(),
+            tilt: self.tilt.clone(),
+            last_tilt: self.last_tilt.clone(),
+            attack_timer: self.attack_timer.clone(),
+            attacker: self.attacker.clone(),
+            last_attacked_time: self.last_attacked_time.clone(),
+            last_attacked_mob: self.last_attacked_mob.clone(),
+            last_attack_time: self.last_attack_time.clone(),
+            horse: self.horse.clone(),
+            dragon: self.dragon.clone(),
+            wither: self.wither.clone(),
+            movement_blocked: self.movement_blocked.clone(),
+            eye_factor: self.eye_factor.clone(),
+            is_wolf: self.is_wolf.clone(),
+            is_enderman: self.is_enderman.clone(),
+            is_bat: self.is_bat.clone(),
+            bat_woken: self.bat_woken.clone(),
+            ender_angry: self.ender_angry.clone(),
+            ender_angry_version: self.ender_angry_version.clone(),
+            absorption_version: self.absorption_version.clone(),
+            health_version: self.health_version.clone(),
+            is_villager: self.is_villager.clone(),
+            is_iron_golem: self.is_iron_golem.clone(),
+            push_attack_target: self.push_attack_target.clone(),
+            village: self.village.clone(),
+            golem_player_created: self.golem_player_created.clone(),
+            sit_enabled: self.sit_enabled.clone(),
+            stuck_arrows: self.stuck_arrows.clone(),
+            arrow_despawn_timer: self.arrow_despawn_timer.clone(),
+            player_hit_timer: self.player_hit_timer.clone(),
+            attacking_player: self.attacking_player.clone(),
+            hurt_sound: self.hurt_sound.clone(),
+            death_sound: self.death_sound.clone(),
+            sound_volume: self.sound_volume.clone(),
+            sound_pitch_factor: self.sound_pitch_factor.clone(),
+            baby: self.baby.clone(),
+            xp_drop: self.xp_drop.clone(),
+            damaged_timer: self.damaged_timer.clone(),
+            invulnerable_timer: self.invulnerable_timer.clone(),
+            attack_animation_progress: self.attack_animation_progress.clone(),
+            last_attack_animation_progress: self.last_attack_animation_progress.clone(),
+            arm_swinging: self.arm_swinging.clone(),
+            arm_swinging_ticks: self.arm_swinging_ticks.clone(),
+            walk_animation_speed: self.walk_animation_speed.clone(),
+            last_walk_animation_speed: self.last_walk_animation_speed.clone(),
+            walk_animation_progress: self.walk_animation_progress.clone(),
+            walk_progress: self.walk_progress.clone(),
+            last_walk_progress: self.last_walk_progress.clone(),
+            total_walk_distance: self.total_walk_distance.clone(),
+            last_total_walk_distance: self.last_total_walk_distance.clone(),
+            jumping: self.jumping.clone(),
+            damage_immune: self.damage_immune.clone(),
+            jumping_cooldown: self.jumping_cooldown.clone(),
+            magma_jump_size: self.magma_jump_size.clone(),
+            flying_mob: self.flying_mob.clone(),
+            wither_attack: self.wither_attack.clone(),
+            sideways_speed: self.sideways_speed.clone(),
+            forward_speed: self.forward_speed.clone(),
+            rotation_speed: self.rotation_speed.clone(),
+            speed: self.speed.clone(),
+            speed_in_air: self.speed_in_air.clone(),
+            far_from_player_ticks: self.far_from_player_ticks.clone(),
+            last_damage_taken: self.last_damage_taken.clone(),
+            prev_health: self.prev_health.clone(),
+            damaged_time: self.damaged_time.clone(),
+            damaged_swing_dir: self.damaged_swing_dir.clone(),
+            absorption: self.absorption.clone(),
+            effects: self.effects.clone(),
+            effects_changed: self.effects_changed.clone(),
+            potion_color: self.potion_color.clone(),
+            potion_ambient: self.potion_ambient.clone(),
+            dead: self.dead.clone(),
+            death_ticks: self.death_ticks.clone(),
+            loot: self.loot.clone(),
+            fall_damage: self.fall_damage.clone(),
+            animal_fall_hit: self.animal_fall_hit.clone(),
+            armor: self.armor.clone(),
+            creeper_fuse: self.creeper_fuse.clone(),
+            creeper_last_fuse: self.creeper_last_fuse.clone(),
+            creeper_dir: self.creeper_dir.clone(),
+            ai_enabled: self.ai_enabled.clone(),
+            follow_base: self.follow_base.clone(),
+            follow_mods: self.follow_mods.clone(),
+            speed_mods: self.speed_mods.clone(),
+            speed_dirty: self.speed_dirty.clone(),
+            max_health_dirty: self.max_health_dirty.clone(),
+            is_witch: self.is_witch.clone(),
+            damage_magic: self.damage_magic.clone(),
+            damage_records: self.damage_records.clone(),
+            damage_last_time: self.damage_last_time.clone(),
+            damage_taking: self.damage_taking.clone(),
+            damage_in_combat: self.damage_in_combat.clone(),
+            damage_flags: self.damage_flags.clone(),
+            fire_protection: self.fire_protection.clone(),
+            is_ocelot: self.is_ocelot.clone(),
+            health_base: self.health_base.clone(),
+            health_mods: self.health_mods.clone(),
+            reinforcements: self.reinforcements.clone(),
+            view_attack_target: self.view_attack_target.clone(),
+            view_walk_target: self.view_walk_target.clone(),
+            reinforce_mods: self.reinforce_mods.clone(),
+            attack_damage: self.attack_damage.clone(),
+            attack_mods: self.attack_mods.clone(),
+            pickup_loot: self.pickup_loot.clone(),
+            kb_resist: self.kb_resist.clone(),
+            kb_base: self.kb_base.clone(),
+            kb_mods: self.kb_mods.clone(),
+            custom_name: self.custom_name.clone(),
+            custom_name_visible: self.custom_name_visible.clone(),
+            leashed: self.leashed.clone(),
+            leash_holder: self.leash_holder.clone(),
+            leash_holder_nid: self.leash_holder_nid.clone(),
+            leash_tag: self.leash_tag.clone(),
+            leash_nbt: self.leash_nbt.clone(),
+            leeched_navigation: self.leeched_navigation.clone(),
+            equipment: self.equipment.clone(),
+            last_equipment: self.last_equipment.clone(),
+            drop_chances: self.drop_chances.clone(),
+            can_despawn: self.can_despawn.clone(),
+            persistent: self.persistent.clone(),
+            climbs_walls: self.climbs_walls.clone(),
+            climbing_wall: self.climbing_wall.clone(),
+            water_mob: self.water_mob.clone(),
+            has_ambient_sound: self.has_ambient_sound.clone(),
+            makes_steps: self.makes_steps.clone(),
+            step_sound: self.step_sound.clone(),
+            step_volume: self.step_volume.clone(),
+            sends_sounds: self.sends_sounds.clone(),
+            checks_fall: self.checks_fall.clone(),
+            sleeping: self.sleeping.clone(),
+            pushes: self.pushes.clone(),
+            movement_speed: self.movement_speed.clone(),
+            ambient_interval: self.ambient_interval.clone(),
+            math_field_1: self.math_field_1.clone(),
+            math_field_2: self.math_field_2.clone(),
+            random: self.random.clone(),
+            hazard_ops: self.hazard_ops.clone(),
+        }
+    }
+
+    /// Field by field, so the buffers `self` holds are reused (the entity tick keeps a scratch copy: `World::tick_entity_with`).
+    fn clone_from(&mut self, source: &Self) {
+        // (every field named, so a new one is a compile error here)
+        let LivingBase {
+            health: _,
+            max_health: _,
+            pitch: _,
+            last_pitch: _,
+            last_yaw: _,
+            head_yaw: _,
+            last_head_yaw: _,
+            body_yaw: _,
+            last_body_yaw: _,
+            last_x: _,
+            last_y: _,
+            last_z: _,
+            in_water: _,
+            breath: _,
+            tilt: _,
+            last_tilt: _,
+            attack_timer: _,
+            attacker: _,
+            last_attacked_time: _,
+            last_attacked_mob: _,
+            last_attack_time: _,
+            horse: _,
+            dragon: _,
+            wither: _,
+            movement_blocked: _,
+            eye_factor: _,
+            is_wolf: _,
+            is_enderman: _,
+            is_bat: _,
+            bat_woken: _,
+            ender_angry: _,
+            ender_angry_version: _,
+            absorption_version: _,
+            health_version: _,
+            is_villager: _,
+            is_iron_golem: _,
+            push_attack_target: _,
+            village: _,
+            golem_player_created: _,
+            sit_enabled: _,
+            stuck_arrows: _,
+            arrow_despawn_timer: _,
+            player_hit_timer: _,
+            attacking_player: _,
+            hurt_sound: _,
+            death_sound: _,
+            sound_volume: _,
+            sound_pitch_factor: _,
+            baby: _,
+            xp_drop: _,
+            damaged_timer: _,
+            invulnerable_timer: _,
+            attack_animation_progress: _,
+            last_attack_animation_progress: _,
+            arm_swinging: _,
+            arm_swinging_ticks: _,
+            walk_animation_speed: _,
+            last_walk_animation_speed: _,
+            walk_animation_progress: _,
+            walk_progress: _,
+            last_walk_progress: _,
+            total_walk_distance: _,
+            last_total_walk_distance: _,
+            jumping: _,
+            damage_immune: _,
+            jumping_cooldown: _,
+            magma_jump_size: _,
+            flying_mob: _,
+            wither_attack: _,
+            sideways_speed: _,
+            forward_speed: _,
+            rotation_speed: _,
+            speed: _,
+            speed_in_air: _,
+            far_from_player_ticks: _,
+            last_damage_taken: _,
+            prev_health: _,
+            damaged_time: _,
+            damaged_swing_dir: _,
+            absorption: _,
+            effects: _,
+            effects_changed: _,
+            potion_color: _,
+            potion_ambient: _,
+            dead: _,
+            death_ticks: _,
+            loot: _,
+            fall_damage: _,
+            animal_fall_hit: _,
+            armor: _,
+            creeper_fuse: _,
+            creeper_last_fuse: _,
+            creeper_dir: _,
+            ai_enabled: _,
+            follow_base: _,
+            follow_mods: _,
+            speed_mods: _,
+            speed_dirty: _,
+            max_health_dirty: _,
+            is_witch: _,
+            damage_magic: _,
+            damage_records: _,
+            damage_last_time: _,
+            damage_taking: _,
+            damage_in_combat: _,
+            damage_flags: _,
+            fire_protection: _,
+            is_ocelot: _,
+            health_base: _,
+            health_mods: _,
+            reinforcements: _,
+            view_attack_target: _,
+            view_walk_target: _,
+            reinforce_mods: _,
+            attack_damage: _,
+            attack_mods: _,
+            pickup_loot: _,
+            kb_resist: _,
+            kb_base: _,
+            kb_mods: _,
+            custom_name: _,
+            custom_name_visible: _,
+            leashed: _,
+            leash_holder: _,
+            leash_holder_nid: _,
+            leash_tag: _,
+            leash_nbt: _,
+            leeched_navigation: _,
+            equipment: _,
+            last_equipment: _,
+            drop_chances: _,
+            can_despawn: _,
+            persistent: _,
+            climbs_walls: _,
+            climbing_wall: _,
+            water_mob: _,
+            has_ambient_sound: _,
+            makes_steps: _,
+            step_sound: _,
+            step_volume: _,
+            sends_sounds: _,
+            checks_fall: _,
+            sleeping: _,
+            pushes: _,
+            movement_speed: _,
+            ambient_interval: _,
+            math_field_1: _,
+            math_field_2: _,
+            random: _,
+            hazard_ops: _,
+        } = source;
+        self.health.clone_from(&source.health);
+        self.max_health.clone_from(&source.max_health);
+        self.pitch.clone_from(&source.pitch);
+        self.last_pitch.clone_from(&source.last_pitch);
+        self.last_yaw.clone_from(&source.last_yaw);
+        self.head_yaw.clone_from(&source.head_yaw);
+        self.last_head_yaw.clone_from(&source.last_head_yaw);
+        self.body_yaw.clone_from(&source.body_yaw);
+        self.last_body_yaw.clone_from(&source.last_body_yaw);
+        self.last_x.clone_from(&source.last_x);
+        self.last_y.clone_from(&source.last_y);
+        self.last_z.clone_from(&source.last_z);
+        self.in_water.clone_from(&source.in_water);
+        self.breath.clone_from(&source.breath);
+        self.tilt.clone_from(&source.tilt);
+        self.last_tilt.clone_from(&source.last_tilt);
+        self.attack_timer.clone_from(&source.attack_timer);
+        self.attacker.clone_from(&source.attacker);
+        self.last_attacked_time.clone_from(&source.last_attacked_time);
+        self.last_attacked_mob.clone_from(&source.last_attacked_mob);
+        self.last_attack_time.clone_from(&source.last_attack_time);
+        self.horse.clone_from(&source.horse);
+        self.dragon.clone_from(&source.dragon);
+        self.wither.clone_from(&source.wither);
+        self.movement_blocked.clone_from(&source.movement_blocked);
+        self.eye_factor.clone_from(&source.eye_factor);
+        self.is_wolf.clone_from(&source.is_wolf);
+        self.is_enderman.clone_from(&source.is_enderman);
+        self.is_bat.clone_from(&source.is_bat);
+        self.bat_woken.clone_from(&source.bat_woken);
+        self.ender_angry.clone_from(&source.ender_angry);
+        self.ender_angry_version.clone_from(&source.ender_angry_version);
+        self.absorption_version.clone_from(&source.absorption_version);
+        self.health_version.clone_from(&source.health_version);
+        self.is_villager.clone_from(&source.is_villager);
+        self.is_iron_golem.clone_from(&source.is_iron_golem);
+        self.push_attack_target.clone_from(&source.push_attack_target);
+        self.village.clone_from(&source.village);
+        self.golem_player_created.clone_from(&source.golem_player_created);
+        self.sit_enabled.clone_from(&source.sit_enabled);
+        self.stuck_arrows.clone_from(&source.stuck_arrows);
+        self.arrow_despawn_timer.clone_from(&source.arrow_despawn_timer);
+        self.player_hit_timer.clone_from(&source.player_hit_timer);
+        self.attacking_player.clone_from(&source.attacking_player);
+        self.hurt_sound.clone_from(&source.hurt_sound);
+        self.death_sound.clone_from(&source.death_sound);
+        self.sound_volume.clone_from(&source.sound_volume);
+        self.sound_pitch_factor.clone_from(&source.sound_pitch_factor);
+        self.baby.clone_from(&source.baby);
+        self.xp_drop.clone_from(&source.xp_drop);
+        self.damaged_timer.clone_from(&source.damaged_timer);
+        self.invulnerable_timer.clone_from(&source.invulnerable_timer);
+        self.attack_animation_progress.clone_from(&source.attack_animation_progress);
+        self.last_attack_animation_progress.clone_from(&source.last_attack_animation_progress);
+        self.arm_swinging.clone_from(&source.arm_swinging);
+        self.arm_swinging_ticks.clone_from(&source.arm_swinging_ticks);
+        self.walk_animation_speed.clone_from(&source.walk_animation_speed);
+        self.last_walk_animation_speed.clone_from(&source.last_walk_animation_speed);
+        self.walk_animation_progress.clone_from(&source.walk_animation_progress);
+        self.walk_progress.clone_from(&source.walk_progress);
+        self.last_walk_progress.clone_from(&source.last_walk_progress);
+        self.total_walk_distance.clone_from(&source.total_walk_distance);
+        self.last_total_walk_distance.clone_from(&source.last_total_walk_distance);
+        self.jumping.clone_from(&source.jumping);
+        self.damage_immune.clone_from(&source.damage_immune);
+        self.jumping_cooldown.clone_from(&source.jumping_cooldown);
+        self.magma_jump_size.clone_from(&source.magma_jump_size);
+        self.flying_mob.clone_from(&source.flying_mob);
+        self.wither_attack.clone_from(&source.wither_attack);
+        self.sideways_speed.clone_from(&source.sideways_speed);
+        self.forward_speed.clone_from(&source.forward_speed);
+        self.rotation_speed.clone_from(&source.rotation_speed);
+        self.speed.clone_from(&source.speed);
+        self.speed_in_air.clone_from(&source.speed_in_air);
+        self.far_from_player_ticks.clone_from(&source.far_from_player_ticks);
+        self.last_damage_taken.clone_from(&source.last_damage_taken);
+        self.prev_health.clone_from(&source.prev_health);
+        self.damaged_time.clone_from(&source.damaged_time);
+        self.damaged_swing_dir.clone_from(&source.damaged_swing_dir);
+        self.absorption.clone_from(&source.absorption);
+        self.effects.clone_from(&source.effects);
+        self.effects_changed.clone_from(&source.effects_changed);
+        self.potion_color.clone_from(&source.potion_color);
+        self.potion_ambient.clone_from(&source.potion_ambient);
+        self.dead.clone_from(&source.dead);
+        self.death_ticks.clone_from(&source.death_ticks);
+        self.loot.clone_from(&source.loot);
+        self.fall_damage.clone_from(&source.fall_damage);
+        self.animal_fall_hit.clone_from(&source.animal_fall_hit);
+        self.armor.clone_from(&source.armor);
+        self.creeper_fuse.clone_from(&source.creeper_fuse);
+        self.creeper_last_fuse.clone_from(&source.creeper_last_fuse);
+        self.creeper_dir.clone_from(&source.creeper_dir);
+        self.ai_enabled.clone_from(&source.ai_enabled);
+        self.follow_base.clone_from(&source.follow_base);
+        self.follow_mods.clone_from(&source.follow_mods);
+        self.speed_mods.clone_from(&source.speed_mods);
+        self.speed_dirty.clone_from(&source.speed_dirty);
+        self.max_health_dirty.clone_from(&source.max_health_dirty);
+        self.is_witch.clone_from(&source.is_witch);
+        self.damage_magic.clone_from(&source.damage_magic);
+        self.damage_records.clone_from(&source.damage_records);
+        self.damage_last_time.clone_from(&source.damage_last_time);
+        self.damage_taking.clone_from(&source.damage_taking);
+        self.damage_in_combat.clone_from(&source.damage_in_combat);
+        self.damage_flags.clone_from(&source.damage_flags);
+        self.fire_protection.clone_from(&source.fire_protection);
+        self.is_ocelot.clone_from(&source.is_ocelot);
+        self.health_base.clone_from(&source.health_base);
+        self.health_mods.clone_from(&source.health_mods);
+        self.reinforcements.clone_from(&source.reinforcements);
+        self.view_attack_target.clone_from(&source.view_attack_target);
+        self.view_walk_target.clone_from(&source.view_walk_target);
+        self.reinforce_mods.clone_from(&source.reinforce_mods);
+        self.attack_damage.clone_from(&source.attack_damage);
+        self.attack_mods.clone_from(&source.attack_mods);
+        self.pickup_loot.clone_from(&source.pickup_loot);
+        self.kb_resist.clone_from(&source.kb_resist);
+        self.kb_base.clone_from(&source.kb_base);
+        self.kb_mods.clone_from(&source.kb_mods);
+        self.custom_name.clone_from(&source.custom_name);
+        self.custom_name_visible.clone_from(&source.custom_name_visible);
+        self.leashed.clone_from(&source.leashed);
+        self.leash_holder.clone_from(&source.leash_holder);
+        self.leash_holder_nid.clone_from(&source.leash_holder_nid);
+        self.leash_tag.clone_from(&source.leash_tag);
+        self.leash_nbt.clone_from(&source.leash_nbt);
+        self.leeched_navigation.clone_from(&source.leeched_navigation);
+        self.equipment.clone_from(&source.equipment);
+        self.last_equipment.clone_from(&source.last_equipment);
+        self.drop_chances.clone_from(&source.drop_chances);
+        self.can_despawn.clone_from(&source.can_despawn);
+        self.persistent.clone_from(&source.persistent);
+        self.climbs_walls.clone_from(&source.climbs_walls);
+        self.climbing_wall.clone_from(&source.climbing_wall);
+        self.water_mob.clone_from(&source.water_mob);
+        self.has_ambient_sound.clone_from(&source.has_ambient_sound);
+        self.makes_steps.clone_from(&source.makes_steps);
+        self.step_sound.clone_from(&source.step_sound);
+        self.step_volume.clone_from(&source.step_volume);
+        self.sends_sounds.clone_from(&source.sends_sounds);
+        self.checks_fall.clone_from(&source.checks_fall);
+        self.sleeping.clone_from(&source.sleeping);
+        self.pushes.clone_from(&source.pushes);
+        self.movement_speed.clone_from(&source.movement_speed);
+        self.ambient_interval.clone_from(&source.ambient_interval);
+        self.math_field_1.clone_from(&source.math_field_1);
+        self.math_field_2.clone_from(&source.math_field_2);
+        self.random.clone_from(&source.random);
+        self.hazard_ops.clone_from(&source.hazard_ops);
+    }
 }
 
 impl LivingBase {

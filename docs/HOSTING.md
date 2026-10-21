@@ -78,11 +78,39 @@ For a friend:
 mc_serve.exe --host 0.0.0.0 --port 25565 --world C:\Games\mc164-world --max 2 --seed 12345
 ```
 
-Console commands (type them in the server's window): `stop` (saves, then exits; always stop this way),
-`save-all`, `give <player> <id> [count] [damage]`, `tp <player> <x> <y> <z>`, `gamemode <0|1|2> <player>`. The world
-is also saved every 900 ticks (45 s). A feature that is not ported yet makes the server panic and stop, with the
-reason; start it again with the same `--world` (at most ~45 s of play is lost). Back up the world folder now and
-then. `python -I tools/scripts/check_world_export.py` checks that a saved world loads in the original server.
+Console commands (type them in the server's window; every vanilla 1.6.4 command works there, `op NAME` makes a player an operator who
+may type them in chat with a slash). The ones for running a playtest, as the original server has them:
+
+| Command | Does |
+|---|---|
+| `op NAME`, `deop NAME` | operators (`ops.txt`, written at once; names are lower-cased) |
+| `whitelist on`, `off`, `add NAME`, `remove NAME`, `list`, `reload` | the white list (`white-list.txt`; `on`/`off` also writes `white-list=` in `server.properties`) |
+| `ban NAME [reason]`, `pardon NAME`, `ban-ip ADDRESS-or-NAME [reason]`, `pardon-ip ADDRESS`, `banlist [ips]` | `banned-players.txt`, `banned-ips.txt` (1.6.4 format: `name|date|source|expires|reason`) |
+| `kick NAME [reason]` | sends the player away with the reason |
+| `list`, `say TEXT`, `tell NAME TEXT` | who is on, a server message to everybody, a private one |
+| `save-all`, `save-off`, `save-on` | save now; stop / resume the automatic saves |
+| `stop` | kicks everybody with "Server closed", saves, exits 0. Always stop this way |
+| `give`, `tp`, `gamemode`, `time`, `weather`, `difficulty`, `gamerule`, ... | as in the original |
+
+The four list files live in `--files` (default the current folder), are read at start, and are written at once when a command changes
+them. `whitelist add` keeps the name as typed (the original's bug, kept): the login check lower-cases the name, so type
+`whitelist add steve`, not `Steve`; a `whitelist reload` (or a restart) lower-cases every line of the file. Operators get in even
+when they are not on the white list. The world is saved every 900 ticks (45 s). A panic while handling one player's packet kicks
+that player ("Internal server error", logged as `Failed to handle packet for NAME/ADDRESS` with the panic's place) and the server
+goes on; a panic anywhere else in the tick (a feature that is not ported) writes `crash-reports/`, saves the world and exits with
+code 1: start it again with the same `--world` (at most ~45 s of play is lost). To restart by itself, run it in a loop, e.g.
+PowerShell `while ($true) { .\mc_serve.exe --host 0.0.0.0 --world W; if ($LASTEXITCODE -eq 0) { break } }`. A client that goes
+silent is dropped after 30 s ("Read timed out"). Back up the world folder now and then. `python -I tools/scripts/check_world_export.py`
+checks that a saved world loads in the original server.
+
+Playtest aids: `MC_TICKSTAT=60` (environment variable) prints, every 60 s, the mean / p95 / max milliseconds a tick took, the player
+count and (Linux) the process memory, and the whole run's figures at `stop`. A tick has 50 ms; "Can't keep up!" appears when the
+server falls more than 2 s behind. Every 900 ticks (45 s) the world is saved on the tick thread:
+players feel a hitch of a few tenths of a second, up to ~3 s with a dozen players spread over a large explored area (the
+tickstat line `slow tick N: ... (tick % 900 = 0)` shows it; asynchronous region IO is the known fix, `docs/PERF.md` item 8).
+`save-off` stops the periodic world save (players are still saved) until `save-on`. `tools/scripts/soak_serve.py` (admin commands, then bots) and `tools/scripts/check_mixed_clients.py`
+(a Rust client, the original client and bots on one server) are the checks that were run before the first big playtest (D-pending
+PT1).
 
 You join your own server with `localhost` (or `localhost:PORT`).
 
@@ -173,11 +201,9 @@ name, including yours.** So:
 
 - Share the address only with your friend, privately; run the server only while you play, and close the port
   forward afterwards.
-- **There is no whitelist.** `mc_serve` does not implement `whitelist`, `ban`, `kick`, `op` or `white-list` in
-  `server.properties` (the command names are only in the chat command registry, `crates/mc-server/src/chat.rs`, where
-  players are refused them). This is a gap: the only protections are a secret address, a short session and `--max 2`
-  (you and your friend; a third connection is refused while you both are on). A whitelist by name would not stop
-  impersonation in offline mode anyway.
+- Use the white list for a playtest with known names (`whitelist add steve`, `whitelist on`): in offline mode it keeps strangers
+  out, but it cannot stop someone who types a listed name. `ban`, `ban-ip`, `kick` and `op` / `deop` work as in the original.
+  `--max N` limits the players.
 - Prefer section 6 when you can: then the server is not reachable from the internet at all.
 
 ## 6. Without port forwarding: a virtual LAN
@@ -219,3 +245,21 @@ Other points:
   client jar (sprite names, block bounds, tooltips; `crates/client/src/*_table.rs`). The zip carries no jars,
   assets or textures, but the build still is not something to publish. Keep it to one friend (D171, the repo stays
   private).
+
+## Flight recorder (the Rust client)
+
+An always-on in-memory record of the client's last seconds (default 30), for the bugs nobody can reproduce on demand. Hold **F3 and
+press R** (1.6.4 uses F3 + S, T, F, A, H, B, P, C, D, so R is free): the chat says `Saved flight recorder: flight-<date>.txt` and
+`<game dir>/flight-recorder/flight-<date>.txt` plus `flight-<date>.png` (the frame, OpenGL only) are written. A panic anywhere
+(also one a path catches and goes on from, at most 5 a session, 5 s apart) and a crash write `flight-<date>-panic.txt` /
+`-crash.txt` by themselves. `MC_FLIGHT_RECORDER=0` turns it off (the hooks then cost one atomic load), `MC_FLIGHT_SECONDS=5..120`,
+`MC_FLIGHT_KEY=<letter>`; the launcher's Extensions page has all three and a button for the folder.
+
+The file: a context block (renderer, GL strings, options, `MC_` variables, screens open, the game's prediction and dig state), the
+frame-time summary and the last 200 frames, then one timeline of `TICK` (body feet, box, motion, flags, angles, held item, keys,
+mouse, use cooldown / use state, dig state, health, teleports), `PKT` (`>` sent, `<` received: id, size, the packet's field dump;
+chunk-sized ones and typed chat are not decoded) and `EVT` lines (`health` with its source: packet 8 / entity status / none seen;
+`status` / `anim` hurt-shake triggers; `place` the client's own block placement with the own box; `dig`; `teleport`; `sound`;
+`input`; `warn` port diagnostics; `panic`), and the entity draws of the last two seconds (id, type, position, yaw, light level,
+lightmap coordinates, draw order in the frame, GL lighting / rescale / texture / colour at the draw). Chat lines the server sent are
+in the packets. Code: `crates/client/src/flight.rs`.

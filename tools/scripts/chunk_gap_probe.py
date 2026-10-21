@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
+import bgproc  # noqa: E402
 WORK = Path(os.environ.get("MC_GAP_DIR", "U:/mcwt/p6-7"))
 os.environ.setdefault("MC_PERF_DIR", str(WORK / "perf"))
 import oracle as o  # noqa: E402
@@ -98,7 +99,7 @@ def run(a):
             env = dict(os.environ, MC_NO_FOCUS="1", MC_INTEGRATED_VIEW=str(a.view), MC_MESH_ORDER_LOG=str(out), MC_AUTO_RESPAWN="1", MC_SCRIPT_DEAD_OK="1",
                        **dict(kv.split("=", 1) for kv in a.env))
         with open(log, "w", encoding="utf-8") as lf:
-            proc = subprocess.Popen(cmd, cwd=game, env=env, startupinfo=pb.no_activate(), stdout=lf, stderr=subprocess.STDOUT)
+            proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)
             proc.wait(timeout=a.timeout)
     finally:
         if proc is not None and proc.poll() is None:

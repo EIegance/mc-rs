@@ -41,6 +41,19 @@ impl Emu {
         })
     }
 
+    /// A command that sets state: it changes what a draw looks like (the epoch moves on, see `Emu::run`) unless `same` says it sets what is
+    /// set already (EP2: the entity code turns on what is on, e.g. `glEnable(GL_ALPHA_TEST)` for every mob). Inside a display list it always
+    /// counts.
+    #[inline]
+    fn call_set<R>(&self, same: impl FnOnce(&Inner) -> bool, f: impl FnOnce(&mut Inner) -> R) -> R {
+        self.run_pure(tag_now, |i| {
+            if i.comp.is_some() || !same(i) {
+                i.epoch += 1;
+            }
+            f(i)
+        })
+    }
+
     /// A command the emulator does not draw yet.
     fn unsupported(&self, what: &'static str) {
         self.call(|i| i.unsupported(what));
@@ -92,11 +105,12 @@ unsafe fn write_out<T: Copy + Default>(out: *mut T, n: usize, vals: impl Iterato
 
 impl GlApi for Emu {
     unsafe fn ActiveTexture(&self, texture: types::GLenum) {
-        self.call(|i| i.c_active_texture(texture));
+        // (the unit selector changes no draw: a draw reads every unit's state, and the commands it steers count for themselves)
+        self.call_set(|_| true, |i| i.c_active_texture(texture));
     }
 
     unsafe fn AlphaFunc(&self, func: types::GLenum, ref_: types::GLfloat) {
-        self.call(|i| i.c_alpha_func(func, ref_));
+        self.call_set(|i| i.st.alpha_func == func && i.st.alpha_ref.to_bits() == ref_.clamp(0.0, 1.0).to_bits(), |i| i.c_alpha_func(func, ref_));
     }
 
     unsafe fn Begin(&self, mode: types::GLenum) {
@@ -116,11 +130,17 @@ impl GlApi for Emu {
     }
 
     unsafe fn BindTexture(&self, target: types::GLenum, texture: types::GLuint) {
-        self.call(|i| i.c_bind_texture(target, texture));
+        // (binding the texture that is bound already changes nothing a batch depends on: the font binds its page before every glyph)
+        self.run_pure(tag_now, |i| {
+            if i.comp.is_some() || target != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&texture) {
+                i.epoch += 1;
+            }
+            i.c_bind_texture(target, texture)
+        });
     }
 
     unsafe fn BlendFunc(&self, sfactor: types::GLenum, dfactor: types::GLenum) {
-        self.call(|i| i.c_blend_func(sfactor, dfactor));
+        self.call_set(|i| i.st.blend_src == sfactor && i.st.blend_dst == dfactor, |i| i.c_blend_func(sfactor, dfactor));
     }
 
     unsafe fn CallList(&self, list: types::GLuint) {
@@ -208,15 +228,15 @@ impl GlApi for Emu {
     }
 
     unsafe fn DepthFunc(&self, func: types::GLenum) {
-        self.call(|i| i.c_depth_func(func));
+        self.call_set(|i| i.st.depth_func == func, |i| i.c_depth_func(func));
     }
 
     unsafe fn DepthMask(&self, flag: types::GLboolean) {
-        self.call(|i| i.c_depth_mask(flag));
+        self.call_set(|i| i.st.depth_mask == (flag != 0), |i| i.c_depth_mask(flag));
     }
 
     unsafe fn Disable(&self, cap: types::GLenum) {
-        self.call(|i| i.c_enable(cap, false));
+        self.call_set(|i| i.enable_is_noop(cap, false), |i| i.c_enable(cap, false));
     }
 
     unsafe fn DisableClientState(&self, array: types::GLenum) {
@@ -229,7 +249,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn Enable(&self, cap: types::GLenum) {
-        self.call(|i| i.c_enable(cap, true));
+        self.call_set(|i| i.enable_is_noop(cap, true), |i| i.c_enable(cap, true));
     }
 
     unsafe fn EnableClientState(&self, array: types::GLenum) {
@@ -882,6 +902,49 @@ mod tests {
             let mut mode = [0i32; 1];
             e.GetTexEnviv(gl::TEXTURE_2D, gl::TEXTURE_ENV_MODE, mode.as_mut_ptr());
             assert_eq!(mode, [gl::MODULATE as i32]);
+        }
+    }
+
+    #[test]
+    fn setting_what_is_set_already_keeps_the_epoch_and_a_change_moves_it() {
+        let e = Emu::detached();
+        let epoch = || e.run_pure(|| 0, |i| i.epoch);
+        // (each case: the command, whether the epoch moves)
+        let mut check = |what: &str, moves: bool, f: &dyn Fn()| {
+            let before = epoch();
+            f();
+            assert_eq!(epoch() != before, moves, "{what}");
+        };
+        unsafe {
+            check("enable blend", true, &|| e.Enable(gl::BLEND));
+            check("enable blend again", false, &|| e.Enable(gl::BLEND));
+            check("disable blend", true, &|| e.Disable(gl::BLEND));
+            check("disable blend again", false, &|| e.Disable(gl::BLEND));
+            check("disable an unknown capability", true, &|| e.Disable(0x1234));
+            check("the unit selector", false, &|| e.ActiveTexture(gl::TEXTURE1));
+            check("texture 2D on unit 1", true, &|| e.Enable(gl::TEXTURE_2D));
+            check("texture 2D on unit 1 again", false, &|| e.Enable(gl::TEXTURE_2D));
+            check("back to unit 0", false, &|| e.ActiveTexture(gl::TEXTURE0));
+            check("texture 2D on unit 0 (off there)", true, &|| e.Enable(gl::TEXTURE_2D));
+            check("colour material copies the colour each time", true, &|| e.Enable(gl::COLOR_MATERIAL));
+            check("colour material again", true, &|| e.Enable(gl::COLOR_MATERIAL));
+            check("blend function", true, &|| e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA));
+            check("blend function again", false, &|| e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA));
+            check("depth function", true, &|| e.DepthFunc(gl::EQUAL));
+            check("depth function again", false, &|| e.DepthFunc(gl::EQUAL));
+            check("depth mask", true, &|| e.DepthMask(gl::FALSE));
+            check("depth mask again", false, &|| e.DepthMask(gl::FALSE));
+            check("alpha function", true, &|| e.AlphaFunc(gl::GREATER, 0.1));
+            check("alpha function again", false, &|| e.AlphaFunc(gl::GREATER, 0.1));
+            // (the reference is kept clamped: 2.0 is 1.0, and 1.0 then sets what is set)
+            check("alpha reference above 1", true, &|| e.AlphaFunc(gl::GREATER, 2.0));
+            check("alpha reference 1", false, &|| e.AlphaFunc(gl::GREATER, 1.0));
+            // inside a display list every command counts
+            e.NewList(1, gl::COMPILE);
+            check("blend function in a list", true, &|| e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA));
+            check("enable in a list", true, &|| e.Enable(gl::BLEND));
+            check("the unit selector in a list", true, &|| e.ActiveTexture(gl::TEXTURE0));
+            e.EndList();
         }
     }
 

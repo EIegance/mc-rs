@@ -116,6 +116,39 @@ impl StructureBox {
     pub fn to_nbt(&self) -> Nbt {
         Nbt::IntArray(vec![self.min_x, self.min_y, self.min_z, self.max_x, self.max_y, self.max_z])
     }
+
+    /// `new StructureBox(int[] coords)`: an array of any other length leaves every field 0.
+    pub fn from_int_array(a: &[i32]) -> Self {
+        if a.len() == 6 { Self::new(a[0], a[1], a[2], a[3], a[4], a[5]) } else { Self::new(0, 0, 0, 0, 0, 0) }
+    }
+}
+
+/// `NbtCompound.getBoolean(key)`: `getByte(key) != 0`, 0 when the key is missing; another tag type is a `ClassCastException`
+/// (a crash report in the original).
+pub(crate) fn nbt_bool(c: &NbtCompound, key: &str) -> bool {
+    match c.get(key) {
+        None => false,
+        Some(Nbt::Byte(v)) => *v != 0,
+        Some(other) => panic!("Reading NBT data: {key} is {other:?}, not a byte (ClassCastException)"),
+    }
+}
+
+/// `NbtCompound.getInt(key)`: 0 when the key is missing.
+pub(crate) fn nbt_int(c: &NbtCompound, key: &str) -> i32 {
+    match c.get(key) {
+        None => 0,
+        Some(Nbt::Int(v)) => *v,
+        Some(other) => panic!("Reading NBT data: {key} is {other:?}, not an int (ClassCastException)"),
+    }
+}
+
+/// `NbtCompound.getString(key)`: "" when the key is missing.
+pub(crate) fn nbt_string(c: &NbtCompound, key: &str) -> String {
+    match c.get(key) {
+        None => String::new(),
+        Some(Nbt::String(v)) => v.to_string_lossy(),
+        Some(other) => panic!("Reading NBT data: {key} is {other:?}, not a string (ClassCastException)"),
+    }
 }
 
 /// The part every `StructurePiece` has.
@@ -529,6 +562,16 @@ impl PieceBase {
         }
     }
 
+    /// `StructurePiece.readNbt(world, nbt)`: BB (if present; a piece without one has a null box, which crashes later), O and GD.
+    pub fn from_nbt(c: &NbtCompound) -> Self {
+        let bounds = match c.get("BB") {
+            Some(Nbt::IntArray(a)) => StructureBox::from_int_array(a),
+            None => StructureBox::from_int_array(&[]),
+            Some(other) => panic!("Reading NBT data: BB is {other:?}, not an int array (ClassCastException)"),
+        };
+        Self { bounds, facing: nbt_int(c, "O"), depth: nbt_int(c, "GD") }
+    }
+
     /// The `StructurePiece.toNbt` fields before the subclass's: id, BB, O, GD.
     pub fn nbt_header(&self, id: &str) -> NbtCompound {
         let mut c = NbtCompound::new();
@@ -599,6 +642,17 @@ impl Piece {
         (b.center_x(), b.center_y(), b.center_z())
     }
 
+    /// `StructureManager.getPieceFromNbt(nbt, world)`: the registered class for `id`, with `readNbt` applied.
+    pub fn from_nbt(c: &NbtCompound) -> Piece {
+        let id = nbt_string(c, "id");
+        None.or_else(|| mineshaft::MineshaftPiece::from_nbt(&id, c).map(Piece::Mineshaft))
+            .or_else(|| stronghold::StrongholdPiece::from_nbt(&id, c).map(Piece::Stronghold))
+            .or_else(|| temple::TemplePiece::from_nbt(&id, c).map(Piece::Temple))
+            .or_else(|| village::VillagePiece::from_nbt(&id, c).map(Piece::Village))
+            .or_else(|| fortress::FortressPiece::from_nbt(&id, c).map(Piece::Fortress))
+            .unwrap_or_else(|| panic!("Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list)"))
+    }
+
     /// `toNbt()`.
     pub fn to_nbt(&self) -> NbtCompound {
         match self {
@@ -622,7 +676,8 @@ pub enum StartKind {
 }
 
 impl StartKind {
-    fn id(self) -> &'static str {
+    /// `StructureManager.getStartFromNbt`'s ids (also each feature's `getName()` and the name of its `data/<name>.dat`).
+    pub fn id(self) -> &'static str {
         match self {
             StartKind::Mineshaft => "Mineshaft",
             StartKind::Village => "Village",
@@ -630,6 +685,17 @@ impl StartKind {
             StartKind::Temple => "Temple",
             StartKind::Fortress => "Fortress",
         }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "Mineshaft" => StartKind::Mineshaft,
+            "Village" => StartKind::Village,
+            "Stronghold" => StartKind::Stronghold,
+            "Temple" => StartKind::Temple,
+            "Fortress" => StartKind::Fortress,
+            _ => return None,
+        })
     }
 }
 
@@ -697,6 +763,29 @@ impl StructureStart {
         }
     }
 
+    /// `StructureManager.getStartFromNbt(nbt, world)` (`StructureStart.readNbt`): the start class by `id`, its chunk, bounds and
+    /// children, then the village's `Valid` flag. A start whose class is not registered is a null in the original's map (a
+    /// crash when it is used): not ported.
+    pub fn from_nbt(c: &NbtCompound) -> StructureStart {
+        let id = nbt_string(c, "id");
+        let kind = StartKind::from_id(&id).unwrap_or_else(|| panic!("Skipping Structure with id {id}: a start without a class is not ported"));
+        let bounds = match c.get("BB") {
+            Some(Nbt::IntArray(a)) => StructureBox::from_int_array(a),
+            None => StructureBox::from_int_array(&[]),
+            Some(other) => panic!("Reading NBT data: BB is {other:?}, not an int array (ClassCastException)"),
+        };
+        let mut pieces = Vec::new();
+        if let Some(list) = c.get_list("Children") {
+            for e in &list.elements {
+                let Nbt::Compound(pc) = e else { panic!("Reading NBT data: a child of {id} is not a compound (ClassCastException)") };
+                pieces.push(Piece::from_nbt(pc));
+            }
+        }
+        // readValidityNbt: only the village's start has one
+        let valid = if kind == StartKind::Village { Some(nbt_bool(c, "Valid")) } else { None };
+        StructureStart { kind, chunk_x: nbt_int(c, "ChunkX"), chunk_z: nbt_int(c, "ChunkZ"), pieces, bounds, valid }
+    }
+
     /// `toNbt(chunkX, chunkZ)`.
     pub fn to_nbt(&self, chunk_x: i32, chunk_z: i32) -> NbtCompound {
         let mut c = NbtCompound::new();
@@ -733,6 +822,10 @@ pub struct StructureFeature {
     /// Strongholds: `positionsFound`, `positions` (3 chunks), `spread` (changed while finding them).
     stronghold_positions: Option<Vec<(i32, i32)>>,
     stronghold_spread: i32,
+    /// `SavedFeatureData.features` (the compound "Features" of `data/<name>.dat`: every start as `toNbt` last wrote it, under
+    /// "[chunkX,chunkZ]") and whether it is dirty (`markDirty` by `saveStructure`; cleared by `SavedDataStorage.save()`).
+    features: NbtCompound,
+    dirty: bool,
     /// The options of the generator-settings string (superflat worlds); the defaults for the overworld's own.
     opts: StructOptions,
 }
@@ -767,8 +860,68 @@ impl StructureFeature {
             starts: Vec::new(),
             stronghold_positions: None,
             stronghold_spread: 3,
+            features: NbtCompound::new(),
+            dirty: false,
             opts: StructOptions::default(),
         }
+    }
+
+    /// `getName()`: the name of the feature's saved data (`data/<name>.dat`).
+    pub fn data_name(&self) -> &'static str {
+        self.kind.id()
+    }
+
+    /// `SavedData.isDirty()` of the feature's `SavedFeatureData`.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// `SavedFeatureData.writeNbt`: the `{Features: ...}` compound that goes under "data" in the file.
+    pub fn saved_data_nbt(&self) -> NbtCompound {
+        let mut c = NbtCompound::new();
+        c.put("Features", Nbt::Compound(self.features.clone()));
+        c
+    }
+
+    /// `SavedDataStorage.save()` wrote the data: `setDirty(false)` (whether or not the file was written).
+    pub fn clear_dirty(&mut self) {
+        self.dirty = false;
+    }
+
+    /// `loadSavedData(world)` when the file exists: `SavedFeatureData.readNbt(data)` (`features = data.getCompound("Features")`),
+    /// then every compound child with `ChunkX` and `ChunkZ` becomes a start in `structures`, in the compound's iteration order.
+    pub fn load_saved_data(&mut self, data: &NbtCompound) {
+        self.features = data.get_compound("Features").cloned().unwrap_or_default();
+        let compounds: Vec<&NbtCompound> = self.features.iter().filter_map(|(_, v)| if let Nbt::Compound(c) = v { Some(c) } else { None }).collect();
+        let mut loaded = Vec::new();
+        for c in compounds {
+            if c.contains("ChunkX") && c.contains("ChunkZ") {
+                loaded.push(StructureStart::from_nbt(c));
+            }
+        }
+        for start in loaded {
+            let key = chunk_key(start.chunk_x, start.chunk_z);
+            self.starts.push(start);
+            self.map.insert(key, self.starts.len() - 1);
+        }
+    }
+
+    /// Forgets the loaded starts and the saved data, as if the file had never been read (the `structures` map is cleared, not
+    /// replaced: its table keeps its size). The stronghold positions found so far stay.
+    pub fn unload_saved_data(&mut self) {
+        self.map.clear();
+        self.starts.clear();
+        self.features = NbtCompound::new();
+        self.dirty = false;
+    }
+
+    /// `saveStructure(chunkX, chunkZ, structure)`: `savedData.put(structure.toNbt(chunkX, chunkZ), chunkX, chunkZ)` and `markDirty()`.
+    fn save_structure(&mut self, index: usize) {
+        let s = &self.starts[index];
+        let (cx, cz) = (s.chunk_x, s.chunk_z);
+        let nbt = s.to_nbt(cx, cz);
+        self.features.put(format!("[{cx},{cz}]").as_str(), Nbt::Compound(nbt));
+        self.dirty = true;
     }
 
     /// The feature made with the options map of a generator-settings string (the `Map` constructors of the structure classes).
@@ -852,7 +1005,8 @@ impl StructureFeature {
         }
         if self.kind == StartKind::Stronghold {
             let mut near = None;
-            for &(px, pz) in self.stronghold_positions.as_ref().expect("the positions were found by place") {
+            // (`getPotentialPositions`: the chunks found so far; none when every chunk asked about was a loaded start)
+            for &(px, pz) in self.stronghold_positions.iter().flatten() {
                 let (cx, cy, cz) = ((px << 4) + 8, 64, (pz << 4) + 8);
                 let d = dist2(cx, cy, cz);
                 if d < best {
@@ -876,7 +1030,7 @@ impl StructureFeature {
             let start = self.create_start(sx, sz, ctx);
             self.starts.push(start);
             self.map.insert(key, self.starts.len() - 1);
-            // saveStructure -> SavedFeatureData (data/<Name>.dat): not written yet
+            self.save_structure(self.starts.len() - 1);
         }
     }
 
@@ -939,7 +1093,7 @@ impl StructureFeature {
             if s.is_valid() && s.bounds.intersects_xz(x, z, x + 15, z + 15) {
                 s.post_process(world, random, &StructureBox::columns(x, z, x + 15, z + 15));
                 any = true;
-                // saveStructure: not written yet
+                self.save_structure(i);
             }
         }
         any

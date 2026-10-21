@@ -152,9 +152,9 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     let flat = s.generator == 1;
     let start = |structures: bool| {
         if flat {
-            mc_core::server::start_flat(s.seed, &s.generator_options, structures)
+            mc_core::server::start_flat_bonus(s.seed, &s.generator_options, structures, s.bonus_chest)
         } else {
-            mc_core::server::start_with(s.seed, gen_type, structures)
+            mc_core::server::start_with_bonus(s.seed, gen_type, structures, s.bonus_chest)
         }
     };
     stage(tx, "Building terrain");
@@ -178,9 +178,6 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
     } else {
         start(false)
     };
-    if s.bonus_chest {
-        notes.push("The bonus chest is not ported yet.".into());
-    }
     // the first server tick's light-gap pass, before the chunks are saved and the world is meshed: the integrated server makes
     // it before any chunk reaches the client and before it saves one, so the shadows under the generated overhangs are lit
     // in vanilla's first frame and in the save a re-opened world loads (its chunks have no light-gap flags: unlit pockets
@@ -379,6 +376,11 @@ fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
             "EnchantTable" => Some(BlockEntity::EnchantTable(None)),
             // (VK-D's `vkd_beacon` scene: the capture's client had ticked it past `updateLevels`, so a saved `Levels` above 0 is an active beacon)
             "Beacon" => Some(BlockEntity::Beacon { levels: int("Levels"), primary: int("Primary"), secondary: int("Secondary"), active: int("Levels") > 0, inventory: None, custom_name: None }),
+            // (the spawner's own tag: what packet 132 would have told a client, `SpawnPotentials` apart)
+            "MobSpawner" => {
+                let mut s = mc_core::block_entity::MobSpawner::default();
+                mc_core::chunk::read_spawner_nbt(&mut s, t).ok().map(|_| BlockEntity::MobSpawner(s))
+            }
             "Skull" => Some(BlockEntity::Skull { skull_type: byte("SkullType"), rotation: byte("Rot"), extra_type: string("ExtraType") }),
             "Sign" => {
                 let line = |k: &str| {
@@ -488,7 +490,7 @@ mod tests {
         };
         let w = result.expect("created");
         assert!(w.world.is_none(), "the generated world is dropped on its thread");
-        assert!(w.notes.iter().any(|n| n.contains("bonus chest")), "the bonus chest is reported as not ported: {:?}", w.notes);
+        assert!(w.notes.is_empty(), "the bonus chest is ported, nothing to report: {:?}", w.notes);
         let level = crate::worlds::read_level_dir(&dir.join("made")).expect("level.dat");
         assert_eq!((level.seed, level.game_type, level.map_features, level.allow_commands, level.hardcore), (7, 1, false, true, false));
         assert!(dir.join("made").join("region").is_dir());

@@ -33,6 +33,7 @@ mod golems;
 mod zombies;
 mod drops;
 mod entities;
+pub use entities::{section_class, SectionEntry};
 mod chunk_cache;
 mod chunk_lookup;
 mod players;
@@ -435,7 +436,10 @@ pub struct World {
     /// nothing observable can depend on it; the order lives in `entity_order`. PERF.md 10.3)
     pub entity_map: crate::pos_hash::PosMap<u64, crate::entity::Entity>,
     /// The chunks' entity lists (`WorldChunk.entities`, one per section) as ids.
-    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<u64>>>,
+    pub entity_sections: crate::pos_hash::ChunkMap<Vec<Vec<SectionEntry>>>,
+    /// The players in `entity_sections`' lists, as (id, chunk x, section, chunk z) of the list each is in: the `PLAYER` class group
+    /// of every section, so a query for players only (a mob's target selector) visits these few instead of every chunk of its box.
+    pub player_slots: Vec<(u64, i32, i32, i32)>,
     pub next_entity_id: u64,
     /// Items added so far (the oracle pins each one's motion by this serial) and the spawns not yet taken by a test.
     pub item_serial: i64,
@@ -450,10 +454,15 @@ pub struct World {
     /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
     pub maps: std::collections::BTreeMap<i32, MapData>,
     pub map_count: Option<i16>,
+    /// `data/idcounts.dat` of the world folder (the dimensions share one `SavedDataStorage`): `getNextCount` writes the counters
+    /// there at once. None while the world has no folder (tests, the offline generators).
+    pub id_counts_file: Option<std::path::PathBuf>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
     pub has_vehicles: bool,
+    /// The entities `tick_entity_with` has replaced in `entity_map`, kept as the next ticks' working copies (their buffers are reused).
+    entity_scratch: Vec<crate::entity::Entity>,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
     /// A log of the positions whose block or metadata changed, kept only while `track_dirty` is set (the client uses
@@ -475,6 +484,9 @@ pub struct World {
     /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
     pub log_client_particles: bool,
     pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
+    /// A client's `World.playerEntities` positions (the own player and the others it was told about), set before
+    /// [`World::client_tick_block_entities`]: what `getNearestPlayer` looks at for a spawner's `isNearPlayer`.
+    pub client_players: Vec<(f64, f64, f64)>,
     pub heard: Vec<EntityEvent>,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
@@ -495,6 +507,9 @@ pub struct World {
     /// before `addEntity` for a spawn egg and a spawner): the skeleton's key, and the spider's network id, reserved when the
     /// jockey was made; the spider's add takes that id and links the riding (see `World::add_entity_id`).
     pub jockey_pending: Option<(u64, i32)>,
+    /// An ocelot whose kittens were made by its `initialize` before it was added (a spawn egg, a spawner): the network id its constructor took,
+    /// reserved before the kittens' (see `World::ocelot_initialize`); the ocelot's add takes it back.
+    pub ocelot_pending: Option<i32>,
     /// The container blocks' own Randoms (`ChestBlock.random` ...) by block id, and the seed base they start from.
     pub container_randoms: HashMap<i32, mc_jvm::JavaRandom>,
     pub container_seed: i64,
@@ -542,6 +557,9 @@ pub struct World {
     /// (`MonsterEntity.canSpawnAtLightLevel`, and the swamp slimes), as well as under vanilla's `nextInt(8)` threshold. Every draw of
     /// the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
     pub monster_spawn_max_light: i32,
+    /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
+    /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
+    pub server_relight: bool,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
@@ -854,6 +872,7 @@ impl World {
             entity_order: Vec::new(),
             entity_map: Default::default(),
             entity_sections: Default::default(),
+            player_slots: Vec::new(),
             next_entity_id: 0,
             item_serial: 0,
             tnt_serial: 0,
@@ -862,8 +881,10 @@ impl World {
             menu_snapshots: std::collections::VecDeque::new(),
             maps: std::collections::BTreeMap::new(),
             map_count: None,
+            id_counts_file: None,
             idle_timeout: 0,
             has_vehicles: false,
+            entity_scratch: Vec::new(),
             entities_ticked: false,
             dirty: Vec::new(),
             track_dirty: false,
@@ -872,6 +893,7 @@ impl World {
             log_sounds: false,
             log_client_particles: false,
             client_particles: Vec::new(),
+            client_players: Vec::new(),
             heard: Vec::new(),
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),
@@ -881,6 +903,7 @@ impl World {
             preset_network_id: None,
             preset_entity_key: None,
             jockey_pending: None,
+            ocelot_pending: None,
             container_randoms: HashMap::new(),
             container_seed: 6000,
             entity_add_log: Vec::new(),
@@ -899,6 +922,7 @@ impl World {
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            server_relight: false,
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
@@ -2480,6 +2504,52 @@ impl ChunkSource {
         s.end = Some(crate::end::EndGenerator::new(seed));
         s.structures = Vec::new();
         s
+    }
+
+    /// The names of the structure features' saved data (`data/<name>.dat`), in the order the features were made.
+    pub fn structure_data_names(&self) -> Vec<&'static str> {
+        self.structures.iter().flatten().map(|f| f.data_name()).collect()
+    }
+
+    /// `loadSavedData(world)` of the feature named `name`, when its file exists: `data` is the file's "data" compound. Nothing
+    /// happens in a world without structures (`mapFeatures` off: the original never asks the features, so never reads the file).
+    pub fn load_structure_data(&mut self, name: &str, data: &NbtCompound) {
+        if !self.place_structures {
+            return;
+        }
+        if let Some(f) = self.structures.iter_mut().flatten().find(|f| f.data_name() == name) {
+            f.load_saved_data(data);
+        }
+    }
+
+    /// The features' `SavedFeatureData` that `SavedDataStorage.save()` would write now (the dirty ones): name and the "data"
+    /// compound. Each is marked clean (the original clears the flag even when the file could not be written).
+    pub fn take_dirty_structure_data(&mut self) -> Vec<(&'static str, NbtCompound)> {
+        let mut out = Vec::new();
+        for f in self.structures.iter_mut().flatten() {
+            if f.is_dirty() {
+                out.push((f.data_name(), f.saved_data_nbt()));
+                f.clear_dirty();
+            }
+        }
+        out
+    }
+
+    /// Whether each feature's `SavedFeatureData` is dirty (a save would write it), by file name.
+    pub fn structure_dirty_flags(&self) -> Vec<(&'static str, bool)> {
+        self.structures.iter().flatten().map(|f| (f.data_name(), f.is_dirty())).collect()
+    }
+
+    /// The start chunks of the feature named `name` in the order of its `structures` map.
+    pub fn structure_start_order(&self, name: &str) -> Vec<(i32, i32)> {
+        self.structures.iter().flatten().find(|f| f.data_name() == name).map(|f| f.start_chunks()).unwrap_or_default()
+    }
+
+    /// Every feature forgets what it loaded or saved (see [`StructureFeature::unload_saved_data`]).
+    pub fn unload_structure_data(&mut self) {
+        for f in self.structures.iter_mut().flatten() {
+            f.unload_saved_data();
+        }
     }
 
     /// Every structure start made so far: kind, start chunk, valid (has pieces).

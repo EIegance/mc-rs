@@ -1,0 +1,11 @@
+# P7-6: the spinning mob inside a mob spawner (MobSpawnerRenderer.renderDisplayEntity: 0.4375 scale, tilted 30 degrees, rotation 0)
+world=spawners
+seed=1
+x=16.5
+y=8.0
+z=5.0
+yaw=0
+pitch=50
+time=6000
+weather=clear
+wait=200

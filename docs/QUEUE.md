@@ -24,12 +24,33 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## PLAYTEST 7 (user, 2026-10-21, server playtest notes; screenshots .gib/playtest7/7-9.webp) — next client/server fixes
+Rule: compare each against the original client/server with an oracle probe or scene; vanilla glitches stay (never hand-coded).
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | diagnostics landed (crash-reports/ + early-join harness; not reproduced; need a crash report) |
+| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | partly: fuzz identical for cubes; pick-at-tick-start + vanilla trace landed; caught 'not ported' panic skipping the move packet is the lead (flight recorder logs it); fence/slab/stair bounds open |
+| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | landed (client dig speed under water) |
+| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | landed (crack map + packet 55) |
+| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | landed (place twice, hit sounds, tool break; creeper fuse = vanilla) |
+| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | landed (spawner display mob + particles) |
+| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | landed (client healed locally in MP -> phantom shake) |
+| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | landed |
+| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | XP bar landed; sleeping name tag open (needs F3+R capture) |
+| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | matches vanilla (yaw +180 only) |
+| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | landed |
+| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | landed (entity draw order: arrow-stuck players flip the lights; own body first) |
+| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | superseded by P7-14 (server relight) |
+| FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
+| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1 landed; SRL-2 paused mid-test (worktree agent-afb4b64bc50b33bd7) |
+
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| PT1 | Server readiness for many clients: mc_serve with several Rust + vanilla clients (bots), ops / whitelist / bans / kick, save / stop, stability, memory; fix blockers | M | Sonnet | running |
-| PT2 | Server MANAGER app (Windows, light, egui like the launcher; new crate): console read / write, worlds, extensions (on/off), files, server.properties editor; IMPORT a whole 1.6.4 server folder (properties, ops / whitelist / banned lists, world + DIM-1 / DIM1) copied into the app's portable folder; package it next to the launcher | M-L | Sonnet | running |
-| PT3 | Built-in server extensions (off by default, vanilla clients unaffected): hostile-mob spawn max block light (vanilla 7 -> user wants 0), and an easy world-spawn change (command + manager field) | S | Haiku | running |
+| PT1 | Server readiness for many clients: mc_serve with several Rust + vanilla clients (bots), ops / whitelist / bans / kick, save / stop, stability, memory; fix blockers | M | Sonnet | landed 2026-10-20 (PT1 merged; crash fixes; tools soak_serve.py, check_mixed_clients.py) |
+| PT2 | Server MANAGER app (Windows, light, egui like the launcher; new crate): console read / write, worlds, extensions (on/off), files, server.properties editor; IMPORT a whole 1.6.4 server folder (properties, ops / whitelist / banned lists, world + DIM-1 / DIM1) copied into the app's portable folder; package it next to the launcher | M-L | Sonnet | landed 2026-10-20 (PT1 merged; crash fixes; tools soak_serve.py, check_mixed_clients.py) |
+| PT3 | Built-in server extensions (off by default, vanilla clients unaffected): hostile-mob spawn max block light (vanilla 7 -> user wants 0), and an easy world-spawn change (command + manager field) | S | Haiku | landed 2026-10-20 (PT1 merged; crash fixes; tools soak_serve.py, check_mixed_clients.py) |
+| AUTOSAVE | Async region IO (vanilla ThreadedFileIOBase): autosave froze the server 0.7-3 s every 45 s (PT1 soak) | M | Sonnet | running |
 
 ## GCP SHUTDOWN (user 2026-10-20) — state at 18:15 UTC
 - DONE: all GCP goldens pulled to D:\mc-golden-backup\gcp (324 files, 9.6 GB) and restored into the PC's oracle/golden; GCP reports +
@@ -90,6 +111,8 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | VK7 | Emulator complete: Vulkan PLAYABLE (255 scenes validation 0/0; spin 748 vs GL 933 while terrain is emulated) | M | Sonnet | landed e8cb628e (with VK7b) |
 | VK7b | Native terrain + particles in the Vulkan frame | M | Sonnet | landed e8cb628e: Vulkan 1294/967 fps vs GL 764/636 (spin/fly); emulator 0.21 ms/frame |
 | VK10 | Indirect multi-draw, facing buckets, region octree | M | Sonnet | landed 8ffe8e3b (dense scene 1.74 -> 0.76 ms; view 16 Vulkan 2.3x GL) |
+| N3 | Vulkan native items (item_path) | M | Sonnet | running |
+| VKDIFF | Vulkan with options off differs 0.14-0.30 % from the original in the slabfix scenes (VK-S report; pre-existing) | S | Sonnet | todo |
 | VK11 | GPU-driven culling | M | Sonnet | landed 92ba73cd (view 16: Vulkan 1224/941 vs GL 640/533; terrain CPU /3) |
 | N1 | Instanced entities (native Vulkan; entities = 79-84 % of the emulator in zoo scenes) | M | Sonnet | landed 48e9295d (zoo2 entity CPU 3.11 -> 1.25 ms, GL 0.80; 107 scenes byte-identical) |
 | SP0 | Server perf plan: Lithium / Phosphor / Krypton -> docs/SERVER_PERF.md (core, behaviour-identical only) | M | Opus | landed d9de5a41: docs/SERVER_PERF.md, SPB + SP1-SP8 (3-7 % each; busy server: AI 64 %, tracker 14 %) |
@@ -128,13 +151,15 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP10 | Pearl after respawn in another dimension; thorns on a respawned shooter | S | Sonnet | landed 7f394707 (also fixed a ghost-player mixup) |
 | NP11 | Projectiles through a piston's moving block | S | Haiku | landed 7f394707: 3 divergences fixed (arrow updateShape, head / moved bounds) |
 | F1-FLAT | Superflat world type + generator-settings + presets | M | Sonnet | landed (8a01c105 / 3b806c9c) |
-| F1-FLAT2 | Client Create World: Customize + presets screens for superflat (vanilla GuiCreateFlatWorld / GuiFlatPresets), and the bonus chest option | M | Sonnet | todo |
+| F1-FLAT2 | Client Create World: Customize + presets screens for superflat (vanilla GuiCreateFlatWorld / GuiFlatPresets), and the bonus chest option | M | Sonnet | landed 2026-10-20 (Customize + Presets screens, bonus chest) |
 | F1-CMD | Missing server commands + ignored client packets | M | Sonnet | landed (8a01c105 / 3b806c9c) |
 | F1-ANVIL | Converting old McRegion (pre-Anvil) worlds | M | - | DEFERRED (user 2026-10-20: leave it out for now; old worlds keep being refused with the clear message, host.rs) |
 | F1-RCON | Check RCON / Query (server.properties enable-rcon / enable-query, 1.6.4 RConThreadMain / RConThreadQuery): port if missing | S-M | Haiku | todo |
 | COV2 | Re-measure line coverage (llvm-cov, tools/scripts/coverage.py) after tonight's batches; list uncovered server / core code for new probes | S | Haiku | landed (8a01c105 / 3b806c9c) |
 | COV3a-e | Probe batches for the biggest uncovered areas (docs/COVERAGE_MEASURED.md after COV2): a projectiles + fire (139 lines), b pistons + block-entity NBT (102), c server shell respawn / netio / commands (98), d pets / horses / spawners (76), e saves / maps / stats (71). NP-style: one multi-case probe per area, fix divergences found | M each | Sonnet (Haiku for e) | next |
-| COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | todo |
+| COV4 | Minecart with a mob spawner near a player panics (COV3b); a block entity replaced over a live one is not modelled (no game input) | S | Haiku | landed 2026-10-20 (spawner minecarts); open -> SPWN2 |
+| SPWN2 | Spawners naming golem / wither / bat (and TNT / hopper / spawner carts) panic "not ported" (COV3d/COV4; deep, low) | S | Haiku | todo |
+| STRUCTDAT | Structure files Mineshaft/Stronghold/Temple/Village.dat never written; idcounts.dat written at save not at map creation (COV3e) | S | Sonnet | todo |
 | AWS | AWS build VM (77.113.41.167, aarch64) set up: goldens 632 + 52 screens dirs, verify 4574 ok / 4 tests fail = aarch64 float (sqrt NaN sign, libm cos, 1 ulp, NaN field). Branch worktree-agent-af77182a9c466bde7 (defaults -> aws) lands WITH the ARM parity fix | | | done, held |
 | ARM | Float parity on aarch64: deterministic transcendentals (Java x86 bits), x86 NaN bit patterns where observable, no FMA; verify OK on aws + x86 | M | Sonnet | running |
 | VK-Q | User questions Q1 (Vulkan default in own builds?) and Q2 (defaults: dynamic light, AF, rod fix) in the doc | | | answered 2026-10-18 (Vulkan primary for the user; relight both renderers, launcher option, off; no upscalers / VRS / RT) |
@@ -178,9 +203,9 @@ Build used is unknown: items marked (recheck) were fixed today before or during 
 | Q1b | landed b3df6d2c. Was: **CRASH server**: a zombie / pigman hurt by a player's Thorns on hard panics (`monster_try_damage` needs a MobBase; pigman anger needs the PathMob); a monster's own Fire Aspect / knockback on a mob target panics (command-armed only); two players fighting panics in `wolf_should_attack` | S | Sonnet | q1 note |
 | Q25 | not reproduced 8f97dc92 (light / diffuse / body yaw vanilla; maybe the Q13 rebuild bug; recheck in play, record if seen). Was: (playtest 2026-10-16/17, user) Shading on OTHER players flickers / is unstable on the Rust client, mostly while they move. Suspects: entity brightness sampled at the interpolated render position instead of vanilla `Entity.getBrightnessForRender(partial)` (block at floor(x), floor(y + (bb.maxY-bb.minY)*0.66), floor(z) of the entity's current pos, not interpolated), or the GL diffuse lighting (`RenderHelper.enableStandardItemLighting`) applied with the wrong matrix / per-part normals. Prove with a moving-player scene series (several partial ticks across a block boundary) vs the original | S | Sonnet | next window |
 | Q26 | landed 3f232c09 (sign meta 8 not reproduced). Was: Port render gaps found by C1 (masked in its zoo scenes): standing sign at metadata 8 (occl_f5, 0.758 % also with culling off), a dying zombie and an enderman state differ from the original | S | Sonnet | todo |
-| RP1 | (user 2026-10-18) In-game resource pack management - VANILLA 1.6.4 feature (`GuiScreenResourcePacks`: Options > Resource Packs, available / selected lists, "Open resource pack folder", move up / down, pack.mcmeta description + pack.png icon, apply = `refreshResources` reload of textures / sounds / fonts / lang, `options.txt` `skin:` / resourcePacks entry). Today the client only takes one pack from the launcher (`--resourcepack`, resources.rs) and the Options button opens a "not ported" note (options_screens.rs:88). Port the screen + live reload (atlas restitch, sounds, font, lang) bug-for-bug; scenes vs the original | M | Sonnet | todo |
+| RP1 | (user 2026-10-18) In-game resource pack management - VANILLA 1.6.4 feature (`GuiScreenResourcePacks`: Options > Resource Packs, available / selected lists, "Open resource pack folder", move up / down, pack.mcmeta description + pack.png icon, apply = `refreshResources` reload of textures / sounds / fonts / lang, `options.txt` `skin:` / resourcePacks entry). Today the client only takes one pack from the launcher (`--resourcepack`, resources.rs) and the Options button opens a "not ported" note (options_screens.rs:88). Port the screen + live reload (atlas restitch, sounds, font, lang) bug-for-bug; scenes vs the original | M | Sonnet | landed |
 | Q27 | landed 07195e86: skulls all skeleton = missing packet 132 (fixed by Q3); named head tooltip fixed | | | |
-| T1 | testpar: a per-test hard timeout (live client tests hung 16 h on GCP after an agent stopped, holding 42 GB); PrimedTntRenderer brightness 1.0 vs getBrightness (Q26 leftover); written-book title tooltip (Q27 leftover) | S | Haiku | todo |
+| T1 | testpar: a per-test hard timeout (live client tests hung 16 h on GCP after an agent stopped, holding 42 GB); PrimedTntRenderer brightness 1.0 vs getBrightness (Q26 leftover); written-book title tooltip (Q27 leftover) | S | Haiku | landed |
 | Q5 | landed 24e38a82. Was: Retracting regular piston head drawn with the sticky texture | S | Haiku | |
 | Q6 | landed 89b58d50. Was: Signs: no editing screen, no text rendering | M | Sonnet | |
 | Q7 | landed cae649c3. Was: Brewing: result keeps "Water Bottle" name / texture on the client (awkward potion etc.) | S | Sonnet | slot / metadata update |

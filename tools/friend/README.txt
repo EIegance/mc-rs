@@ -35,11 +35,12 @@ then press Play on it once and close the game. That downloads, into %APPDATA%\.m
 -------------------------------
 Option A - start the client directly (simplest). Make a file play.bat in this folder with one line:
 
-  mc-client.exe --jar "%APPDATA%\.minecraft\versions\1.6.4\1.6.4.jar" --gameDir "%~dp0game" --username YourName
+  mc-client.exe --jar "%APPDATA%\.minecraft\versions\1.6.4\1.6.4.jar" --gameDir "%~dp0game" --username YourName --user
 
   --jar      your own 1.6.4 client jar (any path; the file name does not matter)
   --gameDir  where options.txt, saves\ and resourcepacks\ go (here: a "game" folder next to play.bat)
   --username your name in multiplayer (offline account: the name is the identity, there is no password)
+  --user     required for play: without it the client opens as a background test window (no focus, no mouse grab)
 
 Sounds are found by themselves in %APPDATA%\.minecraft\assets\virtual\legacy (or in <gameDir>\assets\virtual\legacy).
 If yours are elsewhere, set MC_ASSETS to the folder that contains "sound", e.g. add a line before the
@@ -77,3 +78,14 @@ You can also join with the real 1.6.4 from the official Minecraft Launcher, usin
 - Offline accounts only: it cannot join servers that require a Mojang / Microsoft login (online mode), and
   it never contacts those servers.
 - Please do not pass this build on; the host made it for you personally.
+
+6. Flight recorder (when something odd happens)
+-----------------------------------------------
+The game keeps the last 30 seconds in memory (every tick of the player, every packet, health changes, block placements, sounds,
+frame times, the entities drawn with their light). When something odd happens - the game freezes, a block ends up where it should
+not, players look too dark, a crash - hold F3 and press R while it is on the screen, or in the half minute after. The chat says
+"Saved flight recorder: flight-<date>.txt". The file and a screenshot of that frame are in the "flight-recorder" folder inside the
+game folder (the "game" folder next to play.bat; the launcher's Extensions page has a button "Open captures folder"). The game
+also writes one by itself when it crashes. Send the .txt and the .png with a line on what you saw. It holds what you typed only as
+"chat text left out", but chat lines from the server are in it.
+Switch it off with MC_FLIGHT_RECORDER=0 (the launcher: Extensions > Flight recorder).

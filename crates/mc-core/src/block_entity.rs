@@ -119,6 +119,12 @@ pub struct MobSpawner {
     /// `spawnPotentials` (None: null) and `nextEntry`.
     pub potentials: Option<Vec<SpawnEntry>>,
     pub next_entry: Option<SpawnEntry>,
+    /// `rotation` / `lastRotation`: the client's spin of the display mob (`MobSpawner.tick` on a client).
+    pub rotation: f64,
+    pub last_rotation: f64,
+    /// Counts `readNbt` calls: the client drops its display entity (`displayEntity = null`) on each one, the renderer's cache of it
+    /// is keyed by this.
+    pub display_serial: u32,
 }
 
 impl Default for MobSpawner {
@@ -134,6 +140,9 @@ impl Default for MobSpawner {
             spawn_range: 4,
             potentials: None,
             next_entry: None,
+            rotation: 0.0,
+            last_rotation: 0.0,
+            display_serial: 0,
         }
     }
 }

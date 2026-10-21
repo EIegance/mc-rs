@@ -683,10 +683,14 @@ pub fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound
             v.push(crate::block_entity::SpawnEntry::from_potential(c));
         }
         s.potentials = Some(v);
+    } else {
+        s.potentials = None;
     }
     if t.contains("SpawnData") {
         let c = get_compound(t, "SpawnData")?;
         s.next_entry = Some(crate::block_entity::SpawnEntry::from_data(&c, &s.entity_type));
+    } else {
+        s.next_entry = None;
     }
     if t.contains("MinSpawnDelay") {
         s.min_spawn_delay = get_short(t, "MinSpawnDelay")? as i32;
@@ -700,6 +704,8 @@ pub fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound
     if t.contains("SpawnRange") {
         s.spawn_range = get_short(t, "SpawnRange")? as i32;
     }
+    // (`if (getWorld() != null && getWorld().isMultiplayer) displayEntity = null`: a client's display mob is made again)
+    s.display_serial = s.display_serial.wrapping_add(1);
     Ok(())
 }
 

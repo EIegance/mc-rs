@@ -17,6 +17,7 @@ mod atlas;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod flight;
 mod cam_matrix;
 mod gfx_options;
 mod gfx_rows;
@@ -41,6 +42,7 @@ mod chat;
 mod client_light;
 mod client_stats;
 mod stats_screens;
+mod flat_screens;
 mod clipboard;
 mod connect;
 mod container;
@@ -50,6 +52,7 @@ mod credits;
 mod death;
 mod entity_model;
 mod entity_sink;
+mod gui_sink;
 mod equipment_render;
 mod entity_render;
 mod font;
@@ -67,6 +70,7 @@ mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
+mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
@@ -94,6 +98,10 @@ mod terrain_sink;
 mod vk_backend;
 #[cfg(feature = "vulkan")]
 mod vk_entity_sink;
+#[cfg(feature = "vulkan")]
+mod vk_gui_sink;
+#[cfg(feature = "vulkan")]
+mod vk_item_sink;
 #[cfg(feature = "vulkan")]
 mod vk_terrain;
 mod pack_meta;
@@ -399,6 +407,15 @@ impl Ctx {
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
     }
 
+    /// [`Ctx::bind_atlas_sprite`] without the bind: the sprite's coordinates in an atlas that is bound already (the caller knows it is; the
+    /// atlas is made and bound when it does not exist yet).
+    pub fn atlas_sprite_uv(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
+        let i = usize::from(atlas != 0);
+        let Some((a, _)) = self.atlases[i].as_ref() else { return self.bind_atlas_sprite(atlas, name) };
+        let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
+        [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
+    }
+
     /// `Minecraft.getTime()`.
     pub fn time_ms(&self) -> i64 {
         self.timer.millis()
@@ -568,8 +585,8 @@ struct App {
     fullscreen: bool,
     vsync: bool,
     grabbed: bool,
-    /// `MC_NO_FOCUS=1` (test runs, non-vanilla): the window opens without taking focus and only grabs the mouse while
-    /// it has focus, so a background test client never steals the user's cursor.
+    /// The default (non-vanilla; off only with `--user` / `MC_NO_FOCUS=0`, D216): the window opens without taking focus and never
+    /// grabs, warps or hides the mouse, so a background test client never steals the user's keyboard, cursor or focus.
     no_focus: bool,
     has_focus: bool,
     /// The scaled size the current screen was initialised with.
@@ -762,7 +779,12 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
-        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus && !self.has_focus) {
+        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus) {
+            // a test window never grabs the cursor, focused or not (D216)
+            return;
+        }
+        if self.no_focus {
+            // a test window never touches the user's cursor: no grab, no warp, no visibility change
             return;
         }
         self.grabbed = grab;
@@ -773,11 +795,9 @@ impl App {
                     .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
                 let _ = window.set_cursor_grab(CursorGrabMode::None);
-                // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
-                if !(self.no_focus && !self.has_focus) {
-                    let size = window.inner_size();
-                    let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
-                }
+                // Mouse.setCursorPosition(width / 2, height / 2)
+                let size = window.inner_size();
+                let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
             }
             window.set_cursor_visible(!grab);
         }
@@ -1169,6 +1189,19 @@ impl App {
                     };
                     self.handle(Action::Open(screen), event_loop);
                 }
+                // a scene's `flatgui=`: the superflat Customize screen over the world (and the Presets screen on top of it), the mouse pinned
+                if let Some(f) = self.scene.as_ref().and_then(|s| s.extra.flatgui.clone()) {
+                    self.pinned_mouse = Some(f.mouse);
+                    let options: flat_screens::SharedOptions = std::rc::Rc::new(std::cell::RefCell::new(f.options.clone()));
+                    let customize = flat_screens::CustomizeFlatWorldScreen::new(options);
+                    if f.presets {
+                        let presets = flat_screens::FlatWorldPresetsScreen::new(customize.generator()).pin(f.selected, f.scroll);
+                        self.handle(Action::Open(Box::new(customize)), event_loop);
+                        self.handle(Action::Open(Box::new(presets)), event_loop);
+                    } else {
+                        self.handle(Action::Open(Box::new(customize.pin(f.selected, f.scroll))), event_loop);
+                    }
+                }
                 // a scene's `respackselect=<N>`: the click on entry N of that screen in the running game (the reload runs, the world is drawn
                 // with the new pack as a game that started with it would be)
                 if let Some(n) = self.scene.as_ref().and_then(|s| s.extra.respack_select) {
@@ -1302,7 +1335,8 @@ impl App {
     /// `Minecraft.toggleFullscreen` (borderless here); the option follows.
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
-        if let Some(window) = self.window() {
+        // (a test window never changes mode: that would re-activate it)
+        if let Some(window) = self.window().filter(|_| !self.no_focus) {
             window.set_fullscreen(if self.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
         }
         if let Some(ctx) = self.ctx.as_mut() {
@@ -1348,7 +1382,27 @@ impl App {
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.tick();
         }
+        // `Minecraft.tick`: `pick(1.0F)` before the mouse events - a click uses the aim of this moment, not the one the last tick ended with
+        if self.stack.is_empty() && self.inputs.iter().any(|i| matches!(i, Input::Button { pressed: true, .. })) {
+            if let Some(g) = self.game.as_mut() {
+                g.pick_for_clicks();
+            }
+        }
         for input in std::mem::take(&mut self.inputs) {
+            if flight::enabled() {
+                let screen = self.stack.last().map_or("game", |s| s.type_name());
+                match input {
+                    Input::Key { code, .. } => {
+                        flight::event("input", format_args!("key {code} screen={screen}"));
+                        // F3 + R: the flight recorder (the key is not used by 1.6.4's F3 combinations)
+                        if code == flight::key() && self.ctx.as_ref().is_some_and(|c| c.keys_down.contains(&keys::F3)) {
+                            flight::request_capture();
+                        }
+                    }
+                    Input::Button { button, pressed, .. } => flight::event("input", format_args!("button {button} pressed={pressed} screen={screen}")),
+                    Input::Move { .. } => {}
+                }
+            }
             if let Input::Key { code, .. } = input {
                 hotkeys::key_pressed(self.game.as_mut(), code);
             }
@@ -1493,7 +1547,8 @@ impl App {
         let sleeping = self.game.as_ref().is_some_and(|g| g.is_sleeping());
         if playing && sleeping {
             self.set_grab(false);
-            self.handle(Action::Open(Box::new(sleep_screen::SleepScreen::new())), event_loop);
+            let screen = sleep_screen::SleepScreen::new(self.ctx.as_ref().unwrap());
+            self.handle(Action::Open(Box::new(screen)), event_loop);
         } else if !sleeping && self.stack.last().is_some_and(|s| s.is_sleep()) {
             self.handle(Action::ResumeGame, event_loop);
         }
@@ -1937,6 +1992,85 @@ impl App {
 
     /// `runGameLoop`: advance the timer, run the ticks, render (`GameRenderer.render`), swap.
     /// The background frame cap's pace for this frame (`Full` when it is off, without asking the window).
+    /// F3 + R: writes `flight-recorder/flight-<date>.txt` (the recording and what only this thread knows: the renderer and its options,
+    /// the screens, the game's state) and the picture of the frame just drawn beside it, and tells the chat.
+    fn flight_capture(&mut self, dw: i32, dh: i32) {
+        let Some(ctx) = self.ctx.as_ref() else { return };
+        let game_dir = ctx.game_dir.clone();
+        let stem = flight::next_stem(&game_dir, "");
+        let context = self.flight_context(dw, dh);
+        let shot = if self.gl.is_some() && self.screenshot.is_none() {
+            match save_screenshot(&stem.with_extension("png"), dw, dh) {
+                Ok(()) => "screenshot: saved beside this file".to_string(),
+                Err(e) => format!("screenshot: failed: {e}"),
+            }
+        } else {
+            "screenshot: not taken (only the OpenGL renderer can read its frame back)".to_string()
+        };
+        let text = match flight::write(&stem, "saved by the key (F3 + R)", &format!("{context}{shot}
+")) {
+            Ok(path) => format!("Saved flight recorder: {}", path.file_name().unwrap_or_default().to_string_lossy()),
+            Err(e) => format!("Failed to save the flight recorder: {e}"),
+        };
+        eprintln!("[flight] {text}");
+        let ctx = self.ctx.as_ref().unwrap();
+        ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+    }
+
+    /// The part of a flight recorder capture that only the main thread can tell: the renderer, the options, the screens, the game.
+    fn flight_context(&self, dw: i32, dh: i32) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        let gl_string = |name: u32| unsafe {
+            let p = gl::GetString(name);
+            if p.is_null() {
+                "?".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(p as *const _).to_string_lossy().into_owned()
+            }
+        };
+        if self.gl.is_some() {
+            let _ = writeln!(s, "renderer: OpenGL, {} / {} / {}", gl_string(gl::VENDOR), gl_string(gl::RENDERER), gl_string(gl::VERSION));
+        } else if self.vk.is_some() {
+            let _ = writeln!(s, "renderer: Vulkan");
+        } else {
+            let _ = writeln!(s, "renderer: none");
+        }
+        let (sw, sh, scale, _) = self.scaled_size();
+        let _ = writeln!(s, "window: display {dw}x{dh}, gui {sw}x{sh} (scale {scale}), fullscreen {}, vsync {}, uncapped {}, focus-less test window {}", self.fullscreen, self.vsync, self.uncapped, self.no_focus);
+        let _ = writeln!(s, "frames drawn: {}, paused {}, mouse grabbed {}", self.frames, self.paused, self.grabbed);
+        let screens: Vec<&str> = self.stack.iter().map(|sc| sc.type_name()).collect();
+        let _ = writeln!(s, "screens (bottom to top): [{}]", screens.join(", "));
+        if let Some(ctx) = self.ctx.as_ref() {
+            let o = &ctx.options;
+            let _ = writeln!(
+                s,
+                "options: view distance {}, fancy {}, ao {}, clouds {}, fov {}, gamma {}, gui scale {}, particles {}, fps limit {}, bobbing {}, advanced opengl {}, language {}",
+                o.view_distance, o.fancy_graphics, o.ambient_occlusion, o.render_clouds, o.fov, o.gamma, o.gui_scale, o.particles, o.fps_limit, o.view_bobbing, o.advanced_opengl, o.language
+            );
+        }
+        let _ = writeln!(s, "rust graphics options (as now): {:?}", gfx_options::current());
+        let mut env: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with("MC_")).map(|(k, v)| format!("{k}={v}")).collect();
+        env.sort();
+        let _ = writeln!(s, "environment: {}", env.join(" "));
+        let _ = writeln!(s, "integrated server: {}", self.integrated.is_some());
+        match self.game.as_ref() {
+            Some(g) => {
+                let _ = writeln!(s, "game: {}", g.phase_state());
+                if let Some(sum) = g.remote_summary() {
+                    let _ = writeln!(s, "server game: {sum}");
+                }
+                if let Some(extra) = g.flight_summary() {
+                    let _ = writeln!(s, "{extra}");
+                }
+            }
+            None => {
+                let _ = writeln!(s, "game: none (a menu)");
+            }
+        }
+        s
+    }
+
     fn pace(&self) -> bg_fps::Pace {
         if !self.bg.enabled() {
             return bg_fps::Pace::Full;
@@ -1971,6 +2105,7 @@ impl App {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = std::time::Instant::now();
+        flight::frame_begin();
         frame_log::count("#start_t_us", frame_limiter::micros_since_start());
         let pace = self.pace();
         let ticks = {
@@ -2083,6 +2218,7 @@ impl App {
         self.apply_resource_reload();
         self.frames += 1;
         self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
+        flight::frame_end(frame_start.elapsed().as_micros() as u64);
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
             let ready = match self.game.as_ref() {
@@ -2138,6 +2274,10 @@ impl App {
         if let Some(text) = hotkeys::take_screenshot(&ctx.game_dir, dw, dh) {
             eprintln!("[screenshot] {text}");
             ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
+        // the flight recorder's key (F3 + R): the text, and the picture of this frame beside it
+        if flight::take_capture_request() {
+            self.flight_capture(dw, dh);
         }
         // (the Vulkan renderer's timestamps come from its own queries; the GL timer finds no GL functions loaded then)
         let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
@@ -2465,6 +2605,20 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
         }),
         respack_select: keys.get("respackselect").and_then(|v| v.trim().parse().ok()),
+        flatgui: keys.get("flatgui").map(|v| {
+            let n: Vec<&str> = v.splitn(5, ':').collect();
+            if n.len() != 5 {
+                fatal("flatgui=customize|presets:<mouseX>:<mouseY>:<selected>:<generator options>");
+            }
+            let num = |s: &str| s.trim().parse::<i32>().unwrap_or_else(|_| fatal(&format!("flatgui: bad number {s}")));
+            Box::new(worlds::SceneFlat {
+                presets: n[0].trim() == "presets",
+                mouse: (num(n[1]), num(n[2])),
+                selected: num(n[3]),
+                options: n[4].to_string(),
+                scroll: keys.get("flatscroll").map_or(0.0, |s| s.trim().parse().unwrap_or_else(|_| fatal("flatscroll=<amount>"))),
+            })
+        }),
         rustgfx: keys.get("rustgfx").and_then(|v| {
             let mut it = v.split(':');
             let page = it.next()?.trim().to_string();
@@ -3121,6 +3275,47 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The main thread panicked: prints the report and writes `crash-reports/crash-DATE-client.txt` in the game folder (`-1` is the exit code of
+/// `gameCrashed`, `-2` when the report could not be saved).
+fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Send)) -> ! {
+    let message = mc_server::crash::payload_message(payload);
+    flight::on_crash(game_dir, &message);
+    // (the event loop hands a panic of a callback on with a payload of its own: then the hook's record of the last panic is the message)
+    let record = mc_server::crash::last_panic()
+        .filter(|r| r.message == message || message == "a panic without a message")
+        .unwrap_or(mc_server::crash::PanicRecord { message, ..Default::default() });
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let text = mc_server::crash::crash_report_text(secs, "Unexpected error in the client", &record, -1);
+    eprintln!("{text}");
+    let dir = game_dir.join("crash-reports");
+    let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
+        Ok(()) => {
+            eprintln!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+            std::process::exit(-1)
+        }
+        Err(_) => {
+            eprintln!("#@?@# Game crashed! Crash report could not be saved. #@?@#");
+            std::process::exit(-2)
+        }
+    }
+}
+
+/// Chains the flight recorder onto the panic hook (after the crash report's own): every panic, also one a path catches and goes on from,
+/// is an event of the recording and (rate limited) saves it.
+fn install_flight_panic_hook() {
+    if !flight::enabled() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let message = mc_server::crash::payload_message(info.payload());
+        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        flight::on_panic(&message, &location);
+    }));
+}
+
 fn fatal(msg: &str) -> ! {
     eprintln!("mc-client: {msg}");
     std::process::exit(1);
@@ -3154,12 +3349,13 @@ fn main() {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
-    // a test run never takes the user's focus or cursor (D216): MC_NO_FOCUS=1, or started as tests start the client
-    // (`--screenshot`, `--scene`, `--do` scripts, an `MC_REMOTE_PLAY` mode); MC_NO_FOCUS=0 forces a normal window
+    // a background test window is the DEFAULT (D216, inverted 2026-10-21): only a client started for a human (the launcher, play.bat:
+    // `--user`, or MC_NO_FOCUS=0) gets focus and the cursor grab. Agents, scripts, tests and `cargo run` never take the user's keyboard,
+    // mouse or window focus. MC_NO_FOCUS=1 forces a test window even with `--user`.
     let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => oracle || arg("--do").is_some() || std::env::var("MC_REMOTE_PLAY").is_ok(),
+        _ => !args.iter().any(|a| a == "--user"),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it
@@ -3290,8 +3486,17 @@ fn main() {
             app.fixed_mouse = true;
         }
     }
-    if let Err(e) = event_loop.run_app(&mut app) {
-        fatal(&e.to_string());
+    // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
+    // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
+    mc_server::crash::install_panic_hook();
+    // the flight recorder (not vanilla, on unless MC_FLIGHT_RECORDER=0): a panic anywhere saves it (see flight.rs)
+    flight::init(&game_dir_for_scene);
+    install_flight_panic_hook();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => fatal(&e.to_string()),
+        Err(payload) => client_panicked(&game_dir_for_scene, &payload),
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();

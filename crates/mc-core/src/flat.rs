@@ -33,9 +33,15 @@ impl FlatLayer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlatSettings {
     pub layers: Vec<FlatLayer>,
-    /// The `HashMap` of the original: only looked up by key (never iterated by the generator).
+    /// The `HashMap` of the original: only looked up by key by the generator. `toString()` (the Customize screen's and the presets'
+    /// string) iterates it in the original's `HashMap` order, which follows from the order the keys were put in:
+    /// [`FlatSettings::feature_order`] / [`FlatSettings::option_order`].
     pub features: BTreeMap<String, BTreeMap<String, String>>,
     pub biome: i32,
+    /// The keys of `features` in the order they were first put (see [`FlatSettings::to_java_string`]).
+    pub feature_order: Vec<String>,
+    /// The same for the option map of each feature.
+    pub option_order: BTreeMap<String, Vec<String>>,
 }
 
 /// `String.split(literal, limit)` for a one-character separator that is no regex metacharacter (or an escaped one):
@@ -212,17 +218,88 @@ fn parse_layers(preset: &str) -> Option<Vec<FlatLayer>> {
 impl FlatSettings {
     /// `ofDefault()`: plains, bedrock, 2 dirt, grass, a village.
     pub fn of_default() -> Self {
-        let mut s = FlatSettings { layers: Vec::new(), features: BTreeMap::new(), biome: crate::biome_layer::biome::PLAINS };
+        let mut s = Self::empty();
+        s.biome = crate::biome_layer::biome::PLAINS;
         s.layers.push(FlatLayer { size: 1, block: 7, metadata: 0, y: 0 });
         s.layers.push(FlatLayer { size: 2, block: 3, metadata: 0, y: 0 });
         s.layers.push(FlatLayer { size: 1, block: 2, metadata: 0, y: 0 });
         s.process_layers();
-        s.features.insert("village".into(), BTreeMap::new());
+        s.put_feature("village", &[]);
         s
     }
 
+    /// `new FlatWorldGeneratorSettings()`: no layers, biome 0, no features.
+    pub fn empty() -> Self {
+        FlatSettings { layers: Vec::new(), features: BTreeMap::new(), biome: 0, feature_order: Vec::new(), option_order: BTreeMap::new() }
+    }
+
+    /// `getFeatures().put(name, options)` (options in the order they were put into the original's map): an existing name keeps its
+    /// place and gets the new map.
+    pub fn put_feature(&mut self, name: &str, options: &[(String, String)]) {
+        if !self.features.contains_key(name) {
+            self.feature_order.push(name.to_string());
+        }
+        let mut map = BTreeMap::new();
+        let mut order = Vec::new();
+        for (k, v) in options {
+            if map.insert(k.clone(), v.clone()).is_none() {
+                order.push(k.clone());
+            }
+        }
+        self.features.insert(name.to_string(), map);
+        self.option_order.insert(name.to_string(), order);
+    }
+
+    /// `FlatWorldGeneratorSettings.toString()`: `2;layers;biome;features`, the features (and each one's options) in the iteration order
+    /// of Java's `HashMap` for the keys put in [`FlatSettings::feature_order`] order.
+    pub fn to_java_string(&self) -> String {
+        use mc_jvm::{JString, JavaHashMap};
+        // (a `HashMap`'s iteration order: the buckets ascending, a bucket's chain in insertion order)
+        fn in_java_order(keys: &[String]) -> Vec<String> {
+            let mut m: JavaHashMap<(), JString> = JavaHashMap::new();
+            for k in keys {
+                m.insert(JString::from(k.as_str()), ());
+            }
+            m.keys().map(|k| k.to_string_lossy()).collect()
+        }
+        let mut out = String::from("2;");
+        for (i, l) in self.layers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&l.to_java_string());
+        }
+        out.push(';');
+        out.push_str(&self.biome.to_string());
+        if self.features.is_empty() {
+            out.push(';');
+        } else {
+            out.push(';');
+            for (i, name) in in_java_order(&self.feature_order).iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&name.to_lowercase());
+                let options = &self.features[name];
+                if !options.is_empty() {
+                    out.push('(');
+                    for (j, k) in in_java_order(&self.option_order[name]).iter().enumerate() {
+                        if j > 0 {
+                            out.push(' ');
+                        }
+                        out.push_str(k);
+                        out.push('=');
+                        out.push_str(&options[k]);
+                    }
+                    out.push(')');
+                }
+            }
+        }
+        out
+    }
+
     /// `processLayers()`: each layer's y is the sum of the sizes below it.
-    fn process_layers(&mut self) {
+    pub fn process_layers(&mut self) {
         let mut y = 0;
         for l in self.layers.iter_mut() {
             l.y = y;
@@ -243,7 +320,7 @@ impl FlatSettings {
         let Some(layers) = layers.filter(|l| !l.is_empty()) else {
             return Self::of_default();
         };
-        let mut out = FlatSettings { layers, features: BTreeMap::new(), biome: 0 };
+        let mut out = FlatSettings { layers, ..FlatSettings::empty() };
         out.process_layers();
         let mut biome = crate::biome_layer::biome::PLAINS;
         if version > 0 && parts.len() > k {
@@ -255,25 +332,79 @@ impl FlatSettings {
             let lower = parts[k].to_lowercase();
             for entry in java_split(&lower, ',', 0) {
                 let head = java_split(&entry, '(', 2);
-                let mut options = BTreeMap::new();
+                let mut options: Vec<(String, String)> = Vec::new();
                 if !head[0].is_empty() {
                     if head.len() > 1 && head[1].ends_with(')') && head[1].encode_utf16().count() > 1 {
                         let inner = &head[1][..head[1].len() - 1];
                         for opt in java_split(inner, ' ', 0) {
                             let kv = java_split(&opt, '=', 2);
                             if kv.len() == 2 {
-                                options.insert(kv[0].clone(), kv[1].clone());
+                                options.push((kv[0].clone(), kv[1].clone()));
                             }
                         }
                     }
-                    out.features.insert(head[0].clone(), options);
+                    out.put_feature(&head[0], &options);
                 }
             }
         } else {
-            out.features.insert("village".into(), BTreeMap::new());
+            out.put_feature("village", &[]);
         }
         out
     }
+}
+
+/// One entry of `FlatWorldPresetsScreen.PRESETS`: the icon item, the (untranslated) name and the generator string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlatPreset {
+    pub icon: i32,
+    pub name: &'static str,
+    pub layers: String,
+}
+
+/// `FlatWorldPresetsScreen.addPreset(name, icon, biome, features, layers...)`: the layers are given top first and stored bottom
+/// first; the string is the settings' `toString()`.
+fn add_preset(presets: &mut Vec<FlatPreset>, name: &'static str, icon: i32, biome: i32, features: &[&str], layers: &[(i32, i32)]) {
+    let mut s = FlatSettings::empty();
+    for &(size, block) in layers.iter().rev() {
+        s.layers.push(FlatLayer { size, block, metadata: 0, y: 0 });
+    }
+    s.biome = biome;
+    s.process_layers();
+    for f in features {
+        s.put_feature(f, &[]);
+    }
+    presets.push(FlatPreset { icon, name, layers: s.to_java_string() });
+}
+
+/// `FlatWorldPresetsScreen.PRESETS`, in the order of the static initializer (blocks: grass 2, dirt 3, bedrock 7, stone 1, flowing
+/// water 8, water 9, sand 12, sandstone 24, tall grass 31, cobblestone 4, snow layer 78; items: feather 288, redstone 331; biomes:
+/// plains 1, desert 2, extreme hills 3, ice plains 12).
+pub fn flat_presets() -> Vec<FlatPreset> {
+    let mut p = Vec::new();
+    add_preset(&mut p, "Classic Flat", 2, 1, &["village"], &[(1, 2), (2, 3), (1, 7)]);
+    add_preset(&mut p, "Tunnelers' Dream", 1, 3, &["biome_1", "dungeon", "decoration", "stronghold", "mineshaft"], &[(1, 2), (5, 3), (230, 1), (1, 7)]);
+    add_preset(&mut p, "Water World", 8, 1, &["village", "biome_1"], &[(90, 9), (5, 12), (5, 3), (5, 1), (1, 7)]);
+    add_preset(
+        &mut p,
+        "Overworld",
+        31,
+        1,
+        &["village", "biome_1", "decoration", "stronghold", "mineshaft", "dungeon", "lake", "lava_lake"],
+        &[(1, 2), (3, 3), (59, 1), (1, 7)],
+    );
+    add_preset(&mut p, "Snowy Kingdom", 78, 12, &["village", "biome_1"], &[(1, 78), (1, 2), (3, 3), (59, 1), (1, 7)]);
+    add_preset(&mut p, "Bottomless Pit", 288, 1, &["village", "biome_1"], &[(1, 2), (3, 3), (2, 4)]);
+    add_preset(
+        &mut p,
+        "Desert",
+        12,
+        2,
+        &["village", "biome_1", "decoration", "stronghold", "mineshaft", "dungeon"],
+        &[(8, 12), (52, 24), (3, 1), (1, 7)],
+    );
+    // addRedstonePreset: no features
+    add_preset(&mut p, "Redstone Ready", 331, 2, &[], &[(52, 24), (3, 1), (1, 7)]);
+    p
 }
 
 /// `FlatChunkGenerator`'s per-world data: the block and metadata of each of the 256 layers and the feature switches.
@@ -350,6 +481,81 @@ mod tests {
         assert_eq!(s.biome, 12);
         assert_eq!(s.features["mineshaft"]["chance"], "0.5");
         assert!(s.features.contains_key("decoration"));
+    }
+
+    /// `FlatWorldGeneratorSettings.of(options).toString()` as the original's Customize screen answers it: the pairs the scene
+    /// `flat_presets` (`flatdump=`, SceneShot: settings.txt) recorded. The feature and option order is Java's `HashMap` order.
+    #[test]
+    fn to_string_matches_the_original() {
+        const CASES: [(&str, &str); 12] = [
+            ("", "2;7,2x3,2;1;village"),
+            ("garbage", "2;7,2x3,2;1;village"),
+            ("7,2x3,2", "2;7,2x3,2;1;village"),
+            (
+                "2;7,3x1,52x24,8x12;2;village(size=2 distance=10),biome_1(distance=9),mineshaft(chance=0.6),stronghold(distance=1.5 count=4 spread=2),dungeon,decoration,lava_lake",
+                "2;7,3x1,52x24,8x12;2;village(size=2 distance=10),biome_1(distance=9),mineshaft(chance=0.6),stronghold(distance=1.5 count=4 spread=2),decoration,lava_lake,dungeon",
+            ),
+            ("2;7,5x35:14,3x20;4;village(size=3),lake,decoration,biome_1", "2;7,5x35:14,3x20;4;village(size=3),biome_1,lake,decoration"),
+            (
+                "2;7;1;a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r(x=1 y=2 z=3 w=4 v=5 u=6 t=7 s=8 r=9 q=10 p=11 o=12 n=13 m=14)",
+                "2;7;1;a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r(m=14 n=13 o=12 p=11 q=10 r=9 s=8 t=7 u=6 v=5 w=4 x=1 y=2 z=3)",
+            ),
+            ("2;7;1;village,village(a=1),Village,Lake", "2;7;1;village,lake"),
+            ("1;3x2,60x0:5,300x1;21;lake,lava_lake,dungeon,decoration", "2;3x2,60x0,193x1;21;lake,lava_lake,decoration,dungeon"),
+            ("2;7,2x3,2;1;", "2;7,2x3,2;1;"),
+            ("2;7,2x3,2;1", "2;7,2x3,2;1;village"),
+            (
+                "2;7,5x35:14,3x20;4;village(size=3 size=4 distance=8),biome_1(a=b=c d)",
+                "2;7,5x35:14,3x20;4;village(size=4 distance=8),biome_1(a=b=c)",
+            ),
+            // (the Overworld preset's own string: the generator the Customize screen shows for it)
+            (
+                "2;7,59x1,3x3,2;1;village,biome_1,decoration,stronghold,mineshaft,dungeon,lake,lava_lake",
+                "2;7,59x1,3x3,2;1;village,biome_1,decoration,stronghold,mineshaft,lake,lava_lake,dungeon",
+            ),
+        ];
+        for (input, want) in CASES {
+            assert_eq!(FlatSettings::of(input).to_java_string(), want, "options {input:?}");
+        }
+    }
+
+    /// `FlatWorldPresetsScreen.PRESETS` as the original builds them (the same scene's `presets.txt`): name, icon item, string.
+    #[test]
+    fn presets_match_the_original() {
+        let want = [
+            ("Classic Flat", 2, "2;7,2x3,2;1;village"),
+            ("Tunnelers' Dream", 1, "2;7,230x1,5x3,2;3;biome_1,decoration,stronghold,mineshaft,dungeon"),
+            ("Water World", 8, "2;7,5x1,5x3,5x12,90x9;1;village,biome_1"),
+            ("Overworld", 31, "2;7,59x1,3x3,2;1;village,biome_1,decoration,stronghold,mineshaft,lake,lava_lake,dungeon"),
+            ("Snowy Kingdom", 78, "2;7,59x1,3x3,2,78;12;village,biome_1"),
+            ("Bottomless Pit", 288, "2;2x4,3x3,2;1;village,biome_1"),
+            ("Desert", 12, "2;7,3x1,52x24,8x12;2;village,biome_1,decoration,stronghold,mineshaft,dungeon"),
+            ("Redstone Ready", 331, "2;7,3x1,52x24;2;"),
+        ];
+        let got = flat_presets();
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!((g.name, g.icon, g.layers.as_str()), w);
+        }
+        // every preset string parses back to itself
+        for g in &got {
+            assert_eq!(FlatSettings::of(&g.layers).to_java_string(), g.layers);
+        }
+    }
+
+    /// The Customize screen's Remove Layer: the layer list shortens, the y of each layer follows (`processLayers`), the string follows.
+    #[test]
+    fn removing_a_layer_shortens_the_string() {
+        let mut s = FlatSettings::of("2;7,230x1,5x3,2;3;biome_1,dungeon,decoration,stronghold,mineshaft");
+        // (list entry 1 of 4 = layers[4 - 1 - 1] = the dirt)
+        s.layers.remove(2);
+        s.process_layers();
+        assert_eq!(s.layers.iter().map(|l| l.y).collect::<Vec<_>>(), vec![0, 1, 231]);
+        assert_eq!(s.to_java_string(), "2;7,230x1,2;3;biome_1,decoration,stronghold,mineshaft,dungeon");
+        s.layers.clear();
+        assert_eq!(s.to_java_string(), "2;;3;biome_1,decoration,stronghold,mineshaft,dungeon");
+        // (no layers left: the next parse is the default)
+        assert_eq!(FlatSettings::of(&s.to_java_string()), FlatSettings::of_default());
     }
 
     #[test]

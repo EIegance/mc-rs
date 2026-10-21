@@ -282,7 +282,10 @@ impl World {
             p.pressed_jump_twice_timer -= 1;
         }
         if self.difficulty == 0 && p.living.health < p.living.max_health && self.game_rules.get_bool("naturalRegeneration") && p.base.ticks % 20 * 12 == 0 {
-            Self::living_heal(&mut p.living, 1.0f32);
+            // (`LocalClientPlayerEntity.heal` does nothing: the client's health is what packet 8 says)
+            if !self.is_multiplayer {
+                Self::living_heal(&mut p.living, 1.0f32);
+            }
         }
         // PlayerInventory.tick(): ItemStack.tick of each main slot (a filled map)
         for slot in 0..p.inventory.items.len() {
@@ -401,7 +404,10 @@ impl World {
         if p.base.vehicle.is_none() {
             p.minecart_travel_start = None;
         }
-        self.hunger_tick(p);
+        // (`if (!world.isMultiplayer) hungerManager.tick(this)`: a client neither heals nor starves, the server's packet 8 is its health)
+        if !self.is_multiplayer {
+            self.hunger_tick(p);
+        }
     }
 
     /// `PlayerEntity.tickMovement`'s collision loop: the entities in the box grown by (1, 0.5, 1) collide with the player

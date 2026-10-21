@@ -62,8 +62,9 @@ struct Mesh {
     /// Byte offset in the chunk.
     offset: u64,
     vertices: u32,
-    /// What a draw leaves in the GL state (the current normal and texture coordinate).
-    leaves: Leaves,
+    /// What a draw leaves in the GL state (the current normal and texture coordinate); `None` for a mesh that stands for vertex-array draws
+    /// (N3's item meshes: a tesselator batch sets neither).
+    leaves: Option<Leaves>,
     /// The vertices until the mesh is uploaded (at its first draw with a frame in progress).
     pending: Option<Vec<u8>>,
 }
@@ -100,6 +101,8 @@ pub struct EntityState {
     unbatched: bool,
     /// A bindless batch is drawn by one `vkCmdDrawIndexedIndirect` (`EmuOptions::entity_indirect`) instead of one `vkCmdDrawIndexed` per run.
     pub(crate) indirect: bool,
+    /// The instance buffer of the last batch and its descriptor set (a frame's batches mostly sit in one ring chunk).
+    inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
 
 impl Default for EntityState {
@@ -110,7 +113,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -144,6 +147,12 @@ impl Inner {
     /// Registers a mesh of whole quads (`vertices`: 32-byte tesselator vertices, four to a quad) and gives its handle. The device copy is made
     /// at its first draw. `u32::MAX` for a mesh with no quad.
     pub fn entity_register(&mut self, vertices: Vec<u8>, leaves: Leaves) -> u32 {
+        self.entity_register_leaving(vertices, Some(leaves))
+    }
+
+    /// [`Inner::entity_register`] for a mesh that stands for a vertex-array draw: it leaves the current normal and texture coordinate as they
+    /// were (`None`), as a tesselator batch does.
+    pub fn entity_register_leaving(&mut self, vertices: Vec<u8>, leaves: Option<Leaves>) -> u32 {
         let quad = 4 * VERTEX_STRIDE;
         if vertices.is_empty() || !vertices.len().is_multiple_of(quad) {
             return u32::MAX;
@@ -171,6 +180,8 @@ impl Inner {
             self.unsup.dropped_without_frame += 1;
             return;
         }
+        // (the merged draws so far come first)
+        self.flush_merge();
         if self.ent.meshes[m].pending.is_some() {
             if let Err(e) = self.upload_entity_mesh(m) {
                 self.unsup.error("an entity mesh upload", &e);
@@ -204,7 +215,9 @@ impl Inner {
             }
             let tx = tx.unwrap_or([0; 2]);
             if let Some(t) = t_prep {
-                self.prof.totals_mut().entity_prep_ns += t.elapsed().as_nanos() as u64;
+                let tot = self.prof.totals_mut();
+                tot.entity_prep_ns += t.elapsed().as_nanos() as u64;
+                tot.entity_preps += 1;
             }
             match self.ent.cur.as_mut() {
                 Some(c) if c.prep == prep => {
@@ -232,7 +245,7 @@ impl Inner {
         let st = &self.st;
         let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
         inst.tex = tx;
-        self.ent.bytes.extend_from_slice(&inst.to_bytes());
+        inst.write_to(&mut self.ent.bytes);
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
         self.leave_state(m);
@@ -252,9 +265,10 @@ impl Inner {
 
     /// What the part's display list leaves behind: the current normal and texture coordinate.
     fn leave_state(&mut self, m: usize) {
-        let l = self.ent.meshes[m].leaves;
-        self.st.normal = l.normal;
-        self.st.texcoord[0] = l.uv;
+        if let Some(l) = self.ent.meshes[m].leaves {
+            self.st.normal = l.normal;
+            self.st.texcoord[0] = l.uv;
+        }
     }
 
     /// A part the batch cannot hold, drawn on its own like the display list of it would be (one draw of the mesh).
@@ -306,7 +320,14 @@ impl Inner {
         }
         // SAFETY: the slice is `len` writable bytes
         unsafe { std::ptr::copy_nonoverlapping(ent.bytes.as_ptr(), sl.ptr, len) };
-        let set = gpu.inst_set(sl.buffer)?;
+        let set = match ent.inst_set {
+            Some((b, s)) if b == sl.buffer => s,
+            _ => {
+                let s = gpu.inst_set(sl.buffer)?;
+                ent.inst_set = Some((sl.buffer, s));
+                s
+            }
+        };
         // (the draws' firstInstance counts from the start of the chunk)
         let base = (sl.offset / INSTANCE_SIZE as u64) as u32;
         let mut runs = std::mem::take(&mut ent.run_buf);
@@ -447,6 +468,11 @@ impl Emu {
     /// Registers a mesh (see [`Inner::entity_register`]); the handle for [`Emu::entity_draw`].
     pub fn entity_register(&self, vertices: Vec<u8>, leaves: Leaves) -> u32 {
         self.run_pure(|| 0, |i| i.entity_register(vertices, leaves))
+    }
+
+    /// [`Emu::entity_register`] for a mesh drawn the way a vertex array is: the draw leaves the current normal and texture coordinate alone.
+    pub fn entity_register_plain(&self, vertices: Vec<u8>) -> u32 {
+        self.run_pure(|| 0, |i| i.entity_register_leaving(vertices, None))
     }
 
     /// Draws a registered mesh under the current GL state. `tag` is the profile tag of the subsystem drawing (`render_gl::emu_tag`).

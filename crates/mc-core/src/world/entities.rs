@@ -14,6 +14,43 @@ use crate::item::ItemStack;
 use crate::math_helper::floor_d;
 use mc_jvm::JavaRandom;
 
+/// One entry of a chunk section's entity list (`WorldChunk.entities[y]`): the entity's id and its class group.
+///
+/// The class never changes during an entity's life (the `Entity` variant is fixed), so a group is the subsequence of the
+/// section list with that class, in the same order: a query that only wants one kind of entity (`section_class::PLAYER`
+/// for a target selector, `BOAT` for the vehicle collisions) skips the other entries without looking them up (Lithium's
+/// `chunk.entity_class_groups`).
+#[derive(Clone, Copy, Debug)]
+pub struct SectionEntry {
+    pub id: u64,
+    pub class: u8,
+}
+
+/// The class groups of [`SectionEntry`] (bits, so a query takes a union).
+pub mod section_class {
+    use crate::entity::Entity;
+    pub const PLAYER: u8 = 1;
+    /// `PathMob` and `Bat`.
+    pub const MOB: u8 = 2;
+    pub const BOAT: u8 = 4;
+    pub const MINECART: u8 = 8;
+    pub const ITEM: u8 = 16;
+    pub const OTHER: u8 = 32;
+    pub const ALL: u8 = 0xFF;
+
+    /// The group of an entity.
+    pub fn of(e: &Entity) -> u8 {
+        match e {
+            Entity::Player(_) => PLAYER,
+            Entity::PathMob(_) | Entity::Bat(_) => MOB,
+            Entity::Boat(_) => BOAT,
+            Entity::Minecart(_) => MINECART,
+            Entity::Item(_) => ITEM,
+            _ => OTHER,
+        }
+    }
+}
+
 /// How many left-the-world objects [`World::ghosts`] keeps.
 const GHOST_LIMIT: usize = 2048;
 /// How many entities [`World::removed_positions`] (with the names and eye heights) remembers: a goal, an arrow's shooter or a
@@ -150,7 +187,7 @@ impl World {
 
     /// Stores where the entity `id` was when it left, and forgets the oldest quarter of what is remembered when
     /// [`REMOVED_LIMIT`] is passed.
-    fn remember_removed(&mut self, id: u64, pos: (f64, f64, f64)) {
+    pub(super) fn remember_removed(&mut self, id: u64, pos: (f64, f64, f64)) {
         self.mob_visibility.remove(&id);
         if self.removed_positions.insert(id, pos).is_none() {
             self.removed_order.push_back(id);
@@ -270,6 +307,14 @@ impl World {
             self.next_network_id -= 1;
             self.preset_network_id = Some(nid);
         }
+        // the same for an ocelot that made its kittens before it was added (`OcelotEntity.initialize` of a spawn egg's and a spawner's)
+        if matches!(&e, Entity::PathMob(m) if m.kind == crate::entity::MobKind::Ocelot) {
+            if let Some(nid) = self.ocelot_pending.take() {
+                self.entity_randoms -= 1;
+                self.next_network_id -= 1;
+                self.preset_network_id = Some(nid);
+            }
+        }
         // the entity was constructed (its own Random took the next seed) whether or not adding succeeds
         self.entity_randoms += 1;
         // (an ender dragon's seven parts are entities too: seven more Randoms and network ids, after its own)
@@ -353,7 +398,8 @@ impl World {
                 self.next_entity_id
             }
         };
-        self.section_add(e.base_mut(), cx, cz);
+        let class = section_class::of(&e);
+        self.section_add(e.base_mut(), class, cx, cz);
         let id = e.base().id;
         if matches!(e, Entity::Minecart(_) | Entity::Boat(_)) {
             self.has_vehicles = true;
@@ -459,7 +505,8 @@ impl World {
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
-        self.section_add(e.base_mut(), cx, cz);
+        let class = section_class::of(&e);
+        self.section_add(e.base_mut(), class, cx, cz);
         let id = e.base().id;
         let unpinned = matches!(&e, Entity::Item(it) if it.base.velocity_y == 0.2f32 as f64);
         if self.log_changes {
@@ -472,13 +519,16 @@ impl World {
     }
 
     /// `WorldChunk.addEntity`: the section from y (clamped to 0..15).
-    pub(super) fn section_add(&mut self, b: &mut EntityBase, cx: i32, cz: i32) {
+    pub(super) fn section_add(&mut self, b: &mut EntityBase, class: u8, cx: i32, cz: i32) {
         let cy = floor_d(b.y / 16.0).clamp(0, 15);
         b.in_chunk = true;
         b.chunk_x = cx;
         b.chunk_y = cy;
         b.chunk_z = cz;
-        self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(b.id);
+        self.entity_sections.entry((cx, cz)).or_insert_with(|| vec![Vec::new(); 16])[cy as usize].push(SectionEntry { id: b.id, class });
+        if class == section_class::PLAYER {
+            self.player_slots.push((b.id, cx, cy, cz));
+        }
     }
 
     /// `WorldChunk.removeEntity(entity, chunkY)` (`List.remove(Object)`: the first occurrence).
@@ -506,8 +556,14 @@ impl World {
     pub(super) fn section_remove(&mut self, id: u64, cx: i32, cy: i32, cz: i32) {
         if let Some(s) = self.entity_sections.get_mut(&(cx, cz)) {
             let list = &mut s[cy.clamp(0, 15) as usize];
-            if let Some(p) = list.iter().position(|&e| e == id) {
-                list.remove(p);
+            if let Some(p) = list.iter().position(|e| e.id == id) {
+                let class = list.remove(p).class;
+                if class == section_class::PLAYER {
+                    let cy = cy.clamp(0, 15);
+                    if let Some(q) = self.player_slots.iter().position(|s| *s == (id, cx, cy, cz)) {
+                        self.player_slots.remove(q);
+                    }
+                }
             }
         }
     }
@@ -522,15 +578,18 @@ impl World {
         let mut out = Vec::new();
         for cx in x0..=x1 {
             for cz in z0..=z1 {
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
                 if !self.is_chunk_loaded_at(cx, cz) {
                     continue;
                 }
-                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
                 for list in &s[y0 as usize..=y1 as usize] {
-                    for &id in list {
-                        if let Some(Entity::Item(it)) = self.entity_map.get(&id) {
+                    for en in list {
+                        if en.class & section_class::ITEM == 0 {
+                            continue;
+                        }
+                        if let Some(Entity::Item(it)) = self.entity_map.get(&en.id) {
                             if it.base.shape.intersects(b) {
-                                out.push(id);
+                                out.push(en.id);
                             }
                         }
                     }
@@ -702,7 +761,7 @@ impl World {
         if !self.is_area_loaded_box(x - 32, 0, z - 32, x + 32, 0, z + 32) {
             return;
         }
-        let mut e = self.entity_map[&id].clone();
+        let mut e = self.entity_working_copy(id);
         {
             // `World.tickEntity`: the position before the tick is what the renderers interpolate from
             let b = e.base_mut();
@@ -795,6 +854,7 @@ impl World {
                 _ => {}
             }
         }
+        let class = section_class::of(&e);
         let b = e.base_mut();
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
         if !b.in_chunk || b.chunk_x != cx || b.chunk_y != cy || b.chunk_z != cz {
@@ -803,13 +863,15 @@ impl World {
                 self.section_remove(id, ox, oy, oz);
             }
             if self.is_chunk_loaded_at(cx, cz) {
-                self.section_add(b, cx, cz);
+                self.section_add(b, class, cx, cz);
             } else {
                 b.in_chunk = false;
             }
         }
         let in_chunk = e.base().in_chunk;
-        self.entity_map.insert(id, e);
+        if let Some(old) = self.entity_map.insert(id, e) {
+            self.entity_scratch_put(old);
+        }
         // the vehicle ticks its rider (`World.tickEntity(entity.rider)`), or lets it go
         let rider = self.entity_map[&id].base().rider;
         if let (true, Some(r)) = (in_chunk, rider) {
@@ -822,6 +884,27 @@ impl World {
                 }
                 self.entity_map.get_mut(&id).expect("the vehicle").base_mut().rider = None;
             }
+        }
+    }
+
+    /// A copy of the entity `id` to tick (the map keeps the old state, which others read meanwhile): the state of an entity of the
+    /// same kind that an earlier tick replaced is overwritten (`Clone::clone_from` reuses its buffers), else a fresh clone.
+    fn entity_working_copy(&mut self, id: u64) -> Entity {
+        let src = &self.entity_map[&id];
+        let d = std::mem::discriminant(src);
+        if let Some(i) = self.entity_scratch.iter().rposition(|s| std::mem::discriminant(s) == d) {
+            let mut e = self.entity_scratch.swap_remove(i);
+            e.clone_from(src);
+            e
+        } else {
+            src.clone()
+        }
+    }
+
+    /// Keeps the entity a tick replaced as the next working copy (a few per kind are enough).
+    fn entity_scratch_put(&mut self, old: Entity) {
+        if self.entity_scratch.len() < 32 {
+            self.entity_scratch.push(old);
         }
     }
 
@@ -1237,7 +1320,13 @@ impl World {
         // with no vehicle in the world)
         if self.has_vehicles || matches!(mover_kind, Some(1) | Some(2)) {
             let g = 0.25;
-            for id in self.entities_in_box(mover, &b.grown(g, g, g)) {
+            // (a plain mover only collides with boats; a minecart with the pushable kinds; a boat with everything)
+            let mask = match mover_kind {
+                Some(2) => section_class::ALL,
+                Some(1) => section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART,
+                _ => section_class::BOAT,
+            };
+            for id in self.entities_in_box_of(mover, &b.grown(g, g, g), mask) {
                 let other = &self.entity_map[&id];
                 if let Entity::Boat(bo) = other {
                     if bo.base.shape.intersects(b) {

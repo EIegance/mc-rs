@@ -76,6 +76,9 @@ pub const RENDERER: &[Row] = &[
     row("terrain_path", "Terrain", Control::Choice(NATIVE_EMULATED), true, true, "Native: the Vulkan renderer's own terrain pass. Emulated: the game's display lists through the GL emulator (debugging, comparison). The picture is the same."),
     row("particle_path", "Particles", Control::Choice(NATIVE_EMULATED), true, true, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same."),
     row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, true, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
+    row("gui_path", "GUI and Text", Control::Choice(NATIVE_EMULATED), true, true, "Native: glyphs and the GUI's batches go to the Vulkan renderer whole, and draws in a row under the same state become one. Emulated: every GL call through the GL emulator (debugging, comparison). The picture is the same."),
+    row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, true, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
+    row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, true, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
     row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
 ];
 
@@ -122,14 +125,24 @@ pub const DETAILS: &[Row] = &[
 ];
 
 /// Lighting.
-pub const LIGHTING: &[Row] = &[row(
-    "client_relight",
-    "Client Relight",
-    Control::Toggle,
-    false,
-    true,
-    "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
-)];
+pub const LIGHTING: &[Row] = &[
+    row(
+        "client_relight",
+        "Client Relight",
+        Control::Toggle,
+        false,
+        true,
+        "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
+    ),
+    row(
+        "slab_shading_fix",
+        "Slab Shading Fix",
+        Control::Toggle,
+        false,
+        true,
+        "A top slab or an upside-down stair also takes the light of the open half under it, so the walls and the ceiling beside it lose the black band vanilla draws there. Off is exactly the original.",
+    ),
+];
 
 /// Fog: the mode and the preset start (the curve has its own editor).
 pub const FOG: &[Row] = &[

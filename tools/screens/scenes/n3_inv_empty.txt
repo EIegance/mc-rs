@@ -1,0 +1,14 @@
+# N3 bench baseline: the same survival inventory with no items. rustonly keeps it out of the oracle runs.
+golden=inv_items_atlas
+rustonly=1
+world=ents_survival
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=700
+inventory=200:45

@@ -696,6 +696,15 @@ def world_chestgrid():
     return w
 
 
+def world_ents_shade():
+    """P7-12: the entities world with a stone roof (y 7, x 10..26, z 4..14) over part of the line-up: the sky light under it falls off from the
+    edges (a shaded entity), the rest of the grass is in full daylight."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.fill(10, 7, 4, 26, 7, 14, 1)
+    return w
+
+
 def world_ents_torch():
     """D170 entities under torch light: torches (placed standing on grass) in a row beside the line-up, a stone wall behind."""
     w = World()
@@ -703,6 +712,37 @@ def world_ents_torch():
     for x in (9, 13, 17, 21, 25):
         w.set(x, 4, 7, 50, 5)
     w.fill(6, 4, 14, 27, 7, 14, 1)
+    return w
+
+
+def world_slabs():
+    """VK-S (slab_shading_fix): half blocks in corners. (1) a closed room x 10..16, z 10..16 (interior y 4..6) whose ceiling is a layer of
+    top half wooden slabs (y 7) under stone, walls cobblestone, one torch; (2) a floor of bottom half slabs in the open (x 24..29,
+    z 10..15, y 4) against a cobblestone wall (z 9); (3) a closed room x 40..46, z 10..16 whose floor is a layer of bottom half slabs (y 4),
+    one torch; (4) a ceiling of upside-down wooden stairs in a closed room (x 52..58, z 10..16), one torch."""
+    w = World()
+    # (1) ceiling of top slabs
+    w.fill(9, 4, 9, 17, 8, 17, 4)
+    w.fill(10, 4, 10, 16, 7, 16, 0)
+    w.fill(9, 8, 9, 17, 8, 17, 1)
+    w.fill(10, 7, 10, 16, 7, 16, 126, 8)
+    w.set(12, 4, 12, 50, 5)
+    # (2) a floor of bottom slabs in the open
+    w.fill(24, 4, 10, 29, 4, 15, 126, 0)
+    w.fill(23, 4, 9, 30, 6, 9, 4)
+    w.fill(26, 4, 12, 27, 4, 13, 44, 0)
+    # (3) floor of bottom slabs in a closed room
+    w.fill(39, 4, 9, 47, 8, 17, 4)
+    w.fill(40, 4, 10, 46, 7, 16, 0)
+    w.fill(39, 8, 9, 47, 8, 17, 1)
+    w.fill(40, 4, 10, 46, 4, 16, 126, 0)
+    w.set(44, 5, 14, 50, 5)
+    # (4) a ceiling of upside-down stairs in a closed room (x 52..58, z 10..16), one torch
+    w.fill(51, 4, 9, 59, 8, 17, 4)
+    w.fill(52, 4, 10, 58, 7, 16, 0)
+    w.fill(51, 8, 9, 59, 8, 17, 1)
+    w.fill(52, 7, 10, 58, 7, 16, 53, 4)
+    w.set(54, 4, 12, 50, 5)
     return w
 
 
@@ -1139,7 +1179,9 @@ WORLDS["packs"] = (world_packs, (16, 4, 4))
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
+WORLDS["ents_shade"] = (world_ents_shade, (16, 4, 8))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
+WORLDS["slabs"] = (world_slabs, (13, 4, 13))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
 WORLDS["p7portal"] = (world_p7portal, (264, 70, 250))
 
@@ -1228,6 +1270,25 @@ def world_useon(game_type=0):
 
 WORLDS["useon"] = (world_useon, (256, 4, 248))
 WORLDS["useon_creative"] = (lambda: world_useon(1), (256, 4, 248))
+
+
+def world_spawners():
+    """P7-6: a row of mob spawners (block 52) of different mobs, each with `RequiredPlayerRange` 0 (nobody is ever near: the server spawns
+    nothing, the client makes no particles and the display mob stands at rotation 0) and the packet-132 data a client gets."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    rows = [(8, ["Pig", "Zombie", "Skeleton", "Creeper", "Spider", "Blaze", "Enderman", "Villager", "Sheep"]),
+            (11, ["LavaSlime", "Slime", "Cow", "Wolf", "Ghast", "Witch", "Squid"])]
+    for z, mobs in rows:
+        for n, mob in enumerate(mobs):
+            x = 8 + 2 * n
+            w.set(x, 4, z, 52)
+            w.tile(x, 4, z, "MobSpawner", EntityId=s(mob), Delay=sh(20), MinSpawnDelay=sh(200), MaxSpawnDelay=sh(800), SpawnCount=sh(4),
+                   MaxNearbyEntities=sh(6), RequiredPlayerRange=sh(0), SpawnRange=sh(4))
+    return w
+
+
+WORLDS["spawners"] = (world_spawners, (16, 4, 4))
 
 
 def main():

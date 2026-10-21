@@ -1,0 +1,19 @@
+# P7-12 fuzz scene 7 (tools/screens/gen_p712_fuzz.py, seed 7127): the own player in the third person view and random
+# players / mobs / items in front of it; the lights one renderer leaves for the next (stuck arrows), the light level at each entity
+world=ents
+seed=1
+x=16.5
+y=5.62
+z=16.5
+yaw=85
+pitch=4
+time=6000
+weather=clear
+wait=200
+view=1
+nametags=1
+e1=player 13.22 4 14.28 yaw=127 stuck=1 nid=1903 held=358 name=Miner42
+e2=enderman 10.46 4 16.96 yaw=9
+e3=xporb 12.91 4.2 14.55 xp=3
+e4=chicken 13.32 4 14.73 yaw=48
+e5=player 10.5 4 16.56 yaw=245 held=1 name=Dinnerbone sneak=1
