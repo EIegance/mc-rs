@@ -574,7 +574,7 @@ impl Inner {
         }
         let Some(name) = self.bound_texture() else { return };
         // (the parts drawn so far sample the texture as it was)
-        self.flush_entities();
+        self.flush_batches();
         let Some(gpu) = self.gpu.as_mut() else { return };
         let t = gpu.textures.entry(name).or_default();
         // (the other parameters - max level, lod bias, border colour - change nothing the emulator samples)
@@ -728,7 +728,9 @@ impl Inner {
         if self.comp.is_some() || list == 0 || !matches!(mode, g::COMPILE | g::COMPILE_AND_EXECUTE) {
             return;
         }
-        self.comp = Some(Compiling::new(list, mode));
+        let mut c = Compiling::new(list, mode);
+        c.list.merge = self.merge.lists;
+        self.comp = Some(c);
     }
 
     /// `glEndList`: the list is stored (replacing one of the same name, whose mesh is retired once the frames in flight are done with it).

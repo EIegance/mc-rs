@@ -180,6 +180,25 @@ pub struct OwnedBatch {
     pub uv1: [f32; 2],
 }
 
+/// The 32 bytes `glVertex3f(pos)` writes in immediate mode: the position and the current texture coordinates (unit 0), colour, normal and
+/// unit-1 coordinates (as raw shorts).
+pub fn immediate_vertex(pos: [f32; 3], st: &GlState) -> [u8; VERTEX_STRIDE] {
+    let mut v = [0u8; VERTEX_STRIDE];
+    put_f32s(&mut v, 0, &pos);
+    put_f32s(&mut v, 12, &st.texcoord[0]);
+    for (i, c) in st.color.iter().enumerate() {
+        v[20 + i] = unorm8(*c);
+    }
+    for (i, n) in st.normal.iter().enumerate() {
+        v[24 + i] = (n.clamp(-1.0, 1.0) * 127.0) as i8 as u8;
+    }
+    for (i, t) in st.texcoord[1].iter().enumerate() {
+        let s = t.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        v[28 + i * 2..28 + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
+    }
+    v
+}
+
 /// Immediate mode: `glBegin` .. `glVertex*` .. `glEnd` writes the tesselator's vertex layout, taking each attribute from the current values.
 #[derive(Default)]
 pub struct Immediate {
@@ -216,20 +235,7 @@ impl Immediate {
                 self.uv1_varies = true;
             }
         }
-        let mut v = [0u8; VERTEX_STRIDE];
-        put_f32s(&mut v, 0, &pos);
-        put_f32s(&mut v, 12, &st.texcoord[0]);
-        for (i, c) in st.color.iter().enumerate() {
-            v[20 + i] = unorm8(*c);
-        }
-        for (i, n) in st.normal.iter().enumerate() {
-            v[24 + i] = (n.clamp(-1.0, 1.0) * 127.0) as i8 as u8;
-        }
-        for (i, t) in st.texcoord[1].iter().enumerate() {
-            let s = t.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-            v[28 + i * 2..28 + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
-        }
-        self.bytes.extend_from_slice(&v);
+        self.bytes.extend_from_slice(&immediate_vertex(pos, st));
         self.count += 1;
     }
 
