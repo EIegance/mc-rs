@@ -1158,9 +1158,13 @@ impl ItemRenderer {
         let tint = |pass: usize| g.map_or(16777215, |g| g.tint[pass]);
         let block = g.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| block_gui(stack.id, stack.metadata));
         if let Some(b) = block {
-            // the current normal is not changed by the original's vertex-array normals: keep it
+            // the current normal is not changed by the original's vertex-array normals: keep it (EMU-RT: the emulator's worker keeps it
+            // when there is one, the read would be a sync point)
             let mut normal = [0f32; 4];
-            unsafe { gl::GetFloatv(gl::CURRENT_NORMAL, normal.as_mut_ptr()) };
+            let queued = crate::vk_backend::push_current_normal();
+            if !queued {
+                unsafe { gl::GetFloatv(gl::CURRENT_NORMAL, normal.as_mut_ptr()) };
+            }
             // (N3: with the native item sink the matrix calls and the draw are one native region)
             let region = region();
             mx::push();
@@ -1178,7 +1182,11 @@ impl ItemRenderer {
             render_as_item(ctx, b, 1.0, self.apply_color_tint);
             mx::pop();
             drop(region);
-            unsafe { gl::Normal3f(normal[0], normal[1], normal[2]) };
+            if queued {
+                crate::vk_backend::pop_current_normal();
+            } else {
+                unsafe { gl::Normal3f(normal[0], normal[1], normal[2]) };
+            }
         } else if g.is_some_and(|g| g.layered) {
             let g = g.unwrap();
             unsafe { gl::Disable(gl::LIGHTING) };

@@ -65,6 +65,21 @@ mod real {
     static FOG_CURVE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
+    /// The emulator when its work runs on a worker (`emu_thread`): what [`push_current_normal`] queues on.
+    static THREADED: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
+
+    /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
+    /// one: true then, and the caller does not read the normal.
+    pub fn push_current_normal() -> bool {
+        THREADED.get().map(|e| e.push_current_normal()).is_some()
+    }
+
+    /// `glNormal3f` of what [`push_current_normal`] saved (only after it gave true).
+    pub fn pop_current_normal() {
+        if let Some(e) = THREADED.get() {
+            e.pop_current_normal();
+        }
+    }
 
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
     pub fn terrain_f3_lines() -> Vec<String> {
@@ -244,6 +259,9 @@ mod real {
             }
         }
         let pipelined = render_vk::emu::active().filter(|e| e.pipelined());
+        if let Some(e) = render_vk::emu::active().filter(|e| e.threaded()) {
+            let _ = THREADED.set(e);
+        }
         Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation, pipelined, gpu_us })
     }
 
@@ -352,7 +370,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -386,6 +404,14 @@ mod none {
 
     /// No Vulkan in this build: nothing to forget.
     pub fn resources_reloaded() {}
+
+    /// No Vulkan in this build: the caller reads the normal itself.
+    pub fn push_current_normal() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: never called ([`push_current_normal`] gave false).
+    pub fn pop_current_normal() {}
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_f3_lines() -> Vec<String> {
@@ -425,7 +451,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

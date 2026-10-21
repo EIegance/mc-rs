@@ -165,6 +165,8 @@ pub struct Inner {
     pub merge: merge::MergeState,
     /// The native matrix regions of a threaded emulator (`emu_thread`): the worker keeps the part matrices the GL thread keeps otherwise.
     pub regions: Box<crate::entities::mstack::WorkerRegions>,
+    /// The current normals saved by [`Emu::push_current_normal`] (a threaded emulator's `glGetFloatv(GL_CURRENT_NORMAL)` .. `glNormal3f` pair).
+    pub saved_normals: Vec<[f32; 3]>,
 }
 
 impl Inner {
@@ -188,6 +190,7 @@ impl Inner {
             ent: crate::entities::EntityState::new(),
             merge: merge::MergeState::default(),
             regions: Box::default(),
+            saved_normals: Vec::new(),
         }
     }
 
@@ -541,6 +544,24 @@ impl Emu {
         });
         t.flush();
         t.wait_for(|| pipe.ends_done.load(Ordering::Acquire) + 1 >= n);
+    }
+
+    /// `glGetFloatv(GL_CURRENT_NORMAL)` whose values only go back to `glNormal3f` later ([`Emu::pop_current_normal`]): the worker keeps them,
+    /// so the pair is two queued commands instead of a sync point (EMU-RT; the GUI's 3D items save the normal round their draw). The same
+    /// values as the read: the normal is kept as `f32`, which the read gives back exactly.
+    pub fn push_current_normal(&self) {
+        self.post_pure(|| 0, |i| {
+            let n = i.st.normal;
+            i.saved_normals.push(n);
+        });
+    }
+
+    /// `glNormal3f` of the normal the matching [`Emu::push_current_normal`] saved.
+    pub fn pop_current_normal(&self) {
+        self.post_pure(|| 0, |i| {
+            let n = i.saved_normals.pop().expect("a current normal saved before it is restored");
+            i.c_normal3f(n[0], n[1], n[2]);
+        });
     }
 
     /// The first Vulkan error of a frame the render thread began or ended (EMU-RT), once.
