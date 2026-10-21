@@ -16,6 +16,7 @@ particle_path=emulated
 entity_path=emulated
 gui_path=emulated
 sky_path=emulated
+item_path=emulated
 particle_amount_block_break=50
 particle_amount_explosion=0
 particle_amount_smoke=10

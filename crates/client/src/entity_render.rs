@@ -2411,72 +2411,92 @@ pub(crate) fn tb_end() {
     });
 }
 
+/// `draw_extruded`'s geometry: the six tesselator batches of the item slab (the two faces, then the four sides, one quad per pixel edge),
+/// each handed to `end` (vanilla's `tesselator.end()`).
+fn extruded_batches(t: &mut render_gl::Tesselator, u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32, end: &mut dyn FnMut(&mut render_gl::Tesselator)) {
+    let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
+    t.begin();
+    t.normal(0.0, 0.0, 1.0);
+    tvx(t, 0.0, 0.0, 0.0, u0, v1);
+    tvx(t, 1.0, 0.0, 0.0, u1, v1);
+    tvx(t, 1.0, 1.0, 0.0, u1, v0);
+    tvx(t, 0.0, 1.0, 0.0, u0, v0);
+    end(t);
+    t.begin();
+    t.normal(0.0, 0.0, -1.0);
+    tvx(t, 0.0, 1.0, 0.0 - depth, u0, v0);
+    tvx(t, 1.0, 1.0, 0.0 - depth, u1, v0);
+    tvx(t, 1.0, 0.0, 0.0 - depth, u1, v1);
+    tvx(t, 0.0, 0.0, 0.0 - depth, u0, v1);
+    end(t);
+    let var8 = 0.5 * (u0 - u1) / width as f32;
+    let var9 = 0.5 * (v1 - v0) / height as f32;
+    t.begin();
+    t.normal(-1.0, 0.0, 0.0);
+    for i in 0..width {
+        let var11 = i as f32 / width as f32;
+        let var12 = u0 + (u1 - u0) * var11 - var8;
+        tvx(t, var11, 0.0, 0.0 - depth, var12, v1);
+        tvx(t, var11, 0.0, 0.0, var12, v1);
+        tvx(t, var11, 1.0, 0.0, var12, v0);
+        tvx(t, var11, 1.0, 0.0 - depth, var12, v0);
+    }
+    end(t);
+    t.begin();
+    t.normal(1.0, 0.0, 0.0);
+    for i in 0..width {
+        let var17 = i as f32 / width as f32;
+        let var20 = u0 + (u1 - u0) * var17 - var8;
+        let var23 = var17 + 1.0 / width as f32;
+        tvx(t, var23, 1.0, 0.0 - depth, var20, v0);
+        tvx(t, var23, 1.0, 0.0, var20, v0);
+        tvx(t, var23, 0.0, 0.0, var20, v1);
+        tvx(t, var23, 0.0, 0.0 - depth, var20, v1);
+    }
+    end(t);
+    t.begin();
+    t.normal(0.0, 1.0, 0.0);
+    for i in 0..height {
+        let var18 = i as f32 / height as f32;
+        let var21 = v1 + (v0 - v1) * var18 - var9;
+        let var24 = var18 + 1.0 / height as f32;
+        tvx(t, 0.0, var24, 0.0, u0, var21);
+        tvx(t, 1.0, var24, 0.0, u1, var21);
+        tvx(t, 1.0, var24, 0.0 - depth, u1, var21);
+        tvx(t, 0.0, var24, 0.0 - depth, u0, var21);
+    }
+    end(t);
+    t.begin();
+    t.normal(0.0, -1.0, 0.0);
+    for i in 0..height {
+        let var19 = i as f32 / height as f32;
+        let var22 = v1 + (v0 - v1) * var19 - var9;
+        tvx(t, 1.0, var19, 0.0, u1, var22);
+        tvx(t, 0.0, var19, 0.0, u0, var22);
+        tvx(t, 0.0, var19, 0.0 - depth, u0, var22);
+        tvx(t, 1.0, var19, 0.0 - depth, u1, var22);
+    }
+    end(t);
+}
+
+/// `draw_extruded` (N3): the slab of an item sprite. With the Vulkan renderer's `item_path=native` it is a mesh made once per sprite (the six
+/// batches' vertices, in order) drawn as an instance (`item_sink`); otherwise the six tesselator batches, as vanilla draws them.
 pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32) {
+    if let Some(sink) = crate::item_sink::sink() {
+        let key = ([u0.to_bits(), v0.to_bits(), u1.to_bits(), v1.to_bits()], [width, height], depth.to_bits());
+        let mesh = crate::item_sink::extruded_mesh(sink, key, || {
+            let mut t = render_gl::Tesselator::new();
+            let mut batches = Vec::with_capacity(6);
+            extruded_batches(&mut t, u0, v0, u1, v1, width, height, depth, &mut |t| batches.push(t.take()));
+            batches
+        });
+        sink.draw(mesh);
+        return;
+    }
     TB.with(|tb| {
-        let mut t = tb.borrow_mut();
-        let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
-        t.begin();
-        t.normal(0.0, 0.0, 1.0);
-        tvx(&mut t, 0.0, 0.0, 0.0, u0, v1);
-        tvx(&mut t, 1.0, 0.0, 0.0, u1, v1);
-        tvx(&mut t, 1.0, 1.0, 0.0, u1, v0);
-        tvx(&mut t, 0.0, 1.0, 0.0, u0, v0);
-        t.end();
-        t.begin();
-        t.normal(0.0, 0.0, -1.0);
-        tvx(&mut t, 0.0, 1.0, 0.0 - depth, u0, v0);
-        tvx(&mut t, 1.0, 1.0, 0.0 - depth, u1, v0);
-        tvx(&mut t, 1.0, 0.0, 0.0 - depth, u1, v1);
-        tvx(&mut t, 0.0, 0.0, 0.0 - depth, u0, v1);
-        t.end();
-        let var8 = 0.5 * (u0 - u1) / width as f32;
-        let var9 = 0.5 * (v1 - v0) / height as f32;
-        t.begin();
-        t.normal(-1.0, 0.0, 0.0);
-        for i in 0..width {
-            let var11 = i as f32 / width as f32;
-            let var12 = u0 + (u1 - u0) * var11 - var8;
-            tvx(&mut t, var11, 0.0, 0.0 - depth, var12, v1);
-            tvx(&mut t, var11, 0.0, 0.0, var12, v1);
-            tvx(&mut t, var11, 1.0, 0.0, var12, v0);
-            tvx(&mut t, var11, 1.0, 0.0 - depth, var12, v0);
-        }
-        t.end();
-        t.begin();
-        t.normal(1.0, 0.0, 0.0);
-        for i in 0..width {
-            let var17 = i as f32 / width as f32;
-            let var20 = u0 + (u1 - u0) * var17 - var8;
-            let var23 = var17 + 1.0 / width as f32;
-            tvx(&mut t, var23, 1.0, 0.0 - depth, var20, v0);
-            tvx(&mut t, var23, 1.0, 0.0, var20, v0);
-            tvx(&mut t, var23, 0.0, 0.0, var20, v1);
-            tvx(&mut t, var23, 0.0, 0.0 - depth, var20, v1);
-        }
-        t.end();
-        t.begin();
-        t.normal(0.0, 1.0, 0.0);
-        for i in 0..height {
-            let var18 = i as f32 / height as f32;
-            let var21 = v1 + (v0 - v1) * var18 - var9;
-            let var24 = var18 + 1.0 / height as f32;
-            tvx(&mut t, 0.0, var24, 0.0, u0, var21);
-            tvx(&mut t, 1.0, var24, 0.0, u1, var21);
-            tvx(&mut t, 1.0, var24, 0.0 - depth, u1, var21);
-            tvx(&mut t, 0.0, var24, 0.0 - depth, u0, var21);
-        }
-        t.end();
-        t.begin();
-        t.normal(0.0, -1.0, 0.0);
-        for i in 0..height {
-            let var19 = i as f32 / height as f32;
-            let var22 = v1 + (v0 - v1) * var19 - var9;
-            tvx(&mut t, 1.0, var19, 0.0, u1, var22);
-            tvx(&mut t, 0.0, var19, 0.0, u0, var22);
-            tvx(&mut t, 0.0, var19, 0.0 - depth, u0, var22);
-            tvx(&mut t, 1.0, var19, 0.0 - depth, u1, var22);
-        }
-        t.end();
+        extruded_batches(&mut tb.borrow_mut(), u0, v0, u1, v1, width, height, depth, &mut |t| {
+            t.end();
+        });
     });
 }
 

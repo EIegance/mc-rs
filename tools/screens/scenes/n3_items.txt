@@ -1,0 +1,156 @@
+# N3 (native items) bench: ~130 dropped items (blocks, flat sprites, stacks) on the floor, 8 item frames on the wall, the hand and the hotbar with items, drawn for a long time
+# (frame log, MC_EMU_PROFILE). `rustonly=1` keeps it out of the oracle / diff runs; `golden=ents_items` gives it that scene's saved world. Not a look scene.
+golden=ents_items
+rustonly=1
+world=ents_torch
+seed=1
+x=16.5
+y=5.62
+z=-1.0
+yaw=0
+pitch=14
+time=6000
+weather=clear
+wait=700
+hand=276
+invitems=0:1:64,1:12:64,2:46:3,3:49:1,4:5:16,5:17:8,6:20:2,7:50:5,8:65:7
+e1=item 6.0 4.1 3.0 id=1 count=64 age=7 hover=0.9
+e2=item 7.0 4.1 3.0 id=17 count=30 age=14 hover=1.8
+e3=item 8.0 4.1 3.0 id=276 count=1 age=21 hover=2.7
+e4=item 9.0 4.1 3.0 id=260 count=10 age=28 hover=3.6
+e5=item 10.0 4.1 3.0 id=50 count=1 age=35 hover=4.5
+e6=item 11.0 4.1 3.0 id=6 count=2 age=42 hover=5.4
+e7=item 12.0 4.1 3.0 id=35 dmg=14 count=7 age=49 hover=0.0
+e8=item 13.0 4.1 3.0 id=298 count=1 age=56 hover=0.9
+e9=item 14.0 4.1 3.0 id=373 count=1 age=63 hover=1.8
+e10=item 15.0 4.1 3.0 id=54 count=1 age=70 hover=2.7
+e11=item 16.0 4.1 3.0 id=4 count=3 age=77 hover=3.6
+e12=item 17.0 4.1 3.0 id=263 count=20 age=84 hover=4.5
+e13=item 18.0 4.1 3.0 id=266 count=5 age=91 hover=5.4
+e14=item 19.0 4.1 3.0 id=354 count=1 age=98 hover=0.0
+e15=item 20.0 4.1 3.0 id=47 count=1 age=105 hover=0.9
+e16=item 21.0 4.1 3.0 id=320 count=1 age=112 hover=1.8
+e17=item 22.0 4.1 3.0 id=1 count=64 age=119 hover=2.7
+e18=item 23.0 4.1 3.0 id=17 count=30 age=126 hover=3.6
+e19=item 24.0 4.1 3.0 id=276 count=1 age=133 hover=4.5
+e20=item 25.0 4.1 3.0 id=260 count=10 age=140 hover=5.4
+e21=item 26.0 4.1 3.0 id=50 count=1 age=147 hover=0.0
+e22=item 27.0 4.1 3.0 id=6 count=2 age=154 hover=0.9
+e23=item 6.0 4.1 4.0 id=35 dmg=14 count=7 age=161 hover=1.8
+e24=item 7.0 4.1 4.0 id=298 count=1 age=168 hover=2.7
+e25=item 8.0 4.1 4.0 id=373 count=1 age=175 hover=3.6
+e26=item 9.0 4.1 4.0 id=54 count=1 age=182 hover=4.5
+e27=item 10.0 4.1 4.0 id=4 count=3 age=189 hover=5.4
+e28=item 11.0 4.1 4.0 id=263 count=20 age=196 hover=0.0
+e29=item 12.0 4.1 4.0 id=266 count=5 age=203 hover=0.9
+e30=item 13.0 4.1 4.0 id=354 count=1 age=210 hover=1.8
+e31=item 14.0 4.1 4.0 id=47 count=1 age=217 hover=2.7
+e32=item 15.0 4.1 4.0 id=320 count=1 age=224 hover=3.6
+e33=item 16.0 4.1 4.0 id=1 count=64 age=231 hover=4.5
+e34=item 17.0 4.1 4.0 id=17 count=30 age=238 hover=5.4
+e35=item 18.0 4.1 4.0 id=276 count=1 age=245 hover=0.0
+e36=item 19.0 4.1 4.0 id=260 count=10 age=252 hover=0.9
+e37=item 20.0 4.1 4.0 id=50 count=1 age=259 hover=1.8
+e38=item 21.0 4.1 4.0 id=6 count=2 age=266 hover=2.7
+e39=item 22.0 4.1 4.0 id=35 dmg=14 count=7 age=273 hover=3.6
+e40=item 23.0 4.1 4.0 id=298 count=1 age=280 hover=4.5
+e41=item 24.0 4.1 4.0 id=373 count=1 age=287 hover=5.4
+e42=item 25.0 4.1 4.0 id=54 count=1 age=294 hover=0.0
+e43=item 26.0 4.1 4.0 id=4 count=3 age=301 hover=0.9
+e44=item 27.0 4.1 4.0 id=263 count=20 age=308 hover=1.8
+e45=item 6.0 4.1 5.0 id=266 count=5 age=315 hover=2.7
+e46=item 7.0 4.1 5.0 id=354 count=1 age=322 hover=3.6
+e47=item 8.0 4.1 5.0 id=47 count=1 age=329 hover=4.5
+e48=item 9.0 4.1 5.0 id=320 count=1 age=336 hover=5.4
+e49=item 10.0 4.1 5.0 id=1 count=64 age=343 hover=0.0
+e50=item 11.0 4.1 5.0 id=17 count=30 age=350 hover=0.9
+e51=item 12.0 4.1 5.0 id=276 count=1 age=357 hover=1.8
+e52=item 13.0 4.1 5.0 id=260 count=10 age=364 hover=2.7
+e53=item 14.0 4.1 5.0 id=50 count=1 age=371 hover=3.6
+e54=item 15.0 4.1 5.0 id=6 count=2 age=378 hover=4.5
+e55=item 16.0 4.1 5.0 id=35 dmg=14 count=7 age=385 hover=5.4
+e56=item 17.0 4.1 5.0 id=298 count=1 age=392 hover=0.0
+e57=item 18.0 4.1 5.0 id=373 count=1 age=399 hover=0.9
+e58=item 19.0 4.1 5.0 id=54 count=1 age=406 hover=1.8
+e59=item 20.0 4.1 5.0 id=4 count=3 age=413 hover=2.7
+e60=item 21.0 4.1 5.0 id=263 count=20 age=420 hover=3.6
+e61=item 22.0 4.1 5.0 id=266 count=5 age=427 hover=4.5
+e62=item 23.0 4.1 5.0 id=354 count=1 age=434 hover=5.4
+e63=item 24.0 4.1 5.0 id=47 count=1 age=441 hover=0.0
+e64=item 25.0 4.1 5.0 id=320 count=1 age=448 hover=0.9
+e65=item 26.0 4.1 5.0 id=1 count=64 age=455 hover=1.8
+e66=item 27.0 4.1 5.0 id=17 count=30 age=462 hover=2.7
+e67=item 6.0 4.1 6.0 id=276 count=1 age=469 hover=3.6
+e68=item 7.0 4.1 6.0 id=260 count=10 age=476 hover=4.5
+e69=item 8.0 4.1 6.0 id=50 count=1 age=483 hover=5.4
+e70=item 9.0 4.1 6.0 id=6 count=2 age=490 hover=0.0
+e71=item 10.0 4.1 6.0 id=35 dmg=14 count=7 age=497 hover=0.9
+e72=item 11.0 4.1 6.0 id=298 count=1 age=504 hover=1.8
+e73=item 12.0 4.1 6.0 id=373 count=1 age=511 hover=2.7
+e74=item 13.0 4.1 6.0 id=54 count=1 age=518 hover=3.6
+e75=item 14.0 4.1 6.0 id=4 count=3 age=525 hover=4.5
+e76=item 15.0 4.1 6.0 id=263 count=20 age=532 hover=5.4
+e77=item 16.0 4.1 6.0 id=266 count=5 age=539 hover=0.0
+e78=item 17.0 4.1 6.0 id=354 count=1 age=546 hover=0.9
+e79=item 18.0 4.1 6.0 id=47 count=1 age=553 hover=1.8
+e80=item 19.0 4.1 6.0 id=320 count=1 age=560 hover=2.7
+e81=item 20.0 4.1 6.0 id=1 count=64 age=567 hover=3.6
+e82=item 21.0 4.1 6.0 id=17 count=30 age=574 hover=4.5
+e83=item 22.0 4.1 6.0 id=276 count=1 age=581 hover=5.4
+e84=item 23.0 4.1 6.0 id=260 count=10 age=588 hover=0.0
+e85=item 24.0 4.1 6.0 id=50 count=1 age=595 hover=0.9
+e86=item 25.0 4.1 6.0 id=6 count=2 age=602 hover=1.8
+e87=item 26.0 4.1 6.0 id=35 dmg=14 count=7 age=609 hover=2.7
+e88=item 27.0 4.1 6.0 id=298 count=1 age=616 hover=3.6
+e89=item 6.0 4.1 7.0 id=373 count=1 age=623 hover=4.5
+e90=item 7.0 4.1 7.0 id=54 count=1 age=630 hover=5.4
+e91=item 8.0 4.1 7.0 id=4 count=3 age=637 hover=0.0
+e92=item 9.0 4.1 7.0 id=263 count=20 age=644 hover=0.9
+e93=item 10.0 4.1 7.0 id=266 count=5 age=651 hover=1.8
+e94=item 11.0 4.1 7.0 id=354 count=1 age=658 hover=2.7
+e95=item 12.0 4.1 7.0 id=47 count=1 age=665 hover=3.6
+e96=item 13.0 4.1 7.0 id=320 count=1 age=672 hover=4.5
+e97=item 14.0 4.1 7.0 id=1 count=64 age=679 hover=5.4
+e98=item 15.0 4.1 7.0 id=17 count=30 age=686 hover=0.0
+e99=item 16.0 4.1 7.0 id=276 count=1 age=693 hover=0.9
+e100=item 17.0 4.1 7.0 id=260 count=10 age=700 hover=1.8
+e101=item 18.0 4.1 7.0 id=50 count=1 age=707 hover=2.7
+e102=item 19.0 4.1 7.0 id=6 count=2 age=714 hover=3.6
+e103=item 20.0 4.1 7.0 id=35 dmg=14 count=7 age=721 hover=4.5
+e104=item 21.0 4.1 7.0 id=298 count=1 age=728 hover=5.4
+e105=item 22.0 4.1 7.0 id=373 count=1 age=735 hover=0.0
+e106=item 23.0 4.1 7.0 id=54 count=1 age=742 hover=0.9
+e107=item 24.0 4.1 7.0 id=4 count=3 age=749 hover=1.8
+e108=item 25.0 4.1 7.0 id=263 count=20 age=756 hover=2.7
+e109=item 26.0 4.1 7.0 id=266 count=5 age=763 hover=3.6
+e110=item 27.0 4.1 7.0 id=354 count=1 age=770 hover=4.5
+e111=item 6.0 4.1 8.0 id=47 count=1 age=777 hover=5.4
+e112=item 7.0 4.1 8.0 id=320 count=1 age=784 hover=0.0
+e113=item 8.0 4.1 8.0 id=1 count=64 age=791 hover=0.9
+e114=item 9.0 4.1 8.0 id=17 count=30 age=798 hover=1.8
+e115=item 10.0 4.1 8.0 id=276 count=1 age=805 hover=2.7
+e116=item 11.0 4.1 8.0 id=260 count=10 age=812 hover=3.6
+e117=item 12.0 4.1 8.0 id=50 count=1 age=819 hover=4.5
+e118=item 13.0 4.1 8.0 id=6 count=2 age=826 hover=5.4
+e119=item 14.0 4.1 8.0 id=35 dmg=14 count=7 age=833 hover=0.0
+e120=item 15.0 4.1 8.0 id=298 count=1 age=840 hover=0.9
+e121=item 16.0 4.1 8.0 id=373 count=1 age=847 hover=1.8
+e122=item 17.0 4.1 8.0 id=54 count=1 age=854 hover=2.7
+e123=item 18.0 4.1 8.0 id=4 count=3 age=861 hover=3.6
+e124=item 19.0 4.1 8.0 id=263 count=20 age=868 hover=4.5
+e125=item 20.0 4.1 8.0 id=266 count=5 age=875 hover=5.4
+e126=item 21.0 4.1 8.0 id=354 count=1 age=882 hover=0.0
+e127=item 22.0 4.1 8.0 id=47 count=1 age=889 hover=0.9
+e128=item 23.0 4.1 8.0 id=320 count=1 age=896 hover=1.8
+e129=item 24.0 4.1 8.0 id=1 count=64 age=903 hover=2.7
+e130=item 25.0 4.1 8.0 id=17 count=30 age=910 hover=3.6
+e131=item 26.0 4.1 8.0 id=276 count=1 age=917 hover=4.5
+e132=item 27.0 4.1 8.0 id=260 count=10 age=924 hover=5.4
+e133=itemframe 9 4 14 dir=2 id=1 rot=0
+e134=itemframe 11 4 14 dir=2 id=276 rot=1
+e135=itemframe 13 4 14 dir=2 id=47 rot=2
+e136=itemframe 15 4 14 dir=2 id=262 rot=3
+e137=itemframe 17 4 14 dir=2 id=373 rot=0
+e138=itemframe 19 4 14 dir=2 id=298 rot=1
+e139=itemframe 21 4 14 dir=2 id=54 rot=2
+e140=itemframe 23 4 14 dir=2 id=260 rot=3

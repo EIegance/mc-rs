@@ -78,6 +78,7 @@ pub const RENDERER: &[Row] = &[
     row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, true, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
     row("gui_path", "GUI and Text", Control::Choice(NATIVE_EMULATED), true, true, "Native: glyphs and the GUI's batches go to the Vulkan renderer whole, and draws in a row under the same state become one. Emulated: every GL call through the GL emulator (debugging, comparison). The picture is the same."),
     row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, true, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
+    row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, true, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
     row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
 ];
 

@@ -69,6 +69,7 @@ mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
+mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
@@ -98,6 +99,8 @@ mod vk_backend;
 mod vk_entity_sink;
 #[cfg(feature = "vulkan")]
 mod vk_gui_sink;
+#[cfg(feature = "vulkan")]
+mod vk_item_sink;
 #[cfg(feature = "vulkan")]
 mod vk_terrain;
 mod pack_meta;
