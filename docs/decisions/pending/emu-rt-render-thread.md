@@ -36,3 +36,6 @@ pass likewise (its `GL_CURRENT_TEXTURE_COORDS` read can be a worker-side read). 
 at sync points (counted as its CPU time); a short spin then a park would save power at capped rates.
 **Alternatives.** A separate render thread fed by a second queue (the emulator worker already owns the frame's command buffers: one thread
 avoids handing them across); unbounded run-ahead (more latency, no gain while a mid-frame sync remains).
+
+## Default on (user, 2026-10-21)
+The user decided emu_thread (with the render thread) is on by default: the picture is byte-identical and the PC fps A/B noise (playtest + other apps + agent tests on the same PC) should not hold back a change with no visual difference. MC_EMU_THREAD=0 / emu_thread=off switch it off.

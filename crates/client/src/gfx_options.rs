@@ -610,7 +610,7 @@ fn resolve_gpu_culling(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
 // ---- EP2: the GL emulator's work on a worker thread (a separate block; docs/decisions/pending/ep-entity-path.md, "emu_thread") ----
 
 /// The default of `emu_thread`: off until the interleaved A/B bench decides (the picture is the same either way).
-pub const EMU_THREAD_DEFAULT: bool = false;
+pub const EMU_THREAD_DEFAULT: bool = true;
 
 /// `emu_thread` from the file / environment value: a bad value warns and keeps the default.
 fn resolve_emu_thread(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> bool {

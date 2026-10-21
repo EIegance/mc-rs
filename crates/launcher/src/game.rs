@@ -874,7 +874,7 @@ pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 pub const GPU_CULLING_DEFAULT: bool = true;
 
 /// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
-pub const EMU_THREAD_DEFAULT: bool = false;
+pub const EMU_THREAD_DEFAULT: bool = true;
 
 /// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
 /// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
@@ -1611,7 +1611,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nemu_thread=off\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nemu_thread=on\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };
