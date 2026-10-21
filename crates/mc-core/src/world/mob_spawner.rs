@@ -4,18 +4,20 @@
 //! `SpawnData`), bug-for-bug. It runs for a spawner block (`MobSpawnerBlockEntity`) and for a spawner minecart
 //! (`SpawnerMinecartEntity`, ticked after its `MinecartEntity.tick`, at the cart's floored position).
 //!
-//! Kinds: the mobs of the port and the rideable, chest and furnace minecarts. Not ported (panics): the other minecarts, a spawner
-//! minecart spawned by a spawner, an entity of the jar that has no `MobKind` (a bat, the golems, items ...), an entry whose NBT has a
-//! `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
+//! Kinds: the mobs of the port (a golem and the wither among them), a bat, and the minecarts (rideable, chest, furnace, TNT,
+//! hopper, spawner). Not ported (panics): an entity of the jar that the port does not make (items, arrows, boats, ...), an entry
+//! whose NBT has a `Riding` mount. A name no entity has spawns nothing (`createSilently` gives null).
 
 use super::*;
 use crate::block_entity::{BlockEntity, MobSpawner, SpawnEntry};
 use crate::entity::{Aabb, Entity, MobKind};
 
-/// What `Entities.createSilently(name)` makes: a mob, or a minecart of a variant (rideable 0, chest 1, furnace 2).
+/// What `Entities.createSilently(name)` makes: a mob, a bat (`BatEntity`, not a `MobKind`), or a minecart of a variant (rideable 0,
+/// chest 1, furnace 2, TNT 3, spawner 4, hopper 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpawnKind {
     Mob(MobKind),
+    Bat,
     Cart(i32),
 }
 
@@ -25,6 +27,10 @@ fn kind_of_name(name: &str) -> Option<SpawnKind> {
         "MinecartRideable" => SpawnKind::Cart(0),
         "MinecartChest" => SpawnKind::Cart(1),
         "MinecartFurnace" => SpawnKind::Cart(2),
+        "MinecartTNT" => SpawnKind::Cart(3),
+        "MinecartSpawner" => SpawnKind::Cart(4),
+        "MinecartHopper" => SpawnKind::Cart(5),
+        "Bat" => SpawnKind::Bat,
         _ => SpawnKind::Mob(mob_kind_of_name(name)?),
     })
 }
@@ -56,19 +62,21 @@ fn mob_kind_of_name(name: &str) -> Option<MobKind> {
         "Blaze" => MobKind::Blaze,
         "Enderman" => MobKind::Enderman,
         "EnderDragon" => MobKind::EnderDragon,
+        "VillagerGolem" => MobKind::IronGolem,
+        "WitherBoss" => MobKind::Wither,
         _ => return None,
     })
 }
 
-/// The keys `Entities.register` knows that `kind_of_name` has nothing for (items, projectiles, the other minecarts, a giant, a bat, the golems,
-/// the wither, a crystal ...): `createSilently` makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the
-/// constructor throws, `createSilently` returns null) like any name no entity has.
+/// The keys `Entities.register` knows that `kind_of_name` has nothing for (items, projectiles, a giant, a crystal, a boat ...): `createSilently`
+/// makes them, so a spawner of one is a port gap. "Mob" and "Monster" are abstract classes (the constructor throws, `createSilently` returns
+/// null) like any name no entity has.
 fn unported_entity_name(name: &str) -> bool {
     matches!(
         name,
         "Item" | "XPOrb" | "LeashKnot" | "Painting" | "Arrow" | "Snowball" | "Fireball" | "SmallFireball" | "ThrownEnderpearl" | "EyeOfEnderSignal" | "ThrownPotion"
-            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "MinecartTNT"
-            | "MinecartHopper" | "MinecartSpawner" | "Giant" | "WitherBoss" | "Bat" | "SnowMan" | "VillagerGolem" | "EnderCrystal"
+            | "ThrownExpBottle" | "ItemFrame" | "WitherSkull" | "PrimedTnt" | "FallingSand" | "FireworksRocketEntity" | "Boat" | "Minecart" | "Giant"
+            | "SnowMan" | "EnderCrystal"
     )
 }
 
@@ -83,6 +91,7 @@ fn type_contains(requested: MobKind, actual: MobKind) -> bool {
 fn is_kind(kind: SpawnKind, e: &Entity) -> bool {
     match (kind, e) {
         (SpawnKind::Mob(k), Entity::PathMob(o)) => type_contains(k, o.kind),
+        (SpawnKind::Bat, Entity::Bat(_)) => true,
         (SpawnKind::Cart(v), Entity::Minecart(o)) => o.variant == v,
         _ => false,
     }
@@ -100,6 +109,7 @@ pub(super) enum SpawnerOwner {
 fn place(e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32) {
     match e {
         Entity::PathMob(m) => World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0),
+        Entity::Bat(b) => World::set_position_and_angles(&mut b.base, &mut b.living, x, y, z, yaw, 0.0),
         Entity::Minecart(m) => {
             let y = y + m.base.eye_height as f64;
             m.last_x = x;
@@ -118,6 +128,12 @@ fn place(e: &mut Entity, x: f64, y: f64, z: f64, yaw: f32) {
 fn keep_constructed(read: &mut Entity, made: &Entity) {
     match (read, made) {
         (Entity::PathMob(r), Entity::PathMob(m)) => {
+            r.living.random = m.living.random.clone();
+            r.living.head_yaw = m.living.head_yaw;
+            r.living.math_field_1 = m.living.math_field_1;
+            r.living.math_field_2 = m.living.math_field_2;
+        }
+        (Entity::Bat(r), Entity::Bat(m)) => {
             r.living.random = m.living.random.clone();
             r.living.head_yaw = m.living.head_yaw;
             r.living.math_field_1 = m.living.math_field_1;
@@ -206,9 +222,13 @@ impl World {
                 self.spawner_persist(s, x, y, z, owner);
                 return;
             };
+            // a bat's spawn draws one world-random step fewer than the original (SPWN2: the tick-8 seed differs by two steps):
+            // the path is kept for the hunt, not used by a server until it matches
+            assert!(kind != SpawnKind::Bat, "a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original)");
             // Entities.createSilently(type, world) (a mob's constructor draws Math.random(); a cart's nothing)
             let mut e = match kind {
                 SpawnKind::Mob(k) => Entity::PathMob(self.new_animal(k, 0.0, 0.0, 0.0)),
+                SpawnKind::Bat => Entity::Bat(self.new_bat(0.0, 0.0, 0.0)),
                 SpawnKind::Cart(v) => self.new_minecart(v, 0.0, 0.0, 0.0),
             };
             let range = s.spawn_range;
@@ -230,8 +250,8 @@ impl World {
             let pz = z as f64 + (r.next_double() - r.next_double()) * range as f64;
             let yaw = r.next_float() * 360.0f32;
             place(&mut e, px, py, pz, yaw);
-            // (`var11 == null || var11.canSpawn()`: only a mob is asked)
-            let is_mob = matches!(e, Entity::PathMob(_));
+            // (`var11 == null || var11.canSpawn()`: only a `MobEntity` is asked, a mob or a bat; a cart is not one)
+            let is_mob = matches!(e, Entity::PathMob(_) | Entity::Bat(_));
             if !is_mob || self.mob_can_spawn(&mut e) {
                 // prepareEntityForSpawning, then doEvent(2004); a cart nothing added (no next entry) is an unused construction
                 if !self.spawner_prepare(e, s) {
@@ -305,6 +325,14 @@ impl World {
                     self.pending_animate(id);
                     true
                 }
+                // MobEntity.initialize(null): the "Random spawn bonus" on FOLLOW_RANGE, from the bat's own Random
+                Entity::Bat(mut b) => {
+                    let g = b.living.random.next_gaussian();
+                    b.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount: g * 0.05, operation: 1, id: (0, 0) });
+                    let id = self.add_entity_id(Entity::Bat(b));
+                    self.pending_animate(id);
+                    true
+                }
                 _ => false,
             },
             Some(entry) => {
@@ -334,8 +362,10 @@ impl World {
     /// `animateSpawn()` of the mob that was just added (its own Random).
     fn pending_animate(&mut self, id: Option<u64>) {
         if let Some(id) = id {
-            if let Some(Entity::PathMob(m)) = self.entity_map.get(&id) {
-                Self::mob_animate_spawn(&m.living);
+            match self.entity_map.get(&id) {
+                Some(Entity::PathMob(m)) => Self::mob_animate_spawn(&m.living),
+                Some(Entity::Bat(b)) => Self::mob_animate_spawn(&b.living),
+                _ => {}
             }
         }
     }
