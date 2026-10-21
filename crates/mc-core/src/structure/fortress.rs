@@ -10,7 +10,7 @@
 //! - The turn corridors place their chest when `Chest` is true and then clear it (the opposite of strongholds).
 #![allow(unused_mut, unused_variables, clippy::needless_return, clippy::collapsible_else_if, clippy::manual_range_contains)]
 
-use super::{Piece, PieceBase, StartKind, StructureBox, StructureStart};
+use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound};
@@ -38,6 +38,27 @@ pub enum Type {
 }
 
 impl Type {
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "NeBCr" => Type::BridgeCrossing,
+            "NeBEF" => Type::BridgeEnd,
+            "NeBS" => Type::StraightBridge,
+            "NeCCS" => Type::StairsCorridor,
+            "NeCTB" => Type::CorridorBalcony,
+            "NeCE" => Type::CastleEntrance,
+            "NeSCSC" => Type::SmallCorridorCrossing,
+            "NeSCLT" => Type::SmallCorridorLeftTurn,
+            "NeSC" => Type::SmallCorridor,
+            "NeSCRT" => Type::SmallCorridorRightTurn,
+            "NeCSR" => Type::NetherwartFarm,
+            "NeMT" => Type::BlazeSpawner,
+            "NeRC" => Type::LargeCrossing,
+            "NeSR" => Type::BridgeStairs,
+            "NeStart" => Type::Start,
+            _ => return None,
+        })
+    }
+
     /// `StructureManager.registerPiece` ids.
     fn id(self) -> &'static str {
         match self {
@@ -105,6 +126,21 @@ impl FortressPiece {
 
     pub fn base_mut(&mut self) -> &mut PieceBase {
         &mut self.base
+    }
+
+    /// `StructureManager.getPieceFromNbt` for the ids `FortressPieces.register` registered: the class's no-argument constructor,
+    /// then `readNbt` (the header, then the class's own fields).
+    pub fn from_nbt(id: &str, c: &NbtCompound) -> Option<Self> {
+        let ty = Type::from_id(id)?;
+        let base = PieceBase::from_nbt(c);
+        let mut p = Self::new(ty, base.depth, base.bounds, base.facing);
+        match ty {
+            Type::SmallCorridorLeftTurn | Type::SmallCorridorRightTurn => p.has_chest = nbt_bool(c, "Chest"),
+            Type::BlazeSpawner => p.has_spawner = nbt_bool(c, "Mob"),
+            Type::BridgeEnd => p.seed = nbt_int(c, "Seed"),
+            _ => {}
+        }
+        Some(p)
     }
 
     /// `toNbt()`: the header, then the class's fields.

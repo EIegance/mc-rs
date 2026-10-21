@@ -10,7 +10,7 @@
 //! The `postProcess` bodies are translated by `tools/scripts/j2r.py` (see the end of the file).
 #![allow(unused_mut, unused_variables, clippy::needless_return, clippy::collapsible_else_if)]
 
-use super::{Piece, PieceBase, StartKind, StructureBox, StructureStart};
+use super::{nbt_bool, nbt_int, nbt_string, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{self, ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound};
@@ -76,6 +76,17 @@ impl Entrance {
             // the original constant name (the mappings call it GATES); written to NBT as EntryDoor
             Entrance::Gates => "GRATES",
             Entrance::IronDoor => "IRON_DOOR",
+        }
+    }
+
+    /// `EntranceType.valueOf(name)`: an unknown name is an `IllegalArgumentException` (a crash report).
+    fn value_of(name: &str) -> Self {
+        match name {
+            "OPENING" => Entrance::Opening,
+            "WOOD_DOOR" => Entrance::WoodDoor,
+            "GRATES" => Entrance::Gates,
+            "IRON_DOOR" => Entrance::IronDoor,
+            _ => panic!("IllegalArgumentException: No enum constant StrongholdPiece.EntranceType.{name}"),
         }
     }
 
@@ -216,6 +227,50 @@ impl StrongholdPiece {
             Type::StraightCorridor => "SHS",
             Type::StraightStairs => "SHSSD",
         }
+    }
+
+    /// `StructureManager.getPieceFromNbt` for the ids `StrongholdPieces.register` registered: the class's no-argument constructor,
+    /// then `readNbt` (`StrongholdPiece.readNbt` reads `EntryDoor` with `EntranceType.valueOf`, then the class's own fields).
+    pub fn from_nbt(id: &str, c: &NbtCompound) -> Option<Self> {
+        let ty = match id {
+            "SHCC" => Type::ChestCorridor,
+            "SHFC" => Type::PlainCorridor,
+            "SH5C" => Type::FiveWayCrossing,
+            "SHLT" => Type::LeftTurn,
+            "SHLi" => Type::Library,
+            "SHPR" => Type::EndPortalRoom,
+            "SHPH" => Type::Prison,
+            "SHRT" => panic!("a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of)"),
+            "SHRC" => Type::RoomCrossing,
+            "SHSD" => Type::SpiralStaircase,
+            "SHStart" => Type::Start,
+            "SHS" => Type::StraightCorridor,
+            "SHSSD" => Type::StraightStairs,
+            _ => return None,
+        };
+        let base = PieceBase::from_nbt(c);
+        let mut p = Self::new(ty, base.depth, base.bounds, base.facing);
+        p.entrance = Entrance::value_of(&nbt_string(c, "EntryDoor"));
+        match ty {
+            Type::ChestCorridor => p.has_chest = nbt_bool(c, "Chest"),
+            Type::EndPortalRoom => p.has_spawner = nbt_bool(c, "Mob"),
+            Type::FiveWayCrossing => {
+                p.left_low = nbt_bool(c, "leftLow");
+                p.left_high = nbt_bool(c, "leftHigh");
+                p.right_low = nbt_bool(c, "rightLow");
+                p.right_high = nbt_bool(c, "rightHigh");
+            }
+            Type::Library => p.tall = nbt_bool(c, "Tall"),
+            Type::PlainCorridor => p.steps = nbt_int(c, "Steps"),
+            Type::RoomCrossing => p.room_type = nbt_int(c, "Type"),
+            Type::SpiralStaircase | Type::Start => p.source = nbt_bool(c, "Source"),
+            Type::StraightCorridor => {
+                p.left = nbt_bool(c, "Left");
+                p.right = nbt_bool(c, "Right");
+            }
+            Type::LeftTurn | Type::RightTurn | Type::Prison | Type::StraightStairs => {}
+        }
+        Some(p)
     }
 
     /// `toNbt()`: the header, `EntryDoor`, then the class's fields.

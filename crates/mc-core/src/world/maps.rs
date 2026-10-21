@@ -275,13 +275,24 @@ pub struct MapFrame {
 }
 
 impl World {
-    /// `SavedDataStorage.getNextCount("map")`.
-    fn saved_data_count_map(&mut self) -> i32 {
+    /// `SavedDataStorage.getNextCount("map")`: the next id, and the counters go to `data/idcounts.dat` at once (an uncompressed
+    /// compound of shorts; a failure is only reported, as the original prints its stack trace and goes on).
+    pub fn saved_data_count_map(&mut self) -> i32 {
         let v = match self.map_count {
             None => 0i16,
             Some(c) => c.wrapping_add(1),
         };
         self.map_count = Some(v);
+        if let Some(file) = &self.id_counts_file {
+            let mut c = NbtCompound::new();
+            c.put("map", crate::nbt::Nbt::Short(v));
+            let result = crate::nbt::write_ref(&mc_jvm::JString::new(), &c)
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|raw| file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(file, raw)).map_err(|e| e.to_string()));
+            if let Err(e) = result {
+                eprintln!("Failed to save idcounts.dat: {e}");
+            }
+        }
         v as i32
     }
 
