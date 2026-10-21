@@ -67,8 +67,8 @@ impl Instance {
         w[30] = self.tex[0];
         w[31] = self.tex[1];
         let mut b = [0u8; INSTANCE_SIZE];
-        for (o, v) in b.chunks_exact_mut(4).zip(w) {
-            o.copy_from_slice(&v.to_le_bytes());
+        for (o, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(w) {
+            *o = v.to_le_bytes();
         }
         out.extend_from_slice(&b);
     }
