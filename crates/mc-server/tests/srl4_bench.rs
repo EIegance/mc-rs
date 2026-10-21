@@ -35,6 +35,7 @@ fn new_server(dir: &std::path::Path, on: bool) -> (Server, (i32, i32, i32)) {
     server.net().net_mode = true;
     if on {
         server.set_server_relight(true);
+        server.net().light_resend_log = Some(Vec::new());
     }
     (server, started.spawn)
 }
@@ -56,6 +57,8 @@ struct Stats {
     runs: u64,
     engine_ms: f64,
     pending: usize,
+    resend: [u64; 4],
+    log_summary: String,
 }
 
 fn pct(v: &[f64], q: f64) -> f64 {
@@ -106,6 +109,8 @@ fn crowd(on: bool, dir: &std::path::Path) -> Stats {
     st.runs = r;
     st.engine_ms = (server.world.server_relight_engine_nanos() - n0) as f64 / 1e6 / st.ms.len() as f64;
     st.pending = server.world.server_relight_pending();
+    st.resend = server.net().light_resend_stats;
+    st.log_summary = summarize(server.net().light_resend_log.as_deref().unwrap_or(&[]));
     st
 }
 
@@ -124,6 +129,7 @@ fn edit(on: bool, dir: &std::path::Path) -> Stats {
         server.tick();
         drain(&mut server);
     }
+    let base = server.net().light_resend_stats;
     let n0 = server.world.server_relight_engine_nanos();
     let mut rng = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move |m: u64| {
@@ -155,7 +161,30 @@ fn edit(on: bool, dir: &std::path::Path) -> Stats {
     st.runs = r;
     st.engine_ms = (server.world.server_relight_engine_nanos() - n0) as f64 / 1e6 / st.ms.len() as f64;
     st.pending = server.world.server_relight_pending();
+    st.resend = server.net().light_resend_stats;
+    for k in 0..4 {
+        st.resend[k] -= base[k];
+    }
+    st.log_summary = summarize(server.net().light_resend_log.as_deref().unwrap_or(&[]));
     st
+}
+
+fn summarize(log: &[(i32, i32, i32, i32)]) -> String {
+    let mut seen = std::collections::HashMap::<(i32, i32, i32), u32>::new();
+    let mut by_sec = [0u32; 16];
+    let mut total = 0;
+    for &(_, cx, cz, m) in log {
+        for s in 0..16 {
+            if m & 1 << s != 0 {
+                *seen.entry((cx, cz, s)).or_default() += 1;
+                by_sec[s as usize] += 1;
+                total += 1;
+            }
+        }
+    }
+    let dup = seen.values().filter(|&&n| n > 1).count();
+    let chunks: std::collections::HashSet<_> = log.iter().map(|&(_, x, z, _)| (x, z)).collect();
+    format!("sections {total} distinct {} (sent more than once {dup}) chunks {} by section {by_sec:?}", seen.len(), chunks.len())
 }
 
 fn run_side(name: &str, on: bool, round: usize) -> Stats {
@@ -191,13 +220,18 @@ fn bench() -> String {
             let means: Vec<String> = sides[i].iter().map(|s| format!("{:.2}", s.ms.iter().sum::<f64>() / s.ms.len() as f64)).collect();
             let last = sides[i].last().unwrap();
             out.push_str(&format!(
-                "{name:5} {label}: tick ms mean {m:.2} median {med:.2} p95 {p95:.2} p99 {p99:.2} max {max:.2} (round means {means:?}); sent {:.2} MB; engine {:.3} ms a tick; initial lightings {} block runs {} pending {}\n",
+                "{name:5} {label}: tick ms mean {m:.2} median {med:.2} p95 {p95:.2} p99 {p99:.2} max {max:.2} (round means {means:?}); sent {:.2} MB; engine {:.3} ms a tick; initial lightings {} block runs {} pending {}; resends {} sections {} (lazy {}) bytes {:.3} MB\n",
                 bytes / 1e6,
                 last.engine_ms,
                 last.lightings,
                 last.runs,
-                last.pending
+                last.pending,
+                last.resend[0],
+                last.resend[1],
+                last.resend[2],
+                last.resend[3] as f64 / 1e6
             ));
+            out.push_str(&format!("      log {}\n", last.log_summary));
         }
     }
     out

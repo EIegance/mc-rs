@@ -272,6 +272,8 @@ pub struct Net {
     pub arbitrary_attr_hashes: bool,
     /// The extension `server-relight`: when `Some`, every light resend is logged here as (tick, cx, cz, sections) (tests).
     pub light_resend_log: Option<Vec<(i32, i32, i32, i32)>>,
+    /// The extension `server-relight`: (resends, sections, lazy sections, compressed bytes sent) of the light resend pass (benches).
+    pub light_resend_stats: [u64; 4],
     /// The players that left, with their packet logs (not kept in network mode).
     pub departed: Vec<ServerPlayer>,
     /// The entity ids a respawned player's connection had before (the old player object, which things that were made by it still
@@ -440,6 +442,7 @@ impl Net {
             eager_flush: None,
             arbitrary_attr_hashes: false,
             light_resend_log: None,
+            light_resend_stats: [0; 4],
             departed: Vec::new(),
             former_eids: std::collections::HashMap::new(),
             log_tick: None,

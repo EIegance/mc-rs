@@ -41,6 +41,14 @@ pub const LIGHT_RESEND_INTERVAL: i64 = 20;
 /// long, and its holder got no light resend for [`LIGHT_LAZY_INTERVAL`] ticks.
 pub const LIGHT_LAZY_SETTLE_TICKS: i64 = 40;
 pub const LIGHT_LAZY_INTERVAL: i64 = 100;
+/// The extension `server-relight` (SRL2-4): a section whose light changed fewer cells than this since the clients got it is not resent.
+pub const LIGHT_MIN_CELLS: u16 = 6;
+
+/// The extension `server-relight` (SRL2-4): a section's light is resent at once only when a receiver is within this many blocks of it.
+pub const LIGHT_NEAR_BLOCKS: u16 = 64;
+/// The extension `server-relight` (SRL2-4): a section no receiver is near is resent after the chunk has been quiet this many ticks.
+pub const LIGHT_FAR_QUIET: i64 = 300;
+
 /// The extension `server-relight`: light resends per tick and dimension.
 pub const LIGHT_RESENDS_PER_TICK: usize = 8;
 
@@ -188,7 +196,18 @@ impl Net {
                 let (x0, z0) = (key.0 * 16, key.1 * 16);
                 // (the extension `server-relight`, SRL2-3: the out-of-band light marks of sections that exist ride along)
                 let packet_sections = if world.server_relight {
-                    let oob = world.light_marks_split(key.0, key.1).map_or(0, |m| m.0);
+                    // (SRL2-4: only the light worth a resend and near a receiver rides along)
+                    let mut oob = world.light_marks_split(key.0, key.1).map_or(0, |m| m.0);
+                    oob &= !world.light_marks_dust(key.0, key.1, oob, LIGHT_MIN_CELLS);
+                    if oob != 0 {
+                        let receivers: Vec<u64> = self.chunk_map.holders[&key]
+                            .players
+                            .iter()
+                            .copied()
+                            .filter(|&eid| !self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key)))
+                            .collect();
+                        oob &= self.light_near_sections(world, key, &receivers);
+                    }
                     let chunk = world.chunk(key.0, key.1).expect("a held chunk is loaded");
                     sections | (oob & (0..16).filter(|&s| chunk.sections[s].is_some()).fold(0, |m, s| m | 1 << s))
                 } else {
@@ -274,9 +293,17 @@ impl Net {
             let at = (start + i) % n;
             let key = self.chunk_map.chunks[at];
             let Some((oob, _, lazy, written)) = world.light_marks_split(key.0, key.1) else { continue };
-            let mask = oob | lazy;
             let quiet = now - written;
-            if mask == 0 || quiet < LIGHT_SETTLE_TICKS {
+            if oob | lazy == 0 || quiet < LIGHT_SETTLE_TICKS {
+                continue;
+            }
+            // (SRL2-4: sections that changed only a few cells are not worth a packet: the dust is dropped)
+            let dust = world.light_marks_dust(key.0, key.1, oob | lazy, LIGHT_MIN_CELLS);
+            if dust != 0 {
+                world.light_marks_clear(key.0, key.1, dust);
+            }
+            let (oob, lazy) = (oob & !dust, lazy & !dust);
+            if oob | lazy == 0 {
                 continue;
             }
             let h = &self.chunk_map.holders[&key];
@@ -288,12 +315,19 @@ impl Net {
                 h.players.iter().copied().filter(|&eid| !self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key))).collect();
             if receivers.is_empty() {
                 // (every player of the holder still waits for the chunk: the full chunk carries the light)
-                world.light_marks_clear(key.0, key.1, mask);
+                world.light_marks_clear(key.0, key.1, oob | lazy);
                 continue;
             }
             // (lazy light: a height moved; the clients' own relight of the column is partial, the fix waits for a quiet chunk)
             let lazy_due = quiet >= LIGHT_LAZY_SETTLE_TICKS && since >= LIGHT_LAZY_INTERVAL;
-            let mask = oob | if lazy_due { lazy } else { 0 };
+            let mut mask = oob | if lazy_due { lazy } else { 0 };
+            if mask != 0 && quiet < LIGHT_FAR_QUIET {
+                // (looked at every fifth tick of the chunk: where the players are changes slowly)
+                if (now + key.0 as i64 * 7 + key.1 as i64 * 13).rem_euclid(5) != 0 {
+                    continue;
+                }
+                mask &= self.light_near_sections(world, key, &receivers);
+            }
             if mask == 0 {
                 continue;
             }
@@ -314,8 +348,12 @@ impl Net {
             let deferred = false;
             if !deferred {
                 let pkt = data::chunk_packet(world, key.0, key.1, false, mask);
+                self.light_resend_stats[3] += pkt.compressedSize as u64 * receivers.len() as u64;
                 self.holder_send(key, tick, &pkt);
             }
+            self.light_resend_stats[0] += 1;
+            self.light_resend_stats[1] += mask.count_ones() as u64;
+            self.light_resend_stats[2] += (mask & lazy).count_ones() as u64;
             self.chunk_map.holders.get_mut(&key).unwrap().last_light_resend = now;
             if let Some(log) = self.light_resend_log.as_mut() {
                 log.push((tick, key.0, key.1, mask));
@@ -324,6 +362,27 @@ impl Net {
             next = (at + 1) % n;
         }
         self.chunk_map.light_cursor = next;
+    }
+
+    /// The extension `server-relight` (SRL2-4): the sections of the chunk (bits) that one of the receivers is near, within
+    /// [`LIGHT_NEAR_BLOCKS`] blocks (the distance from the player to the section's box). Nobody sees the light of the others yet:
+    /// it is sent when a player comes near, or after a long quiet ([`LIGHT_FAR_QUIET`]); a chunk that is unloaded first never needs it.
+    fn light_near_sections(&self, world: &World, key: (i32, i32), receivers: &[u64]) -> i32 {
+        let near = LIGHT_NEAR_BLOCKS as f64;
+        let gap = |p: f64, lo: f64, hi: f64| (lo - p).max(p - hi).max(0.0);
+        let (x0, z0) = (key.0 as f64 * 16.0, key.1 as f64 * 16.0);
+        let mut mask = 0;
+        for eid in receivers {
+            let Some(mc_core::entity::Entity::Player(p)) = world.entity_map.get(eid) else { continue };
+            let (dx, dz) = (gap(p.base.x, x0, x0 + 16.0), gap(p.base.z, z0, z0 + 16.0));
+            for sy in 0..16 {
+                let dy = gap(p.base.y, sy as f64 * 16.0, sy as f64 * 16.0 + 16.0);
+                if dx * dx + dy * dy + dz * dz <= near * near {
+                    mask |= 1 << sy;
+                }
+            }
+        }
+        mask
     }
 
     /// The extension `server-relight`: a full chunk went to a player; if every other player of the holder still waits for it, the
