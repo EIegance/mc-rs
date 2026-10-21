@@ -151,7 +151,8 @@ impl World {
         if let (false, Some(n)) = (self.entity_map.contains_key(&id), self.removed_names.get(&id)) {
             return n;
         }
-        match self.entity_map.get(&id) {
+        // (an attacker that went on in another world, a ghost - a zombie through a portal - still has its object, and its name)
+        match self.entity_or_ghost(id) {
             // MobEntity.getName: the custom name when there is one
             Some(Entity::PathMob(c)) if !c.living.custom_name.is_empty() => intern_name(&c.living.custom_name.to_string()),
             Some(Entity::PathMob(c)) => mob_name(c.kind),

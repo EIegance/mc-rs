@@ -12,6 +12,10 @@
 //! The bot has no world: it does not know where the ground is. It falls with the vanilla gravity until the server
 //! corrects its position (packet 13), then stands on that spot. That is what a client does, minus the collision.
 //!
+//! `--portal` adds a nether portal build (creative mode, obsidian frame, flint and steel, walk in; the bot dies and respawns across
+//! the dimensions afterwards); `--fuzz` sends packets with random (but parsable) bodies; `--churn` adds voluntary quits and reconnects (clean, abrupt, and a frozen client the server must
+//! time out after 30 s).
+//!
 //! Output: one line per notable event, `[mm:ss] BotN message`; lines with `!!` are findings (disconnects, respawn that
 //! never came, connect failures). A summary per bot at the end.
 
@@ -26,6 +30,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, RngCore, SeedableRng};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
@@ -150,6 +155,25 @@ struct Stats {
     falls: u32,
     packets_in: u64,
     max_mobs_known: usize,
+    quits: u32,
+    freezes: u32,
+    dim_changes: u32,
+    portals_built: u32,
+    fuzzed: u32,
+}
+
+/// One step of a scripted sequence (the portal build).
+#[derive(Clone)]
+enum Step {
+    Chat(String),
+    Wait(u32),
+    WaitMode(i32),
+    SetSlot(i32, i32, i32),
+    Select(i32),
+    Dig(i32, i32, i32),
+    Place(i32, i32, i32, i32, i32),
+    Goto(f64, f64),
+    Built,
 }
 
 struct Cfg {
@@ -161,6 +185,9 @@ struct Cfg {
     fall: bool,
     deadline: Instant,
     start: Instant,
+    portal: bool,
+    churn: bool,
+    fuzz: bool,
 }
 
 fn stamp(cfg: &Cfg) -> String {
@@ -195,6 +222,13 @@ struct Bot<'a> {
     next_event: u64,
     tick: u64,
     last_kill: u64,
+    dim: i32,
+    plan: VecDeque<Step>,
+    plan_age: u32,
+    goto: Option<(f64, f64)>,
+    quit_at: u64,
+    quit_kind: u32,
+    quit: bool,
 }
 
 impl<'a> Bot<'a> {
@@ -223,6 +257,7 @@ impl<'a> Bot<'a> {
             1 => {
                 let l: Login = parse(raw);
                 self.eid = l.gameVersion;
+                self.dim = l.dimension;
                 self.mode = l.gameMode.map_or(0, |g| g.id());
                 self.log(&format!("logged in: entity {} mode {} dimension {}", self.eid, self.mode, l.dimension));
                 self.conn.send(&ClientSettings { language: JString::from("en_US"), viewDistance: 1, chatVisibility: 0, chatColors: true, difficulty: 3, showCape: true });
@@ -260,6 +295,13 @@ impl<'a> Bot<'a> {
                 self.airborne = false;
                 self.vy = 0.0;
                 self.mobs.clear();
+                self.plan.clear();
+                self.goto = None;
+                if r.dimension != self.dim {
+                    self.st.dim_changes += 1;
+                    self.log(&format!("changed dimension {} -> {}", self.dim, r.dimension));
+                    self.dim = r.dimension;
+                }
                 self.log(&format!("respawned (dimension {}, mode {})", r.dimension, self.mode));
             }
             13 => {
@@ -274,6 +316,10 @@ impl<'a> Bot<'a> {
                 // the echo of handlePlayerMove: feet in the first slot, eye in the second
                 self.conn.send(&PlayerMovePositionAndAngles { x: p.x, minY: p.y, z: p.z, y: p.minY, yaw: p.yaw, pitch: p.pitch, onGround: false, hasPos: true, hasAngles: true });
                 self.got_pos = true;
+                if self.goto.take().is_some() {
+                    // the server pushed the bot back while it walked (an obstacle): the sequence is given up
+                    self.plan.clear();
+                }
                 self.vy = 0.0;
                 self.probe = 0;
                 if self.expect_tp_fall {
@@ -300,6 +346,21 @@ impl<'a> Bot<'a> {
                     self.mobs.retain(|m| !ids.contains(m));
                 }
             }
+            53 if self.plan_age > 0 && std::env::var_os("BOT_TRACE").is_some() && matches!(parse::<mc_net::packets_gen::BlockUpdate>(raw).block, 49 | 51 | 90) => {
+                let b: mc_net::packets_gen::BlockUpdate = parse(raw);
+                self.log(&format!("block ({}, {}, {}) is now {}:{}", b.x, b.y, b.z, b.block, b.metadata));
+            }
+            52 if self.plan_age > 0 && std::env::var_os("BOT_TRACE").is_some() => {
+                let b: mc_net::packets::BlocksUpdate = parse(raw);
+                let updates = b.updates.clone().unwrap_or_default();
+                for c in updates.as_chunks::<4>().0 {
+                    let v = u32::from_be_bytes(*c);
+                    let id = (v >> 4) & 0xfff;
+                    if matches!(id, 49 | 51 | 90) {
+                        self.log(&format!("block ({}, {}, {}) is now {id}", b.chunkX * 16 + (v >> 28) as i32, (v >> 16) & 255, b.chunkZ * 16 + ((v >> 24) & 15) as i32));
+                    }
+                }
+            }
             70 => {
                 let g: GameEvent = parse(raw);
                 if g.event == 3 {
@@ -308,6 +369,15 @@ impl<'a> Bot<'a> {
             }
             255 => {
                 let d: Disconnect = parse(raw);
+                // whatever the server sent after the kick (a vanilla server sends nothing: its connection is shut down)
+                std::thread::sleep(Duration::from_millis(150));
+                let mut after = Vec::new();
+                while let Some((id, _)) = self.conn.next() {
+                    after.push(id);
+                }
+                if !after.is_empty() {
+                    self.log(&format!("!! packets after the kick: {after:?}"));
+                }
                 return Err(format!("kicked: {}", d.reason));
             }
             _ => {}
@@ -358,6 +428,21 @@ impl<'a> Bot<'a> {
             self.vy = -0.0784;
             return;
         }
+        if let Some((tx, tz)) = self.goto {
+            let (dx, dz) = (tx - self.x, tz - self.z);
+            let d = (dx * dx + dz * dz).sqrt();
+            if d <= 0.2158 {
+                self.x = tx;
+                self.z = tz;
+                self.goto = None;
+            } else {
+                self.x += dx / d * 0.2158;
+                self.z += dz / d * 0.2158;
+                self.yaw = (-dx.atan2(dz)).to_degrees() as f32;
+            }
+            self.send_pos(true);
+            return;
+        }
         let walking = self.walk_left > 0;
         if walking {
             self.walk_left -= 1;
@@ -379,14 +464,138 @@ impl<'a> Bot<'a> {
         }
     }
 
+    /// The next step of the scripted sequence, one per tick, only while the bot stands still on the ground.
+    fn run_plan(&mut self) {
+        if self.plan.is_empty() || self.health <= 0.0 || !self.got_pos || self.airborne || self.goto.is_some() || self.hold > 0 {
+            return;
+        }
+        self.plan_age += 1;
+        if self.plan_age > 600 {
+            self.log("!! the portal plan took too long; dropped");
+            self.plan.clear();
+            return;
+        }
+        let step = self.plan.front().cloned().expect("a step");
+        let item = |id: i32, size: i32| Some(NetItem { id, size, metadata: 0, nbt: None });
+        match step {
+            Step::Wait(0) => {}
+            Step::Wait(n) => {
+                self.plan[0] = Step::Wait(n - 1);
+                return;
+            }
+            Step::WaitMode(m) => {
+                if self.mode != m {
+                    return;
+                }
+            }
+            Step::Chat(t) => self.chat(&t),
+            Step::SetSlot(slot, id, size) => self.conn.send(&mc_net::packets_gen::CreativeMenuSlot { slot, item: item(id, size) }),
+            Step::Select(slot) => self.conn.send(&mc_net::packets_gen::SelectSlot { slot }),
+            Step::Dig(x, y, z) => {
+                self.conn.send(&PlayerHandAction { x, y, z, face: 1, action: 0 });
+                self.st.digs += 1;
+            }
+            Step::Place(x, y, z, face, id) => {
+                self.conn.send(&mc_net::packets::PlayerUse { x, y, z, face, itemInHand: item(id, 64), faceX: 0.5, faceY: 0.5, faceZ: 0.5 });
+                self.st.places += 1;
+            }
+            Step::Goto(x, z) => self.goto = Some((x, z)),
+            Step::Built => self.st.portals_built += 1,
+        }
+        self.plan.pop_front();
+    }
+
+    /// Plans a nether portal two blocks ahead (+z): frame of 14 obsidian blocks in the x-y plane, lit with flint and steel,
+    /// then the bot walks in. Needs creative mode (instant dig, instant portal).
+    fn plan_portal(&mut self) {
+        let (fx, fz, oy) = (self.x.floor() as i32, self.z.floor() as i32, self.y.floor() as i32);
+        let (x0, z0) = (fx - 1, fz + 2);
+        const OBS: i32 = 49;
+        let mut p: VecDeque<Step> = VecDeque::new();
+        p.push_back(Step::Chat("/gamemode 1".into()));
+        p.push_back(Step::WaitMode(1));
+        p.push_back(Step::SetSlot(36, OBS, 64));
+        p.push_back(Step::SetSlot(37, 259, 1));
+        p.push_back(Step::Wait(4));
+        p.push_back(Step::Select(0));
+        // the frame's cells are cleared first (leaves, snow, flowers, the ground of the bottom row), then built on the block below;
+        // both passes run twice: a packet or two of a long run is lost now and then (a placement on a filled cell does nothing)
+        for _ in 0..2 {
+            for y in oy - 1..oy + 4 {
+                for x in x0..x0 + 4 {
+                    p.push_back(Step::Dig(x, y, z0));
+                }
+            }
+            p.push_back(Step::Wait(3));
+        }
+        for _ in 0..2 {
+            for x in x0..x0 + 4 {
+                p.push_back(Step::Place(x, oy - 2, z0, 1, OBS));
+            }
+            for y in oy..oy + 4 {
+                p.push_back(Step::Place(x0, y - 1, z0, 1, OBS));
+                p.push_back(Step::Place(x0 + 3, y - 1, z0, 1, OBS));
+            }
+            p.push_back(Step::Place(x0, oy + 3, z0, 5, OBS));
+            p.push_back(Step::Place(x0 + 1, oy + 3, z0, 5, OBS));
+            p.push_back(Step::Wait(2));
+        }
+        p.push_back(Step::Select(1));
+        p.push_back(Step::Place(x0 + 1, oy - 1, z0, 1, 259));
+        p.push_back(Step::Built);
+        p.push_back(Step::Wait(20));
+        p.push_back(Step::Goto(f64::from(fx) + 1.0, f64::from(z0) + 0.5));
+        p.push_back(Step::Wait(100));
+        self.plan = p;
+        self.plan_age = 0;
+        self.log(&format!("building a portal at ({x0}, {oy}, {z0})"));
+    }
+
+    /// `--fuzz`: a packet the server accepts from a client, with a random body that parses (random numbers in every field).
+    fn fuzz(&mut self) {
+        const IDS: [u8; 22] = [0, 3, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 27, 101, 102, 107, 108, 130, 202, 204, 205];
+        for _ in 0..8 {
+            let id = IDS[self.rng.gen_range(0..IDS.len())];
+            let Some(mut p) = mc_net::create(id) else { continue };
+            let mut buf = vec![0u8; 96];
+            self.rng.fill_bytes(&mut buf);
+            if p.read(&mut In::new(&buf)).is_ok() {
+                self.conn.send(p.as_ref());
+                self.st.fuzzed += 1;
+                return;
+            }
+        }
+    }
+
     fn event(&mut self) {
-        if self.health <= 0.0 || !self.got_pos || self.tick < self.next_event {
+        if self.cfg.fuzz && self.got_pos && self.rng.gen_range(0..10) == 0 {
+            self.fuzz();
+        }
+        self.run_plan();
+        if self.cfg.churn && self.tick >= self.quit_at && self.plan.is_empty() {
+            self.quit = true;
+        }
+        if self.health <= 0.0 || !self.got_pos || self.tick < self.next_event || !self.plan.is_empty() {
             return;
         }
         self.next_event = self.tick + self.rng.gen_range(100..400);
         let n = self.name.clone();
-        let roll = self.rng.gen_range(0..22);
+        let mut roll = self.rng.gen_range(0..26);
+        if self.cfg.portal && std::env::var_os("BOT_PORTAL_NOW").is_some() && self.st.portals_built == 0 {
+            roll = 22;
+        }
         match roll {
+            22..=23 if self.cfg.portal && self.dim == 0 && !self.airborne => self.plan_portal(),
+            24 if self.cfg.fall && !self.airborne => {
+                // a trip to somewhere else (chunks load and generate there)
+                let (x, z) = (self.rng.gen_range(-400..400), self.rng.gen_range(-400..400));
+                self.expect_tp_fall = true;
+                self.chat(&format!("/tp {n} {x} 120 {z}"));
+            }
+            25 => {
+                let t = ["/list", "/tell Bot1 hi", "/say hello all", "/me stretches"][self.rng.gen_range(0..4)];
+                self.chat(t);
+            }
             0..=2 => {
                 let lines = ["hello", "anyone here?", "night already", "zombie!", "creeper behind me", "/me waves", "brb"];
                 let l = lines[self.rng.gen_range(0..lines.len())];
@@ -494,7 +703,7 @@ impl<'a> Bot<'a> {
         self.st.sessions += 1;
         let mut next = Instant::now();
         let mut last_report = Instant::now();
-        while Instant::now() < self.cfg.deadline {
+        while Instant::now() < self.cfg.deadline && !self.quit {
             while let Some((id, raw)) = self.conn.next() {
                 self.handle(id, &raw)?;
             }
@@ -518,6 +727,34 @@ impl<'a> Bot<'a> {
             } else if now - next > Duration::from_secs(1) {
                 next = now;
             }
+        }
+        if self.quit {
+            self.st.quits += 1;
+            match self.quit_kind {
+                0 => {
+                    self.log("quits (clean)");
+                    self.conn.send(&Disconnect { reason: JString::from("Quitting") });
+                    self.conn.flush();
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                1 => self.log("quits (the connection is dropped without a word)"),
+                _ => {
+                    // a client that goes silent (a frozen game, a pulled cable): the server times it out after 30 s
+                    self.st.freezes += 1;
+                    self.log("freezes for 40 s (the server should time it out after 30 s)");
+                    std::thread::sleep(Duration::from_secs(40));
+                    // (what the server sent while the bot was frozen is read first; the server's FIN follows the last of it)
+                    for _ in 0..50 {
+                        self.conn.fill();
+                        if self.conn.closed.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    self.log(&format!("after the freeze the connection is: {}", self.conn.closed.clone().unwrap_or_else(|| "!! still open".into())));
+                }
+            }
+            return Ok(());
         }
         self.conn.send(&Disconnect { reason: JString::from("Quitting") });
         self.conn.flush();
@@ -568,10 +805,23 @@ fn run_bot(cfg: &Cfg, idx: usize) -> Stats {
             next_event: carry.1 + 60,
             tick: carry.1,
             last_kill: 0,
+            dim: 0,
+            plan: VecDeque::new(),
+            plan_age: 0,
+            goto: None,
+            quit_at: 0,
+            quit_kind: 0,
+            quit: false,
         };
+        // churn: leave after 1.5 to 6 minutes of play, cleanly (2 of 4), abruptly (1) or frozen (1)
+        bot.quit_at = carry.1 + bot.rng.gen_range(1800..7200);
+        bot.quit_kind = [0, 0, 1, 2][bot.rng.gen_range(0..4)];
         let r = bot.session();
         carry = (carry.0 + 1, bot.tick);
         st = bot.st.clone();
+        if bot.quit {
+            std::thread::sleep(Duration::from_secs(2 + (idx as u64 % 5)));
+        }
         if let Err(e) = r {
             st.disconnects += 1;
             println!("{} {} !! DISCONNECT: {}", stamp(cfg), name, e);
@@ -589,6 +839,7 @@ fn main() {
     let mut seed = 1u64;
     let mut minutes = 30.0f64;
     let (mut kill, mut fall) = (true, true);
+    let (mut portal, mut churn, mut fuzz) = (false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value after the option");
@@ -601,11 +852,14 @@ fn main() {
             "--minutes" => minutes = v().parse().expect("a number"),
             "--no-kill" => kill = false,
             "--no-fall" => fall = false,
+            "--portal" => portal = true,
+            "--churn" => churn = true,
+            "--fuzz" => fuzz = true,
             other => panic!("unknown option {other}"),
         }
     }
     let start = Instant::now();
-    let cfg = Cfg { host, port, prefix, seed, kill, fall, deadline: start + Duration::from_secs_f64(minutes * 60.0), start };
+    let cfg = Cfg { host, port, prefix, seed, kill, fall, deadline: start + Duration::from_secs_f64(minutes * 60.0), start, portal, churn, fuzz };
     let cfg = &cfg;
     let results: Vec<(usize, Stats)> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..bots)
@@ -619,8 +873,8 @@ fn main() {
     println!("---- summary after {} s", start.elapsed().as_secs());
     for (i, s) in &results {
         println!(
-            "{}{}: sessions {} disconnects {} connect_fails {} ticks {} deaths {} respawns {} respawn_timeouts {} teleports {} falls {} chats {} commands {} digs {} places {} attacks {} server_chat {} packets_in {} max_mobs_known {}",
-            cfg.prefix, i + 1, s.sessions, s.disconnects, s.connect_fails, s.ticks, s.deaths, s.respawns, s.respawn_timeouts, s.teleports, s.falls, s.chats_sent, s.commands_sent, s.digs, s.places, s.attacks, s.server_chat, s.packets_in, s.max_mobs_known
+            "{}{}: sessions {} disconnects {} connect_fails {} ticks {} deaths {} respawns {} respawn_timeouts {} teleports {} falls {} chats {} commands {} digs {} places {} attacks {} server_chat {} packets_in {} max_mobs_known {} quits {} freezes {} dim_changes {} portals_built {} fuzzed {}",
+            cfg.prefix, i + 1, s.sessions, s.disconnects, s.connect_fails, s.ticks, s.deaths, s.respawns, s.respawn_timeouts, s.teleports, s.falls, s.chats_sent, s.commands_sent, s.digs, s.places, s.attacks, s.server_chat, s.packets_in, s.max_mobs_known, s.quits, s.freezes, s.dim_changes, s.portals_built, s.fuzzed
         );
     }
 }
