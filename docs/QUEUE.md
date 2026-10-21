@@ -36,13 +36,19 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | landed (spawner display mob + particles) |
 | P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | landed (client healed locally in MP -> phantom shake) |
 | P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | landed |
-| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | XP bar landed; sleeping name tag open (needs F3+R capture) |
+| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | XP bar landed; sleeping name tag running (scenes + live run vs the original) |
 | P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | matches vanilla (yaw +180 only) |
 | P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | landed |
 | P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | landed (entity draw order: arrow-stuck players flip the lights; own body first) |
 | P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | superseded by P7-14 (server relight) |
 | FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
 | P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1..4 landed (client relight checkbox removed, key kept as a fallback); SRL-5 (singleplayer toggle) optional |
+
+## PLAYTEST 8 (user, 2026-10-21 evening) — regressions first
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| PT8-1 | REGRESSION: fall damage and most damage no longer play the hurt shake / heart flash (likely the P7-7 fix: own metadata health applied silently; vanilla's own-player hurt comes from Packet38 status 2 via handleHealthUpdate(2) and packet 8 decreases) | S-M | Sonnet | running |
+| PT8-2 | Instant-break blocks (crops, grass, flowers) have no cooldown: one click breaks everything in reach (vanilla: once per tick, blockHitDelay / leftClickCounter) | S | Sonnet | running |
 
 ## NEXT PRIORITY + QUEUED EXTENSIONS (user, 2026-10-21)
 | # | Item | Size | Model | Status |
