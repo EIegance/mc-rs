@@ -28,20 +28,21 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 Rule: compare each against the original client/server with an oracle probe or scene; vanilla glitches stay (never hand-coded).
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | todo (top) |
-| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | todo (top) |
-| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | todo |
-| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | todo |
-| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | todo |
-| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | todo |
-| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | todo |
-| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | todo |
-| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | todo |
-| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | todo |
-| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | todo |
-| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | todo |
-| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | todo |
-| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | todo |
+| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | diagnostics landed (crash-reports/ + early-join harness; not reproduced; need a crash report) |
+| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | partly: fuzz identical for cubes; pick-at-tick-start + vanilla trace landed; caught 'not ported' panic skipping the move packet is the lead (flight recorder logs it); fence/slab/stair bounds open |
+| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | landed (client dig speed under water) |
+| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | landed (crack map + packet 55) |
+| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | landed (place twice, hit sounds, tool break; creeper fuse = vanilla) |
+| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | landed (spawner display mob + particles) |
+| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | landed (client healed locally in MP -> phantom shake) |
+| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | landed |
+| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | XP bar landed; sleeping name tag open (needs F3+R capture) |
+| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | matches vanilla (yaw +180 only) |
+| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | landed |
+| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | landed (entity draw order: arrow-stuck players flip the lights; own body first) |
+| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | superseded by P7-14 (server relight) |
+| FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
+| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1 landed; SRL-2 paused mid-test (worktree agent-afb4b64bc50b33bd7) |
 
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
@@ -168,14 +169,14 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 |---|---|---|---|---|
 | T2 | G2 slice: the actor leaves (pearl / TNT igniter / score credit / trade / horse / cart menus after the owner quits or dies; docs/COVERAGE_GAPS2.md T2) | M | Sonnet | landed 2bff545a |
 | T3 | G2 slice: the loaded edge (view distance 3/5/6/8, maps / mobs / fluids / projectiles at the chunk border; docs/COVERAGE_GAPS2.md T3) | M-L | Sonnet | landed 14bec0ab (horses never despawn; edge probes identical) |
-| P7-7 | Achievement hint `%1$s` (openInventory key name) | S | Haiku | landed 14bec0ab |
+| P7-7 | Achievement hint `%1$s` (openInventory key name) | S | Haiku | landed (client healed locally in MP -> phantom shake) |
 | T6 | G2 slice: free-running dragon / endermen / biome AI | M | Sonnet | landed 2747047e (all identical, no port change) |
-| P7-1 | Creative nether portal still NOT instant (P6-9 found the original's oracle arrives at tick 17 and called it vanilla) - compare side by side with the original CLIENT live (client-side portal timer from Q8 `portal_tick`, the server's `getMaxInPortalTime` for creative, cooldown after arrival) | S | Sonnet | running 13ee4fc9: NARROWED (user 21:10): only the no-Downloading-terrain option (default on) + Respawn flush; portal timing set aside |
-| P7-2 | Hard POP when a sound is cut off (minecart rolling sound stops as the cart leaves the track); vanilla just ends. Mixer needs vanilla's stop behaviour (paulscode / OpenAL: `MovingSoundMinecart` volume -> 0 then stop; source stop without a click: ramp / end at a zero crossing / OpenAL's own smoothing) | S-M | Sonnet | landed bc52bef3 (mixer gain ramps 20 ms; screens pending) |
-| P7-3 | Eating / drinking sounds layered (heard several times at once): likely the eater gets its own sound twice (vanilla `EntityPlayer.playSound` -> `playSoundToNearExcept(this, ...)`: the server must NOT send the eater its own eat / drink sound; the client plays it locally) | S | Sonnet | landed bc52bef3 (client ticked the use twice; server routing was vanilla) |
-| P7-4 | Red debug texts still shown (e.g. entering a vehicle shows how to dismount): vanilla 1.6.4 does show "mount.onboard" (Press LSHIFT to dismount) via `setRecordPlaying` with the colour-cycling record-text style above the hotbar - check our text / colour / position / duration vs vanilla; remove any other non-vanilla red lines (Q23 moved six) | S | Haiku | landed bc52bef3 (white overlay hint, red line removed) |
-| P7-5 | Furnace minecart given coal shows no smoke particles (`EntityMinecartFurnace.onUpdate`: `isMinecartPowered()` (data 16) -> "largesmoke" each tick at the client) | S | Haiku | landed bc52bef3 (client-local fuel: only the clicker sees smoke, vanilla) |
-| P7-6 | Creative: right-click with food plays a short hand animation then cancels; vanilla shows nothing (`ItemFood.onItemRightClick`: `player.canEat(alwaysEdible)` false in creative (`!capabilities.disableDamage`) -> no `setItemInUse`); client prediction must not start the use | S | Haiku | landed bc52bef3 |
+| P7-1 | Creative nether portal still NOT instant (P6-9 found the original's oracle arrives at tick 17 and called it vanilla) - compare side by side with the original CLIENT live (client-side portal timer from Q8 `portal_tick`, the server's `getMaxInPortalTime` for creative, cooldown after arrival) | S | Sonnet | diagnostics landed (crash-reports/ + early-join harness; not reproduced; need a crash report) |
+| P7-2 | Hard POP when a sound is cut off (minecart rolling sound stops as the cart leaves the track); vanilla just ends. Mixer needs vanilla's stop behaviour (paulscode / OpenAL: `MovingSoundMinecart` volume -> 0 then stop; source stop without a click: ramp / end at a zero crossing / OpenAL's own smoothing) | S-M | Sonnet | partly: fuzz identical for cubes; pick-at-tick-start + vanilla trace landed; caught 'not ported' panic skipping the move packet is the lead (flight recorder logs it); fence/slab/stair bounds open |
+| P7-3 | Eating / drinking sounds layered (heard several times at once): likely the eater gets its own sound twice (vanilla `EntityPlayer.playSound` -> `playSoundToNearExcept(this, ...)`: the server must NOT send the eater its own eat / drink sound; the client plays it locally) | S | Sonnet | landed (client dig speed under water) |
+| P7-4 | Red debug texts still shown (e.g. entering a vehicle shows how to dismount): vanilla 1.6.4 does show "mount.onboard" (Press LSHIFT to dismount) via `setRecordPlaying` with the colour-cycling record-text style above the hotbar - check our text / colour / position / duration vs vanilla; remove any other non-vanilla red lines (Q23 moved six) | S | Haiku | landed (crack map + packet 55) |
+| P7-5 | Furnace minecart given coal shows no smoke particles (`EntityMinecartFurnace.onUpdate`: `isMinecartPowered()` (data 16) -> "largesmoke" each tick at the client) | S | Haiku | landed (place twice, hit sounds, tool break; creeper fuse = vanilla) |
+| P7-6 | Creative: right-click with food plays a short hand animation then cancels; vanilla shows nothing (`ItemFood.onItemRightClick`: `player.canEat(alwaysEdible)` false in creative (`!capabilities.disableDamage`) -> no `setItemInUse`); client prediction must not start the use | S | Haiku | landed (spawner display mob + particles) |
 
 ## Playtest 6 (2026-10-18; user, portable build 2d923d80 = before the Q19 perf fixes; `.gib/Playtest 6 ....md`)
 | # | Item | Size | Model | Notes |
