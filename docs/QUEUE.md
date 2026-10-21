@@ -44,6 +44,15 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
 | P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1..4 landed (client relight checkbox removed, key kept as a fallback); SRL-5 (singleplayer toggle) optional |
 
+## NEXT PRIORITY + QUEUED EXTENSIONS (user, 2026-10-21)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| SRL-V2 | NEXT PRIORITY (user): rewrite the server lighting with Starlight + Phosphor techniques behind `server-relight` (light correct the first time, cost <= vanilla's engine; off = byte-identical vanilla); replaces the SRL-2..4 corrector/resend (too costly: edit tick 0.96 -> 8.7 ms). Spec docs/decisions/pending/p7-14-relight-v2-starlight.md | L | Opus | running (agent-a8f3aba384110649c, paused for the cap) |
+| EXT-SND | Extension: modern sound category sliders (Master, Music, Jukebox/Note Blocks, Weather, Blocks, Hostile Creatures, Friendly Creatures, Players, Ambient/Environment) in a "Music & Sounds" screen like modern Minecraft; each 1.6.4 sound mapped to the modern category; all 100 % = vanilla | M | Sonnet | queued (after core work) |
+| EXT-RAIN | Extension: rain / snow opacity slider in Rust Graphics (falling weather layer; default 100 % = vanilla) | S | Haiku | queued (after core work) |
+| SOD | Sodium-technique plan for 1.6.4 + Vulkan (docs/research/SODIUM_PLAN.md, slices SOD-0..): after the Vulkan renderer is fully native | L | Opus/Sonnet | planned |
+| EMU-RT | Vulkan: render thread (worker also submits/presents) on top of `emu_thread` (landed, default off: main thread -25 % CPU but uncapped fps -4 %) | M | Opus | todo |
+
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
