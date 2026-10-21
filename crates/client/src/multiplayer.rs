@@ -285,6 +285,27 @@ impl Screen for MultiplayerScreen {
 
     /// `--do screen:lan` / `MC_MENU_DO=screen:lan`: select the first LAN game heard and press "Join Server" (not possible until one was heard).
     fn script_screen(&mut self, ctx: &mut Ctx, what: &str) -> Option<Action> {
+        if what == "join2" {
+            // a double click that also pressed "Join Server": two connections from one click burst
+            if self.servers.is_empty() {
+                return None;
+            }
+            self.selected = 0;
+            ctx.pending = Some(self.select_server(ctx, 0));
+            return Some(self.select_server(ctx, 0));
+        }
+        if what == "join" {
+            // `--do screen:join`: select the first server of the list and press "Join Server" (the entry is drawn, so its poll runs)
+            if self.servers.is_empty() {
+                return None;
+            }
+            eprintln!("[client] joining the listed server {}", self.servers[0].ip);
+            crate::sound::click();
+            self.selected = 0;
+            let a = self.select_server(ctx, 0);
+            self.leaving(&a);
+            return Some(a);
+        }
         if what != "lan" {
             eprintln!("[client] screen:{what}: this screen has no such step");
             return Some(Action::None);

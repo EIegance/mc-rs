@@ -3164,6 +3164,31 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The main thread panicked: prints the report and writes `crash-reports/crash-DATE-client.txt` in the game folder (`-1` is the exit code of
+/// `gameCrashed`, `-2` when the report could not be saved).
+fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Send)) -> ! {
+    let message = mc_server::crash::payload_message(payload);
+    // (the event loop hands a panic of a callback on with a payload of its own: then the hook's record of the last panic is the message)
+    let record = mc_server::crash::last_panic()
+        .filter(|r| r.message == message || message == "a panic without a message")
+        .unwrap_or(mc_server::crash::PanicRecord { message, ..Default::default() });
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let text = mc_server::crash::crash_report_text(secs, "Unexpected error in the client", &record, -1);
+    eprintln!("{text}");
+    let dir = game_dir.join("crash-reports");
+    let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
+        Ok(()) => {
+            eprintln!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+            std::process::exit(-1)
+        }
+        Err(_) => {
+            eprintln!("#@?@# Game crashed! Crash report could not be saved. #@?@#");
+            std::process::exit(-2)
+        }
+    }
+}
+
 fn fatal(msg: &str) -> ! {
     eprintln!("mc-client: {msg}");
     std::process::exit(1);
@@ -3333,8 +3358,14 @@ fn main() {
             app.fixed_mouse = true;
         }
     }
-    if let Err(e) = event_loop.run_app(&mut app) {
-        fatal(&e.to_string());
+    // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
+    // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
+    mc_server::crash::install_panic_hook();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => fatal(&e.to_string()),
+        Err(payload) => client_panicked(&game_dir_for_scene, &payload),
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();
