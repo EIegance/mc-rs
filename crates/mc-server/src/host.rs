@@ -122,6 +122,10 @@ impl Host {
                 load_villages(&mut world, &dir);
                 load_scoreboard(&mut world, &dir);
                 load_maps(&mut world, &dir);
+                // (`StructureFeature.loadSavedData` runs at the first `place`, which the spawn area's generation makes)
+                if let Some(source) = world.source.as_mut() {
+                    load_structure_files(source, &dir);
+                }
                 // (`WorldData.playerData`: the `Player` compound of level.dat, for an integrated server's owner)
                 player_data = data.player.clone();
                 // GameRules (level.dat)
@@ -182,13 +186,23 @@ impl Host {
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
         apply_world_rules(&mut world, &cfg, level.hardcore);
+        // (`SavedDataStorage.getNextCount` writes `data/idcounts.dat` at once; the three dimensions share one storage)
+        world.id_counts_file = Some(dir.join("data").join("idcounts.dat"));
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
         // the Nether: its Randoms are unseeded in the original
         server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
         server.with_nether(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM-1"))));
+        server.with_nether(|w| w.id_counts_file = Some(dir.join("data").join("idcounts.dat")));
         // the End: likewise (its chunks under DIM1)
         server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
         server.with_end(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM1"))));
+        server.with_end(|w| w.id_counts_file = Some(dir.join("data").join("idcounts.dat")));
+        // (the Nether's fortress is in the overworld's `data/Fortress.dat`: its `ReadOnlyServerWorld` uses that `SavedDataStorage`)
+        server.with_nether(|w| {
+            if let Some(source) = w.source.as_mut() {
+                load_structure_files(source, &dir);
+            }
+        });
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
         server.set_server_relight(cfg.server_relight);
@@ -370,6 +384,7 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
     save_villages(server, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
+    save_structures(server, dir);
     // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
     let mut stamped = level.clone();
     stamped.last_played = now_millis();
@@ -475,13 +490,69 @@ fn save_maps(server: &mut Server, dir: &std::path::Path) {
             Err(e) => eprintln!("Saving map_{id} failed: {e}"),
         }
     }
-    if let Some(count) = server.world.map_count {
-        let mut c = NbtCompound::new();
-        c.put("map", Nbt::Short(count));
-        if let Ok(raw) = mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c) {
-            let _ = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(data.join("idcounts.dat"), raw));
+    // (`idcounts.dat` is not written here: `getNextCount` wrote it when the id was handed out, `World::saved_data_count_map`)
+}
+
+/// `SavedDataStorage.saveAllData` for the structure features: `data/<Name>.dat` (gzip, `{data: {Features: ...}}`) of each feature
+/// whose `SavedFeatureData` is dirty (a start was made or post-processed since the last save): the overworld's mineshaft, village,
+/// stronghold and temple, and the Nether's fortress (which the Nether keeps in the overworld's storage). The flag is cleared
+/// whether or not the file could be written, as the original does.
+pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
+    let mut dirty = server.world.source.as_mut().map(|s| s.take_dirty_structure_data()).unwrap_or_default();
+    if has_nether(server) {
+        dirty.extend(server.with_nether(|w| w.source.as_mut().map(|s| s.take_dirty_structure_data()).unwrap_or_default()));
+    }
+    for (name, features) in dirty {
+        use mc_core::nbt::Nbt;
+        let mut root = mc_core::nbt::NbtCompound::new();
+        root.put("data", Nbt::Compound(features));
+        let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("Saving {name}.dat failed: {e:?}");
+                continue;
+            }
+        };
+        let gz = mc_core::compression::gzip_compress(&raw);
+        let data = dir.join("data");
+        let tmp = data.join(format!("{name}.dat.tmp"));
+        let result = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, data.join(format!("{name}.dat"))));
+        if let Err(e) = result {
+            eprintln!("Saving {name}.dat failed: {e}");
         }
     }
+}
+
+/// `StructureFeature.loadSavedData` for every feature of a chunk source: `data/<Name>.dat` read into the feature's `structures`
+/// (see `StructureFeature::load_saved_data`). The original reads it at the feature's first use; the world is not generated
+/// before. A file that cannot be read is reported and the feature starts empty, as `SavedDataStorage.load` does.
+pub fn load_structure_files(source: &mut mc_core::world::ChunkSource, dir: &std::path::Path) {
+    for name in source.structure_data_names() {
+        let Ok(bytes) = std::fs::read(dir.join("data").join(format!("{name}.dat"))) else { continue };
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => source.load_structure_data(name, root.compound.get_compound("data").unwrap_or(&mc_core::nbt::NbtCompound::new())),
+            Err(e) => eprintln!("Failed to load {name}.dat: {e:?}"),
+        }
+    }
+}
+
+/// [`load_structure_files`] for the overworld's and the Nether's features of a running server (a test reloads a world this way).
+pub fn load_structures(server: &mut Server, dir: &std::path::Path) {
+    if let Some(s) = server.world.source.as_mut() {
+        load_structure_files(s, dir);
+    }
+    if has_nether(server) {
+        server.with_nether(|w| {
+            if let Some(s) = w.source.as_mut() {
+                load_structure_files(s, dir);
+            }
+        });
+    }
+}
+
+/// Whether the server has a Nether (a test server may not).
+fn has_nether(server: &mut Server) -> bool {
+    server.world.dimension == -1 || server.net().others.iter().any(|o| o.world.dimension == -1)
 }
 
 /// `World.<init>` / `SavedDataStorage`: `idcounts.dat` and every `data/map_N.dat` (the original loads a map when an item asks
@@ -767,11 +838,13 @@ mod tests {
             assert!(!w.join("data").join("idcounts.dat").exists());
             host.server.world.villages.dirty = true;
             host.server.world.scoreboard.dirty = true;
-            host.server.world.map_count = Some(5);
+            // (`getNextCount` writes idcounts.dat at once, before any save)
+            host.server.world.map_count = Some(4);
+            assert_eq!(host.server.world.saved_data_count_map(), 5);
+            assert!(w.join("data").join("idcounts.dat").exists());
             host.save(false);
             assert!(w.join("data").join("villages.dat").exists());
             assert!(w.join("data").join("scoreboard.dat").exists());
-            assert!(w.join("data").join("idcounts.dat").exists());
             // (written, so no longer dirty: the next save leaves the files alone)
             assert!(!host.server.world.villages.dirty);
             assert!(!host.server.world.scoreboard.dirty);

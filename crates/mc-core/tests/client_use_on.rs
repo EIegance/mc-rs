@@ -142,14 +142,14 @@ fn flint_and_steel_lights_the_fire_and_wears_but_not_in_creative() {
 }
 
 #[test]
-fn a_hoe_plays_its_sound_and_takes_the_click_but_the_farmland_comes_from_the_server() {
+fn a_hoe_takes_the_click_but_the_farmland_and_its_sound_come_from_the_server() {
     let (mut w, mut p) = setup();
     w.log_sounds = true;
     w.set_block_with_metadata(12, 63, 12, GRASS, 0, 3);
     let (took, st) = use_on(&mut w, &mut p, 290, 1, 0, (12, 63, 12), 1);
-    assert!(took, "HoeItem.useOn: `if (world.isMultiplayer) return true` after the sound");
+    assert!(took, "HoeItem.useOn: `if (world.isMultiplayer) return true` after the (client-silent) sound");
     assert_eq!((w.get_block(12, 63, 12), st.metadata), (GRASS, 0));
-    assert!(!w.heard.is_empty(), "the step sound of the farmland");
+    assert!(w.heard.is_empty(), "the 6-argument playSound is silent on a client; the server's packet 62 is heard");
     // the bottom face, stone, or a block above: false
     assert!(!use_on(&mut w, &mut p, 290, 1, 0, (12, 63, 12), 0).0);
     assert!(!use_on(&mut w, &mut p, 290, 1, 0, (14, 63, 12), 1).0);
@@ -380,4 +380,21 @@ fn a_boat_is_not_stopped_by_an_entity_without_collision_around_the_spot() {
     assert!(w.player_use_boat_among(&mut p, &[(item, false)]), "hasCollision is false: it is not an entity at the eyes");
     p.inventory.items[sel] = Some(ItemStack::new(333, 2, 0));
     assert!(!w.player_use_boat_among(&mut p, &[(item, true)]), "an entity with collision around the spot stops the boat");
+}
+
+/// P7-5a: the client's own `useOn` makes no sound (`World.playSound(x, y, z, ...)` has the empty `WorldRenderer.playSound` as its listener on a
+/// client; the placer hears the server's packet 62 once).
+#[test]
+fn a_placed_block_makes_no_sound_on_the_client_itself() {
+    let (mut w, mut p) = setup();
+    w.log_sounds = true;
+    let (took, st) = use_on(&mut w, &mut p, STONE, 1, 0, (12, 63, 12), 1);
+    assert!(took && st.size == 0 && w.get_block(12, 64, 12) == STONE);
+    let sounds: Vec<_> = w.heard.iter().filter(|e| matches!(e, mc_core::world::EntityEvent::Sound { .. })).collect();
+    assert!(sounds.is_empty(), "{sounds:?}");
+    // a hoe on grass plays its step sound the same way
+    w.set_block_with_metadata(14, 63, 14, GRASS, 0, 3);
+    let (took, _) = use_on(&mut w, &mut p, 290, 1, 0, (14, 63, 14), 1);
+    assert!(took);
+    assert!(!w.heard.iter().any(|e| matches!(e, mc_core::world::EntityEvent::Sound { .. })), "{:?}", w.heard);
 }

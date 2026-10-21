@@ -26,11 +26,15 @@ pub struct Interaction {
     pub marks: super::mining_progress::MiningProgress,
     /// The blocks finished here since the game last took them (x, y, z, id, metadata): the break effect (world event 2001).
     pub broken: Vec<(i32, i32, i32, i32, i32)>,
+    /// `miningSoundTimer`: the hit sound plays on every 4th tick of the dig.
+    sound_timer: f32,
+    /// The hit sounds of the dig since the game last took them (`soundEngine.play(stepSound, ...)`): name, x, y, z, volume, pitch.
+    pub hits: Vec<(&'static str, f32, f32, f32, f32, f32)>,
 }
 
 impl Default for Interaction {
     fn default() -> Self {
-        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, own_id: 0, marks: Default::default(), broken: Vec::new() }
+        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, own_id: 0, marks: Default::default(), broken: Vec::new(), sound_timer: 0.0, hits: Vec::new() }
     }
 }
 
@@ -42,6 +46,11 @@ impl Interaction {
     /// The interaction manager of the player with the network id `own_id`.
     pub fn new(own_id: i32) -> Self {
         Self { own_id, ..Self::default() }
+    }
+
+    /// The dig state for the flight recorder: target, progress, cooldown, whether it is mining.
+    pub fn flight_state(&self) -> String {
+        format!("{} at {},{},{} progress {:.3} cooldown {} slot {}", if self.mining { "mining" } else { "idle" }, self.target.0, self.target.1, self.target.2, self.progress, self.cooldown, self.selected)
     }
 
     /// `world.updateBlockMiningProgress(player.networkId, x, y, z, stage)`.
@@ -111,7 +120,7 @@ impl Interaction {
     }
 
     /// `finishMiningBlock`: the block goes at once on this side (the server confirms with its own update).
-    fn finish(&mut self, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32) -> bool {
+    fn finish(&mut self, world: &mut World, b: &mut PlayerEntity, creative: bool, x: i32, y: i32, z: i32) -> bool {
         if creative && Self::held(b).is_some_and(|s| SWORDS.contains(&s.id)) {
             return false;
         }
@@ -122,15 +131,27 @@ impl Interaction {
         let meta = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_metadata(x & 15, y, z & 15));
         // `onPlayerDestroyBlock`: `world.doEvent(2001, ...)` on this side (the server's own goes to the others)
         self.broken.push((x, y, z, id, meta));
+        crate::flight::event("dig", format_args!("finish {x},{y},{z} block {id}/{meta} removed here at once"));
         crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         chunks::set_block(world, x, y, z, 0, 0);
         self.target.1 = -1;
+        // `if (!creative) { stack.mineBlock(world, block, x, y, z, player); if (stack.size == 0) player.clearItemInHand(); }`: the held tool wears
+        // on this side as well (the server's slot update overwrites it), and a tool that breaks plays `random.break` (`LivingEntity.onBrokenItem`
+        // -> `InputClientPlayerEntity.playSound`: heard here, the server's own goes to the others only)
+        if !creative && Self::held(b).is_some() {
+            world.held_item_mine_block(b, id);
+            let sel = b.selected_slot as usize;
+            if b.inventory.items[sel].as_ref().is_some_and(|s| s.size == 0) {
+                b.inventory.items[sel] = None;
+            }
+        }
         true
     }
 
     /// `startMiningBlock(x, y, z, face)` (the click).
     #[allow(clippy::too_many_arguments)]
-    pub fn start(&mut self, net: &mut Remote, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+    pub fn start(&mut self, net: &mut Remote, world: &mut World, b: &mut PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+        crate::flight::event("dig", format_args!("start {x},{y},{z} face {face} creative {creative} (was {})", self.flight_state()));
         if creative {
             net.send_dig(0, x, y, z, face as i32);
             if !Self::extinguish_fire(world, x, y, z, face) {
@@ -150,6 +171,7 @@ impl Interaction {
                 self.target = (x, y, z);
                 self.tool = Self::held(b).cloned();
                 self.progress = 0.0;
+                self.sound_timer = 0.0;
                 let stage = self.stage();
                 self.set_crack((x, y, z), stage);
             }
@@ -158,6 +180,9 @@ impl Interaction {
 
     /// `stopMiningBlock()`.
     pub fn stop(&mut self, net: &mut Remote) {
+        if self.mining {
+            crate::flight::event("dig", format_args!("stop ({})", self.flight_state()));
+        }
         if self.mining {
             net.send_dig(1, self.target.0, self.target.1, self.target.2, -1);
         }
@@ -169,7 +194,7 @@ impl Interaction {
 
     /// `tickBlockMining(x, y, z, face)`: one tick with the button down on a block.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, net: &mut Remote, world: &mut World, b: &PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+    pub fn tick(&mut self, net: &mut Remote, world: &mut World, b: &mut PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
         if self.cooldown > 0 {
             self.cooldown -= 1;
         } else if creative {
@@ -185,11 +210,20 @@ impl Interaction {
                 return;
             }
             self.progress += world.client_player_mining_speed(b, x, y, z);
+            // `if (miningSoundTimer % 4.0F == 0.0F) soundEngine.play(stepSound, x + 0.5F, ..., (volume + 1) / 8, pitch * 0.5)`
+            if self.sound_timer % 4.0f32 == 0.0f32 {
+                if let Some(blk) = mc_core::block::by_id(id) {
+                    let s = &blk.sounds;
+                    self.hits.push((s.step_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 8.0f32, s.pitch * 0.5f32));
+                }
+            }
+            self.sound_timer += 1.0f32;
             if self.progress >= 1.0 {
                 self.mining = false;
                 net.send_dig(2, x, y, z, face as i32);
                 self.finish(world, b, creative, x, y, z);
                 self.progress = 0.0;
+                self.sound_timer = 0.0;
                 self.cooldown = 5;
             }
             let (t, stage) = (self.target, self.stage());
@@ -296,9 +330,9 @@ mod tests {
     #[test]
     fn a_creative_click_sends_the_dig_and_removes_the_block_here() {
         let (mut net, mut peer) = remote();
-        let (mut w, b) = setup();
+        let (mut w, mut b) = setup();
         let mut inter = Interaction::default();
-        inter.start(&mut net, &mut w, &b, true, 8, 64, 8, 4);
+        inter.start(&mut net, &mut w, &mut b, true, 8, 64, 8, 4);
         let got = received(&mut net, &mut peer);
         assert!(got[0].starts_with("2:"), "the handshake first: {got:?}");
         assert_eq!(got.len(), 2, "{got:?}");
@@ -309,14 +343,14 @@ mod tests {
     #[test]
     fn a_survival_dig_sends_start_then_finish_when_the_progress_is_full() {
         let (mut net, mut peer) = remote();
-        let (mut w, b) = setup();
+        let (mut w, mut b) = setup();
         let mut inter = Interaction::default();
-        inter.start(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+        inter.start(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
         let mut ticks = 0;
         while w.get_block(8, 64, 8) != 0 {
             ticks += 1;
             assert!(ticks < 200, "never broke");
-            inter.tick(&mut net, &mut w, &b, false, 8, 64, 8, 4);
+            inter.tick(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
         }
         let got = received(&mut net, &mut peer);
         let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
@@ -325,13 +359,38 @@ mod tests {
         assert_eq!(digs[1], "14: x=8;y=64;z=8;face=4;action=2;");
     }
 
+    /// P7-5b: `tickBlockMining` plays the block's step sound at (volume + 1) / 8, pitch * 0.5 on every 4th tick of the dig (the timer is
+    /// checked before it is incremented, so the first tick after the click is one), and starts again after a finished block.
+    #[test]
+    fn a_dig_plays_the_hit_sound_every_fourth_tick() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = setup();
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
+        assert!(inter.hits.is_empty(), "the click itself plays nothing");
+        let mut at = Vec::new();
+        for t in 0..200 {
+            if w.get_block(8, 64, 8) == 0 {
+                break;
+            }
+            inter.tick(&mut net, &mut w, &mut b, false, 8, 64, 8, 4);
+            if !inter.hits.is_empty() {
+                at.push(t);
+            }
+            for h in inter.hits.drain(..) {
+                assert_eq!(h, ("step.grass", 8.5, 64.5, 8.5, 0.25, 0.5));
+            }
+        }
+        assert!(at.len() >= 2 && at[0] == 0 && at.windows(2).all(|p| p[1] - p[0] == 4), "{at:?}");
+    }
+
     #[test]
     fn letting_go_aborts_the_dig_on_the_server() {
         let (mut net, mut peer) = remote();
-        let (mut w, b) = setup();
+        let (mut w, mut b) = setup();
         let mut inter = Interaction::default();
-        inter.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
-        inter.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        inter.start(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        inter.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
         inter.stop(&mut net);
         let got = received(&mut net, &mut peer);
         let digs: Vec<&String> = got.iter().filter(|g| g.starts_with("14: ")).collect();
@@ -373,7 +432,7 @@ mod tests {
     }
 
     /// Clicks and holds the button on the block (8, 63, 8) until it is gone: the number of ticks, the click's included.
-    fn ticks_to_break(net: &mut Remote, w: &mut World, b: &PlayerEntity) -> i32 {
+    fn ticks_to_break(net: &mut Remote, w: &mut World, b: &mut PlayerEntity) -> i32 {
         let mut inter = Interaction::default();
         let mut n = 0;
         while w.get_block(8, 63, 8) != 0 {
@@ -395,9 +454,42 @@ mod tests {
             let (mut net, _peer) = remote();
             let (mut w, mut b) = plateau(floor);
             hold(&mut b, tool);
-            let n = ticks_to_break(&mut net, &mut w, &b);
+            let n = ticks_to_break(&mut net, &mut w, &mut b);
             assert!((ticks..=ticks + 1).contains(&n), "{name}: {n} ticks");
         }
+    }
+
+    /// P7-5c: `finishMiningBlock` wears the held tool on this side (the server's slot update overwrites it); a tool that breaks plays
+    /// `random.break` at 0.8 here (`InputClientPlayerEntity.playSound`; the server's own sound goes to the others) and leaves the hand.
+    #[test]
+    fn a_tool_that_breaks_on_a_dig_is_heard_by_its_own_player() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(3);
+        w.log_sounds = true;
+        hold(&mut b, Some(270));
+        // one point of wear left: the wooden pickaxe (59 uses) takes its last
+        b.inventory.items[0].as_mut().unwrap().metadata = 59;
+        let n = ticks_to_break(&mut net, &mut w, &mut b);
+        assert!(n > 1);
+        let breaks: Vec<_> = w
+            .heard
+            .iter()
+            .filter_map(|e| match e {
+                mc_core::world::EntityEvent::Sound { name: "random.break", volume, pitch, .. } => Some((*volume, *pitch)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(breaks.len(), 1, "{:?}", w.heard);
+        assert_eq!(breaks[0].0, 0.8);
+        assert!((0.8..1.2).contains(&breaks[0].1), "{breaks:?}");
+        assert!(b.inventory.items[0].is_none(), "the broken tool leaves the hand");
+        // a tool with wear to spare only wears
+        let (mut w, mut b) = plateau(3);
+        w.log_sounds = true;
+        hold(&mut b, Some(270));
+        ticks_to_break(&mut net, &mut w, &mut b);
+        assert_eq!(b.inventory.items[0].as_ref().map(|s| s.metadata), Some(1));
+        assert!(!w.heard.iter().any(|e| matches!(e, mc_core::world::EntityEvent::Sound { name: "random.break", .. })));
     }
 
     #[test]
@@ -406,10 +498,10 @@ mod tests {
         let (mut w, mut b) = plateau(1);
         hold(&mut b, Some(257));
         let mut m = Interaction::default();
-        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.start(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
         assert_eq!(m.crack(), None, "stage -1 at the start");
-        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
-        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
         // two ticks of 0.1333: 0.2667 -> (int)(2.667) - 1 = 1
         assert_eq!(m.crack(), Some(((8, 63, 8), 1)));
         m.stop(&mut net);
@@ -423,16 +515,16 @@ mod tests {
         let (mut w, mut b) = plateau(3);
         hold(&mut b, None);
         let mut m = Interaction::default();
-        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.start(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
         loop {
-            m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+            m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
             if m.cooldown == 5 {
                 break;
             }
         }
         assert_eq!(w.get_block(8, 63, 8), 0);
         for left in (0..5).rev() {
-            m.tick(&mut net, &mut w, &b, false, 8, 62, 8, 1);
+            m.tick(&mut net, &mut w, &mut b, false, 8, 62, 8, 1);
             assert_eq!(m.cooldown, left);
             assert_eq!(w.get_block(8, 62, 8), 3, "still there during the cooldown");
         }
@@ -444,15 +536,15 @@ mod tests {
         let (mut w, mut b) = plateau(1);
         hold(&mut b, None);
         let mut m = Interaction::default();
-        m.start(&mut net, &mut w, &b, true, 8, 63, 8, 1);
+        m.start(&mut net, &mut w, &mut b, true, 8, 63, 8, 1);
         assert_eq!(w.get_block(8, 63, 8), 0);
         // the click's own tick (handleMouseDown follows handleMouseClick in the same tick)
-        m.tick(&mut net, &mut w, &b, true, 8, 62, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, true, 8, 62, 8, 1);
         assert_eq!(w.get_block(8, 62, 8), 1);
         let mut broke_at = Vec::new();
         for t in 1..=11 {
             let before = w.get_block(8, 62, 8);
-            m.tick(&mut net, &mut w, &b, true, 8, 62, 8, 1);
+            m.tick(&mut net, &mut w, &mut b, true, 8, 62, 8, 1);
             if before != 0 && w.get_block(8, 62, 8) == 0 {
                 broke_at.push(t);
                 w.set_block_with_metadata(8, 62, 8, 1, 0, 3);
@@ -604,10 +696,10 @@ mod tests {
         let (mut net, _peer) = remote();
         let (mut w, mut b) = plateau(1);
         hold(&mut b, Some(257));
-        let dry = ticks_to_break(&mut net, &mut w, &b);
+        let dry = ticks_to_break(&mut net, &mut w, &mut b);
         let (mut w, mut b) = pool(1);
         hold(&mut b, Some(257));
-        let wet = ticks_to_break(&mut net, &mut w, &b);
+        let wet = ticks_to_break(&mut net, &mut w, &mut b);
         assert!(wet >= dry * 5 - 4, "{dry} dry, {wet} wet");
     }
 
@@ -619,9 +711,9 @@ mod tests {
         hold(&mut b, Some(257));
         let mut m = Interaction::new(5);
         m.marks.update(9, (1, 63, 1), 3);
-        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
-        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
-        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.start(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
         assert_eq!(m.marks.of(5), Some(((8, 63, 8), 1)));
         assert_eq!(m.marks.of(9), Some(((1, 63, 1), 3)));
         m.stop(&mut net);

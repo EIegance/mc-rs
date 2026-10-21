@@ -172,3 +172,75 @@ pub fn report(what: &str, before: &[String], after: &[String]) {
         }
     }
 }
+
+/// `MC_LEAK_AUDIT=1` (P7-12): the GL state at the start of every entity draw against the state the batch started from (`entity_render::begin`),
+/// printed as `[leak-audit] <entity> after <previous entity>: <name> a -> b` once per distinct line: what one entity's renderer leaves for
+/// the next, and `[leak-audit] batch start: ...` for what the frame's code before the entities leaves differently from the last frame.
+/// (The lightmap coordinate and the colour are set for every entity, as `EntityRenderDispatcher.render` does: not listed.) The original
+/// leaks some state too (`renderStuckArrows`' lights, `SlimeRenderer`'s `GL_NORMALIZE`, the glint's blend function, the lead knot's face
+/// culling): a line is a lead to compare with it, not a fault. `MC_LEAK_AUDIT=<file>` also appends the lines to that file.
+pub mod leak {
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+
+    pub fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("MC_LEAK_AUDIT").is_some())
+    }
+
+    thread_local! {
+        static STATE: RefCell<(Vec<String>, String)> = const { RefCell::new((Vec::new(), String::new())) };
+    }
+
+    /// The batch starts: its state is the reference.
+    pub fn begin() {
+        let s = super::snapshot();
+        STATE.with(|c| {
+            let mut c = c.borrow_mut();
+            // (the state the batch starts from against the last frame's: what the frame's code before the entities leaves)
+            for (a, b) in c.0.iter().zip(&s) {
+                let noise = ["modelview", "projection", "light0_pos", "light1_pos", "fog_color", "unit0_coords", "unit1_coords", "current_normal", "unit0_binding"].iter().any(|n| a.starts_with(n));
+                if a != b && !noise {
+                    super::report_line(format!("[leak-audit] batch start: {a} -> {b}"));
+                }
+            }
+            *c = (s, "begin".into());
+        });
+    }
+
+    /// An entity is about to be drawn.
+    pub fn entity(what: String) {
+        let now = super::snapshot();
+        STATE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.0.is_empty() {
+                return;
+            }
+            let label = format!("{what} after {}", c.1);
+            for (a, b) in c.0.iter().zip(&now) {
+                let noise = ["unit0_binding", "unit0_coords", "unit1_coords", "current_color", "current_normal"].iter().any(|n| a.starts_with(n));
+                if a != b && !noise {
+                    super::report_line(format!("[leak-audit] {label}: {a} -> {b}"));
+                }
+            }
+            c.1 = what;
+        });
+    }
+}
+
+fn report_line(line: String) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap();
+    if seen.get_or_insert_with(HashSet::new).insert(line.clone()) {
+        // (`MC_LEAK_AUDIT=<file>`: appended to that file as well)
+        if let Some(path) = std::env::var_os("MC_LEAK_AUDIT").filter(|v| v.len() > 1) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        eprintln!("{line}");
+    }
+}

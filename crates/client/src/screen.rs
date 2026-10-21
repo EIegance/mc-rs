@@ -44,6 +44,10 @@ pub enum Action {
 
 /// One menu screen. `init` is called on open, when returning from a child screen and on resize.
 pub trait Screen {
+    /// The screen's type, for the flight recorder.
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>().rsplit("::").next().unwrap_or("screen")
+    }
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32);
     fn tick(&mut self, _ctx: &mut Ctx) {}
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, delta: f32);

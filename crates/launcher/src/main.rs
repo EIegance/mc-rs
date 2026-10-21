@@ -431,7 +431,10 @@ impl eframe::App for App {
                 Tab::Worlds => {
                     action = self.worlds.show(ui, layout, self.settings.build, self.settings.username.trim());
                 }
-                Tab::Extensions => extensions_tab::show(ui, p, &mut self.settings),
+                Tab::Extensions => {
+                    let dir = layout.game_dir(game::Build::Rust, game::Side::Client);
+                    extensions_tab::show(ui, p, &mut self.settings, Some(dir.as_path()))
+                }
                 _ => self.nbt.show(ui),
             });
         });

@@ -59,6 +59,13 @@ Server manager:  mc-server-manager.exe - runs servers from profiles kept in the 
                  mc_serve.exe from the same folder): live console, server.properties editor, players, worlds with zip
                  backups, files, extensions; "Import server folder" copies an existing 1.6.4 server in. docs/HOSTING.md.
 
+Flight recorder: if something odd happens (a freeze, a block that is not where it should be, a wrong colour, a crash), hold F3 and
+                 press R while it is still on screen (or within half a minute). The chat says "Saved flight recorder: <file>"; the
+                 file and a screenshot of that frame are in game\flight-recorder\ (also written by itself when the game crashes).
+                 It holds the last 30 seconds: every tick, every packet, health changes, placements, sounds, frame times and the
+                 entities drawn. Send the .txt (and .png) with your description. Off: MC_FLIGHT_RECORDER=0. The launcher's
+                 Extensions page has the switch, the key, the seconds and a button for the folder.
+
 Saves and options go to the "game" folder next to play.bat.
 """
 

@@ -1514,6 +1514,23 @@ impl Game {
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
         let reach = reach(self.player.borrow().creative);
+        // `GameRenderer.pick` -> `LivingEntity.rayTrace` -> `World.rayTrace`: every block the ray passes updates its shape (`Block.rayTrace` starts with
+        // `updateShape`), and a stair, a fence or a slab keeps what the last trace left in its bounds - `getCollisionShape` reads them, so the next
+        // `canPlace` of that block against the player's box tests them (P7-2: a stair next to the feet was refused on a full cube where the original
+        // had the corner the crosshair's ray left). The client's own world runs the vanilla trace for that effect; the hit below is the one the
+        // game uses.
+        {
+            let o = self.pos;
+            let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+            let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+            if let Some(w) = self.world.as_mut() {
+                // (a block whose ray shape is not ported panics in the trace: the effect is then skipped, not the tick)
+                let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+                if catch_unwind(AssertUnwindSafe(|| w.ray_trace(o, end))).is_err() {
+                    crate::flight::event("warn", format_args!("the pick's ray trace through the world panicked (a block's ray shape is not ported)"));
+                }
+            }
+        }
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
         let chunks = match self.world.as_ref() {
             Some(w) => w.chunk_map(),
@@ -1648,6 +1665,15 @@ impl Game {
         let mut breaks = Vec::new();
         if let Some(r) = self.remote.as_mut() {
             breaks.append(&mut r.inter.broken);
+            // the dig's hit sounds (`tickBlockMining`: `soundEngine.play`, no distance check)
+            let hits = std::mem::take(&mut r.inter.hits);
+            if !hits.is_empty() {
+                crate::sound::with(|e| {
+                    for (name, x, y, z, v, p) in hits {
+                        e.play(name, x, y, z, v, p);
+                    }
+                });
+            }
         }
         if breaks.is_empty() {
             return;
@@ -2807,16 +2833,42 @@ impl Game {
         let culling = true;
         #[cfg(debug_assertions)]
         debug_assert!(unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0, "render_entities: face culling should be on");
+        // `WorldRenderer.renderEntities`: the camera's own entity is drawn in the third person views and when it sleeps (the body, with
+        // the sandbox's inventory) (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is
+        // out of the view, so the body is never seen from inside)
+        let draw_body = |ctx: &mut Ctx| {
+            if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
+                let mut copy = b.clone();
+                copy.inventory = self.player.borrow().inv.clone();
+                let e = Entity::Player(copy);
+                crate::entity_render::set_camera_entity(true);
+                crate::entity_render::render_entity(ctx, &e, &view);
+                crate::entity_render::set_camera_entity(false);
+            }
+        };
         crate::entity_render::begin();
-        // a server game: the entities the server told about (interpolated between its packets)
+        // a server game: the entities the server told about (interpolated between its packets), in `World.entities` order: the
+        // order of their spawn packets, the local player where `setWorld` / `respawnPlayer` put it (first, unless it respawned).
+        // The order is seen: a renderer's GL state reaches the entities after it (`renderStuckArrows` sets the lights again in its
+        // player's model space; P7-12: the own body was drawn last and so took every arrow-stuck player's lights).
+        let mut body_drawn = false;
         if let Some(r) = self.remote.as_ref() {
+            let own_seq = r.net.entities.own_seq;
             self.with_culler(cam, &frustum, true, |cull| {
-                for e in r.net.entities.iter() {
-                    if cull.is_drawn(e) {
-                        draw(ctx, e);
+                for re in r.net.entities.draw_order() {
+                    if !body_drawn && re.seq > own_seq {
+                        draw_body(ctx);
+                        body_drawn = true;
+                    }
+                    if cull.is_drawn(&re.entity) {
+                        draw(ctx, &re.entity);
                     }
                 }
             });
+            if !body_drawn {
+                draw_body(ctx);
+                body_drawn = true;
+            }
         }
         self.with_culler(cam, &frustum, false, |cull| {
             for e in w.entities() {
@@ -2829,19 +2881,12 @@ impl Game {
                 }
             }
         });
-        // the particles of picked-up entities (`EntityPickupParticle`)
-        self.render_pickups(ctx, &view, cam, partial);
-        // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
-        // (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is out of the view, so
-        // the body is never seen from inside)
-        if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
-            let mut copy = b.clone();
-            copy.inventory = self.player.borrow().inv.clone();
-            let e = Entity::Player(copy);
-            crate::entity_render::set_camera_entity(true);
-            crate::entity_render::render_entity(ctx, &e, &view);
-            crate::entity_render::set_camera_entity(false);
+        // (the sandbox: its own body after its entities)
+        if !body_drawn {
+            draw_body(ctx);
         }
+        // the particles of picked-up entities (`EntityPickupParticle`: `ParticleManager.renderLit`, after `renderEntities`)
+        self.render_pickups(ctx, &view, cam, partial);
         crate::entity_render::end();
         if let Some(q) = occlusion.as_ref() {
             crate::frame_log::count("#occ_tested", q.tested.get() as u64);

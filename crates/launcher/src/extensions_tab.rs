@@ -6,7 +6,7 @@ use eframe::egui::{self, Ui};
 use crate::game::{self, Build, Settings};
 use crate::theme::{self, note, Palette};
 
-pub fn show(ui: &mut Ui, p: Palette, settings: &mut Settings) {
+pub fn show(ui: &mut Ui, p: Palette, settings: &mut Settings, rust_game_dir: Option<&std::path::Path>) {
     ui.label("Options the original 1.6.4 does not have. They apply to the Rust port only and take effect at its next start.");
     if settings.build != Build::Rust {
         ui.colored_label(theme::warn(ui), format!("Selected build: {}. The Java builds ignore these options.", settings.build.label()));
@@ -15,6 +15,7 @@ pub fn show(ui: &mut Ui, p: Palette, settings: &mut Settings) {
     graphics(ui, p, settings);
     performance(ui, p, settings);
     world(ui, p, settings);
+    flight_recorder(ui, p, settings, rust_game_dir);
 }
 
 /// A checkbox with its description under it.
@@ -364,4 +365,64 @@ fn world(ui: &mut Ui, p: Palette, s: &mut Settings) {
         .on_hover_text("Single-player only: how many chunks around the player the integrated server sends (vanilla 10, whatever the render distance in the game's options). Takes effect at the next world load (MC_INTEGRATED_VIEW).");
     });
     note(ui, "Chunks the integrated server sends around the player. Vanilla: 10. Next world load.", false);
+}
+
+/// The flight recorder: for bugs that happen once in a while (the Rust client only).
+fn flight_recorder(ui: &mut Ui, p: Palette, s: &mut Settings, rust_game_dir: Option<&std::path::Path>) {
+    theme::section(ui, p, "Flight recorder");
+    toggle(ui, &mut s.flight_recorder, "Flight recorder", "Keeps the last seconds of the game in memory. F3 + the key saves them to a file. Cheap; on.",
+        "Not vanilla: the Rust client keeps a fixed-size record of its last seconds - the player's state every tick, every packet in and out, health changes and their source, block placements and digs, sounds, frame times and, for the last two seconds, every entity drawn with its light and GL state. F3 + the key below (or a crash) writes it to flight-recorder/ in the game folder, with a screenshot of the frame; the game says \"Saved flight recorder: <file>\" in the chat. Send the file with a bug report. Off keeps nothing (MC_FLIGHT_RECORDER). Takes effect at the next start.");
+    ui.add_enabled_ui(s.flight_recorder, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Capture key: F3 +");
+            let mut letter = game::flight_key_letter(&s.flight_key);
+            egui::ComboBox::from_id_salt("flight_key")
+                .selected_text(letter.to_string())
+                .width(48.0)
+                .show_ui(ui, |ui| {
+                    for c in 'A'..='Z' {
+                        if !game::FLIGHT_KEYS_TAKEN.contains(c) {
+                            ui.selectable_value(&mut letter, c, c.to_string());
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The letter pressed together with F3 (hold F3, press the letter). R by default. The letters 1.6.4 already uses with F3 (S, T, F, A, H, B, P, C, D) are not offered (MC_FLIGHT_KEY). Takes effect at the next start.");
+            s.flight_key = letter.to_string();
+            ui.label("Seconds kept");
+            ui.add(egui::DragValue::new(&mut s.flight_seconds).range(game::FLIGHT_SECONDS_RANGE).suffix(" s"))
+                .on_hover_text("How much history a capture holds: 5 to 120 seconds, 30 by default. The memory grows with it (about 3 MB at 30 s). MC_FLIGHT_SECONDS. Takes effect at the next start.");
+        });
+        note(ui, "Hold F3, press the letter. The chat says Saved flight recorder: <file>. 30 s is plenty for most bugs.", true);
+        if let Some(dir) = rust_game_dir {
+            let folder = dir.join("flight-recorder");
+            ui.horizontal(|ui| {
+                if ui.button("Open captures folder").on_hover_text(folder.display().to_string()).clicked() {
+                    let _ = std::fs::create_dir_all(&folder);
+                    open_folder(&folder);
+                }
+                ui.label(egui::RichText::new(folder.display().to_string()).weak());
+            });
+            let latest = game::flight_captures(dir, 5);
+            if latest.is_empty() {
+                note(ui, "No captures yet.", true);
+            } else {
+                note(ui, "Latest captures (newest first):", true);
+                for name in latest {
+                    ui.label(egui::RichText::new(name).monospace());
+                }
+            }
+        }
+    });
+}
+
+/// Shows a folder in the system's file manager (best effort).
+fn open_folder(folder: &std::path::Path) {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(folder).spawn();
 }

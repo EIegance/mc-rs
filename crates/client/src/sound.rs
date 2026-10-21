@@ -281,6 +281,7 @@ impl SoundEngine {
     }
 
     fn record(&mut self, name: &str, file: &str, volume: f32, pitch: f32, pos: Option<[f32; 3]>) {
+        crate::flight::event("sound", format_args!("{name} -> {file} volume {volume:.3} pitch {pitch:.3} at {pos:?}"));
         if self.print_log {
             match pos {
                 Some(p) => eprintln!("[sound] {name} -> {file} volume={volume:.3} pitch={pitch:.3} at ({:.2}, {:.2}, {:.2})", p[0], p[1], p[2]),

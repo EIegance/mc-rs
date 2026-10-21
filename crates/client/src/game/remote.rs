@@ -106,6 +106,13 @@ fn trace_body() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
 }
 
+/// `MC_TRACE_HEALTH=1`: every write of the own body's health (packet 8, the synced data of packet 40, the status of packet 38) and
+/// every hurt shake it starts (P7-7: a shake with no damage).
+fn trace_health() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_HEALTH").is_some())
+}
+
 /// The boxes of the entities that block building (`Entity.blocksBuilding`, not removed) on this client: the server's entities in the
 /// table and the player's own body (`LocalClientPlayerEntity` is in the client world's list in vanilla, and a `LivingEntity`).
 /// `FoodItem.startUsing`: `player.canEat(alwaysEdible)` (`(alwaysEdible || needsFood) && !abilities.invulnerable`, so never in
@@ -211,6 +218,12 @@ pub(super) fn click_block(
     if !block_uses {
         if let Some(s) = held.as_ref().filter(|s| (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)) {
             let others = blocking_boxes(net, own);
+            if crate::flight::enabled() {
+                let cell = (at.0 + [0, 0, 0, 0, -1, 1][at.3.min(5)], at.1 + [-1, 1, 0, 0, 0, 0][at.3.min(5)], at.2 + [0, 0, -1, 1, 0, 0][at.3.min(5)]);
+                // (the shape `onPlace` tests the cell with: a fence's, slab's or stair's are the bounds the last trace / collision / render left)
+                let shape = world.collision_shape(s.id, cell.0, cell.1, cell.2).map(|b| format!("{:.3},{:.3},{:.3}..{:.3},{:.3},{:.3}", b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z));
+                crate::flight::event("place-check", format_args!("item {} at {:?} cell {:?} shape {:?} against {} entity boxes (own included: {})", s.id, at, cell, shape, others.len(), own.is_some()));
+            }
             if !world.client_block_item_on_place(s, at.0, at.1, at.2, at.3 as i32, &others) {
                 return false;
             }
@@ -266,6 +279,10 @@ pub(super) fn right_click_block(
     at: (i32, i32, i32, usize),
     cursor: (f32, f32, f32),
 ) -> RightClick {
+    let own_box_text = own.as_deref().filter(|_| crate::flight::enabled()).map(|b| {
+        let s = &b.base.shape;
+        format!("{:.4},{:.4},{:.4}..{:.4},{:.4},{:.4}", s.min_x, s.min_y, s.min_z, s.max_x, s.max_y, s.max_z)
+    });
     let sent = click_block(inter, net, world, own.as_deref(), slot, held, block_uses, at, cursor);
     // `useBlock` after the packet: `item.useOn(player, world, x, y, z, face, ...)` on the client's own world, so a placed block is there
     // (and one less in the hand) at once; the server's answer comes later and says the same. The player is ignored by `canPlace`
@@ -282,6 +299,18 @@ pub(super) fn right_click_block(
         let mut stack = s.clone();
         predicted = Some(world.client_item_use_on(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor, &others, &all, &hanging));
         used = Some(stack);
+    }
+    // (the flight recorder: the click, what the client's own `useOn` made of it, and where the own box was)
+    if crate::flight::enabled() {
+        let (hx, hy, hz, hf) = at;
+        let (ox, oy, oz) = (hx + [0, 0, 0, 0, -1, 1][hf.min(5)], hy + [-1, 1, 0, 0, 0, 0][hf.min(5)], hz + [0, 0, -1, 1, 0, 0][hf.min(5)]);
+        let now = world.get_block(ox, oy, oz);
+        let (id, size) = held.as_ref().map_or((0, 0), |s| (s.id, s.size));
+        let body = own_box_text.as_deref().unwrap_or("-");
+        crate::flight::event(
+            "place",
+            format_args!("click {hx},{hy},{hz} face {hf} held {id}x{size} block_uses {block_uses} sent {sent} predicted {predicted:?} cell {ox},{oy},{oz} now block {now} own box {body}"),
+        );
     }
     // (a block the port cannot place, or no body to ask: the click is taken as used, as before)
     let took = block_uses || predicted.unwrap_or_else(|| held.as_ref().is_some_and(|s| sent && s.id < 256));
@@ -450,6 +479,36 @@ fn apply_xp(body: Option<&mut PlayerEntity>, player: &SharedPlayer, progress: f3
         b.xp_level = level;
     }
     player.borrow_mut().xp_level = level;
+}
+
+/// `LocalClientPlayerEntity.damageTo` / `InputClientPlayerEntity.damageTo` (`handlePlayerHealth`, packet 8): the first one only sets
+/// the health; a later one compares with `getHealth()` - a decrease is damage (the hurt shake, the red flash), an increase the
+/// half invulnerability.
+fn player_damage_to(b: &mut PlayerEntity, initialized: &mut bool, health: f32) {
+    if trace_health() {
+        eprintln!("[health] packet8 {} -> {health} (initialized {})", b.living.health, *initialized);
+    }
+    if !*initialized {
+        b.living.health = health;
+        *initialized = true;
+        return;
+    }
+    let lost = b.living.health - health;
+    if lost <= 0.0 {
+        b.living.health = health;
+        if lost < 0.0 {
+            b.living.invulnerable_timer = 20 / 2;
+        }
+    } else {
+        b.living.last_damage_taken = lost;
+        b.living.invulnerable_timer = 20;
+        b.living.health = health;
+        b.living.damaged_timer = 10;
+        b.living.damaged_time = 10;
+        if trace_health() {
+            eprintln!("[health] SHAKE lost {lost}");
+        }
+    }
 }
 
 fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
@@ -715,6 +774,53 @@ impl Game {
         self.pitch = b.living.pitch;
     }
 
+    /// The flight recorder's line of this tick: the body, the keys, the prediction and dig state, the health (and a health change nothing
+    /// else explained).
+    fn flight_tick(&self, ctx: &Ctx, playing: bool, keys: &WalkKeys) {
+        crate::flight::set_tick(self.age);
+        let (Some(b), Some(r)) = (self.body.as_ref(), self.remote.as_ref()) else { return };
+        let held = {
+            let p = self.player.borrow();
+            let sel = p.selected;
+            p.selected_stack().map_or(format!("{sel}:-"), |s| format!("{sel}:{}x{}@{}", s.id, s.size, s.metadata))
+        };
+        let k = |on: bool, c: char| if on { c } else { '.' };
+        let keytext: String = [k(keys.forward, 'F'), k(keys.back, 'B'), k(keys.left, 'L'), k(keys.right, 'R'), k(keys.jump, 'J'), k(keys.sneak, 'S'), k(keys.sprint, 'P')].iter().collect();
+        let sh = &b.base.shape;
+        crate::flight::tick_line(format_args!(
+            "pos {} {} {} box {}..{} vel {} {} {} ground {} coll h{} v{} any{} yaw {} pitch {} sneak {} sprint {} held {held} keys {keytext} mouse {}{} play {playing} cd {} use {:?}/{} dig [{}] hp {} food {} tp {} started {}",
+            b.base.x,
+            b.base.y,
+            b.base.z,
+            sh.min_y,
+            sh.max_y,
+            b.base.velocity_x,
+            b.base.velocity_y,
+            b.base.velocity_z,
+            b.base.on_ground as u8,
+            b.base.colliding_horizontally as u8,
+            b.base.colliding_vertically as u8,
+            b.base.colliding as u8,
+            b.base.yaw,
+            b.living.pitch,
+            b.base.sneaking as u8,
+            b.base.sprinting as u8,
+            if ctx.mouse_down { 'L' } else { '.' },
+            if ctx.mouse_right { 'R' } else { '.' },
+            self.use_key_cooldown,
+            r.use_state,
+            r.using as u8,
+            r.inter.flight_state(),
+            b.living.health,
+            r.vitals.1,
+            r.teleports,
+            r.started as u8,
+        ));
+        if let Some(old) = crate::flight::health_seen(b.living.health) {
+            crate::flight::event("health", format_args!("source: none seen (local change or another path): {old} -> {} hurt timers {}/{}", b.living.health, b.living.damaged_time, b.living.damaged_timer));
+        }
+    }
+
     /// `MC_TRACE_P86`: the line of this tick (see `trace_p86`): the body's feet and speed, the client world's blocks in its column
     /// (`y:id/metadata` for y 3..=30) and the held stack.
     pub(super) fn p86_trace_line(&self) {
@@ -954,6 +1060,34 @@ impl Game {
                 .collect::<Vec<_>>()
                 .join(" "),
             r.net.packets_in
+        ))
+    }
+
+    /// `Minecraft.tick`: `gameRenderer.pick(1.0F)` runs at the start of every tick, before the tick's mouse events, so a click uses the aim of that
+    /// moment (the mouse has turned the view every frame since the last tick) and the position the last tick left. The port's `target` is found at the
+    /// end of a tick, up to one tick of mouse movement older: a click made while the mouse was moving landed where the crosshair had been (P7-2).
+    pub fn pick_for_clicks(&mut self) {
+        if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
+            self.target = self.raycast();
+        }
+    }
+
+    /// What a flight recorder capture says of the game besides the timeline: the prediction and dig state, the body, the vitals.
+    pub fn flight_summary(&self) -> Option<String> {
+        let r = self.remote.as_ref()?;
+        let b = self.body.as_ref();
+        Some(format!(
+            "client state: dig [{}]; use_state {:?}, using {}, use_key_cooldown {}; teleports {}; started {}; vitals (health, food, saturation) {:?}; body {:?}; target {:?}; screens open for the game: {}",
+            r.inter.flight_state(),
+            r.use_state,
+            r.using,
+            self.use_key_cooldown,
+            r.teleports,
+            r.started,
+            r.vitals,
+            b.map(|b| (b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.shape.max_y, b.base.on_ground)),
+            self.target.map(|t| (t.x, t.y, t.z, t.face)),
+            r.close_screen,
         ))
     }
 
@@ -1208,6 +1342,9 @@ impl Game {
         if super::trace_p86() {
             self.p86_trace_line();
         }
+        if crate::flight::enabled() {
+            self.flight_tick(ctx, playing, &keys);
+        }
         self.remesh();
     }
 
@@ -1395,6 +1532,7 @@ impl Game {
             Event::Suggestions(list) => ctx.chat.borrow_mut().suggestions = Some(list),
             Event::Teleport { x, eye_y, feet_y: _, z, yaw, pitch } => {
                 r.teleports += 1;
+                crate::flight::event("teleport", format_args!("server position packet {}: eye {x:.4},{eye_y:.4},{z:.4} yaw {yaw} pitch {pitch}; body was {:?}", r.teleports, self.body.as_ref().map(|b| (b.base.x, b.base.y, b.base.z))));
                 let creative = self.player.borrow().creative;
                 if self.body.is_none() {
                     let mut b = make_remote_body(&self.local_name, creative);
@@ -1429,26 +1567,15 @@ impl Game {
             }
             Event::Health { health, food, saturation } => {
                 r.vitals = (health, food, saturation);
+                if crate::flight::enabled() {
+                    let old = self.body.as_ref().map(|b| b.living.health);
+                    // (a drop is the hurt shake: damagedTime / damagedTimer 10, invulnerableTimer 20; a rise only the 10 ticks of invulnerability)
+                    let shake = r.health_initialized && old.is_some_and(|o| o - health > 0.0);
+                    crate::flight::event("health", format_args!("source: packet 8 (update health): {old:?} -> {health}, food {food}, saturation {saturation}, hurt shake triggered: {shake}"));
+                    crate::flight::health_seen(health);
+                }
                 if let Some(b) = self.body.as_mut() {
-                    // LocalClientPlayerEntity.damageTo / InputClientPlayerEntity.damageTo
-                    if !r.health_initialized {
-                        b.living.health = health;
-                        r.health_initialized = true;
-                    } else {
-                        let lost = b.living.health - health;
-                        if lost <= 0.0 {
-                            b.living.health = health;
-                            if lost < 0.0 {
-                                b.living.invulnerable_timer = 20 / 2;
-                            }
-                        } else {
-                            b.living.last_damage_taken = lost;
-                            b.living.invulnerable_timer = 20;
-                            b.living.health = health;
-                            b.living.damaged_timer = 10;
-                            b.living.damaged_time = 10;
-                        }
-                    }
+                    player_damage_to(b, &mut r.health_initialized, health);
                     b.food_level = food;
                     b.saturation = saturation;
                 }
@@ -1758,10 +1885,27 @@ impl Game {
                     }
                 }
             }
+            Event::SelfHealthData(h) => {
+                // `DataWatcher` index 6 of the own entity (`handleEntityData` 40): `getHealth()` reads it, so it moves the health
+                // with no hurt (packet 8's `damageTo` compares with it afterwards)
+                if let Some(b) = self.body.as_mut() {
+                    if trace_health() {
+                        eprintln!("[health] data {} -> {h}", b.living.health);
+                    }
+                    b.living.health = h;
+                }
+            }
             Event::SelfInvisible(v) => {
                 // `setInvisible` from the synced data: the client's own body (`isInvisible` of the local player)
                 if let Some(b) = self.body.as_mut() {
                     b.base.invisible = v;
+                }
+            }
+            Event::SelfArrows(n) => {
+                // `ClientNetworkHandler.handleEntityData` on the local player: `getStuckArrows` (the arrows `renderStuckArrows` draws in the
+                // third person views, and the lights it sets again for the entities drawn after the body; P7-12)
+                if let Some(b) = self.body.as_mut() {
+                    b.living.stuck_arrows = n;
                 }
             }
             Event::SelfFire(v) => {
@@ -1774,7 +1918,12 @@ impl Game {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
                     match status {
-                        2 | 3 => w.player_client_hurt_sound(b),
+                        2 | 3 => {
+                            if trace_health() {
+                                eprintln!("[health] status {status}: hurt sound");
+                            }
+                            w.player_client_hurt_sound(b)
+                        }
                         9 => {
                             if let Some((slot, _)) = r.use_state.take() {
                                 swap_inventory(&self.player, b);
@@ -2670,6 +2819,49 @@ mod tests {
         assert_eq!(b.living.max_health, 28.0);
     }
 
+    /// P7-7 (reopened): packet 8 compares with `getHealth()` (the synced data 6), which a packet 40 of the own entity moves silently:
+    /// a regeneration never shakes, a damage shakes only when packet 8 comes first (when the data came first, vanilla shows none).
+    #[test]
+    fn the_health_packets_shake_only_for_a_loss_packet_8_sees() {
+        let mut b = make_remote_body("Hurt", false);
+        let mut init = false;
+        player_damage_to(&mut b, &mut init, 20.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (20.0, 0));
+        // damage: packet 8 first, then the data
+        player_damage_to(&mut b, &mut init, 15.0);
+        assert_eq!((b.living.health, b.living.damaged_timer, b.living.last_damage_taken), (15.0, 10, 5.0));
+        b.living.damaged_timer = 0;
+        // regeneration: the data first (a packet 40, `b.living.health = 16`), then packet 8; and packet 8 alone
+        b.living.health = 16.0;
+        player_damage_to(&mut b, &mut init, 16.0);
+        player_damage_to(&mut b, &mut init, 17.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (17.0, 0));
+        // damage whose data came first: no shake
+        b.living.health = 12.0;
+        player_damage_to(&mut b, &mut init, 12.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (12.0, 0));
+    }
+
+    /// P7-7 (reopened): the client body neither heals nor starves. `PlayerEntity.tick` ticks the `HungerManager` only when
+    /// `!world.isMultiplayer`, and `LocalClientPlayerEntity.heal` does nothing (the peaceful regeneration of `mobTick`), so the
+    /// health stays what packet 8 said; a local heal ahead of the server made the next packet 8 look like damage (a phantom shake).
+    #[test]
+    fn a_client_body_does_not_heal_or_starve_by_itself() {
+        for difficulty in [0, 1, 3] {
+            for food in [20, 0] {
+                let (mut w, mut b) = flat_client_world();
+                w.difficulty = difficulty;
+                b.living.health = 10.0;
+                for _ in 0..400 {
+                    b.food_level = food;
+                    w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+                }
+                assert_eq!(b.living.health, 10.0, "difficulty {difficulty} food {food}");
+                assert_eq!(b.living.damaged_timer, 0);
+            }
+        }
+    }
+
     /// `LivingEntity.tickStatusEffects` with `isMultiplayer`: the time runs down but the effect stays at 0 until packet 42, a poison
     /// does not hurt the client's copy, and the swirl of the synced colour is spawned (ambient as the second flag says).
     #[test]
@@ -3248,6 +3440,199 @@ mod tests {
             assert_eq!(flags(&rc), (false, false, true), "{got:?}");
             assert!(got.len() == 1 && got[0].starts_with(IN_AIR) && rc.used.is_none(), "{got:?}");
             assert_eq!(w.get_block(8, 64, 8), 0);
+        }
+
+        // ---- P7-2 (reopened): a randomised walk of the client's placement path
+
+        /// A small deterministic generator (the fuzz must not depend on `rand`'s version).
+        struct Xs(u64);
+        impl Xs {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn below(&mut self, n: u64) -> u64 {
+                self.next() % n
+            }
+            fn unit(&mut self) -> f64 {
+                (self.next() >> 11) as f64 / (1u64 << 53) as f64
+            }
+            fn chance(&mut self, p: f64) -> bool {
+                self.unit() < p
+            }
+        }
+
+        /// A clicked cell: x, y, z, the face, the cursor on it.
+        type RayCell = (i32, i32, i32, usize, (f32, f32, f32));
+
+        /// The first solid cell along the view ray (the eye `o`, yaw / pitch in degrees) within `reach`, with the face it is entered through and the cursor
+        /// on the face: a stepping ray, fine enough for a fuzz.
+        fn ray(w: &mut World, o: (f64, f64, f64), yaw: f32, pitch: f32, reach: f64) -> Option<RayCell> {
+            let (yr, pr) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
+            let d = (-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos());
+            let mut prev = (o.0.floor() as i32, o.1.floor() as i32, o.2.floor() as i32);
+            let mut t = 0.0;
+            while t < reach {
+                let p = (o.0 + d.0 * t, o.1 + d.1 * t, o.2 + d.2 * t);
+                let c = (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+                if c != prev {
+                    let id = w.get_block(c.0, c.1, c.2);
+                    if id != 0 && !(8..=11).contains(&id) && id != 51 {
+                        let face = if c.1 > prev.1 {
+                            0
+                        } else if c.1 < prev.1 {
+                            1
+                        } else if c.2 > prev.2 {
+                            2
+                        } else if c.2 < prev.2 {
+                            3
+                        } else if c.0 > prev.0 {
+                            4
+                        } else {
+                            5
+                        };
+                        let cur = ((p.0 - c.0 as f64) as f32, (p.1 - c.1 as f64) as f32, (p.2 - c.2 as f64) as f32);
+                        return Some((c.0, c.1, c.2, face, (cur.0.clamp(0.0, 1.0), cur.1.clamp(0.0, 1.0), cur.2.clamp(0.0, 1.0))));
+                    }
+                    prev = c;
+                }
+                t += 0.005;
+            }
+            None
+        }
+
+        /// One seed: a player on a stone plain with a few blocks about walks, jumps, sneaks and looks at random while it right-clicks (the button held
+        /// or tapped) blocks and items from `ITEMS`; the server's answers come back `lag` ticks late, refusing a block that the player's box (where
+        /// the server last saw it) overlaps. Returns the number of blocks the client placed, or the panic's text.
+        fn fuzz_seed(seed: u64, ticks: usize, items: &[i32]) -> Result<usize, String> {
+            let mut rng = Xs(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            for _ in 0..4 {
+                rng.next();
+            }
+            let last = std::cell::Cell::new((0, 0, 0, 0, 0usize, 0usize));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (mut net, _peer) = remote();
+                let (mut w, _) = setup(false);
+                let mut b = make_remote_body("t", false);
+                // a start at a random sub-block place
+                let (sx, sz) = (8.0 + rng.unit(), 8.0 + rng.unit());
+                b.base.set_position(sx, 64.0 + 1.62, sz);
+                // some blocks about: a few pillars and a wall
+                for _ in 0..rng.below(14) {
+                    let (x, z) = (4 + rng.below(9) as i32, 4 + rng.below(9) as i32);
+                    for y in 64..64 + 1 + rng.below(3) as i32 {
+                        crate::net_client::chunks::set_block(&mut w, x, y, z, 1, 0);
+                    }
+                }
+                let mut walk = mc_core::world::WalkClient::default();
+                let mut inter = Interaction::default();
+                let (mut yaw, mut pitch) = (rng.unit() as f32 * 360.0, 30.0 + rng.unit() as f32 * 60.0);
+                let mut keys = mc_core::world::WalkKeys::default();
+                let (mut hold, mut button, mut cooldown, mut placed) = (0usize, false, 0, 0usize);
+                let mut item = items[0];
+                // (tick, x, y, z, cell, block, server's verdict to apply)
+                let mut answers: Vec<(usize, i32, i32, i32, i32, bool)> = Vec::new();
+                let mut trail: Vec<mc_core::entity::Aabb> = Vec::new();
+                let lag = rng.below(7) as usize;
+                for tick in 0..ticks {
+                    // the server's answers that are due
+                    let due: Vec<_> = answers.iter().copied().filter(|a| a.0 <= tick).collect();
+                    answers.retain(|a| a.0 > tick);
+                    for (_, x, y, z, id, ok) in due {
+                        if ok {
+                            if w.get_block(x, y, z) == 0 {
+                                w.set_block_with_metadata(x, y, z, id, 0, 3);
+                            }
+                        } else {
+                            w.set_block_with_metadata(x, y, z, 0, 0, 3);
+                        }
+                    }
+                    if hold == 0 {
+                        hold = 3 + rng.below(25) as usize;
+                        keys = mc_core::world::WalkKeys {
+                            forward: rng.chance(0.4),
+                            back: rng.chance(0.1),
+                            left: rng.chance(0.2),
+                            right: rng.chance(0.2),
+                            jump: rng.chance(0.5),
+                            sneak: rng.chance(0.2),
+                            sprint: rng.chance(0.1),
+                        };
+                        button = rng.chance(0.7);
+                        if rng.chance(0.3) {
+                            item = items[rng.below(items.len() as u64) as usize];
+                        }
+                        // look: mostly down and around, sometimes anywhere
+                        yaw = (yaw + (rng.unit() as f32 - 0.5) * 180.0).rem_euclid(360.0);
+                        pitch = if rng.chance(0.6) { 60.0 + rng.unit() as f32 * 30.0 } else { -90.0 + rng.unit() as f32 * 180.0 };
+                    } else {
+                        hold -= 1;
+                        // small drifts within a hold
+                        yaw += (rng.unit() as f32 - 0.5) * 6.0;
+                        pitch = (pitch + (rng.unit() as f32 - 0.5) * 6.0).clamp(-90.0, 90.0);
+                    }
+                    b.base.yaw = yaw;
+                    b.living.pitch = pitch;
+                    if cooldown > 0 {
+                        cooldown -= 1;
+                    }
+                    if button && cooldown == 0 {
+                        cooldown = 4;
+                        let eye = (b.base.x, b.base.y, b.base.z);
+                        // (a cell in a chunk that is not loaded cannot be clicked in a game: the loaded area reaches far past the player's)
+                        let loaded = |w: &World, x: i32, z: i32| w.chunk(x >> 4, z >> 4).is_some();
+                        if let Some((x, y, z, face, cursor)) = ray(&mut w, eye, yaw, pitch, 4.5).filter(|c| loaded(&w, c.0 + [0, 0, 0, 0, -1, 1][c.3], c.2 + [0, 0, -1, 1, 0, 0][c.3])) {
+                            let held = Some(ItemStack::new(item, 64, 0));
+                            last.set((item, x, y, z, face, tick));
+                            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut b), 0, &held, false, (x, y, z, face), cursor);
+                            if rc.sent {
+                                let cell = (x + [0, 0, 0, 0, -1, 1][face], y + [-1, 1, 0, 0, 0, 0][face], z + [0, 0, -1, 1, 0, 0][face]);
+                                if w.get_block(cell.0, cell.1, cell.2) == item && item < 256 {
+                                    placed += 1;
+                                    // the server's view of the player: the box of `lag` ticks ago
+                                    let seen = trail.len().saturating_sub(lag + 1);
+                                    let overlaps = trail.get(seen).is_some_and(|bx| {
+                                        let (x0, y0, z0) = (cell.0 as f64, cell.1 as f64, cell.2 as f64);
+                                        bx.max_x > x0 && bx.min_x < x0 + 1.0 && bx.max_y > y0 && bx.min_y < y0 + 1.0 && bx.max_z > z0 && bx.min_z < z0 + 1.0
+                                    });
+                                    answers.push((tick + lag, cell.0, cell.1, cell.2, item, !overlaps));
+                                }
+                            }
+                        }
+                    }
+                    walk.tick(&mut w, &mut b, &keys);
+                    trail.push(b.base.shape);
+                    assert!(b.base.x.is_finite() && b.base.y.is_finite() && b.base.z.is_finite(), "the body left the number line at tick {tick}");
+                }
+                placed
+            }));
+            result.map_err(|e| format!("{} (item {} on {},{},{} face {} at tick {})", crate::player::panic_text(e), last.get().0, last.get().1, last.get().2, last.get().3, last.get().4, last.get().5))
+        }
+
+        /// The items the fuzz holds: the common blocks, then the shaped ones (slabs, stairs, logs, fences, torches, ladders, glass) and every item with a client `useOn`.
+        const FUZZ_ITEMS: [i32; 61] = [
+            1, 3, 4, 5, 12, 17, 20, 24, 35, 44, 45, 53, 54, 58, 61, 67, 85, 50, 65, 78, 82, 96, 107, 108, 295, 361, 362, 372, 391, 392, 338, 354, 287, 356, 404, 379, 380, 390, 331, 351, 259, 290, 291, 292, 293, 294, 328, 342, 343,
+            407, 408, 324, 330, 397, 420, 355, 323, 321, 389, 2256, 326,
+        ];
+
+        /// `MC_FUZZ_SEEDS=N` (default 40) seeds of 600 ticks each; the first panic names the seed.
+        #[test]
+        fn a_random_walk_that_places_blocks_around_the_own_box_never_panics() {
+            let n: u64 = std::env::var("MC_FUZZ_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+            let from: u64 = std::env::var("MC_FUZZ_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+            let mut bad = Vec::new();
+            let mut total = 0;
+            for seed in from..from + n {
+                match fuzz_seed(seed, 600, &FUZZ_ITEMS) {
+                    Ok(p) => total += p,
+                    Err(e) => bad.push(format!("seed {seed}: {e}")),
+                }
+            }
+            eprintln!("[fuzz] {n} seeds from {from}: {total} blocks placed, {} failures", bad.len());
+            assert!(bad.is_empty(), "{bad:#?}");
+            assert!(total > 0, "the fuzz placed nothing");
         }
 
         /// A jumping player holding the button down places a block under its feet every fourth tick (`useKeyCooldown`); the server's

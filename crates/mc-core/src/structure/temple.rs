@@ -7,7 +7,7 @@
 //! `TripwireBlock.onAdded` immediately overwrites it. The witch is an entity (not ported: recorded in
 //! `World::spawned_witches`).
 
-use super::{Piece, PieceBase, StartKind, StructureBox, StructureStart};
+use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::item::{self, ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound};
 use crate::world::World;
@@ -127,6 +127,38 @@ impl TemplePiece {
             Kind::JungleTemple => "TeJP",
             Kind::WitchHut => "TeSH",
         }
+    }
+
+    /// `StructureManager.getPieceFromNbt` for the ids `TemplePieces.register` registered: the class's no-argument constructor
+    /// (the `hasChest` flags false), then `ScatteredStructurePiece.readNbt` and the class's own.
+    pub fn from_nbt(id: &str, c: &NbtCompound) -> Option<Self> {
+        let kind = match id {
+            "TeDP" => Kind::DesertPyramid,
+            "TeJP" => Kind::JungleTemple,
+            "TeSH" => Kind::WitchHut,
+            _ => return None,
+        };
+        let mut p = Self {
+            kind,
+            base: PieceBase::from_nbt(c),
+            width: nbt_int(c, "Width"),
+            height: nbt_int(c, "Height"),
+            depth: nbt_int(c, "Depth"),
+            h_pos: nbt_int(c, "HPos"),
+            placed: [false; 4],
+        };
+        match kind {
+            Kind::DesertPyramid => {
+                for i in 0..4 {
+                    p.placed[i] = nbt_bool(c, &format!("hasPlacedChest{i}"));
+                }
+            }
+            Kind::JungleTemple => {
+                p.placed = [nbt_bool(c, "placedMainChest"), nbt_bool(c, "placedHiddenChest"), nbt_bool(c, "placedTrap1"), nbt_bool(c, "placedTrap2")];
+            }
+            Kind::WitchHut => p.placed[0] = nbt_bool(c, "Witch"),
+        }
+        Some(p)
     }
 
     pub fn to_nbt(&self) -> NbtCompound {

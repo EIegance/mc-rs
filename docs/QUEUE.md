@@ -28,20 +28,21 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 Rule: compare each against the original client/server with an oracle probe or scene; vanilla glitches stay (never hand-coded).
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
-| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | todo (top) |
-| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | todo (top) |
-| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | todo |
-| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | todo |
-| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | todo |
-| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | todo |
-| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | todo |
-| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | todo |
-| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | todo |
-| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | todo |
-| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | todo |
-| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | todo |
-| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | todo |
-| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | todo |
+| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | diagnostics landed (crash-reports/ + early-join harness; not reproduced; need a crash report) |
+| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | partly: fuzz identical for cubes; pick-at-tick-start + vanilla trace landed; caught 'not ported' panic skipping the move packet is the lead (flight recorder logs it); fence/slab/stair bounds open |
+| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | landed (client dig speed under water) |
+| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | landed (crack map + packet 55) |
+| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | landed (place twice, hit sounds, tool break; creeper fuse = vanilla) |
+| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | landed (spawner display mob + particles) |
+| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | landed (client healed locally in MP -> phantom shake) |
+| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | landed |
+| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | XP bar landed; sleeping name tag open (needs F3+R capture) |
+| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | matches vanilla (yaw +180 only) |
+| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | landed |
+| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | landed (entity draw order: arrow-stuck players flip the lights; own body first) |
+| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | superseded by P7-14 (server relight) |
+| FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
+| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1 landed; SRL-2 paused mid-test (worktree agent-afb4b64bc50b33bd7) |
 
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
