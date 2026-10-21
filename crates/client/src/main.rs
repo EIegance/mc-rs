@@ -1998,6 +1998,11 @@ impl App {
         let Some(ctx) = self.ctx.as_ref() else { return };
         let game_dir = ctx.game_dir.clone();
         let stem = flight::next_stem(&game_dir, "");
+        // (with the emulator thread the GL state of the frame's entity draws comes from the worker: wait for the stream to be run)
+        #[cfg(feature = "vulkan")]
+        if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
+            emu.run_pure(|| 0, |_| ());
+        }
         let context = self.flight_context(dw, dh);
         let shot = if self.gl.is_some() && self.screenshot.is_none() {
             match save_screenshot(&stem.with_extension("png"), dw, dh) {
@@ -2294,6 +2299,12 @@ impl App {
         // the GL call trace (feature gl-trace): the frame mark, right after the swap
         render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
+        // (`emu_thread`: the emulator worker's share of the frame that was just submitted)
+        if let Some((worker_us, wait_us, syncs)) = self.vk.as_ref().and_then(|v| v.take_emu_stats()) {
+            frame_log::count("#emu_worker_us", worker_us);
+            frame_log::count("#emu_wait_us", wait_us);
+            frame_log::count("#emu_syncs", syncs);
+        }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
         self.sync_frame_rate(pace);

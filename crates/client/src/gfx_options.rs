@@ -13,6 +13,8 @@
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
 //! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
 //!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
+//! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread; the
+//!   main thread only queues the GL calls. The picture is the same; default [`EMU_THREAD_DEFAULT`].
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
@@ -94,6 +96,8 @@ pub struct GfxOptions {
     pub particle_culling: bool,
     /// `gpu_culling` (VK11; only the Vulkan renderer's native terrain reads it).
     pub gpu_culling: bool,
+    /// `emu_thread` (EP2; only the Vulkan renderer reads it): the GL emulator's work on a worker thread.
+    pub emu_thread: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -135,6 +139,7 @@ impl Default for GfxOptions {
             item_path: DrawPath::Native,
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
+            emu_thread: EMU_THREAD_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
@@ -195,7 +200,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -247,6 +252,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         }
     }
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
+    o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -600,6 +606,22 @@ fn resolve_gpu_culling(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
     }
 }
 
+// ---- EP2: the GL emulator's work on a worker thread (a separate block; docs/decisions/pending/ep-entity-path.md, "emu_thread") ----
+
+/// The default of `emu_thread`: off until the interleaved A/B bench decides (the picture is the same either way).
+pub const EMU_THREAD_DEFAULT: bool = false;
+
+/// `emu_thread` from the file / environment value: a bad value warns and keeps the default.
+fn resolve_emu_thread(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> bool {
+    match value("emu_thread") {
+        None => EMU_THREAD_DEFAULT,
+        Some(v) => parse_bool(&v).unwrap_or_else(|| {
+            warnings.push(format!("emu_thread '{v}' is not on or off, using {}", if EMU_THREAD_DEFAULT { "on" } else { "off" }));
+            EMU_THREAD_DEFAULT
+        }),
+    }
+}
+
 // ---- VK-P: particle amounts, potion particles, far block particles (not vanilla; the defaults keep every particle) ----
 
 /// The particle groups `particle_amount_<group>` sets, in the order of [`ParticleOptions::amounts`] (the particles' `Group`).
@@ -844,7 +866,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -914,6 +936,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     }
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
+    v.push(("emu_thread".into(), onoff(o.emu_thread)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -1136,6 +1159,7 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     note(start.sky_path != now.sky_path, "sky_path");
     note(start.item_path != now.item_path, "item_path");
     note(start.gpu_culling != now.gpu_culling, "gpu_culling");
+    note(start.emu_thread != now.emu_thread, "emu_thread");
     note(start.client_relight != now.client_relight, "client_relight");
     note(start.slab_shading_fix != now.slab_shading_fix, "slab_shading_fix");
     note(start.frame_limiter != now.frame_limiter, "frame_limiter");

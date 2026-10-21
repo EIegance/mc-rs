@@ -41,6 +41,8 @@ static ENTITY_ORDER: AtomicU32 = AtomicU32::new(0);
 /// This frame also keeps the GL state of each entity draw (set by [`frame_begin`] when a capture is waiting: the state is read back from GL
 /// only then, never in the always-on path).
 static DETAIL_FRAME: AtomicBool = AtomicBool::new(false);
+/// The current frame number (also in `Flight::frame`, which a thread that holds no lock cannot read).
+static FRAME_NO: AtomicU32 = AtomicU32::new(0);
 
 /// One recorded line: a time, the tick, a global sequence number (the merge order) and up to `W` bytes of text.
 #[derive(Clone, Copy)]
@@ -291,6 +293,23 @@ pub fn take_capture_request() -> bool {
     DETAIL_FRAME.load(Ordering::Relaxed) && CAPTURE.swap(false, Ordering::Relaxed)
 }
 
+/// The number of the current frame (for a GL state text that arrives later, from the emulator's worker).
+pub fn frame_number() -> u32 {
+    FRAME_NO.load(Ordering::Relaxed)
+}
+
+/// The GL state text of entity draw `order` of `frame`, from another thread (the emulator's worker, which reads the state in the stream's
+/// order). The capture must wait until the worker has run what was posted.
+pub fn entity_detail(frame: u32, order: u32, text: String) {
+    if !enabled() {
+        return;
+    }
+    let mut g = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = g.as_mut() {
+        f.details.push((frame, order, text));
+    }
+}
+
 /// Whether this frame keeps the GL state of its entity draws (the frame a capture will be written at the end of). Only then does the
 /// caller read GL state back; the always-on recording never does.
 #[inline]
@@ -368,6 +387,7 @@ pub fn frame_begin() {
     DETAIL_FRAME.store(detail, Ordering::Relaxed);
     with(|f| {
         f.frame = f.frame.wrapping_add(1);
+        FRAME_NO.store(f.frame, Ordering::Relaxed);
         f.frame_ms = f.ms();
         if detail {
             f.details.clear();

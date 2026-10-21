@@ -16,6 +16,11 @@ use render_vk::entities::MeshBuilder;
 use render_vk::instance::Counters;
 use render_vk::{PresentWant, Renderer, RendererOptions, TierRequest, VkError};
 
+/// `MC_EMU_THREAD=1`: the emulators of these tests run threaded (`emu_thread`; the VM runs the suite both ways).
+fn emu_thread() -> bool {
+    std::env::var("MC_EMU_THREAD").is_ok_and(|v| v.trim() == "1")
+}
+
 fn vulkan_required() -> bool {
     std::env::var("MC_VK_REQUIRE").is_ok_and(|v| v == "1")
         || ["/usr/share/vulkan/icd.d/lvp_icd.json", "/etc/vulkan/icd.d/lvp_icd.json"].iter().any(|p| std::path::Path::new(p).exists())
@@ -51,7 +56,7 @@ impl Rig {
         };
         let counters = r.device().instance().counters();
         let r = Arc::new(Mutex::new(r));
-        let emu = Arc::new(Emu::with_options(&r, EmuOptions { tier: mode.tier, entity_indirect: mode.indirect, ..EmuOptions::default() }).expect("the emulator"));
+        let emu = Arc::new(Emu::with_options(&r, EmuOptions { tier: mode.tier, entity_indirect: mode.indirect, thread: emu_thread(), ..EmuOptions::default() }).expect("the emulator"));
         r.lock().unwrap().set_client(emu.clone());
         Some(Rig { r, emu, counters, w: w as usize, h: h as usize })
     }

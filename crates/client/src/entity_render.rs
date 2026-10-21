@@ -479,12 +479,16 @@ fn flight_label(e: &Entity) -> crate::flight::Label {
 /// ([`crate::flight::detail_frame`]), never in the always-on recording.
 fn flight_gl_state() -> String {
     let (mut color, mut active, mut bound) = ([0.0f32; 4], 0i32, 0i32);
-    let on = |cap: u32| unsafe { gl::IsEnabled(cap) != 0 } as u8;
     unsafe {
         gl::GetFloatv(gl::CURRENT_COLOR, color.as_mut_ptr());
         gl::GetIntegerv(gl::ACTIVE_TEXTURE, &mut active);
         gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut bound);
     }
+    flight_gl_text(|cap| unsafe { gl::IsEnabled(cap) != 0 } as u8, color, active, bound)
+}
+
+/// The line of GL state (`on` tells whether a capability is enabled).
+fn flight_gl_text(on: impl Fn(u32) -> u8, color: [f32; 4], active: i32, bound: i32) -> String {
     format!(
         "gl lighting {} l0 {} l1 {} cmat {} rescale {} normalize {} tex2d {} blend {} cull {} alpha {} color {:.2},{:.2},{:.2},{:.2} unit {:#x} tex {bound}",
         on(gl::LIGHTING),
@@ -516,7 +520,32 @@ fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
         Entity::PathMob(m) => m.living.body_yaw,
         _ => b.yaw,
     };
-    let gl = crate::flight::detail_frame().then(flight_gl_state);
+    // The GL state only in the capture frame. With the emulator thread the worker reads it, in the stream's order (a query from here would
+    // wait for the whole frame so far); the text reaches the recorder from there, and the capture waits for the stream (`flight_capture`).
+    let mut gl = None;
+    if crate::flight::detail_frame() {
+        #[cfg(feature = "vulkan")]
+        if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
+            let frame = crate::flight::frame_number();
+            emu.post_pure(|| 0, move |i| {
+                let on = |cap: u32| i.c_is_enabled(cap) as u8;
+                let get = |pname: u32| i.c_get(pname).unwrap_or_default();
+                let mut color = [0.0f32; 4];
+                for (c, v) in color.iter_mut().zip(get(gl::CURRENT_COLOR)) {
+                    *c = v as f32;
+                }
+                let int = |pname: u32| get(pname).first().map_or(0, |v| v.round() as i32);
+                let text = flight_gl_text(|cap| on(cap), color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
+                crate::flight::entity_detail(frame, order, text);
+            });
+        } else {
+            gl = Some(flight_gl_state());
+        }
+        #[cfg(not(feature = "vulkan"))]
+        {
+            gl = Some(flight_gl_state());
+        }
+    }
     crate::flight::entity_draw(
         order,
         crate::flight::EntityDraw {
