@@ -72,7 +72,7 @@ def main() -> int:
         (gd / "servers.dat").write_bytes(servers_dat(f"127.0.0.1:{port}"))
         gfx = gd / "rust-graphics.txt"
         gfx.write_text(f"renderer={renderer}\nrender_distance=12\nparticle_culling=on\nframe_limiter=smooth\n")
-        env = {**os.environ, "RUST_BACKTRACE": "1", "MC_MENU_DO": menu, "MC_BG_FPS": "0", "MC_STATS_PER_WORLD": "1"}
+        env = {**os.environ, "RUST_BACKTRACE": "1", "MC_MENU_DO": menu, "MC_BG_FPS": "0", "MC_STATS_PER_WORLD": "1", "MC_NO_FOCUS": "1"}
         return Proc([str(client), "--jar", str(jar), "--gameDir", str(gd), "--username", "Early", "--ctrl-sprint", "--occlusion-culling", "on",
                      "--stats-dir", str(gd / "stats"), "--stats-per-world", "on", "--graphics", str(gfx), "--open", "multiplayer"],
                     work / f"{tag}.log", cwd=gd, env=env)
