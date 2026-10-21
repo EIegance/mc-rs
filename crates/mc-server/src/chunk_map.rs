@@ -37,6 +37,10 @@ pub struct ChunkMap {
 pub const LIGHT_SETTLE_TICKS: i64 = 10;
 /// The extension `server-relight`: a holder gets its light resent at most this often.
 pub const LIGHT_RESEND_INTERVAL: i64 = 20;
+/// The extension `server-relight` (SRL2-3): lazy light (a block change that moved a height) waits until the chunk has been quiet this
+/// long, and its holder got no light resend for [`LIGHT_LAZY_INTERVAL`] ticks.
+pub const LIGHT_LAZY_SETTLE_TICKS: i64 = 40;
+pub const LIGHT_LAZY_INTERVAL: i64 = 100;
 /// The extension `server-relight`: light resends per tick and dimension.
 pub const LIGHT_RESENDS_PER_TICK: usize = 8;
 
@@ -182,18 +186,26 @@ impl Net {
                 self.send_block_entity_update(world, key, tick, x, y, z);
             } else if n == 64 {
                 let (x0, z0) = (key.0 * 16, key.1 * 16);
+                // (the extension `server-relight`, SRL2-3: the out-of-band light marks of sections that exist ride along)
+                let packet_sections = if world.server_relight {
+                    let oob = world.light_marks_split(key.0, key.1).map_or(0, |m| m.0);
+                    let chunk = world.chunk(key.0, key.1).expect("a held chunk is loaded");
+                    sections | (oob & (0..16).filter(|&s| chunk.sections[s].is_some()).fold(0, |m, s| m | 1 << s))
+                } else {
+                    sections
+                };
                 // the performance layer: compressed on a worker, encoded into its places at the end of the tick
                 #[cfg(feature = "perf-layer")]
-                let sent = self.holder_send_chunk_deferred(world, key, tick, sections);
+                let sent = self.holder_send_chunk_deferred(world, key, tick, packet_sections);
                 #[cfg(not(feature = "perf-layer"))]
                 let sent = false;
                 if !sent {
-                    let pkt = data::chunk_packet(world, key.0, key.1, false, sections);
+                    let pkt = data::chunk_packet(world, key.0, key.1, false, packet_sections);
                     self.holder_send(key, tick, &pkt);
                 }
                 // (the extension `server-relight`: that packet carries the light of those sections too)
                 if world.server_relight {
-                    world.light_marks_clear(key.0, key.1, sections);
+                    world.light_marks_clear(key.0, key.1, packet_sections);
                 }
                 for s in 0..16 {
                     if sections & 1 << s != 0 {
@@ -240,18 +252,39 @@ impl Net {
         for i in 0..n {
             let at = (start + i) % n;
             let key = self.chunk_map.chunks[at];
-            let Some((mask, written)) = world.light_marks(key.0, key.1) else { continue };
-            if mask == 0 || now - written < LIGHT_SETTLE_TICKS {
+            let Some((oob, inb, lazy, written)) = world.light_marks_split(key.0, key.1) else { continue };
+            let mask = oob | inb | lazy;
+            let quiet = now - written;
+            if mask == 0 || quiet < LIGHT_SETTLE_TICKS {
                 continue;
             }
             let h = &self.chunk_map.holders[&key];
-            if now - h.last_light_resend < LIGHT_RESEND_INTERVAL {
+            let since = now - h.last_light_resend;
+            if since < LIGHT_RESEND_INTERVAL {
                 continue;
             }
-            let receivers = h.players.iter().filter(|&&eid| !self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key))).count();
-            if receivers == 0 {
+            let receivers: Vec<u64> =
+                h.players.iter().copied().filter(|&eid| !self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key))).collect();
+            if receivers.is_empty() {
                 // (every player of the holder still waits for the chunk: the full chunk carries the light)
                 world.light_marks_clear(key.0, key.1, mask);
+                continue;
+            }
+            // SRL2-3: in-band light (a block change's) went to the clients with the block, and they relit it with vanilla's engine,
+            // unless its `updateLight` bailed out (`isAreaLoaded(17)` round the change: the chunk within 2 of the edge of their view)
+            let v = self.chunk_map.view_distance;
+            let near_edge = receivers.iter().any(|&eid| {
+                self.players.iter().find(|p| p.eid == eid).is_some_and(|p| {
+                    let (pcx, pcz) = ((p.tracked_x as i32) >> 4, (p.tracked_z as i32) >> 4);
+                    (key.0 - pcx).abs().max((key.1 - pcz).abs()) >= v - 2
+                })
+            });
+            let lazy_due = near_edge || (quiet >= LIGHT_LAZY_SETTLE_TICKS && since >= LIGHT_LAZY_INTERVAL);
+            let mask = oob | if near_edge { inb } else { 0 } | if lazy_due { lazy } else { 0 };
+            if !near_edge && inb != 0 {
+                world.light_marks_clear_in_band(key.0, key.1);
+            }
+            if mask == 0 {
                 continue;
             }
             if sent >= LIGHT_RESENDS_PER_TICK {

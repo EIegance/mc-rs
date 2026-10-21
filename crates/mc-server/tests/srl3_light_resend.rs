@@ -13,7 +13,8 @@ use common::*;
 use mc_core::chunk::{Chunk, Section};
 use mc_core::relight::{Dense, Kind};
 use mc_core::world::{LightType, World};
-use mc_net::packets::{WorldChunk, WorldChunks};
+use mc_net::packets::{BlocksUpdate, WorldChunk, WorldChunks};
+use mc_net::packets_gen::BlockUpdate;
 use mc_net::{In, Packet};
 use std::collections::BTreeMap;
 
@@ -86,6 +87,59 @@ fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, full:
     }
 }
 
+/// `WorldChunk.setBlockWithMetadataAt` as a client runs it (`isMultiplayer`: no callbacks; block entities left out, they hold no light)
+/// and then `checkLight`: the vanilla client relights a block change itself, with vanilla's engine (its `isAreaLoaded(17)` bail-out
+/// included). The client crate's `net_client::chunks::set_block` without its block entities and its own relight option.
+fn client_set_block(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+    if !(0..256).contains(&y) {
+        return;
+    }
+    let has_sky = world.has_sky_light;
+    let (cx, cz, lx, lz) = (x >> 4, z >> 4, x & 15, z & 15);
+    let Some(chunk) = world.chunk_mut(cx, cz) else {
+        world.check_light(x, y, z);
+        return;
+    };
+    let col = (lz << 4 | lx) as usize;
+    if y >= chunk.precipitation_height[col] - 1 {
+        chunk.precipitation_height[col] = -999;
+    }
+    let old_height = chunk.height_map[col];
+    let changed = !(chunk.get_block(lx, y, lz) == id && chunk.get_metadata(lx, y, lz) == meta);
+    if changed {
+        let mut created = false;
+        let mut go = true;
+        if chunk.sections[(y >> 4) as usize].is_none() {
+            if id == 0 {
+                go = false;
+            } else {
+                chunk.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
+                created = y >= old_height;
+            }
+        }
+        if go {
+            let s = chunk.sections[(y >> 4) as usize].as_mut().unwrap();
+            s.set_block(lx, y & 15, lz, id.clamp(0, 4095));
+            s.set_metadata(lx, y & 15, lz, meta & 15);
+            if created {
+                chunk.populate_height_map(has_sky);
+            } else {
+                if mc_core::block::opacity(id & 4095) > 0 {
+                    if y >= old_height {
+                        world.update_height_map(cx, cz, lx, y + 1, lz);
+                    }
+                } else if y == old_height - 1 {
+                    world.update_height_map(cx, cz, lx, y, lz);
+                }
+                let chunk = world.chunk_mut(cx, cz).unwrap();
+                chunk.recheck_gap[col] = true;
+                chunk.recheck_gaps = true;
+            }
+        }
+    }
+    world.check_light(x, y, z);
+}
+
 /// A client's chunks, as the packets of one player build them.
 struct Client {
     world: World,
@@ -123,6 +177,24 @@ impl Client {
                         assert!(p.sectionsWithData != 0, "a partial chunk packet with no section");
                     }
                     self.apply(p.chunkX, p.chunkZ, p.data.as_ref().unwrap(), p.sectionsWithData, p.sectionsWithBlockIdsUpper, p.full);
+                }
+                // (block changes: the client sets the block and relights it itself)
+                53 => {
+                    let mut p = BlockUpdate::default();
+                    p.read(&mut In::new(bytes)).expect("Packet53 reads");
+                    client_set_block(&mut self.world, p.x, p.y, p.z, p.block, p.metadata);
+                }
+                52 => {
+                    let mut p = BlocksUpdate::default();
+                    p.read(&mut In::new(bytes)).expect("Packet52 reads");
+                    let u = p.updates.clone().unwrap_or_default();
+                    for i in 0..p.blockChangeCount.max(0) as usize {
+                        let Some(b) = u.get(i * 4..i * 4 + 4) else { break };
+                        let pos = i16::from_be_bytes([b[0], b[1]]) as i32;
+                        let v = i16::from_be_bytes([b[2], b[3]]) as i32;
+                        let (x, z, y) = (pos >> 12 & 15, pos >> 8 & 15, pos & 255);
+                        client_set_block(&mut self.world, x + p.chunkX * 16, y, z + p.chunkZ * 16, v >> 4 & 4095, v & 15);
+                    }
                 }
                 56 => {
                     let mut p = WorldChunks::default();
@@ -372,8 +444,8 @@ fn play(on: bool) -> Outcome {
         if client.world.chunk(cx, cz).is_none() || !loaded_around(&run.server.world, cx, cz, 2) {
             continue;
         }
-        // (a chunk whose light was written in the last 40 ticks is still on its way)
-        if last_written.get(&(cx, cz)).is_some_and(|&w| run.server.world.time - w < 40) {
+        // (a chunk whose light was written in the last 140 ticks is still on its way: lazy light waits 40 quiet ticks and 100 since the last resend)
+        if last_written.get(&(cx, cz)).is_some_and(|&w| run.server.world.time - w < 140) {
             unsettled += 1;
             if std::env::var("SRL3_SHOW").is_ok() {
                 eprintln!("unsettled ({cx}, {cz}): last written {} of {}", last_written[&(cx, cz)], run.server.world.time);
@@ -395,7 +467,7 @@ fn play(on: bool) -> Outcome {
         }
         cw += v.len();
     }
-    eprintln!("play({on}): {chunks} chunks compared, {unsettled} unsettled (light written in the last 40 ticks), {} still queued", run.server.world.server_relight_pending());
+    eprintln!("play({on}): {chunks} chunks compared, {unsettled} unsettled (light written in the last 140 ticks), {} still queued", run.server.world.server_relight_pending());
     Outcome {
         partials: log.len(),
         max_per_tick: per_tick.values().copied().max().unwrap_or(0),

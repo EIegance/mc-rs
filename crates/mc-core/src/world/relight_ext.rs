@@ -22,7 +22,12 @@
 //! - **Missing sections** keep vanilla's implicit light (sky 15 at or above the height, else 0; block 0). The engine creates a
 //!   section only to store a brighter value (vanilla's `setLightAt` does too), its sky initialised to the implicit values, and
 //!   never re-runs `populateHeightMap`.
-//! - **Clients** (SRL-3): every value the engine changes marks its section; the chunk map's resend pass reads the marks.
+//! - **Clients** (SRL-3, SRL2-3): every value the engine changes marks its section, as *out of band* (an initial lighting, a border
+//!   check: no client can work it out), *in band* (a block change that moved no height: the clients get the block and relight it
+//!   with vanilla's engine) or *lazy* (a block change that moved a height: vanilla's client relights the column's sky only partly,
+//!   it never runs `lightGaps`). The chunk map's resend pass sends the out-of-band sections, the in-band ones only to a client whose
+//!   `updateLight` may have bailed out (the chunk is near the edge of its view), and the lazy ones once the chunk has been quiet
+//!   for longer.
 //!
 //! Deterministic: FIFO queues, queues of chunks in insertion order, no threads, no time budgets. The engine draws no Random and
 //! changes nothing but light (and the sections it creates to hold it).
@@ -30,13 +35,22 @@
 use super::light_engine::{Engine, BLOCK, SKY};
 use super::*;
 
+/// One chunk's marks: sections out of band, in band, lazy (see the module doc), and the world time of the last change.
+#[derive(Clone, Copy, Default)]
+struct Marks {
+    oob: u16,
+    inb: u16,
+    lazy: u16,
+    t: i64,
+}
+
 /// The extension's state (empty and unallocated while the option is off).
 #[derive(Default)]
 pub(crate) struct RelightExt {
     /// SRL-3: per chunk the sections whose light was written since the clients last got it (bit = section) and the world time of the
     /// last write. Written by every light change of the engine (an initial lighting: the sections that differ from what the chunk
     /// held); the chunk map's resend pass reads and clears it.
-    marks: crate::pos_hash::ChunkMap<(u16, i64)>,
+    marks: crate::pos_hash::ChunkMap<Marks>,
     /// Chunks that may have become ready for their initial lighting, in the order they were queued.
     pending: Vec<(i32, i32)>,
     /// Columns whose height changed in a lit chunk since the last block change was relit: (x, z, old height).
@@ -56,10 +70,17 @@ impl World {
     /// SRL-3: the light of section `sy` of the chunk changed (only called while `server_relight` is on).
     #[inline]
     pub fn light_mark(&mut self, cx: i32, cz: i32, sy: i32) {
+        self.light_mark_add(cx, cz, 1 << (sy & 15), 0, 0);
+    }
+
+    /// Marks sections out of band, in band and lazy, and stamps the chunk's last write.
+    fn light_mark_add(&mut self, cx: i32, cz: i32, oob: u16, inb: u16, lazy: u16) {
         let t = self.time;
-        let e = self.relight_ext.marks.entry((cx, cz)).or_insert((0, t));
-        e.0 |= 1 << (sy & 15);
-        e.1 = t;
+        let e = self.relight_ext.marks.entry((cx, cz)).or_default();
+        e.oob |= oob;
+        e.inb |= inb;
+        e.lazy |= lazy;
+        e.t = t;
     }
 
     /// SRL-3: every existing section of the chunk changed (a `populateHeightMap`, which rewrites the sky light of the column).
@@ -68,16 +89,28 @@ impl World {
             (0..16).filter(|&i| c.sections[i].is_some()).fold(0u16, |m, i| m | 1 << i)
         });
         if mask != 0 {
-            let t = self.time;
-            let e = self.relight_ext.marks.entry((cx, cz)).or_insert((0, t));
-            e.0 |= mask;
-            e.1 = t;
+            self.light_mark_add(cx, cz, mask, 0, 0);
         }
     }
 
     /// SRL-3: (sections with changed light, world time of the last change) of the chunk, if any.
     pub fn light_marks(&self, cx: i32, cz: i32) -> Option<(i32, i64)> {
-        self.relight_ext.marks.get(&(cx, cz)).map(|&(m, t)| (m as i32, t))
+        self.relight_ext.marks.get(&(cx, cz)).map(|m| ((m.oob | m.inb | m.lazy) as i32, m.t))
+    }
+
+    /// SRL2-3: (out-of-band, in-band, lazy sections, world time of the last change) of the chunk, if any.
+    pub fn light_marks_split(&self, cx: i32, cz: i32) -> Option<(i32, i32, i32, i64)> {
+        self.relight_ext.marks.get(&(cx, cz)).map(|m| (m.oob as i32, m.inb as i32, m.lazy as i32, m.t))
+    }
+
+    /// SRL2-3: the clients relit the chunk's in-band sections themselves.
+    pub fn light_marks_clear_in_band(&mut self, cx: i32, cz: i32) {
+        if let Some(e) = self.relight_ext.marks.get_mut(&(cx, cz)) {
+            e.inb = 0;
+            if e.oob | e.lazy == 0 {
+                self.relight_ext.marks.remove(&(cx, cz));
+            }
+        }
     }
 
     /// SRL-3: whether any chunk has changed light waiting to be sent.
@@ -88,8 +121,10 @@ impl World {
     /// SRL-3: the clients have the light of these sections (bits) now.
     pub fn light_marks_clear(&mut self, cx: i32, cz: i32, sections: i32) {
         if let Some(e) = self.relight_ext.marks.get_mut(&(cx, cz)) {
-            e.0 &= !(sections as u16);
-            if e.0 == 0 {
+            e.oob &= !(sections as u16);
+            e.inb &= !(sections as u16);
+            e.lazy &= !(sections as u16);
+            if e.oob | e.inb | e.lazy == 0 {
                 self.relight_ext.marks.remove(&(cx, cz));
             }
         }
@@ -196,16 +231,19 @@ impl World {
         changed
     }
 
-    /// SRL-3 marks for the window chunks' changed sections (`skip_centre`: the centre's are worked out by the caller).
-    fn light_mark_changed(&mut self, cx: i32, cz: i32, changed: [u16; 9], skip_centre: bool) {
-        let t = self.time;
+    /// SRL-3 marks for the window chunks' changed sections (`skip_centre`: the centre's are worked out by the caller; `kind`: 0 out of
+    /// band, 1 in band, 2 lazy).
+    fn light_mark_changed(&mut self, cx: i32, cz: i32, changed: [u16; 9], skip_centre: bool, kind: u8) {
         for (i, &m) in changed.iter().enumerate() {
             if m == 0 || (skip_centre && i == 4) {
                 continue;
             }
-            let e = self.relight_ext.marks.entry((cx - 1 + (i % 3) as i32, cz - 1 + (i / 3) as i32)).or_insert((0, t));
-            e.0 |= m;
-            e.1 = t;
+            let (oob, inb, lazy) = match kind {
+                0 => (m, 0, 0),
+                1 => (0, m, 0),
+                _ => (0, 0, m),
+            };
+            self.light_mark_add(cx - 1 + (i % 3) as i32, cz - 1 + (i / 3) as i32, oob, inb, lazy);
         }
     }
 
@@ -245,7 +283,7 @@ impl World {
                 e.run(BLOCK);
             }
         });
-        self.light_mark_changed(cx, cz, changed, true);
+        self.light_mark_changed(cx, cz, changed, true, 0);
         // the centre: the sections whose light is not what they held before
         let c = self.chunks.get(&(cx, cz)).expect("loaded");
         let mut mask = 0u16;
@@ -260,17 +298,13 @@ impl World {
             }
         }
         if mask != 0 {
-            let t = self.time;
-            let e = self.relight_ext.marks.entry((cx, cz)).or_insert((0, t));
-            e.0 |= mask;
-            e.1 = t;
+            self.light_mark_add(cx, cz, mask, 0, 0);
         }
     }
 
     /// The block at (x, y, z) changed (`checkLight` after `setBlock`, while the option is on): the column changes the height map
-    /// recorded and the cell's two layers are relit, if its chunk is lit. The changed sections are marked for the clients (they get the
-    /// block change and relight it with vanilla's engine, which bails out near their view's edge and on big changes; SRL2-3 is to
-    /// leave out the runs a vanilla client works out the same).
+    /// recorded and the cell's two layers are relit, if its chunk is lit. The changed sections are marked in band (no height moved) or
+    /// lazy (see the module doc).
     pub(crate) fn light_block_changed(&mut self, x: i32, y: i32, z: i32) {
         let columns = std::mem::take(&mut self.relight_ext.columns);
         if !in_world(x, z) || !(0..256).contains(&y) || !self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| c.light_lit) {
@@ -298,7 +332,8 @@ impl World {
             e.seed_cell(BLOCK, lx, y, lz);
             e.run(BLOCK);
         });
-        self.light_mark_changed(cx, cz, changed, false);
+        let moved = columns.iter().any(|&(px, pz, _)| (px >> 4, pz >> 4) == (cx, cz));
+        self.light_mark_changed(cx, cz, changed, false, if moved { 2 } else { 1 });
     }
 
     /// The height of the column (x, z) of a lit chunk changed from `old` (vanilla's height-map code ran; while the option is on).
