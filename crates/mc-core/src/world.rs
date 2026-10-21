@@ -28,6 +28,7 @@ mod village_blocks;
 mod villagers;
 mod trade;
 mod tick;
+mod relight_ext;
 mod siege;
 mod golems;
 mod zombies;
@@ -557,6 +558,8 @@ pub struct World {
     /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
     /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
     pub server_relight: bool,
+    /// The corrector's suspect queue (`server-relight`); empty and untouched while the option is off.
+    pub(crate) relight_ext: relight_ext::RelightExt,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
@@ -919,6 +922,7 @@ impl World {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
             server_relight: false,
+            relight_ext: Default::default(),
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,
@@ -1464,6 +1468,9 @@ impl World {
         };
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
+        if self.server_relight {
+            self.relight_suspect(cx, cz);
+        }
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is
         // generated in the middle of a sapling's (notifying) tree
@@ -1513,6 +1520,9 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        if self.server_relight {
+            self.relight_suspect(cx, cz);
+        }
         // AnvilChunkStorage.loadChunk: the saved entities are made (in list order) and put into the chunk's lists; then
         // WorldChunk.load() hands them to the world
         let mut loaded = Vec::new();
@@ -1619,6 +1629,12 @@ impl World {
             }
             if let Some(s) = self.source.as_mut() {
                 s.populating -= 1;
+            }
+            if self.server_relight {
+                // (the population writes at +8: the 2 x 2 chunks cx..cx+1, cz..cz+1)
+                for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    self.relight_suspect(cx + dx, cz + dz);
+                }
             }
         }
     }
@@ -2158,6 +2174,8 @@ impl World {
             for y in min_y..max_y {
                 self.update_light(LightType::Sky, x, y, z);
             }
+        } else if max_y > min_y && self.server_relight {
+            self.relight_suspect_cell(x, z);
         }
     }
 
@@ -2276,6 +2294,9 @@ impl World {
     /// queue-capacity checks exactly as in the original.
     pub fn update_light(&mut self, t: LightType, x: i32, y: i32, z: i32) {
         if !self.is_area_loaded(x, y, z, 17) {
+            if self.server_relight {
+                self.relight_suspect_cell(x, z);
+            }
             return;
         }
         let mut head = 0usize;
@@ -2310,8 +2331,14 @@ impl World {
                                 if nl == level - op && tail < self.queue.len() {
                                     self.queue[tail] = (nx - x + 32) | (ny - y + 32) << 6 | (nz - z + 32) << 12 | (level - op) << 18;
                                     tail += 1;
+                                } else if nl == level - op && self.server_relight {
+                                    // (the queue is full: the light beyond is left as it was)
+                                    self.relight_suspect_cell(x, z);
                                 }
                             }
+                        } else if self.server_relight {
+                            // (the Manhattan cut-off: the light beyond it is left as it was)
+                            self.relight_suspect_cell(x, z);
                         }
                     }
                 }
@@ -2357,6 +2384,9 @@ impl World {
                             self.queue[tail] = enc(ex, ey, ez + 1);
                             tail += 1;
                         }
+                    } else if self.server_relight {
+                        // (the cut-off or the full queue: what is beyond is not raised)
+                        self.relight_suspect_cell(x, z);
                     }
                 }
             }

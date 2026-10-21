@@ -136,6 +136,10 @@ impl World {
         }
         self.do_scheduled_ticks(false);
         self.tick_chunks();
+        if self.server_relight {
+            // the extension `server-relight`: the corrector, before the chunk map sends the tick's changes
+            self.server_relight_drain();
+        }
         // ServerWorld.tick: the chunk map (block changes go out to the players)
         self.with_hooks(|h, w| h.chunk_map_tick(w));
         self.villages_tick();
@@ -379,6 +383,9 @@ impl World {
         }
         let (bx, bz) = (cx * 16 + 8, cz * 16 + 8);
         if !self.is_area_loaded_box(bx - 16, -16, bz - 16, bx + 16, 16, bz + 16) {
+            if self.server_relight {
+                self.relight_suspect_cell(bx, bz);
+            }
             return;
         }
         for x in 0..16 {
