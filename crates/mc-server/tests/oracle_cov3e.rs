@@ -4,7 +4,7 @@
 //! is removed) and back; `SavedDataStorage.save()` at four moments (what `save-all` does for the data files): the dirty maps go to
 //! `data/map_N.dat` (the file's NBT after gunzip) and the id counter to `idcounts.dat`, compared with the files the port's `save_maps`
 //! writes; then an eye of ender thrown in the chunk that holds the start of the nearest stronghold
-//! (`StructureFeature.findNearestPosition` takes the first piece's centre). Both connections and every entity's state match the
+//! (`StructureFeature.findNearestPosition` takes the first piece's `getCenterPos()`: the portal room's), and once more after the features reread their files (a loaded start has no portal room: its own box). Both connections and every entity's state match the
 //! original's.
 
 mod common;
@@ -19,11 +19,17 @@ fn cov3e_matches_oracle() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temporary world folder");
     let mut saves = 0;
-    stage::run_stage("worldcov3e.golden", 440, "cov3e", |run, t| {
+    let id_counts = dir.join("data").join("idcounts.dat");
+    stage::run_stage_with("worldcov3e.golden", 440, "cov3e", |run| run.server.world.id_counts_file = Some(id_counts.clone()), |run, t| {
         // (the probe records before its tick t + 1: the state after tick t)
         let tick = t + 1;
         // the nearest stronghold, asked where the operator stands (`strong`, `strong2`: ScenarioCov3e at 292 and 331)
-        if tick == 205 || tick == 292 {
+        if tick == 401 {
+            // the features forget their starts and read the files: a reloaded stronghold start has no portal room
+            run.server.world.source.as_mut().expect("the chunk source").unload_structure_data();
+            mc_server::host::load_structures(&mut run.server, &dir);
+        }
+        if tick == 205 || tick == 292 || tick == 402 {
             // every start of the stronghold feature, in the map's order (`sstart`)
             type Start = (i32, i32, bool, (i32, i32, i32));
             let want: Vec<Start> =
@@ -46,7 +52,7 @@ fn cov3e_matches_oracle() {
             }
             assert_eq!(have.iter().map(|h| (h.0, h.1, h.2, h.3)).collect::<Vec<_>>(), want, "tick {t}: the starts of the stronghold feature");
         }
-        for (op, at) in [("strong", 292), ("strong2", 331)] {
+        for (op, at) in [("strong", 292), ("strong2", 331), ("strong3", 404)] {
             if tick == at {
                 let r = run.records.iter().find(|r| r.op == op).cloned().expect("a stronghold record");
                 let p = stage::player_mut(run);
@@ -60,6 +66,7 @@ fn cov3e_matches_oracle() {
         let flags = |r: &mc_golden::Record| -> Vec<(i32, bool)> { (0..(r.tokens.len() - 1) / 2).map(|k| (r.v(1 + 2 * k).i(), r.v(2 + 2 * k).z())).collect() };
         let have: Vec<(i32, bool)> = run.server.world.maps.iter().map(|(id, m)| (*id, m.dirty)).collect();
         assert_eq!(have, flags(&dirty), "tick {t}: the maps and their dirty flags before the save");
+        mc_server::host::save_structures(&mut run.server, &dir);
         mc_server::host::save_maps(&mut run.server, &dir);
         let have: Vec<(i32, bool)> = run.server.world.maps.iter().map(|(id, m)| (*id, m.dirty)).collect();
         assert_eq!(have, flags(&dirty2), "tick {t}: the maps' dirty flags after the save");

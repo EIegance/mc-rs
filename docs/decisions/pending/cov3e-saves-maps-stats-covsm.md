@@ -27,13 +27,9 @@
 **Unreachable (left uncovered).** `PlayerStats.tickUnsent` (`stats.rs`): its only caller `StatsSyncer.tick` reads the field `unsentStats`, which
 nothing in the game ever assigns (always null). The port loads the unsent file in the constructor, as vanilla does.
 
-**Open (not done).**
-- The original writes `data/Mineshaft.dat`, `Stronghold.dat`, `Temple.dat`, `Village.dat` (`SavedFeatureData`: every start as created, saved
-  by `StructureFeature.saveStructure` at creation and after population) and reads them back (`loadSavedData`); the port keeps starts in
-  memory only and regenerates them. The `dnames` records of `worldcov3e.golden` show the files. The desert pyramid's `hasPlacedChest*`
-  lines of `TemplePiece::to_nbt` are covered by `structtemple`, but no game path writes them yet.
-- `SavedDataStorage.getNextCount` writes `idcounts.dat` at once when a map id is handed out; the port writes it with the maps at the next
-  save (`host::save_maps`). The files agree at every save; only a crash between the two differs.
+**After STRUCTDAT.** Main's structure saved data and idcounts-at-handout are merged; the test now writes `save_structures` with the maps, and at tick 401
+the features forget their starts and reread the files (as ScenarioStructdat does) before a third eye of ender: a reloaded stronghold start has no
+portal room (`portal_center` None, built by `StrongholdPiece::from_nbt`), so its own box centre is used; `strong3` / `sstart` at 402 identical.
 
 **Alternatives.** Covering `find_nearest_position` with a unit test of the new accessor only (no probe): rejected, the divergence needed the
 original's answer. A larger stats table with random texts: the 211 hand-made cases already hit every branch of the reader.

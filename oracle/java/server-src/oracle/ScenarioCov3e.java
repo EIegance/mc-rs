@@ -87,6 +87,26 @@ final class ScenarioCov3e extends CmdBase {
         c.lines.add(sb.toString());
     }
 
+    static final String[] NAMES = {"Mineshaft", "Village", "Stronghold", "Temple"};
+    static final String[] FIELDS = {"mineshaft", "village", "stronghold", "temple"};
+
+    /** The features forget their starts and saved data (as ScenarioStructdat does); the next use reads the files: a reloaded stronghold start has no portal room. */
+    @SuppressWarnings("unchecked")
+    void reloadFeatures(Ctx c) throws Exception {
+        Object gen = Names.field(net.minecraft.server.world.chunk.ServerChunkCache.class, "generator").get(c.world.getChunkSource());
+        java.util.Map<String, Object> byId = (java.util.Map<String, Object>) Names.field(net.minecraft.world.storage.SavedDataStorage.class, "savedDataById").get(c.world.savedDataStorage);
+        java.util.List<Object> all = (java.util.List<Object>) Names.field(net.minecraft.world.storage.SavedDataStorage.class, "savedData").get(c.world.savedDataStorage);
+        net.minecraft.world.gen.structure.StructureFeature[] f = new net.minecraft.world.gen.structure.StructureFeature[4];
+        for (int k = 0; k < 4; k++) {
+            f[k] = (net.minecraft.world.gen.structure.StructureFeature) Names.field(gen.getClass(), FIELDS[k]).get(gen);
+            Object d = Names.field(net.minecraft.world.gen.structure.StructureFeature.class, "savedData").get(f[k]);
+            if (d != null) all.remove(byId.remove(NAMES[k]));
+            Names.field(net.minecraft.world.gen.structure.StructureFeature.class, "savedData").set(f[k], null);
+            ((java.util.Map<Long, net.minecraft.world.gen.structure.StructureStart>) Names.field(net.minecraft.world.gen.structure.StructureFeature.class, "structures").get(f[k])).clear();
+        }
+        for (int k = 0; k < 4; k++) f[k].isInside(0, 0, 0);
+    }
+
     void confirm(Ctx c) throws Exception {
         PlayerProbe.queue(c.conn, c.lines, c.i, new net.minecraft.network.packet.PlayerMovePacket.PositionAndAngles(c.p.x, c.p.y, c.p.y + 1.62, c.p.z, c.p.yaw, c.p.pitch, true));
     }
@@ -148,7 +168,13 @@ final class ScenarioCov3e extends CmdBase {
             sx = p.x;
             sz = p.z;
         }
-        if (i == 205 || i == 292) {
+        if (i == 401) reloadFeatures(c);
+        if (i == 404) {
+            BlockPos p = c.world.findNearestStructure("Stronghold", (int) c.p.x, (int) c.p.y, (int) c.p.z);
+            c.lines.add("strong3 i:" + p.x + " i:" + p.y + " i:" + p.z);
+        }
+        if (i == 405) PotionUtil.use(c, 381, 4, 0);
+        if (i == 205 || i == 292 || i == 402) {
             // every start of the stronghold feature, in the map's order, with the centre of its first piece
             Object gen = Names.field(net.minecraft.server.world.chunk.ServerChunkCache.class, "generator").get(c.world.getChunkSource());
             Object sh = Names.field(gen.getClass(), "stronghold").get(gen);
