@@ -60,6 +60,7 @@ def run_port(fps, build, steps=None, work=None):
     steps = steps or STEPS
     if build:
         sys.path.insert(0, str(ROOT / "tools" / "scripts"))
+        import bgproc  # noqa: E402
         import testpar
         env = testpar.cargo_env()
         subprocess.run([testpar.cargo_exe(env), "build", "--release", "-p", "client"], cwd=ROOT, env=env, check=True)
@@ -75,7 +76,7 @@ def run_port(fps, build, steps=None, work=None):
     cmd = [str(EXE), "--jar", str(JAR), "--gameDir", str(game), "--username", "Cam", "--no-tips", "--do", "@" + str(script), "--open", "new:7:cheats"]
     env = dict(os.environ, MC_NO_FOCUS="1", MC_TRACE_CAM="1", MC_SCRIPT_DEAD_OK="1", MC_BG_FPS=str(fps))
     with open(log, "w") as f:
-        p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
+        p = bgproc.popen_background(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
         try:
             p.wait(timeout=240)
         except subprocess.TimeoutExpired:

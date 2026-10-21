@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
+import bgproc  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools" / "screens"))
 import screens  # noqa: E402
 import useon_cases as uc  # noqa: E402
@@ -244,7 +245,7 @@ def run_port(name, tag=""):
     watch = ";".join(f"{a}:{b}:{d}" for a, b, d in watch_cells(name))
     env = dict(os.environ, MC_NO_FOCUS="1", MC_TRACE_P86="1", MC_SCRIPT_DEAD_OK="1", MC_BG_FPS="60", MC_TRACE_P86_WATCH=watch)
     with open(log, "w") as fh:
-        p = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
+        p = bgproc.popen_background(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
         try:
             p.wait(timeout=300)
         except subprocess.TimeoutExpired:
