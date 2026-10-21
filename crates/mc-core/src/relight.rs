@@ -410,6 +410,12 @@ impl Dense {
         self.update_height(x, z);
     }
 
+    /// Overrides a column's height (the stored height map of a world, which can differ from the blocks').
+    pub fn set_height(&mut self, x: i32, z: i32, h: i32) {
+        let c = self.col(x, z);
+        self.heights[c] = h;
+    }
+
     /// The block (-1 when unloaded).
     pub fn block(&self, x: i32, y: i32, z: i32) -> i32 {
         self.at(x, y, z).map_or(-1, |i| self.ids[i] as i32)
