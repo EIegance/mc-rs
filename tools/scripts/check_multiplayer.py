@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
+import bgproc  # noqa: E402
 import testpar  # noqa: E402
 
 LINE = "hello from the rust client"
@@ -44,8 +45,8 @@ class Proc:
     def __init__(self, cmd, log: Path, cwd=None, stdin=False, env=None):
         self.log = log.open("w", encoding="utf-8", errors="replace")
         self.lines = []
-        self.p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if stdin else None, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+        self.p = bgproc.popen_background(cmd, cwd=cwd, stdin=subprocess.PIPE if stdin else None, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
         self.t = threading.Thread(target=self._read, daemon=True)
         self.t.start()
 
