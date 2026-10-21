@@ -151,6 +151,7 @@ fn main() {
         view_distance: view,
         simulation_distance: simulation,
         monster_spawn_max_light: s.monster_spawn_max_light,
+        server_relight: s.server_relight,
         max_players: max,
         spawn_protection,
         allow_flight,

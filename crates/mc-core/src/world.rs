@@ -554,6 +554,9 @@ pub struct World {
     /// (`MonsterEntity.canSpawnAtLightLevel`, and the swamp slimes), as well as under vanilla's `nextInt(8)` threshold. Every draw of
     /// the vanilla check is still made, so the value 7 (and anything above it) is vanilla.
     pub monster_spawn_max_light: i32,
+    /// The extension `server-relight` (P7-14; not a vanilla property): the server repairs the light vanilla leaves stale and resends it.
+    /// False (the default) is vanilla: no hook runs, nothing is queued, no extra packet is sent.
+    pub server_relight: bool,
     /// `World.spawnMonsters` (the port's default is off: monsters' natural spawning is not ported) and the gamerule
     /// `doMobSpawning`.
     pub spawn_monsters: bool,
@@ -915,6 +918,7 @@ impl World {
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            server_relight: false,
             spawn_monsters: false,
             do_mob_spawning: true,
             mob_griefing: true,

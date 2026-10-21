@@ -235,6 +235,7 @@ fn host_config(dir: &Path) -> HostConfig {
         view_distance: 3,
         simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
         monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+        server_relight: false,
         max_players: 8,
         spawn_protection: 16,
         allow_flight: true,

@@ -1304,6 +1304,15 @@ impl Server {
         n
     }
 
+    /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.
+    /// False is vanilla. Call after the dimensions exist.
+    pub fn set_server_relight(&mut self, on: bool) {
+        self.world.server_relight = on;
+        for o in self.net().others.iter_mut() {
+            o.world.server_relight = on;
+        }
+    }
+
     /// The extension `simulation-distance` (D1): sets [`World::simulation_distance`] on the overworld, the Nether and the End, clamped
     /// to [`mc_core::world::SIMULATION_DISTANCE_RANGE`]; returns the value used. Call after the dimensions exist. 7 is vanilla.
     pub fn set_simulation_distance(&mut self, n: i32) -> i32 {
