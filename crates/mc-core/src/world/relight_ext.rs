@@ -28,6 +28,9 @@
 //!   it never runs `lightGaps`). The chunk map's resend pass sends the out-of-band sections, the in-band ones only to a client whose
 //!   `updateLight` may have bailed out (the chunk is near the edge of its view), and the lazy ones once the chunk has been quiet
 //!   for longer.
+//! - **What is worth a packet** (SRL2-4): every mark counts the cells its writes changed; the chunk map drops sections under
+//!   `LIGHT_MIN_CELLS` and holds back those no receiver is within `LIGHT_NEAR_BLOCKS` of (until one comes near, or for
+//!   `LIGHT_FAR_QUIET` ticks). A chunk unloaded meanwhile loses the mark and gets a full chunk with the right light when it returns.
 //!
 //! Deterministic: FIFO queues, queues of chunks in insertion order, no threads, no time budgets. The engine draws no Random and
 //! changes nothing but light (and the sections it creates to hold it).

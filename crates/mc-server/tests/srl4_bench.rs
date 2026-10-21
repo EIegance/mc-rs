@@ -162,8 +162,8 @@ fn edit(on: bool, dir: &std::path::Path) -> Stats {
     st.engine_ms = (server.world.server_relight_engine_nanos() - n0) as f64 / 1e6 / st.ms.len() as f64;
     st.pending = server.world.server_relight_pending();
     st.resend = server.net().light_resend_stats;
-    for k in 0..4 {
-        st.resend[k] -= base[k];
+    for (r, b) in st.resend.iter_mut().zip(base) {
+        *r -= b;
     }
     st.log_summary = summarize(server.net().light_resend_log.as_deref().unwrap_or(&[]));
     st
