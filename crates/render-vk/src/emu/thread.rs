@@ -29,6 +29,18 @@ use super::Inner;
 
 /// Words (8 bytes) in a block: 2 KiB words = 16 KiB, a few hundred commands. Smaller blocks start the worker sooner; each costs one lock.
 const BLOCK_WORDS: usize = 2048;
+
+/// The words of a block (`MC_EMU_THREAD_BLOCK`, a bench knob; default [`BLOCK_WORDS`]).
+fn block_words() -> usize {
+    static W: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *W.get_or_init(|| std::env::var("MC_EMU_THREAD_BLOCK").ok().and_then(|v| v.trim().parse().ok()).filter(|w| *w >= 64).unwrap_or(BLOCK_WORDS))
+}
+
+/// How long the worker spins for the next block before it sleeps (`MC_EMU_THREAD_SPIN_US`, a bench knob; default 50 us).
+fn worker_spin() -> Duration {
+    static S: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *S.get_or_init(|| Duration::from_micros(std::env::var("MC_EMU_THREAD_SPIN_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(50)))
+}
 /// Runs the entry whose closure is at the pointer and gives the entry's length in words (with the thunk's).
 type Thunk = unsafe fn(*mut u8, &mut Inner) -> usize;
 
@@ -39,7 +51,7 @@ struct Block {
 
 impl Block {
     fn new(words: usize) -> Block {
-        Block { words: vec![MaybeUninit::uninit(); words.max(BLOCK_WORDS)].into_boxed_slice(), used: 0 }
+        Block { words: vec![MaybeUninit::uninit(); words.max(block_words())].into_boxed_slice(), used: 0 }
     }
 
     fn free(&self) -> usize {
@@ -248,7 +260,7 @@ impl Threaded {
     }
 
     fn fresh(&self, words: usize) -> Block {
-        if words <= BLOCK_WORDS {
+        if words <= block_words() {
             if let Some(b) = self.shared.free.lock().unwrap_or_else(|e| e.into_inner()).pop() {
                 return b;
             }
@@ -339,7 +351,8 @@ fn worker(s: &Shared, inner: &Mutex<Inner>) {
     loop {
         // a short spin first: within a frame the next block comes soon
         let t0 = Instant::now();
-        while s.submitted.load(Ordering::Relaxed) == taken && t0.elapsed() < Duration::from_micros(50) {
+        let spin = worker_spin();
+        while s.submitted.load(Ordering::Relaxed) == taken && t0.elapsed() < spin {
             std::hint::spin_loop();
         }
         let mut block = {
@@ -372,7 +385,7 @@ fn worker(s: &Shared, inner: &Mutex<Inner>) {
             }
         }
         s.busy_ns.fetch_add(t1.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        if block.words.len() == BLOCK_WORDS {
+        if block.words.len() == block_words() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).push(block);
         }
         s.done.fetch_add(1, Ordering::Release);
@@ -394,9 +407,9 @@ mod tests {
         for k in 0..20_000u64 {
             let s = Arc::clone(&seen);
             if k % 1000 == 7 {
-                let big: Vec<u8> = (0..(super::BLOCK_WORDS * 8 + 13)).map(|i| (i * 7 + k as usize) as u8).collect();
+                let big: Vec<u8> = (0..(super::block_words() * 8 + 13)).map(|i| (i * 7 + k as usize) as u8).collect();
                 e.post_with(|| 0, &big, move |_, p| {
-                    assert_eq!(p.len(), super::BLOCK_WORDS * 8 + 13);
+                    assert_eq!(p.len(), super::block_words() * 8 + 13);
                     assert!(p.iter().enumerate().all(|(i, b)| *b == (i * 7 + k as usize) as u8));
                     s.lock().unwrap().push(k);
                 });

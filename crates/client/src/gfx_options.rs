@@ -866,7 +866,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -875,7 +875,6 @@ pub fn file_order() -> Vec<String> {
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
-    v.push("emu_thread".to_string());
     v
 }
 
@@ -937,6 +936,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     }
     .into()));
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
+    v.push(("emu_thread".into(), onoff(o.emu_thread)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -964,7 +964,6 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("fog_curve".into(), o.fog.curve.to_string()));
     v.push(("mipmap_levels".into(), crate::mip_options::levels_text(o.mip.levels)));
     v.push(("anisotropic".into(), crate::mip_options::anisotropic_text(o.mip.anisotropic)));
-    v.push(("emu_thread".into(), onoff(o.emu_thread)));
     v
 }
 
