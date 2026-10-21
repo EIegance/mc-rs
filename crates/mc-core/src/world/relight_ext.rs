@@ -36,6 +36,9 @@ pub(crate) struct RelightExt {
     /// Scans and re-seeds done so far (statistics for the tests).
     scans: u64,
     reseeds: u64,
+    /// SRL-3: per chunk the sections whose light was written since the clients last got it (bit = section) and the world time of the
+    /// last write. Written by every light write while the option is on; the chunk map's resend pass reads and clears it.
+    marks: crate::pos_hash::ChunkMap<(u16, i64)>,
 }
 
 /// The light a chunk window gives to [`relight::find`]: read-only (the scan never writes).
@@ -131,14 +134,28 @@ impl LightGrid for WorldGrid<'_> {
         let has_sky = self.w.has_sky_light;
         let Some(c) = self.w.chunks.get_mut(&(x >> 4, z >> 4)) else { return };
         match c.sections[(y >> 4) as usize].as_mut() {
-            Some(s) => match kind {
-                Kind::Sky => {
-                    if has_sky {
-                        s.set_sky_light(x & 15, y & 15, z & 15, v);
+            Some(s) => {
+                let (lx, ly, lz) = (x & 15, y & 15, z & 15);
+                let changed = match kind {
+                    Kind::Sky => {
+                        if has_sky {
+                            let old = s.get_sky_light(lx, ly, lz);
+                            s.set_sky_light(lx, ly, lz, v);
+                            old != v
+                        } else {
+                            false
+                        }
                     }
+                    Kind::Block => {
+                        let old = s.get_block_light(lx, ly, lz);
+                        s.set_block_light(lx, ly, lz, v);
+                        old != v
+                    }
+                };
+                if changed {
+                    self.w.light_mark(x >> 4, z >> 4, y >> 4);
                 }
-                Kind::Block => s.set_block_light(x & 15, y & 15, z & 15, v),
-            },
+            }
             None => {
                 // (a missing section reads its default: writing that is nothing; anything else is vanilla's `setLight`, which
                 // creates the section and re-runs `populateHeightMap`)
@@ -168,6 +185,68 @@ impl LightGrid for WorldGrid<'_> {
 }
 
 impl World {
+    /// SRL-3: the light of section `sy` of the chunk changed (only called while `server_relight` is on).
+    #[inline]
+    pub fn light_mark(&mut self, cx: i32, cz: i32, sy: i32) {
+        let t = self.time;
+        let e = self.relight_ext.marks.entry((cx, cz)).or_insert((0, t));
+        e.0 |= 1 << (sy & 15);
+        e.1 = t;
+    }
+
+    /// SRL-3: the sections `lo..=hi` (indices, clamped to 0..=15) changed.
+    pub(crate) fn light_mark_range(&mut self, cx: i32, cz: i32, lo: i32, hi: i32) {
+        for sy in lo.max(0)..=hi.min(15) {
+            self.light_mark(cx, cz, sy);
+        }
+    }
+
+    /// SRL-3: every existing section of the chunk changed (a `populateHeightMap`, which rewrites the sky light of the column).
+    pub(crate) fn light_mark_chunk(&mut self, cx: i32, cz: i32) {
+        let mask = self.chunks.get(&(cx, cz)).map_or(0u16, |c| {
+            (0..16).filter(|&i| c.sections[i].is_some()).fold(0u16, |m, i| m | 1 << i)
+        });
+        if mask != 0 {
+            let t = self.time;
+            let e = self.relight_ext.marks.entry((cx, cz)).or_insert((0, t));
+            e.0 |= mask;
+            e.1 = t;
+        }
+    }
+
+    /// SRL-3: (sections with changed light, world time of the last change) of the chunk, if any.
+    pub fn light_marks(&self, cx: i32, cz: i32) -> Option<(i32, i64)> {
+        self.relight_ext.marks.get(&(cx, cz)).map(|&(m, t)| (m as i32, t))
+    }
+
+    /// SRL-3: whether any chunk has changed light waiting to be sent.
+    pub fn light_marks_any(&self) -> bool {
+        !self.relight_ext.marks.is_empty()
+    }
+
+    /// SRL-3: the clients have the light of these sections (bits) now.
+    pub fn light_marks_clear(&mut self, cx: i32, cz: i32, sections: i32) {
+        if let Some(e) = self.relight_ext.marks.get_mut(&(cx, cz)) {
+            e.0 &= !(sections as u16);
+            if e.0 == 0 {
+                self.relight_ext.marks.remove(&(cx, cz));
+            }
+        }
+    }
+
+    /// [`World::light_marks_drop`] (tests).
+    #[doc(hidden)]
+    pub fn light_marks_drop_for_tests(&mut self, cx: i32, cz: i32) {
+        self.light_marks_drop(cx, cz);
+    }
+
+    /// SRL-3: the chunk is gone.
+    pub(crate) fn light_marks_drop(&mut self, cx: i32, cz: i32) {
+        if !self.relight_ext.marks.is_empty() {
+            self.relight_ext.marks.remove(&(cx, cz));
+        }
+    }
+
     /// The chunk (cx, cz) may hold stale light: queue it for the corrector. Only called while `server_relight` is on.
     pub(crate) fn relight_suspect(&mut self, cx: i32, cz: i32) {
         if self.chunks.contains_key(&(cx, cz)) && self.relight_ext.queued.insert((cx, cz)) {
@@ -182,6 +261,16 @@ impl World {
             for cx in (x - 16) >> 4..=(x + 16) >> 4 {
                 self.relight_suspect(cx, cz);
             }
+        }
+    }
+
+    /// Switching the option on: the chunks already loaded (the spawn area, chunks read from disk) were generated and loaded while the
+    /// hooks were off; they are queued now, in position order.
+    pub fn server_relight_queue_loaded(&mut self) {
+        let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
+        keys.sort_unstable();
+        for (cx, cz) in keys {
+            self.relight_suspect(cx, cz);
         }
     }
 
