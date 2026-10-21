@@ -24,6 +24,25 @@ live in the file it names; write a full brief from `.claude/skills/slice/brief.m
 | R50 | B2 part 1: edge-case soaks vs the original (chunk borders, 4 players, mob crowd, saves) | L | Sonnet | running |
 | R0 | landed 2a4e19b; R12 (end crystals + oracle.py capture fix) landed e3e7f6f; R13 (squid despawn) landed 20bef72; 2026-10-16 day: P18b/c/d, M1, M3, M4, B1, E1, EN, P6 (crystal), P7, P9, P10, P25, S1, playtest-2 re-check all landed by 1d71b8da; R14 (slice 1.3) + R15 (jitter) landed f30c45b; R11 (golden overlays + disk guard) landed ed17740; Oracle VM enbt recapture (253 suites, all deterministic, incl. worldsoak) done 08:08; P22 + P23 + 1.5 LAN + 1.6 single-player default landed 32b6d2b; P14-P16 soaks landed e99af51; D2 overlay promote fix landed 936f233; 1.3b (pvp scenario, crit particles, dragon water, create world) landed 7ae32e6 (2026-10-16 04:40 UTC): enbt merge + R1-R10 + two fixers (863b12f, d3cb664) + flaky bobber test; verify OK, screens 155/155, pushed. worldsoak / worldnaturaljockey goldens are one variant each (known non-determinism). |
 
+## PLAYTEST 7 (user, 2026-10-21, server playtest notes; screenshots .gib/playtest7/7-9.webp) — next client/server fixes
+Rule: compare each against the original client/server with an oracle probe or scene; vanilla glitches stay (never hand-coded).
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| P7-1 | CRASH: joining a server right after the game starts crashes the client | S-M | Sonnet | todo (top) |
+| P7-2 | Own player hitbox vs a block placed on its edge: input freezes / "panics" (vanilla fine); recheck pillaring prediction | M | Sonnet | todo (top) |
+| P7-3 | Mining underwater: block flashes, reappears, then breaks and drops; sometimes never breaks (dig speed / prediction under water) | S-M | Sonnet | todo |
+| P7-4 | Block-break progress overlay: slightly delayed (vanilla instant, client side) and other players' break progress not shown (packet 55) | S-M | Sonnet | todo |
+| P7-5 | Sounds: placing a block plays twice; no mining (hit) sounds while digging; own tool-break sound missing (others' sometimes heard); creeper fuse sound sometimes missing | M | Sonnet | todo |
+| P7-6 | Spawner: no mob inside and no flame particles (TileEntityMobSpawnerRenderer + client spawner tick) | S-M | Sonnet | todo |
+| P7-7 | Delayed camera-shake hurt effect when health regenerates after damage (health packet handling: only a decrease shakes) | S | Haiku | todo |
+| P7-8 | Can't type in chat while in bed (GuiSleepMP is a chat screen) | S | Haiku | todo |
+| P7-9 | Sleeping: own name tag drawn under the ground; XP bar black for a moment after leaving the bed | S | Haiku | todo |
+| P7-10 | Third person front view: name tags don't face the camera (render manager view yaw/pitch in that mode) | S | Haiku | todo |
+| P7-11 | Can punch while eating (vanilla: item in use blocks attacking) | S | Haiku | todo |
+| P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | todo |
+| P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | todo |
+| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | todo |
+
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
