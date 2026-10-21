@@ -21,6 +21,10 @@ impl GuiSink for NativeGuiSink {
     fn glyph(&self, page: render_gl::Texture, v: &[[f32; 5]; 4]) {
         self.emu.gui_glyph(page.0, v, render_gl::emu_tag::get() as usize);
     }
+
+    fn quad(&self, v: &[[f32; 5]; 4]) {
+        self.emu.gui_quad(v, render_gl::emu_tag::get() as usize);
+    }
 }
 
 /// `TessBuffer::draw` through the emulator in one call.

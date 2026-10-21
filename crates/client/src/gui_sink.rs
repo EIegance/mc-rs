@@ -15,6 +15,10 @@ pub trait GuiSink: Send + Sync {
     /// One glyph: its page `page` bound, then four vertices `[x, y, z, u, v]` in the order of the strip (top left, bottom left, top right,
     /// bottom right), drawn under the current GL state as a triangle strip.
     fn glyph(&self, page: Texture, v: &[[f32; 5]; 4]);
+
+    /// One textured quad of the bound texture (N3: an item's sprite in a slot, the enchantment glint): four vertices `[x, y, z, u, v]`, drawn
+    /// under the current GL state as `glBegin(GL_QUADS)` with a `glTexCoord2f` and a `glVertex3f` each.
+    fn quad(&self, v: &[[f32; 5]; 4]);
 }
 
 /// Today's path: the immediate-mode calls.
@@ -25,6 +29,17 @@ impl GuiSink for GlGuiSink {
         page.bind();
         unsafe {
             gl::Begin(gl::TRIANGLE_STRIP);
+            for p in v {
+                gl::TexCoord2f(p[3], p[4]);
+                gl::Vertex3f(p[0], p[1], p[2]);
+            }
+            gl::End();
+        }
+    }
+
+    fn quad(&self, v: &[[f32; 5]; 4]) {
+        unsafe {
+            gl::Begin(gl::QUADS);
             for p in v {
                 gl::TexCoord2f(p[3], p[4]);
                 gl::Vertex3f(p[0], p[1], p[2]);

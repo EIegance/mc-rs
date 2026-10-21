@@ -540,6 +540,8 @@ pub struct GraphicsSettings {
     pub gui_path: DrawPath,
     /// `sky_path` (N5, Vulkan renderer): the sky's display lists as a few merged draws, or one draw per tile through the emulator.
     pub sky_path: DrawPath,
+    /// `item_path` (N3, Vulkan renderer): the extruded item sprites as cached meshes drawn as instances, or the tesselator batches through the emulator.
+    pub item_path: DrawPath,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -800,7 +802,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 16] = [
+pub const GRAPHICS_KEYS: [&str; 17] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -817,6 +819,7 @@ pub const GRAPHICS_KEYS: [&str; 16] = [
     "entity_path",
     "gui_path",
     "sky_path",
+    "item_path",
 ];
 
 /// The Vulkan renderer's render distance in chunks (`render_distance`, VK-RD): the accepted range (the client's `gfx_options::RENDER_DISTANCE_RANGE`)
@@ -877,6 +880,7 @@ impl Default for GraphicsSettings {
             entity_path: DrawPath::default(),
             gui_path: DrawPath::default(),
             sky_path: DrawPath::default(),
+            item_path: DrawPath::default(),
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
@@ -914,6 +918,7 @@ impl GraphicsSettings {
         v.push(("entity_path", self.entity_path.key().to_string()));
         v.push(("gui_path", self.gui_path.key().to_string()));
         v.push(("sky_path", self.sky_path.key().to_string()));
+        v.push(("item_path", self.item_path.key().to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
@@ -976,7 +981,7 @@ impl GraphicsSettings {
         if let Some(i) = choice("vk_tier", &["auto", "baseline", "modern"]) {
             g.vk_tier = [VkTier::Auto, VkTier::Baseline, VkTier::Modern][i];
         }
-        for (key, slot) in [("terrain_path", &mut g.terrain_path), ("particle_path", &mut g.particle_path), ("entity_path", &mut g.entity_path), ("gui_path", &mut g.gui_path), ("sky_path", &mut g.sky_path)] {
+        for (key, slot) in [("terrain_path", &mut g.terrain_path), ("particle_path", &mut g.particle_path), ("entity_path", &mut g.entity_path), ("gui_path", &mut g.gui_path), ("sky_path", &mut g.sky_path), ("item_path", &mut g.item_path)] {
             if let Some(i) = choice(key, &["native", "emulated"]) {
                 *slot = [DrawPath::Native, DrawPath::Emulated][i];
             }
@@ -1527,7 +1532,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

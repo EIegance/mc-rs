@@ -58,6 +58,34 @@ impl Inner {
         self.c_end();
     }
 
+    /// One textured quad, as the immediate-mode calls `glBegin(GL_QUADS)`, per vertex `glTexCoord2f(v[3], v[4])` and `glVertex3f(v[0], v[1], v[2])`,
+    /// `glEnd` (N3: the sprite of an item in a slot, the glint over it): the texture is whatever is bound, so the draw joins the batch like a
+    /// glyph does and leaves the last texture coordinate as the calls do.
+    pub fn gui_quad(&mut self, v: &[[f32; 5]; 4]) {
+        if self.comp.is_none() && !self.imm.active && self.frame.is_some() && self.glyph_joins() {
+            let mut q = [[0u8; VERTEX_STRIDE]; 4];
+            for (o, p) in q.iter_mut().zip(v) {
+                self.st.texcoord[0] = [p[3], p[4]];
+                *o = immediate_vertex([p[0], p[1], p[2]], &self.st);
+            }
+            let flat = q.as_flattened();
+            expand_into(Prim::Quads, flat, 4, &mut self.merge.verts);
+            let t = self.prof.totals_mut();
+            t.merge_joined += 1;
+            t.merge_glyphs += 1;
+            if self.merge.verts.len() >= MAX_BATCH * VERTEX_STRIDE {
+                self.flush_merge();
+            }
+            return;
+        }
+        self.c_begin(g::QUADS);
+        for p in v {
+            self.c_tex_coord2f(p[3], p[4]);
+            self.c_vertex(p[0], p[1], p[2]);
+        }
+        self.c_end();
+    }
+
     /// The batch in progress would take a glyph drawn now without looking at the state: only pure commands came since its last draw, and the
     /// matrix, colour and unit-1 coordinate the glyph's draw would use are the batch's.
     fn glyph_joins(&self) -> bool {
@@ -125,6 +153,11 @@ impl Emu {
     pub fn gui_glyph(&self, page: u32, v: &[[f32; 5]; 4], tag: usize) {
         // (pure but for the texture: the epoch stays as it was when the page is the bound one)
         self.run_pure(|| tag, |i| i.gui_glyph(page, v));
+    }
+
+    /// [`Inner::gui_quad`] under the lock: one call instead of ten.
+    pub fn gui_quad(&self, v: &[[f32; 5]; 4], tag: usize) {
+        self.run_pure(|| tag, |i| i.gui_quad(v));
     }
 
     /// [`Inner::tess_draw`] under the lock: one call instead of about a dozen.
