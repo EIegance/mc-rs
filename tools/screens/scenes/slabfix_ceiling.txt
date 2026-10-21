@@ -1,0 +1,11 @@
+# VK-S (slab_shading_fix): the corner of a ceiling of top half slabs (room x 10..16, z 10..16, one torch); world 'slabs'. Captured by the original (the off picture is its picture), judged with MC_GFX_SLAB_SHADING_FIX=0 / 1
+world=slabs
+seed=1
+x=16.3
+y=5.62
+z=16.3
+yaw=135
+pitch=-22
+time=6000
+weather=clear
+wait=60
