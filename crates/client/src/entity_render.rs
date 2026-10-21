@@ -375,6 +375,9 @@ pub fn begin_unlit() {
         gl::Disable(gl::BLEND);
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
     }
+    if crate::occlusion_audit::leak::enabled() {
+        crate::occlusion_audit::leak::begin();
+    }
 }
 
 pub fn end() {
@@ -548,6 +551,13 @@ pub fn audit_reset() {
 
 /// `EntityRenderDispatcher.render(entity, tickDelta)` for everything but falling blocks.
 pub fn render_entity(ctx: &mut Ctx, e: &Entity, v: &View) {
+    if crate::occlusion_audit::leak::enabled() {
+        let what = match e {
+            Entity::Player(p) => format!("Player{}{}", if CAMERA_ENTITY.with(|c| c.get()) { "(own)" } else { "" }, p.base.id),
+            _ => crate::occlusion::describe(e),
+        };
+        crate::occlusion_audit::leak::entity(what);
+    }
     render_entity_with(ctx, e, v, None);
 }
 
