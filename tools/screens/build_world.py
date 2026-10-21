@@ -696,6 +696,15 @@ def world_chestgrid():
     return w
 
 
+def world_ents_shade():
+    """P7-12: the entities world with a stone roof (y 7, x 10..26, z 4..14) over part of the line-up: the sky light under it falls off from the
+    edges (a shaded entity), the rest of the grass is in full daylight."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    w.fill(10, 7, 4, 26, 7, 14, 1)
+    return w
+
+
 def world_ents_torch():
     """D170 entities under torch light: torches (placed standing on grass) in a row beside the line-up, a stone wall behind."""
     w = World()
@@ -1170,6 +1179,7 @@ WORLDS["packs"] = (world_packs, (16, 4, 4))
 WORLDS["ents_far"] = (world_ents_far, (8, 4, 8))
 WORLDS["occl"] = (world_occl, (20, 4, 3))
 WORLDS["occl_caves"] = (world_occl_caves, (32, 31, 40))
+WORLDS["ents_shade"] = (world_ents_shade, (16, 4, 8))
 WORLDS["tnt_cave"] = (world_tnt_cave, (16, 4, 11))
 WORLDS["slabs"] = (world_slabs, (13, 4, 13))
 WORLDS["diode"] = (world_diode, (16, 4, 4))
