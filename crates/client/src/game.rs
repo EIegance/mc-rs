@@ -1665,6 +1665,15 @@ impl Game {
         let mut breaks = Vec::new();
         if let Some(r) = self.remote.as_mut() {
             breaks.append(&mut r.inter.broken);
+            // the dig's hit sounds (`tickBlockMining`: `soundEngine.play`, no distance check)
+            let hits = std::mem::take(&mut r.inter.hits);
+            if !hits.is_empty() {
+                crate::sound::with(|e| {
+                    for (name, x, y, z, v, p) in hits {
+                        e.play(name, x, y, z, v, p);
+                    }
+                });
+            }
         }
         if breaks.is_empty() {
             return;
