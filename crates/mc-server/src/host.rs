@@ -45,6 +45,8 @@ pub struct HostConfig {
     /// The extension `monster-spawn-max-light` (PT3): the brightness at most which hostile mobs spawn
     /// ([`mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT`], 7, is vanilla); applied to the three dimensions.
     pub monster_spawn_max_light: i32,
+    /// The extension `server-relight` (P7-14, SRL-1): the server relights stale light and resends it. Default false (vanilla); applied to the three dimensions.
+    pub server_relight: bool,
     pub max_players: i32,
     pub spawn_protection: i32,
     pub allow_flight: bool,
@@ -189,6 +191,7 @@ impl Host {
         server.with_end(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM1"))));
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
+        server.set_server_relight(cfg.server_relight);
         server.net().net_mode = true;
         server.track_existing_entities();
         server.net().player_dir = Some(dir.join("players"));
@@ -589,6 +592,7 @@ mod tests {
             view_distance: 4,
             simulation_distance: mc_core::world::VANILLA_SIMULATION_DISTANCE,
             monster_spawn_max_light: mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT,
+            server_relight: false,
             max_players: 7,
             spawn_protection: 5,
             allow_flight: true,

@@ -37,6 +37,20 @@ fn the_light_cap_reaches_the_three_dimensions_and_is_vanilla_by_default() {
 }
 
 #[test]
+fn server_relight_reaches_the_three_dimensions_and_is_off_by_default() {
+    let tmp = Temp::new("relight");
+    for on in [false, true] {
+        let mut host = Host::open(HostConfig { server_relight: on, ..config(&tmp.0, 7) }, |_, _| {}).expect("the world opens");
+        assert_eq!(host.server.world.server_relight, on);
+        assert_eq!(host.server.with_net_in(-1, |_, w| w.server_relight), on, "the Nether");
+        assert_eq!(host.server.with_net_in(1, |_, w| w.server_relight), on, "the End");
+        drop(host);
+        let _ = std::fs::remove_dir_all(tmp.0.join("world"));
+    }
+    assert!(!mc_core::world::World::new(true).server_relight && !HostConfig::integrated(tmp.0.join("w"), "x", 0, 0, tmp.0.clone()).server_relight);
+}
+
+#[test]
 fn setworldspawn_from_the_console_sets_saves_and_tells_the_players() {
     let tmp = Temp::new("spawn");
     let mut host = Host::open(config(&tmp.0, 7), |_, _| {}).expect("the world opens");

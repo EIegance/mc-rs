@@ -99,6 +99,9 @@ pub struct DedicatedSettings {
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
     /// Vanilla is 7 (its `nextInt(8)` threshold); read only when the file has the key, and never written back.
     pub monster_spawn_max_light: i32,
+    /// The extension `server-relight` (P7-14; not a vanilla property): the server relights stale light and resends it to clients. Default
+    /// false (vanilla); read only when the file has the key, and never written back.
+    pub server_relight: bool,
     /// The extension `max-lod-render-distance` (SRV-RD groundwork, not a vanilla property): the farthest distance, in chunks, a future level-of-detail
     /// renderer may be offered to clients, 0..=80. 0 (the default, and when the file lacks the key) = off. Nothing uses it yet.
     pub max_lod_render_distance: i32,
@@ -173,6 +176,7 @@ impl DedicatedSettings {
         let view_distance_requested = p.get_int("view-distance", 10);
         let extended_view_distance = p.contains("extended-view-distance") && p.get_bool("extended-view-distance", false);
         let monster_spawn_max_light = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
+        let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -217,6 +221,7 @@ impl DedicatedSettings {
             view_distance_requested,
             extended_view_distance,
             monster_spawn_max_light,
+            server_relight,
             max_lod_render_distance,
             simulation_distance,
             share_skins,
@@ -269,6 +274,9 @@ impl DedicatedSettings {
         if self.monster_spawn_max_light != mc_core::world::VANILLA_MONSTER_SPAWN_MAX_LIGHT {
             v.push(format!("monster-spawn-max-light={}: an extension: hostile mobs spawn only at a light of at most this (vanilla 1.6.4: at most 7, drawn at random); above 7 it changes nothing", self.monster_spawn_max_light));
         }
+        if self.server_relight {
+            v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
+        }
         if self.extended_view_distance {
             v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
@@ -309,6 +317,21 @@ mod tests {
         let mut p = ServerProperties::from_text(b"").unwrap();
         let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
         assert!(!s.notices().iter().any(|n| n.contains("monster-spawn-max-light")));
+    }
+
+    #[test]
+    fn server_relight_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+            (s.server_relight, s.notices().iter().any(|n| n.starts_with("server-relight=true")), p.store_text(0))
+        };
+        let (v, notice, file) = read(b"");
+        assert!(!v && !notice && !file.contains("server-relight"), "{file}");
+        for (text, want) in [(&b"server-relight=true\n"[..], true), (b"server-relight=false\n", false), (b"server-relight=maybe\n", false)] {
+            let (v, notice, _) = read(text);
+            assert_eq!((v, notice), (want, want), "{text:?}");
+        }
     }
 
     #[test]
