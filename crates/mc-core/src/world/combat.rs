@@ -536,7 +536,12 @@ impl World {
                 let fire_aspect = super::monsters::ench_level(held, 20);
                 // the player is in the map (the world's entity tick): damage a copy of it and put it back
                 let mut p = pl.clone();
+                // (the attacker is `this`: its name for the damage record even when the entity map no longer holds the object - a soak
+                // crashed with "an attacker of that kind is not ported: None" for a mob that left the map during its own tick)
+                let attacker_name = if l.custom_name.is_empty() { super::hazards::mob_name(kind) } else { super::hazards::intern_name(&l.custom_name.to_string()) };
+                self.acting_names.push((e.id, attacker_name));
                 let hit = self.player_take_damage(&mut p, super::mining::PlayerDamage::Mob { id: e.id, x: e.x, z: e.z }, amount);
+                self.acting_names.pop();
                 if hit {
                     if knockback > 0 {
                         let a = e.yaw * std::f32::consts::PI / 180.0f32;
