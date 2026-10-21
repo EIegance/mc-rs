@@ -182,6 +182,8 @@ pub enum Event {
     /// `handleEntityData` (40) of the player's own entity: its synced flags (0) carry the invisibility bit (5,
     /// `Entity.setInvisible`), which `Entity.isInvisible` reads on the client's own body (the first person hand, the F5 model).
     SelfInvisible(bool),
+    /// `handleEntityData` (40) of the player's own entity: its synced health (6), which `getHealth()` reads.
+    SelfHealthData(f32),
     /// `handleEntityData` (40) of the player's own entity: bit 0 of its synced flags (0), `Entity.getFlag(0)`, which `isOnFire()` reads
     /// on a client (the timer is 0 there: `Entity.baseTick`) - the first person fire overlay and the F5 flames.
     SelfFire(bool),
@@ -695,6 +697,7 @@ impl Remote {
                     let (mut color, mut ambient, mut invisible, mut burning, mut arrows) = (None, None, None, None, None);
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
+                            (6, Some(mc_net::packets::SyncedValue::Float(h))) => ev.push(Event::SelfHealthData(*h)),
                             (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
                             (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
                             (9, Some(mc_net::packets::SyncedValue::Byte(b))) => arrows = Some(*b as i32),
@@ -1669,6 +1672,90 @@ mod tests {
         remote.send_chat("/effect McLocal 14 0");
         run(&mut remote, &mut server, &mut events);
         assert!(events.iter().any(|e| matches!(e, Event::SelfInvisible(false))), "the invisibility goes with its removal");
+    }
+
+    /// P7-7 (reopened): the own player's health reaches the game by packet 8 and by the synced data 6 of packet 40 (in the server's
+    /// order). Walking the events as `damageTo` would (`getHealth()` is the last value of either): a poison's damage is a loss packet 8
+    /// sees, and the regeneration after it (a healed player, 30 seconds) never is one.
+    #[test]
+    fn the_own_health_events_shake_for_damage_only() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        server.host.server.net().cheats = true;
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, ticks: usize| {
+            let mut events = Vec::new();
+            for _ in 0..ticks {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    if let Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } = e {
+                        at = Some((x, eye_y, feet_y, z, yaw, pitch));
+                    }
+                    events.push(e);
+                }
+            }
+            events
+        };
+        // (the last health either packet gave, the shakes, the losses and the gains of the server)
+        let mut health = Some(20.0f32);
+        let (mut shakes, mut losses, mut gains) = (0, 0, 0);
+        let mut tally = |events: Vec<Event>| {
+            for e in events {
+                match e {
+                    Event::SelfHealthData(h) => {
+                        if health.is_some_and(|old| h < old) {
+                            losses += 1;
+                        }
+                        health = Some(h);
+                    }
+                    Event::Health { health: h, .. } => {
+                        if let Some(old) = health {
+                            if h < old {
+                                shakes += 1;
+                                losses += 1;
+                            } else if h > old {
+                                gains += 1;
+                            }
+                        }
+                        health = Some(h);
+                    }
+                    _ => {}
+                }
+            }
+            (shakes, losses, gains)
+        };
+        let events = run(&mut remote, &mut server, 10);
+        tally(events);
+        remote.send_chat("/effect McLocal 19 10 0");
+        let events = run(&mut remote, &mut server, 260);
+        let (shakes, losses, _) = tally(events);
+        assert!(shakes >= 1, "the poison hurt: shakes {shakes} losses {losses}");
+        assert_eq!(shakes, losses, "every loss of the server reached packet 8 before the data ({shakes} of {losses})");
+        // the poison is over: the player heals (the golden apple's regeneration) - no shake
+        let before = shakes;
+        remote.send_chat("/effect McLocal 10 10 1");
+        let events = run(&mut remote, &mut server, 300);
+        let (shakes, _, gains) = tally(events);
+        assert!(gains >= 1, "the regeneration healed");
+        assert_eq!(shakes, before, "a regeneration is no damage");
     }
 
     /// P8-7: the player's own fire. The server sets bit 0 of the synced flags (0) of a burning player and sends it to the player too (packet

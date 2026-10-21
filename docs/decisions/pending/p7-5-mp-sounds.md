@@ -1,0 +1,16 @@
+## D-pending: multiplayer client sounds (P7-5): place twice, mining hits, own tool break, creeper hiss
+
+**What.** Four playtest-7 sound reports on the Rust client in a server game, each checked against the decompiled 1.6.4 client.
+
+| Item | Vanilla | Result |
+|---|---|---|
+| a) place sound twice | `ClientPlayerInteractionManager.useBlock` runs `item.useOn` on the client world, so `BlockItem.useOn` calls the 6-argument `World.playSound` there; that only calls the listeners and `WorldRenderer.playSound(String, ...)` is empty (WorldRenderer.java:1486). The one sound heard is the server's packet 62 (`ServerWorldEventListener.playSound`, no player excluded). | fixed: `World::client_item_use_on` drops the `Sound` events its `useOn` logged (`heard`); world events stay. Same for the hoe, flint and steel, slabs, snow layers, cakes ... (all 6-argument). The old hoe test asserted the non-vanilla sound and now asserts silence. |
+| b) no mining hit sounds | `tickBlockMining`: `if (miningSoundTimer % 4 == 0) soundEngine.play(stepSound, x + .5F, y + .5F, z + .5F, (volume + 1) / 8, pitch * 0.5)`, then `miningSoundTimer++`; reset to 0 at the start of a dig and after a finished block (not by `stopMiningBlock`). | fixed in `net_client/interaction.rs` (`sound_timer`, `hits`; `Game::flush_breaks` plays them). |
+| c) own tool break silent | `finishMiningBlock` calls `stack.mineBlock` on the client too (the client stack wears locally, the server's slot update overwrites it); a break is `LivingEntity.onBrokenItem` -> `playSound("random.break", 0.8F, ...)`, which `InputClientPlayerEntity.playSound` plays locally (7-argument). The server's own sound is `World.playSound(PlayerEntity, ...)`, sent to the others only. | fixed: `Interaction::finish` runs `held_item_mine_block` on the client body (`!creative`), clears an emptied slot. `start`/`tick`/`finish` take `&mut PlayerEntity`. The 5 `iconcrack` particles of `onBrokenItem` are still not made (the player's Random draws are, in the world function). |
+| d) creeper fuse sometimes missing | `CreeperEntity.tick`: `playSound("random.fuse", 1, 0.5)` is `Entity.playSound` -> `World.playSound(Entity, ...)`: silent on a client; the server's packet 62 is the only hiss, and only when `fuse == 0` and the direction is > 0. | vanilla / not reproduced: the client mob tick is silent on purpose (S2, `entities.rs:1602`); the server (`mobs.rs:2478`) matches and `oracle_creeper*` are identical. A creeper that swells, is left (fuse counts down 1 per tick) and swells again before the fuse reaches 0 hisses once, as in vanilla. |
+
+**Alternatives.** (a) silencing each `useOn` site individually: rejected, one filter at the entry point covers every item and future ones. (b) playing the hit sound from `Interaction` directly (as `finish` does for the break sound): rejected for testability, the sounds are collected and the game plays them.
+
+**Evidence.** `client_use_on::a_placed_block_makes_no_sound_on_the_client_itself`, `a_hoe_takes_the_click_...`, `interaction::tests::a_dig_plays_the_hit_sound_every_fourth_tick`, `a_tool_that_breaks_on_a_dig_is_heard_by_its_own_player`.
+
+**Open.** Piston client block events (the leak noted in S2) are untouched. A sword/tool `takeDamageAndBreak` on the client from other `useOn`/`startUsing` paths already goes through the world functions and is heard locally.
