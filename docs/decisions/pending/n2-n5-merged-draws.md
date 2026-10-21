@@ -22,8 +22,12 @@ and products the shader may contract into FMAs, so not byte-identical; not done.
 the GUI sizes, not done. Rain / snow instancing: the weather is a few tesselator batches already (rain: 4 draws after merging).
 **Evidence.** Look gate `tools/scripts/n2_look.py` (PC RTX 4060 Ti, both off vs both on, PNG byte compare, 257 scenes with a vanilla golden):
 256 identical; `book_gui_tip` differs 0.15 % (glint box) and differs as much between two emulated runs (time-driven glint): not this
-change. Cloud scenes again after (b) of N5: identical. Unit tests `merge::*`, lavapipe `tests/merge.rs` (glyphs, tesselator batches, a
-merged list: the picture of the GL calls byte for byte, 141 -> < 40 draws, 44 -> 3, 44 -> 4). Bench `tools/scripts/n2_bench.py`, CPU ms
+change. The same 256 / 257 again on the final build (N5's clouds included). GLTRACE (PC, real GL, `gl-trace` build of main 9af97406 vs
+this branch's `gl-trace,vulkan` with GL selected, the 40 default scenes): 39 identical; `ents_end` differs at frame 53 call 8 (an
+animated-texture upload's pixels), the wall-clock difference the N1 / N1b notes record between two recordings of one build. Unit tests `merge::*`, lavapipe `tests/merge.rs` (glyphs, tesselator batches, a
+merged list: the picture of the GL calls byte for byte, 141 -> < 40 draws, 44 -> 3, 44 -> 4); `render-vk` + `client` + `launcher`
+(feature `vulkan`, Oracle VM, lavapipe + validation): 1417 passed, 0 failed. clippy: `remote.py clippy` CLIPPY OK; the vulkan pass has only
+main's `screen.rs` large-enum-variant warning. Bench `tools/scripts/n2_bench.py`, CPU ms
 per frame, medians of 5 interleaved rounds (gl / emulated / gui / sky / both): `alloc_f3` (F3) 0.101 / 0.194 / 0.147 / 0.192 / 0.146;
 `inv_creative_tab` 0.676 / 0.694 / 0.671 / 0.563 / 0.524; `occl_chests` 0.457 / 0.580 / 0.563 / 0.433 / 0.421 (Vulkan now under GL);
 `occl_open` 0.965 / 1.610 / 1.594 / 1.484 / 1.473; `l_clouds` 0.185 -> 0.075 ms (GL 0.195). The bench path (`perf_ab.py`, 1280 x 720,
