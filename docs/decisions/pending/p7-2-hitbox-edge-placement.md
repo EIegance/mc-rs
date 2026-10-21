@@ -20,3 +20,12 @@ the neighbour cell, which can erase the client's prediction from click 2 (the or
 **Open.** If it still happens in a server session: capture the client log around it (`MC_TRACE_P86=1` prints the body per tick; the
 server's "moved wrongly" / teleport lines) - a setback loop (server teleport, `teleported` false until the echo) would look like frozen
 input. Not tested here: real network lag with the harness (both clients ran on loopback integrated servers).
+
+**Dedicated server + latency (2026-10-21).** tools/scripts/check_p7_2_net.py: mc_serve on loopback behind latency_proxy.py (0 / 100 / 150 ms
+each way, 5 ms jitter), the same edge_* inputs played by the ORIGINAL client (tools/screens/NetShot.java, hidden desktop via bgproc) and
+by the Rust client; the server prints each packet-13 setback and "moved wrongly" with MC_TRACE_MOVE=1 (diagnostic only). e31 / e31j /
+e31f x 3 delays x 2 clients: 0 setbacks, 0 moved wrongly, 0 position jumps, no frozen stretch, the same final position and held stack in
+both clients (the block stops the walker at x 256.7 in both). A prediction followed by a server resync (the held stack goes back up once,
+at 100 / 150 ms) happens in both clients (the vanilla race above). One run differs by that single transient (e31j, 150 ms: original up 1,
+Rust 0) = timing. A first pass showed the Rust client walking through the block and setbacks: harness artefact (its script began before the
+give arrived, an empty hand places nothing); the script now waits for the item. Result: both clients behave the same under latency.
