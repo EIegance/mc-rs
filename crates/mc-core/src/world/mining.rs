@@ -1598,13 +1598,23 @@ impl World {
         hanging: &[crate::entity::Aabb],
     ) -> bool {
         assert!(self.is_multiplayer, "a client's useOn is for a client world");
-        match stack.id {
+        let heard_before = self.heard.len();
+        let took = match stack.id {
             323 => self.sign_item_use_on(p, stack, x, y, z, face).0,
             355 => self.bed_item_use_on(p, stack, x, y, z, face),
             2256..=2267 => self.music_disc_use_on(stack, x, y, z),
             321 | 389 => self.decoration_item_use_on_among(p, stack, x, y, z, face, hanging),
             _ => self.block_item_use_on_among(p, stack, x, y, z, face, cursor.0, cursor.1, cursor.2, others, all),
-        }
+        };
+        // every sound a `useOn` makes is the 6-argument `World.playSound` (BlockItem's place sound, the hoe's, flint and steel's ...): it only
+        // calls the client's listener, `WorldRenderer.playSound`, which is empty. What is heard is the server's packet 62 (once; the placer
+        // is not excluded). World events (a disc's, a door's) stay.
+        let mut at = 0;
+        self.heard.retain(|ev| {
+            at += 1;
+            at <= heard_before || !matches!(ev, EntityEvent::Sound { .. })
+        });
+        took
     }
 
     /// `block_item_use_on` on a client world (`ClientPlayerInteractionManager.useBlock` runs the held item's `useOn` on its own world after
