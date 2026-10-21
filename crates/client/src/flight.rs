@@ -294,12 +294,14 @@ pub fn take_capture_request() -> bool {
 }
 
 /// The number of the current frame (for a GL state text that arrives later, from the emulator's worker).
+#[cfg(feature = "vulkan")]
 pub fn frame_number() -> u32 {
     FRAME_NO.load(Ordering::Relaxed)
 }
 
 /// The GL state text of entity draw `order` of `frame`, from another thread (the emulator's worker, which reads the state in the stream's
 /// order). The capture must wait until the worker has run what was posted.
+#[cfg(feature = "vulkan")]
 pub fn entity_detail(frame: u32, order: u32, text: String) {
     if !enabled() {
         return;
