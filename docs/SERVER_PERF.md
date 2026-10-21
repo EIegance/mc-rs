@@ -72,12 +72,19 @@ what proves it. Model = who ports it (Haiku for small, well-specified S items; S
 
 ## 3. Not in the core, and why
 
-**To the server light mod (SL) or other mods, because they change behaviour:**
+**To extensions or mods, because they change behaviour (the light fixes: the core extension `server-relight`, P7-14, SRL-1..4):**
 - Phosphor's lazy, batched lighting (updates deferred until a region is read). The 1.6.4 BFS runs at the vanilla
   moment with a 32768-entry queue that can overflow. Mob spawning, grass and snow read light mid-tick, so a deferred
   result differs.
 - Phosphor's correctness fixes: vertical skylight from neighbouring chunks, MC-196542-style source states, lighting a
-  chunk only once its neighbours are loaded.
+  chunk only once its neighbours are loaded. **Shipped as the extension `server-relight` (P7-14, default off; it replaces
+  row SL):** the vanilla engine runs untouched, and a bounded post-pass (`mc_core::relight`, Starlight's queues) repairs the
+  stale light of every chunk with a loaded neighbourhood and resends it as non-full Packet51s, so vanilla clients see it.
+  Measured SRL-4 (aws, release, 3 interleaved rounds, wall ms per tick): crowd (8 flyers, 400 ticks) mean 38.0 -> 46.7,
+  p95 89.4 -> 101.5, sent 24.7 -> 34.9 MB (the resends); edit (4 dig/fill a tick, 600 ticks, the corrector's worst case:
+  every height change queues the 3 x 3 chunks, budget 8 scans + 2 re-seeds a tick) mean 0.96 -> 8.7. A clean scan costs
+  0.54 ms, a re-seed 0.92 ms; the vanilla clients (`check_server_relight_clients.py`): the original 1.6.4 client holds 1406
+  stale cells off, 0 on.
 - Lithium's `minimal_nonvanilla.*` and `world.explosions.block_raycast.skip_air`: Lithium documents each of these as
   a deviation from vanilla.
 - KryptonReno's `serverEntityMoveOpt` (drops zero-velocity packets), `particlePacketOpt` and server-side entity and

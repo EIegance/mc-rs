@@ -2213,6 +2213,9 @@ impl World {
             if self.server_relight {
                 // the column's sky light was rewritten from `old` / `h` up and down to the first dark cell
                 self.light_mark_range(cx, cz, (h.min(old) - 16) >> 4, h.max(old) >> 4);
+                // vanilla's column rewrite plus its five `updateSkyLight` passes can leave a cell one level off (a leaf decayed in a
+                // loaded area: no bail-out, nothing else queues the chunks): the neighbourhood is suspect (SRL-4)
+                self.relight_suspect_cell(wx, wz);
             }
         }
     }

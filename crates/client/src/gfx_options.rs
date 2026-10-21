@@ -16,7 +16,7 @@
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
-//! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
+//! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone; a fallback for vanilla servers, edited by hand in the file: its launcher and in-game checkboxes went with SRL-4, the server extension `server-relight` replaced them)
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
 //! - `slab_shading_fix=off` (VK-S): a face next to a half block that hangs from above (a top slab, an upside-down stair) is lit by the light
 //!   of the open half under it as well, as vanilla already does with the air above a bottom slab; off keeps vanilla's black band along ceilings

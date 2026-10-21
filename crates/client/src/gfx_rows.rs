@@ -127,14 +127,6 @@ pub const DETAILS: &[Row] = &[
 /// Lighting.
 pub const LIGHTING: &[Row] = &[
     row(
-        "client_relight",
-        "Client Relight",
-        Control::Toggle,
-        false,
-        true,
-        "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
-    ),
-    row(
         "slab_shading_fix",
         "Slab Shading Fix",
         Control::Toggle,
@@ -303,9 +295,10 @@ mod tests {
             assert!(seen.insert(r.key), "{} twice", r.key);
             assert!(!r.hint.is_empty() && !r.label.is_empty());
         }
-        // (the keys without a row: fog_curve has the editor, the render distances the sliders of Video Settings)
+        // (the keys without a row: client_relight is a fallback for vanilla servers, left in the file by hand since the server's
+        // `server-relight` (P7-14) replaced its checkbox; fog_curve has the editor, the render distances the sliders of Video Settings)
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
-        assert_eq!(missing, ["render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
+        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
     }
 
     #[test]
