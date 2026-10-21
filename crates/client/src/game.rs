@@ -3316,6 +3316,9 @@ impl Game {
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
         self.render_sleep_fade(ctx, width, height);
+        // `GameGui.render` (P7-9): `glColor4f(1, 1, 1, 1)` after the sleep fade's `fill`, which leaves its black-blue colour current;
+        // the experience bar's textured quads take the current colour (they were black for a moment after waking)
+        unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         if let Some(size) = self.riding_jump_progress() {
             // `isRidingRideableMob()`: the jump bar instead of the experience bar (any game mode)
             ctx.bind("textures/gui/icons.png");
