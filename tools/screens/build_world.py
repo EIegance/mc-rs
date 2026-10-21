@@ -1262,6 +1262,25 @@ WORLDS["useon"] = (world_useon, (256, 4, 248))
 WORLDS["useon_creative"] = (lambda: world_useon(1), (256, 4, 248))
 
 
+def world_spawners():
+    """P7-6: a row of mob spawners (block 52) of different mobs, each with `RequiredPlayerRange` 0 (nobody is ever near: the server spawns
+    nothing, the client makes no particles and the display mob stands at rotation 0) and the packet-132 data a client gets."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    rows = [(8, ["Pig", "Zombie", "Skeleton", "Creeper", "Spider", "Blaze", "Enderman", "Villager", "Sheep"]),
+            (11, ["LavaSlime", "Slime", "Cow", "Wolf", "Ghast", "Witch", "Squid"])]
+    for z, mobs in rows:
+        for n, mob in enumerate(mobs):
+            x = 8 + 2 * n
+            w.set(x, 4, z, 52)
+            w.tile(x, 4, z, "MobSpawner", EntityId=s(mob), Delay=sh(20), MinSpawnDelay=sh(200), MaxSpawnDelay=sh(800), SpawnCount=sh(4),
+                   MaxNearbyEntities=sh(6), RequiredPlayerRange=sh(0), SpawnRange=sh(4))
+    return w
+
+
+WORLDS["spawners"] = (world_spawners, (16, 4, 4))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

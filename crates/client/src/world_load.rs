@@ -376,6 +376,11 @@ fn attach_block_entities(c: &mut Chunk, root: &mc_core::nbt::NbtCompound) {
             "EnchantTable" => Some(BlockEntity::EnchantTable(None)),
             // (VK-D's `vkd_beacon` scene: the capture's client had ticked it past `updateLevels`, so a saved `Levels` above 0 is an active beacon)
             "Beacon" => Some(BlockEntity::Beacon { levels: int("Levels"), primary: int("Primary"), secondary: int("Secondary"), active: int("Levels") > 0, inventory: None, custom_name: None }),
+            // (the spawner's own tag: what packet 132 would have told a client, `SpawnPotentials` apart)
+            "MobSpawner" => {
+                let mut s = mc_core::block_entity::MobSpawner::default();
+                mc_core::chunk::read_spawner_nbt(&mut s, t).ok().map(|_| BlockEntity::MobSpawner(s))
+            }
             "Skull" => Some(BlockEntity::Skull { skull_type: byte("SkullType"), rotation: byte("Rot"), extra_type: string("ExtraType") }),
             "Sign" => {
                 let line = |k: &str| {

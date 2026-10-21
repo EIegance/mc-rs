@@ -1945,6 +1945,11 @@ impl Game {
             if let Some(w) = self.world.as_mut() {
                 crate::block_entity_render::update_chest_shapes(w, cam);
             }
+            // `MobSpawner.getDisplayEntity()`: the mobs the spawners show (made at the first draw)
+            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()));
+            if !to_make.is_empty() {
+                crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make);
+            }
             let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
             let chunks = match self.world.as_ref() {
                 Some(w) => w.chunk_map(),

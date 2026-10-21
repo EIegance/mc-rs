@@ -481,6 +481,9 @@ pub struct World {
     /// [`World::client_particles`] only while a game shows this world itself (the sandbox sets this; a server's world never does).
     pub log_client_particles: bool,
     pub client_particles: Vec<crate::world::client_ticks::ClientParticle>,
+    /// A client's `World.playerEntities` positions (the own player and the others it was told about), set before
+    /// [`World::client_tick_block_entities`]: what `getNearestPlayer` looks at for a spawner's `isNearPlayer`.
+    pub client_players: Vec<(f64, f64, f64)>,
     pub heard: Vec<EntityEvent>,
     pub changed_blocks: Vec<(i32, i32, i32)>,
     pub entity_events: Vec<EntityEvent>,
@@ -883,6 +886,7 @@ impl World {
             log_sounds: false,
             log_client_particles: false,
             client_particles: Vec::new(),
+            client_players: Vec::new(),
             heard: Vec::new(),
             changed_blocks: Vec::new(),
             entity_events: Vec::new(),

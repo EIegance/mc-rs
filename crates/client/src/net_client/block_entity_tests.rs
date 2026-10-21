@@ -485,3 +485,108 @@ fn a_client_piston_block_event_is_silent_and_draws_its_pitch_once() {
     reference.next_float();
     assert_eq!(w.random.next_float().to_bits(), reference.next_float().to_bits(), "one pitch draw");
 }
+
+// ---- P7-6: the mob spawner on a client (`MobSpawner.tick` with `world.isMultiplayer`, `doEvent(1)`, `readNbt`)
+
+fn spawner_of(w: &mut World, x: i32, y: i32, z: i32) -> mc_core::block_entity::MobSpawner {
+    match w.get_block_entity(x, y, z) {
+        Some(BlockEntity::MobSpawner(s)) => s.clone(),
+        other => panic!("no spawner at {x} {y} {z}: {other:?}"),
+    }
+}
+
+fn spawner_tag(delay: i16, range: Option<i16>) -> mc_core::nbt::NbtCompound {
+    use mc_core::nbt::Nbt;
+    let mut s = mc_core::nbt::NbtCompound::new();
+    s.put("EntityId", Nbt::String(mc_jvm::JString::from("Zombie")));
+    s.put("Delay", Nbt::Short(delay));
+    if let Some(r) = range {
+        s.put("MaxNearbyEntities", Nbt::Short(6));
+        s.put("RequiredPlayerRange", Nbt::Short(r));
+    }
+    s
+}
+
+fn spawner_packet(x: i32, y: i32, z: i32, nbt: mc_core::nbt::NbtCompound) -> BlockEntityUpdate {
+    BlockEntityUpdate { x, y, z, type_: 1, nbt: Some(mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: nbt }) }
+}
+
+/// A player within `requiredPlayerRange` makes a smoke and a flame particle per tick at `getX() + nextFloat()` ... (three draws of the
+/// world's Random), counts the delay down to 0 and turns the display mob by `1000.0F / (delay + 200.0F)` (mod 360); one outside draws
+/// nothing and changes nothing.
+#[test]
+fn a_spawner_near_a_player_smokes_burns_and_turns_on_a_client() {
+    let mut w = client();
+    w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+    set_block(&mut w, 6, 70, 7, 52, 0);
+    apply_update(&mut w, &spawner_packet(6, 70, 7, spawner_tag(3, None)));
+    assert_eq!(spawner_of(&mut w, 6, 70, 7).required_player_range, 16);
+    // far away (17 blocks, the range is 16): nothing
+    w.client_players = vec![(6.5, 70.5 + 17.0, 7.5)];
+    w.client_tick_block_entities();
+    assert!(w.client_particles.is_empty());
+    let s = spawner_of(&mut w, 6, 70, 7);
+    assert_eq!((s.delay, s.rotation, s.last_rotation), (3, 0.0, 0.0));
+    let untouched = mc_jvm::JavaRandom::new(99);
+    assert_eq!(w.random.next_float().to_bits(), untouched.next_float().to_bits(), "no draw while nobody is near");
+    // the player comes within 16: the Random is replayed from the same seed
+    w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+    let reference = mc_jvm::JavaRandom::new(99);
+    w.client_players = vec![(6.5, 70.5 + 15.9, 7.5)];
+    let (mut delay, mut rotation) = (3i32, 0.0f64);
+    for tick in 1..=6 {
+        let last = rotation;
+        w.client_tick_block_entities();
+        if delay > 0 {
+            delay -= 1;
+        }
+        rotation = (rotation + (1000.0f32 / (delay as f32 + 200.0f32)) as f64) % 360.0;
+        let (fx, fy, fz) = ((6.0f32 + reference.next_float()) as f64, (70.0f32 + reference.next_float()) as f64, (7.0f32 + reference.next_float()) as f64);
+        let made = std::mem::take(&mut w.client_particles);
+        assert_eq!(made.len(), 2, "tick {tick}");
+        assert_eq!((made[0].name.as_ref(), made[1].name.as_ref()), ("smoke", "flame"));
+        for p in &made {
+            assert_eq!((p.pos.0.to_bits(), p.pos.1.to_bits(), p.pos.2.to_bits()), (fx.to_bits(), fy.to_bits(), fz.to_bits()), "tick {tick}");
+            assert_eq!(p.vel, (0.0, 0.0, 0.0));
+        }
+        let s = spawner_of(&mut w, 6, 70, 7);
+        assert_eq!((s.delay, s.rotation.to_bits(), s.last_rotation.to_bits()), (delay, rotation.to_bits(), last.to_bits()), "tick {tick}");
+    }
+    assert_eq!(spawner_of(&mut w, 6, 70, 7).delay, 0, "the delay stops at 0");
+    let turned = spawner_of(&mut w, 6, 70, 7).rotation;
+    assert!(turned > 6.0 * 4.9 && turned < 6.0 * 5.1, "{turned}");
+    assert_eq!(w.random.next_float().to_bits(), reference.next_float().to_bits(), "three draws per tick, no more");
+}
+
+/// The server's block event 1 (the spawner picked a new delay) sets the client's delay to `minSpawnDelay` (200 by default); a packet
+/// makes the display mob again and drops what the tag does not hold (`SpawnData`, `SpawnPotentials`).
+#[test]
+fn a_spawner_event_restarts_the_delay_and_a_packet_resets_the_display_mob() {
+    let mut w = client();
+    set_block(&mut w, 6, 70, 7, 52, 0);
+    apply_update(&mut w, &spawner_packet(6, 70, 7, spawner_tag(57, Some(0))));
+    let serial = spawner_of(&mut w, 6, 70, 7).display_serial;
+    assert!(w.client_block_event(6, 70, 7, 52, 1, 0));
+    assert_eq!(spawner_of(&mut w, 6, 70, 7).delay, 200);
+    // an event of another type changes nothing (`super.doEvent`)
+    w.client_block_event(6, 70, 7, 52, 2, 0);
+    assert_eq!(spawner_of(&mut w, 6, 70, 7).delay, 200);
+    // a range of 0 never has a player near: the display mob stands at rotation 0
+    w.client_players = vec![(6.5, 70.5, 7.5)];
+    w.client_tick_block_entities();
+    assert!(w.client_particles.is_empty());
+    assert_eq!(spawner_of(&mut w, 6, 70, 7).rotation, 0.0);
+    // the next packet carries a SpawnData; the one after has none: the next entry is null again
+    let mut with_data = spawner_tag(5, Some(16));
+    let mut props = mc_core::nbt::NbtCompound::new();
+    props.put("Age", mc_core::nbt::Nbt::Int(-24000));
+    with_data.put("SpawnData", mc_core::nbt::Nbt::Compound(props));
+    apply_update(&mut w, &spawner_packet(6, 70, 7, with_data));
+    let s = spawner_of(&mut w, 6, 70, 7);
+    assert!(s.next_entry.is_some());
+    assert_eq!(s.display_serial, serial.wrapping_add(1));
+    apply_update(&mut w, &spawner_packet(6, 70, 7, spawner_tag(5, Some(16))));
+    let s = spawner_of(&mut w, 6, 70, 7);
+    assert!(s.next_entry.is_none() && s.potentials.is_none());
+    assert_eq!(s.display_serial, serial.wrapping_add(2));
+}

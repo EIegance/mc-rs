@@ -420,6 +420,7 @@ impl World {
                 Some(BlockEntity::Chest(_)) => self.chest_tick(x, y, z),
                 Some(BlockEntity::EnderChest(_)) => self.ender_chest_tick(x, y, z),
                 Some(BlockEntity::Beacon { .. }) => self.beacon_tick(x, y, z),
+                Some(BlockEntity::MobSpawner(_)) => self.client_spawner_tick(x, y, z),
                 _ => {}
             }
         }
@@ -430,6 +431,8 @@ impl World {
         match self.get_block_entity(x, y, z) {
             Some(BlockEntity::Chest(c)) if kind == 1 => c.viewers = data,
             Some(BlockEntity::EnderChest(c)) if kind == 1 => c.viewers = data,
+            // MobSpawnerBlockEntity.doEvent -> MobSpawner.doEvent(1) on a client: the delay restarts at the minimum
+            Some(BlockEntity::MobSpawner(s)) if kind == 1 => s.delay = s.min_spawn_delay,
             _ => return false,
         }
         true

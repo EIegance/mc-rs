@@ -249,7 +249,7 @@ fn render(ctx: &mut Ctx, v: &View, e: &BlockEntity, pos: (i32, i32, i32), d: (f6
             render_skull(ctx, d.0 as f32, d.1 as f32, d.2 as f32, meta, *rotation as f32 * 360.0 / 16.0, *skull_type, &extra_type.to_string_lossy());
         }
         BlockEntity::EnchantTable(_) => render_enchanting_table(ctx, v, pos, d),
-        BlockEntity::MobSpawner(_) => render_spawner(ctx, v, pos, d),
+        BlockEntity::MobSpawner(s) => render_spawner(ctx, v, s, pos, d),
         // (`beacon_beam`, VK-D: off, neither the beam nor its angle step is made)
         BlockEntity::Beacon { active, .. } => {
             if crate::gfx_options::beacon_beam() {
@@ -919,13 +919,10 @@ fn render_enchanting_table(ctx: &mut Ctx, v: &View, pos: Pos, d: (f64, f64, f64)
 // ---------------------------------------------------------------------------------------------------------------
 // The mob spawner's spinning mob, the beacon's beam, the end portal's layers
 
-/// The client's state of one mob spawner (`MobSpawner.rotation` / `lastRotation`, `displayEntity`).
-// Kept for the server game, which does not tick the spawners' display mobs yet: only the removed sandbox called this (slice 1.7).
-#[allow(dead_code)]
-struct SpawnerClient {
-    rotation: f64,
-    last_rotation: f64,
-    entity_type: String,
+/// The display mob of one mob spawner (`MobSpawner.displayEntity`) with the `display_serial` of the spawner it was made for (a
+/// `readNbt` drops the entity: the next draw makes it again).
+struct SpawnerDisplay {
+    serial: u32,
     entity: Option<mc_core::entity::Entity>,
 }
 
@@ -933,21 +930,19 @@ struct SpawnerClient {
 type Pos = (i32, i32, i32);
 
 thread_local! {
-    static SPAWNERS: RefCell<HashMap<Pos, SpawnerClient>> = RefCell::new(HashMap::new());
+    static SPAWNERS: RefCell<HashMap<Pos, SpawnerDisplay>> = RefCell::new(HashMap::new());
     /// `BeaconBlockEntity.lastBeamRenderTime` and `beamAngle` (`getBeamAngle` is called by every frame's render).
     static BEACONS: RefCell<HashMap<Pos, (i64, f32)>> = RefCell::new(HashMap::new());
 }
 
-/// What `tick_spawners` reads of a spawner: its position, type, delay and player range.
-#[allow(dead_code)]
-type SpawnerInfo = (Pos, String, i32, i32);
-
-/// `Entities.createSilently(type, null)` for the display entity: the mob a spawner of that type shows (its constructor's id and
-/// Random draws are given back: the client's copy is not the world's).
-#[allow(dead_code)]
-fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_core::entity::Entity> {
+/// `MobSpawner.getDisplayEntity()`: `Entities.createSilently(getType(), null)` then `prepareEntityForSpawning` (no world: nothing is
+/// added or initialised; the next entry's properties are merged into the entity's NBT and read back). The mob's constructor draws are
+/// given back: the client's copy is not the world's. None: a type this port makes no entity of (reported once).
+fn make_display_entity(w: &mut mc_core::world::World, s: &mut mc_core::block_entity::MobSpawner) -> Option<mc_core::entity::Entity> {
     use mc_core::entity::{Entity, MobKind};
-    let saved = (w.entity_randoms, w.next_network_id, w.next_entity_id);
+    let name = s.get_type();
+    let name = name.as_str();
+    let saved = (w.entity_randoms, w.next_network_id, w.next_entity_id, w.math_random.clone());
     let kind = match name {
         "Pig" => MobKind::Pig,
         "Cow" => MobKind::Cow,
@@ -972,9 +967,17 @@ fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_c
         "VillagerGolem" => MobKind::IronGolem,
         "SnowMan" => MobKind::SnowGolem,
         "Slime" | "Enderman" | "LavaSlime" | "Bat" => MobKind::Pig,
-        _ => return None,
+        _ => {
+            thread_local! {
+                static REPORTED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+            }
+            if REPORTED.with(|r| r.borrow_mut().insert(name.to_string())) {
+                eprintln!("[client] the spawner display of {name} is not ported (nothing is drawn)");
+            }
+            return None;
+        }
     };
-    let e = match name {
+    let mut e = match name {
         "Slime" => Entity::PathMob(w.new_slime(0.0, 0.0, 0.0)),
         "Enderman" => Entity::PathMob(w.new_enderman(0.0, 0.0, 0.0)),
         "Bat" => Entity::Bat(w.new_bat(0.0, 0.0, 0.0)),
@@ -985,46 +988,64 @@ fn make_display_entity(w: &mut mc_core::world::World, name: &str) -> Option<mc_c
         }
         _ => Entity::PathMob(w.new_animal(kind, 0.0, 0.0, 0.0)),
     };
-    (w.entity_randoms, w.next_network_id, w.next_entity_id) = saved;
+    // prepareEntityForSpawning with a next entry: `entity.writeNbtIfNotMount(nbt)`, its properties put over it, `entity.readNbt(nbt)`
+    if let Some(props) = s.next_entry.as_ref().and_then(|n| n.properties.as_ref()) {
+        if props.contains("Riding") {
+            eprintln!("[client] the spawner display of {name} with a mount is not ported (drawn without it)");
+        }
+        if let Some(mut nbt) = mc_core::entity_nbt::write_entity(&e) {
+            for (k, v) in props.iter() {
+                nbt.put(k.clone(), v.clone());
+            }
+            if let Some(read) = w.read_entity(&nbt) {
+                e = read;
+            }
+        }
+    }
+    (w.entity_randoms, w.next_network_id, w.next_entity_id, w.math_random) = saved;
     Some(e)
 }
 
-/// `MobSpawner.tick` on the client, once per game tick for the spawners of the loaded chunks: a spawner with a player in range
-/// (`requiredPlayerRange`) spins faster the shorter its delay (`rotation += 1000.0F / (delay + 200.0F)`); its display entity is
-/// made on first use and again when its type changes.
-#[allow(dead_code)]
-pub fn tick_spawners(w: &mut mc_core::world::World, camera: (f64, f64, f64)) {
-    let mut found: Vec<SpawnerInfo> = Vec::new();
-    for (&(cx, cz), c) in w.chunk_map().iter() {
+/// The spawners among the loaded chunks' block entities that have no display entity yet (or one made before their last `readNbt`),
+/// and forgets those whose block entity is gone: what [`make_spawner_displays`] is to make before the frame's block entities are drawn
+/// (the original makes the entity at its first draw).
+pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+    let mut found: Vec<(Pos, &mc_core::block_entity::MobSpawner)> = Vec::new();
+    for (&(cx, cz), c) in chunks.iter() {
         for (p, e) in c.block_entities.iter() {
             if let BlockEntity::MobSpawner(s) = e {
-                found.push(((cx * 16 + p.x, p.y, cz * 16 + p.z), s.entity_type.clone(), s.delay, s.required_player_range));
+                found.push(((cx * 16 + p.x, p.y, cz * 16 + p.z), s));
             }
         }
     }
     found.sort_by_key(|f| f.0);
-    let present: std::collections::HashSet<_> = found.iter().map(|f| f.0).collect();
     SPAWNERS.with(|cell| {
         let mut map = cell.borrow_mut();
+        let present: std::collections::HashSet<Pos> = found.iter().map(|f| f.0).collect();
         map.retain(|k, _| present.contains(k));
-        for (pos, ty, delay, range) in found {
-            let st = map.entry(pos).or_insert_with(|| SpawnerClient { rotation: 0.0, last_rotation: 0.0, entity_type: String::new(), entity: None });
-            if st.entity.is_none() || st.entity_type != ty {
-                st.entity = make_display_entity(w, &ty);
-                st.entity_type = ty;
-            }
-            // `isNearPlayer`: `getNearestPlayer(x + 0.5, y + 0.5, z + 0.5, range)`
-            let (dx, dy, dz) = (camera.0 - (pos.0 as f64 + 0.5), camera.1 - (pos.1 as f64 + 0.5), camera.2 - (pos.2 as f64 + 0.5));
-            if dx * dx + dy * dy + dz * dz < (range * range) as f64 {
-                st.last_rotation = st.rotation;
-                st.rotation = (st.rotation + (1000.0f32 / (delay.max(0) + 200) as f32) as f64) % 360.0;
-            }
+        found.into_iter().filter(|(pos, s)| map.get(pos).is_none_or(|d| d.serial != s.display_serial)).map(|(pos, s)| (pos, s.clone())).collect()
+    })
+}
+
+/// `getDisplayEntity()` for the spawners [`spawners_to_display`] listed, in `w` (the client's world; a scene without one makes a scratch
+/// world: the constructors' draws are given back anyway).
+pub fn make_spawner_displays(w: Option<&mut mc_core::world::World>, spawners: Vec<(Pos, mc_core::block_entity::MobSpawner)>) {
+    let mut scratch;
+    let w = match w {
+        Some(w) => w,
+        None => {
+            scratch = mc_core::world::World::new(true);
+            &mut scratch
         }
-    });
+    };
+    for (pos, mut s) in spawners {
+        let entity = make_display_entity(w, &mut s);
+        SPAWNERS.with(|cell| cell.borrow_mut().insert(pos, SpawnerDisplay { serial: s.display_serial, entity }));
+    }
 }
 
 /// `MobSpawnerRenderer.render`: the display entity above the block, turning and tilted, at 0.4375 scale.
-fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f64)) {
+fn render_spawner(ctx: &mut Ctx, v: &View, spawner: &mc_core::block_entity::MobSpawner, pos: (i32, i32, i32), d: (f64, f64, f64)) {
     SPAWNERS.with(|cell| {
         let mut map = cell.borrow_mut();
         let Some(st) = map.get_mut(&pos) else { return };
@@ -1037,7 +1058,7 @@ fn render_spawner(ctx: &mut Ctx, v: &View, pos: (i32, i32, i32), d: (f64, f64, f
         let var9 = 0.4375f32;
         unsafe {
             gl::Translatef(0.0, 0.4, 0.0);
-            gl::Rotatef((st.last_rotation + (st.rotation - st.last_rotation) * v.partial as f64) as f32 * 10.0, 0.0, 1.0, 0.0);
+            gl::Rotatef((spawner.last_rotation + (spawner.rotation - spawner.last_rotation) * v.partial as f64) as f32 * 10.0, 0.0, 1.0, 0.0);
             gl::Rotatef(-30.0, 1.0, 0.0, 0.0);
             gl::Translatef(0.0, -0.4, 0.0);
             gl::Scalef(var9, var9, var9);
