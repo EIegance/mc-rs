@@ -142,7 +142,7 @@ fixed-function semantics table (2.3). Decisions D1-D6 below replace its sections
 - **D4. Native terrain = VulkanMod's design, shaped for LOD** (research section 1):
   - **Regions:** 8 x 8 chunk columns x 16 sections. Each region has one device-local arena per layer, sub-allocated, with frees
     deferred by the frames in flight. Uploads go through a staging ring, one batch per frame.
-  - **Compact vertices:** section-relative, about 20 bytes (position i16 x 3, uv u16 x 2, colour u8 x 4, light u8 x 2). Workers
+  - **Compact vertices:** section-relative, 28 bytes (position f32 x 3, uv f32 x 2, colour u8 x 4, light u8 x 2, 2 spare; VKDIFF: position and uv were i16 / u16, which moved texel edges and plants). Workers
     convert them from the mesher's `TessBuffer`.
   - **Section table:** one entry per section on the GPU (origin, `first_drawn` time, `lod` level, facing ranges), not one matrix
     per section.

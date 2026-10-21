@@ -104,11 +104,12 @@ mod tests {
 
     #[test]
     fn a_range_equal_to_the_mesh_has_no_difference_and_a_changed_vertex_is_found() {
-        let mut arena = vec![0u8; 16 * 8];
-        let mesh: Vec<u8> = (0..16 * 3).map(|i| i as u8 | 1).collect();
-        arena[16 * 2..16 * 5].copy_from_slice(&mesh);
+        const V: usize = VERTEX_SIZE;
+        let mut arena = vec![0u8; V * 8];
+        let mesh: Vec<u8> = (0..V * 3).map(|i| i as u8 | 1).collect();
+        arena[V * 2..V * 5].copy_from_slice(&mesh);
         assert_eq!(first_difference(&arena, 2, &mesh), None);
-        arena[16 * 4 + 3] ^= 0xFF;
+        arena[V * 4 + 3] ^= 0xFF;
         assert_eq!(first_difference(&arena, 2, &mesh), Some(2), "the third vertex of the range");
         assert_eq!(first_difference(&arena, 0, &mesh), Some(0), "another place");
         assert_eq!(first_difference(&arena, 7, &mesh), Some(0), "a range that runs past the arena");

@@ -2252,7 +2252,9 @@ impl Game {
         if !self.renderer.wants_view() {
             return;
         }
-        let (proj, model_view) = crate::cam_matrix::matrices();
+        // (the pipeline's own matrices, not the CPU copy: the copy accumulates in `f64`, and the native pass replays the GL matrix stack's `f32` sums to
+        // put every vertex where the display lists put it, VKDIFF. The read is the emulator's own state here, no wait for the GPU.)
+        let (proj, model_view) = crate::cam_matrix::read_gl();
         self.renderer.set_view(crate::terrain_sink::ViewState { proj, model_view, fog: self.fog_state.get(), lightmap: self.lightmap_pixels });
     }
 
