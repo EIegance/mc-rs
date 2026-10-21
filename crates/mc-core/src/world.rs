@@ -1843,13 +1843,26 @@ impl World {
             c.populate_height_map(has_sky);
         }
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
+        let mut changed = false;
         match t {
             LightType::Sky => {
                 if has_sky {
+                    changed = s.get_sky_light(x & 15, y & 15, z & 15) != light;
                     s.set_sky_light(x & 15, y & 15, z & 15, light);
                 }
             }
-            LightType::Block => s.set_block_light(x & 15, y & 15, z & 15, light),
+            LightType::Block => {
+                changed = s.get_block_light(x & 15, y & 15, z & 15) != light;
+                s.set_block_light(x & 15, y & 15, z & 15, light)
+            }
+        }
+        if self.server_relight {
+            // the extension `server-relight`: the sections whose light the clients must get again
+            if created {
+                self.light_mark_chunk(x >> 4, z >> 4);
+            } else if changed {
+                self.light_mark(x >> 4, z >> 4, y >> 4);
+            }
         }
         if self.track_dirty {
             if created {
@@ -2034,6 +2047,9 @@ impl World {
         s.set_metadata(lx, y & 15, lz, metadata);
         if created {
             c.populate_height_map(has_sky);
+            if self.server_relight {
+                self.light_mark_chunk(cx, cz);
+            }
         } else {
             if block::opacity(id & 4095) > 0 {
                 if y >= old_height {
@@ -2169,6 +2185,10 @@ impl World {
             self.chunk_update_sky_light(wx, wz - 1, lo, hi);
             self.chunk_update_sky_light(wx, wz + 1, lo, hi);
             self.chunk_update_sky_light(wx, wz, lo, hi);
+            if self.server_relight {
+                // the column's sky light was rewritten from `old` / `h` up and down to the first dark cell
+                self.light_mark_range(cx, cz, (h.min(old) - 16) >> 4, h.max(old) >> 4);
+            }
         }
     }
 

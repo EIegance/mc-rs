@@ -314,3 +314,46 @@ fn a_clean_scan_and_a_reseed_cost_little() {
     assert!(scan_ms < 25.0 && reseed_ms < 250.0, "scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms");
     eprintln!("scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms (release, aws: 0.54 / 0.92)");
 }
+
+/// SRL-3: every light write marks its section for the resend to the clients; off, nothing is ever marked.
+#[test]
+fn light_writes_mark_their_sections_only_with_the_option() {
+    for on in [false, true] {
+        let mut w = world(on, 3);
+        settle(&mut w);
+        // (the generation, population and the corrector wrote light: those marks are the clients' business, clear them)
+        for cz in -3..=3 {
+            for cx in -3..=3 {
+                w.light_marks_clear(cx, cz, 0xFFFF);
+            }
+        }
+        assert!(!w.light_marks_any());
+        // a torch in the open above the terrain: its light spreads into the sections around it
+        let top = (0..250).rev().find(|&y| w.get_block(8, y, 8) != 0).unwrap();
+        w.set_block_with_metadata(8, top + 1, 8, 1, 0, 3);
+        for cz in -3..=3 {
+            for cx in -3..=3 {
+                w.light_marks_clear(cx, cz, 0xFFFF);
+            }
+        }
+        let y = top + 2;
+        let section = y >> 4;
+        let set = w.set_block_with_metadata(8, y, 8, 50, 5, 3);
+        eprintln!("on {on}: y {y} set {set} block {} light {} marks {:?}", w.get_block(8, y, 8), w.get_light(LightType::Block, 8, y, 8), w.light_marks(0, 0));
+        assert_eq!(w.get_light(LightType::Block, 8, y, 8), 14);
+        if on {
+            let (mask, written) = w.light_marks(0, 0).expect("the torch's light was written");
+            assert!(mask & 1 << section != 0, "its own section is marked ({mask:#x})");
+            assert_eq!(written, w.time);
+            w.light_marks_clear(0, 0, mask);
+            assert_eq!(w.light_marks(0, 0), None);
+            // a chunk that goes away takes its marks along
+            w.set_block_with_metadata(8, y, 8, 0, 0, 3);
+            assert!(w.light_marks(0, 0).is_some());
+            w.light_marks_drop_for_tests(0, 0);
+            assert_eq!(w.light_marks(0, 0), None);
+        } else {
+            assert!(!w.light_marks_any(), "off: no mark");
+        }
+    }
+}

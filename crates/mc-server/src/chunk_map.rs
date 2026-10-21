@@ -14,6 +14,8 @@ pub struct Holder {
     blocks_changed: usize,
     dirty_sections: i32,
     last_update_time: i64,
+    /// The extension `server-relight`: the world time of the last light resend to this holder's players.
+    last_light_resend: i64,
 }
 
 /// `ChunkMap`. Holders are identified by their chunk position (at most one holder per position exists at a time; a
@@ -27,7 +29,16 @@ pub struct ChunkMap {
     dirty: Vec<(i32, i32)>,
     pub view_distance: i32,
     last_update_time: i64,
+    /// The extension `server-relight`: where the light resend pass goes on (an index into `chunks`).
+    light_cursor: usize,
 }
+
+/// The extension `server-relight` (SRL-3): a chunk's light must be quiet this many ticks before it is resent.
+pub const LIGHT_SETTLE_TICKS: i64 = 10;
+/// The extension `server-relight`: a holder gets its light resent at most this often.
+pub const LIGHT_RESEND_INTERVAL: i64 = 20;
+/// The extension `server-relight`: light resends per tick and dimension.
+pub const LIGHT_RESENDS_PER_TICK: usize = 8;
 
 const ADJACENT: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
@@ -36,7 +47,7 @@ impl ChunkMap {
         // (vanilla: 15. Up to 32 with the extension `extended-view-distance`, which the callers gate: `settings::clamp_view_distance`)
         assert!(view_distance <= crate::settings::EXTENDED_MAX_VIEW_DISTANCE, "Too big view radius!");
         assert!(view_distance >= 3, "Too small view radius!");
-        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0 }
+        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0, light_cursor: 0 }
     }
 
     /// `ChunkMap.onBlockChanged(x, y, z)`.
@@ -82,7 +93,7 @@ impl Net {
         world.load_chunk(x, z);
         self.chunk_map.holders.insert(
             key,
-            Holder { players: Vec::new(), pos: key, dirty_blocks: [0; 64], blocks_changed: 0, dirty_sections: 0, last_update_time: 0 },
+            Holder { players: Vec::new(), pos: key, dirty_blocks: [0; 64], blocks_changed: 0, dirty_sections: 0, last_update_time: 0, last_light_resend: i64::MIN / 2 },
         );
         self.chunk_map.chunks.push(key);
         true
@@ -180,6 +191,10 @@ impl Net {
                     let pkt = data::chunk_packet(world, key.0, key.1, false, sections);
                     self.holder_send(key, tick, &pkt);
                 }
+                // (the extension `server-relight`: that packet carries the light of those sections too)
+                if world.server_relight {
+                    world.light_marks_clear(key.0, key.1, sections);
+                }
                 for s in 0..16 {
                     if sections & 1 << s != 0 {
                         let y0 = s << 4;
@@ -201,6 +216,81 @@ impl Net {
             let h = self.chunk_map.holders.get_mut(&key).unwrap();
             h.blocks_changed = 0;
             h.dirty_sections = 0;
+        }
+    }
+
+    /// The extension `server-relight` (SRL-3): the chunks whose light was written and has been quiet for [`LIGHT_SETTLE_TICKS`] get
+    /// the light of those sections again, as a non-full `Packet51`, after vanilla's block-change flush. Holders in creation order from
+    /// a round-robin cursor; at most [`LIGHT_RESENDS_PER_TICK`] sends per tick, one per holder per [`LIGHT_RESEND_INTERVAL`] ticks.
+    /// Players that still wait for the chunk are skipped (their full chunk carries the light); a holder nobody can receive from just
+    /// has its marks cleared.
+    fn resend_light(&mut self, world: &mut World) {
+        if !world.light_marks_any() {
+            return;
+        }
+        let n = self.chunk_map.chunks.len();
+        if n == 0 {
+            return;
+        }
+        let now = world.time;
+        let tick = self.ticks;
+        let start = self.chunk_map.light_cursor % n;
+        let mut sent = 0;
+        let mut next = start;
+        for i in 0..n {
+            let at = (start + i) % n;
+            let key = self.chunk_map.chunks[at];
+            let Some((mask, written)) = world.light_marks(key.0, key.1) else { continue };
+            if mask == 0 || now - written < LIGHT_SETTLE_TICKS {
+                continue;
+            }
+            let h = &self.chunk_map.holders[&key];
+            if now - h.last_light_resend < LIGHT_RESEND_INTERVAL {
+                continue;
+            }
+            let receivers = h.players.iter().filter(|&&eid| !self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key))).count();
+            if receivers == 0 {
+                // (every player of the holder still waits for the chunk: the full chunk carries the light)
+                world.light_marks_clear(key.0, key.1, mask);
+                continue;
+            }
+            if sent >= LIGHT_RESENDS_PER_TICK {
+                break;
+            }
+            // (the sections that exist: a null section drops out of the packet; never mask 0)
+            let chunk = world.chunk(key.0, key.1).expect("a held chunk is loaded");
+            let existing = (0..16).filter(|&s| chunk.sections[s].is_some()).fold(0, |m, s| m | 1 << s);
+            world.light_marks_clear(key.0, key.1, mask);
+            let mask = mask & existing;
+            if mask == 0 {
+                continue;
+            }
+            #[cfg(feature = "perf-layer")]
+            let deferred = self.holder_send_chunk_deferred(world, key, tick, mask);
+            #[cfg(not(feature = "perf-layer"))]
+            let deferred = false;
+            if !deferred {
+                let pkt = data::chunk_packet(world, key.0, key.1, false, mask);
+                self.holder_send(key, tick, &pkt);
+            }
+            self.chunk_map.holders.get_mut(&key).unwrap().last_light_resend = now;
+            if let Some(log) = self.light_resend_log.as_mut() {
+                log.push((tick, key.0, key.1, mask));
+            }
+            sent += 1;
+            next = (at + 1) % n;
+        }
+        self.chunk_map.light_cursor = next;
+    }
+
+    /// The extension `server-relight`: a full chunk went to a player; if every other player of the holder still waits for it, the
+    /// chunk's marks are met (every other client gets the full chunk later).
+    pub(crate) fn light_full_chunk_sent(&mut self, world: &mut World, key: (i32, i32), to: u64) {
+        let Some(h) = self.chunk_map.holders.get(&key) else { return };
+        // (a player that has the chunk already and was not sent it now still lacks the light)
+        let all = h.players.iter().all(|&eid| eid == to || self.players.iter().any(|p| p.eid == eid && p.pending_chunks.contains(&key)));
+        if all {
+            world.light_marks_clear(key.0, key.1, 0xFFFF);
         }
     }
 
@@ -227,6 +317,9 @@ impl Net {
             }
         }
         self.chunk_map.dirty.clear();
+        if world.server_relight {
+            self.resend_light(world);
+        }
         // (the overworld has a spawn point: its chunks stay loaded without players; the Nether's all go)
         if self.chunk_map.players.is_empty() && world.dimension != 0 {
             world.unload_all_chunks();
