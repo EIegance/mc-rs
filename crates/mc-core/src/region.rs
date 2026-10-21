@@ -240,14 +240,14 @@ pub struct RegionFile<F: RandomAccess> {
     locations: [i32; 1024],
     save_times: [i32; 1024],
     flags: SectorFlags,
-    clock: Box<dyn FnMut() -> i32>,
+    clock: Box<dyn FnMut() -> i32 + Send>,
 }
 
 impl<F: RandomAccess> RegionFile<F> {
     /// `new RegionFile(file)`. `clock` returns `(int)(MinecraftServer.getTimeMillis() / 1000)`.
     /// IOExceptions are swallowed like the original (the rest of the constructor is skipped); runtime
     /// exceptions escape and are returned.
-    pub fn open(mut file: F, clock: Box<dyn FnMut() -> i32>) -> Result<Self, RegionError> {
+    pub fn open(mut file: F, clock: Box<dyn FnMut() -> i32 + Send>) -> Result<Self, RegionError> {
         let mut locations = [0i32; 1024];
         let mut save_times = [0i32; 1024];
         let mut flags = SectorFlags(Vec::new());
