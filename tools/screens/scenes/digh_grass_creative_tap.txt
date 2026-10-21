@@ -1,0 +1,22 @@
+# DIGHOLD (check_dig_hold.py): grass_creative_tap, 12 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=dighold_creative
+seed=1
+x=263.5
+y=5.620001
+z=248.5
+yaw=-90.0
+pitch=0.0
+tpfeet=1
+time=6000
+weather=clear
+wait=142
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:
+simlook=1:-90.0,0.0
+simuse=1:0
+simattack=1:0,0;2:0,0;3:0,0;4:1,1;5:0,0;6:0,0;7:0,0;8:0,0;9:0,0;10:0,0;11:0,0;12:0,0
+simfreeze=12
+simwatch=264:5:248;265:5:248;266:5:248;267:5:248;268:5:248;269:5:248;270:5:248;271:5:248

@@ -1253,6 +1253,27 @@ WORLDS["inblock"] = (world_inblock, (256, 4, 248))
 WORLDS["inblock_survival"] = (lambda: world_inblock(0), (256, 4, 248))
 
 
+def world_dighold(game_type=0):
+    """DIGHOLD (check_dig_hold.py, playtest 2026-10-21): rows of blocks with an instant break time on a one-block ledge of grass (top y 5, the
+    player's eye 5.62 is level with them), every x / z shifted by 240 like `inblock`'s: tall grass at z 248, dandelions at z 252, torches at
+    z 256, x 264 .. 277, and the same rows one block either side (not in the ray)."""
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    ox, oz = 240, 240
+    for z, (bid, meta) in ((oz + 8, (31, 1)), (oz + 12, (37, 0)), (oz + 16, (50, 5))):
+        for dz in (-1, 0, 1):
+            w.fill(ox + 24, 4, z + dz, ox + 37, 4, z + dz, 2)
+            for x in range(ox + 24, ox + 38):
+                w.set(x, 5, z + dz, bid, meta)
+    return w
+
+
+WORLDS["dighold"] = (world_dighold, (256, 4, 248))
+WORLDS["dighold_creative"] = (lambda: world_dighold(1), (256, 4, 248))
+
+
 def world_useon(game_type=0):
     """P8-6b (check_p8_6b_useon.py): one spot per held item (tools/screens/useon_cases.py), each a floor block with what the case needs
     around it, over the superflat grass at y 3; every x / z is shifted like `inblock`'s."""

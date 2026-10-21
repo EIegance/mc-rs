@@ -1150,14 +1150,15 @@ impl Game {
     pub fn pick_for_clicks(&mut self) {
         if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
             self.target = self.raycast();
+            self.tick_pick = self.target;
         }
     }
 
     /// The same `pick(1.0F)` of a tick whose buttons did not change: its ray trace still leaves the shapes of the blocks it crosses in their
-    /// shared bounds (the target itself is found at the end of the tick, as before).
+    /// shared bounds, and its hit is what the held left button works on this tick (`tick_pick`; `target`, for the use button, is found in the tick).
     pub fn pick_effect_at_tick_start(&mut self) {
         if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
-            self.pick_trace(self.pos);
+            self.tick_pick = self.raycast();
         }
     }
 
@@ -1236,6 +1237,25 @@ impl Game {
 
     /// What `ClientNetworkHandler` does in a client tick, then the player's own update (`LocalClientPlayerEntity.tick`).
     pub(super) fn tick_remote(&mut self, ctx: &Ctx, playing: bool, keys: &WalkKeys) {
+        // `Minecraft.runTick`: the held left button (`handleMouseDown`) comes after the tick's clicks and before the world's tick (the player's
+        // update and the connection). It works on the crosshair the tick began with (`gameRenderer.pick(1.0F)`): a click made earlier in the
+        // same tick has not changed it, so the block that click broke is air by now and `tickBlockMining` starts mining that air; the next tick's
+        // pick finds the block behind it (one instant block per tick, not two in the tick of the click)
+        // (`ClientPlayerInteractionManager.tick` -> `updateSelectedHotbarSlot` came first, with the dig's packets after the slot's)
+        let selected = self.player.borrow().selected as i32;
+        if let Some(r) = self.remote.as_mut() {
+            r.inter.update_slot(&mut r.net, selected);
+        }
+        let holding = playing && ctx.mouse_down && !self.is_dead();
+        match (holding, self.tick_pick) {
+            (true, Some(h)) => {
+                let creative = self.player.borrow().creative;
+                self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
+                self.swing_arm();
+                self.hit_particles(h);
+            }
+            _ => self.remote_stop_mining(),
+        }
         let Some(mut r) = self.remote.take() else { return };
         ctx.stats.borrow_mut().creative = self.player.borrow().creative;
         ctx.chat.borrow_mut().ticks = self.player.borrow().gui_ticks;
@@ -1394,16 +1414,6 @@ impl Game {
         self.sync_use_to_body();
         if playing && ctx.mouse_right && self.use_key_cooldown == 0 && self.body.as_ref().is_some_and(|b| b.item_in_use.is_none()) && self.remote.as_ref().is_some_and(|r| r.use_state.is_none()) {
             self.use_item();
-        }
-        let holding = playing && ctx.mouse_down && !self.is_dead();
-        match (holding, self.target) {
-            (true, Some(h)) => {
-                let creative = self.player.borrow().creative;
-                self.remote_parts(|r, w, b| r.inter.tick(&mut r.net, w, b, creative, h.x, h.y, h.z, h.face));
-                self.swing_arm();
-                self.hit_particles(h);
-            }
-            _ => self.remote_stop_mining(),
         }
         // `Minecraft.runTick`: the button released while an item is used: `stopUsingHand`
         if !ctx.mouse_right {
