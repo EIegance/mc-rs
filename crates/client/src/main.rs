@@ -584,8 +584,8 @@ struct App {
     fullscreen: bool,
     vsync: bool,
     grabbed: bool,
-    /// `MC_NO_FOCUS=1` (test runs, non-vanilla): the window opens without taking focus and only grabs the mouse while
-    /// it has focus, so a background test client never steals the user's cursor.
+    /// The default (non-vanilla; off only with `--user` / `MC_NO_FOCUS=0`, D216): the window opens without taking focus and never
+    /// grabs, warps or hides the mouse, so a background test client never steals the user's keyboard, cursor or focus.
     no_focus: bool,
     has_focus: bool,
     /// The scaled size the current screen was initialised with.
@@ -778,7 +778,12 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
-        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus && !self.has_focus) {
+        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus) {
+            // a test window never grabs the cursor, focused or not (D216)
+            return;
+        }
+        if self.no_focus {
+            // a test window never touches the user's cursor: no grab, no warp, no visibility change
             return;
         }
         self.grabbed = grab;
@@ -789,11 +794,9 @@ impl App {
                     .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
                 let _ = window.set_cursor_grab(CursorGrabMode::None);
-                // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
-                if !(self.no_focus && !self.has_focus) {
-                    let size = window.inner_size();
-                    let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
-                }
+                // Mouse.setCursorPosition(width / 2, height / 2)
+                let size = window.inner_size();
+                let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
             }
             window.set_cursor_visible(!grab);
         }
@@ -1331,7 +1334,8 @@ impl App {
     /// `Minecraft.toggleFullscreen` (borderless here); the option follows.
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
-        if let Some(window) = self.window() {
+        // (a test window never changes mode: that would re-activate it)
+        if let Some(window) = self.window().filter(|_| !self.no_focus) {
             window.set_fullscreen(if self.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
         }
         if let Some(ctx) = self.ctx.as_mut() {
@@ -1522,7 +1526,8 @@ impl App {
         let sleeping = self.game.as_ref().is_some_and(|g| g.is_sleeping());
         if playing && sleeping {
             self.set_grab(false);
-            self.handle(Action::Open(Box::new(sleep_screen::SleepScreen::new())), event_loop);
+            let screen = sleep_screen::SleepScreen::new(self.ctx.as_ref().unwrap());
+            self.handle(Action::Open(Box::new(screen)), event_loop);
         } else if !sleeping && self.stack.last().is_some_and(|s| s.is_sleep()) {
             self.handle(Action::ResumeGame, event_loop);
         }
@@ -3197,12 +3202,13 @@ fn main() {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
-    // a test run never takes the user's focus or cursor (D216): MC_NO_FOCUS=1, or started as tests start the client
-    // (`--screenshot`, `--scene`, `--do` scripts, an `MC_REMOTE_PLAY` mode); MC_NO_FOCUS=0 forces a normal window
+    // a background test window is the DEFAULT (D216, inverted 2026-10-21): only a client started for a human (the launcher, play.bat:
+    // `--user`, or MC_NO_FOCUS=0) gets focus and the cursor grab. Agents, scripts, tests and `cargo run` never take the user's keyboard,
+    // mouse or window focus. MC_NO_FOCUS=1 forces a test window even with `--user`.
     let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => oracle || arg("--do").is_some() || std::env::var("MC_REMOTE_PLAY").is_ok(),
+        _ => !args.iter().any(|a| a == "--user"),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it

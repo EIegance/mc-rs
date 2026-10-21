@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import screendiff  # noqa: E402
 import screens  # noqa: E402
 import setup_reference as s  # noqa: E402
@@ -59,7 +60,7 @@ def render_vk(name, exe, validation):
         env["MC_VK_VALIDATION"] = "1"
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
         env["MC_SCENE_FBO"] = "1"
-    r = subprocess.run(cmd, cwd=game, env=env, timeout=900, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=900, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (screens.RUN / name / "vk.log").write_text(r.stdout, encoding="utf-8")
     if not out.exists():
         print(r.stdout[-3000:])

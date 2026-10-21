@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 
 import screendiff  # noqa: E402
 import screens  # noqa: E402
@@ -65,7 +66,7 @@ def render(name, exe, env, tag):
     full = {**base, "MC_NO_FOCUS": "1", "MC_GFX_RENDERER": "vulkan", **env}
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
         full["MC_SCENE_FBO"] = "1"
-    r = subprocess.run(cmd, cwd=game, env=full, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, env=full, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (screens.RUN / name / f"n2_{tag}.log").write_text(r.stdout, encoding="utf-8")
     return (out if out.exists() else None), r.stdout
 

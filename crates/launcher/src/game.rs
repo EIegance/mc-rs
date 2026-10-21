@@ -198,6 +198,9 @@ impl Layout {
             cmd.arg("--jar")
                 .arg(self.game().join("client.jar"))
                 .args(["--username", &settings.username])
+                // started for a human: focus and the cursor grab (every other start of the client is a background test window, D216)
+                .arg("--user")
+                .env_remove("MC_NO_FOCUS")
                 .current_dir(&game_dir);
             if let Some(p) = crate::profiles::asset_path(&run, &settings.username, crate::profiles::Asset::Skin) {
                 cmd.arg("--skin").arg(p);
@@ -1248,6 +1251,16 @@ mod tests {
             let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
             assert_eq!(env_of(&cmd, "MC_UNCAPPED_FPS"), vec![Some(std::ffi::OsString::from(want))]);
         }
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    /// D216: the launcher starts the Rust client for a human (`--user`: focus and cursor grab); every other start is a background test window.
+    #[test]
+    fn the_rust_client_is_started_for_a_human() {
+        let layout = scratch_layout("user-flag");
+        let cmd = layout.client_command(Build::Rust, &Settings::default(), None, None).expect("command");
+        assert!(args_of(&cmd).iter().any(|a| a == "--user"));
+        assert_eq!(env_of(&cmd, "MC_NO_FOCUS"), vec![None], "removed, so the launcher's own environment never makes a test window");
         let _ = std::fs::remove_dir_all(&layout.root);
     }
 
