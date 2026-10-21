@@ -214,17 +214,31 @@ fn a_panic_in_one_players_packet_kicks_that_player_and_the_server_goes_on() {
     // the hidden hook: handling a SelectSlot (packet 16) panics inside `with_player` (the entity is out of the map)
     server.net().test_panic_packet = Some(16);
     bad.send(16, &2i16.to_be_bytes());
-    for _ in 0..6 {
-        pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
-    }
     // "bad" was told why and let go like any disconnect; the connection closed
     let mut kick = vec![255u8];
     let text = "Internal server error";
     kick.extend((text.len() as u16).to_be_bytes());
     kick.extend(text.encode_utf16().flat_map(|u| u.to_be_bytes()));
+    // pumped until the kick arrives (with the perf layer the chunk data queued before it takes more rounds), then a few more rounds for
+    // anything that would wrongly follow it
+    let started = Instant::now();
+    let mut rounds = 0;
+    while rounds < 6 || !bad.inbuf.windows(kick.len()).any(|w| w == kick.as_slice()) {
+        pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
+        rounds += 1;
+        if started.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+    }
+    for _ in 0..6 {
+        pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
+    }
     let at = bad.inbuf.windows(kick.len()).position(|w| w == kick.as_slice());
     assert!(at.is_some(), "the kick packet was sent to the bad player: {} bytes, {:02x?}", bad.inbuf.len(), &bad.inbuf[..bad.inbuf.len().min(80)]);
     assert_eq!(disconnect_reason(&kick).as_deref(), Some(text));
+    // nothing follows the kick (`NetworkManager.serverShutdown`): the removal's chunk unloads and the player's own "left the game" are
+    // dropped; the original client fails in its world tick on a chat line after the 255 (PT1: a kicked original client crashed)
+    assert_eq!(bad.inbuf.len(), at.unwrap() + kick.len(), "bytes after the kick: {:02x?}", &bad.inbuf[at.unwrap() + kick.len()..bad.inbuf.len().min(at.unwrap() + kick.len() + 40)]);
     // (`RemoteConnection.close()`: the socket is closed two seconds after the kick, if the client has not closed it)
     let t = Instant::now();
     while !bad.closed && t.elapsed() < Duration::from_secs(4) {

@@ -3,15 +3,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
+use eframe::egui::{self, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::game::Settings;
 use crate::packs::{self, PackInfo};
 use crate::profiles::{self, Asset, ProfileStore};
+use crate::theme;
 
-const OK: Color32 = Color32::from_rgb(110, 200, 110);
-const ERR: Color32 = Color32::LIGHT_RED;
-const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 
 /// Scale of the skin figure and of the cape sheet in the previews.
 const SKIN_SCALE: f32 = 6.0;
@@ -53,7 +51,7 @@ impl ProfilesTab {
             self.reload_previews(&ctx, run, &settings.profile);
         }
 
-        ui.heading("Profiles");
+        theme::heading(ui, "Profiles");
         ui.label(
             "Offline profiles: the name is the identity. A skin is a 64x32 PNG; a cape is a 64x32 or 22x17 PNG. \
              Skins and capes show in the Rust port only: the Java builds get skins from Mojang's skin server, which \
@@ -61,8 +59,8 @@ impl ProfilesTab {
         );
         if let Some(m) = &self.message {
             match m {
-                Ok(s) => ui.colored_label(OK, s),
-                Err(e) => ui.colored_label(ERR, e),
+                Ok(s) => ui.colored_label(theme::ok(ui), s),
+                Err(e) => ui.colored_label(theme::err(ui), e),
             };
         }
         ui.add_space(4.0);
@@ -85,7 +83,7 @@ impl ProfilesTab {
         });
         ui.add_space(4.0);
         if store.profiles.is_empty() {
-            ui.colored_label(WARN, "There are no profiles. Create one to play.");
+            ui.colored_label(theme::warn(ui), "There are no profiles. Create one to play.");
         }
         let names: Vec<String> = store.profiles.iter().map(|p| p.name.clone()).collect();
         ui.horizontal_wrapped(|ui| {
@@ -186,7 +184,7 @@ impl ProfilesTab {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let label = if self.confirm_delete_profile { format!("Really delete {}?", current.name) } else { "Delete profile…".into() };
-            if ui.button(RichText::new(label).color(ERR)).clicked() {
+            if ui.button(RichText::new(label).color(theme::err(ui))).clicked() {
                 if self.confirm_delete_profile {
                     self.confirm_delete_profile = false;
                     self.message = Some(store.delete(run, &current.name).map(|_| format!("Deleted {}", current.name)));
@@ -201,15 +199,13 @@ impl ProfilesTab {
             ui.weak("Removes the profile and the launcher's copies of its images.");
         });
 
-        ui.separator();
         self.show_stats(ui, run, &current.name);
-        ui.separator();
         self.show_packs(ui, run, settings);
     }
 
     /// The profile's statistics over every world and server, creative mode left out.
     fn show_stats(&mut self, ui: &mut egui::Ui, run: &Path, profile: &str) {
-        ui.heading("Statistics");
+        theme::heading(ui, "Statistics");
         ui.label(
             "What this profile did in the Rust client across all worlds and servers, play time included, with everything done in creative \
              mode left out. (The game's own Statistics screen shows the world or server you are in, as in vanilla.)",
@@ -225,7 +221,7 @@ impl ProfilesTab {
         }
         match view {
             Err(e) => {
-                ui.colored_label(WARN, e);
+                ui.colored_label(theme::warn(ui), e);
             }
             Ok(v) => {
                 if v.files == 0 {
@@ -243,7 +239,7 @@ impl ProfilesTab {
                 let taken = v.achievements.iter().filter(|a| a.1).count();
                 egui::CollapsingHeader::new(format!("Achievements ({taken} of {})", v.achievements.len())).show(ui, |ui| {
                     for (name, got) in &v.achievements {
-                        ui.label(if *got { RichText::new(format!("\u{2714} {name}")).color(OK) } else { RichText::new(format!("   {name}")).weak() });
+                        ui.label(if *got { RichText::new(format!("\u{2714} {name}")).color(theme::ok(ui)) } else { RichText::new(format!("   {name}")).weak() });
                     }
                 });
                 for (title, rows) in [("Blocks mined", &v.blocks), ("Items used", &v.items)] {
@@ -262,7 +258,7 @@ impl ProfilesTab {
     }
 
     fn show_packs(&mut self, ui: &mut egui::Ui, run: &Path, settings: &mut Settings) {
-        ui.heading("Texture packs");
+        theme::heading(ui, "Texture packs");
         ui.label(
             "1.6.4 resource packs: a .zip or a folder with pack.mcmeta and assets/. Old 1.5 texture packs are refused. \
              The launcher keeps a copy; the Rust port reads it, the Java builds get it copied into their resourcepacks/ folder.",
@@ -322,7 +318,7 @@ impl ProfilesTab {
                     });
                 }
                 Err(e) => {
-                    ui.colored_label(WARN, e);
+                    ui.colored_label(theme::warn(ui), e);
                 }
             }
         }
