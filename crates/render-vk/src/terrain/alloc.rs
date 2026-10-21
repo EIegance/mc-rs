@@ -2,7 +2,7 @@
 //! buffer, best fit, neighbouring free ranges merged, and frees **deferred** until the frames that may still read the range are
 //! done. Pure bookkeeping (offsets and lengths, no Vulkan), so it is unit-tested without a device.
 //!
-//! Units are whatever the caller counts in (the terrain counts 16-byte vertices). A free carries a `tag` (the number of frames
+//! Units are whatever the caller counts in (the terrain counts 28-byte vertices). A free carries a `tag` (the number of frames
 //! submitted when it was made); [`RangeAlloc::release_upto`] hands back every deferred range whose tag is at or below the given one.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

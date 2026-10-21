@@ -81,13 +81,13 @@ pub fn vertex_bindings() -> [vk::VertexInputBindingDescription; 1] {
     [vk::VertexInputBindingDescription::default().binding(0).stride(STRIDE).input_rate(vk::VertexInputRate::VERTEX)]
 }
 
-/// Position (x, y, z and the light bytes read as a fourth lane), light, uv, colour: see `vertex.rs`.
+/// Position (3 floats), light (2 bytes), uv (2 floats), colour (4 bytes): see `vertex.rs`.
 pub fn vertex_attributes() -> [vk::VertexInputAttributeDescription; 4] {
     [
-        vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R16G16B16A16_SINT).offset(0),
-        vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R8G8_UINT).offset(6),
-        vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R16G16_UINT).offset(8),
-        vk::VertexInputAttributeDescription::default().location(3).binding(0).format(vk::Format::R8G8B8A8_UNORM).offset(12),
+        vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32B32_SFLOAT).offset(0),
+        vk::VertexInputAttributeDescription::default().location(1).binding(0).format(vk::Format::R8G8_UINT).offset(12),
+        vk::VertexInputAttributeDescription::default().location(2).binding(0).format(vk::Format::R32G32_SFLOAT).offset(16),
+        vk::VertexInputAttributeDescription::default().location(3).binding(0).format(vk::Format::R8G8B8A8_UNORM).offset(24),
     ]
 }
 
@@ -130,12 +130,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_attributes_cover_the_sixteen_bytes_of_a_vertex_without_overlap() {
+    fn the_attributes_cover_the_twenty_eight_bytes_of_a_vertex_without_overlap() {
         let a = vertex_attributes();
-        assert_eq!(STRIDE, 16);
-        // x, y, z (+ the light bytes read as a fourth lane), light, uv, colour
-        assert_eq!(a.iter().map(|a| a.offset).collect::<Vec<_>>(), vec![0, 6, 8, 12]);
-        assert_eq!(a[0].format, vk::Format::R16G16B16A16_SINT);
+        assert_eq!(STRIDE, 28);
+        // x, y, z, light, uv, colour
+        assert_eq!(a.iter().map(|a| a.offset).collect::<Vec<_>>(), vec![0, 12, 16, 24]);
+        assert_eq!(a[0].format, vk::Format::R32G32B32_SFLOAT);
     }
 
     #[test]
