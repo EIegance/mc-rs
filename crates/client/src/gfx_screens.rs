@@ -87,7 +87,7 @@ impl Page {
                 ("Renderer...", Target::Page(Page::Renderer), "The renderer (OpenGL or Vulkan) and the paths the Vulkan renderer draws with."),
                 ("Performance...", Target::Page(Page::Performance), "Particle culling, the frame rate limit and the particle amounts."),
                 ("Details...", Target::Page(Page::Details), "Sky, stars, sun and moon, clouds, animated textures, name tags, beacon beams, the FPS counter, the fog's reach and the fishing line."),
-                ("Lighting...", Target::Page(Page::Lighting), "Light recomputed from the blocks for drawing."),
+                ("Lighting...", Target::Page(Page::Lighting), "Light recomputed from the blocks for drawing, and the shading beside half blocks."),
                 ("Fog...", Target::Page(Page::Fog), "Fog presets and your own fog curve."),
             ],
             Page::Performance => &[("Particle Amounts...", Target::Page(Page::Particles), "How many of each kind of particle are kept, and the switches for potion swirls and far block chips.")],
@@ -103,6 +103,7 @@ impl Page {
             Page::Renderer => &["The renderer and the paths take effect after the next start of the game."],
             Page::Lighting => &[
                 "Client Relight draws with the light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. The server and the game's own light are not touched.",
+                "Slab Shading Fix lights the faces beside a top slab or an upside-down stair with the light of the open half under it, so ceilings of slabs get no black band along the walls. Both settings apply after the next start of the game.",
             ],
             Page::Fog => &["Custom Curve is drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in that mode. Only the fog over the render distance changes."],
             _ => &[],

@@ -1,0 +1,11 @@
+# VK-S (slab_shading_fix): an ordinary floor of bottom half slabs in the open against a wall (x 24..29, z 10..15); world 'slabs'
+world=slabs
+seed=1
+x=26.5
+y=7.0
+z=18.5
+yaw=180
+pitch=28
+time=6000
+weather=clear
+wait=60

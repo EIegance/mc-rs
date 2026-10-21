@@ -124,14 +124,24 @@ pub const DETAILS: &[Row] = &[
 ];
 
 /// Lighting.
-pub const LIGHTING: &[Row] = &[row(
-    "client_relight",
-    "Client Relight",
-    Control::Toggle,
-    false,
-    true,
-    "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
-)];
+pub const LIGHTING: &[Row] = &[
+    row(
+        "client_relight",
+        "Client Relight",
+        Control::Toggle,
+        false,
+        true,
+        "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
+    ),
+    row(
+        "slab_shading_fix",
+        "Slab Shading Fix",
+        Control::Toggle,
+        false,
+        true,
+        "A top slab or an upside-down stair also takes the light of the open half under it, so the walls and the ceiling beside it lose the black band vanilla draws there. Off is exactly the original.",
+    ),
+];
 
 /// Fog: the mode and the preset start (the curve has its own editor).
 pub const FOG: &[Row] = &[

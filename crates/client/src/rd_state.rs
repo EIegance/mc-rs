@@ -5,8 +5,6 @@ use crate::render_world::WINDOW_CUSTOM;
 
 /// Ticks a moved window key must stay before the window and the mesh queue are made again.
 pub const TICKS_TO_APPLY: u32 = 10;
-/// The fog never closes in below this many chunks (nothing has arrived yet).
-pub const MIN_SERVED: i32 = 2;
 
 /// The smallest of the four runs of loaded chunks (`has(x, z)`) that start next to the player's chunk (`px`, `pz`) and go out along the axes, each
 /// counted up to `limit`: how far the server sends in every direction.
@@ -106,7 +104,7 @@ mod tests {
     #[test]
     fn a_moved_key_is_applied_after_ten_ticks_and_a_further_move_starts_over() {
         let mut p = (0, 0);
-        assert_eq!((TICKS_TO_APPLY, MIN_SERVED), (10, 2), "half a second, two chunks");
+        assert_eq!(TICKS_TO_APPLY, 10, "half a second");
         for tick in 1..10 {
             let (np, apply) = debounce(p, 112);
             p = np;

@@ -3,6 +3,7 @@ renderer=vulkan
 particle_culling=off
 client_relight=on
 rod_fix=off
+slab_shading_fix=on
 fps_limit=140
 frame_limiter=vanilla
 limiter_point=after_present

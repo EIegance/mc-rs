@@ -17,6 +17,7 @@ fn sample_settings() -> GraphicsSettings {
         particle_culling: false,
         client_relight: true,
         rod_fix: false,
+        slab_shading_fix: true,
         fps_limit: Some(140),
         frame_limiter: FrameLimiter::Vanilla,
         limiter_point: LimiterPoint::AfterPresent,

@@ -18,6 +18,9 @@
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
 //! - `client_relight=off`: draw with light recomputed from the blocks (`client_light.rs`: vanilla's light rule, stale values gone)
 //!   instead of the light the world holds. Server games only; the world's own light and the server are untouched.
+//! - `slab_shading_fix=off` (VK-S): a face next to a half block that hangs from above (a top slab, an upside-down stair) is lit by the light
+//!   of the open half under it as well, as vanilla already does with the air above a bottom slab; off keeps vanilla's black band along ceilings
+//!   (`block_renderer.rs`, both renderers). Read at start-up.
 //!
 //! - `render_distance=2..32` (VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
 //!   (which are 16 / 8 / 4 / 2 chunks); a value outside 2..32 is limited with a warning. Also the single-player server's view distance (it sends
@@ -42,14 +45,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::frame_limiter::{FpsLimit, Kind as LimiterKind, Point as LimiterPoint};
 
 /// The boolean keys, in the order of [`LIVE`]. The second field is the default.
-pub const BOOL_KEYS: [(&str, bool); 3] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false)];
+pub const BOOL_KEYS: [(&str, bool); 4] = [("particle_culling", true), ("rod_fix", false), ("client_relight", false), ("slab_shading_fix", false)];
 
 /// Every key the file knows (the booleans and `renderer`).
-const KNOWN_KEYS: [&str; 13] = [
+const KNOWN_KEYS: [&str; 14] = [
     "renderer",
     "particle_culling",
     "rod_fix",
     "client_relight",
+    "slab_shading_fix",
     "fps_limit",
     "frame_limiter",
     "limiter_point",
@@ -107,6 +111,8 @@ pub struct GfxOptions {
     pub rod_fix: bool,
     /// `client_relight`.
     pub client_relight: bool,
+    /// `slab_shading_fix` (VK-S).
+    pub slab_shading_fix: bool,
     /// `fps_limit` (VK-F): none when the key is absent (the game's Performance option decides).
     pub fps_limit: Option<FpsLimit>,
     /// `frame_limiter` (VK-F).
@@ -142,6 +148,7 @@ impl Default for GfxOptions {
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
+            slab_shading_fix: false,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -161,7 +168,7 @@ pub fn default_rod_fix(renderer: &str) -> bool {
 }
 
 /// The live values of the boolean keys (what the render code reads); seeded from the parsed options, changed by [`set_bool`].
-static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }, const { AtomicBool::new(false) }, const { AtomicBool::new(false) }];
+static LIVE: [AtomicBool; BOOL_KEYS.len()] = [const { AtomicBool::new(true) }, const { AtomicBool::new(false) }, const { AtomicBool::new(false) }, const { AtomicBool::new(false) }];
 static OPTIONS: OnceLock<GfxOptions> = OnceLock::new();
 
 /// A boolean value: `on` / `off`, `true` / `false`, `1` / `0`, `yes` / `no`, any case.
@@ -243,6 +250,12 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
             None => warnings.push(format!("client_relight '{v}' is not on or off, using off")),
         }
     }
+    if let Some(v) = value("slab_shading_fix") {
+        match parse_bool(&v) {
+            Some(b) => o.slab_shading_fix = b,
+            None => warnings.push(format!("slab_shading_fix '{v}' is not on or off, using off")),
+        }
+    }
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
@@ -317,11 +330,12 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 fn seed_live(o: &GfxOptions) {
     apply_live(o);
     LIVE[2].store(o.client_relight, Ordering::Relaxed);
+    LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     RD_VULKAN.store(o.renderer == "vulkan", Ordering::Relaxed);
 }
 
 /// The live values that can change while the client runs take the options' (the in-game screens, [`edit`]). `client_relight` is read at its
-/// start only: the overlay it needs is built while the chunks arrive.
+/// start only: the overlay it needs is built while the chunks arrive; so is `slab_shading_fix` (the chunks are meshed with it).
 fn apply_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
@@ -399,6 +413,12 @@ pub fn rod_fix() -> bool {
 pub fn client_relight() -> bool {
     get();
     LIVE[2].load(Ordering::Relaxed)
+}
+
+/// Whether the slab shading fix is on (the live value): the terrain mesher also reads the light under a hanging half block.
+pub fn slab_shading_fix() -> bool {
+    get();
+    LIVE[3].load(Ordering::Relaxed)
 }
 
 /// The index of a boolean key.
@@ -834,7 +854,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -884,6 +904,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
         ("particle_culling".into(), onoff(o.particle_culling)),
         ("client_relight".into(), onoff(o.client_relight)),
         ("rod_fix".into(), onoff(o.rod_fix)),
+        ("slab_shading_fix".into(), onoff(o.slab_shading_fix)),
     ];
     if let Some(l) = o.fps_limit {
         v.push(("fps_limit".into(), match l {
@@ -1124,6 +1145,7 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     note(start.sky_path != now.sky_path, "sky_path");
     note(start.gpu_culling != now.gpu_culling, "gpu_culling");
     note(start.client_relight != now.client_relight, "client_relight");
+    note(start.slab_shading_fix != now.slab_shading_fix, "slab_shading_fix");
     note(start.frame_limiter != now.frame_limiter, "frame_limiter");
     note(start.limiter_point != now.limiter_point, "limiter_point");
     note(start.mip.levels != now.mip.levels, "mipmap_levels");
@@ -1192,6 +1214,24 @@ mod tests {
         assert!(!o.client_relight && w.len() == 1, "{w:?}");
         // (the file's other keys do not touch it)
         assert!(!options("particle_culling=off", &[]).0.client_relight);
+    }
+
+    #[test]
+    fn slab_shading_fix_is_off_unless_asked_for_and_has_its_own_switch() {
+        assert!(!options("", &[]).0.slab_shading_fix);
+        assert!(options("slab_shading_fix=on", &[]).0.slab_shading_fix);
+        assert!(!options("slab_shading_fix=on", &[("MC_GFX_SLAB_SHADING_FIX", "0")]).0.slab_shading_fix);
+        assert!(options("", &[("MC_GFX_SLAB_SHADING_FIX", "yes")]).0.slab_shading_fix);
+        let (o, w) = options("slab_shading_fix=sometimes", &[]);
+        assert!(!o.slab_shading_fix && w.len() == 1 && w[0].contains("slab_shading_fix"), "{w:?}");
+        // (no other key switches it, and it switches no other key; the renderer does not change its default)
+        let (o, w) = options("client_relight=on
+rod_fix=on
+particle_culling=off", &[]);
+        assert!(!o.slab_shading_fix && w.is_empty(), "{w:?}");
+        assert!(!options("renderer=vulkan", &[]).0.slab_shading_fix);
+        let (o, _) = options("slab_shading_fix=on", &[]);
+        assert!(!o.client_relight && !o.rod_fix && o.particle_culling);
     }
 
     #[test]
@@ -1374,6 +1414,15 @@ mod tests {
         seed_live(&GfxOptions::default());
         assert!(!rod_fix());
         set_bool("rod_fix", rod);
+        // `slab_shading_fix` has its own slot, and the options seed it
+        let slab = slab_shading_fix();
+        assert!(set_bool("slab_shading_fix", !slab));
+        assert_eq!((slab_shading_fix(), rod_fix(), client_relight()), (!slab, rod, false));
+        seed_live(&GfxOptions { slab_shading_fix: true, ..GfxOptions::default() });
+        assert!(slab_shading_fix() && !client_relight());
+        seed_live(&GfxOptions::default());
+        assert!(!slab_shading_fix());
+        set_bool("slab_shading_fix", slab);
         // the Details keys: switchable one by one, they do not share a slot with the others, and the options seed them
         // (the same test: the live values are shared by the process)
         let all = || [sky(), stars(), sun_moon(), clouds(), animated_textures(), name_tags(), beacon_beam(), fps_overlay()];
