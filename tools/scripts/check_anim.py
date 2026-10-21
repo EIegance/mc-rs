@@ -18,6 +18,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import golden_paths  # noqa: E402
 import screendiff  # noqa: E402
 
@@ -47,7 +48,7 @@ def main():
         dump.mkdir()
         game_dir = tmp / "game"
         env = dict(os.environ, MC_ATLAS_DUMP=str(dump), MC_NO_FOCUS="1")
-        subprocess.run([str(CLIENT), "--jar", str(JAR), "--gameDir", str(game_dir), "--open", "new:5",
+        bgproc.run_background([str(CLIENT), "--jar", str(JAR), "--gameDir", str(game_dir), "--open", "new:5",
                         "--screenshot", str(tmp / "s.png"), "--frames", str(ticks * 3 + 60)], env=env, timeout=240,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         dumps = sorted(dump.glob("atlas_*.raw"), key=lambda f: int(f.stem.split("_")[1]))

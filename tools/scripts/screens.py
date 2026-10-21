@@ -59,6 +59,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import golden_paths  # noqa: E402
 import oracle as o  # noqa: E402
 import screendiff  # noqa: E402
@@ -87,15 +88,7 @@ BASE_OPTIONS = {
 
 
 
-def no_activate():
-    """Windows: start a client's window without taking focus from the user (STARTUPINFO SW_SHOWNOACTIVATE); the
-    original client's LWJGL window honours it for its first ShowWindow. None elsewhere."""
-    if os.name != "nt":
-        return None
-    si = subprocess.STARTUPINFO()
-    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    si.wShowWindow = 4  # SW_SHOWNOACTIVATE
-    return si
+no_activate = bgproc.no_activate  # (kept for the scripts that import it; the one helper is bgproc.py)
 
 def load_scene(name):
     path = SCENES / f"{name}.txt"
@@ -166,7 +159,7 @@ def capture(cp, name):
     cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}",
            "-cp", cp, "screens.SceneShot", str(path), str(game), str(s.ASSETS / "virtual" / "legacy"), str(out / "vanilla.png")]
     t = time.time()
-    r = subprocess.run(cmd, cwd=game, startupinfo=no_activate(), timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (out / "client.log").write_text(r.stdout, encoding="utf-8")
     if not (out / "vanilla.png").exists():
         print(r.stdout[-3000:])
@@ -212,7 +205,7 @@ def render_rust(name, exe):
     env = {**os.environ, "MC_NO_FOCUS": "1"}
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
         env["MC_SCENE_FBO"] = "1"  # the original drew this scene into a framebuffer object (its window could not be that size)
-    r = subprocess.run(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
     if "outlinedump" in keys:
         # a shape check, not a picture: the client prints the differences and the summary (exit 3 on a difference)
