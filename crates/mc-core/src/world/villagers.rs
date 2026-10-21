@@ -48,7 +48,8 @@ impl World {
 
     /// The entity ids of a class whose box meets `b`, in `getEntitiesOfType` order.
     pub(super) fn entities_of_class(&self, class: LookClass, b: &crate::entity::Aabb) -> Vec<u64> {
-        self.entities_in_box(None, b)
+        let mask = if class == LookClass::Player { section_class::PLAYER } else { section_class::MOB };
+        self.entities_in_box_of(None, b, mask)
             .into_iter()
             .filter(|id| match (class, self.entity_map.get(id)) {
                 (LookClass::Player, Some(Entity::Player(_))) => true,
@@ -111,7 +112,7 @@ impl World {
                     let b = e.shape.grown(*range as f64, 3.0, *range as f64);
                     let want = *class;
                     let list: Vec<u64> = self
-                        .entities_in_box(None, &b)
+                        .entities_in_box_of(None, &b, section_class::MOB)
                         .into_iter()
                         .filter(|id| match (want, self.entity_map.get(id)) {
                             // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
@@ -772,7 +773,7 @@ impl World {
             // updatePopulationSize
             let (c, r) = (self.villages.arena[v].center, self.villages.arena[v].radius);
             let b = crate::entity::Aabb::new((c.0 - r) as f64, (c.1 - 4) as f64, (c.2 - r) as f64, (c.0 + r) as f64, (c.1 + 4) as f64, (c.2 + r) as f64);
-            let n = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::Villager)).count();
+            let n = self.entities_in_box_of(None, &b, section_class::MOB).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::Villager)).count();
             self.villages.arena[v].population_size = n as i32;
             if n == 0 {
                 self.villages.arena[v].reputations.clear();
@@ -782,7 +783,7 @@ impl World {
             // updateIronGolemCount
             let (c, r) = (self.villages.arena[v].center, self.villages.arena[v].radius);
             let b = crate::entity::Aabb::new((c.0 - r) as f64, (c.1 - 4) as f64, (c.2 - r) as f64, (c.0 + r) as f64, (c.1 + 4) as f64, (c.2 + r) as f64);
-            let n = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::IronGolem)).count();
+            let n = self.entities_in_box_of(None, &b, section_class::MOB).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.kind == MobKind::IronGolem)).count();
             self.villages.arena[v].golems = n as i32;
         }
         let village = &self.villages.arena[v];

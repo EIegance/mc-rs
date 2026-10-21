@@ -190,7 +190,7 @@ impl World {
             return;
         }
         let b = e.shape.grown(1.0, 0.0, 1.0);
-        for id in self.entities_in_box(None, &b) {
+        for id in self.entities_in_box_of(None, &b, section_class::ITEM) {
             let (nid, stack) = match self.entity_map.get(&id) {
                 Some(Entity::Item(it)) if !it.base.removed => (it.base.network_id, it.stack.clone()),
                 _ => continue,
@@ -390,7 +390,7 @@ impl World {
         let keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
         for (cx, cz) in keys {
             let ids: Vec<u64> = match self.entity_sections.get(&(cx, cz)) {
-                Some(s) => s.iter().flat_map(|l| l.iter().copied()).collect(),
+                Some(s) => s.iter().flat_map(|l| l.iter().map(|e| e.id)).collect(),
                 None => continue,
             };
             for id in ids {

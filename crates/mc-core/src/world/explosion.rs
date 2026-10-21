@@ -521,46 +521,122 @@ impl World {
     /// `World.getEntities(except, box)`: every entity whose box meets it, chunk by chunk over the loaded chunks within
     /// 2 blocks, section by section (`WorldChunk.getEntities`' clamping), in list order.
     pub(super) fn entities_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {
+        self.entities_in_box_of(except, b, section_class::ALL)
+    }
+
+    /// [`World::entities_in_box`] restricted to the entities of the class groups in `mask` (a union of
+    /// `section_class` bits): exactly the entries of the full result whose entity is in one of those groups
+    /// (a dragon's part follows its dragon: group `MOB`), in the same order. For a caller that discards all other kinds.
+    pub(super) fn entities_in_box_of(&self, except: Option<u64>, b: &Aabb, mask: u8) -> Vec<u64> {
+        if mask == section_class::PLAYER {
+            let out = self.players_in_box(except, b);
+            debug_assert_eq!(out, self.entities_in_box_scan(except, b, mask), "the player slots disagree with the section lists");
+            return out;
+        }
+        self.entities_in_box_scan(except, b, mask)
+    }
+
+    /// [`World::entities_in_box_of`] for the players: the entries of the `PLAYER` group are in `player_slots` (with the list
+    /// each is in), so only those inside the box's chunk and section ranges are looked at, in the order the chunk loop visits
+    /// their lists (x outer, z, section) and then their order in the list.
+    fn players_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {
+        if self.player_slots.is_empty() {
+            return Vec::new();
+        }
+        let (x0, x1, z0, z1, y0, y1) = Self::box_section_range(b);
+        let mut cand: Vec<(i32, i32, i32, u64)> = Vec::new();
+        for &(id, cx, cy, cz) in &self.player_slots {
+            if cx >= x0 && cx <= x1 && cz >= z0 && cz <= z1 && cy >= y0 && cy <= y1 && Some(id) != except {
+                cand.push((cx, cz, cy, id));
+            }
+        }
+        if cand.len() > 1 {
+            // the lists' order: by chunk (x, then z), section, then the position in the list
+            cand.sort_by_key(|&(cx, cz, cy, id)| {
+                let at = self.entity_sections.get(&(cx, cz)).and_then(|s| s[cy as usize].iter().position(|e| e.id == id));
+                (cx, cz, cy, at)
+            });
+        }
+        let mut out = Vec::new();
+        for (cx, cz, _, id) in cand {
+            if !self.entity_sections.contains_key(&(cx, cz)) || !self.is_chunk_loaded_at(cx, cz) {
+                continue;
+            }
+            if let Some(e) = self.entity_map.get(&id) {
+                if e.base().shape.intersects(b) {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    }
+
+    /// The chunk columns (x0..=x1, z0..=z1) and the clamped sections (y0..=y1) `getEntities` visits for a box.
+    fn box_section_range(b: &Aabb) -> (i32, i32, i32, i32, i32, i32) {
         let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
         let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
+        let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
+        if y0 < 0 {
+            y0 = 0;
+            y1 = y1.max(y0);
+        }
+        if y1 >= 16 {
+            y1 = 15;
+            y0 = y0.min(y1);
+        }
+        (x0, x1, z0, z1, y0, y1)
+    }
+
+    /// The chunk loop of [`World::entities_in_box_of`]: every list of the box, the entries in `mask`'s groups.
+    fn entities_in_box_scan(&self, except: Option<u64>, b: &Aabb, mask: u8) -> Vec<u64> {
+        let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
+        let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
+        let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
+        if y0 < 0 {
+            y0 = 0;
+            y1 = y1.max(y0);
+        }
+        if y1 >= 16 {
+            y1 = 15;
+            y0 = y0.min(y1);
+        }
         let mut out = Vec::new();
         for cx in x0..=x1 {
             for cz in z0..=z1 {
+                // (the section lists first: most chunks of a wide box hold no entity, and the loaded test is a second lookup)
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
                 if !self.is_chunk_loaded_at(cx, cz) {
                     continue;
                 }
-                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
-                let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
-                let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
-                if y0 < 0 {
-                    y0 = 0;
-                    y1 = y1.max(y0);
-                }
-                if y1 >= 16 {
-                    y1 = 15;
-                    y0 = y0.min(y1);
-                }
                 for list in &s[y0 as usize..=y1 as usize] {
-                    for &id in list {
-                        if Some(id) == except {
+                    for en in list {
+                        if en.class & mask == 0 || Some(en.id) == except {
                             continue;
                         }
-                        // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
-                        if !self.entity_map.contains_key(&id) && self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
-                            out.push(id);
-                        }
-                        if let Some(e) = self.entity_map.get(&id) {
-                            if e.base().shape.intersects(b) {
-                                out.push(id);
-                                // an ender dragon's parts follow it (`Entity.getParts()`), each if its own box meets the area
-                                if let Entity::PathMob(m) = e {
-                                    if let Some(d) = &m.living.dragon {
-                                        for (k, part) in d.parts.iter().enumerate() {
-                                            if part.shape.intersects(b) {
-                                                out.push(super::dragon::dragon_part_id(id, k));
+                        let id = en.id;
+                        match self.entity_map.get(&id) {
+                            Some(e) => {
+                                debug_assert_eq!(section_class::of(e), en.class, "an entity changed its class group");
+                                if e.base().shape.intersects(b) {
+                                    out.push(id);
+                                    // an ender dragon's parts follow it (`Entity.getParts()`), each if its own box meets the area
+                                    if let Entity::PathMob(m) = e {
+                                        if let Some(d) = &m.living.dragon {
+                                            for (k, part) in d.parts.iter().enumerate() {
+                                                if part.shape.intersects(b) {
+                                                    out.push(super::dragon::dragon_part_id(id, k));
+                                                }
                                             }
                                         }
                                     }
+                                }
+                            }
+                            // (a cart that is taking an earlier blast's damage is out of the map; it is in the chunk's list all the same)
+                            None => {
+                                if self.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                                    out.push(id);
                                 }
                             }
                         }
@@ -1150,3 +1226,181 @@ fn ray_hit_point_counted(b: &[f64; 6], x: i32, y: i32, z: i32, from: (f64, f64, 
 const RAY_STORED: [i32; 26] = [78, 43, 44, 125, 126, 85, 113, 101, 102, 50, 75, 76, 92, 139, 107, 154, 54, 146, 90, 66, 27, 28, 157, 145, 132, 34];
 
 const RAY_DEFAULT_SHAPE: [i32; 97] =[1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 35, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 51, 52, 55, 56, 57, 58, 59, 60, 61, 62, 73, 74, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 91, 93, 94, 95, 97, 98, 99, 100, 103, 110, 111, 112, 115, 116, 117, 118, 120, 121, 122, 123, 124, 129, 130, 133, 137, 138, 140, 141, 142, 149, 150, 152, 153, 155, 158, 159, 170, 172, 173];
+
+
+/// SP5: the class-grouped entity box queries return what the plain scan of the section lists returned, in its order.
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    use crate::entity::{ItemEntity, XpOrbEntity};
+    use crate::item::ItemStack;
+    use crate::nbt::{Nbt, NbtCompound, NbtList};
+    use mc_jvm::JString;
+
+    /// The pre-SP5 `entities_in_box`, verbatim (the section lists as ids; the class groups ignored).
+    fn reference(w: &World, except: Option<u64>, b: &Aabb) -> Vec<u64> {
+        let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
+        let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let mut out = Vec::new();
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                if !w.is_chunk_loaded_at(cx, cz) {
+                    continue;
+                }
+                let Some(s) = w.entity_sections.get(&(cx, cz)) else { continue };
+                let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
+                let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
+                if y0 < 0 {
+                    y0 = 0;
+                    y1 = y1.max(y0);
+                }
+                if y1 >= 16 {
+                    y1 = 15;
+                    y0 = y0.min(y1);
+                }
+                for list in &s[y0 as usize..=y1 as usize] {
+                    for en in list {
+                        let id = en.id;
+                        if Some(id) == except {
+                            continue;
+                        }
+                        if !w.entity_map.contains_key(&id) && w.carts_in_flight.iter().any(|c| c.0 == id && c.1.shape.intersects(b)) {
+                            out.push(id);
+                        }
+                        if let Some(e) = w.entity_map.get(&id) {
+                            if e.base().shape.intersects(b) {
+                                out.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+        fn f(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * (self.next(1_000_000) as f64 / 1_000_000.0)
+        }
+    }
+
+    fn pig(id: &str, x: f64, y: f64, z: f64) -> NbtCompound {
+        let doubles = |v: &[f64]| {
+            let mut l = NbtList::new();
+            for &d in v {
+                l.add(Nbt::Double(d));
+            }
+            Nbt::List(l)
+        };
+        let mut n = NbtCompound::new();
+        n.put("id", Nbt::String(JString::from(id)));
+        n.put("Pos", doubles(&[x, y, z]));
+        n.put("Motion", doubles(&[0.0, 0.0, 0.0]));
+        let mut rot = NbtList::new();
+        rot.add(Nbt::Float(0.0));
+        rot.add(Nbt::Float(0.0));
+        n.put("Rotation", Nbt::List(rot));
+        n.put("FallDistance", Nbt::Float(0.0));
+        n.put("Fire", Nbt::Short(-1));
+        n.put("Air", Nbt::Short(300));
+        n.put("OnGround", Nbt::Byte(0));
+        n.put("Dimension", Nbt::Int(0));
+        n.put("Invulnerable", Nbt::Byte(0));
+        n.put("PortalCooldown", Nbt::Int(0));
+        n.put("Health", Nbt::Short(10));
+        n.put("HurtTime", Nbt::Short(0));
+        n.put("DeathTime", Nbt::Short(0));
+        n.put("AttackTime", Nbt::Short(0));
+        n
+    }
+
+    fn make(w: &mut World, rng: &mut Lcg, x: f64, y: f64, z: f64) -> Option<Entity> {
+        Some(match rng.next(8) {
+            0 => Entity::Item(ItemEntity::new(x, y, z, ItemStack::new(1, 1, 0))),
+            1 => Entity::XpOrb(XpOrbEntity::new(x, y, z, 3, 1)),
+            2 => Entity::Boat(crate::entity::BoatEntity::new(x, y, z, 5)),
+            3 => Entity::Minecart(crate::entity::MinecartEntity::new(0, x, y, z, 5)),
+            4 => w.read_entity(&pig("Pig", x, y, z))?,
+            5 => w.read_entity(&pig("Zombie", x, y, z))?,
+            _ => {
+                let mut p = w.new_server_player("p", (0, 64, 0), 0, 2);
+                p.base.set_position(x, y, z);
+                Entity::Player(Box::new(p))
+            }
+        })
+    }
+
+    #[test]
+    fn the_class_grouped_box_queries_equal_a_scan_of_the_section_lists_in_order() {
+        let mut w = World::new(true);
+        for cx in -4..4 {
+            for cz in -4..4 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let mut rng = Lcg(7);
+        let mut ids: Vec<u64> = Vec::new();
+        let mut classes = 0u8;
+        let mut total = 0;
+        for round in 0..6 {
+            // add
+            for _ in 0..120 {
+                let (x, y, z) = (rng.f(-64.0, 64.0), rng.f(-20.0, 330.0), rng.f(-64.0, 64.0));
+                if let Some(e) = make(&mut w, &mut rng, x, y, z) {
+                    classes |= section_class::of(&e);
+                    w.add_loaded_entity(e);
+                    ids.push(w.next_entity_id);
+                }
+            }
+            // move some across sections and chunks (`tick_entity_unforced`: the section bookkeeping of a move)
+            for &id in &ids {
+                if rng.next(3) == 0 && w.entity_map.contains_key(&id) {
+                    let (x, y, z) = (rng.f(-64.0, 64.0), rng.f(-20.0, 330.0), rng.f(-64.0, 64.0));
+                    let b = w.entity_map.get_mut(&id).unwrap().base_mut();
+                    b.set_position(x, y, z);
+                    w.tick_entity_unforced(id);
+                }
+            }
+            // remove some
+            for &id in &ids {
+                if rng.next(5) == 0 && w.entity_map.contains_key(&id) {
+                    w.remove_entity_now(id);
+                }
+            }
+            // every entry's group is its entity's group
+            for s in w.entity_sections.values() {
+                for list in s {
+                    for en in list {
+                        if let Some(e) = w.entity_map.get(&en.id) {
+                            assert_eq!(en.class, section_class::of(e), "round {round}");
+                        }
+                    }
+                }
+            }
+            let mut asked = 0;
+            for _ in 0..400 {
+                let (x, y, z) = (rng.f(-80.0, 80.0), rng.f(-30.0, 340.0), rng.f(-80.0, 80.0));
+                let (dx, dy, dz) = (rng.f(0.1, 40.0), rng.f(0.1, 60.0), rng.f(0.1, 40.0));
+                let b = Aabb::new(x, y, z, x + dx, y + dy, z + dz);
+                let except = if rng.next(4) == 0 && !ids.is_empty() { Some(ids[rng.next(ids.len() as u64) as usize]) } else { None };
+                let all = reference(&w, except, &b);
+                assert_eq!(w.entities_in_box(except, &b), all, "round {round} box {b:?}");
+                asked += all.len();
+                for mask in [section_class::PLAYER, section_class::MOB, section_class::BOAT, section_class::MINECART, section_class::ITEM, section_class::MOB | section_class::BOAT, section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART, section_class::OTHER] {
+                    let want: Vec<u64> = all.iter().copied().filter(|id| w.entity_map.get(id).is_some_and(|e| section_class::of(e) & mask != 0)).collect();
+                    assert_eq!(w.entities_in_box_of(except, &b, mask), want, "round {round} mask {mask} box {b:?}");
+                }
+            }
+            total += asked;
+        }
+        assert!(total > 500, "the boxes found entities ({total})");
+        // items, minecarts, boats and the two mob kinds were all in the world (a mob needs read_entity to succeed)
+        assert!(classes & section_class::ITEM != 0 && classes & section_class::BOAT != 0 && classes & section_class::MINECART != 0 && classes & section_class::OTHER != 0 && classes & section_class::MOB != 0 && classes & section_class::PLAYER != 0, "{classes:#b}");
+    }
+}

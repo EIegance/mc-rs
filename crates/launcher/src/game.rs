@@ -507,6 +507,9 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// `slab_shading_fix` (VK-S, not vanilla): a top slab or an upside-down stair also takes the light of its open lower half, so the walls
+    /// and ceilings beside it lose the black band vanilla draws. Off: the vanilla look.
+    pub slab_shading_fix: bool,
     /// `fps_limit` (VK-F): none = the game's own Performance option decides (the key is not written); `Some(0)` = unlimited; otherwise 10 to 260
     /// frames per second in steps of 10 ([`FPS_LIMIT_RANGE`]).
     pub fps_limit: Option<u32>,
@@ -533,6 +536,12 @@ pub struct GraphicsSettings {
     pub particle_path: DrawPath,
     /// `entity_path` (N1, Vulkan renderer): instanced model parts, or one display list per part through the emulator.
     pub entity_path: DrawPath,
+    /// `gui_path` (N2, Vulkan renderer): glyphs and GUI batches handed to the renderer whole and merged, or every GL call through the emulator.
+    pub gui_path: DrawPath,
+    /// `sky_path` (N5, Vulkan renderer): the sky's display lists as a few merged draws, or one draw per tile through the emulator.
+    pub sky_path: DrawPath,
+    /// `item_path` (N3, Vulkan renderer): the extruded item sprites as cached meshes drawn as instances, or the tesselator batches through the emulator.
+    pub item_path: DrawPath,
     /// `particle_amount_<group>` (VK-P, not vanilla): the per cent of the particles each group makes that are kept (100 = vanilla), in
     /// the order of [`PARTICLE_AMOUNTS`].
     pub particle_amounts: [u8; PARTICLE_AMOUNTS.len()],
@@ -740,7 +749,7 @@ impl VkTier {
     }
 }
 
-/// The `terrain_path` / `particle_path` / `entity_path` choices (the client's `gfx_options::DrawPath`).
+/// The `terrain_path` / `particle_path` / `entity_path` / `gui_path` / `sky_path` choices (the client's `gfx_options::DrawPath`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DrawPath {
@@ -793,11 +802,12 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 13] = [
+pub const GRAPHICS_KEYS: [&str; 17] = [
     "renderer",
     "particle_culling",
     "client_relight",
     "rod_fix",
+    "slab_shading_fix",
     "fps_limit",
     "frame_limiter",
     "limiter_point",
@@ -807,6 +817,9 @@ pub const GRAPHICS_KEYS: [&str; 13] = [
     "terrain_path",
     "particle_path",
     "entity_path",
+    "gui_path",
+    "sky_path",
+    "item_path",
 ];
 
 /// The Vulkan renderer's render distance in chunks (`render_distance`, VK-RD): the accepted range (the client's `gfx_options::RENDER_DISTANCE_RANGE`)
@@ -854,6 +867,7 @@ impl Default for GraphicsSettings {
             particle_culling: true,
             client_relight: false,
             rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]),
+            slab_shading_fix: false,
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
@@ -864,6 +878,9 @@ impl Default for GraphicsSettings {
             terrain_path: DrawPath::default(),
             particle_path: DrawPath::default(),
             entity_path: DrawPath::default(),
+            gui_path: DrawPath::default(),
+            sky_path: DrawPath::default(),
+            item_path: DrawPath::default(),
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
@@ -883,6 +900,7 @@ impl GraphicsSettings {
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
+            ("slab_shading_fix", if self.slab_shading_fix { "on" } else { "off" }.to_string()),
         ];
         if let Some(limit) = self.fps_limit {
             v.push(("fps_limit", fps_limit_text(limit)));
@@ -898,6 +916,9 @@ impl GraphicsSettings {
         v.push(("terrain_path", self.terrain_path.key().to_string()));
         v.push(("particle_path", self.particle_path.key().to_string()));
         v.push(("entity_path", self.entity_path.key().to_string()));
+        v.push(("gui_path", self.gui_path.key().to_string()));
+        v.push(("sky_path", self.sky_path.key().to_string()));
+        v.push(("item_path", self.item_path.key().to_string()));
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
@@ -938,6 +959,7 @@ impl GraphicsSettings {
         g.rod_fix = flag("rod_fix").unwrap_or_else(|| rod_fix_default(&g.renderer));
         g.particle_culling = flag("particle_culling").unwrap_or(g.particle_culling);
         g.client_relight = flag("client_relight").unwrap_or(g.client_relight);
+        g.slab_shading_fix = flag("slab_shading_fix").unwrap_or(g.slab_shading_fix);
         g.fps_limit = get("fps_limit").and_then(|v| match v.to_ascii_lowercase().as_str() {
             "unlimited" | "off" | "none" | "0" => Some(0),
             n => n.parse::<u32>().ok().map(|n| n.clamp(*FPS_LIMIT_RANGE.start(), *FPS_LIMIT_RANGE.end())),
@@ -959,7 +981,7 @@ impl GraphicsSettings {
         if let Some(i) = choice("vk_tier", &["auto", "baseline", "modern"]) {
             g.vk_tier = [VkTier::Auto, VkTier::Baseline, VkTier::Modern][i];
         }
-        for (key, slot) in [("terrain_path", &mut g.terrain_path), ("particle_path", &mut g.particle_path), ("entity_path", &mut g.entity_path)] {
+        for (key, slot) in [("terrain_path", &mut g.terrain_path), ("particle_path", &mut g.particle_path), ("entity_path", &mut g.entity_path), ("gui_path", &mut g.gui_path), ("sky_path", &mut g.sky_path), ("item_path", &mut g.item_path)] {
             if let Some(i) = choice(key, &["native", "emulated"]) {
                 *slot = [DrawPath::Native, DrawPath::Emulated][i];
             }
@@ -1510,7 +1532,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

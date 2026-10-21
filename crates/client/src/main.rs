@@ -51,6 +51,7 @@ mod credits;
 mod death;
 mod entity_model;
 mod entity_sink;
+mod gui_sink;
 mod equipment_render;
 mod entity_render;
 mod font;
@@ -68,6 +69,7 @@ mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
 mod item_render;
+mod item_sink;
 mod potion_gui;
 mod keys;
 mod lan_screen;
@@ -95,6 +97,10 @@ mod terrain_sink;
 mod vk_backend;
 #[cfg(feature = "vulkan")]
 mod vk_entity_sink;
+#[cfg(feature = "vulkan")]
+mod vk_gui_sink;
+#[cfg(feature = "vulkan")]
+mod vk_item_sink;
 #[cfg(feature = "vulkan")]
 mod vk_terrain;
 mod pack_meta;
@@ -396,6 +402,15 @@ impl Ctx {
         }
         let (a, tex) = self.atlases[i].as_ref().unwrap();
         tex.bind();
+        let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
+        [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
+    }
+
+    /// [`Ctx::bind_atlas_sprite`] without the bind: the sprite's coordinates in an atlas that is bound already (the caller knows it is; the
+    /// atlas is made and bound when it does not exist yet).
+    pub fn atlas_sprite_uv(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
+        let i = usize::from(atlas != 0);
+        let Some((a, _)) = self.atlases[i].as_ref() else { return self.bind_atlas_sprite(atlas, name) };
         let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
     }

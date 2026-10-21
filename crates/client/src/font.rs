@@ -185,20 +185,13 @@ impl TextRenderer {
         let u = (index % 16 * 8) as f32;
         let v = (index / 16 * 8) as f32;
         let slant = if italic { 1.0f32 } else { 0.0 };
-        self.font.bind();
         let w = self.character_widths[index as usize] as f32 - 0.01;
-        unsafe {
-            gl::Begin(gl::TRIANGLE_STRIP);
-            gl::TexCoord2f(u / 128.0, v / 128.0);
-            gl::Vertex3f(self.x + slant, self.y, 0.0);
-            gl::TexCoord2f(u / 128.0, (v + 7.99) / 128.0);
-            gl::Vertex3f(self.x - slant, self.y + 7.99, 0.0);
-            gl::TexCoord2f((u + w - 1.0) / 128.0, v / 128.0);
-            gl::Vertex3f(self.x + w - 1.0 + slant, self.y, 0.0);
-            gl::TexCoord2f((u + w - 1.0) / 128.0, (v + 7.99) / 128.0);
-            gl::Vertex3f(self.x + w - 1.0 - slant, self.y + 7.99, 0.0);
-            gl::End();
-        }
+        crate::gui_sink::sink().glyph(self.font, &[
+            [self.x + slant, self.y, 0.0, u / 128.0, v / 128.0],
+            [self.x - slant, self.y + 7.99, 0.0, u / 128.0, (v + 7.99) / 128.0],
+            [self.x + w - 1.0 + slant, self.y, 0.0, (u + w - 1.0) / 128.0, v / 128.0],
+            [self.x + w - 1.0 - slant, self.y + 7.99, 0.0, (u + w - 1.0) / 128.0, (v + 7.99) / 128.0],
+        ]);
         self.character_widths[index as usize] as f32
     }
 
@@ -220,7 +213,6 @@ impl TextRenderer {
                 t
             }
         };
-        tex.bind();
         let size = self.glyph_sizes[ci as usize];
         let start = (size >> 4) as f32;
         let end = (size & 15) as f32 + 1.0;
@@ -228,18 +220,12 @@ impl TextRenderer {
         let v = ((ci & 255) / 16 * 16) as f32;
         let w = end - start - 0.02;
         let slant = if italic { 1.0f32 } else { 0.0 };
-        unsafe {
-            gl::Begin(gl::TRIANGLE_STRIP);
-            gl::TexCoord2f(u / 256.0, v / 256.0);
-            gl::Vertex3f(self.x + slant, self.y, 0.0);
-            gl::TexCoord2f(u / 256.0, (v + 15.98) / 256.0);
-            gl::Vertex3f(self.x - slant, self.y + 7.99, 0.0);
-            gl::TexCoord2f((u + w) / 256.0, v / 256.0);
-            gl::Vertex3f(self.x + w / 2.0 + slant, self.y, 0.0);
-            gl::TexCoord2f((u + w) / 256.0, (v + 15.98) / 256.0);
-            gl::Vertex3f(self.x + w / 2.0 - slant, self.y + 7.99, 0.0);
-            gl::End();
-        }
+        crate::gui_sink::sink().glyph(tex, &[
+            [self.x + slant, self.y, 0.0, u / 256.0, v / 256.0],
+            [self.x - slant, self.y + 7.99, 0.0, u / 256.0, (v + 15.98) / 256.0],
+            [self.x + w / 2.0 + slant, self.y, 0.0, (u + w) / 256.0, v / 256.0],
+            [self.x + w / 2.0 - slant, self.y + 7.99, 0.0, (u + w) / 256.0, (v + 15.98) / 256.0],
+        ]);
         (end - start) / 2.0 + 1.0
     }
 

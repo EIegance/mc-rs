@@ -276,6 +276,9 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// `options.ambientOcclusion` (0 off, 1 minimum, 2 maximum).
     pub ao_setting: i32,
     pub tess: Tesselator,
+    /// Option `slab_shading_fix` (VK-S, not vanilla): a hanging half block (a top slab, an upside-down stair) is lit by the cell under it as
+    /// well (see [`Self::light_color`]). Off: vanilla's light, byte for byte. Taken from the option when the renderer is made.
+    pub slab_fix: bool,
     forced_sprite: Option<&'a Sprite>,
     /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
     piston_head_forced: Option<&'a Sprite>,
@@ -326,6 +329,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             fancy,
             ao_setting,
             tess: Tesselator::new(),
+            slab_fix: crate::gfx_options::slab_shading_fix(),
             forced_sprite: None,
             piston_head_forced: None,
             render_flipped: false,
@@ -471,8 +475,28 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     }
 
     /// `Block.getLightColor(world, x, y, z)`.
+    ///
+    /// With `slab_fix` (VK-S) a cell that holds a hanging half block also takes the light of the cell under it, per light type as the
+    /// neighbour rule of `WorldRegion.getBrightness` does for the cells above and beside it. Vanilla reads such a cell as the larger light
+    /// of the cell above and the four beside it: for a top slab that is rock or other slabs, 0, so every face sampled there (the wall
+    /// beside the slab's layer, the slab's own rim) goes black although the half under the slab is open air.
     fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
-        self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)))
+        let c = self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)));
+        if self.slab_fix && self.hangs_from_above(x, y, z) {
+            let below = self.world.light_color(x, y - 1, z, block::light(self.world.get_block(x, y - 1, z)));
+            return (c & 0xFF).max(below & 0xFF) | ((c >> 16 & 0xFF).max(below >> 16 & 0xFF)) << 16;
+        }
+        c
+    }
+
+    /// Whether the cell holds a half block whose open half is the lower one: a top slab (`SlabBlock` metadata bit 8) or an upside-down
+    /// stair (`StairsBlock` metadata bit 4).
+    fn hangs_from_above(&self, x: i32, y: i32, z: i32) -> bool {
+        let id = self.world.get_block(x, y, z);
+        match id {
+            44 | 126 => self.world.get_metadata(x, y, z) & 8 != 0,
+            _ => Self::is_stair(id) && self.world.get_metadata(x, y, z) & 4 != 0,
+        }
     }
 
     /// `LiquidBlock.getLightColor`: the larger sky and block light of the cell and the one above it.
@@ -3065,3 +3089,143 @@ mod piston_sprite_tests {
     }
 }
 
+
+/// VK-S: the slab shading fix reads the light under a hanging half block, and only there.
+#[cfg(test)]
+mod slab_shading_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// A world of a few cells: block ids, metadata and (sky, block) light; every other cell is air with no light. The light a cell holds is
+    /// what the view returns for it (a slab among rock holds 0, as in the chunk data the vanilla game sends).
+    #[derive(Default)]
+    struct Cells {
+        blocks: HashMap<(i32, i32, i32), (i32, i32)>,
+        light: HashMap<(i32, i32, i32), (i32, i32)>,
+    }
+
+    impl BlockView for Cells {
+        fn get_block(&self, x: i32, y: i32, z: i32) -> i32 {
+            self.blocks.get(&(x, y, z)).map_or(0, |b| b.0)
+        }
+        fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
+            self.blocks.get(&(x, y, z)).map_or(0, |b| b.1)
+        }
+        fn comparator_output(&self, _: i32, _: i32, _: i32) -> i32 {
+            0
+        }
+        fn light_color(&self, x: i32, y: i32, z: i32, block_light: i32) -> i32 {
+            let (sky, blk) = self.light.get(&(x, y, z)).copied().unwrap_or((0, 0));
+            sky << 20 | blk.max(block_light) << 4
+        }
+        fn biome(&self, _: i32, _: i32) -> &'static Biome {
+            Biome::get(1)
+        }
+        fn raw_brightness(&self, x: i32, y: i32, z: i32) -> i32 {
+            let (sky, blk) = self.light.get(&(x, y, z)).copied().unwrap_or((0, 0));
+            sky.max(blk)
+        }
+    }
+
+    fn atlas() -> Atlas {
+        Atlas::test_atlas(8, 8, vec![Sprite::test_sprite("missingno", 0, 0, 4)])
+    }
+
+    fn colors() -> Colormaps {
+        Colormaps { grass: vec![0xFFFFFF; 65536], foliage: vec![0xFFFFFF; 65536] }
+    }
+
+    /// Cobblestone at (5, 7, 5); a half block `slab` (id, metadata) at (5, 7, 6) in front of its south face; the cell under the slab holds
+    /// sky 3 and block light 12 (everything else is dark, the slab's own cell included).
+    fn corner(slab: (i32, i32)) -> Cells {
+        let mut w = Cells::default();
+        w.blocks.insert((5, 7, 5), (4, 0));
+        w.blocks.insert((5, 7, 6), slab);
+        w.light.insert((5, 6, 6), (3, 12));
+        w
+    }
+
+    fn renderer<'a>(w: &'a Cells, a: &'a Atlas, c: &'a Colormaps, fix: bool) -> BlockRenderer<'a, Cells> {
+        let mut r = BlockRenderer::new(w, a, c, true, 2);
+        r.slab_fix = fix;
+        r
+    }
+
+    /// The vertices of the cobblestone's faces.
+    fn wall(w: &Cells, fix: bool) -> Vec<u32> {
+        let (a, c) = (atlas(), colors());
+        let mut r = renderer(w, &a, &c, fix);
+        r.tess.begin();
+        assert!(r.tesselate_in_world(4, 5, 7, 5));
+        r.tess.take().data
+    }
+
+    #[test]
+    fn a_hanging_half_block_is_a_top_slab_or_an_upside_down_stair() {
+        let (a, c) = (atlas(), colors());
+        for (block, hangs) in [((44, 8), true), ((126, 9), true), ((44, 0), false), ((126, 7), false), ((43, 8), false), ((125, 8), false), ((1, 8), false)] {
+            let w = corner(block);
+            assert_eq!(renderer(&w, &a, &c, true).hangs_from_above(5, 7, 6), hangs, "{block:?}");
+        }
+        for id in [53, 67, 108, 109, 114, 128, 134, 135, 136, 156] {
+            for meta in 0..8 {
+                let w = corner((id, meta));
+                assert_eq!(renderer(&w, &a, &c, true).hangs_from_above(5, 7, 6), meta & 4 != 0, "stair {id} metadata {meta}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_of_a_top_slab_cell_takes_the_open_half_under_it_with_the_fix_only() {
+        let (a, c) = (atlas(), colors());
+        for slab in [(44, 8), (126, 8), (53, 4), (67, 7)] {
+            let w = corner(slab);
+            // vanilla: the cell holds nothing; the fix: the larger of each light type of the cell and the one under it
+            assert_eq!(renderer(&w, &a, &c, false).light_color(5, 7, 6), 0, "{slab:?}");
+            assert_eq!(renderer(&w, &a, &c, true).light_color(5, 7, 6), 3 << 20 | 12 << 4, "{slab:?}");
+        }
+        // per type: a brighter sky light in the slab's own cell and a brighter block light under it
+        let mut w = corner((44, 8));
+        w.light.insert((5, 7, 6), (9, 2));
+        assert_eq!(renderer(&w, &a, &c, true).light_color(5, 7, 6), 9 << 20 | 12 << 4);
+        assert_eq!(renderer(&w, &a, &c, false).light_color(5, 7, 6), 9 << 20 | 2 << 4);
+        // the cell under the slab holds a light source: its own emission counts there as it does for any cell
+        let mut w = corner((126, 8));
+        w.light.remove(&(5, 6, 6));
+        w.blocks.insert((5, 6, 6), (50, 5));
+        assert_eq!(renderer(&w, &a, &c, true).light_color(5, 7, 6), 14 << 4);
+    }
+
+    #[test]
+    fn every_other_cell_reads_exactly_as_vanilla_does() {
+        let (a, c) = (atlas(), colors());
+        for slab in [(44, 0), (126, 1), (43, 8), (53, 0), (53, 3), (67, 2), (1, 0), (0, 0)] {
+            let w = corner(slab);
+            for fix in [false, true] {
+                let r = renderer(&w, &a, &c, fix);
+                assert_eq!(r.light_color(5, 7, 6), 0, "{slab:?} fix {fix}");
+                assert_eq!(r.light_color(5, 6, 6), 3 << 20 | 12 << 4, "the lit cell itself");
+                assert_eq!(r.light_color(5, 7, 5), 0, "rock");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wall_beside_a_top_slab_is_lit_only_with_the_fix_and_a_bottom_slab_changes_nothing() {
+        let top = corner((44, 8));
+        let (off, on) = (wall(&top, false), wall(&top, true));
+        assert!(!off.is_empty() && off.len() == on.len());
+        assert_ne!(off, on, "the fix lights the faces the dark slab cell made black");
+        let bottom = corner((44, 0));
+        assert_eq!(wall(&bottom, false), wall(&bottom, true), "a bottom slab: nothing differs");
+        // a game without the option draws vanilla's light
+        let (a, c) = (atlas(), colors());
+        let w = corner((44, 8));
+        assert!(!BlockRenderer::new(&w, &a, &c, true, 2).slab_fix, "off by default");
+        // and a wall away from any hanging half block is the same with both
+        let mut far = Cells::default();
+        far.blocks.insert((5, 7, 5), (4, 0));
+        far.light.insert((5, 6, 6), (3, 12));
+        assert_eq!(wall(&far, false), wall(&far, true));
+    }
+}
