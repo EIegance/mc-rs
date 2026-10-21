@@ -7,7 +7,7 @@
 //! (`updateHeight`, measured on the box before it moves). Villagers are entities (not ported: recorded in
 //! `World::spawned_villagers`).
 
-use super::{Piece, PieceBase, StartKind, StructureBox, StructureStart};
+use super::{nbt_bool, nbt_int, Piece, PieceBase, StartKind, StructureBox, StructureStart};
 use crate::biome_source::BiomeSource;
 use crate::item::{ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound};
@@ -89,6 +89,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "ViBH" => Kind::LibrarianHouse,
+            "ViDF" => Kind::DoubleFarm,
+            "ViF" => Kind::Farm,
+            "ViL" => Kind::LampPost,
+            "ViPH" => Kind::ButcherHouse,
+            "ViSH" => Kind::SmallHouse,
+            "ViSmH" => Kind::FarmerHouse,
+            "ViST" => Kind::PriestHouse,
+            "ViS" => Kind::BlacksmithHouse,
+            "ViStart" => Kind::Start,
+            "ViSR" => Kind::Road,
+            "ViTRH" => Kind::LargeHouse,
+            "ViW" => Kind::Well,
+            _ => return None,
+        })
+    }
+
     fn id(self) -> &'static str {
         match self {
             Kind::LibrarianHouse => "ViBH",
@@ -154,6 +173,29 @@ impl VillagePiece {
 
     pub fn base_mut(&mut self) -> &mut PieceBase {
         &mut self.base
+    }
+
+    /// `StructureManager.getPieceFromNbt` for the ids `VillagePieces.register` registered: the class's no-argument constructor,
+    /// then `VillagePiece.readNbt` (HPos, VCount, Desert) and the class's own.
+    pub fn from_nbt(id: &str, c: &NbtCompound) -> Option<Self> {
+        let kind = Kind::from_id(id)?;
+        let base = PieceBase::from_nbt(c);
+        let mut p = Self::new(kind, base.depth, nbt_bool(c, "Desert"), base.bounds, base.facing);
+        p.hpos = nbt_int(c, "HPos");
+        p.village_count = nbt_int(c, "VCount");
+        match kind {
+            Kind::BlacksmithHouse => p.has_chest = nbt_bool(c, "Chest"),
+            Kind::DoubleFarm => p.crops = [nbt_int(c, "CA"), nbt_int(c, "CB"), nbt_int(c, "CC"), nbt_int(c, "CD")],
+            Kind::Farm => p.crops = [nbt_int(c, "CA"), nbt_int(c, "CB"), 0, 0],
+            Kind::FarmerHouse => {
+                p.table_position = nbt_int(c, "T");
+                p.low_ceiling = nbt_bool(c, "C");
+            }
+            Kind::SmallHouse => p.terrace = nbt_bool(c, "Terrace"),
+            Kind::Road => p.length = nbt_int(c, "Length"),
+            _ => {}
+        }
+        Some(p)
     }
 
     pub fn to_nbt(&self) -> NbtCompound {

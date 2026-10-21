@@ -454,6 +454,9 @@ pub struct World {
     /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
     pub maps: std::collections::BTreeMap<i32, MapData>,
     pub map_count: Option<i16>,
+    /// `data/idcounts.dat` of the world folder (the dimensions share one `SavedDataStorage`): `getNextCount` writes the counters
+    /// there at once. None while the world has no folder (tests, the offline generators).
+    pub id_counts_file: Option<std::path::PathBuf>,
     /// `ServerWorld.idleTimeout`: with no players, entities stop ticking after 1200 calls.
     pub idle_timeout: i32,
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
@@ -878,6 +881,7 @@ impl World {
             menu_snapshots: std::collections::VecDeque::new(),
             maps: std::collections::BTreeMap::new(),
             map_count: None,
+            id_counts_file: None,
             idle_timeout: 0,
             has_vehicles: false,
             entity_scratch: Vec::new(),
@@ -2475,6 +2479,52 @@ impl ChunkSource {
         s.end = Some(crate::end::EndGenerator::new(seed));
         s.structures = Vec::new();
         s
+    }
+
+    /// The names of the structure features' saved data (`data/<name>.dat`), in the order the features were made.
+    pub fn structure_data_names(&self) -> Vec<&'static str> {
+        self.structures.iter().flatten().map(|f| f.data_name()).collect()
+    }
+
+    /// `loadSavedData(world)` of the feature named `name`, when its file exists: `data` is the file's "data" compound. Nothing
+    /// happens in a world without structures (`mapFeatures` off: the original never asks the features, so never reads the file).
+    pub fn load_structure_data(&mut self, name: &str, data: &NbtCompound) {
+        if !self.place_structures {
+            return;
+        }
+        if let Some(f) = self.structures.iter_mut().flatten().find(|f| f.data_name() == name) {
+            f.load_saved_data(data);
+        }
+    }
+
+    /// The features' `SavedFeatureData` that `SavedDataStorage.save()` would write now (the dirty ones): name and the "data"
+    /// compound. Each is marked clean (the original clears the flag even when the file could not be written).
+    pub fn take_dirty_structure_data(&mut self) -> Vec<(&'static str, NbtCompound)> {
+        let mut out = Vec::new();
+        for f in self.structures.iter_mut().flatten() {
+            if f.is_dirty() {
+                out.push((f.data_name(), f.saved_data_nbt()));
+                f.clear_dirty();
+            }
+        }
+        out
+    }
+
+    /// Whether each feature's `SavedFeatureData` is dirty (a save would write it), by file name.
+    pub fn structure_dirty_flags(&self) -> Vec<(&'static str, bool)> {
+        self.structures.iter().flatten().map(|f| (f.data_name(), f.is_dirty())).collect()
+    }
+
+    /// The start chunks of the feature named `name` in the order of its `structures` map.
+    pub fn structure_start_order(&self, name: &str) -> Vec<(i32, i32)> {
+        self.structures.iter().flatten().find(|f| f.data_name() == name).map(|f| f.start_chunks()).unwrap_or_default()
+    }
+
+    /// Every feature forgets what it loaded or saved (see [`StructureFeature::unload_saved_data`]).
+    pub fn unload_structure_data(&mut self) {
+        for f in self.structures.iter_mut().flatten() {
+            f.unload_saved_data();
+        }
     }
 
     /// Every structure start made so far: kind, start chunk, valid (has pieces).

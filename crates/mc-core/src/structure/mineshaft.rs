@@ -4,7 +4,7 @@
 //! entrance holes are cut at the pre-move height); corridor chests are chest minecarts (real entities when the world
 //! populates entities; their loot is drawn from the Random exactly); the spider spawner flag is only ever set while post-processing.
 
-use super::{intersects_any, PieceBase, Piece, StartKind, StructureBox, StructureStart};
+use super::{intersects_any, nbt_bool, nbt_int, PieceBase, Piece, StartKind, StructureBox, StructureStart};
 use crate::block_entity::BlockEntity;
 use crate::item::{self, ItemStack, LootEntry};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
@@ -109,6 +109,34 @@ impl MineshaftPiece {
             Kind::Room { .. } => "MSRoom",
             Kind::Stairs => "MSStairs",
         }
+    }
+
+    /// `StructureManager.getPieceFromNbt` for the ids `MineshaftPieces.register` registered: the class's no-argument constructor,
+    /// then `readNbt` (`StructurePiece.readNbt(world, nbt)` and the class's own).
+    pub fn from_nbt(id: &str, c: &NbtCompound) -> Option<Self> {
+        let kind = match id {
+            "MSCorridor" => Kind::Corridor {
+                has_rails: nbt_bool(c, "hr"),
+                has_cobwebs: nbt_bool(c, "sc"),
+                has_spider_spawner: nbt_bool(c, "hps"),
+                sections: nbt_int(c, "Num"),
+            },
+            "MSCrossing" => Kind::Crossing { two_floors: nbt_bool(c, "tf"), direction: nbt_int(c, "D") },
+            "MSRoom" => {
+                // `((NbtIntArray)list.get(i)).value`
+                let mut entrances = Vec::new();
+                if let Some(list) = c.get_list("Entrances") {
+                    for e in &list.elements {
+                        let Nbt::IntArray(a) = e else { panic!("Reading NBT data: an entrance is not an int array (ClassCastException)") };
+                        entrances.push(StructureBox::from_int_array(a));
+                    }
+                }
+                Kind::Room { entrances }
+            }
+            "MSStairs" => Kind::Stairs,
+            _ => return None,
+        };
+        Some(Self { base: PieceBase::from_nbt(c), kind })
     }
 
     pub fn to_nbt(&self) -> NbtCompound {
