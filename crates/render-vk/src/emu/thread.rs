@@ -12,7 +12,8 @@
 //! Commands from a thread other than the first one that queued (GL itself has one current thread) run synchronously after what was handed
 //! over; nothing in the client does that.
 //!
-//! The queue: blocks of 8-byte words, each entry `[thunk][entry words][payload bytes][closure][payload]`; a full block goes to the worker
+//! The queue: blocks of 8-byte words, each entry `[thunk][closure]` or `[thunk][payload length, closure][payload]` (the thunk knows the
+//! closure's size and gives the entry's length: a colour is 3 words, every word written is a cache line the worker reads); a full block goes to the worker
 //! through a mutex-guarded deque (one lock per block, not per command); emptied blocks come back through a free list. The worker spins a
 //! little before it sleeps on a condition variable; the GL thread spins while it waits at a sync point (that time is still its CPU time).
 
@@ -28,10 +29,8 @@ use super::Inner;
 
 /// Words (8 bytes) in a block: 2 KiB words = 16 KiB, a few hundred commands. Smaller blocks start the worker sooner; each costs one lock.
 const BLOCK_WORDS: usize = 2048;
-/// Header words of an entry: the thunk, the entry's length in words, the payload's length in bytes.
-const HEADER_WORDS: usize = 3;
-
-type Thunk = unsafe fn(*mut u8, usize, &mut Inner);
+/// Runs the entry whose closure is at the pointer and gives the entry's length in words (with the thunk's).
+type Thunk = unsafe fn(*mut u8, &mut Inner) -> usize;
 
 struct Block {
     words: Box<[MaybeUninit<u64>]>,
@@ -56,15 +55,11 @@ impl Block {
         let base = self.words.as_mut_ptr() as *mut u8;
         let mut at = 0;
         while at < used {
-            // SAFETY: `at` is the start of an entry (the caller's contract), whose header is three words
+            // SAFETY: `at` is the start of an entry (the caller's contract): its thunk, then what the thunk reads
             unsafe {
                 let p = base.add(at * 8);
                 let thunk: Thunk = std::ptr::read(p as *const Thunk);
-                let len = std::ptr::read(p.add(8) as *const usize);
-                let payload_len = std::ptr::read(p.add(16) as *const usize);
-                // (the payload follows the closure, whose size only the thunk knows: the thunk finds it)
-                thunk(p.add(HEADER_WORDS * 8), payload_len, inner);
-                at += len;
+                at += thunk(p.add(8), inner);
             }
         }
     }
@@ -74,16 +69,33 @@ const fn len_words_of_bytes(n: usize) -> usize {
     n.div_ceil(8)
 }
 
-/// Runs the closure at `p` (and gives it the payload that follows it).
+/// Runs the closure at `p`.
 ///
 /// # Safety
-/// `p` holds an `F` written by [`Recorder::push`], followed by `payload_len` payload bytes at the next word.
-unsafe fn thunk<F: FnOnce(&mut Inner, &[u8])>(p: *mut u8, payload_len: usize, inner: &mut Inner) {
+/// `p` holds an `F` written by [`Threaded::push`].
+unsafe fn thunk<F: FnOnce(&mut Inner)>(p: *mut u8, inner: &mut Inner) -> usize {
     // SAFETY: the caller's contract; the entry is run once (the block's `used` was reset before)
+    unsafe { std::ptr::read(p as *const F)(inner) };
+    1 + len_words_of_bytes(std::mem::size_of::<F>())
+}
+
+/// A closure with a payload: the payload's length, then the closure; the payload follows at the next word.
+struct WithPayload<F> {
+    len: usize,
+    f: F,
+}
+
+/// Runs the closure at `p` with the payload that follows it.
+///
+/// # Safety
+/// `p` holds a `WithPayload<F>` written by [`Threaded::push_with`] and its payload.
+unsafe fn thunk_with<F: FnOnce(&mut Inner, &[u8])>(p: *mut u8, inner: &mut Inner) -> usize {
+    let words = len_words_of_bytes(std::mem::size_of::<WithPayload<F>>());
+    // SAFETY: the caller's contract; the entry is run once
     unsafe {
-        let f = std::ptr::read(p as *const F);
-        let payload = std::slice::from_raw_parts(p.add(len_words_of_bytes(std::mem::size_of::<F>()) * 8), payload_len);
-        f(inner, payload);
+        let w = std::ptr::read(p as *const WithPayload<F>);
+        (w.f)(inner, std::slice::from_raw_parts(p.add(words * 8), w.len));
+        1 + words + len_words_of_bytes(w.len)
     }
 }
 
@@ -115,8 +127,20 @@ thread_local! {
     static MARK: Cell<u8> = const { Cell::new(0) };
 }
 
+/// What tells this thread from the others: the thread environment block's own address on Windows x64 (one load), else a thread-local's address.
+#[inline(always)]
 fn thread_mark() -> usize {
-    MARK.with(|m| m as *const Cell<u8> as usize)
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let teb: usize;
+        // SAFETY: `gs:[0x30]` is the TEB's self pointer (`NT_TIB.Self`) on every Windows x64 thread
+        unsafe { std::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, readonly, preserves_flags, pure)) };
+        teb
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        MARK.with(|m| m as *const Cell<u8> as usize)
+    }
 }
 
 /// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`).
@@ -172,33 +196,55 @@ impl Threaded {
         }
     }
 
-    /// Queues `f` with `payload` copied after it. Only on the owner thread ([`Threaded::is_owner`]).
+    /// Queues `f`. Only on the owner thread ([`Threaded::is_owner`]).
     #[inline]
-    pub(super) fn push<F: FnOnce(&mut Inner, &[u8]) + Send + 'static>(&self, payload: &[u8], f: F) {
+    pub(super) fn push<F: FnOnce(&mut Inner) + Send + 'static>(&self, f: F) {
         const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
-        assert!(self.is_owner(), "a command queued from a thread that is not the emulator's GL thread");
-        let closure_words = len_words_of_bytes(std::mem::size_of::<F>());
-        let words = HEADER_WORDS + closure_words + len_words_of_bytes(payload.len());
+        debug_assert!(self.is_owner(), "a command queued from a thread that is not the emulator's GL thread");
+        let p = self.reserve(1 + len_words_of_bytes(std::mem::size_of::<F>()));
+        // SAFETY: `reserve` gave room for the entry
+        unsafe {
+            std::ptr::write(p as *mut Thunk, thunk::<F> as Thunk);
+            std::ptr::write(p.add(8) as *mut F, f);
+        }
+    }
+
+    /// Queues `f` with `payload` copied after it. Only on the owner thread.
+    #[inline]
+    pub(super) fn push_with<F: FnOnce(&mut Inner, &[u8]) + Send + 'static>(&self, payload: &[u8], f: F) {
+        const { assert!(std::mem::align_of::<F>() <= 8, "a queued command's closure must be 8-aligned at most") };
+        debug_assert!(self.is_owner(), "a command queued from a thread that is not the emulator's GL thread");
+        let words = len_words_of_bytes(std::mem::size_of::<WithPayload<F>>());
+        let p = self.reserve(1 + words + len_words_of_bytes(payload.len()));
+        // SAFETY: `reserve` gave room for the entry
+        unsafe {
+            std::ptr::write(p as *mut Thunk, thunk_with::<F> as Thunk);
+            std::ptr::write(p.add(8) as *mut WithPayload<F>, WithPayload { len: payload.len(), f });
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), p.add(8 + words * 8), payload.len());
+        }
+    }
+
+    /// Room for an entry of `words` words in the block being written (handing a full one over): where to write it.
+    #[inline]
+    fn reserve(&self, words: usize) -> *mut u8 {
         // SAFETY: only the owner thread gets here
         let rec = unsafe { &mut *self.rec.get() };
-        if rec.block.as_ref().is_none_or(|b| b.free() < words) {
-            if let Some(full) = rec.block.take() {
-                self.submit(full);
-            }
-            rec.block = Some(self.fresh(words));
-        }
-        let b = rec.block.as_mut().expect("a block");
-        // SAFETY: the block has `words` free words from `used`; the entry is written whole before `used` covers it
-        unsafe {
-            let p = (b.words.as_mut_ptr() as *mut u8).add(b.used * 8);
-            std::ptr::write(p as *mut Thunk, thunk::<F> as Thunk);
-            std::ptr::write(p.add(8) as *mut usize, words);
-            std::ptr::write(p.add(16) as *mut usize, payload.len());
-            let c = p.add(HEADER_WORDS * 8);
-            std::ptr::write(c as *mut F, f);
-            std::ptr::copy_nonoverlapping(payload.as_ptr(), c.add(closure_words * 8), payload.len());
-        }
+        let b = match &mut rec.block {
+            Some(b) if b.free() >= words => b,
+            _ => self.next_block(rec, words),
+        };
+        let at = b.used;
         b.used += words;
+        // SAFETY: `at + words` is within the block
+        unsafe { (b.words.as_mut_ptr() as *mut u8).add(at * 8) }
+    }
+
+    #[cold]
+    fn next_block<'a>(&self, rec: &'a mut Recorder, words: usize) -> &'a mut Block {
+        if let Some(full) = rec.block.take() {
+            self.submit(full);
+        }
+        rec.block.insert(self.fresh(words))
     }
 
     fn fresh(&self, words: usize) -> Block {
@@ -330,5 +376,137 @@ fn worker(s: &Shared, inner: &Mutex<Inner>) {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).push(block);
         }
         s.done.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::super::Emu;
+
+    /// The commands run in the order they were queued, across many blocks, with their payloads (one larger than a block), and a sync point
+    /// sees all of them.
+    #[test]
+    fn queued_commands_run_in_order_with_their_payloads() {
+        let e = Emu::detached_with(true);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for k in 0..20_000u64 {
+            let s = Arc::clone(&seen);
+            if k % 1000 == 7 {
+                let big: Vec<u8> = (0..(super::BLOCK_WORDS * 8 + 13)).map(|i| (i * 7 + k as usize) as u8).collect();
+                e.post_with(|| 0, &big, move |_, p| {
+                    assert_eq!(p.len(), super::BLOCK_WORDS * 8 + 13);
+                    assert!(p.iter().enumerate().all(|(i, b)| *b == (i * 7 + k as usize) as u8));
+                    s.lock().unwrap().push(k);
+                });
+            } else if k % 3 == 0 {
+                let small = k.to_le_bytes();
+                e.post_with(|| 0, &small[..(k % 8) as usize], move |_, p| {
+                    assert_eq!(p, &k.to_le_bytes()[..(k % 8) as usize]);
+                    s.lock().unwrap().push(k);
+                });
+            } else {
+                e.post(|| 0, move |_| s.lock().unwrap().push(k));
+            }
+        }
+        let epoch = e.run_pure(|| 0, |i| i.epoch);
+        assert_eq!(*seen.lock().unwrap(), (0..20_000).collect::<Vec<_>>());
+        // (`post` moves the epoch on, `post_with` leaves it)
+        assert_eq!(epoch, (0..20_000u64).filter(|k| k % 1000 != 7 && k % 3 != 0).count() as u64);
+    }
+
+    /// The same GL commands leave the same state, threaded or not.
+    #[cfg(feature = "gl-stub")]
+    #[test]
+    fn the_state_is_the_same_threaded_or_not() {
+        use render_gl::gl::{self, GlApi};
+        let run = |threaded: bool| {
+            let e = Emu::detached_with(threaded);
+            unsafe {
+                e.MatrixMode(gl::MODELVIEW);
+                e.LoadIdentity();
+                for k in 0..500 {
+                    e.PushMatrix();
+                    e.Translatef(k as f32 * 0.25, 1.5, -2.0);
+                    e.Rotatef(k as f32, 0.0, 1.0, 0.0);
+                    e.Scalef(0.9, 0.9, 0.9);
+                    e.Color4f(0.5, k as f32 / 500.0, 0.25, 1.0);
+                    e.Enable(gl::BLEND);
+                    e.BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                    if k % 2 == 0 {
+                        e.PopMatrix();
+                    }
+                }
+                let m: [f32; 16] = std::array::from_fn(|i| i as f32 * 0.5);
+                e.MultMatrixf(m.as_ptr());
+            }
+            let mut mv = [0.0f32; 16];
+            let mut color = [0.0f32; 4];
+            unsafe {
+                e.GetFloatv(gl::MODELVIEW_MATRIX, mv.as_mut_ptr());
+                e.GetFloatv(gl::CURRENT_COLOR, color.as_mut_ptr());
+            }
+            let blend = unsafe { e.IsEnabled(gl::BLEND) };
+            let epoch = e.run_pure(|| 0, |i| i.epoch);
+            (mv.map(f32::to_bits), color.map(f32::to_bits), blend, epoch)
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    /// The worker's matrix regions give what the GL thread's would: the same modelview after, and the emulator's own matrices when the
+    /// region is not taken (another matrix mode).
+    #[test]
+    fn a_region_on_the_worker_leaves_what_the_gl_threads_would() {
+        use crate::entities::mstack::RegionOp as Op;
+        use crate::emu::glenum as g;
+        let ops = [Op::Begin, Op::Translate(1.0, 2.0, 3.0), Op::Push, Op::Rotate(30.0, 0.0, 1.0, 0.0), Op::Scale(0.5, 0.5, 0.5), Op::Pop, Op::Rotate(-12.5, 1.0, 0.0, 0.0), Op::End];
+        let threaded = |mode: u32| {
+            let e = Emu::detached_with(true);
+            e.run(|| 0, |i| i.c_matrix_mode(mode));
+            for op in ops {
+                e.region(op, 0);
+            }
+            e.run_pure(|| 0, |i| (*i.st.modelview.top(), *i.st.projection.top(), i.regions.taken.is_empty(), i.regions.m.is_active()))
+        };
+        // taken: the GL thread's stack (`PartMatrices`) from the emulator's modelview, written back
+        let mut m = crate::entities::mstack::PartMatrices::new();
+        m.enter(crate::emu::matrix::Mat4::IDENTITY);
+        m.translate(1.0, 2.0, 3.0);
+        m.push();
+        m.rotate(30.0, 0.0, 1.0, 0.0);
+        m.scale(0.5, 0.5, 0.5);
+        m.pop();
+        m.rotate(-12.5, 1.0, 0.0, 0.0);
+        let want = m.leave().expect("changed");
+        let (mv, _, empty, active) = threaded(g::MODELVIEW);
+        assert_eq!((mv.0.map(f32::to_bits), empty, active), (want.0.map(f32::to_bits), true, false));
+        // not taken: the projection matrix gets the GL commands
+        let e = Emu::detached();
+        e.run(|| 0, |i| {
+            i.c_matrix_mode(g::PROJECTION);
+            i.c_translate(1.0, 2.0, 3.0);
+            i.c_push_matrix();
+            i.c_rotate(30.0, 0.0, 1.0, 0.0);
+            i.c_scale(0.5, 0.5, 0.5);
+            i.c_pop_matrix();
+            i.c_rotate(-12.5, 1.0, 0.0, 0.0);
+        });
+        let want = e.run_pure(|| 0, |i| *i.st.projection.top());
+        let (mv, proj, empty, active) = threaded(g::PROJECTION);
+        assert_eq!((mv, proj.0.map(f32::to_bits), empty, active), (crate::emu::matrix::Mat4::IDENTITY, want.0.map(f32::to_bits), true, false));
+    }
+
+    /// A panic of a command on the worker comes back at the GL thread's next sync point.
+    #[test]
+    fn a_panic_on_the_worker_is_raised_at_the_next_sync_point() {
+        let e = Emu::detached_with(true);
+        e.post(|| 0, |_| panic!("the queued command fails"));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.run_pure(|| 0, |i| i.epoch)));
+        let msg = r.expect_err("the panic comes back");
+        assert_eq!(msg.downcast_ref::<&str>(), Some(&"the queued command fails"));
+        // (the queue goes on)
+        e.post(|| 0, |_| ());
+        assert_eq!(e.run_pure(|| 0, |i| i.epoch), 2);
     }
 }

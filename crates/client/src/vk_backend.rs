@@ -203,6 +203,8 @@ mod real {
         // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
         // variables, win)
         render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
+        // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
+        render_vk::emu::set_thread_request(paths.emu_thread);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {

@@ -11,8 +11,8 @@
 //! is always opened here and its ops are queued in order, so the GL thread never waits for the emulator's modelview; the worker decides, as
 //! [`region_begin`] does here otherwise, whether the region is taken or its ops are the GL matrix commands they would have been.
 
-use std::cell::{Cell, UnsafeCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use render_vk::emu::Emu;
@@ -25,9 +25,10 @@ use crate::entity_sink::{part_quads, EntitySink};
 thread_local! {
     /// The render thread's native matrix stack: open while the model code is inside an `entity_sink::mx` region.
     static MATRICES: UnsafeCell<PartMatrices> = const { UnsafeCell::new(PartMatrices::new()) };
-    /// With `emu_thread`: the regions open on this thread (their stack is the worker's).
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
+
+/// With `emu_thread`: the regions open (their stack is the worker's; only the emulator's GL thread opens them, the queue checks that).
+static DEPTH: AtomicU32 = AtomicU32::new(0);
 
 /// The sink's emulator is threaded (`emu_thread`): the regions are queued.
 static THREADED: AtomicBool = AtomicBool::new(false);
@@ -35,7 +36,7 @@ static THREADED: AtomicBool = AtomicBool::new(false);
 /// With `emu_thread` and a region open: queues `op` (true); false otherwise (the caller makes the GL call, queued as well).
 #[inline]
 fn queued(op: RegionOp) -> bool {
-    if !THREADED.load(Ordering::Relaxed) || DEPTH.with(Cell::get) == 0 {
+    if !THREADED.load(Ordering::Relaxed) || DEPTH.load(Ordering::Relaxed) == 0 {
         return false;
     }
     if let Some(emu) = EMU.get() {
@@ -68,7 +69,7 @@ fn with<R>(f: impl FnOnce(&mut PartMatrices) -> R) -> R {
 pub fn region_begin() -> bool {
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
-        DEPTH.with(|d| d.set(d.get() + 1));
+        DEPTH.fetch_add(1, Ordering::Relaxed);
         emu.region(RegionOp::Begin, render_gl::emu_tag::get() as usize);
         return true;
     }
@@ -92,7 +93,7 @@ pub fn region_begin() -> bool {
 #[inline]
 pub fn region_end() {
     if THREADED.load(Ordering::Relaxed) {
-        DEPTH.with(|d| d.set(d.get() - 1));
+        DEPTH.fetch_sub(1, Ordering::Relaxed);
         if let Some(emu) = EMU.get() {
             emu.region(RegionOp::End, render_gl::emu_tag::get() as usize);
         }

@@ -558,6 +558,8 @@ pub struct GraphicsSettings {
     /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
     /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
     pub gpu_culling: bool,
+    /// `emu_thread` (EP2, Vulkan renderer): the GL emulator's work on a worker thread. The picture is the same; [`EMU_THREAD_DEFAULT`].
+    pub emu_thread: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
@@ -840,7 +842,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 17] = [
+pub const GRAPHICS_KEYS: [&str; 18] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -858,6 +860,7 @@ pub const GRAPHICS_KEYS: [&str; 17] = [
     "gui_path",
     "sky_path",
     "item_path",
+    "emu_thread",
 ];
 
 /// The Vulkan renderer's render distance in chunks (`render_distance`, VK-RD): the accepted range (the client's `gfx_options::RENDER_DISTANCE_RANGE`)
@@ -869,6 +872,9 @@ pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+/// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
+pub const EMU_THREAD_DEFAULT: bool = false;
 
 /// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
 /// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
@@ -910,6 +916,7 @@ impl Default for GraphicsSettings {
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
+            emu_thread: EMU_THREAD_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
             vk_tier: VkTier::default(),
@@ -963,6 +970,7 @@ impl GraphicsSettings {
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v.extend(self.mip.entries());
+        v.push(("emu_thread", if self.emu_thread { "on" } else { "off" }.to_string()));
         v
     }
 
@@ -1010,6 +1018,7 @@ impl GraphicsSettings {
             g.limiter_point = [LimiterPoint::BeforePresent, LimiterPoint::BeforeInput, LimiterPoint::AfterPresent][i];
         }
         g.gpu_culling = flag("gpu_culling").unwrap_or(g.gpu_culling);
+        g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
         }

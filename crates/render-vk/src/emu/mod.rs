@@ -489,7 +489,7 @@ impl Emu {
     /// [`Emu::run`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
     pub fn post(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
-        self.post_with(tag, &[], move |i, _| {
+        self.post_pure(tag, move |i| {
             i.epoch += 1;
             f(i)
         });
@@ -498,21 +498,36 @@ impl Emu {
     /// [`Emu::run_pure`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
-        self.post_with(tag, &[], move |i, _| f(i));
+        if let Some(t) = &self.thread {
+            // (on a thread that is not the queue's the command runs there, after what was handed over)
+            if t.is_owner() {
+                // (the tag is only carried while the profile is on; `run_locked` without the profile is the call itself)
+                if self.profiling {
+                    let tag = tag();
+                    t.push(move |i| Self::run_locked(i, || tag, f));
+                } else {
+                    t.push(f);
+                }
+                return;
+            }
+        }
+        let mut g = self.lock();
+        Self::run_locked(&mut g, tag, f)
     }
 
     /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
     #[inline]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         if let Some(t) = &self.thread {
-            let tag = if self.profiling { tag() } else { 0 };
-            // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
-                t.push(payload, move |i, p| Self::run_locked(i, || tag, |i| f(i, p)));
+                if self.profiling {
+                    let tag = tag();
+                    t.push_with(payload, move |i, p| Self::run_locked(i, || tag, |i| f(i, p)));
+                } else {
+                    t.push_with(payload, f);
+                }
                 return;
             }
-            let mut g = self.lock();
-            return Self::run_locked(&mut g, || tag, |i| f(i, payload));
         }
         let mut g = self.lock();
         Self::run_locked(&mut g, tag, |i| f(i, payload))
