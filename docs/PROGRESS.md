@@ -1,6 +1,6 @@
 # Progress (index - keep under 50 lines)
 
-Updated 2026-10-20 15:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
+Updated 2026-10-21 04:30 UTC. Older session logs: `docs/history/PROGRESS_LOG.md` (open only for archaeology).
 
 ## Current goal
 Bug-for-bug Rust port of Minecraft 1.6.4, verified against the original jars; then mod loader, Vulkan renderer,
@@ -18,8 +18,14 @@ the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
   (superflat F1-FLAT running, Anvil conversion DEFERRED by the user, 4 piston-into-fire/portal unverifiable, kick phantom). ~15 silent
   divergences fixed; mutation campaign + T10a-d probe strengthening.
 - Client playtest 8 fixes: pillaring (local placement prediction), item-use prediction, own fire, bed, menu sounds, Vulkan terrain garbage.
-- Goldens backed up to D:\mc-golden-backup (GCP access ending). Usage: temporary 18 % window cap toward ~98 % weekly (user, until revoked).
-- Next: QUEUE "LAST GCP NIGHT" section; F1-FLAT, T10d, COV2 (coverage), F1-RCON running.
+- 2026-10-20 server playtest day: server manager app (PT2: console, extensions, worlds, files, import a 1.6.4 server folder),
+  monster-spawn-max-light + /setworldspawn (PT3), multi-client readiness + crash/kick fixes (PT1), chaos soak (3 more panics fixed),
+  async region IO (autosave hitch 1.2-2.75 s -> 0.6-1.2 s), fog follows the render distance only (vanilla rule), launcher redesign
+  (classic-site theme, Extensions page), SP4 + SP5 (+6 % each, busy), VK-S slab shading option, Vulkan native GUI/sky/items (N2/N3/N5).
+  Builds v0.6.6 (fog fix) in U:\mcwtogfix\dist; main 6cc7ef47 has more (autosave + panic fixes). GCP gone: AWS x86 (--vm aws) + Oracle.
+- PC screens owed (user was playing; lands ran --no-screens): VK-S, N2/N5, N3. FPS A/B for N2/N3 on a quiet PC still to do.
+- Usage (new week 2026-10-21): HARD CAP 11 % per 5-hour window; no new agents until the user allows.
+- Next: QUEUE (AUTOSAVE landed, SPWN2, STRUCTDAT, VKDIFF, entities/N4 Opus slice paused in worktree agent-a25f7f3ad0741265c).
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |
@@ -32,7 +38,7 @@ the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
 | What still panics as not ported (long list) | `docs/NOT_PORTED.md` |
 | Decisions (grep a D-number; never read whole) | `docs/DECISIONS.md`, `docs/decisions/pending/` |
 | Performance layer | `docs/PERF.md` |
-| Cloud VMs (GCP, Oracle) | `docs/CLOUD.md` |
+| Cloud VMs (AWS, Oracle) | `docs/CLOUD.md` |
 | Mutation results | `docs/MUTANTS_VM.md` |
 | Client sandbox | `docs/SANDBOX.md` |
 | Hosting mc_serve for friends | `docs/HOSTING.md` |
