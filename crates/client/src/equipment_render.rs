@@ -3,6 +3,7 @@
 //! (`renderMore`), and `ItemInHandRenderer.render` for the held item itself.
 
 use crate::entity_model::{Humanoid, Part};
+use crate::entity_sink::mx;
 use crate::item_render::{self, RESCALE_NORMAL};
 use crate::Ctx;
 use mc_core::entity::{LivingBase, PlayerEntity};
@@ -134,7 +135,8 @@ pub fn is_3d_block(stack: &ItemStack) -> bool {
 /// `ItemInHandRenderer.render(mob, stack, layer)`: a block item as the 3D block, anything else as its sprite with the
 /// 1/16 extrusion. `bow_sprite` replaces the item's sprite (`PlayerEntity.getItemSprite`'s pulled bow).
 pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: Option<&'static str>) {
-    unsafe { gl::PushMatrix() };
+    let _region = item_render::region();
+    mx::push();
     let gui = item_render::gui(stack);
     let block = gui.filter(|g| g.atlas == 0 && g.is_3d).and_then(|_| item_render::block_gui(stack.id, stack.metadata));
     if block.is_some() {
@@ -142,18 +144,18 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
     } else {
         let sprite = bow_sprite.or_else(|| gui.and_then(|g| g.sprite[layer]));
         let Some(sprite) = sprite else {
-            unsafe { gl::PopMatrix() };
+            mx::pop();
             return;
         };
         // (the sprite's place in the stitched atlas: the texture coordinates are the original's, so the GPU's rounding is too)
         let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(gui.map_or(1, |g| g.atlas), Some(sprite));
         unsafe {
             gl::Enable(RESCALE_NORMAL);
-            gl::Translatef(-0.0, -0.3, 0.0);
-            gl::Scalef(1.5, 1.5, 1.5);
-            gl::Rotatef(50.0, 0.0, 1.0, 0.0);
-            gl::Rotatef(335.0, 0.0, 0.0, 1.0);
-            gl::Translatef(-0.9375, -0.0625, 0.0);
+            mx::translate(-0.0, -0.3, 0.0);
+            mx::scale(1.5, 1.5, 1.5);
+            mx::rotate(50.0, 0.0, 1.0, 0.0);
+            mx::rotate(335.0, 0.0, 0.0, 1.0);
+            mx::translate(-0.9375, -0.0625, 0.0);
         }
         crate::entity_render::draw_extruded(u_max, v_min, u_min, v_max, 16, 16, 0.0625);
         if layer == 0 && item_render::has_enchantment_glint(stack) {
@@ -161,7 +163,7 @@ pub fn item_in_hand(ctx: &mut Ctx, stack: &ItemStack, layer: usize, bow_sprite: 
         }
         unsafe { gl::Disable(RESCALE_NORMAL) };
     }
-    unsafe { gl::PopMatrix() };
+    mx::pop();
 }
 
 /// The enchantment glint of `ItemInHandRenderer.render` (layer 0 of an item with `hasEnchantmentGlint()`): two scrolling

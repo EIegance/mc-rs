@@ -8,6 +8,7 @@
 //! stitches an atlas; with nearest filtering the sampled texels are the same), animated sprites show their first
 //! frame (the original animates water, lava, fire, portals and the compass / clock needles).
 
+use crate::entity_sink::mx;
 use crate::item_gui_table::{BlockGui, ItemGui, BEACON_SPRITES, BLOCKS, ITEMS};
 use crate::lang::Lang;
 use crate::Ctx;
@@ -374,6 +375,13 @@ pub mod lighting {
 
 /// `GL_RESCALE_NORMAL` (32826).
 pub const RESCALE_NORMAL: u32 = 32826;
+
+/// A native matrix region (N1b's `mx::region`) around the drawing of an item, when the native item sink draws it (`item_path=native`): the
+/// item code's matrix calls (`mx::*`) are the region's and the sink's draws take its matrix. Without the sink the draws are GL draws that
+/// read the emulator's modelview, so there is no region and the matrix calls are GL calls.
+pub fn region() -> Option<mx::Region> {
+    crate::item_sink::sink().map(|_| mx::region())
+}
 
 fn color_of(c: i32, brightness: f32) -> [f32; 3] {
     [
@@ -856,9 +864,17 @@ fn render_hopper_item(ctx: &mut Ctx, s: &mut Shape) {
 /// plain box of the item frame (the bounds ignore the block's own; the sprite is every face's).
 pub fn render_frame_box(ctx: &mut Ctx, bounds: [f64; 6], sprite: &'static str) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+    let capture = crate::entity_render::capture_begin();
+    render_frame_box_quads(ctx, bounds, sprite);
+    if capture {
+        crate::entity_render::capture_end();
+    }
+}
+
+fn render_frame_box_quads(ctx: &mut Ctx, bounds: [f64; 6], sprite: &'static str) {
     let mut s = Shape::default();
     s.prepare(bounds);
-    unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+    mx::rotate(90.0, 0.0, 1.0, 0.0);
     translate(-0.5, -0.5, -0.5);
     s.bind(ctx, Some(sprite));
     s.bottom();
@@ -870,11 +886,29 @@ pub fn render_frame_box(ctx: &mut Ctx, bounds: [f64; 6], sprite: &'static str) {
 }
 
 fn translate(x: f32, y: f32, z: f32) {
-    unsafe { gl::Translatef(x, y, z) };
+    flush();
+    mx::translate(x, y, z);
+}
+
+/// Draws the quads the shape code has collected so far (N3, `item_path=native`; nothing otherwise): called before every GL call that changes
+/// what the quads are drawn under (the matrix, the colour), and at the end of the shape.
+fn flush() {
+    crate::entity_render::capture_flush();
 }
 
 /// `BlockRenderer.renderAsItem(block, metadata, brightness)` with `applyColorTint` (the GUI path).
+///
+/// With the Vulkan renderer's `item_path=native` the shape's quads (the faces of the box, one tesselator batch each) are collected between
+/// two state changes and drawn as one mesh, made once per distinct set of vertices (`item_sink::content_mesh`), instead of one batch per face.
 fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
+    let capture = crate::entity_render::capture_begin();
+    render_as_item_quads(ctx, b, brightness, tint);
+    if capture {
+        crate::entity_render::capture_end();
+    }
+}
+
+fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
     let grass = b.id == 2;
     let base = color_of(if grass { 16777215 } else { b.color }, brightness);
     // (`BlockRenderer.applyColorTint` off: the colour the caller set stays)
@@ -913,17 +947,19 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
     match t {
         0 | 31 | 39 | 16 | 26 => {
             s.prepare(b.bounds);
-            unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+            mx::rotate(90.0, 0.0, 1.0, 0.0);
             translate(-0.5, -0.5, -0.5);
             s.bind(ctx, b.sprites_meta[0]);
             s.bottom();
             if grass && tint {
                 let c = color_of(b.color, brightness);
+                flush();
                 unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
             }
             s.bind(ctx, b.sprites_meta[1]);
             s.top();
             if grass && tint {
+                flush();
                 unsafe { gl::Color4f(brightness, brightness, brightness, 1.0) };
             }
             for face in 2..6 {
@@ -975,7 +1011,7 @@ fn render_as_item(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool) {
             crate::entity_render::tb_end();
         }
         22 => {
-            unsafe { gl::Rotatef(90.0, 0.0, 1.0, 0.0) };
+            mx::rotate(90.0, 0.0, 1.0, 0.0);
             translate(-0.5, -0.5, -0.5);
             render_chest(ctx, b.id);
             unsafe { gl::Enable(RESCALE_NORMAL) };
@@ -1062,6 +1098,7 @@ pub(crate) fn is_christmas() -> bool {
 /// `BlockEntityItemRenderer.render` -> `ChestRenderer` / `EnderChestRenderer.render(blockEntity, 0, 0, 0, 0)` for a block
 /// entity without a world: a closed single chest facing south.
 fn render_chest(ctx: &mut Ctx, id: i32) {
+    flush();
     let tex = match id {
         130 => "textures/entity/chest/ender.png",
         146 => "textures/entity/chest/trapped.png",
@@ -1070,20 +1107,20 @@ fn render_chest(ctx: &mut Ctx, id: i32) {
     };
     ctx.bind(tex);
     unsafe {
-        gl::PushMatrix();
+        mx::push();
         gl::Enable(RESCALE_NORMAL);
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
-        gl::Translatef(0.0, 1.0, 1.0);
-        gl::Scalef(1.0, -1.0, -1.0);
-        gl::Translatef(0.5, 0.5, 0.5);
-        gl::Rotatef(0.0, 0.0, 1.0, 0.0);
-        gl::Translatef(-0.5, -0.5, -0.5);
+        mx::translate(0.0, 1.0, 1.0);
+        mx::scale(1.0, -1.0, -1.0);
+        mx::translate(0.5, 0.5, 0.5);
+        mx::rotate(0.0, 0.0, 1.0, 0.0);
+        mx::translate(-0.5, -0.5, -0.5);
     }
     // lid.rotationX = -(0 * PI / 2) = -0.0F: no rotation (`!= 0.0F` is false); renderParts: lid, lock, base
     crate::block_entity_render::ChestModel::new(false).render_parts();
     unsafe {
         gl::Disable(RESCALE_NORMAL);
-        gl::PopMatrix();
+        mx::pop();
         gl::Color4f(1.0, 1.0, 1.0, 1.0);
     }
 }
@@ -1107,18 +1144,7 @@ impl ItemRenderer {
         let z = self.z_offset;
         let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
         let [u0, u1, v0, v1] = uv;
-        unsafe {
-            gl::Begin(gl::QUADS);
-            gl::TexCoord2f(u0, v1);
-            gl::Vertex3f(x0, y1, z);
-            gl::TexCoord2f(u1, v1);
-            gl::Vertex3f(x1, y1, z);
-            gl::TexCoord2f(u1, v0);
-            gl::Vertex3f(x1, y0, z);
-            gl::TexCoord2f(u0, v0);
-            gl::Vertex3f(x0, y0, z);
-            gl::End();
-        }
+        crate::gui_sink::sink().quad(&[[x0, y1, z, u0, v1], [x1, y1, z, u1, v1], [x1, y0, z, u1, v0], [x0, y0, z, u0, v0]]);
     }
 
     /// `renderGuiItem(textRenderer, textureManager, item, x, y)`.
@@ -1129,26 +1155,25 @@ impl ItemRenderer {
         if let Some(b) = block {
             // the current normal is not changed by the original's vertex-array normals: keep it
             let mut normal = [0f32; 4];
-            unsafe {
-                gl::GetFloatv(gl::CURRENT_NORMAL, normal.as_mut_ptr());
-                gl::PushMatrix();
-                gl::Translatef((x - 2) as f32, (y + 3) as f32, -3.0 + self.z_offset);
-                gl::Scalef(10.0, 10.0, 10.0);
-                gl::Translatef(1.0, 0.5, 1.0);
-                gl::Scalef(1.0, 1.0, -1.0);
-                gl::Rotatef(210.0, 1.0, 0.0, 0.0);
-                gl::Rotatef(45.0, 0.0, 1.0, 0.0);
-                if self.apply_color_tint {
-                    let c = color_of(tint(0), 1.0);
-                    gl::Color4f(c[0], c[1], c[2], 1.0);
-                }
-                gl::Rotatef(-90.0, 0.0, 1.0, 0.0);
+            unsafe { gl::GetFloatv(gl::CURRENT_NORMAL, normal.as_mut_ptr()) };
+            // (N3: with the native item sink the matrix calls and the draw are one native region)
+            let region = region();
+            mx::push();
+            mx::translate((x - 2) as f32, (y + 3) as f32, -3.0 + self.z_offset);
+            mx::scale(10.0, 10.0, 10.0);
+            mx::translate(1.0, 0.5, 1.0);
+            mx::scale(1.0, 1.0, -1.0);
+            mx::rotate(210.0, 1.0, 0.0, 0.0);
+            mx::rotate(45.0, 0.0, 1.0, 0.0);
+            if self.apply_color_tint {
+                let c = color_of(tint(0), 1.0);
+                unsafe { gl::Color4f(c[0], c[1], c[2], 1.0) };
             }
+            mx::rotate(-90.0, 0.0, 1.0, 0.0);
             render_as_item(ctx, b, 1.0, self.apply_color_tint);
-            unsafe {
-                gl::PopMatrix();
-                gl::Normal3f(normal[0], normal[1], normal[2]);
-            }
+            mx::pop();
+            drop(region);
+            unsafe { gl::Normal3f(normal[0], normal[1], normal[2]) };
         } else if g.is_some_and(|g| g.layered) {
             let g = g.unwrap();
             unsafe { gl::Disable(gl::LIGHTING) };
@@ -1214,18 +1239,12 @@ impl ItemRenderer {
             let f12 = if i == 1 { -1.0f32 } else { 4.0f32 };
             let (wf, hf) = (w as f32, h as f32);
             let z = self.z_offset;
-            unsafe {
-                gl::Begin(gl::QUADS);
-                gl::TexCoord2f((f9 + hf * f12) * s, (f10 + hf) * s);
-                gl::Vertex3f(x as f32, (y + h) as f32, z);
-                gl::TexCoord2f((f9 + wf + hf * f12) * s, (f10 + hf) * s);
-                gl::Vertex3f((x + w) as f32, (y + h) as f32, z);
-                gl::TexCoord2f((f9 + wf) * s, (f10 + 0.0) * s);
-                gl::Vertex3f((x + w) as f32, y as f32, z);
-                gl::TexCoord2f((f9 + 0.0) * s, (f10 + 0.0) * s);
-                gl::Vertex3f(x as f32, y as f32, z);
-                gl::End();
-            }
+            crate::gui_sink::sink().quad(&[
+                [x as f32, (y + h) as f32, z, (f9 + hf * f12) * s, (f10 + hf) * s],
+                [(x + w) as f32, (y + h) as f32, z, (f9 + wf + hf * f12) * s, (f10 + hf) * s],
+                [(x + w) as f32, y as f32, z, (f9 + wf) * s, (f10 + 0.0) * s],
+                [x as f32, y as f32, z, (f9 + 0.0) * s, (f10 + 0.0) * s],
+            ]);
         }
     }
 

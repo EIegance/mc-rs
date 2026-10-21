@@ -234,6 +234,61 @@ fn glyphs_handed_over_whole_and_merged_draw_the_picture_of_the_gl_calls() {
     assert!(on.1 < 40 && on.1 == on.2, "{} draws, {} batches", on.1, on.2);
 }
 
+/// A quad as the GL calls make it (the GL sink of the client: an item's sprite in a slot).
+fn quad_gl(e: &Emu, v: &[[f32; 5]; 4]) {
+    unsafe {
+        e.Begin(gl::QUADS);
+        for p in v {
+            e.TexCoord2f(p[3], p[4]);
+            e.Vertex3f(p[0], p[1], p[2]);
+        }
+        e.End();
+    }
+}
+
+/// Slots in a row: a sprite quad each under the page bound, a colour per slot, a lighting toggle and a texture change between rows.
+#[test]
+fn quads_handed_over_whole_draw_the_picture_of_the_gl_calls() {
+    let mut pics = Vec::new();
+    for native in [false, true] {
+        let Some(rig) = Rig::with(if native { merge_on() } else { MERGE_OFF }) else { return };
+        let pages = [texture(&rig.emu, 4), texture(&rig.emu, 5)];
+        let e = &rig.emu;
+        rig.begin();
+        rig.setup_gui();
+        let before = rig.draws();
+        for row in 0..3 {
+            unsafe { e.BindTexture(gl::TEXTURE_2D, pages[row % 2]) };
+            for slot in 0..6 {
+                let (x, y) = (1.0 + slot as f32 * 10.0, 1.0 + row as f32 * 14.0);
+                let (u0, u1) = (0.125 * (slot % 4) as f32, 0.125 * (slot % 4) as f32 + 0.125);
+                let q = [[x, y + 12.0, 0.0, u0, 0.75], [x + 12.0, y + 12.0, 0.0, u1, 0.75], [x + 12.0, y, 0.0, u1, 0.25], [x, y, 0.0, u0, 0.25]];
+                if slot % 3 == 0 {
+                    unsafe { e.Color4f(1.0 - 0.1 * slot as f32, 0.7, 0.4 + 0.1 * row as f32, 1.0) };
+                }
+                if native {
+                    e.gui_quad(&q, 1);
+                } else {
+                    quad_gl(e, &q);
+                }
+            }
+        }
+        // the last coordinate is left as the GL calls leave it
+        let mut t = [0f32; 4];
+        unsafe { e.GetFloatv(gl::CURRENT_TEXTURE_COORDS, t.as_mut_ptr()) };
+        assert_eq!(t[..2], [0.125, 0.25][..]);
+        let pic = rig.read();
+        let draws = rig.draws() - before;
+        rig.end();
+        pics.push((pic, draws));
+        rig.finish();
+    }
+    assert!(pics[0].0 == pics[1].0, "the quads handed over whole draw another picture");
+    assert_eq!(pics[0].1, 18);
+    // a draw ends at a colour change (every third slot) or a texture change
+    assert!(pics[1].1 <= 6, "{} draws", pics[1].1);
+}
+
 /// `n` quads of the tesselator's layout in a row, each 6 x 10 pixels at x = 2 + 5 i (overlapping their neighbour), coloured per vertex.
 fn tess_quads(n: usize, y: f32, seed: u8) -> Vec<u32> {
     let mut out = Vec::new();

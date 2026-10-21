@@ -23,6 +23,6 @@ impl ItemSink for NativeItemSink {
     }
 
     fn draw(&self, handle: u32) {
-        self.emu.entity_draw(handle, render_gl::emu_tag::get() as usize);
+        crate::vk_entity_sink::draw_mesh(&self.emu, handle);
     }
 }

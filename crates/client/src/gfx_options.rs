@@ -1741,6 +1741,28 @@ mod entity_path_tests {
         let (o, _) = options("entity_path=emulated", &[]);
         assert_eq!((o.terrain_path, o.particle_path), (DrawPath::Native, DrawPath::Native));
     }
+
+    #[test]
+    fn item_path_is_native_unless_the_file_or_the_environment_says_otherwise() {
+        assert_eq!(options("", &[]).0.item_path, DrawPath::Native);
+        for (text, want) in [("native", DrawPath::Native), ("emulated", DrawPath::Emulated)] {
+            let (o, w) = options(&format!("item_path={text}"), &[]);
+            assert_eq!((o.item_path, w.len()), (want, 0), "{text}");
+        }
+        assert_eq!(options("item_path=emulated", &[("MC_GFX_ITEM_PATH", "native")]).0.item_path, DrawPath::Native);
+        assert_eq!(options("", &[("MC_GFX_ITEM_PATH", "emulated")]).0.item_path, DrawPath::Emulated);
+        let (o, w) = options("item_path=fast", &[]);
+        assert_eq!((o.item_path, w.len()), (DrawPath::Native, 1));
+        assert!(w[0].contains("item_path"), "{w:?}");
+        // it does not touch the other paths
+        let (o, _) = options("item_path=emulated", &[]);
+        assert_eq!((o.entity_path, o.gui_path, o.sky_path), (DrawPath::Native, DrawPath::Native, DrawPath::Native));
+        // it is written to the file and a change of it asks for a restart
+        let mut on = GfxOptions::default();
+        on.item_path = DrawPath::Emulated;
+        assert!(entries(&on).contains(&("item_path".to_string(), "emulated".to_string())));
+        assert!(restart_keys(&GfxOptions::default(), &on).contains(&"item_path"));
+    }
 }
 
 #[cfg(test)]
