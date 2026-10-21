@@ -24,7 +24,11 @@ fn held_id(p: &PlayerEntity) -> Option<i32> {
 impl World {
     /// `Entity.isSubmergedIn(Material.WATER)` for a server player (`ServerPlayerEntity.getEyeHeight()`: 1.62F).
     pub(super) fn player_submerged_in_water(&mut self, p: &PlayerEntity) -> bool {
-        let eye = p.base.y + 1.62f32 as f64;
+        self.player_submerged_in_water_eyes(p, p.base.y + 1.62f32 as f64)
+    }
+
+    /// `Entity.isSubmergedIn(WATER)` for the player's eyes at `eye`.
+    fn player_submerged_in_water_eyes(&mut self, p: &PlayerEntity, eye: f64) -> bool {
         let (x, y, z) = (floor_d(p.base.x), floor_d(floor_d(eye) as f64), floor_d(p.base.z));
         let id = self.get_block(x, y, z);
         if id != 0 && crate::block::by_id(id).is_some_and(|b| b.material == Material::Water) {
@@ -50,6 +54,22 @@ impl World {
     /// `Block.getMiningSpeed` of the block with id `id` (the caller's captured block: `startMiningBlock` reads the
     /// speed of the block it saw before `startMining` ran, `ServerPlayerInteractionManager.java:106`).
     pub fn player_mining_speed_of(&mut self, p: &PlayerEntity, id: i32) -> f32 {
+        let eye = p.base.y + 1.62f32 as f64;
+        self.player_mining_speed_eyes(p, id, eye)
+    }
+
+    /// `Block.getMiningSpeed` as the CLIENT's player computes it (P7-3): its `y` is at the eyes (the shape's `minY` plus the eye
+    /// height 1.62) and `PlayerEntity.getEyeHeight()` is 0.12F, so `isSubmergedIn(WATER)` looks at `y + 0.12`. The server's
+    /// player has `y` at the feet and `getEyeHeight()` 1.62F (`player_mining_speed`). With the server's rule applied to the
+    /// client's body the water test looked 3.24 blocks over the feet: a swimmer's client dug at five times the server's speed,
+    /// finished the block first and saw it come back.
+    pub fn client_player_mining_speed(&mut self, p: &PlayerEntity, x: i32, y: i32, z: i32) -> f32 {
+        let id = self.get_block(x, y, z);
+        let eye = p.base.y + 0.12f32 as f64;
+        self.player_mining_speed_eyes(p, id, eye)
+    }
+
+    fn player_mining_speed_eyes(&mut self, p: &PlayerEntity, id: i32, eye: f64) -> f32 {
         let b = props(id);
         let hardness = b.mining_time;
         if hardness < 0.0f32 {
@@ -72,7 +92,7 @@ impl World {
             speed *= 1.0f32 - (amp + 1) as f32 * 0.2f32;
         }
         // isSubmergedIn(WATER) and no aqua affinity (6) on any worn armour piece
-        if self.player_submerged_in_water(p) && !p.inventory.armor.iter().any(|a| super::monsters::ench_level(a.as_ref(), 6) > 0) {
+        if self.player_submerged_in_water_eyes(p, eye) && !p.inventory.armor.iter().any(|a| super::monsters::ench_level(a.as_ref(), 6) > 0) {
             speed /= 5.0f32;
         }
         if !p.base.on_ground {

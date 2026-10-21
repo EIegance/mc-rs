@@ -72,7 +72,7 @@ impl RemoteGame {
     pub(super) fn new(net: Box<Remote>, info: LoginInfo) -> Self {
         RemoteGame {
                 net,
-                inter: Interaction::default(),
+                inter: Interaction::new(info.entity_id),
                 info,
                 ticks: 0,
                 started: false,
@@ -1156,6 +1156,8 @@ impl Game {
         let keys = WalkKeys { sneak: keys.sneak || r.script_sneak, ..keys };
         self.sneaking = keys.sneak;
         self.tick_remote_body(&mut r, &keys);
+        // `WorldRenderer.tick`: the old cracks expire
+        r.inter.marks.tick();
         self.tick_client_stats(ctx);
         // the target, and what the buttons do with it
         self.target = self.raycast();
@@ -1713,6 +1715,7 @@ impl Game {
                     }
                 }
             }
+            Event::MiningProgress { id, x, y, z, progress } => r.inter.marks.update(id, (x, y, z), progress),
             Event::Aux { event, x, y, z, data, global } => {
                 // `World.doEvent` / `doGlobalEvent` -> `WorldRenderer.doEvent`: the sound, then (not for a global event) the particles
                 let heard = if global { EntityEvent::GlobalEvent { event, x, y, z, data } } else { EntityEvent::WorldEvent { event, x, y, z, data, except: None } };
@@ -3334,6 +3337,38 @@ mod tests {
             assert_eq!(w.get_block(12, 63, 12), 43);
             assert_eq!(rc.used.as_ref().map(|s| s.size), Some(1));
             let _ = received(&mut net, &mut peer);
+        }
+
+        /// P7-3 (placing under water): the cell of the water is replaceable (`Material.isReplaceable`): the click is sent as it is on land
+        /// and the client's own `useOn` puts the block in the water cell at once, one less in the hand. A block placed in the player's own
+        /// cell in the water is refused as on land.
+        #[test]
+        fn a_block_is_placed_into_a_water_cell_as_on_land() {
+            let (mut net, mut peer) = remote();
+            let (mut w, mut body) = setup(true);
+            for y in 64..70 {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        crate::net_client::chunks::set_block(&mut w, x, y, z, 9, 0);
+                    }
+                }
+            }
+            let mut inter = Interaction::default();
+            let held = Some(ItemStack::new(4, 3, 0));
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (10, 63, 8, 1), (0.5, 1.0, 0.5));
+            assert_eq!((rc.took, rc.sent), (true, true));
+            assert_eq!(w.get_block(10, 64, 8), 4, "the cobblestone is in the water cell");
+            assert_eq!(rc.used.as_ref().map(|s| s.size), Some(2));
+            let got = received(&mut net, &mut peer);
+            assert!(got.iter().any(|g| g.starts_with("15: x=10;y=63;z=8;face=1;")), "{got:?}");
+            // against the side of that block: the water beside it
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (10, 64, 8, 5), (0.0, 0.5, 0.5));
+            assert_eq!((rc.took, rc.sent), (true, true));
+            assert_eq!(w.get_block(11, 64, 8), 4);
+            // into the own player's cell
+            let rc = right_click_block(&mut inter, &mut net, &mut w, body.as_mut(), 0, &held, false, (8, 63, 8, 1), (0.5, 1.0, 0.5));
+            assert!(!rc.sent, "the player stands there");
+            assert_eq!(w.get_block(8, 64, 8), 9);
         }
 
         #[test]

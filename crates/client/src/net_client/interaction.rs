@@ -19,15 +19,18 @@ pub struct Interaction {
     mining: bool,
     /// `selectedHotbarSlot`: the slot the server was told.
     selected: i32,
-    /// The block with a crack overlay and its stage (0..=9).
-    pub crack: Option<((i32, i32, i32), i32)>,
+    /// The network id of the player's own entity (the key of its crack in `marks`).
+    pub own_id: i32,
+    /// `WorldRenderer.miningProgress`: the cracks of every player's block being broken (this player's made at once, below; the
+    /// others' by packet 55).
+    pub marks: super::mining_progress::MiningProgress,
     /// The blocks finished here since the game last took them (x, y, z, id, metadata): the break effect (world event 2001).
     pub broken: Vec<(i32, i32, i32, i32, i32)>,
 }
 
 impl Default for Interaction {
     fn default() -> Self {
-        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, crack: None, broken: Vec::new() }
+        Self { target: (-1, -1, -1), tool: None, progress: 0.0, cooldown: 0, mining: false, selected: 0, own_id: 0, marks: Default::default(), broken: Vec::new() }
     }
 }
 
@@ -36,8 +39,20 @@ fn face_offset(face: usize) -> (i32, i32, i32) {
 }
 
 impl Interaction {
+    /// The interaction manager of the player with the network id `own_id`.
+    pub fn new(own_id: i32) -> Self {
+        Self { own_id, ..Self::default() }
+    }
+
+    /// `world.updateBlockMiningProgress(player.networkId, x, y, z, stage)`.
     fn set_crack(&mut self, pos: (i32, i32, i32), stage: i32) {
-        self.crack = (0..10).contains(&stage).then_some((pos, stage));
+        self.marks.update(self.own_id, pos, stage);
+    }
+
+    #[cfg(test)]
+    /// The crack of this player's own block, as (block, stage).
+    pub fn crack(&self) -> Option<((i32, i32, i32), i32)> {
+        self.marks.of(self.own_id)
     }
 
     fn stage(&self) -> i32 {
@@ -128,7 +143,7 @@ impl Interaction {
             }
             net.send_dig(0, x, y, z, face as i32);
             let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
-            if id > 0 && world.player_mining_speed(b, x, y, z) >= 1.0 {
+            if id > 0 && world.client_player_mining_speed(b, x, y, z) >= 1.0 {
                 self.finish(world, b, creative, x, y, z);
             } else {
                 self.mining = true;
@@ -148,7 +163,8 @@ impl Interaction {
         }
         self.mining = false;
         self.progress = 0.0;
-        self.crack = None;
+        let t = self.target;
+        self.set_crack(t, -1);
     }
 
     /// `tickBlockMining(x, y, z, face)`: one tick with the button down on a block.
@@ -168,7 +184,7 @@ impl Interaction {
                 self.mining = false;
                 return;
             }
-            self.progress += world.player_mining_speed(b, x, y, z);
+            self.progress += world.client_player_mining_speed(b, x, y, z);
             if self.progress >= 1.0 {
                 self.mining = false;
                 net.send_dig(2, x, y, z, face as i32);
@@ -391,13 +407,13 @@ mod tests {
         hold(&mut b, Some(257));
         let mut m = Interaction::default();
         m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
-        assert_eq!(m.crack, None, "stage -1 at the start");
+        assert_eq!(m.crack(), None, "stage -1 at the start");
         m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
         m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
         // two ticks of 0.1333: 0.2667 -> (int)(2.667) - 1 = 1
-        assert_eq!(m.crack, Some(((8, 63, 8), 1)));
+        assert_eq!(m.crack(), Some(((8, 63, 8), 1)));
         m.stop(&mut net);
-        assert_eq!(m.crack, None);
+        assert_eq!(m.crack(), None);
         assert_eq!(m.progress, 0.0);
     }
 
@@ -502,5 +518,114 @@ mod tests {
         }
         let ps = net.entities.tick(&mut w);
         assert_eq!(ps.iter().filter(|p| p.name == "largeexplode").count(), 1);
+    }
+    /// The plateau with still water (9) over it from y 64 to 69: the player's eyes (y + 0.12) are in the water.
+    fn pool(floor: u8) -> (World, PlayerEntity) {
+        let (mut w, b) = plateau(floor);
+        for y in 64..70 {
+            for x in 0..16 {
+                for z in 0..16 {
+                    chunks::set_block(&mut w, x, y, z, 9, 0);
+                }
+            }
+        }
+        (w, b)
+    }
+
+    /// The speed of the stone block under the player, as the client's player computes it.
+    fn speed(w: &mut World, b: &PlayerEntity) -> f32 {
+        w.client_player_mining_speed(b, 8, 63, 8)
+    }
+
+    fn near(a: f32, b: f32, what: &str) {
+        assert!((a - b).abs() <= b.abs() * 1e-5, "{what}: {a} vs {b}");
+    }
+
+    fn enchant(s: &mut ItemStack, id: i32, level: i32) {
+        mc_core::enchant::add_enchantment(s, id, level);
+    }
+
+    /// P7-3: mining under water. The client's `y` is at the eyes and `getEyeHeight()` is 0.12F: the water test is `y + 0.12`.
+    /// Applying the server's rule (`y` at the feet, 1.62) to the client's body looked 3.24 blocks over the feet and never found
+    /// the water: the client dug five times too fast and finished first.
+    #[test]
+    fn mining_speed_cases_water_air_ground_aqua_affinity_efficiency() {
+        let (mut w, mut b) = plateau(1);
+        hold(&mut b, Some(257));
+        let air = speed(&mut w, &b);
+        // not on the ground: a fifth
+        b.base.on_ground = false;
+        near(speed(&mut w, &b), air / 5.0f32, "");
+        b.base.on_ground = true;
+        // under water
+        let (mut w, mut b) = pool(1);
+        hold(&mut b, Some(257));
+        near(speed(&mut w, &b), air / 5.0f32, "on the ground in water");
+        b.base.on_ground = false;
+        near(speed(&mut w, &b), air / 5.0f32 / 5.0f32, "swimming");
+        b.base.on_ground = true;
+        // the eyes over the surface: dry
+        b.base.y = 70.0 + 1.62;
+        near(speed(&mut w, &b), air, "head out of the water");
+        b.base.y = 64.0 + 1.62;
+        // aqua affinity on a worn helmet
+        let mut helmet = ItemStack::new(298, 1, 0);
+        enchant(&mut helmet, 6, 1);
+        b.inventory.armor[3] = Some(helmet);
+        near(speed(&mut w, &b), air, "aqua affinity");
+        b.inventory.armor[3] = None;
+        // efficiency III on the pickaxe
+        let mut pick = ItemStack::new(257, 1, 0);
+        enchant(&mut pick, 32, 3);
+        b.inventory.items[0] = Some(pick.clone());
+        let (mut dry, mut db) = plateau(1);
+        db.inventory.items[0] = Some(pick);
+        db.selected_slot = 0;
+        let eff_air = speed(&mut dry, &db);
+        assert!(eff_air > air * 2.0, "{eff_air} {air}");
+        near(speed(&mut w, &b), eff_air / 5.0f32, "efficiency under water");
+    }
+
+    /// The client and the server agree on the speed of a swimmer (the server's player has `y` at the feet, `getEyeHeight()` 1.62).
+    #[test]
+    fn the_client_and_the_server_agree_under_water() {
+        let (mut w, mut b) = pool(1);
+        hold(&mut b, Some(257));
+        let client = speed(&mut w, &b);
+        let mut server = b.clone();
+        server.base.y -= 1.62;
+        server.base.eye_height = 0.0;
+        assert_eq!(w.player_mining_speed(&server, 8, 63, 8), client);
+    }
+
+    /// P7-3: the dig takes as many ticks under water as the server counts (5 times the air's), not the air's.
+    #[test]
+    fn a_dig_under_water_takes_five_times_the_ticks() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(1);
+        hold(&mut b, Some(257));
+        let dry = ticks_to_break(&mut net, &mut w, &b);
+        let (mut w, mut b) = pool(1);
+        hold(&mut b, Some(257));
+        let wet = ticks_to_break(&mut net, &mut w, &b);
+        assert!(wet >= dry * 5 - 4, "{dry} dry, {wet} wet");
+    }
+
+    /// P7-4: the own crack is in the progress map with the other players' (packet 55), each under its entity id.
+    #[test]
+    fn the_own_crack_is_in_the_progress_map_with_the_others() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(1);
+        hold(&mut b, Some(257));
+        let mut m = Interaction::new(5);
+        m.marks.update(9, (1, 63, 1), 3);
+        m.start(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &b, false, 8, 63, 8, 1);
+        assert_eq!(m.marks.of(5), Some(((8, 63, 8), 1)));
+        assert_eq!(m.marks.of(9), Some(((1, 63, 1), 3)));
+        m.stop(&mut net);
+        assert_eq!(m.marks.of(5), None);
+        assert_eq!(m.marks.of(9), Some(((1, 63, 1), 3)), "the other player's crack stays");
     }
 }
