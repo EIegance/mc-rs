@@ -31,19 +31,46 @@ pub fn is_affine(mv: &Mat4) -> bool {
     mv.0[3] == 0.0 && mv.0[7] == 0.0 && mv.0[11] == 0.0 && mv.0[15] == 1.0
 }
 
+/// The rows of the normal matrix of an instance (see [`Instance::nrm`]) under `mv`: the emulator's `lighting::normal_matrix`.
+fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
+    // (a singular modelview has no inverse: the emulator's block holds the identity then)
+    let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
+    [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
+}
+
 impl Instance {
     /// The instance of a draw under `mv`. `lit`: lighting is on (the normal matrix is needed).
     pub fn new(mv: &Mat4, lit: bool, color: [f32; 4], uv1: [f32; 2]) -> Instance {
+        Instance::with_nrm(mv, if lit { nrm_rows(mv) } else { [[0.0; 4]; 3] }, color, uv1)
+    }
+
+    fn with_nrm(mv: &Mat4, nrm: [[f32; 4]; 3], color: [f32; 4], uv1: [f32; 2]) -> Instance {
         let m = &mv.0;
         let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
-        let nrm = if lit {
-            // (a singular modelview has no inverse: the emulator's block holds the identity then)
-            let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
-            [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
-        } else {
-            [[0.0; 4]; 3]
-        };
         Instance { rows: [row(0), row(1), row(2)], nrm, color, uv1, tex: [0; 2] }
+    }
+
+    /// Appends the record's 128 bytes (as [`Instance::to_bytes`]) to `out`.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
+        let mut w = [0u32; INSTANCE_SIZE / 4];
+        for r in 0..3 {
+            for c in 0..4 {
+                w[r * 4 + c] = self.rows[r][c].to_bits();
+                w[12 + r * 4 + c] = self.nrm[r][c].to_bits();
+            }
+        }
+        for c in 0..4 {
+            w[24 + c] = self.color[c].to_bits();
+        }
+        w[28] = self.uv1[0].to_bits();
+        w[29] = self.uv1[1].to_bits();
+        w[30] = self.tex[0];
+        w[31] = self.tex[1];
+        let mut b = [0u8; INSTANCE_SIZE];
+        for (o, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(w) {
+            *o = v.to_le_bytes();
+        }
+        out.extend_from_slice(&b);
     }
 
     /// The record's 128 bytes (little endian, the shader's layout).
@@ -72,6 +99,24 @@ mod tests {
 
     fn f32_at(b: &[u8], off: usize) -> f32 {
         f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn write_to_appends_the_bytes_of_to_bytes() {
+        let mut mv = Mat4::IDENTITY;
+        for (i, v) in mv.0.iter_mut().enumerate() {
+            *v = i as f32 * 0.37 - 2.0;
+        }
+        mv.0[3] = 0.0;
+        mv.0[7] = 0.0;
+        mv.0[11] = 0.0;
+        mv.0[15] = 1.0;
+        let mut inst = Instance::new(&mv, true, [0.1, 0.2, 0.3, 0.4], [7.0, 9.0]);
+        inst.tex = [5, 0x8000_0001];
+        let mut out = vec![1u8, 2];
+        inst.write_to(&mut out);
+        assert_eq!(out.len(), 2 + INSTANCE_SIZE);
+        assert_eq!(&out[2..], &inst.to_bytes()[..]);
     }
 
     #[test]

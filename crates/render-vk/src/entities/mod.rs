@@ -101,6 +101,8 @@ pub struct EntityState {
     unbatched: bool,
     /// A bindless batch is drawn by one `vkCmdDrawIndexedIndirect` (`EmuOptions::entity_indirect`) instead of one `vkCmdDrawIndexed` per run.
     pub(crate) indirect: bool,
+    /// The instance buffer of the last batch and its descriptor set (a frame's batches mostly sit in one ring chunk).
+    inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
 
 impl Default for EntityState {
@@ -111,7 +113,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -213,7 +215,9 @@ impl Inner {
             }
             let tx = tx.unwrap_or([0; 2]);
             if let Some(t) = t_prep {
-                self.prof.totals_mut().entity_prep_ns += t.elapsed().as_nanos() as u64;
+                let tot = self.prof.totals_mut();
+                tot.entity_prep_ns += t.elapsed().as_nanos() as u64;
+                tot.entity_preps += 1;
             }
             match self.ent.cur.as_mut() {
                 Some(c) if c.prep == prep => {
@@ -241,7 +245,7 @@ impl Inner {
         let st = &self.st;
         let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
         inst.tex = tx;
-        self.ent.bytes.extend_from_slice(&inst.to_bytes());
+        inst.write_to(&mut self.ent.bytes);
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
         self.leave_state(m);
@@ -316,7 +320,14 @@ impl Inner {
         }
         // SAFETY: the slice is `len` writable bytes
         unsafe { std::ptr::copy_nonoverlapping(ent.bytes.as_ptr(), sl.ptr, len) };
-        let set = gpu.inst_set(sl.buffer)?;
+        let set = match ent.inst_set {
+            Some((b, s)) if b == sl.buffer => s,
+            _ => {
+                let s = gpu.inst_set(sl.buffer)?;
+                ent.inst_set = Some((sl.buffer, s));
+                s
+            }
+        };
         // (the draws' firstInstance counts from the start of the chunk)
         let base = (sl.offset / INSTANCE_SIZE as u64) as u32;
         let mut runs = std::mem::take(&mut ent.run_buf);

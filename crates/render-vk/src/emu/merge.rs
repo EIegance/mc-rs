@@ -15,7 +15,7 @@
 //! Draws that are not merged: lines (already in clip space), the logic-op passes, display-list meshes (their draws are merged when the list is
 //! compiled instead: [`super::list::DisplayList::push_draw`]), fans, and draws bigger than [`MAX_JOIN`] vertices (recorded as they come).
 
-use super::draw::{quad_indices, Push, PUSH_SIZE, UB_SIZE};
+use super::draw::{Push, PUSH_SIZE, UB_SIZE};
 use super::matrix::Mat4;
 use super::pipeline::{DynState, PipelineKey, Prim};
 use super::state::{VertexInputs, VERTEX_STRIDE};
@@ -125,8 +125,12 @@ pub fn expand_into(prim: Prim, src: &[u8], n: usize, out: &mut Vec<u8>) {
         Prim::Triangles => out.extend_from_slice(&src[..n * VERTEX_STRIDE]),
         Prim::Quads => {
             out.reserve(n / 4 * 6 * VERTEX_STRIDE);
-            for i in quad_indices(n / 4) {
-                out.extend_from_slice(v(i as usize));
+            // (the order of `quad_indices`, without its vector)
+            for q in 0..n / 4 {
+                let b = q * 4;
+                for i in [b, b + 1, b + 2, b, b + 2, b + 3] {
+                    out.extend_from_slice(v(i));
+                }
             }
         }
         Prim::Strip => {
@@ -168,6 +172,11 @@ mod tests {
         let mut out = Vec::new();
         expand_into(Prim::Quads, &verts(8), 8, &mut out);
         assert_eq!(order(&out), vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+        // the index buffer's pattern, for many quads
+        let mut out = Vec::new();
+        expand_into(Prim::Quads, &verts(200), 200, &mut out);
+        let want: Vec<u8> = super::super::draw::quad_indices(50).into_iter().map(|i| i as u8).collect();
+        assert_eq!(order(&out), want);
     }
 
     #[test]

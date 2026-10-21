@@ -329,7 +329,8 @@ pub struct EmuOptions {
     /// `vk_tier` (`MC_VK_TIER`, else the client's option): the modern tier uses the bindless entity textures where the device can.
     pub tier: TierRequest,
     /// `MC_EMU_ENTITY_INDIRECT=1`: a bindless entity batch is drawn by one `vkCmdDrawIndexedIndirect` instead of one `vkCmdDrawIndexed` per run
-    /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off.
+    /// of one mesh. The same picture; it costs more CPU on the one driver measured (N1c), so it is off. (EP, 2026-10-21: with batches of ~31 runs
+    /// in a 500-mob scene the emulator's recording time drops 0.28 -> 0.17 ms per frame, but the frame's CPU time does not move: still off.)
     pub entity_indirect: bool,
     /// Merge consecutive draws under the same state into one draw (`gui_path=native`, N2; `MC_EMU_MERGE_DRAWS=0|1` wins): see `merge`.
     pub merge_draws: bool,

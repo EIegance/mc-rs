@@ -67,9 +67,9 @@ pub struct Gpu {
     /// The 1x1 white texture drawn with when `GL_TEXTURE_2D` is off or the bound name has no image.
     pub white: Texture,
     /// The uniform ring chunks' descriptor sets, by chunk buffer.
-    ubo_sets: HashMap<u64, vk::DescriptorSet>,
+    ubo_sets: FxMap<u64, vk::DescriptorSet>,
     /// The same for the instance ring chunks (the range is the chunk's size).
-    inst_sets: HashMap<u64, vk::DescriptorSet>,
+    inst_sets: FxMap<u64, vk::DescriptorSet>,
     pub quad_ib: Buffer,
     pub quad_capacity: usize,
     pub slots: Vec<SlotRings>,
@@ -183,8 +183,8 @@ impl Gpu {
             set_pool: HashMap::new(),
             textures: FxMap::default(),
             white: Texture::new(),
-            ubo_sets: HashMap::new(),
-            inst_sets: HashMap::new(),
+            ubo_sets: FxMap::default(),
+            inst_sets: FxMap::default(),
             quad_ib,
             quad_capacity: FIRST_QUAD_CAPACITY,
             slots,

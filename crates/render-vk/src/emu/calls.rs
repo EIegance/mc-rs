@@ -8,7 +8,7 @@ use super::list::{self, Batch, Compiling, DisplayList, Op};
 use super::matrix::{Mat4, StackError};
 use super::pipeline::blend_factor;
 use super::rec::{DrawArgs, TexData};
-use super::state::{cap_not_drawn, VertexInputs, VERTEX_STRIDE};
+use super::state::{cap_bit, cap_not_drawn, VertexInputs, VERTEX_STRIDE};
 use super::texture::{source_len, source_row_stride, Source, Texture};
 use super::Inner;
 
@@ -63,6 +63,18 @@ impl Inner {
                 self.unsupported(what);
             }
         }
+    }
+
+    /// Whether `glEnable(cap)` (`on`) / `glDisable(cap)` sets what is set already and does nothing else: a capability the state keeps, on a
+    /// texture unit the emulator has, that is not `GL_COLOR_MATERIAL` (turning it on copies the colour into the material each time) and not
+    /// one counted as not drawn.
+    pub fn enable_is_noop(&self, cap: u32, on: bool) -> bool {
+        let known = if cap == g::TEXTURE_2D {
+            self.st.active_unit < 2
+        } else {
+            cap_bit(cap).is_some() && !(matches!(cap, g::TEXTURE_GEN_S..=g::TEXTURE_GEN_Q) && self.st.active_unit != 0)
+        };
+        known && cap != g::COLOR_MATERIAL && cap_not_drawn(cap).is_none() && self.st.cap(cap) == on
     }
 
     pub fn c_is_enabled(&self, cap: u32) -> u8 {
