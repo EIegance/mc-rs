@@ -144,8 +144,16 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 }
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
-/// [`MAX_BIG_TILES`] vec4).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
+/// [`MAX_BIG_TILES`] vec4, then the render-origin block).
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_GROUPS + GROUP_CELLS * GROUP_CELLS * 16;
+/// Where the render-origin block starts: `grp` (ivec4: the block x and z of the lowest of the [`GROUP_CELLS`] x [`GROUP_CELLS`] render origins, 0, 0), then
+/// per render origin (x fastest, then z) a vec4 with the translation `t1` of `model-view * T(origin - camera)`.
+pub const UNIFORM_OFF_GRP: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
+/// Where the `t1` vectors start.
+pub const UNIFORM_OFF_GROUPS: usize = UNIFORM_OFF_GRP + 16;
+/// The render origins (`ChunkRenderer` groups: blocks with the low 10 bits cleared) per axis that the block covers, around the camera's own:
+/// 5 reaches 1024 blocks from the camera (a section farther out takes the shader's own sum).
+pub const GROUP_CELLS: usize = 5;
 /// Where the fog curve's points start in the block.
 pub const UNIFORM_OFF_CURVE: usize = 192;
 /// Where the rectangles of the sprites bigger than the atlas' tile start: `(x, y, edge, 0)` each, in texels; an edge of 0 is an unused entry.
@@ -194,7 +202,12 @@ pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u
             out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
     };
-    put(0, &clip_matrix(&p.proj, &p.model_view));
+    // the vanilla chain of matrices (see `chain_groups`) needs an affine model-view; the combined matrix below is the fallback
+    let groups = chain_groups(p);
+    match &groups {
+        Some(_) => put(0, &p.proj),
+        None => put(0, &clip_matrix(&p.proj, &p.model_view)),
+    }
     let rows = eye_rows(&p.model_view);
     put(64, &rows[0]);
     put(80, &rows[1]);
@@ -209,11 +222,54 @@ pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u
             out[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
     };
+    if groups.is_some() {
+        put(124, &[f32::from_bits(1)]);
+    }
     put(128, &[cf[0], cf[1], cf[2], 0.0]);
-    put(144, &[p.fog.color[0], p.fog.color[1], p.fog.color[2], 1.0]);
+    // (the fourth lane is 1 / (end - start), the linear fog's scale as the fixed function takes it; 0 for an empty range)
+    let range = p.fog.end - p.fog.start;
+    put(144, &[p.fog.color[0], p.fog.color[1], p.fog.color[2], if range == 0.0 { 0.0 } else { 1.0 / range }]);
     put(160, &[p.fog.start, p.fog.end, p.fog.density, p.fog.mode.code()]);
     put(176, &[p.alpha_ref, if p.fog.radial { 1.0 } else { 0.0 }, 0.0, 0.0]);
+    if let Some((base, t1)) = groups {
+        for (i, v) in base.iter().enumerate() {
+            out[UNIFORM_OFF_GRP + i * 4..UNIFORM_OFF_GRP + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (g, t) in t1.iter().enumerate() {
+            for (k, v) in t.iter().enumerate() {
+                let at = UNIFORM_OFF_GROUPS + g * 16 + k * 4;
+                out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
     out
+}
+
+/// The group translations of the vanilla matrix chain (VKDIFF). The original draws a section as `ModelView * T(g - camera) * T(section & 1023) *
+/// T(-8) * S(1.000001) * T(8)` in `f32` (`ChunkRenderer.render`, `RenderChunk.compile`), then `projection * (that * v)`. Where a vertex lands on
+/// the screen decides which texel an edge pixel takes, and a different order of the same sums moved a few vertices by a unit in the last place,
+/// hence pixels (0.1 % of a scene). The shader replays the chain; this gives it the part that needs the camera in `f64`: per render origin
+/// `g` (`GROUP_CELLS` squared of them, from `base`) the translation of `ModelView * T((g - camera) as f32)`. `None` when the model-view is not
+/// affine (the shader then uses the combined matrix).
+fn chain_groups(p: &PassParams) -> Option<([i32; 4], Vec<[f32; 4]>)> {
+    use crate::emu::matrix::Mat4;
+    let m = &p.model_view;
+    if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
+        return None;
+    }
+    let mv = Mat4(*m);
+    // (x - (x & 1023) is the vanilla render origin)
+    let (bx, bz) = (((p.cam.0.floor() as i32) & !1023) - 2 * 1024, ((p.cam.2.floor() as i32) & !1023) - 2 * 1024);
+    let mut t1 = Vec::with_capacity(GROUP_CELLS * GROUP_CELLS);
+    for gz in 0..GROUP_CELLS as i32 {
+        for gx in 0..GROUP_CELLS as i32 {
+            let (rx, rz) = (bx + gx * 1024, bz + gz * 1024);
+            let t = Mat4::translate((f64::from(rx) - p.cam.0) as f32, (0.0 - p.cam.1) as f32, (f64::from(rz) - p.cam.2) as f32);
+            let n = mv.mul(&t).0;
+            t1.push([n[12], n[13], n[14], 0.0]);
+        }
+    }
+    Some(([bx, bz, 0, 0], t1))
 }
 
 /// The lightmap's pixels as RGBA bytes (the game's are ARGB words).
@@ -344,6 +400,38 @@ mod tests {
     }
 
     #[test]
+    fn the_chain_groups_hold_the_translation_of_the_model_view_times_the_group_offset() {
+        use crate::emu::matrix::Mat4;
+        let mut mv = IDENTITY;
+        mv[12] = 0.3;
+        mv[13] = -1.7;
+        mv[14] = 0.1;
+        let cam = (1500.37, 70.123, -20.9);
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam,
+            proj: perspective(70.0, 1.0, 0.05, 128.0),
+            model_view: mv,
+            fog: Fog { mode: FogMode::Off, start: 0.0, end: 1.0, density: 0.0, color: [0.0; 3], radial: false },
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let (base, t1) = chain_groups(&p).expect("affine");
+        // the camera is in the cell [1024, 2048) x [-1024, 0): the lowest of the five cells is two before
+        assert_eq!(base, [1024 - 2048, -1024 - 2048, 0, 0]);
+        assert_eq!(t1.len(), GROUP_CELLS * GROUP_CELLS);
+        // the origin of cell (2, 2) is the camera's own: x 1024, z -1024
+        let want = Mat4(mv).mul(&Mat4::translate((1024.0 - cam.0) as f32, (0.0 - cam.1) as f32, (-1024.0 - cam.2) as f32)).0;
+        assert_eq!(t1[2 * GROUP_CELLS + 2][..3], [want[12], want[13], want[14]]);
+        // a model-view that is not affine has no chain
+        let mut bad = p.clone();
+        bad.model_view[15] = 2.0;
+        assert!(chain_groups(&bad).is_none());
+        assert_eq!(i32::from_le_bytes(uniform_bytes(&bad)[124..128].try_into().unwrap()), 0, "the flag stays 0: the combined matrix is used");
+    }
+
+    #[test]
     fn fog_factors_follow_the_gl_formulas() {
         let lin = Fog { mode: FogMode::Linear, start: 20.0, end: 80.0, density: 0.0, color: [0.0; 3], radial: false };
         assert_eq!(lin.factor(0.0), 1.0, "clamped above");
@@ -378,16 +466,17 @@ mod tests {
         assert_eq!(b.len(), UNIFORM_SIZE);
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let i = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-        let want = clip_matrix(&p.proj, &p.model_view);
-        for (k, w) in want.iter().enumerate() {
-            assert_eq!(f(k * 4), *w, "mvp[{k}]");
+        // (an affine model-view: the shader replays the original's chain, so the matrix is the projection alone, and the chain flag is set)
+        for (k, w) in p.proj.iter().enumerate() {
+            assert_eq!(f(k * 4), *w, "proj[{k}]");
         }
+        assert_eq!(i(124), 1, "the chain flag");
         assert_eq!([f(64), f(68), f(72), f(76)], [1.0, 0.0, 0.0, 9.0], "mv row 0 carries the translation");
         assert_eq!([f(80), f(84), f(88), f(92)], [0.0, 1.0, 0.0, 0.0]);
         assert_eq!([f(96), f(100), f(104), f(108)], [0.0, 0.0, 1.0, 0.0]);
         assert_eq!([i(112), i(116), i(120)], [156, 71, -301]);
         assert_eq!([f(128), f(132), f(136)], [0.5, 0.25, 0.5]);
-        assert_eq!([f(144), f(148), f(152), f(156)], [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!([f(144), f(148), f(152), f(156)], [0.25, 0.5, 0.75, 1.0 / 30.0]);
         assert_eq!([f(160), f(164), f(168), f(172)], [10.0, 40.0, 0.5, 1.0]);
         assert_eq!([f(176), f(180)], [0.1, 1.0]);
         // (the mip lanes are zero until the renderer sets them: the atlas is read at level 0)
@@ -400,7 +489,7 @@ mod tests {
         let big = |i: usize| [f(UNIFORM_OFF_BIG + i * 16), f(UNIFORM_OFF_BIG + i * 16 + 4), f(UNIFORM_OFF_BIG + i * 16 + 8)];
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448);
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16);
     }
 
     #[test]

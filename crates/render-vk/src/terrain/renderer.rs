@@ -47,7 +47,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 512;
+const UNIFORM_STRIDE: u64 = 1024;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -1230,7 +1230,9 @@ impl Inner {
                 let idx = &mut mapped[cursor as usize..(cursor + index_bytes) as usize];
                 for q in 0..new_index_quads as usize {
                     let b = (q * 4) as u32;
-                    for (i, v) in [b, b + 1, b + 2, b + 2, b + 3, b].into_iter().enumerate() {
+                    // (0 1 2) and (0 2 3), the diagonal and the vertex order GL / the emulator use: another order of the same triangle sets the
+                    // attribute interpolation up with other roundings (VKDIFF)
+                    for (i, v) in [b, b + 1, b + 2, b, b + 2, b + 3].into_iter().enumerate() {
                         idx[q * 24 + i * 4..q * 24 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
                     }
                 }

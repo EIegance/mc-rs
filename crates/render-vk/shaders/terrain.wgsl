@@ -31,6 +31,9 @@ struct Pass {
     curve: array<vec4<f32>, 8>,
     // the atlas' sprites bigger than its tile: x, y, edge in texels (edge 0 = unused), see atlas_color
     big: array<vec4<f32>, 8>,
+    // the render origins' block x and z of the lowest one (VKDIFF, see `vs_main`), then per render origin the translation of model-view * T(origin - camera)
+    grp: vec4<i32>,
+    t1: array<vec4<f32>, 25>,
 }
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -42,12 +45,12 @@ struct Pass {
 
 struct VertexIn {
     @builtin(instance_index) section: u32,
-    // x, y, z in 1/1024 block (the fourth lane is the light bytes, unused here)
-    @location(0) pos: vec4<i32>,
+    // x, y, z in blocks relative to the section's origin
+    @location(0) pos: vec3<f32>,
     // block light, sky light
     @location(1) light: vec2<u32>,
-    // u, v in 1/65536 of the atlas
-    @location(2) uv: vec2<u32>,
+    // u, v of the atlas, the mesher's own floats
+    @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
 }
 
@@ -56,25 +59,71 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) light: vec2<f32>,
-    @location(3) eye: vec3<f32>,
+    // the fog distance: |z| of the eye position, or its length with radial fog, made per vertex and interpolated (the fixed function's fog coordinate)
+    @location(3) fog_dist: f32,
+}
+
+// row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
+// `NoContraction`, so the driver does not fuse them
+fn fold(r: vec4<f32>, t: vec3<f32>) -> f32 {
+    return (r.x * t.x) + (r.y * t.y) + (r.z * t.z) + r.w;
 }
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     let e = table[v.section];
     let origin = vec3<i32>(e.ox, e.oy, e.oz);
-    let local = vec3<f32>(v.pos.xyz) * (1.0 / 1024.0);
-    // the section's display list scaled by 1.000001 about its centre (RenderChunk.glTranslate)
-    let scaled = (local - vec3<f32>(8.0)) * 1.000001 + vec3<f32>(8.0);
-    // origin - camera: an exact integer difference minus the camera's fraction
-    let rel = vec3<f32>(origin - pass_u.cam_floor.xyz) - pass_u.cam_frac.xyz + scaled;
-    let p = vec4<f32>(rel, 1.0);
+    let local = v.pos;
     var out: VertexOut;
-    out.clip = pass_u.mvp * p;
-    out.uv = vec2<f32>(v.uv) * (1.0 / 65536.0);
+    if pass_u.cam_floor.w == 1 {
+        // The original's chain of f32 operations (VKDIFF), the same sums in the same order as the GL matrix stack: the render origin's translation
+        // (ChunkRenderer.render), the section's (RenderChunk.glTranslate: origin & 1023), the display list's scale by 1.000001 about the centre
+        // (T(-8) S T(8)); then eye = M * v and clip = P * eye with the depth turned around for reverse-Z.
+        let r0 = vec4<f32>(pass_u.mv0.xyz, 0.0);
+        let r1 = vec4<f32>(pass_u.mv1.xyz, 0.0);
+        let r2 = vec4<f32>(pass_u.mv2.xyz, 0.0);
+        let cell = vec2<i32>(((origin.x & -1024) - pass_u.grp.x) >> 10u, ((origin.z & -1024) - pass_u.grp.y) >> 10u);
+        var t1 = vec3<f32>(0.0);
+        if all(cell >= vec2<i32>(0)) && all(cell < vec2<i32>(5)) {
+            t1 = pass_u.t1[u32(cell.y * 5 + cell.x)].xyz;
+        } else {
+            // beyond the table (a render distance over 1000 blocks): the group translation from the camera in f32
+            let tg = vec3<f32>(f32(origin.x & -1024) - f32(pass_u.cam_floor.x) - pass_u.cam_frac.x, -(f32(pass_u.cam_floor.y) + pass_u.cam_frac.y), f32(origin.z & -1024) - f32(pass_u.cam_floor.z) - pass_u.cam_frac.z);
+            t1 = vec3<f32>(fold(pass_u.mv0, tg), fold(pass_u.mv1, tg), fold(pass_u.mv2, tg));
+        }
+        let ts = vec3<f32>(f32(origin.x & 1023), f32(origin.y), f32(origin.z & 1023));
+        let t2 = vec3<f32>(fold(vec4<f32>(r0.xyz, t1.x), ts), fold(vec4<f32>(r1.xyz, t1.y), ts), fold(vec4<f32>(r2.xyz, t1.z), ts));
+        let m8 = vec3<f32>(-8.0);
+        let t3 = vec3<f32>(fold(vec4<f32>(r0.xyz, t2.x), m8), fold(vec4<f32>(r1.xyz, t2.y), m8), fold(vec4<f32>(r2.xyz, t2.z), m8));
+        let s = 1.000001;
+        let q0 = r0.xyz * s;
+        let q1 = r1.xyz * s;
+        let q2 = r2.xyz * s;
+        let p8 = vec3<f32>(8.0);
+        let t5 = vec3<f32>(fold(vec4<f32>(q0, t3.x), p8), fold(vec4<f32>(q1, t3.y), p8), fold(vec4<f32>(q2, t3.z), p8));
+        let m = mat4x4<f32>(
+            vec4<f32>(q0.x, q1.x, q2.x, 0.0),
+            vec4<f32>(q0.y, q1.y, q2.y, 0.0),
+            vec4<f32>(q0.z, q1.z, q2.z, 0.0),
+            vec4<f32>(t5, 1.0));
+        let eye4 = m * vec4<f32>(local, 1.0);
+        var clip = pass_u.mvp * eye4;
+        clip.z = (clip.w - clip.z) * 0.5;
+        out.clip = clip;
+        out.fog_dist = select(abs(eye4.z), length(eye4.xyz), pass_u.misc.y > 0.5);
+    } else {
+        // the section's display list scaled by 1.000001 about its centre (RenderChunk.glTranslate)
+        let scaled = (local - vec3<f32>(8.0)) * 1.000001 + vec3<f32>(8.0);
+        // origin - camera: an exact integer difference minus the camera's fraction
+        let rel = vec3<f32>(origin - pass_u.cam_floor.xyz) - pass_u.cam_frac.xyz + scaled;
+        let p = vec4<f32>(rel, 1.0);
+        out.clip = pass_u.mvp * p;
+        let eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
+        out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
+    }
+    out.uv = v.uv;
     out.color = v.color;
     out.light = vec2<f32>(v.light);
-    out.eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
     return out;
 }
 
@@ -143,10 +192,7 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let mode = pass_u.fog.w;
-    var dist = abs(f.eye.z);
-    if (pass_u.misc.y > 0.5) {
-        dist = length(f.eye);
-    }
+    let dist = f.fog_dist;
     var k = 1.0;
     if (mode > 3.5) {
         k = 1.0 - fog_curve_amount(dist / pass_u.fog.y);
@@ -156,7 +202,7 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     } else if (mode > 1.5) {
         k = exp(-pass_u.fog.z * dist);
     } else if (mode > 0.5) {
-        k = (pass_u.fog.y - dist) / (pass_u.fog.y - pass_u.fog.x);
+        k = (pass_u.fog.y - dist) * pass_u.fog_color.w;
     }
     k = clamp(k, 0.0, 1.0);
     if (mode < 0.5) {
