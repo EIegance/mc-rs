@@ -131,7 +131,7 @@ impl World {
         // visits them: the ordered set)
         if let Some(root) = root {
             // (a world directory: written to its region file)
-            self.storage.as_mut().unwrap().write(cx, cz, &root);
+            self.storage.as_mut().unwrap().write_owned(cx, cz, root);
         } else {
             let ticks = self.chunk_ticks(cx, cz, index);
             let level = self.chunks[&(cx, cz)].write_nbt(self.time, self.has_sky_light, &ticks);

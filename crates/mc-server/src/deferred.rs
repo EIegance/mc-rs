@@ -154,6 +154,9 @@ impl Net {
         let packets = &mut self.deferred_packets;
         for p in self.players.iter_mut().chain(self.departed.iter_mut()) {
             let mut shift = 0usize;
+            // (`closed_at` is an outbox offset of the stream without these packets: every one placed before it moves it on)
+            let closed0 = p.closed_at;
+            let mut closed_shift = 0usize;
             for d in std::mem::take(&mut p.deferred) {
                 let bytes = encoded.entry(d.key).or_insert_with(|| {
                     let compressed = match pool.take_or_withdraw(&d.key) {
@@ -172,6 +175,9 @@ impl Net {
                 if net_mode {
                     let at = d.at + shift;
                     shift += bytes.len();
+                    if closed0.is_some_and(|c| d.at < c) {
+                        closed_shift += bytes.len();
+                    }
                     p.outbox.splice(at..at, bytes.iter().copied());
                 } else {
                     let body = &bytes[1..];
@@ -180,6 +186,9 @@ impl Net {
                     s.hash = fnv(body);
                     s.bytes = (body.len() <= keep_up_to).then(|| body.to_vec());
                 }
+            }
+            if let Some(c) = closed0 {
+                p.closed_at = Some(c + closed_shift);
             }
         }
         self.deferred_packets.clear();
