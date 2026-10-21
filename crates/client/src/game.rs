@@ -2041,11 +2041,16 @@ impl Game {
                 render_world::draw_outline(b, cam);
             }
         }
-        if let Some((pos, stage)) = self.remote.as_ref().and_then(|r| r.inter.crack).or(self.scene_crack) {
-            let d = (pos.0 as f64 - cam.0, pos.1 as f64 - cam.1, pos.2 as f64 - cam.2);
-            if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0 {
-                self.render_mining_progress(cam, pos, stage);
-            }
+        // `renderMiningProgress`: every player's crack (this player's from its own mining, the others' from packet 55), or a scene's
+        let cracks: Vec<((i32, i32, i32), i32)> = match self.remote.as_ref() {
+            Some(r) => r.inter.marks.visible(cam),
+            None => self.scene_crack.into_iter().filter(|(p, _)| {
+                let d = (p.0 as f64 - cam.0, p.1 as f64 - cam.1, p.2 as f64 - cam.2);
+                d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0
+            }).collect(),
+        };
+        for (pos, stage) in cracks {
+            self.render_mining_progress(cam, pos, stage);
         }
         crate::frame_log::lap("l_outline");
         {

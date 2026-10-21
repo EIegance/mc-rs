@@ -7,6 +7,7 @@ pub mod chunks;
 pub mod conn;
 pub mod entities;
 pub mod interaction;
+pub mod mining_progress;
 pub mod text;
 
 use conn::{Connection, OpenError, Raw};
@@ -156,6 +157,8 @@ pub enum Event {
     Credits,
     /// The entity the player is riding changed (`attach`): the id, or -1.
     Attach { rider: i32, vehicle: i32 },
+    /// `handleBlockMiningProgress` (55): another player's block-break progress (`world.updateBlockMiningProgress`).
+    MiningProgress { id: i32, x: i32, y: i32, z: i32, progress: i32 },
     /// `handleWorldEvent` (61): the event and its cell; `global` is `doGlobalEvent` (a sound heard anywhere).
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
     /// The skin of another player, relayed by the server (`MCRS|Skin`, an extension): the name and the 64x32 RGBA sheet.
@@ -791,6 +794,10 @@ impl Remote {
             60 => {
                 let p: mc_net::packets::Explosion = raw.parse();
                 ev.push(explosion_event(&p, world));
+            }
+            55 => {
+                let p: mc_net::packets_gen::BlockMiningProgress = raw.parse();
+                ev.push(Event::MiningProgress { id: p.id, x: p.x, y: p.y, z: p.z, progress: p.progress });
             }
             61 => {
                 let p: WorldEvent = raw.parse();

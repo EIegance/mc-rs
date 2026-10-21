@@ -30,6 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
+import bgproc  # noqa: E402
 import screens  # noqa: E402
 
 SCENES = ROOT / "tools" / "screens" / "scenes"
@@ -89,6 +90,26 @@ CASES = {
     "hole": ("inblock", (OX + 42.5, EYE, OZ + 8.5, -90, 0, 0), seg(20, "f", -90) + seg(15, "fj", -90) + seg(25, "", -90), []),
     "sneak_edge": ("inblock", (OX + 49.5, EYE + 1, OZ + 9.5, -90, 0, 0), seg(40, "fs", -90) + seg(10, "s", -90) + seg(10, "fj", -90) + seg(30, "", -90), []),
 }
+
+
+def edge_cases():
+    """P7-2 (playtest 7: a block placed on the edge of the own hitbox): the stone goes into the cell next to the one the player stands in, at
+    feet height (the crosshair is on the floor block beyond it, pitch 60), with the box's edge 0.29 / 0.30 / 0.31 (and a hair either side of 0.30)
+    from the cell's face; east (yaw -90, the face at x + 17) and west (yaw 90, the face at x + 16); standing, jumping, sneaking, walking at it."""
+    out = {}
+    spots = {"29": 0.29, "30": 0.30, "31": 0.31, "30s": 0.3000001, "30l": 0.2999999}
+    for side, yaw, face in (("e", -90, 17.0), ("w", 90, 16.0)):
+        for tag, d in spots.items():
+            x = OX + (face - d if side == "e" else face + d)
+            for mode, keys in (("", ""), ("j", "j"), ("s", "s"), ("f", "f")):
+                if mode and tag not in ("29", "31", "30"):
+                    continue
+                sched = seg(3, "", yaw, 60) + seg(14, keys, yaw, 60, 1) + seg(6, "", yaw, 60) + seg(10, keys, yaw, 60)
+                out[f"edge_{side}{tag}{mode}"] = ("inblock_survival", (x, EYE, OZ + 8.5, yaw, 60, 0), sched, [STONE_GIVE])
+    return out
+
+
+CASES.update(edge_cases())
 
 
 def f(v):
@@ -231,7 +252,7 @@ def run_port(name, build, tag=""):
     cmd = [str(EXE), "--jar", str(JAR), "--gameDir", str(game), "--username", NAME, "--no-tips", "--do", "@" + str(script), "--open", f"play:{world}"]
     env = dict(os.environ, MC_NO_FOCUS="1", MC_TRACE_P86="1", MC_SCRIPT_DEAD_OK="1", MC_BG_FPS="60")
     with open(log, "w") as fh:
-        p = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
+        p = bgproc.popen_background(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
         try:
             p.wait(timeout=300)
         except subprocess.TimeoutExpired:

@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import check_multiplayer as cm  # noqa: E402
 import oracle as o  # noqa: E402
 import screens as sc  # noqa: E402
@@ -100,7 +101,7 @@ def run_original(tag, world, cp, shots):
     cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}", "-cp", cp, "screens.PortalWalk",
            str(scene), str(g), str(s.ASSETS / "virtual" / "legacy"), str(rows)]
     log = (g / "client.log").open("w", encoding="utf-8")
-    p = subprocess.Popen(cmd, cwd=g, startupinfo=sc.no_activate(), stdout=log, stderr=subprocess.STDOUT, text=True)
+    p = bgproc.popen_background(cmd, cwd=g, stdout=log, stderr=subprocess.STDOUT, text=True)
     try:
         p.wait(timeout=HARD_TIMEOUT)
     finally:

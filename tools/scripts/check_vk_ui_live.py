@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 STEPS = [
@@ -106,7 +107,7 @@ def run(exe, game, args, menu_do=None, frames=40):
         env["MC_MENU_DO"] = "|".join(menu_do)
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--graphics", str(game / "rust-graphics.txt"),
            "--width", "854", "--height", "480", "--frames", str(frames)] + args
-    r = subprocess.run(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     return r.stdout
 
 

@@ -256,6 +256,19 @@ impl App {
         }
         let Some(step) = self.menu_script.pop_front() else { return };
         let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        // wait:N: N frames pass first (a player who clicks a moment after the title appeared)
+        if name == "wait" {
+            if let Ok(n) = arg.parse::<u32>() {
+                if n > 0 {
+                    self.menu_script.push_front(format!("wait:{}", n - 1));
+                }
+            }
+            return;
+        }
+        // panic: the harness's crash (the crash report of the main thread's panic is written and the program ends)
+        if name == "panic" {
+            panic!("MC_MENU_DO panic step");
+        }
         if name != "screen" {
             eprintln!("[client] unknown menu step {step}");
             return;

@@ -584,8 +584,8 @@ struct App {
     fullscreen: bool,
     vsync: bool,
     grabbed: bool,
-    /// `MC_NO_FOCUS=1` (test runs, non-vanilla): the window opens without taking focus and only grabs the mouse while
-    /// it has focus, so a background test client never steals the user's cursor.
+    /// The default (non-vanilla; off only with `--user` / `MC_NO_FOCUS=0`, D216): the window opens without taking focus and never
+    /// grabs, warps or hides the mouse, so a background test client never steals the user's keyboard, cursor or focus.
     no_focus: bool,
     has_focus: bool,
     /// The scaled size the current screen was initialised with.
@@ -778,7 +778,12 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
-        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus && !self.has_focus) {
+        if self.grabbed == grab || self.screenshot.is_some() || (grab && self.no_focus) {
+            // a test window never grabs the cursor, focused or not (D216)
+            return;
+        }
+        if self.no_focus {
+            // a test window never touches the user's cursor: no grab, no warp, no visibility change
             return;
         }
         self.grabbed = grab;
@@ -789,11 +794,9 @@ impl App {
                     .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             } else {
                 let _ = window.set_cursor_grab(CursorGrabMode::None);
-                // Mouse.setCursorPosition(width / 2, height / 2) (not for a background test window: the cursor is the user's)
-                if !(self.no_focus && !self.has_focus) {
-                    let size = window.inner_size();
-                    let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
-                }
+                // Mouse.setCursorPosition(width / 2, height / 2)
+                let size = window.inner_size();
+                let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
             }
             window.set_cursor_visible(!grab);
         }
@@ -1331,7 +1334,8 @@ impl App {
     /// `Minecraft.toggleFullscreen` (borderless here); the option follows.
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
-        if let Some(window) = self.window() {
+        // (a test window never changes mode: that would re-activate it)
+        if let Some(window) = self.window().filter(|_| !self.no_focus) {
             window.set_fullscreen(if self.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
         }
         if let Some(ctx) = self.ctx.as_mut() {
@@ -3165,6 +3169,31 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The main thread panicked: prints the report and writes `crash-reports/crash-DATE-client.txt` in the game folder (`-1` is the exit code of
+/// `gameCrashed`, `-2` when the report could not be saved).
+fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Send)) -> ! {
+    let message = mc_server::crash::payload_message(payload);
+    // (the event loop hands a panic of a callback on with a payload of its own: then the hook's record of the last panic is the message)
+    let record = mc_server::crash::last_panic()
+        .filter(|r| r.message == message || message == "a panic without a message")
+        .unwrap_or(mc_server::crash::PanicRecord { message, ..Default::default() });
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let text = mc_server::crash::crash_report_text(secs, "Unexpected error in the client", &record, -1);
+    eprintln!("{text}");
+    let dir = game_dir.join("crash-reports");
+    let file = dir.join(format!("crash-{}-client.txt", mc_server::crash::file_stamp(secs)));
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &text)) {
+        Ok(()) => {
+            eprintln!("#@!@# Game crashed! Crash report saved to: #@!@# {}", file.display());
+            std::process::exit(-1)
+        }
+        Err(_) => {
+            eprintln!("#@?@# Game crashed! Crash report could not be saved. #@?@#");
+            std::process::exit(-2)
+        }
+    }
+}
+
 fn fatal(msg: &str) -> ! {
     eprintln!("mc-client: {msg}");
     std::process::exit(1);
@@ -3198,12 +3227,13 @@ fn main() {
     let event_loop = EventLoop::new().unwrap_or_else(|e| fatal(&e.to_string()));
     // the screenshot oracle and scene runs always render every frame
     let oracle = arg("--screenshot").is_some() || arg("--scene").is_some();
-    // a test run never takes the user's focus or cursor (D216): MC_NO_FOCUS=1, or started as tests start the client
-    // (`--screenshot`, `--scene`, `--do` scripts, an `MC_REMOTE_PLAY` mode); MC_NO_FOCUS=0 forces a normal window
+    // a background test window is the DEFAULT (D216, inverted 2026-10-21): only a client started for a human (the launcher, play.bat:
+    // `--user`, or MC_NO_FOCUS=0) gets focus and the cursor grab. Agents, scripts, tests and `cargo run` never take the user's keyboard,
+    // mouse or window focus. MC_NO_FOCUS=1 forces a test window even with `--user`.
     let test_window = match std::env::var("MC_NO_FOCUS").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => oracle || arg("--do").is_some() || std::env::var("MC_REMOTE_PLAY").is_ok(),
+        _ => !args.iter().any(|a| a == "--user"),
     };
     let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
     // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it
@@ -3334,8 +3364,14 @@ fn main() {
             app.fixed_mouse = true;
         }
     }
-    if let Err(e) = event_loop.run_app(&mut app) {
-        fatal(&e.to_string());
+    // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
+    // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
+    mc_server::crash::install_panic_hook();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => fatal(&e.to_string()),
+        Err(payload) => client_panicked(&game_dir_for_scene, &payload),
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();
