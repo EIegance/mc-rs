@@ -1,6 +1,6 @@
 //! Native Vulkan terrain (slice VK9, `docs/CLIENT_PERF_VULKAN.md` D4): VulkanMod's design shaped for LOD.
 //!
-//! - `vertex`: the 16-byte section-relative vertex and the conversion from the mesher's batch (run on the meshing workers).
+//! - `vertex`: the 28-byte section-relative vertex and the conversion from the mesher's batch (run on the meshing workers).
 //! - `alloc`, `book`: the arena sub-allocator and the section / region / table-slot bookkeeping, without Vulkan (unit-tested).
 //! - `octree`, `draw`: the draw list (VK10): the region octree's frustum culling, the facing buckets, the indirect commands and their ring.
 //! - `gpucull`: the same decisions on the GPU (VK11): a compute pass writes the commands and the counts, `vkCmdDrawIndexedIndirectCount` draws them.

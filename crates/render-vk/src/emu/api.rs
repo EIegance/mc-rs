@@ -19,21 +19,36 @@ fn tag_now() -> usize {
 }
 
 impl Emu {
+    /// A command with no result (queued for the worker with `emu_thread`): see `Emu::post`.
     #[inline]
-    fn call<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+    fn call(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post(tag_now, f)
+    }
+
+    /// A command that changes nothing a native entity batch depends on (colour, normal, texture coordinates, vertices): see `Emu::post_pure`.
+    #[inline]
+    fn call_pure(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post_pure(tag_now, f)
+    }
+
+    /// A command whose result the caller reads, or that reads the caller's memory (a sync point with `emu_thread`): see `Emu::run`.
+    #[inline]
+    #[track_caller]
+    fn get<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         self.run(tag_now, f)
     }
 
-    /// A command that changes nothing a native entity batch depends on (colour, normal, texture coordinates, vertices, queries): see `Emu::run_pure`.
+    /// A query (a sync point with `emu_thread`): see `Emu::run_pure`.
     #[inline]
-    fn call_pure<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+    #[track_caller]
+    fn get_pure<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         self.run_pure(tag_now, f)
     }
 
     /// A matrix command: pure for the modelview matrix (a part's transforms), a state change for the others.
     #[inline]
-    fn call_mv<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
-        self.run_pure(tag_now, |i| {
+    fn call_mv(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post_pure(tag_now, move |i| {
             if i.st.matrix_mode != g::MODELVIEW {
                 i.epoch += 1;
             }
@@ -45,8 +60,8 @@ impl Emu {
     /// set already (EP2: the entity code turns on what is on, e.g. `glEnable(GL_ALPHA_TEST)` for every mob). Inside a display list it always
     /// counts.
     #[inline]
-    fn call_set<R>(&self, same: impl FnOnce(&Inner) -> bool, f: impl FnOnce(&mut Inner) -> R) -> R {
-        self.run_pure(tag_now, |i| {
+    fn call_set(&self, same: impl FnOnce(&Inner) -> bool + Send + 'static, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post_pure(tag_now, move |i| {
             if i.comp.is_some() || !same(i) {
                 i.epoch += 1;
             }
@@ -56,7 +71,7 @@ impl Emu {
 
     /// A command the emulator does not draw yet.
     fn unsupported(&self, what: &'static str) {
-        self.call(|i| i.unsupported(what));
+        self.call(move |i| i.unsupported(what));
     }
 }
 
@@ -106,15 +121,15 @@ unsafe fn write_out<T: Copy + Default>(out: *mut T, n: usize, vals: impl Iterato
 impl GlApi for Emu {
     unsafe fn ActiveTexture(&self, texture: types::GLenum) {
         // (the unit selector changes no draw: a draw reads every unit's state, and the commands it steers count for themselves)
-        self.call_set(|_| true, |i| i.c_active_texture(texture));
+        self.call_set(move |_| true, move |i| i.c_active_texture(texture));
     }
 
     unsafe fn AlphaFunc(&self, func: types::GLenum, ref_: types::GLfloat) {
-        self.call_set(|i| i.st.alpha_func == func && i.st.alpha_ref.to_bits() == ref_.clamp(0.0, 1.0).to_bits(), |i| i.c_alpha_func(func, ref_));
+        self.call_set(move |i| i.st.alpha_func == func && i.st.alpha_ref.to_bits() == ref_.clamp(0.0, 1.0).to_bits(), move |i| i.c_alpha_func(func, ref_));
     }
 
     unsafe fn Begin(&self, mode: types::GLenum) {
-        self.call(|i| i.c_begin(mode));
+        self.call(move |i| i.c_begin(mode));
     }
 
     unsafe fn BeginQuery(&self, _target: types::GLenum, _id: types::GLuint) {
@@ -131,7 +146,7 @@ impl GlApi for Emu {
 
     unsafe fn BindTexture(&self, target: types::GLenum, texture: types::GLuint) {
         // (binding the texture that is bound already changes nothing a batch depends on: the font binds its page before every glyph)
-        self.run_pure(tag_now, |i| {
+        self.post_pure(tag_now, move |i| {
             if i.comp.is_some() || target != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&texture) {
                 i.epoch += 1;
             }
@@ -140,17 +155,17 @@ impl GlApi for Emu {
     }
 
     unsafe fn BlendFunc(&self, sfactor: types::GLenum, dfactor: types::GLenum) {
-        self.call_set(|i| i.st.blend_src == sfactor && i.st.blend_dst == dfactor, |i| i.c_blend_func(sfactor, dfactor));
+        self.call_set(move |i| i.st.blend_src == sfactor && i.st.blend_dst == dfactor, move |i| i.c_blend_func(sfactor, dfactor));
     }
 
     unsafe fn CallList(&self, list: types::GLuint) {
-        self.call(|i| i.c_call_list(list));
+        self.call(move |i| i.c_call_list(list));
     }
 
     unsafe fn CallLists(&self, n: types::GLsizei, type_: types::GLenum, lists: *const c_void) {
         // SAFETY: GL's contract: `lists` has `n` values of `type_`
         match unsafe { super::list::read_list_ids(n, type_, lists) } {
-            Some(ids) => self.call(|i| i.c_call_lists(&ids)),
+            Some(ids) => self.call(move |i| i.c_call_lists(&ids)),
             None => self.unsupported("a glCallLists type other than integers and floats"),
         }
     }
@@ -160,43 +175,44 @@ impl GlApi for Emu {
     }
 
     unsafe fn Clear(&self, mask: types::GLbitfield) {
-        self.call(|i| i.c_clear(mask));
+        self.call(move |i| i.c_clear(mask));
     }
 
     unsafe fn ClearColor(&self, red: types::GLfloat, green: types::GLfloat, blue: types::GLfloat, alpha: types::GLfloat) {
-        self.call(|i| i.c_clear_color(red, green, blue, alpha));
+        self.call(move |i| i.c_clear_color(red, green, blue, alpha));
     }
 
     unsafe fn ClearDepth(&self, depth: types::GLdouble) {
-        self.call(|i| i.c_clear_depth(depth));
+        self.call(move |i| i.c_clear_depth(depth));
     }
 
     unsafe fn ClientActiveTexture(&self, texture: types::GLenum) {
-        self.call(|i| i.c_client_active_texture(texture));
+        self.call(move |i| i.c_client_active_texture(texture));
     }
 
     unsafe fn Color3f(&self, red: types::GLfloat, green: types::GLfloat, blue: types::GLfloat) {
-        self.call_pure(|i| i.c_color4f(red, green, blue, 1.0));
+        self.call_pure(move |i| i.c_color4f(red, green, blue, 1.0));
     }
 
     unsafe fn Color4f(&self, red: types::GLfloat, green: types::GLfloat, blue: types::GLfloat, alpha: types::GLfloat) {
-        self.call_pure(|i| i.c_color4f(red, green, blue, alpha));
+        self.call_pure(move |i| i.c_color4f(red, green, blue, alpha));
     }
 
     unsafe fn Color4ub(&self, red: types::GLubyte, green: types::GLubyte, blue: types::GLubyte, alpha: types::GLubyte) {
-        self.call_pure(|i| i.c_color4ub(red, green, blue, alpha));
+        self.call_pure(move |i| i.c_color4ub(red, green, blue, alpha));
     }
 
     unsafe fn ColorMask(&self, red: types::GLboolean, green: types::GLboolean, blue: types::GLboolean, alpha: types::GLboolean) {
-        self.call(|i| i.c_color_mask(red, green, blue, alpha));
+        self.call(move |i| i.c_color_mask(red, green, blue, alpha));
     }
 
     unsafe fn ColorMaterial(&self, face: types::GLenum, mode: types::GLenum) {
-        self.call(|i| i.c_color_material(face, mode));
+        self.call(move |i| i.c_color_material(face, mode));
     }
 
     unsafe fn ColorPointer(&self, size: types::GLint, type_: types::GLenum, stride: types::GLsizei, pointer: *const c_void) {
-        self.call(|i| i.c_color_pointer(size, type_, stride, pointer as usize));
+        let p = pointer as usize;
+        self.call(move |i| i.c_color_pointer(size, type_, stride, p));
     }
 
     unsafe fn CopyTexSubImage2D(
@@ -210,58 +226,58 @@ impl GlApi for Emu {
         width: types::GLsizei,
         height: types::GLsizei,
     ) {
-        self.call(|i| i.c_copy_tex_sub_image2d(target, level, xoffset, yoffset, x, y, width, height));
+        self.call(move |i| i.c_copy_tex_sub_image2d(target, level, xoffset, yoffset, x, y, width, height));
     }
 
     unsafe fn CullFace(&self, mode: types::GLenum) {
-        self.call(|i| i.c_cull_face(mode));
+        self.call(move |i| i.c_cull_face(mode));
     }
 
     unsafe fn DeleteLists(&self, list: types::GLuint, range: types::GLsizei) {
-        self.call(|i| i.c_delete_lists(list, range));
+        self.call(move |i| i.c_delete_lists(list, range));
     }
 
     unsafe fn DeleteTextures(&self, n: types::GLsizei, textures: *const types::GLuint) {
         // SAFETY: GL's contract: `textures` has `n` names
         let names = unsafe { read(textures, n.max(0) as usize) }.to_vec();
-        self.call(|i| i.c_delete_textures(&names));
+        self.call(move |i| i.c_delete_textures(&names));
     }
 
     unsafe fn DepthFunc(&self, func: types::GLenum) {
-        self.call_set(|i| i.st.depth_func == func, |i| i.c_depth_func(func));
+        self.call_set(move |i| i.st.depth_func == func, move |i| i.c_depth_func(func));
     }
 
     unsafe fn DepthMask(&self, flag: types::GLboolean) {
-        self.call_set(|i| i.st.depth_mask == (flag != 0), |i| i.c_depth_mask(flag));
+        self.call_set(move |i| i.st.depth_mask == (flag != 0), move |i| i.c_depth_mask(flag));
     }
 
     unsafe fn Disable(&self, cap: types::GLenum) {
-        self.call_set(|i| i.enable_is_noop(cap, false), |i| i.c_enable(cap, false));
+        self.call_set(move |i| i.enable_is_noop(cap, false), move |i| i.c_enable(cap, false));
     }
 
     unsafe fn DisableClientState(&self, array: types::GLenum) {
-        self.call(|i| i.c_client_state(array, false));
+        self.call(move |i| i.c_client_state(array, false));
     }
 
     unsafe fn DrawArrays(&self, mode: types::GLenum, first: types::GLint, count: types::GLsizei) {
         // SAFETY: the game's contract for client arrays (the tesselator's vertices outlive the call)
-        self.call(|i| unsafe { i.c_draw_arrays(mode, first, count) });
+        self.get(|i| unsafe { i.c_draw_arrays(mode, first, count) });
     }
 
     unsafe fn Enable(&self, cap: types::GLenum) {
-        self.call_set(|i| i.enable_is_noop(cap, true), |i| i.c_enable(cap, true));
+        self.call_set(move |i| i.enable_is_noop(cap, true), move |i| i.c_enable(cap, true));
     }
 
     unsafe fn EnableClientState(&self, array: types::GLenum) {
-        self.call(|i| i.c_client_state(array, true));
+        self.call(move |i| i.c_client_state(array, true));
     }
 
     unsafe fn End(&self) {
-        self.call(|i| i.c_end());
+        self.call(move |i| i.c_end());
     }
 
     unsafe fn EndList(&self) {
-        self.call(|i| i.c_end_list());
+        self.call(move |i| i.c_end_list());
     }
 
     unsafe fn EndQuery(&self, _target: types::GLenum) {
@@ -273,17 +289,17 @@ impl GlApi for Emu {
     unsafe fn Flush(&self) {}
 
     unsafe fn Fogf(&self, pname: types::GLenum, param: types::GLfloat) {
-        self.call(|i| i.c_fog_f(pname, param));
+        self.call(move |i| i.c_fog_f(pname, param));
     }
 
     unsafe fn Fogfv(&self, pname: types::GLenum, params: *const types::GLfloat) {
         // SAFETY: GL's contract: the parameter count is the one the pname defines
         let v = unsafe { read(params, lens::fog_len(pname)) }.to_vec();
-        self.call(|i| i.c_fog_fv(pname, &v));
+        self.call(move |i| i.c_fog_fv(pname, &v));
     }
 
     unsafe fn Fogi(&self, pname: types::GLenum, param: types::GLint) {
-        self.call(|i| i.c_fog_i(pname, param));
+        self.call(move |i| i.c_fog_i(pname, param));
     }
 
     unsafe fn FramebufferRenderbufferEXT(&self, _target: types::GLenum, _attachment: types::GLenum, _renderbuffertarget: types::GLenum, _renderbuffer: types::GLuint) {
@@ -291,35 +307,35 @@ impl GlApi for Emu {
     }
 
     unsafe fn GenFramebuffersEXT(&self, n: types::GLsizei, framebuffers: *mut types::GLuint) {
-        let names = self.call(|i| i.c_gen_names(n));
+        let names = self.get(|i| i.c_gen_names(n));
         // SAFETY: GL's contract: `framebuffers` has room for `n` names
         unsafe { write_out(framebuffers, names.len(), names.iter().copied()) };
     }
 
     unsafe fn GenLists(&self, range: types::GLsizei) -> types::GLuint {
-        self.call(|i| i.c_gen_lists(range))
+        self.get(|i| i.c_gen_lists(range))
     }
 
     unsafe fn GenQueries(&self, n: types::GLsizei, ids: *mut types::GLuint) {
-        let names = self.call(|i| i.c_gen_names(n));
+        let names = self.get(|i| i.c_gen_names(n));
         // SAFETY: GL's contract: `ids` has room for `n` names
         unsafe { write_out(ids, names.len(), names.iter().copied()) };
     }
 
     unsafe fn GenRenderbuffersEXT(&self, n: types::GLsizei, renderbuffers: *mut types::GLuint) {
-        let names = self.call(|i| i.c_gen_names(n));
+        let names = self.get(|i| i.c_gen_names(n));
         // SAFETY: GL's contract: `renderbuffers` has room for `n` names
         unsafe { write_out(renderbuffers, names.len(), names.iter().copied()) };
     }
 
     unsafe fn GenTextures(&self, n: types::GLsizei, textures: *mut types::GLuint) {
-        let names = self.call(|i| i.c_gen_textures(n));
+        let names = self.get(|i| i.c_gen_textures(n));
         // SAFETY: GL's contract: `textures` has room for `n` names
         unsafe { write_out(textures, names.len(), names.iter().copied()) };
     }
 
     unsafe fn GetBooleanv(&self, pname: types::GLenum, data: *mut types::GLboolean) {
-        let vals = self.call_pure(|i| i.c_get(pname));
+        let vals = self.get_pure(|i| i.c_get(pname));
         let n = lens::get_len(pname);
         match vals {
             // SAFETY: GL's contract: `data` has room for the parameter's values
@@ -332,7 +348,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn GetFloatv(&self, pname: types::GLenum, data: *mut types::GLfloat) {
-        let vals = self.call_pure(|i| i.c_get(pname));
+        let vals = self.get_pure(|i| i.c_get(pname));
         let n = lens::get_len(pname);
         match vals {
             // SAFETY: GL's contract: `data` has room for the parameter's values
@@ -345,7 +361,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn GetIntegerv(&self, pname: types::GLenum, data: *mut types::GLint) {
-        let vals = self.call_pure(|i| i.c_get(pname));
+        let vals = self.get_pure(|i| i.c_get(pname));
         let n = lens::get_len(pname);
         match vals {
             // SAFETY: GL's contract: `data` has room for the parameter's values
@@ -359,7 +375,7 @@ impl GlApi for Emu {
 
     unsafe fn GetLightfv(&self, light: types::GLenum, pname: types::GLenum, params: *mut types::GLfloat) {
         let n = lens::light_len(pname);
-        match self.call_pure(|i| i.c_get_light(light, pname)) {
+        match self.get_pure(|i| i.c_get_light(light, pname)) {
             // SAFETY: GL's contract: `params` has room for the parameter's values
             Some(v) => unsafe { write_out(params, n, v.into_iter()) },
             None => {
@@ -371,7 +387,7 @@ impl GlApi for Emu {
 
     unsafe fn GetMaterialfv(&self, _face: types::GLenum, pname: types::GLenum, params: *mut types::GLfloat) {
         let n = lens::material_len(pname);
-        match self.call_pure(|i| i.c_get_material(pname)) {
+        match self.get_pure(|i| i.c_get_material(pname)) {
             // SAFETY: GL's contract: `params` has room for the parameter's values
             Some(v) => unsafe { write_out(params, n, v.into_iter()) },
             None => {
@@ -423,80 +439,85 @@ impl GlApi for Emu {
     }
 
     unsafe fn IsEnabled(&self, cap: types::GLenum) -> types::GLboolean {
-        self.call_pure(|i| i.c_is_enabled(cap))
+        self.get_pure(|i| i.c_is_enabled(cap))
     }
 
     unsafe fn LightModelfv(&self, pname: types::GLenum, params: *const types::GLfloat) {
         // SAFETY: GL's contract: the parameter count is the one the pname defines
         let v = padded4(unsafe { read(params, lens::light_model_len(pname)) });
-        self.call(|i| i.c_light_model(pname, v));
+        self.call(move |i| i.c_light_model(pname, v));
     }
 
     unsafe fn Lightfv(&self, light: types::GLenum, pname: types::GLenum, params: *const types::GLfloat) {
         // SAFETY: GL's contract: the parameter count is the one the pname defines
         let v = padded4(unsafe { read(params, lens::light_len(pname)) });
-        self.call(|i| i.c_light(light, pname, v));
+        self.call(move |i| i.c_light(light, pname, v));
     }
 
     unsafe fn LineWidth(&self, width: types::GLfloat) {
-        self.call(|i| i.c_line_width(width));
+        self.call(move |i| i.c_line_width(width));
     }
 
     unsafe fn LoadIdentity(&self) {
-        self.call_mv(|i| i.c_load_identity());
+        self.call_mv(move |i| i.c_load_identity());
     }
 
     unsafe fn LogicOp(&self, opcode: types::GLenum) {
-        self.call(|i| i.c_logic_op(opcode));
+        self.call(move |i| i.c_logic_op(opcode));
     }
 
     unsafe fn MatrixMode(&self, mode: types::GLenum) {
-        self.call_pure(|i| i.c_matrix_mode(mode));
+        self.call_pure(move |i| i.c_matrix_mode(mode));
     }
 
     unsafe fn MultMatrixf(&self, m: *const types::GLfloat) {
-        // SAFETY: GL's contract: 16 floats
-        self.call_mv(|i| unsafe { i.c_mult_matrix(m) });
+        if m.is_null() {
+            return;
+        }
+        // SAFETY: GL's contract: 16 floats (copied: the command may run later, on the worker)
+        let a: [f32; 16] = unsafe { std::ptr::read_unaligned(m as *const [f32; 16]) };
+        self.call_mv(move |i| unsafe { i.c_mult_matrix(a.as_ptr()) });
     }
 
     unsafe fn MultiTexCoord2f(&self, target: types::GLenum, s: types::GLfloat, t: types::GLfloat) {
-        self.call_pure(|i| i.c_multi_tex_coord2f(target, s, t));
+        self.call_pure(move |i| i.c_multi_tex_coord2f(target, s, t));
     }
 
     unsafe fn NewList(&self, list: types::GLuint, mode: types::GLenum) {
-        self.call(|i| i.c_new_list(list, mode));
+        self.call(move |i| i.c_new_list(list, mode));
     }
 
     unsafe fn Normal3b(&self, nx: types::GLbyte, ny: types::GLbyte, nz: types::GLbyte) {
-        self.call_pure(|i| i.c_normal3b(nx, ny, nz));
+        self.call_pure(move |i| i.c_normal3b(nx, ny, nz));
     }
 
     unsafe fn Normal3f(&self, nx: types::GLfloat, ny: types::GLfloat, nz: types::GLfloat) {
-        self.call_pure(|i| i.c_normal3f(nx, ny, nz));
+        self.call_pure(move |i| i.c_normal3f(nx, ny, nz));
     }
 
     unsafe fn NormalPointer(&self, type_: types::GLenum, stride: types::GLsizei, pointer: *const c_void) {
-        self.call(|i| i.c_normal_pointer(type_, stride, pointer as usize));
+        let p = pointer as usize;
+        self.call(move |i| i.c_normal_pointer(type_, stride, p));
     }
 
     unsafe fn Ortho(&self, left: types::GLdouble, right: types::GLdouble, bottom: types::GLdouble, top: types::GLdouble, z_near: types::GLdouble, z_far: types::GLdouble) {
-        self.call(|i| i.c_ortho(left, right, bottom, top, z_near, z_far));
+        self.call(move |i| i.c_ortho(left, right, bottom, top, z_near, z_far));
     }
 
     unsafe fn PixelStorei(&self, pname: types::GLenum, param: types::GLint) {
-        self.call(|i| i.c_pixel_store(pname, param));
+        self.call(move |i| i.c_pixel_store(pname, param));
     }
 
     unsafe fn PolygonOffset(&self, factor: types::GLfloat, units: types::GLfloat) {
-        self.call(|i| i.c_polygon_offset(factor, units));
+        self.call(move |i| i.c_polygon_offset(factor, units));
     }
 
     unsafe fn PopMatrix(&self) {
-        self.call_mv(|i| i.c_pop_matrix());
+        self.call_mv(move |i| i.c_pop_matrix());
     }
 
     unsafe fn PushMatrix(&self) {
-        self.call_mv(|i| i.c_push_matrix());
+        self.call_mv(move |i| i.c_push_matrix());
     }
 
     unsafe fn QueryCounter(&self, _id: types::GLuint, _target: types::GLenum) {
@@ -515,7 +536,7 @@ impl GlApi for Emu {
                 return;
             }
         };
-        self.call(|i| {
+        self.get(|i| {
             let align = i.st.pack_alignment.max(1) as usize;
             let tight = width as usize * bpp;
             let row = tight.div_ceil(align) * align;
@@ -531,37 +552,38 @@ impl GlApi for Emu {
     }
 
     unsafe fn Rotatef(&self, angle: types::GLfloat, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
-        self.call_mv(|i| i.c_rotate(angle, x, y, z));
+        self.call_mv(move |i| i.c_rotate(angle, x, y, z));
     }
 
     unsafe fn Scalef(&self, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
-        self.call_mv(|i| i.c_scale(x, y, z));
+        self.call_mv(move |i| i.c_scale(x, y, z));
     }
 
     unsafe fn ShadeModel(&self, mode: types::GLenum) {
-        self.call(|i| i.c_shade_model(mode));
+        self.call(move |i| i.c_shade_model(mode));
     }
 
     unsafe fn TexCoord2d(&self, s: types::GLdouble, t: types::GLdouble) {
-        self.call_pure(|i| i.c_tex_coord2f(s as f32, t as f32));
+        self.call_pure(move |i| i.c_tex_coord2f(s as f32, t as f32));
     }
 
     unsafe fn TexCoord2f(&self, s: types::GLfloat, t: types::GLfloat) {
-        self.call_pure(|i| i.c_tex_coord2f(s, t));
+        self.call_pure(move |i| i.c_tex_coord2f(s, t));
     }
 
     unsafe fn TexCoordPointer(&self, size: types::GLint, type_: types::GLenum, stride: types::GLsizei, pointer: *const c_void) {
-        self.call(|i| i.c_tex_coord_pointer(size, type_, stride, pointer as usize));
+        let p = pointer as usize;
+        self.call(move |i| i.c_tex_coord_pointer(size, type_, stride, p));
     }
 
     unsafe fn TexGenfv(&self, coord: types::GLenum, pname: types::GLenum, params: *const types::GLfloat) {
         // SAFETY: GL's contract: the parameter count is the one the pname defines
         let v = padded4(unsafe { read(params, lens::texgen_len(pname)) });
-        self.call(|i| i.c_tex_genfv(coord, pname, v));
+        self.call(move |i| i.c_tex_genfv(coord, pname, v));
     }
 
     unsafe fn TexGeni(&self, coord: types::GLenum, pname: types::GLenum, param: types::GLint) {
-        self.call(|i| i.c_tex_geni(coord, pname, param));
+        self.call(move |i| i.c_tex_geni(coord, pname, param));
     }
 
     unsafe fn TexImage2D(
@@ -577,15 +599,15 @@ impl GlApi for Emu {
         pixels: *const c_void,
     ) {
         // SAFETY: GL's contract: `pixels` is null or the described image
-        self.call(|i| unsafe { i.c_tex_image2d(target, level, width, height, border, format, type_, pixels) });
+        self.get(|i| unsafe { i.c_tex_image2d(target, level, width, height, border, format, type_, pixels) });
     }
 
     unsafe fn TexParameterf(&self, target: types::GLenum, pname: types::GLenum, param: types::GLfloat) {
-        self.call(|i| i.c_tex_parameter(target, pname, param as i64));
+        self.call(move |i| i.c_tex_parameter(target, pname, param as i64));
     }
 
     unsafe fn TexParameteri(&self, target: types::GLenum, pname: types::GLenum, param: types::GLint) {
-        self.call(|i| i.c_tex_parameter(target, pname, i64::from(param)));
+        self.call(move |i| i.c_tex_parameter(target, pname, i64::from(param)));
     }
 
     unsafe fn TexSubImage2D(
@@ -601,27 +623,28 @@ impl GlApi for Emu {
         pixels: *const c_void,
     ) {
         // SAFETY: GL's contract: `pixels` is the described image
-        self.call(|i| unsafe { i.c_tex_sub_image2d(target, level, xoffset, yoffset, width, height, format, type_, pixels) });
+        self.get(|i| unsafe { i.c_tex_sub_image2d(target, level, xoffset, yoffset, width, height, format, type_, pixels) });
     }
 
     unsafe fn Translatef(&self, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
-        self.call_mv(|i| i.c_translate(x, y, z));
+        self.call_mv(move |i| i.c_translate(x, y, z));
     }
 
     unsafe fn Vertex3d(&self, x: types::GLdouble, y: types::GLdouble, z: types::GLdouble) {
-        self.call_pure(|i| i.c_vertex(x as f32, y as f32, z as f32));
+        self.call_pure(move |i| i.c_vertex(x as f32, y as f32, z as f32));
     }
 
     unsafe fn Vertex3f(&self, x: types::GLfloat, y: types::GLfloat, z: types::GLfloat) {
-        self.call_pure(|i| i.c_vertex(x, y, z));
+        self.call_pure(move |i| i.c_vertex(x, y, z));
     }
 
     unsafe fn VertexPointer(&self, size: types::GLint, type_: types::GLenum, stride: types::GLsizei, pointer: *const c_void) {
-        self.call(|i| i.c_vertex_pointer(size, type_, stride, pointer as usize));
+        let p = pointer as usize;
+        self.call(move |i| i.c_vertex_pointer(size, type_, stride, p));
     }
 
     unsafe fn Viewport(&self, x: types::GLint, y: types::GLint, width: types::GLsizei, height: types::GLsizei) {
-        self.call(|i| i.c_viewport(x, y, width, height));
+        self.call(move |i| i.c_viewport(x, y, width, height));
     }
 }
 
@@ -910,7 +933,7 @@ mod tests {
         let e = Emu::detached();
         let epoch = || e.run_pure(|| 0, |i| i.epoch);
         // (each case: the command, whether the epoch moves)
-        let mut check = |what: &str, moves: bool, f: &dyn Fn()| {
+        let check = |what: &str, moves: bool, f: &dyn Fn()| {
             let before = epoch();
             f();
             assert_eq!(epoch() != before, moves, "{what}");

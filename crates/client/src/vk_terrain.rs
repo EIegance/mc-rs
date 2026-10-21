@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn a_tesselator_batch_becomes_compact_vertices_with_the_light_the_mesher_set() {
         let c = compact_batch(0, &batch());
-        assert_eq!((c.quads, c.clamped, c.bytes.len()), (1, 0, 64));
+        assert_eq!((c.quads, c.clamped, c.bytes.len()), (1, 0, 4 * terrain::vertex::VERTEX_SIZE));
         let v = terrain::vertex::decode(&c.bytes);
         assert_eq!(v[0].pos, [1.0, 2.0, 3.0]);
         assert_eq!(v[2].uv, [0.5, 0.75]);

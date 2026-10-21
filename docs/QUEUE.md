@@ -42,7 +42,16 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | P7-12 | Entity / player lighting off (screenshots 7-9): compare brightness of players / mobs vs the original at the same spot | S-M | Sonnet | landed (entity draw order: arrow-stuck players flip the lights; own body first) |
 | P7-13 | Client relight (VK-L) ignores block updates (a torch placed in the dark doesn't light the area) | S-M | Sonnet | superseded by P7-14 (server relight) |
 | FREC | Client flight recorder (F3+R, launcher Extensions) | M | Sonnet | landed 14fbb466 |
-| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1 landed; SRL-2 paused mid-test (worktree agent-afb4b64bc50b33bd7) |
+| P7-14 | DECISION (user): the stale-light fix becomes a SERVER extension (relight on the server, sent to all clients, toggled, default off); the slab shading fix stays client-side. Client relight option to be retired or kept only as a fallback once the server one exists (record in docs/decisions/pending) | M | Opus spec + Sonnet | spec + SRL-1..4 landed (client relight checkbox removed, key kept as a fallback); SRL-5 (singleplayer toggle) optional |
+
+## NEXT PRIORITY + QUEUED EXTENSIONS (user, 2026-10-21)
+| # | Item | Size | Model | Status |
+|---|---|---|---|---|
+| SRL-V2 | NEXT PRIORITY (user): rewrite the server lighting with Starlight + Phosphor techniques behind `server-relight` (light correct the first time, cost <= vanilla's engine; off = byte-identical vanilla); replaces the SRL-2..4 corrector/resend (too costly: edit tick 0.96 -> 8.7 ms). Spec docs/decisions/pending/p7-14-relight-v2-starlight.md | L | Opus | running (agent-a8f3aba384110649c, paused for the cap) |
+| EXT-SND | Extension: modern sound category sliders (Master, Music, Jukebox/Note Blocks, Weather, Blocks, Hostile Creatures, Friendly Creatures, Players, Ambient/Environment) in a "Music & Sounds" screen like modern Minecraft; each 1.6.4 sound mapped to the modern category; all 100 % = vanilla | M | Sonnet | queued (after core work) |
+| EXT-RAIN | Extension: rain / snow opacity slider in Rust Graphics (falling weather layer; default 100 % = vanilla) | S | Haiku | queued (after core work) |
+| SOD | Sodium-technique plan for 1.6.4 + Vulkan (docs/research/SODIUM_PLAN.md, slices SOD-0..): after the Vulkan renderer is fully native | L | Opus/Sonnet | planned |
+| EMU-RT | Vulkan: render thread (worker also submits/presents) on top of `emu_thread` (landed, default off: main thread -25 % CPU but uncapped fps -4 %) | M | Opus | todo |
 
 ## TODAY'S GOAL: SERVER PLAYTEST at 2026-10-21 00:00 UTC (5 pm user time) — top priority
 | # | Item | Size | Model | Status |
@@ -102,7 +111,7 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | VK5 | Vulkan device + frame loop in the client | M | Sonnet | landed 0f511434 |
 | VK-D | Detail toggles (vanilla defaults, screenshots per toggle) | M | Sonnet | landed 0f511434 |
 | VK-L2 | Client relight off the main thread (a chunk arrival costs ~3.6 ms: a 100-chunk burst hitches ~0.36 s); light from beyond the loaded edge | S-M | Sonnet | after VK-L lands |
-| SL | Server light-engine MOD (Starlight-style; fixes the stored / sent light: VK-L found the bug is server-side). A mod, off by default (changes spawning / grass / snow) | M | Sonnet | after item 3 M2 (mod runtime) |
+| SL | Server light-engine MOD (Starlight-style; fixes the stored / sent light: VK-L found the bug is server-side). A mod, off by default (changes spawning / grass / snow) | M | Sonnet | SUPERSEDED by P7-14: the core extension `server-relight` (SRL-1..4 landed; no mod runtime needed) |
 | VK6 | Fixed-function emulator core (GUI / HUD / title) + MC_EMU_PROFILE | M | Sonnet | landed 40adecee |
 | VK9 | Native terrain v1 (parallel to VK6/VK7 in render-vk/src/terrain) | M | Sonnet | landed 40adecee |
 | VK12 | Native particles (parallel, render-vk/src/particles) | M | Sonnet | landed 40adecee |
@@ -126,7 +135,7 @@ Order: NP5 (enchant / potion / map) + NP7 (dimension / portals) running -> NP6 (
 | NP3b | Idle wither in a 5x5 chamber wanders to the other side in the port at tick 162, not in the original (NP3 lead; see np3-damage-matrix note) | S-M | Sonnet | PAUSED with NP2b |
 | N1c | Entities: per-instance texture index (M1 bindless / descriptor indexing) + one indirect draw per batch (N1b: batch recording ~250 cycles/part is the cost; zoo2 1.02 ms vs GL 0.66) | M | Sonnet | landed f0575f01: vk_tier (M0) + bindless (M1); mobs -5 % CPU, others tie (batches break on overlay state); indirect slower -> option. Entity line PAUSED (diminishing returns) |
 | SP9 | Worldgen noise speed (Noisium-style exact caching / SIMD, off-thread terrain noise for LOD pre-generation; FastNoise only as a non-vanilla LOD extension): research + port (docs/SERVER_PERF.md last section) | M | Sonnet | after SP3 |
-| SPX | Server perf EXTENSION (user 2026-10-19): every behaviour-changing optimisation from SP0 (Phosphor lazy lighting + fixes, Lithium non-vanilla options, Krypton packet skipping / culling, compression level 4, threaded lighting / ticks) as a mod with one toggle each, all off by default | L | Sonnet | after item 3 M2 |
+| SPX | Server perf EXTENSION (user 2026-10-19): every behaviour-changing optimisation from SP0 (Phosphor lazy lighting; its fixes are the extension `server-relight`, Lithium non-vanilla options, Krypton packet skipping / culling, compression level 4, threaded lighting / ticks) as a mod with one toggle each, all off by default | L | Sonnet | after item 3 M2 |
 | VK-FOG | Fog presets (off / 0.8 / 0.6 / 0.4 / 0.2) + custom fog curve (Vulkan shaders, LUT); curve editor page in VK-UI | M | Sonnet | landed eb2bde15 (presets both renderers, curve Vulkan; screenshots sent) |
 | VK-RD | Render distance slider 2..32 (Vulkan; never more than the server sends) | M | Sonnet | landed (see git log):  2..32 (Vulkan), launcher + in-game slider (session-only until VK-UI), RD32 238/228 fps live SP, ~930 MB RAM |
 | SRV-RD | Server built-in extension: `view-distance` up to 32 (vanilla clamps to 3..15; the extension is opt-in, owner's choice; default stays vanilla) + groundwork `max-lod-render-distance` in server.properties (max 80, parsed, no effect yet) | S-M | Sonnet | done with VK-RD: extended-view-distance=true -> up to 32 (else clamp 15); max-lod-render-distance 0..80 parsed |

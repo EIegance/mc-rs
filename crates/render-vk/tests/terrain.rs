@@ -174,6 +174,20 @@ fn a_negative_section_origin_and_a_far_camera_stay_exact() {
 }
 
 #[test]
+fn a_section_beyond_the_render_origin_table_is_drawn_where_it_belongs() {
+    let Some((mut r, t)) = setup() else { return };
+    // VKDIFF: the shader takes the translation of the section's render origin from a table of 5 x 5 origins around the camera; farther out
+    // (here 3200 blocks) it sums it up from the camera itself. The quad is 8 blocks across at distance 3222: seen through a 2 degree lens
+    let h = t.upload_section((0, 0, -200), 0, [layer(front_quad(4.0, 12.0, 8.0, GREEN_UV, [255; 4])), None]);
+    let mut p = params(0, CAM, NO_FOG, [WHITE; 256]);
+    p.proj = perspective(2.0, W as f32 / H as f32, 0.05, 8000.0);
+    let f = frame(&mut r, &t, vec![(p, vec![h[0]])]);
+    assert!(near(f.pixel(W / 2, H / 2), [0, 255, 0], 2), "{:?}", f.pixel(W / 2, H / 2));
+    assert!(near(f.pixel(W / 2 + 12, H / 2), [0, 0, 0], 0) && near(f.pixel(W / 2 - 12, H / 2), [0, 0, 0], 0), "the quad is a few pixels wide");
+    finish(r, t, "beyond the table");
+}
+
+#[test]
 fn faces_are_culled_by_winding_in_the_opaque_pass_and_not_in_the_translucent_one() {
     let Some((mut r, t)) = setup() else { return };
     let back = layer(back_quad(4.0, 12.0, 8.0, RED_UV, [255; 4]));
@@ -272,13 +286,18 @@ fn linear_and_exponential_fog_mix_in_the_fog_colour_by_depth() {
     assert!(near(f.pixel(W / 2, H / 2), [(255.0 * k) as u8, 0, (255.0 * (1.0 - k)) as u8], 3), "{:?}", f.pixel(W / 2, H / 2));
     // radial: a point off the axis is farther from the eye than its depth. At the edge of the frame the factor differs.
     let wide = Fog { mode: FogMode::Linear, start: 0.0, end: 60.0, density: 0.0, color: colour, radial: false };
-    let big = t.upload_section((2, 0, 0), 0, [layer(front_quad(-30.0, 30.0, 8.0, GREEN_UV, [255; 4])), None]);
+    // (the fog distance is made per vertex and interpolated, as the fixed function does: a wall of 5 x 5 block quads keeps that interpolation close to the
+    // distance of each pixel, one quad of 60 x 60 would not)
+    let wall: Vec<u32> = (0..12)
+        .flat_map(|i| (0..12).flat_map(move |j| rect_quad((-30.0 + 5.0 * i as f32, -25.0 + 5.0 * i as f32), (-30.0 + 5.0 * j as f32, -25.0 + 5.0 * j as f32), 8.0, GREEN_UV, [255; 4])))
+        .collect();
+    let big = t.upload_section((2, 0, 0), 0, [layer(wall), None]);
     let cam = (40.0, 8.0, 30.0);
     let planar = frame(&mut r, &t, vec![(params(0, cam, wide, [WHITE; 256]), vec![big[0]])]);
     let radial = frame(&mut r, &t, vec![(params(0, cam, Fog { radial: true, ..wide }, [WHITE; 256]), vec![big[0]])]);
     let edge = |f: &render_vk::Frame| f.pixel(4, H / 2);
     let (pa, ra) = (planar.pixel(W / 2, H / 2), radial.pixel(W / 2, H / 2));
-    assert!(near(pa, [ra[0], ra[1], ra[2]], 1), "on the axis the two agree: {pa:?} {ra:?}");
+    assert!(near(pa, [ra[0], ra[1], ra[2]], 3), "on the axis the two agree: {pa:?} {ra:?}");
     assert!(edge(&radial)[1] < edge(&planar)[1], "off the axis the radial distance is longer: planar {:?} radial {:?}", edge(&planar), edge(&radial));
     finish(r, t, "fog");
 }

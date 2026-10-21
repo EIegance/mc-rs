@@ -22,6 +22,7 @@ fn sample_settings() -> GraphicsSettings {
         frame_limiter: FrameLimiter::Vanilla,
         limiter_point: LimiterPoint::AfterPresent,
         gpu_culling: false,
+        emu_thread: true,
         render_distance: 24,
         render_distance_gl: Some(12),
         vk_tier: VkTier::Baseline,

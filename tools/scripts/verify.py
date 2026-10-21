@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testpar  # noqa: E402
 import worktree  # noqa: E402
 
-PERF_FEATURES = ("mc-server/perf-layer", "client/perf-layer")
+PERF_FEATURES = ("mc-server/perf-layer", "client/perf-layer", "client/vulkan")  # = the player builds (package_personal.py)
 OWN_FLAGS = ("--no-clippy", "--perf-layer", "--export")
 
 

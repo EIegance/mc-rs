@@ -1,14 +1,17 @@
 //! The compact terrain vertex (`docs/CLIENT_PERF_VULKAN.md` D4) and the conversion from the mesher's batch (`TessBuffer`: 32 bytes a
 //! vertex, vanilla's interleaved layout), run on the meshing workers.
 //!
-//! 16 bytes, section-relative:
+//! 28 bytes, section-relative:
 //!
 //! | bytes | content |
 //! |---|---|
-//! | 0..6 | x, y, z as `i16`, in 1/1024 blocks (the batch is made relative to the section; range +-32) |
-//! | 6, 7 | block light, sky light as `u8` (the lightmap coordinate: `16 * level`, 0..240) |
-//! | 8..12 | u, v as `u16`, in 1/65536 of the atlas (exact for the sprite corners of a power-of-two atlas) |
-//! | 12..16 | r, g, b, a as `u8` |
+//! | 0..12 | x, y, z as `f32`, the mesher's own values relative to the section (VKDIFF: plants and fences have positions that are no multiple of 1/1024) |
+//! | 12, 13 | block light, sky light as `u8` (the lightmap coordinate: `16 * level`, 0..240) |
+//! | 14, 15 | zero |
+//! | 16..24 | u, v as `f32`, the mesher's own values (VKDIFF: the sprites' coordinates are not dyadic, 1/65536 steps moved texel edges) |
+//! | 24..28 | r, g, b, a as `u8` |
+//!
+//! The bounds and the facing planes the culling reads stay `i16` in 1/1024 block (they only have to enclose the geometry).
 //!
 //! Quads stay in the mesher's order (a layer's quads are drawn in the order vanilla's display list draws them: translucent blending and
 //! equal-depth ties depend on it); each quad is classified by its facing, and the layer keeps the mask of facings it has.
@@ -20,7 +23,7 @@
 //! quads (the back-face test).
 
 /// Bytes per vertex.
-pub const VERTEX_SIZE: usize = 16;
+pub const VERTEX_SIZE: usize = 28;
 /// Position units per block.
 pub const POS_SCALE: f32 = 1024.0;
 /// `GL_QUADS`: the only mode a terrain batch has.
@@ -100,10 +103,6 @@ fn quantise_pos(v: f32, clamped: &mut u32) -> i16 {
     }
     // (`as` saturates, and a NaN is 0)
     q as i16
-}
-
-fn quantise_uv(v: f32) -> u16 {
-    (v * 65536.0).round().clamp(0.0, 65535.0) as u16
 }
 
 /// The facing of the quad with the (quantised) corners `p`: axis-aligned when the normal `(p1 - p0) x (p2 - p0)` has one non-zero
@@ -191,13 +190,14 @@ pub fn compact_with(data: &[u32], vertex_count: i32, mode: u32, textured: bool, 
             let (u, w) = if textured { (f32::from_bits(v[3]), f32::from_bits(v[4])) } else { (0.0, 0.0) };
             let rgba = if colored { v[5].to_le_bytes() } else { [255; 4] };
             let (bl, sky) = if has_brightness { ((v[7] & 0xFFFF).min(255) as u8, (v[7] >> 16).min(255) as u8) } else { (0, 0) };
-            for c in qp {
+            for c in pos {
                 out.bytes.extend_from_slice(&c.to_le_bytes());
             }
             out.bytes.push(bl);
             out.bytes.push(sky);
-            out.bytes.extend_from_slice(&quantise_uv(u).to_le_bytes());
-            out.bytes.extend_from_slice(&quantise_uv(w).to_le_bytes());
+            out.bytes.extend_from_slice(&[0, 0]);
+            out.bytes.extend_from_slice(&u.to_le_bytes());
+            out.bytes.extend_from_slice(&w.to_le_bytes());
             out.bytes.extend_from_slice(&rgba);
         }
         let facing = facing_of(&corners);
@@ -228,7 +228,7 @@ pub fn compact_with(data: &[u32], vertex_count: i32, mode: u32, textured: bool, 
     for &f in &facings {
         out.bucket_quads[f as usize] += 1;
     }
-    // a stable counting sort of the 64-byte quads by bucket
+    // a stable counting sort of the quads (4 vertices of VERTEX_SIZE bytes) by bucket
     let mut next = [0usize; BUCKETS];
     let mut at = 0;
     for (b, c) in out.bucket_quads.iter().enumerate() {
@@ -253,9 +253,8 @@ pub fn decode(bytes: &[u8]) -> Vec<Vertex> {
         .0
         .iter()
         .map(|v| {
-            let i16_at = |o: usize| f32::from(i16::from_le_bytes([v[o], v[o + 1]])) / POS_SCALE;
-            let u16_at = |o: usize| f32::from(u16::from_le_bytes([v[o], v[o + 1]])) / 65536.0;
-            Vertex { pos: [i16_at(0), i16_at(2), i16_at(4)], light: [v[6], v[7]], uv: [u16_at(8), u16_at(10)], rgba: [v[12], v[13], v[14], v[15]] }
+            let f32_at = |o: usize| f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+            Vertex { pos: [f32_at(0), f32_at(4), f32_at(8)], light: [v[12], v[13]], uv: [f32_at(16), f32_at(20)], rgba: [v[24], v[25], v[26], v[27]] }
         })
         .collect()
 }
@@ -283,7 +282,7 @@ mod tests {
         let uv = [[0.0625, 0.5], [0.09375, 0.5], [0.09375, 0.53125], [0.0625, 0.53125]];
         let data = quad(top(), uv, [10, 200, 30, 255], (240, 112));
         let c = compact(&data, 4, GL_QUADS, true, true, true);
-        assert_eq!((c.quads, c.bytes.len(), c.clamped), (1, 64, 0));
+        assert_eq!((c.quads, c.bytes.len(), c.clamped), (1, 4 * VERTEX_SIZE, 0));
         assert_eq!(c.vertex_count(), 4, "four vertices a quad");
         let v = decode(&c.bytes);
         let p = top();
@@ -297,28 +296,32 @@ mod tests {
     }
 
     #[test]
-    fn an_inexact_position_is_off_by_at_most_half_a_unit() {
+    fn an_inexact_position_and_uv_are_kept_to_the_bit() {
         let mut p = top();
         p[0][0] = 1.0 / 9.0;
         p[1][1] = 8.0 / 9.0 + 2.0;
-        let data = quad(p, [[0.0; 2]; 4], [255; 4], (0, 0));
-        let v = decode(&compact(&data, 4, GL_QUADS, true, true, true).bytes);
-        assert!((v[0].pos[0] - 1.0 / 9.0).abs() <= 0.5 / POS_SCALE + 1e-7);
-        assert!((v[1].pos[1] - (8.0 / 9.0 + 2.0)).abs() <= 0.5 / POS_SCALE + 1e-7);
+        let uv = [[0.125_019_53, 0.093_769_53]; 4];
+        let data = quad(p, uv, [255; 4], (0, 0));
+        let c = compact(&data, 4, GL_QUADS, true, true, true);
+        let v = decode(&c.bytes);
+        assert_eq!(v[0].pos[0], 1.0 / 9.0);
+        assert_eq!(v[1].pos[1], 8.0 / 9.0 + 2.0);
+        assert_eq!(v[0].uv, uv[0], "(sprite coordinates are not multiples of 1/65536)");
+        // (only the bounds the culling reads are in 1/1024 block)
+        assert_eq!(c.bounds_min[0], (1.0f32 / 9.0 * POS_SCALE).round() as i16);
     }
 
     #[test]
     fn the_layout_is_the_documented_one_byte_for_byte() {
         let data = quad(top(), [[0.25, 0.75]; 4], [1, 2, 3, 4], (16, 224));
         let c = compact(&data, 4, GL_QUADS, true, true, true);
-        let v0 = &c.bytes[..16];
-        assert_eq!(i16::from_le_bytes([v0[0], v0[1]]), 1024);
-        assert_eq!(i16::from_le_bytes([v0[2], v0[3]]), 3 * 1024);
-        assert_eq!(i16::from_le_bytes([v0[4], v0[5]]), 4 * 1024);
-        assert_eq!((v0[6], v0[7]), (16, 224), "block light first, then sky light");
-        assert_eq!(u16::from_le_bytes([v0[8], v0[9]]), 16384);
-        assert_eq!(u16::from_le_bytes([v0[10], v0[11]]), 49152);
-        assert_eq!(&v0[12..], &[1, 2, 3, 4]);
+        let v0 = &c.bytes[..VERTEX_SIZE];
+        let f = |o: usize| f32::from_le_bytes([v0[o], v0[o + 1], v0[o + 2], v0[o + 3]]);
+        assert_eq!([f(0), f(4), f(8)], [1.0, 3.0, 4.0]);
+        assert_eq!((v0[12], v0[13]), (16, 224), "block light first, then sky light");
+        assert_eq!((v0[14], v0[15]), (0, 0));
+        assert_eq!([f(16), f(20)], [0.25, 0.75]);
+        assert_eq!(&v0[24..], &[1, 2, 3, 4]);
     }
 
     #[test]
@@ -328,10 +331,10 @@ mod tests {
         let data = quad(p, [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5], [2.0, -1.0]], [0; 4], (0, 0));
         let c = compact(&data, 4, GL_QUADS, true, true, true);
         let v = decode(&c.bytes);
-        assert_eq!(v[0].pos, [-0.0625, 16.0, 32767.0 / POS_SCALE], "z = 40 is out of range: clamped, and counted");
+        assert_eq!(v[0].pos, [-0.0625, 16.0, 40.0], "z = 40 is outside the i16 range of the bounds: counted, but drawn where the mesher put it");
         assert_eq!(c.clamped, 1);
-        assert_eq!(v[0].uv, [65535.0 / 65536.0, 0.0], "u = 1.0 is the last texel");
-        assert_eq!(v[3].uv, [65535.0 / 65536.0, 0.0]);
+        assert_eq!(v[0].uv, [1.0, 0.0]);
+        assert_eq!(v[3].uv, [2.0, -1.0], "the uv are the mesher's own: the sampler's repeat mode wraps them as GL does");
     }
 
     #[test]
@@ -464,8 +467,8 @@ mod tests {
         let data: Vec<u32> = [tagged(up(0., 5.), 1), tagged(down(0., 0.), 2), tagged(up(4., 3.), 3)].concat();
         let a = compact_with(&data, 12, GL_QUADS, true, true, true, true);
         let b = compact_with(&data, 12, GL_QUADS, true, true, true, false);
-        let mut qa: Vec<&[u8]> = a.bytes.chunks(64).collect();
-        let mut qb: Vec<&[u8]> = b.bytes.chunks(64).collect();
+        let mut qa: Vec<&[u8]> = a.bytes.chunks(4 * VERTEX_SIZE).collect();
+        let mut qb: Vec<&[u8]> = b.bytes.chunks(4 * VERTEX_SIZE).collect();
         qa.sort();
         qb.sort();
         assert_eq!(qa, qb);

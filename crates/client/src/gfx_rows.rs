@@ -80,6 +80,7 @@ pub const RENDERER: &[Row] = &[
     row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, true, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
     row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, true, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
     row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
+    row("emu_thread", "Emulator Thread", Control::Toggle, true, true, "The GL emulator's work (state, batching, recording the Vulkan commands) runs on a worker thread; the main thread only queues the GL calls. The picture is the same."),
 ];
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
@@ -126,14 +127,6 @@ pub const DETAILS: &[Row] = &[
 
 /// Lighting.
 pub const LIGHTING: &[Row] = &[
-    row(
-        "client_relight",
-        "Client Relight",
-        Control::Toggle,
-        false,
-        true,
-        "Draws with light recomputed from the blocks by vanilla's own rule, so the dark patches vanilla leaves after world generation are lit. For drawing only: the server and the game's own light are untouched.",
-    ),
     row(
         "slab_shading_fix",
         "Slab Shading Fix",
@@ -303,9 +296,10 @@ mod tests {
             assert!(seen.insert(r.key), "{} twice", r.key);
             assert!(!r.hint.is_empty() && !r.label.is_empty());
         }
-        // (the keys without a row: fog_curve has the editor, the render distances the sliders of Video Settings)
+        // (the keys without a row: client_relight is a fallback for vanilla servers, left in the file by hand since the server's
+        // `server-relight` (P7-14) replaced its checkbox; fog_curve has the editor, the render distances the sliders of Video Settings)
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
-        assert_eq!(missing, ["render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
+        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
     }
 
     #[test]
