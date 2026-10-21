@@ -76,7 +76,7 @@ pub fn eligible(b: &TessBuffer) -> bool {
 /// Appends the vertices of the [`eligible`] batch `b` to mesh bytes `out`.
 pub fn append_mesh_bytes(out: &mut Vec<u8>, b: &TessBuffer) {
     out.reserve(b.data.len() * 4);
-    for v in b.data.chunks_exact(8) {
+    for v in b.data.as_chunks::<8>().0 {
         for (i, w) in v.iter().enumerate() {
             let w = match i {
                 5 => 0xFFFF_FFFF,
@@ -100,11 +100,11 @@ impl std::hash::Hasher for WordHasher {
 
     fn write(&mut self, bytes: &[u8]) {
         let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            h = (h.rotate_left(5) ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x517c_c1b7_2722_0a95);
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        for &b in chunks.remainder() {
+        for &b in rest {
             h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         self.0 = h;

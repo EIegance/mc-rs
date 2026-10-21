@@ -2488,6 +2488,7 @@ fn capture_batch(t: &mut render_gl::Tesselator) {
 
 /// `draw_extruded`'s geometry: the six tesselator batches of the item slab (the two faces, then the four sides, one quad per pixel edge),
 /// each handed to `end` (vanilla's `tesselator.end()`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extruded_batches(t: &mut render_gl::Tesselator, u0: f32, v0: f32, u1: f32, v1: f32, width: i32, height: i32, depth: f32, end: &mut dyn FnMut(&mut render_gl::Tesselator)) {
     let tvx = |t: &mut render_gl::Tesselator, x: f32, y: f32, z: f32, u: f32, v: f32| t.vertex_uv(x as f64, y as f64, z as f64, u as f64, v as f64);
     t.begin();

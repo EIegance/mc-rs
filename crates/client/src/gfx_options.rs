@@ -1758,8 +1758,7 @@ mod entity_path_tests {
         let (o, _) = options("item_path=emulated", &[]);
         assert_eq!((o.entity_path, o.gui_path, o.sky_path), (DrawPath::Native, DrawPath::Native, DrawPath::Native));
         // it is written to the file and a change of it asks for a restart
-        let mut on = GfxOptions::default();
-        on.item_path = DrawPath::Emulated;
+        let on = GfxOptions { item_path: DrawPath::Emulated, ..GfxOptions::default() };
         assert!(entries(&on).contains(&("item_path".to_string(), "emulated".to_string())));
         assert!(restart_keys(&GfxOptions::default(), &on).contains(&"item_path"));
     }
