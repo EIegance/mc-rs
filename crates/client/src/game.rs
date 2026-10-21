@@ -1514,6 +1514,23 @@ impl Game {
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
         let reach = reach(self.player.borrow().creative);
+        // `GameRenderer.pick` -> `LivingEntity.rayTrace` -> `World.rayTrace`: every block the ray passes updates its shape (`Block.rayTrace` starts with
+        // `updateShape`), and a stair, a fence or a slab keeps what the last trace left in its bounds - `getCollisionShape` reads them, so the next
+        // `canPlace` of that block against the player's box tests them (P7-2: a stair next to the feet was refused on a full cube where the original
+        // had the corner the crosshair's ray left). The client's own world runs the vanilla trace for that effect; the hit below is the one the
+        // game uses.
+        {
+            let o = self.pos;
+            let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+            let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+            if let Some(w) = self.world.as_mut() {
+                // (a block whose ray shape is not ported panics in the trace: the effect is then skipped, not the tick)
+                let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+                if catch_unwind(AssertUnwindSafe(|| w.ray_trace(o, end))).is_err() {
+                    crate::flight::event("warn", format_args!("the pick's ray trace through the world panicked (a block's ray shape is not ported)"));
+                }
+            }
+        }
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
         let chunks = match self.world.as_ref() {
             Some(w) => w.chunk_map(),

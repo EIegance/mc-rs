@@ -48,6 +48,11 @@ impl Interaction {
         Self { own_id, ..Self::default() }
     }
 
+    /// The dig state for the flight recorder: target, progress, cooldown, whether it is mining.
+    pub fn flight_state(&self) -> String {
+        format!("{} at {},{},{} progress {:.3} cooldown {} slot {}", if self.mining { "mining" } else { "idle" }, self.target.0, self.target.1, self.target.2, self.progress, self.cooldown, self.selected)
+    }
+
     /// `world.updateBlockMiningProgress(player.networkId, x, y, z, stage)`.
     fn set_crack(&mut self, pos: (i32, i32, i32), stage: i32) {
         self.marks.update(self.own_id, pos, stage);
@@ -126,6 +131,7 @@ impl Interaction {
         let meta = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_metadata(x & 15, y, z & 15));
         // `onPlayerDestroyBlock`: `world.doEvent(2001, ...)` on this side (the server's own goes to the others)
         self.broken.push((x, y, z, id, meta));
+        crate::flight::event("dig", format_args!("finish {x},{y},{z} block {id}/{meta} removed here at once"));
         crate::sound::with(|e| crate::game::audio::block_break(e, id, x, y, z));
         chunks::set_block(world, x, y, z, 0, 0);
         self.target.1 = -1;
@@ -145,6 +151,7 @@ impl Interaction {
     /// `startMiningBlock(x, y, z, face)` (the click).
     #[allow(clippy::too_many_arguments)]
     pub fn start(&mut self, net: &mut Remote, world: &mut World, b: &mut PlayerEntity, creative: bool, x: i32, y: i32, z: i32, face: usize) {
+        crate::flight::event("dig", format_args!("start {x},{y},{z} face {face} creative {creative} (was {})", self.flight_state()));
         if creative {
             net.send_dig(0, x, y, z, face as i32);
             if !Self::extinguish_fire(world, x, y, z, face) {
@@ -173,6 +180,9 @@ impl Interaction {
 
     /// `stopMiningBlock()`.
     pub fn stop(&mut self, net: &mut Remote) {
+        if self.mining {
+            crate::flight::event("dig", format_args!("stop ({})", self.flight_state()));
+        }
         if self.mining {
             net.send_dig(1, self.target.0, self.target.1, self.target.2, -1);
         }

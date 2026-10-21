@@ -242,6 +242,10 @@ impl Layout {
             // never leaks into an instance
             let occlusion = if settings.occlusion_culling { "on" } else { "off" };
             cmd.args(["--occlusion-culling", occlusion]).env("MC_OCCLUSION_CULLING", if settings.occlusion_culling { "1" } else { "0" });
+            // the flight recorder (not vanilla): the variables always set, so the launcher's own environment never leaks into an instance
+            cmd.env("MC_FLIGHT_RECORDER", if settings.flight_recorder { "1" } else { "0" });
+            cmd.env("MC_FLIGHT_SECONDS", settings.flight_seconds.clamp(*FLIGHT_SECONDS_RANGE.start(), *FLIGHT_SECONDS_RANGE.end()).to_string());
+            cmd.env("MC_FLIGHT_KEY", flight_key_letter(&settings.flight_key).to_string());
             // the statistics (A2, an extension): the profile's folder, and whether each world / server has its own record (default on); always
             // set, so the launcher's own environment never leaks into an instance. Off is vanilla's one record per user in the game folder
             let stats_dir = crate::profiles::profile_dir(&run, &settings.username).join("stats");
@@ -426,6 +430,30 @@ fn write_server_properties(dir: &Path, port: u16) -> Result<(), String> {
     std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
+/// The seconds the flight recorder keeps: the range of the setting and its default.
+pub const FLIGHT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=120;
+pub const FLIGHT_SECONDS_DEFAULT: u32 = 30;
+/// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`: S, T, F, A, H, B, P, C, D): not offered as the capture key.
+pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
+
+/// The capture key's letter from the setting's text: its first letter if that is a free letter of the keyboard, else R.
+pub fn flight_key_letter(text: &str) -> char {
+    text.trim().chars().next().map(|c| c.to_ascii_uppercase()).filter(|c| c.is_ascii_uppercase() && !FLIGHT_KEYS_TAKEN.contains(*c)).unwrap_or('R')
+}
+
+/// The flight recorder's captures in the Rust client's game folder, newest first (file name, without the folder).
+pub fn flight_captures(game_dir: &std::path::Path, n: usize) -> Vec<String> {
+    let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(game_dir.join("flight-recorder"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().to_string_lossy().into_owned())))
+        .collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.0));
+    v.into_iter().take(n).map(|(_, name)| name).collect()
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -462,6 +490,13 @@ pub struct Settings {
     /// The Rust client's occlusion culling (`--occlusion-culling on|off`, `MC_OCCLUSION_CULLING`): entities and block entities that lie wholly
     /// behind terrain the frame draws are not drawn. Changes no pixel; on by default.
     pub occlusion_culling: bool,
+    /// The Rust client's flight recorder (`MC_FLIGHT_RECORDER`): an always-on in-memory record of the last seconds (ticks, packets, events,
+    /// frame times, entity draws) that F3 + the capture key (or a panic) saves to the game folder's `flight-recorder/`. Not vanilla; on by default.
+    pub flight_recorder: bool,
+    /// The seconds the flight recorder keeps (`MC_FLIGHT_SECONDS`, 5..=120).
+    pub flight_seconds: u32,
+    /// The letter of the capture key (`MC_FLIGHT_KEY`): F3 + this. R by default (1.6.4 uses F3 + S, T, F, A, H, B, P, C, D).
+    pub flight_key: String,
     /// The single-player server's simulation distance (`MC_SIMULATION_DISTANCE`, D1; an extension, vanilla 1.6.4 has no such setting):
     /// the chunk radius around the player that gets random ticks (crops, fire, ice, leaves ...); the mob spawner's radius is one more.
     /// 7 = vanilla (the default), 1..=15. Not vanilla otherwise.
@@ -1075,6 +1110,9 @@ impl Default for Settings {
             instant_dimension_travel: true,
             entity_distance_percent: 100,
             occlusion_culling: true,
+            flight_recorder: true,
+            flight_seconds: FLIGHT_SECONDS_DEFAULT,
+            flight_key: "R".into(),
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             fast_chunk_fill: false,
@@ -1358,6 +1396,25 @@ mod tests {
         let java = layout.client_command(Build::Original, &settings, None, None).expect("java command");
         assert!(!args_of(&java).iter().any(|a| a == "--entity-distance"));
         assert!(env_of(&java, "MC_ENTITY_DISTANCE").is_empty());
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    #[test]
+    fn the_flight_recorder_is_on_by_default_and_reaches_the_rust_client() {
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve"}"#).unwrap();
+        assert!(old.flight_recorder && old.flight_seconds == 30 && old.flight_key == "R");
+        let layout = scratch_layout("flight");
+        let settings = Settings { flight_recorder: false, flight_seconds: 500, flight_key: "t".into(), ..Settings::default() };
+        let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+        assert_eq!(env_of(&cmd, "MC_FLIGHT_RECORDER"), vec![Some(std::ffi::OsString::from("0"))]);
+        // (clamped to 120 s; T is F3 + T, the reload of the resources: R instead)
+        assert_eq!(env_of(&cmd, "MC_FLIGHT_SECONDS"), vec![Some(std::ffi::OsString::from("120"))]);
+        assert_eq!(env_of(&cmd, "MC_FLIGHT_KEY"), vec![Some(std::ffi::OsString::from("R"))]);
+        let on = layout.client_command(Build::Rust, &Settings { flight_key: "m".into(), ..Settings::default() }, None, None).expect("command");
+        assert_eq!(env_of(&on, "MC_FLIGHT_RECORDER"), vec![Some(std::ffi::OsString::from("1"))]);
+        assert_eq!(env_of(&on, "MC_FLIGHT_KEY"), vec![Some(std::ffi::OsString::from("M"))]);
+        let java = layout.client_command(Build::Original, &Settings::default(), None, None).expect("java command");
+        assert!(env_of(&java, "MC_FLIGHT_RECORDER").is_empty());
         let _ = std::fs::remove_dir_all(&layout.root);
     }
 

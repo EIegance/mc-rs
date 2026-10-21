@@ -78,3 +78,14 @@ You can also join with the real 1.6.4 from the official Minecraft Launcher, usin
 - Offline accounts only: it cannot join servers that require a Mojang / Microsoft login (online mode), and
   it never contacts those servers.
 - Please do not pass this build on; the host made it for you personally.
+
+6. Flight recorder (when something odd happens)
+-----------------------------------------------
+The game keeps the last 30 seconds in memory (every tick of the player, every packet, health changes, block placements, sounds,
+frame times, the entities drawn with their light). When something odd happens - the game freezes, a block ends up where it should
+not, players look too dark, a crash - hold F3 and press R while it is on the screen, or in the half minute after. The chat says
+"Saved flight recorder: flight-<date>.txt". The file and a screenshot of that frame are in the "flight-recorder" folder inside the
+game folder (the "game" folder next to play.bat; the launcher's Extensions page has a button "Open captures folder"). The game
+also writes one by itself when it crashes. Send the .txt and the .png with a line on what you saw. It holds what you typed only as
+"chat text left out", but chat lines from the server are in it.
+Switch it off with MC_FLIGHT_RECORDER=0 (the launcher: Extensions > Flight recorder).

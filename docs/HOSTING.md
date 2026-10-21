@@ -245,3 +245,21 @@ Other points:
   client jar (sprite names, block bounds, tooltips; `crates/client/src/*_table.rs`). The zip carries no jars,
   assets or textures, but the build still is not something to publish. Keep it to one friend (D171, the repo stays
   private).
+
+## Flight recorder (the Rust client)
+
+An always-on in-memory record of the client's last seconds (default 30), for the bugs nobody can reproduce on demand. Hold **F3 and
+press R** (1.6.4 uses F3 + S, T, F, A, H, B, P, C, D, so R is free): the chat says `Saved flight recorder: flight-<date>.txt` and
+`<game dir>/flight-recorder/flight-<date>.txt` plus `flight-<date>.png` (the frame, OpenGL only) are written. A panic anywhere
+(also one a path catches and goes on from, at most 5 a session, 5 s apart) and a crash write `flight-<date>-panic.txt` /
+`-crash.txt` by themselves. `MC_FLIGHT_RECORDER=0` turns it off (the hooks then cost one atomic load), `MC_FLIGHT_SECONDS=5..120`,
+`MC_FLIGHT_KEY=<letter>`; the launcher's Extensions page has all three and a button for the folder.
+
+The file: a context block (renderer, GL strings, options, `MC_` variables, screens open, the game's prediction and dig state), the
+frame-time summary and the last 200 frames, then one timeline of `TICK` (body feet, box, motion, flags, angles, held item, keys,
+mouse, use cooldown / use state, dig state, health, teleports), `PKT` (`>` sent, `<` received: id, size, the packet's field dump;
+chunk-sized ones and typed chat are not decoded) and `EVT` lines (`health` with its source: packet 8 / entity status / none seen;
+`status` / `anim` hurt-shake triggers; `place` the client's own block placement with the own box; `dig`; `teleport`; `sound`;
+`input`; `warn` port diagnostics; `panic`), and the entity draws of the last two seconds (id, type, position, yaw, light level,
+lightmap coordinates, draw order in the frame, GL lighting / rescale / texture / colour at the draw). Chat lines the server sent are
+in the packets. Code: `crates/client/src/flight.rs`.
