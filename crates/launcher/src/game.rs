@@ -450,7 +450,7 @@ pub fn flight_captures(game_dir: &std::path::Path, n: usize) -> Vec<String> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().to_string_lossy().into_owned())))
         .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.0));
     v.into_iter().take(n).map(|(_, name)| name).collect()
 }
 

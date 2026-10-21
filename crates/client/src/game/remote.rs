@@ -3457,9 +3457,12 @@ mod tests {
             }
         }
 
+        /// A clicked cell: x, y, z, the face, the cursor on it.
+        type RayCell = (i32, i32, i32, usize, (f32, f32, f32));
+
         /// The first solid cell along the view ray (the eye `o`, yaw / pitch in degrees) within `reach`, with the face it is entered through and the cursor
         /// on the face: a stepping ray, fine enough for a fuzz.
-        fn ray(w: &mut World, o: (f64, f64, f64), yaw: f32, pitch: f32, reach: f64) -> Option<(i32, i32, i32, usize, (f32, f32, f32))> {
+        fn ray(w: &mut World, o: (f64, f64, f64), yaw: f32, pitch: f32, reach: f64) -> Option<RayCell> {
             let (yr, pr) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
             let d = (-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos());
             let mut prev = (o.0.floor() as i32, o.1.floor() as i32, o.2.floor() as i32);

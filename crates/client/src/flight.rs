@@ -309,7 +309,7 @@ pub fn humanize(dump: &str) -> String {
                 b'z' if ends && (hex == "0" || hex == "1") => Some((hex == "1").to_string()),
                 b'd' if ends && !hex.is_empty() && hex.len() <= 16 => u64::from_str_radix(hex, 16).ok().map(|v| format!("{}", f64::from_bits(v))),
                 b'f' if ends && !hex.is_empty() && hex.len() <= 8 => u32::from_str_radix(hex, 16).ok().map(|v| format!("{}", f32::from_bits(v))),
-                b's' if ends && hex.len() % 4 == 0 => {
+                b's' if ends && hex.len().is_multiple_of(4) => {
                     let units: Vec<u16> = (0..hex.len() / 4).filter_map(|k| u16::from_str_radix(&hex[k * 4..k * 4 + 4], 16).ok()).collect();
                     (units.len() == hex.len() / 4).then(|| format!("{:?}", String::from_utf16_lossy(&units)))
                 }
