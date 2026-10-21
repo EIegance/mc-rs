@@ -1526,7 +1526,8 @@ impl App {
         let sleeping = self.game.as_ref().is_some_and(|g| g.is_sleeping());
         if playing && sleeping {
             self.set_grab(false);
-            self.handle(Action::Open(Box::new(sleep_screen::SleepScreen::new())), event_loop);
+            let screen = sleep_screen::SleepScreen::new(self.ctx.as_ref().unwrap());
+            self.handle(Action::Open(Box::new(screen)), event_loop);
         } else if !sleeping && self.stack.last().is_some_and(|s| s.is_sleep()) {
             self.handle(Action::ResumeGame, event_loop);
         }
