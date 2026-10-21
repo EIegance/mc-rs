@@ -452,99 +452,113 @@ fn set_entity_light(e: &Entity, v: &View) -> i32 {
 }
 
 /// The entity's type for the flight recorder (a mob's kind, a player's name).
-struct FlightLabel<'a>(&'a Entity);
-
-impl std::fmt::Display for FlightLabel<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Entity::PathMob(m) => write!(f, "{:?}", m.kind),
-            Entity::Player(p) => write!(f, "Player({})", p.name),
-            Entity::FallingBlock(_) => f.write_str("FallingBlock"),
-            Entity::Item(_) => f.write_str("Item"),
-            Entity::PrimedTnt(_) => f.write_str("PrimedTnt"),
-            Entity::Firework(_) => f.write_str("Firework"),
-            Entity::Thrown(_) => f.write_str("Thrown"),
-            Entity::Bobber(_) => f.write_str("Bobber"),
-            Entity::Arrow(_) => f.write_str("Arrow"),
-            Entity::Fireball(_) => f.write_str("Fireball"),
-            Entity::XpOrb(_) => f.write_str("XpOrb"),
-            Entity::Bat(_) => f.write_str("Bat"),
-            Entity::EnderEye(_) => f.write_str("EnderEye"),
-            Entity::Crystal(_) => f.write_str("Crystal"),
-            Entity::Minecart(_) => f.write_str("Minecart"),
-            Entity::Boat(_) => f.write_str("Boat"),
-            Entity::Hanging(_) => f.write_str("Hanging"),
-        }
+fn flight_label(e: &Entity) -> crate::flight::Label {
+    use crate::flight::Label::{Kind, Mob};
+    match e {
+        Entity::PathMob(m) => Mob(m.kind),
+        Entity::Player(p) => crate::flight::Label::player(&p.name),
+        Entity::FallingBlock(_) => Kind("FallingBlock"),
+        Entity::Item(_) => Kind("Item"),
+        Entity::PrimedTnt(_) => Kind("PrimedTnt"),
+        Entity::Firework(_) => Kind("Firework"),
+        Entity::Thrown(_) => Kind("Thrown"),
+        Entity::Bobber(_) => Kind("Bobber"),
+        Entity::Arrow(_) => Kind("Arrow"),
+        Entity::Fireball(_) => Kind("Fireball"),
+        Entity::XpOrb(_) => Kind("XpOrb"),
+        Entity::Bat(_) => Kind("Bat"),
+        Entity::EnderEye(_) => Kind("EnderEye"),
+        Entity::Crystal(_) => Kind("Crystal"),
+        Entity::Minecart(_) => Kind("Minecart"),
+        Entity::Boat(_) => Kind("Boat"),
+        Entity::Hanging(_) => Kind("Hanging"),
     }
 }
 
-/// The flight recorder's line for an entity draw: the entity, where it is drawn (relative to the camera too), the light level and the
-/// lightmap coordinates it was drawn with, and the GL state right before its model is drawn. Only the first entities of a frame are kept.
-fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
-    let Some(order) = crate::flight::entity_slot() else { return };
-    let b = e.base();
-    let (sky, block) = (level >> 20 & 0xF, level >> 4 & 0xF);
-    let (u, vv) = (level % 65536, level / 65536);
-    let (dx, dy, dz) = (pos.0 - v.cam.0, pos.1 - v.cam.1, pos.2 - v.cam.2);
-    let body_yaw = match e {
-        Entity::Player(p) => p.living.body_yaw,
-        Entity::PathMob(m) => m.living.body_yaw,
-        _ => b.yaw,
-    };
-    let head = format_args!(
-        "id={} net={} {} at {:.3},{:.3},{:.3} rel {dx:.2},{dy:.2},{dz:.2} yaw {:.1} bodyyaw {body_yaw:.1} light {level} (sky {sky} block {block}) lightmap ({u},{vv})",
-        b.id,
-        b.network_id,
-        FlightLabel(e),
-        pos.0,
-        pos.1,
-        pos.2,
-        b.yaw
-    );
-    // (`emu_thread`: the GL state is the worker's to read - a query here would wait for the whole frame so far - so the line is finished there,
-    // in the stream's order)
-    #[cfg(feature = "vulkan")]
-    if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
-        let head = head.to_string();
-        emu.post_pure(|| 0, move |i| {
-            let on = |cap: u32| i.c_is_enabled(cap) != 0;
-            let caps = FLIGHT_CAPS.map(on);
-            let get = |pname: u32| i.c_get(pname).unwrap_or_default();
-            let mut color = [0.0f32; 4];
-            for (c, v) in color.iter_mut().zip(get(gl::CURRENT_COLOR)) {
-                *c = v as f32;
-            }
-            let int = |pname: u32| get(pname).first().map_or(0, |v| v.round() as i32);
-            flight_entity_line(order, format_args!("{head}"), caps, color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
-        });
-        return;
-    }
+/// The GL state right before an entity's model is drawn, read back from GL: only in the flight recorder's capture frame
+/// ([`crate::flight::detail_frame`]), never in the always-on recording.
+fn flight_gl_state() -> String {
     let (mut color, mut active, mut bound) = ([0.0f32; 4], 0i32, 0i32);
-    let caps = FLIGHT_CAPS.map(|cap| unsafe { gl::IsEnabled(cap) != 0 });
     unsafe {
         gl::GetFloatv(gl::CURRENT_COLOR, color.as_mut_ptr());
         gl::GetIntegerv(gl::ACTIVE_TEXTURE, &mut active);
         gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut bound);
     }
-    flight_entity_line(order, head, caps, color, active, bound);
+    flight_gl_text(|cap| unsafe { gl::IsEnabled(cap) != 0 } as u8, color, active, bound)
 }
 
-/// The capabilities a flight recorder line of an entity draw gives (lighting, light 0, light 1, colour material, rescale normal, normalize,
-/// texture 2D, blend, cull face, alpha test).
-const FLIGHT_CAPS: [u32; 10] = [gl::LIGHTING, gl::LIGHT0, gl::LIGHT1, gl::COLOR_MATERIAL, RESCALE_NORMAL, GL_NORMALIZE, gl::TEXTURE_2D, gl::BLEND, gl::CULL_FACE, gl::ALPHA_TEST];
+/// The line of GL state (`on` tells whether a capability is enabled).
+fn flight_gl_text(on: impl Fn(u32) -> u8, color: [f32; 4], active: i32, bound: i32) -> String {
+    format!(
+        "gl lighting {} l0 {} l1 {} cmat {} rescale {} normalize {} tex2d {} blend {} cull {} alpha {} color {:.2},{:.2},{:.2},{:.2} unit {:#x} tex {bound}",
+        on(gl::LIGHTING),
+        on(gl::LIGHT0),
+        on(gl::LIGHT1),
+        on(gl::COLOR_MATERIAL),
+        on(RESCALE_NORMAL),
+        on(GL_NORMALIZE),
+        on(gl::TEXTURE_2D),
+        on(gl::BLEND),
+        on(gl::CULL_FACE),
+        on(gl::ALPHA_TEST),
+        color[0],
+        color[1],
+        color[2],
+        color[3],
+        active
+    )
+}
 
-/// Writes the flight recorder's line of an entity draw: `head` (the entity) and the GL state.
-fn flight_entity_line(order: u32, head: std::fmt::Arguments, caps: [bool; 10], color: [f32; 4], active: i32, bound: i32) {
-    let [lighting, light0, light1, cmat, rescale, normalize, tex, blend, cull, alpha] = caps.map(u8::from);
+/// The flight recorder's record of an entity draw: the entity, where it is drawn (relative to the camera too), the light level and the
+/// lightmap coordinates it was drawn with. A compact copy of values the renderer has at hand (no GL read, no text); the GL state only in
+/// the capture frame. Only the first entities of a frame are kept.
+fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
+    let Some(order) = crate::flight::entity_slot() else { return };
+    let b = e.base();
+    let body_yaw = match e {
+        Entity::Player(p) => p.living.body_yaw,
+        Entity::PathMob(m) => m.living.body_yaw,
+        _ => b.yaw,
+    };
+    // The GL state only in the capture frame. With the emulator thread the worker reads it, in the stream's order (a query from here would
+    // wait for the whole frame so far); the text reaches the recorder from there, and the capture waits for the stream (`flight_capture`).
+    let mut gl = None;
+    if crate::flight::detail_frame() {
+        #[cfg(feature = "vulkan")]
+        if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
+            let frame = crate::flight::frame_number();
+            emu.post_pure(|| 0, move |i| {
+                let on = |cap: u32| i.c_is_enabled(cap) as u8;
+                let get = |pname: u32| i.c_get(pname).unwrap_or_default();
+                let mut color = [0.0f32; 4];
+                for (c, v) in color.iter_mut().zip(get(gl::CURRENT_COLOR)) {
+                    *c = v as f32;
+                }
+                let int = |pname: u32| get(pname).first().map_or(0, |v| v.round() as i32);
+                let text = flight_gl_text(|cap| on(cap), color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
+                crate::flight::entity_detail(frame, order, text);
+            });
+        } else {
+            gl = Some(flight_gl_state());
+        }
+        #[cfg(not(feature = "vulkan"))]
+        {
+            gl = Some(flight_gl_state());
+        }
+    }
     crate::flight::entity_draw(
         order,
-        format_args!(
-            "{head} | gl lighting {lighting} l0 {light0} l1 {light1} cmat {cmat} rescale {rescale} normalize {normalize} tex2d {tex} blend {blend} cull {cull} alpha {alpha} color {:.2},{:.2},{:.2},{:.2} unit {active:#x} tex {bound}",
-            color[0],
-            color[1],
-            color[2],
-            color[3],
-        ),
+        crate::flight::EntityDraw {
+            id: b.id,
+            net: b.network_id,
+            label: flight_label(e),
+            pos,
+            rel: (pos.0 - v.cam.0, pos.1 - v.cam.1, pos.2 - v.cam.2),
+            yaw: b.yaw,
+            body_yaw,
+            level,
+        },
+        gl,
     );
 }
 

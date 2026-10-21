@@ -1998,6 +1998,11 @@ impl App {
         let Some(ctx) = self.ctx.as_ref() else { return };
         let game_dir = ctx.game_dir.clone();
         let stem = flight::next_stem(&game_dir, "");
+        // (with the emulator thread the GL state of the frame's entity draws comes from the worker: wait for the stream to be run)
+        #[cfg(feature = "vulkan")]
+        if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
+            emu.run_pure(|| 0, |_| ());
+        }
         let context = self.flight_context(dw, dh);
         let shot = if self.gl.is_some() && self.screenshot.is_none() {
             match save_screenshot(&stem.with_extension("png"), dw, dh) {
