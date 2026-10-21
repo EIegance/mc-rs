@@ -349,6 +349,7 @@ impl Net {
         // (what the mob holds on to in this world: the same Java objects in the destination)
         let players = world.foreign_refs_of(&old);
         let removed = world.foreign_removed_of(&old);
+        let village_refs = world.village_refs_of(&old);
         // PlayerManager.changeDimension: x and z divided by 8 (into the Nether) or multiplied; the old world's tickEntity(entity,
         // false) only files the entity into a chunk list of the world it is leaving
         let (nx, nz) = if to == -1 { (ox / 8.0, oz / 8.0) } else { (ox * 8.0, oz * 8.0) };
@@ -358,6 +359,7 @@ impl Net {
         self.swap_to(world, to);
         world.adopt_foreign_players(players);
         world.adopt_foreign_removed(removed);
+        world.adopt_village_refs(&mut old, village_refs);
         // toWorld.addEntity(entity): where its chunk is loaded; the trackers see it at the scaled position
         let added = if alive { world.add_existing_entity(old.clone()) } else { None };
         self.drain_entity_events(world);

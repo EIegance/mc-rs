@@ -353,7 +353,7 @@ impl World {
             // a thrower that died keeps its last position
             _ => match self.removed_positions.get(&tid) {
                 Some(p) => Attacker { id: tid, x: p.0, y: p.1, z: p.2, player: false, living: true, looting: 0 },
-                None => panic!("a throwable whose thrower is gone is not ported"),
+                None => panic!("a throwable whose thrower is gone is not ported (thrower {tid}: {:?})", self.entity_or_ghost(tid).map(std::mem::discriminant)),
             },
         });
         match &mut target {

@@ -7,7 +7,7 @@
 //! (the defaults are one short run, a smoke test) prints one `CHAOS` line per run (the panic message, its location and the tick, or `ok`).
 
 use mc_core::entity::Entity;
-use mc_net::packets_gen::{InventoryMenuClickSlot, ChatMessage, PlayerHandAction, PlayerInteractEntity, PlayerMovePositionAndAngles, SelectSlot};
+use mc_net::packets_gen::{InventoryMenuConfirm, InventoryMenuClickSlot, ChatMessage, PlayerHandAction, PlayerInteractEntity, PlayerMovePositionAndAngles, SelectSlot};
 use mc_net::packets::PlayerUse;
 use mc_net::{NetItem, Out, Packet};
 use mc_server::Server;
@@ -91,6 +91,8 @@ fn net_item(s: &mc_core::item::ItemStack) -> NetItem {
 struct Run {
     host: mc_server::host::Host,
     server_dir: std::path::PathBuf,
+    cfg: mc_server::host::HostConfig,
+    seed: i64,
     rng: StdRng,
     trace: std::collections::VecDeque<String>,
 }
@@ -125,19 +127,31 @@ impl Run {
             hardcore: false,
             files: dir.clone(),
         };
-        let mut host = {
-            // (the clock seed is read from the environment inside `open`: one run at a time sets it, so the run replays)
-            let _g = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            std::env::set_var("MC_HOST_CLOCK_SEED", (seed * 7919 + 13).to_string());
-            mc_server::host::Host::open(cfg, |_net, _level| {}).expect("the host opens")
-        };
-        host.server.net().arbitrary_attr_hashes = true;
+        let host = Self::open(&cfg, seed, 0);
         let rng = StdRng::seed_from_u64(seed as u64);
-        let mut r = Run { host, server_dir: dir, rng, trace: Default::default() };
+        let mut r = Run { host, server_dir: dir, cfg, seed, rng, trace: Default::default() };
         for i in 0..4 {
             r.host.server.login(&format!("p{i}"));
         }
         r
+    }
+
+    fn open(cfg: &mc_server::host::HostConfig, seed: i64, round: i64) -> mc_server::host::Host {
+        // (the clock seed is read from the environment inside `open`: one run at a time sets it, so the run replays)
+        let _g = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MC_HOST_CLOCK_SEED", (seed * 7919 + 13 + round).to_string());
+        let mut host = mc_server::host::Host::open(cfg.clone(), |_net, _level| {}).expect("the host opens");
+        host.server.net().arbitrary_attr_hashes = true;
+        host
+    }
+
+    /// `stop` and start again on the same world folder: every chunk, entity, village and player file the run wrote is read back.
+    fn restart(&mut self, round: i64) {
+        self.host.shutdown();
+        self.host = Self::open(&self.cfg, self.seed, round);
+        for i in 0..4 {
+            self.host.server.login(&format!("p{i}"));
+        }
     }
 
     fn tick(&mut self) {
@@ -167,7 +181,7 @@ impl Run {
             self.host.server.queue_incoming(idx, t, vec![205, 1]);
             return;
         }
-        let roll = self.rng.gen_range(0..120);
+        let roll = self.rng.gen_range(0..126);
         let tk = self.host.server.net().ticks;
         self.trace.push_back(format!("t{tk} p{idx} roll {roll} dim {} at {:.0},{:.0},{:.0}", me.dim, me.x, me.y, me.z));
         if self.trace.len() > 30 {
@@ -330,6 +344,7 @@ impl Run {
                     let click_data = self.rng.gen_range(0..2);
                     let action = *[0, 0, 0, 1, 2, 3, 4, 5, 6].get(self.rng.gen_range(0..9)).unwrap();
                     self.send(idx, &InventoryMenuClickSlot { menuId: menu_id, slot, clickData: click_data, interactionId: 1, item: None, action });
+                    self.send(idx, &InventoryMenuConfirm { menuId: menu_id, interactionId: 1, accepted: true });
                 }
                 if self.rng.gen_bool(0.3) {
                     let t = self.t();
@@ -350,6 +365,32 @@ impl Run {
             115 => {
                 let t = self.t();
                 self.host.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0);
+            }
+            // a workstation next to the player (enchanting table, anvil, brewing stand, furnace, chests, hoppers, dispensers, beacon, ...),
+            // opened, worked with by clicks (shift-clicks move the inventory in), and closed
+            120..=124 => {
+                const BLOCKS: [i32; 15] = [116, 145, 117, 61, 54, 146, 154, 23, 158, 130, 138, 84, 25, 58, 47];
+                let id = BLOCKS[self.rng.gen_range(0..BLOCKS.len())];
+                let (bx, by, bz) = (me.x.floor() as i32 + 1, me.y.floor() as i32, me.z.floor() as i32);
+                let t = self.t();
+                self.host.server.world_edit_in_at(me.dim, t, |w| {
+                    w.set_block_with_metadata(bx, by, bz, id, 0, 3);
+                    w.set_block_with_metadata(bx, by + 1, bz, 0, 0, 3);
+                });
+                let held = self.held(idx, &me);
+                self.send(idx, &PlayerUse { x: bx, y: by, z: bz, face: 1, itemInHand: held, faceX: 0.5, faceY: 1.0, faceZ: 0.5 });
+                let window = self.host.server.net().players[idx].menu_counter % 100 + 1;
+                for _ in 0..self.rng.gen_range(3..12) {
+                    let slot = self.rng.gen_range(0..50);
+                    let action = *[0, 0, 1, 1, 1, 2, 4, 5, 6].get(self.rng.gen_range(0..9)).unwrap();
+                    let click_data = if action == 2 { self.rng.gen_range(0..9) } else { self.rng.gen_range(0..2) };
+                    self.send(idx, &InventoryMenuClickSlot { menuId: window, slot, clickData: click_data, interactionId: 1, item: None, action });
+                    self.send(idx, &InventoryMenuConfirm { menuId: window, interactionId: 1, accepted: true });
+                }
+                if self.rng.gen_bool(0.5) {
+                    let t = self.t();
+                    self.host.server.queue_incoming(idx, t, vec![101, window as u8]);
+                }
             }
             // chat
             _ => {
@@ -433,6 +474,7 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
     let (mut max_entities, mut deaths) = (0usize, 0);
     let mut kinds_seen: std::collections::BTreeSet<String> = Default::default();
     let mut dims_seen: std::collections::BTreeSet<i32> = Default::default();
+    let mut player_eids: std::collections::BTreeMap<u64, String> = Default::default();
     let mut dead_now: std::collections::HashSet<u64> = Default::default();
     let res = catch_unwind(AssertUnwindSafe(|| {
         while tick < ticks {
@@ -451,6 +493,13 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
                 }
             }
             r.tick();
+            if tick % (ticks / 3).max(1) == 0 && tick < ticks {
+                r.restart(tick as i64);
+            }
+            for i in 0..r.host.server.net().players.len() {
+                let e = r.host.server.net().players[i].eid;
+                player_eids.entry(e).or_insert_with(|| format!("{} first seen t{tick} player idx {i}", r.host.server.net().players[i].name));
+            }
             if tick % 10 == 0 {
                 for dim in [0, -1, 1] {
                     let (n, kinds) = r.host.server.with_net_in(dim, |_n, w| {
@@ -482,7 +531,17 @@ fn one_run(seed: i64, ticks: i32) -> Result<(), String> {
     }));
     println!("CHAOS seed {seed} stats: entities<={max_entities} kinds={} deaths={deaths} dims={:?}", kinds_seen.len(), dims_seen);
     let _ = std::fs::remove_dir_all(&server_dir);
-    res.map_err(|_| format!("tick {tick}: {} || trace: {}", last_panic(), r.trace.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" | ")))
+    let mut where_is = String::new();
+    if res.is_err() {
+        if let Some(id) = last_panic().rsplit("(thrower ").next().and_then(|t| t.split(':').next()).and_then(|t| t.trim().parse::<u64>().ok()) {
+            for dim in [0, -1, 1] {
+                let f = r.host.server.with_net_in(dim, |_n, w| w.entity_map.get(&id).map(|e| format!("{:?} removed={}", std::mem::discriminant(e), e.base().removed)));
+                where_is.push_str(&format!(" [thrower {id} in dim {dim}: {f:?}]"));
+                where_is.push_str(&format!(" [player eid history: {:?}]", player_eids.get(&id)));
+            }
+        }
+    }
+    res.map_err(|_| format!("tick {tick}: {}{where_is} || trace: {}", last_panic(), r.trace.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" | ")))
 }
 
 #[test]

@@ -175,6 +175,50 @@ impl World {
             .collect()
     }
 
+    /// The village objects a mob that crosses over holds on to (`VillagerEntity.village`, a goal's `VillageDoor`, ...: arena indices
+    /// of this world), with the doors of those villages: the same Java objects in the destination.
+    pub fn village_refs_of(&self, e: &Entity) -> Option<VillageRefs> {
+        let Entity::PathMob(m) = e else { return None };
+        let mut c = m.clone();
+        let (mut vs, mut ds): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        visit_village_refs(&mut c, &mut |v| vs.push(*v), &mut |d| ds.push(*d));
+        if vs.is_empty() && ds.is_empty() {
+            return None;
+        }
+        vs.sort_unstable();
+        vs.dedup();
+        let mut villages = Vec::new();
+        for v in vs {
+            let village = self.villages.arena.get(v)?.clone();
+            ds.extend(village.doors.iter().copied());
+            villages.push((v, village));
+        }
+        ds.sort_unstable();
+        ds.dedup();
+        let doors = ds.into_iter().map(|d| self.villages.doors.get(d).map(|x| (d, x.clone()))).collect::<Option<Vec<_>>>()?;
+        Some(VillageRefs { villages, doors })
+    }
+
+    /// [`World::village_refs_of`] arrives: the villages and doors go into this world's arenas, outside its list of live villages (they are
+    /// never ticked or saved here, like a village that was annihilated), and the mob's indices point at them.
+    pub fn adopt_village_refs(&mut self, e: &mut Entity, refs: Option<VillageRefs>) {
+        let (Some(refs), Entity::PathMob(m)) = (refs, e) else { return };
+        let mut door_map = HashMap::new();
+        for (old, d) in refs.doors {
+            self.villages.doors.push(d);
+            door_map.insert(old, self.villages.doors.len() - 1);
+        }
+        let mut village_map = HashMap::new();
+        for (old, mut v) in refs.villages {
+            for d in v.doors.iter_mut() {
+                *d = door_map[d];
+            }
+            self.villages.arena.push(v);
+            village_map.insert(old, self.villages.arena.len() - 1);
+        }
+        visit_village_refs(m, &mut |v| *v = village_map[v], &mut |d| *d = door_map[d]);
+    }
+
     /// What this world remembers of the entities that left it (their last positions, names and eye heights), for an entity that crosses
     /// over holding on to Java objects (a villager's mate that was killed, a skeleton's shooter): the same objects in the destination,
     /// with the position they had when they left. Only mobs, bats, throwables and arrows keep such references (an item or an orb does not).
@@ -527,6 +571,37 @@ mod tests {
             w.queue_dimension_change(item());
             let (e, dest) = &w.pending_transfers[0];
             assert_eq!((*dest, e.base().dimension), (to, to), "from {from}");
+        }
+    }
+}
+
+/// The village objects of a world a mob holds on to: [`World::village_refs_of`].
+#[derive(Clone, Debug)]
+pub struct VillageRefs {
+    villages: Vec<(usize, crate::village::Village)>,
+    doors: Vec<(usize, crate::village::VillageDoor)>,
+}
+
+/// Every arena index of a village (`villages`) or of a village door (`doors`) the mob holds: its own village fields and the goals' doors.
+fn visit_village_refs(m: &mut crate::entity::PathMob, villages: &mut dyn FnMut(&mut usize), doors: &mut dyn FnMut(&mut usize)) {
+    use crate::entity::Goal;
+    if let Some(v) = m.living.village.as_mut() {
+        villages(v);
+    }
+    if let Some(v) = m.vil.village.as_mut() {
+        villages(v);
+    }
+    for (_, g) in m.goals.goals.iter_mut() {
+        match g {
+            Goal::WanderThroughVillageAtNight { next_door, visited, .. } => {
+                if let Some(d) = next_door.as_mut() {
+                    doors(d);
+                }
+                visited.iter_mut().for_each(&mut *doors);
+            }
+            Goal::StayIndoors { door: Some(d), .. } | Goal::RestrictOpenDoor { door: Some(d) } => doors(d),
+            Goal::VillagerMating { village: Some(v), .. } => villages(v),
+            _ => {}
         }
     }
 }
