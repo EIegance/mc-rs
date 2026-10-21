@@ -1,13 +1,13 @@
-//! The extension `server-relight` (P7-14, SRL-2): the corrector brings the light of every chunk with a loaded neighbourhood to the
-//! target, the light computed from scratch from the blocks and the stored height maps ([`mc_core::relight::Dense::relight_all`]).
-//! Off (the default) nothing is queued and nothing runs.
+//! The extension `server-relight` (P7-14 v2, a Starlight-style engine): with the option on, the light of every chunk whose 3 x 3
+//! chunks are lit equals the light computed from scratch from their blocks and stored height maps
+//! ([`mc_core::relight::Dense::relight_all`]), the first time and after any block change. Off (the default) the engine never runs.
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::relight::{Dense, Kind};
 use mc_core::world::{ChunkSource, LightType, World};
 
 /// A seed-3 overworld with the option as asked, `radius` chunks loaded around the origin through the real generator (population
-/// included: the hooks queue what they would in the game).
+/// included).
 fn world(on: bool, radius: i32) -> World {
     let mut w = World::new(true);
     w.source = Some(Box::new(ChunkSource::new(3, WorldGeneratorType::Default, true)));
@@ -20,27 +20,22 @@ fn world(on: bool, radius: i32) -> World {
     w
 }
 
-/// Drains with a large budget until a pass does nothing.
-fn settle(w: &mut World) {
-    loop {
-        let before = w.server_relight_counts();
-        w.relight_drain_budget(64, 16);
-        if w.server_relight_counts() == before {
-            return;
-        }
+/// A small deterministic generator.
+fn lcg(seed: u64) -> impl FnMut(u64) -> i32 {
+    let mut rng = seed;
+    move |n: u64| {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((rng >> 33) % n) as i32
     }
 }
 
-/// A chunk's position, blocks, metadata and section layout.
-type Snap = (i32, i32, Vec<i32>, Vec<i32>, [bool; 16]);
-
-fn loaded(w: &World, cx: i32, cz: i32) -> bool {
-    w.chunk(cx, cz).is_some()
+fn lit(w: &World, cx: i32, cz: i32) -> bool {
+    w.chunk(cx, cz).is_some_and(|c| c.light_lit)
 }
 
-/// Whether the chunks within `r` of (cx, cz) are all loaded.
-fn around(w: &World, cx: i32, cz: i32, r: i32) -> bool {
-    (-r..=r).all(|dz| (-r..=r).all(|dx| loaded(w, cx + dx, cz + dz)))
+/// Whether the 3 x 3 chunks around (cx, cz) are all lit.
+fn lit3(w: &World, cx: i32, cz: i32) -> bool {
+    (-1..=1).all(|dz| (-1..=1).all(|dx| lit(w, cx + dx, cz + dz)))
 }
 
 /// The cells of chunk (cx, cz) that differ from the light computed from its 3 x 3 chunks' blocks and stored heights:
@@ -66,6 +61,10 @@ fn wrong_cells(w: &World, cx: i32, cz: i32) -> Vec<(Kind, i32, i32, i32, i32, i3
             for y in 0..256 {
                 let (x, z) = ((cx << 4) + lx, (cz << 4) + lz);
                 for (kind, t) in [(Kind::Sky, LightType::Sky), (Kind::Block, LightType::Block)] {
+                    if kind == Kind::Sky && !w.has_sky_light {
+                        // (no sky light in the Nether: the reference's sky layer is not the world's)
+                        continue;
+                    }
                     let have = w.get_light(t, x, y, z);
                     let want = d.get(kind, x, y, z);
                     if have != want {
@@ -78,136 +77,101 @@ fn wrong_cells(w: &World, cx: i32, cz: i32) -> Vec<(Kind, i32, i32, i32, i32, i3
     out
 }
 
-/// A summary of the wrong cells of every chunk with a loaded neighbourhood of `r` chunks (diagnostics for a failing test).
-fn describe(w: &World, r: i32) {
-    let mut keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
-    keys.sort_unstable();
-    for (cx, cz) in keys {
-        if !around(w, cx, cz, r) {
-            continue;
-        }
-        let v = wrong_cells(w, cx, cz);
-        if v.is_empty() {
-            continue;
-        }
-        let sky = v.iter().filter(|c| c.0 == Kind::Sky).count();
-        let low = v.iter().filter(|c| c.4 < c.5).count();
-        let c = w.chunk(cx, cz).unwrap();
-        let first: Vec<String> = v
-            .iter()
-            .take(4)
-            .map(|&(k, x, y, z, have, want)| {
-                format!("{:?}@{},{},{} have {have} want {want} h{} id{}", k, x & 15, y, z & 15, c.height_map[((z & 15) << 4 | (x & 15)) as usize], c.get_block(x & 15, y, z & 15))
-            })
-            .collect();
-        eprintln!("chunk {cx},{cz}: {} wrong (sky {sky}, too low {low}) {first:?}", v.len());
-    }
-}
-
-/// Every chunk with a loaded neighbourhood of `r` chunks: the number of wrong cells in all of them, and how many chunks it checked.
-fn total_wrong(w: &World, r: i32) -> (usize, usize) {
+/// Every chunk with a lit 3 x 3: (wrong cells in all of them, chunks checked); the first wrong chunks are described.
+fn total_wrong(w: &World) -> (usize, usize) {
     let (mut wrong, mut n) = (0, 0);
     let mut keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
     keys.sort_unstable();
+    let mut told = 0;
     for (cx, cz) in keys {
-        if around(w, cx, cz, r) {
-            n += 1;
-            wrong += wrong_cells(w, cx, cz).len();
+        if !lit3(w, cx, cz) {
+            continue;
         }
+        n += 1;
+        let v = wrong_cells(w, cx, cz);
+        if !v.is_empty() && told < 6 {
+            told += 1;
+            let c = w.chunk(cx, cz).unwrap();
+            let first: Vec<String> = v
+                .iter()
+                .take(4)
+                .map(|&(k, x, y, z, have, want)| {
+                    let h = c.height_map[((z & 15) << 4 | (x & 15)) as usize];
+                    format!("{k:?}@{},{},{} have {have} want {want} h{h} id{}", x & 15, y, z & 15, c.get_block(x & 15, y, z & 15))
+                })
+                .collect();
+            eprintln!("chunk {cx},{cz}: {} wrong {first:?}", v.len());
+        }
+        wrong += v.len();
     }
     (wrong, n)
 }
 
 #[test]
-fn the_corrector_brings_generated_terrain_to_the_target() {
-    let mut vanilla = world(false, 6);
-    let mut w = world(true, 6);
-    // the generator leaves stale light (the premise of the extension); the option is what removes it
-    let (stale_before, n) = total_wrong(&vanilla, 1);
-    assert!(n > 20 && stale_before > 0, "the vanilla world has {stale_before} wrong cells in {n} chunks");
-    assert!(w.server_relight_pending() > 0, "the hooks queued the generated chunks");
-    settle(&mut w);
-    let (wrong, n) = total_wrong(&w, 2);
-    let (ring, nr) = total_wrong(&w, 1);
-    eprintln!("vanilla: {stale_before} wrong cells; corrected: {wrong} wrong in {n} chunks with a 5 x 5 ({ring} in the {nr} with a 3 x 3); counts {:?}", w.server_relight_counts());
-    if wrong > 0 {
-        describe(&w, 2);
-    }
-    assert_eq!(wrong, 0, "chunks with a loaded 5 x 5 (their neighbours are corrected too) equal the full recompute");
-    // the vanilla world's untouched: no corrector ran
-    assert_eq!(vanilla.server_relight_counts(), (0, 0));
-    assert_eq!(vanilla.server_relight_pending(), 0);
-    vanilla.relight_drain_budget(64, 16);
-    assert_eq!(vanilla.server_relight_counts(), (0, 0), "a drain with the option off does nothing");
-}
-
-#[test]
-fn a_scan_is_clean_exactly_when_the_chunk_equals_the_recompute() {
-    let mut w = world(true, 4);
-    settle(&mut w);
-    let (cx, cz) = (0, 0);
-    assert!(wrong_cells(&w, cx, cz).is_empty());
-    assert!(w.relight_scan_clean(cx, cz));
-    // a lit cell turned dark, a dark cell lit, in a few places: the scan notices every one
-    let mut rng = 12345u64;
-    let mut next = |n: u64| {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((rng >> 33) % n) as i32
-    };
-    for _ in 0..40 {
-        let (x, y, z) = (next(16), next(100) + 20, next(16));
-        let t = if next(2) == 0 { LightType::Sky } else { LightType::Block };
-        let was = w.get_light(t, x, y, z);
-        let v = (was + 1 + next(14)) % 16;
-        if v == was {
-            continue;
+fn generated_terrain_is_lit_right_the_first_time() {
+    let vanilla = world(false, 6);
+    // the premise: vanilla's engine leaves stale light in generated terrain
+    let mut stale = 0;
+    for cz in -5..=5 {
+        for cx in -5..=5 {
+            stale += wrong_cells(&vanilla, cx, cz).len();
         }
-        w.set_light(t, x, y, z, v);
-        let dirty = !wrong_cells(&w, cx, cz).is_empty();
-        assert_eq!(!w.relight_scan_clean(cx, cz), dirty, "scan vs recompute after writing {v} at {x},{y},{z}");
-        w.server_relight_enqueue(cx, cz);
-        settle(&mut w);
-        assert!(wrong_cells(&w, cx, cz).is_empty(), "corrected after {v} at {x},{y},{z}");
     }
+    assert!(stale > 0, "vanilla leaves stale light");
+    assert_eq!(vanilla.server_relight_counts(), (0, 0), "off: the engine never runs");
+    assert!(vanilla.chunk_map().values().all(|c| !c.light_lit));
+    let w = world(true, 6);
+    let (wrong, n) = total_wrong(&w);
+    let lit_n = w.chunk_map().values().filter(|c| c.light_lit).count();
+    eprintln!("vanilla: {stale} stale cells in 11 x 11 chunks; engine: {wrong} wrong in {n} chunks with a lit 3 x 3 ({lit_n} lit of {}); counts {:?}", w.chunk_map().len(), w.server_relight_counts());
+    assert!(n >= 81, "the inner 9 x 9 chunks have a lit 3 x 3 ({n})");
+    assert_eq!(wrong, 0, "every chunk with a lit 3 x 3 equals the recompute");
+    // the outermost ring is not populated (no +x / +z neighbour), so the chunks that depend on it wait
+    assert!(!lit(&w, 6, 0) && !lit(&w, -6, 0));
 }
 
 #[test]
-fn block_changes_with_the_vanilla_engine_and_partial_drains_end_on_the_target() {
+fn block_changes_keep_the_light_exact() {
     let mut w = world(true, 5);
-    settle(&mut w);
-    let mut rng = 987654321u64;
-    let mut next = |n: u64| {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((rng >> 33) % n) as i32
-    };
-    // stone, dirt, glass, glowstone, planks, air: placed and removed anywhere in the middle chunks
+    let mut next = lcg(987654321);
+    // stone, dirt, glass, glowstone, planks, air: placed and removed anywhere in the middle chunks, low (caves, the ground) and
+    // high (columns covered and opened)
     let ids = [0, 0, 1, 3, 20, 89, 5];
-    for i in 0..500 {
+    for _ in 0..500 {
         let (x, z) = (next(80) - 40, next(80) - 40);
-        let y = 50 + next(40);
+        let y = if next(3) == 0 { 90 + next(60) } else { 40 + next(50) };
         let id = ids[next(ids.len() as u64) as usize];
         w.set_block_with_metadata(x, y, z, id, 0, 2);
-        if i % 10 == 9 {
-            // a partial drain: the engine and the corrector interleave
-            w.relight_drain_budget(3, 1);
-        }
     }
-    settle(&mut w);
-    let (wrong, n) = total_wrong(&w, 2);
+    let (wrong, n) = total_wrong(&w);
     eprintln!("after 500 block changes: {wrong} wrong cells in {n} chunks; counts {:?}", w.server_relight_counts());
-    if wrong > 0 {
-        describe(&w, 2);
-    }
+    assert!(n >= 49);
     assert_eq!(wrong, 0);
 }
 
 #[test]
-fn the_corrector_changes_only_light() {
-    let mut w = world(true, 4);
-    let snapshot = |w: &World| {
+fn a_roof_removed_and_rebuilt_leaves_nothing_stale() {
+    // vanilla's S4 case: a 40 x 40 stone roof, removed block by block (its updateLight cut-offs leave cells wrong)
+    let mut w = world(true, 5);
+    for pass in [1, 0, 1, 0] {
+        for x in -20..20 {
+            for z in -20..20 {
+                w.set_block_with_metadata(x, 120, z, pass, 0, 2);
+            }
+        }
+        let (wrong, n) = total_wrong(&w);
+        assert_eq!(wrong, 0, "roof {pass}: {n} chunks");
+    }
+}
+
+#[test]
+fn switching_on_relights_a_vanilla_world_and_changes_only_light() {
+    let mut w = world(false, 4);
+    type Snap = (Vec<(i32, i32, Vec<i32>, Vec<i32>, Vec<i32>)>, usize, i32);
+    let snapshot = |w: &World| -> Snap {
         let mut keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
         keys.sort_unstable();
-        let mut out: Vec<Snap> = Vec::new();
+        let mut out = Vec::new();
         for (cx, cz) in keys {
             let c = w.chunk(cx, cz).unwrap();
             let mut blocks = Vec::new();
@@ -220,140 +184,126 @@ fn the_corrector_changes_only_light() {
                     }
                 }
             }
-            let mut sec = [false; 16];
-            for (i, s) in c.sections.iter().enumerate() {
-                sec[i] = s.is_some();
-            }
-            out.push((cx, cz, blocks, meta, sec));
-            let _ = &c.height_map;
+            out.push((cx, cz, blocks, meta, c.height_map.clone()));
         }
-        let heights: Vec<Vec<i32>> = w.chunk_map().keys().map(|&(cx, cz)| w.chunk(cx, cz).unwrap().height_map.clone()).collect();
-        (out, heights.iter().map(|h| h.iter().map(|&v| v as i64).sum::<i64>()).sum::<i64>(), w.entity_map.len())
+        (out, w.entity_map.len(), (*w.random).clone().next_int_bounded(1 << 30))
     };
     let before = snapshot(&w);
-    let draw = (*w.random).clone().next_int_bounded(1 << 30);
-    settle(&mut w);
+    w.server_relight = true;
+    w.server_relight_queue_loaded();
     let after = snapshot(&w);
-    assert!(before == after, "blocks, metadata, section layout, heights and entities are untouched");
-    assert_eq!((*w.random).clone().next_int_bounded(1 << 30), draw, "the world Random drew nothing");
-    assert!(w.server_relight_counts().1 > 0, "the corrector had work");
+    assert!(before == after, "blocks, metadata, heights, entities and the world Random are untouched");
+    let (wrong, n) = total_wrong(&w);
+    eprintln!("switched on: {wrong} wrong in {n} chunks; counts {:?}", w.server_relight_counts());
+    assert!(n >= 25);
+    assert_eq!(wrong, 0);
 }
 
 #[test]
-fn the_budget_is_per_tick_and_a_chunk_waits_for_its_neighbours() {
-    let mut w = world(true, 5);
-    settle(&mut w);
-    let (s0, r0) = w.server_relight_counts();
-    let before = w.server_relight_pending();
-    // 49 clean chunks queued: one tick scans 8 of them
-    for cz in -3..=3 {
-        for cx in -3..=3 {
-            w.server_relight_enqueue(cx, cz);
+fn a_chunk_unloaded_and_read_back_meets_its_neighbours_light() {
+    let mut w = world(true, 6);
+    // glowstone along the border of chunk (1, 0) facing (2, 0): its light runs into (2, 0)
+    for z in 2..14 {
+        w.set_block_with_metadata(31, 70, z, 89, 0, 2);
+        w.set_block_with_metadata(30, 70, z, 0, 0, 2);
+        w.set_block_with_metadata(32, 70, z, 0, 0, 2);
+    }
+    assert_eq!(total_wrong(&w).0, 0);
+    // (2, 0) goes; the glowstone is removed while it is away (the decrease cannot reach it), stone dug next to the border
+    w.unload_chunk_for_tests(2, 0);
+    assert!(w.chunk(2, 0).is_none());
+    for z in 2..14 {
+        w.set_block_with_metadata(31, 70, z, 0, 0, 2);
+        w.set_block_with_metadata(31, 60, z, 0, 0, 2);
+    }
+    // read back: lit again, its neighbours' border checked
+    w.load_chunk(2, 0);
+    assert!(lit(&w, 2, 0), "a populated chunk with populated neighbours is lit when read back");
+    let (wrong, n) = total_wrong(&w);
+    assert_eq!(wrong, 0, "{n} chunks");
+}
+
+#[test]
+fn the_nether_has_block_light_only() {
+    let mut w = World::new(false);
+    w.dimension = -1;
+    w.source = Some(Box::new(ChunkSource::new_nether(3)));
+    w.server_relight = true;
+    for cz in -4..=4 {
+        for cx in -4..=4 {
+            w.load_chunk(cx, cz);
         }
     }
-    let queued = w.server_relight_pending();
-    assert_eq!(queued, before + 49);
-    w.server_relight_drain();
-    let (s1, r1) = w.server_relight_counts();
-    assert_eq!((s1 - s0, r1 - r0), (8, 0), "8 scans, no re-seed for clean chunks");
-    assert_eq!(w.server_relight_pending(), queued - 8);
-    // the loaded region's edge chunks have no 3 x 3: they stay queued, in order, and are never scanned
-    let edge = (w.chunk_map().keys().map(|k| k.0).max().unwrap(), 0);
-    w.server_relight_enqueue(edge.0, edge.1);
-    let (s2, _) = w.server_relight_counts();
-    for _ in 0..20 {
-        w.server_relight_drain();
-    }
-    assert!(w.server_relight_pending() >= 1, "the edge chunk waits");
-    let (s3, _) = w.server_relight_counts();
-    assert_eq!(s3 - s2, (queued - 8 - before) as u64,"only the chunks with a 3 x 3 were scanned");
+    let (wrong, n) = total_wrong(&w);
+    eprintln!("nether: {wrong} wrong in {n}; counts {:?}", w.server_relight_counts());
+    assert!(n >= 25);
+    assert_eq!(wrong, 0);
 }
 
+/// SRL-3 marks: every section whose light the engine changed is marked for the resend (an initial lighting: only the sections that
+/// differ from what the chunk held, so a chunk read back with the light it had marks nothing). Off, nothing is ever marked.
 #[test]
-fn vanillas_bail_outs_queue_the_chunk() {
-    let mut w = world(true, 3);
-    settle(&mut w);
-    // the outermost chunks have no loaded 3 x 3 around their far side: an updateLight at their edge is vanilla's
-    // `isAreaLoaded(17)` bail-out
-    let edge = w.chunk_map().keys().map(|k| k.0).max().unwrap();
-    // (the chunk may be left in the queue by the settle: it has no 3 x 3)
-    let before = w.server_relight_pending();
-    w.update_light(LightType::Block, (edge << 4) + 8, 60, 8);
-    assert!(w.server_relight_pending() >= before);
-    // a cell deep inside runs the engine and queues nothing
-    let mut inner = world(true, 4);
-    settle(&mut inner);
-    let n = inner.server_relight_pending();
-    inner.update_light(LightType::Block, 8, 60, 8);
-    assert_eq!(inner.server_relight_pending(), n, "inside a loaded area nothing is queued");
-}
-
-#[test]
-fn a_clean_scan_and_a_reseed_cost_little() {
-    let mut w = world(true, 4);
-    settle(&mut w);
-    let t = std::time::Instant::now();
-    let n = 20;
-    for _ in 0..n {
-        for cz in -1..=1 {
-            for cx in -1..=1 {
-                assert!(w.relight_scan_clean(cx, cz));
-            }
-        }
-    }
-    let scan_ms = t.elapsed().as_secs_f64() * 1000.0 / (n * 9) as f64;
-    // a re-seed of a chunk that is already right (the worst case: all of its light is withdrawn and flows again)
-    let t = std::time::Instant::now();
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            w.relight_reseed_for_tests(cx, cz);
-        }
-    }
-    let reseed_ms = t.elapsed().as_secs_f64() * 1000.0 / 9.0;
-    assert_eq!(total_wrong(&w, 2).0, 0, "a re-seed of right light changes nothing");
-    assert!(scan_ms < 25.0 && reseed_ms < 250.0, "scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms");
-    eprintln!("scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms (release, aws: 0.54 / 0.92)");
-}
-
-/// SRL-3: every light write marks its section for the resend to the clients; off, nothing is ever marked.
-#[test]
-fn light_writes_mark_their_sections_only_with_the_option() {
+fn changed_light_is_marked_only_with_the_option() {
     for on in [false, true] {
-        let mut w = world(on, 3);
-        settle(&mut w);
-        // (the generation, population and the corrector wrote light: those marks are the clients' business, clear them)
-        for cz in -3..=3 {
-            for cx in -3..=3 {
+        let mut w = world(on, 4);
+        // the initial lightings changed the generator's straight-down sky light
+        assert_eq!(w.light_marks(0, 0).is_some(), on, "a lit chunk's changed sections are marked");
+        for cz in -4..=4 {
+            for cx in -4..=4 {
                 w.light_marks_clear(cx, cz, 0xFFFF);
             }
         }
         assert!(!w.light_marks_any());
-        // a torch in the open above the terrain: its light spreads into the sections around it
+        // a torch in the open above the terrain
         let top = (0..250).rev().find(|&y| w.get_block(8, y, 8) != 0).unwrap();
         w.set_block_with_metadata(8, top + 1, 8, 1, 0, 3);
-        for cz in -3..=3 {
-            for cx in -3..=3 {
-                w.light_marks_clear(cx, cz, 0xFFFF);
-            }
-        }
-        let y = top + 2;
-        let section = y >> 4;
-        let set = w.set_block_with_metadata(8, y, 8, 50, 5, 3);
-        eprintln!("on {on}: y {y} set {set} block {} light {} marks {:?}", w.get_block(8, y, 8), w.get_light(LightType::Block, 8, y, 8), w.light_marks(0, 0));
-        assert_eq!(w.get_light(LightType::Block, 8, y, 8), 14);
+        w.set_block_with_metadata(8, top + 2, 8, 50, 5, 3);
+        assert_eq!(w.get_light(LightType::Block, 8, top + 2, 8), 14);
+        assert_eq!(w.light_marks(0, 0).is_some_and(|(m, t)| m & 1 << ((top + 2) >> 4) != 0 && t == w.time), on, "the torch's section");
         if on {
-            let (mask, written) = w.light_marks(0, 0).expect("the torch's light was written");
-            assert!(mask & 1 << section != 0, "its own section is marked ({mask:#x})");
-            assert_eq!(written, w.time);
-            w.light_marks_clear(0, 0, mask);
-            assert_eq!(w.light_marks(0, 0), None);
+            for cz in -4..=4 {
+                for cx in -4..=4 {
+                    w.light_marks_clear(cx, cz, 0xFFFF);
+                }
+            }
+            // read back with the light it had: nothing changed, nothing marked
+            w.unload_chunk_for_tests(2, 0);
+            w.load_chunk(2, 0);
+            assert!(lit(&w, 2, 0));
+            assert!(!w.light_marks_any(), "{:?}", w.light_marks(2, 0));
             // a chunk that goes away takes its marks along
-            w.set_block_with_metadata(8, y, 8, 0, 0, 3);
+            w.light_mark(0, 0, 4);
             assert!(w.light_marks(0, 0).is_some());
             w.light_marks_drop_for_tests(0, 0);
             assert_eq!(w.light_marks(0, 0), None);
-        } else {
-            assert!(!w.light_marks_any(), "off: no mark");
         }
     }
+}
+
+
+/// What the engine costs (wall time, release; printed): the initial lighting of a chunk, and a block change.
+#[test]
+fn the_engine_costs_little() {
+    let mut w = world(false, 7);
+    w.server_relight = true;
+    let t = std::time::Instant::now();
+    w.server_relight_queue_loaded();
+    let lightings = w.server_relight_counts().0;
+    let init_ms = t.elapsed().as_secs_f64() * 1000.0 / lightings as f64;
+    let mut vanilla = world(false, 7);
+    let mut next = lcg(4242);
+    let changes: Vec<(i32, i32, i32, i32)> = (0..2000).map(|_| (next(96) - 48, 40 + next(80), next(96) - 48, [0, 1, 20, 89][next(4) as usize])).collect();
+    let mut ms = [0.0; 2];
+    for (i, world) in [&mut vanilla, &mut w].into_iter().enumerate() {
+        let t = std::time::Instant::now();
+        for &(x, y, z, id) in &changes {
+            world.set_block_with_metadata(x, y, z, id, 0, 2);
+        }
+        ms[i] = t.elapsed().as_secs_f64() * 1000.0 / changes.len() as f64;
+    }
+    eprintln!("initial lighting {init_ms:.3} ms per chunk ({lightings} chunks); a block change: vanilla {:.4} ms, engine {:.4} ms", ms[0], ms[1]);
+    assert!(init_ms < 50.0);
+    assert_eq!(total_wrong(&w).0, 0);
+    // (a runner that hides passing tests' output shows the numbers with SRL_COST=1)
+    assert!(std::env::var("SRL_COST").is_err(), "initial lighting {init_ms:.3} ms per chunk; block change vanilla {:.4} ms, engine {:.4} ms", ms[0], ms[1]);
 }

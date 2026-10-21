@@ -1,4 +1,4 @@
-## D-pending: SRL-2 server relight corrector (`mc-core/src/world/relight_ext.rs`)
+## D-pending (SUPERSEDED by p7-14-relight-v2-starlight.md, SRL2-1 removed the corrector): SRL-2 server relight corrector (`mc-core/src/world/relight_ext.rs`)
 
 What: the P7-14 corrector behind `World.server_relight`. Suspect queue (insertion-ordered Vec + PosSet dedup) fed by T1 chunk
 generated, T2 population (2x2), T3 chunk loaded from disk, T4 every vanilla bail-out (`update_light` outside the loaded 17-area,

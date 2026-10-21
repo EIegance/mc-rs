@@ -137,8 +137,8 @@ impl World {
         self.do_scheduled_ticks(false);
         self.tick_chunks();
         if self.server_relight {
-            // the extension `server-relight`: the corrector, before the chunk map sends the tick's changes
-            self.server_relight_drain();
+            // the extension `server-relight`: chunks made ready by this tick are lit before the chunk map sends its changes
+            self.light_flush();
         }
         // ServerWorld.tick: the chunk map (block changes go out to the players)
         self.with_hooks(|h, w| h.chunk_map_tick(w));
@@ -305,6 +305,10 @@ impl World {
     /// for a missing section, each block on its edge) a neighbouring light source has its light rechecked, and the block
     /// itself. Only chunks the Nether's generator made are not done at creation (`nextBorderLightCheck` 0).
     pub(super) fn check_border_light(&mut self, cx: i32, cz: i32) {
+        if self.server_relight {
+            // (the extension's engine owns the light; this pass draws nothing)
+            return;
+        }
         for _ in 0..8 {
             let n = self.chunk(cx, cz).unwrap().next_border_light_check;
             if n >= 4096 {
@@ -378,14 +382,12 @@ impl World {
     /// `WorldChunk.tick` -> `lightGaps`: for every marked column (when the 33x33 area is loaded), the sky light
     /// between the column's height and its neighbours' lowest heights is updated.
     fn chunk_light_gaps(&mut self, cx: i32, cz: i32) {
-        if !self.chunk(cx, cz).unwrap().recheck_gaps || !self.has_sky_light {
+        if !self.chunk(cx, cz).unwrap().recheck_gaps || !self.has_sky_light || self.server_relight {
+            // (with the extension `server-relight` the engine owns the light; this pass draws nothing)
             return;
         }
         let (bx, bz) = (cx * 16 + 8, cz * 16 + 8);
         if !self.is_area_loaded_box(bx - 16, -16, bz - 16, bx + 16, 16, bz + 16) {
-            if self.server_relight {
-                self.relight_suspect_cell(bx, bz);
-            }
             return;
         }
         for x in 0..16 {

@@ -84,6 +84,12 @@ impl World {
         }
     }
 
+    /// Unloads and saves one chunk at once, as `ServerChunkCache.tick` does for a queued one (tests).
+    #[doc(hidden)]
+    pub fn unload_chunk_for_tests(&mut self, cx: i32, cz: i32) {
+        self.unload_chunk_now(cx, cz, None);
+    }
+
     /// `ServerChunkCache.tick()`: up to 100 queued chunks are unloaded and saved.
     pub(super) fn chunk_cache_tick(&mut self) {
         // (an empty queue stays empty: the remaining iterations would do nothing)

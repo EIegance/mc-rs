@@ -124,3 +124,26 @@ Starlight's model removes both. **On = our engine owns all light of lit chunks. 
 | SRL2-2 | M | Sonnet | `SrlLit` NBT tag (on only) + edge check on load; test save/unload/reload == recompute; vanilla resave forces relight |
 | SRL2-3 | M | Sonnet | client: marks into the 64-change mask, in-band exemption, replay received-light test, vanilla client check, bytes A/B |
 | SRL2-4 | S-M | Sonnet | perf: opacity/emission tables, column skip of 15s, `remote.py mutate`, SERVER_PERF section 3 numbers |
+
+## 8. SRL2-1 done (2026-10-21): `world/light_engine.rs` + `world/relight_ext.rs`
+- The engine follows sections 3 and 4. It reuses no `relight::Relighter` code: a 3x3 window of raw section pointers, `u64`
+  entries (x, z, y, level, direction set), a skip-before-block-read increase, and opacity/emission tables equal to `findLight`'s
+  rules. `Chunk.light_lit` / `light_edge_check` are not saved. SRL-2's corrector and SRL-4's height trigger are gone.
+- Marks keep SRL-3's meaning: every engine change is marked. An initial lighting marks only the sections that differ from what
+  the chunk held. SRL2-3 is to drop the runs a vanilla client works out the same.
+- Tests: `mc-core/tests/server_relight.rs`, 8 tests. Every chunk with a lit 3x3 equals `Dense::relight_all`:
+  - after generation, after 500 random changes, and after a 40x40 roof is removed and rebuilt twice;
+  - after unload/edit/reload, after switching on a vanilla world (no block, meta, height, entity or Random change), in the Nether.
+  - SRL-3's `lightorigin_client_light` gives 0 wrong stored and 0 wrong received cells (579 partial packets, max 8 a tick,
+    gap >= 20).
+- Cost (aws release, `server_relight.rs` micro bench): an initial lighting takes 0.069 ms a chunk (the corrector's re-seed took
+  0.92). A block change takes 0.016 ms with the engine, 0.070 with vanilla's.
+- `srl4_bench` A/B, wall ms a tick, off -> on (3 interleaved rounds):
+
+  | Scenario | Mean | p95 | Engine | Bytes |
+  |---|---|---|---|---|
+  | crowd | 38.10 -> 38.40 | 89.45 -> 88.47 | 0.76 ms | 24.74 -> 29.30 MB |
+  | edit | 1.01 -> 1.36 | 2.25 -> 2.88 | 0.079 ms | 0.70 -> 1.77 MB |
+
+  In edit the engine is 0.08 ms of the +0.35 ms. The rest is SRL-3 resending every edited chunk: packet building and zlib for
+  +1.07 MB. That is SRL2-3's job (the in-band exemption).
