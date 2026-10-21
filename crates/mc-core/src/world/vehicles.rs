@@ -1117,11 +1117,15 @@ impl World {
             self.vehicle_nid_hint = None;
             return;
         }
+        // (a player stays in the map while it mounts: the attach event reaches the tracker at once)
+        if let Some(Entity::Player(mut p)) = self.entity_map.get(&rider).cloned() {
+            self.player_start_riding(&mut p, Some(vehicle));
+            self.entity_map.insert(rider, Entity::Player(p));
+            self.vehicle_nid_hint = None;
+            return;
+        }
         match self.entity_map.remove(&rider) {
-            Some(Entity::Player(mut p)) => {
-                self.player_start_riding(&mut p, Some(vehicle));
-                self.entity_map.insert(rider, Entity::Player(p));
-            }
+            Some(Entity::Player(_)) => unreachable!("handled above"),
             // Entity.startRiding(vehicle) of a mob that rides it already: the deltas are reset
             Some(mut other) => {
                 other.base_mut().riding_pitch_delta = 0.0;

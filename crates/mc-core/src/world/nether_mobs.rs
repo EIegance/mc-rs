@@ -71,7 +71,7 @@ impl World {
     /// ticks with the fire flag, three small fireballs 6 ticks apart - the first step only lights it -, then 100 ticks off),
     /// turning to the target and standing still (`stoppedMoving`).
     pub(super) fn blaze_target_in_sight(&mut self, e: &mut EntityBase, l: &mut LivingBase, m: &mut crate::entity::MobBase, b: &mut crate::entity::BlazeState, stopped_moving: &mut bool, target: u64, distance: f32) {
-        let tb = self.entity_map[&target].base().clone();
+        let tb = self.entity_or_ghost(target).expect("a target body").base().clone();
         if l.attack_timer <= 0 && distance < 2.0f32 && tb.shape.max_y > e.shape.min_y && tb.shape.min_y < e.shape.max_y {
             l.attack_timer = 20;
             self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), MobKind::Blaze, target);
