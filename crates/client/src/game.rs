@@ -42,6 +42,17 @@ mod sleep;
 pub mod third_person;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
+/// `Entity.getLook(1.0F)`: the view direction from the angles, in floats with the table sines.
+fn vanilla_look(yaw: f32, pitch: f32) -> (f64, f64, f64) {
+    use mc_core::math_helper::{cos, sin};
+    const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
+    let a = cos(-yaw * DEG_TO_RAD - std::f32::consts::PI);
+    let b = sin(-yaw * DEG_TO_RAD - std::f32::consts::PI);
+    let c = -cos(-pitch * DEG_TO_RAD);
+    let d = sin(-pitch * DEG_TO_RAD);
+    ((b * c) as f64, d as f64, (a * c) as f64)
+}
+
 fn reach(creative: bool) -> f64 {
     if creative {
         5.0
@@ -261,6 +272,8 @@ pub struct Game {
     render_counts: crate::debug_info::RenderCounts,
     /// `Minecraft.useKeyCooldown`: holding the right button uses again every fourth tick.
     use_key_cooldown: i32,
+    /// The game is on a server's world (an integrated one too): the pick is the world's ray trace.
+    server_world: bool,
     /// `ItemInHandRenderer`: the stack shown in the hand and the equip animation.
     hand: crate::map_render::HandState,
     /// The camera's angles at the start of the tick (`prevYaw`, `prevPitch`) and `InputClientPlayerEntity.easedYaw / easedPitch` with
@@ -505,6 +518,7 @@ impl Game {
             sign_sessions: Vec::new(),
             render_counts: Default::default(),
             use_key_cooldown: 0,
+            server_world: false,
             hand: Default::default(),
             last_yaw: 0.0,
             last_pitch: 0.0,
@@ -1387,6 +1401,13 @@ impl Game {
                         hashes.0.insert(key, mesh_hash(mesh.as_ref()));
                     }
                     self.renderer.replace(key, mesh.as_ref());
+                    // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
+                    // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
+                    if self.remote.is_some() {
+                        if let Some(w) = self.world.as_mut() {
+                            w.render_section_bounds(key.0 * 16, key.1 * 16, key.2 * 16);
+                        }
+                    }
                 }
                 // `RenderChunk.compile` asks the world for the block entity of every block that has one: a client that never got one
                 // (the server sends only some of them) makes it there, so a table, chest, skull or beacon of a server's world is drawn
@@ -1511,24 +1532,39 @@ impl Game {
         }
     }
 
+    /// `GameRenderer.pick` -> `LivingEntity.rayTrace` -> `World.rayTrace`: every block the ray passes updates its shape (`Block.rayTrace` starts with
+    /// `updateShape`), and a stair, a fence or a slab keeps what the last trace left in its bounds - `getCollisionShape` reads them, so the next
+    /// `canPlace` of that block against the player's box tests them (P7-2: a stair next to the feet was refused on a full cube where the original
+    /// had the corner the crosshair's ray left). The client's own world runs the vanilla trace for that effect, from the eye `o` along the
+    /// view; the hit the game uses is found by [`Game::raycast`]. Vanilla picks at the start of every tick and in every frame (`renderWorld`).
+    fn pick_trace(&mut self, o: (f64, f64, f64)) {
+        let _ = self.pick_ray(o);
+    }
+
+    /// `EntityRenderer.getMouseOver`'s block part: `renderViewEntity.rayTrace(reach, tickDelta)` = `World.rayTrace(eye, eye + look * reach)` with
+    /// `getLook(1.0F)`'s float table sines. `None` when the trace panicked (a block's ray shape is not ported: the caller falls back to its own walk).
+    fn pick_ray(&mut self, o: (f64, f64, f64)) -> Option<Option<mc_core::world::RayHit>> {
+        let reach = reach(self.player.borrow().creative);
+        let d = vanilla_look(self.yaw, self.pitch);
+        let w = self.world.as_mut()?;
+        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
+        match catch_unwind(AssertUnwindSafe(|| w.ray_trace(o, end))) {
+            Ok(hit) => Some(hit),
+            Err(_) => {
+                crate::flight::event("warn", format_args!("the pick's ray trace through the world panicked (a block's ray shape is not ported)"));
+                None
+            }
+        }
+    }
+
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
         let reach = reach(self.player.borrow().creative);
-        // `GameRenderer.pick` -> `LivingEntity.rayTrace` -> `World.rayTrace`: every block the ray passes updates its shape (`Block.rayTrace` starts with
-        // `updateShape`), and a stair, a fence or a slab keeps what the last trace left in its bounds - `getCollisionShape` reads them, so the next
-        // `canPlace` of that block against the player's box tests them (P7-2: a stair next to the feet was refused on a full cube where the original
-        // had the corner the crosshair's ray left). The client's own world runs the vanilla trace for that effect; the hit below is the one the
-        // game uses.
-        {
-            let o = self.pos;
-            let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
-            let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
-            if let Some(w) = self.world.as_mut() {
-                // (a block whose ray shape is not ported panics in the trace: the effect is then skipped, not the tick)
-                let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
-                if catch_unwind(AssertUnwindSafe(|| w.ray_trace(o, end))).is_err() {
-                    crate::flight::event("warn", format_args!("the pick's ray trace through the world panicked (a block's ray shape is not ported)"));
-                }
+        // a server game's world has the vanilla trace: its hit is the pick (shapes with their arms, a ray that starts inside a block, the stairs' missing
+        // steps, the float cursor `(float)hit.x - x`); the walk below is for the viewed scenes and for a block whose ray shape is not ported
+        if self.server_world {
+            if let Some(hit) = self.pick_ray(self.pos) {
+                return hit.map(|h| Hit { x: h.x, y: h.y, z: h.z, face: h.face as usize, fx: h.point.0 as f32 - h.x as f32, fy: h.point.1 as f32 - h.y as f32, fz: h.point.2 as f32 - h.z as f32 });
             }
         }
         let has_sky = self.world.as_ref().map_or(self.sky.dimension != -1 && self.sky.dimension != 1, |w| w.has_sky_light);
@@ -1715,7 +1751,7 @@ impl Game {
         matches!(
             block::by_id(id).map(|b| b.class),
             Some(
-                "NoteBlock" | "RepeaterBlock" | "ComparatorBlock" | "CakeBlock" | "FlowerPotBlock" | "CauldronBlock" | "JukeboxBlock" | "DragonEggBlock" | "DoorBlock"
+                "FenceBlock" | "NoteBlock" | "RepeaterBlock" | "ComparatorBlock" | "CakeBlock" | "FlowerPotBlock" | "CauldronBlock" | "JukeboxBlock" | "DragonEggBlock" | "DoorBlock"
                     | "TrapdoorBlock" | "FenceGateBlock" | "LeverBlock" | "StoneButtonBlock" | "WoodenButtonBlock" | "CommandBlock"
             )
         )
@@ -1921,6 +1957,12 @@ impl Game {
         crate::frame_log::lap("l_cull");
         self.count_render(cam, &frustum);
         crate::frame_log::lap("l_count");
+        // `renderWorld`: `pick(tickDelta)` ran first (its ray trace leaves the shapes of the blocks it crossed in their shared bounds) and then
+        // `compileChunks`, whose section builds leave theirs; both before the frame's drawing, so what the next tick's click tests is what the
+        // last frame left
+        if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
+            self.pick_trace(cam);
+        }
         self.update_chunks(ctx.options.fps_limit, cam, &frustum);
         crate::frame_log::lap("l_update");
         if cam.1 < 128.0 {

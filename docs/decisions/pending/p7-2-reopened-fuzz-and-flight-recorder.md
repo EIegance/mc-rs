@@ -32,7 +32,7 @@ left the client world's `block_bounds` as the collisions made them (a full cube)
 crosshair ray had crossed a stair, placed it. The client now also runs the ported `World::ray_trace` on its world for that effect (a panic in it is
 caught and noted). The `pillar_*`, `edge_*`, `around`, `selfplace`, `hole`, `sneak_edge` cases and the 12 + 24 fuzz runs stay identical.
 
-**Left (a real divergence, not fixed).** Fences, slabs and stairs: the original's placement test reads bounds that its RENDERER leaves too (a chunk
+**Left (a real divergence, not fixed) - RESOLVED, see p7-2-block-bounds-shared-and-exact-cursor.md: seed 34 was the integrated server's exact cursor, not the renderer.** Fences, slabs and stairs: the original's placement test reads bounds that its RENDERER leaves too (a chunk
 rebuild after a placement renders every such block in the section and ends on e.g. a stair's lower half), in a frame timing that decides whether it
 happens between the last collision pass and the click. The port's mesher does not touch `block_bounds`, so it refuses (full cube) where the original
 places at the hitbox edge: seed 34 (stairs, dedicated server) differs from tick 60 on, deterministically in both harnesses and at 0 / 80 ms. In an

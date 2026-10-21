@@ -34,6 +34,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Shared {
     /// The packets the client sent (`LocalConnection.readQueue` of the server's end), as byte chunks.
     to_server: Mutex<VecDeque<Vec<u8>>>,
+    /// The `Block` objects' bounds, which the client's world and the server's worlds share (one JVM): both ends are given this handle.
+    block_bounds: mc_core::world::BlockBounds,
+    /// The cursors of the use packets the client sent, as the packet objects held them (`LocalConnection` passes the object, not the bytes
+    /// the wire would round), in the order of the packets in `to_server`.
+    exact_use: Mutex<VecDeque<[f32; 3]>>,
     /// What the server sent, in order.
     to_client: Mutex<VecDeque<Vec<u8>>>,
     /// `IntegratedConnectionListener.setConnection(connection, name)`: a login waiting for the next tick's connection phase.
@@ -88,6 +93,20 @@ impl MemoryPipe {
         if !bytes.is_empty() {
             lock(&self.0.to_server).push_back(bytes);
         }
+    }
+
+    /// Client: the exact cursor of a use packet just sent (see [`mc_net::Packet::exact_cursor`]).
+    pub fn push_exact_use(&self, c: [f32; 3]) {
+        lock(&self.0.exact_use).push_back(c);
+    }
+
+    /// The bounds of the shared block objects (see [`mc_core::world::BlockBounds`]): the client's world and the server's worlds hold this one.
+    pub fn block_bounds(&self) -> mc_core::world::BlockBounds {
+        // (`MC_SEPARATE_BLOCK_BOUNDS=1`: every world its own, as before P7-2's shared set - to tell a shared leftover's race from another cause)
+        if std::env::var_os("MC_SEPARATE_BLOCK_BOUNDS").is_some() {
+            return mc_core::world::BlockBounds::default();
+        }
+        self.0.block_bounds.clone()
     }
 
     /// Client: the next chunk the server sent.
@@ -191,6 +210,10 @@ impl MemoryPipe {
 
     fn take_login(&self) -> Option<String> {
         lock(&self.0.login).take()
+    }
+
+    fn take_exact_use(&self) -> Vec<[f32; 3]> {
+        lock(&self.0.exact_use).drain(..).collect()
     }
 
     fn take_client_bytes(&self) -> Vec<Vec<u8>> {
@@ -392,6 +415,7 @@ impl Link {
         let net = server.net();
         let tick = net.ticks;
         let Some(idx) = net.players.iter().position(|p| p.conn == conn) else { return };
+        net.players[idx].exact_use.extend(self.pipe.take_exact_use());
         for raw in packets {
             let id = raw[0];
             // `LocalConnection.accept`: the handler's `readQueue`, drained by its `tick()`. (Ids 0, 4, 6, 35, 200 are handled at
@@ -564,6 +588,11 @@ impl IntegratedServer {
     /// Wraps an open [`Host`] (the tests build theirs). Network mode is on: packets go to the outboxes the pipe flushes.
     pub fn from_host(mut host: Host, pipe: MemoryPipe, owner: &str) -> IntegratedServer {
         let motd = format!("{owner} - {}", host.level.level_name);
+        // (one JVM: the server's worlds and the client's share the block objects, and so what a ray trace or a collision left in their bounds)
+        host.server.world.share_block_bounds(pipe.block_bounds());
+        for o in host.server.net().others.iter_mut() {
+            o.world.share_block_bounds(pipe.block_bounds());
+        }
         let net = host.server.net();
         net.net_mode = true;
         net.track_connection_losses = true;

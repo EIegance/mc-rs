@@ -8,6 +8,11 @@
 //! client's prediction of `useOn` (the server's block change arrives instead), scoreboards and teams, chat links.
 
 use super::*;
+
+thread_local! {
+    /// `MC_TRACE_P86_BOUNDS`: the block bounds at the start of this tick.
+    static P86_PRE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
 use crate::net_client::interaction::Interaction;
 use crate::net_client::{Event, Failure, LoginInfo, Remote, WireAttribute, WireMods};
 use mc_core::chunk::Chunk;
@@ -279,6 +284,17 @@ pub(super) fn right_click_block(
     at: (i32, i32, i32, usize),
     cursor: (f32, f32, f32),
 ) -> RightClick {
+    // (MC_TRACE_P86_BOUNDS: the bounds of some stairs / slabs / fences when the click starts, as the original's `USE` line logs them)
+    let bounds0 = if std::env::var_os("MC_TRACE_P86_BOUNDS").is_some() {
+        [67, 44, 85, 53, 126]
+            .map(|id| {
+                let s = world.block_bounds.get(&id).unwrap_or_else(|| mc_core::block::by_id(id).expect("registered").shape);
+                format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
+            })
+            .join(";")
+    } else {
+        String::new()
+    };
     let own_box_text = own.as_deref().filter(|_| crate::flight::enabled()).map(|b| {
         let s = &b.base.shape;
         format!("{:.4},{:.4},{:.4}..{:.4},{:.4},{:.4}", s.min_x, s.min_y, s.min_z, s.max_x, s.max_y, s.max_z)
@@ -299,6 +315,9 @@ pub(super) fn right_click_block(
         let mut stack = s.clone();
         predicted = Some(world.client_item_use_on(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor, &others, &all, &hanging));
         used = Some(stack);
+    }
+    if std::env::var_os("MC_TRACE_P86_BOUNDS").is_some() {
+        eprintln!("[p86click] at={:?} cursor={:?} sent={sent} predicted={predicted:?} b={bounds0}", at, cursor);
     }
     // (the flight recorder: the click, what the client's own `useOn` made of it, and where the own box was)
     if crate::flight::enabled() {
@@ -579,6 +598,11 @@ impl Game {
             p.creative = info.game_mode == 1;
             p.selected = 0;
         }
+        // (an integrated server's world and this one are one JVM's: the block objects, and what the rays and the collisions left in them, are shared)
+        if let (Some(b), Some(w)) = (net.shared_block_bounds(), self.world.as_mut()) {
+            w.share_block_bounds(b);
+        }
+        self.server_world = true;
         self.remote = Some(Box::new(RemoteGame::new(net, info)));
         // (a new connection: the new server's view distance is not known yet)
         self.served_radius = 0;
@@ -821,6 +845,21 @@ impl Game {
         }
     }
 
+    /// `MC_TRACE_P86_BOUNDS=1` (P7-2): the bounds the shared block objects of some stairs, slabs and fences hold when a tick starts (the original logs the same
+    /// as `pre=` of its `SIM` line), kept for this tick's `[p86]` line.
+    pub fn p86_pre_tick(&mut self) {
+        if !super::trace_p86() || std::env::var_os("MC_TRACE_P86_BOUNDS").is_none() {
+            return;
+        }
+        let Some(w) = self.world.as_ref() else { return };
+        let one = |id: i32| {
+            let s = w.block_bounds.get(&id).unwrap_or_else(|| block::by_id(id).expect("registered").shape);
+            format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
+        };
+        let line = [67, 44, 85, 53, 126].map(one).join(";");
+        P86_PRE.with(|p| *p.borrow_mut() = line);
+    }
+
     /// `MC_TRACE_P86`: the line of this tick (see `trace_p86`): the body's feet and speed, the client world's blocks in its column
     /// (`y:id/metadata` for y 3..=30) and the held stack.
     pub(super) fn p86_trace_line(&self) {
@@ -850,8 +889,13 @@ impl Game {
                 }
             }
         }
+        let mut extra = String::new();
+        if std::env::var_os("MC_TRACE_P86_BOUNDS").is_some() {
+            let ct = self.target.map_or("none".to_string(), |t| format!("{}:{}:{}:{}:{:?}:{:?}:{:?}", t.x, t.y, t.z, t.face, t.fx, t.fy, t.fz));
+            extra = format!(" ct={ct} pre={}", P86_PRE.with(|p| p.borrow().clone()));
+        }
         eprintln!(
-            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={}",
+            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={}{extra}",
             b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch,
             self.hand.height, b.living.attack_animation_progress
         );
@@ -1069,6 +1113,14 @@ impl Game {
     pub fn pick_for_clicks(&mut self) {
         if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
             self.target = self.raycast();
+        }
+    }
+
+    /// The same `pick(1.0F)` of a tick whose buttons did not change: its ray trace still leaves the shapes of the blocks it crosses in their
+    /// shared bounds (the target itself is found at the end of the tick, as before).
+    pub fn pick_effect_at_tick_start(&mut self) {
+        if self.remote.is_some() && self.body.is_some() && !self.is_dead() {
+            self.pick_trace(self.pos);
         }
     }
 
@@ -1794,6 +1846,9 @@ impl Game {
                     let mut info = r.info.clone();
                     info.difficulty = difficulty;
                     self.world = Some(Box::new(client_world(&info)));
+                    if let (Some(b), Some(w)) = (r.net.shared_block_bounds(), self.world.as_mut()) {
+                        w.share_block_bounds(b);
+                    }
                     self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
                     // (the new world's renderers: nothing of the old dimension stays drawn)
                     self.renderer.clear_world();

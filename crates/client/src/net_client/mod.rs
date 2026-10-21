@@ -311,6 +311,11 @@ impl Remote {
         Self::start(Connection::memory(pipe), Phase::WaitLogin, "localhost", 0, username, settings)
     }
 
+    /// The block bounds this game's world shares with the integrated server's worlds, if there is one.
+    pub fn shared_block_bounds(&self) -> Option<mc_core::world::BlockBounds> {
+        self.conn.shared_block_bounds()
+    }
+
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
     pub fn new(mut conn: Connection, host: &str, port: i32, username: &str, settings: Settings) -> Remote {
         conn.send(&Handshake { version: 78, username: JString::from(username), address: JString::from(host), port });

@@ -358,6 +358,33 @@ pub struct ForeignThrower {
 /// A cart taking a blast's damage: its entity id, its body and the pushes the blasts inside gave it.
 pub type CartInFlight = (u64, crate::entity::EntityBase, Vec<(f64, f64, f64)>);
 
+/// The bounds the shared `Block` objects hold (`Block.minX .. maxZ`, written by `setShape` / `updateShape` and read by `getCollisionShape`): per block
+/// id, missing = the constructor's. A handle: the clones share the map, as every world of a JVM shares the block objects - an integrated game's
+/// client and server worlds are given one ([`World::share_block_bounds`]), so a client thread's ray trace and a server thread's collision query
+/// overwrite each other's leftovers as they do in vanilla. A world of its own gets a map of its own.
+#[derive(Clone, Default)]
+pub struct BlockBounds(std::sync::Arc<std::sync::Mutex<HashMap<i32, [f64; 6]>>>);
+
+impl BlockBounds {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<i32, [f64; 6]>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn get(&self, id: &i32) -> Option<[f64; 6]> {
+        self.map().get(id).copied()
+    }
+
+    pub fn insert(&self, id: i32, bounds: [f64; 6]) {
+        self.map().insert(id, bounds);
+    }
+}
+
+impl std::fmt::Debug for BlockBounds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BlockBounds({:?})", *self.map())
+    }
+}
+
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
     /// `ServerChunkCache.chunks`: the loaded chunks in the order they were added (`unloadAllChunks` walks it).
@@ -449,7 +476,7 @@ pub struct World {
     pub item_spawns: Vec<(i32, i32, i32)>,
     /// Block bounds that vanilla mutates on the shared block object while computing collisions (fences, slabs: their
     /// `setShape` / `updateShape` calls), read back by `getCollisionShape`; missing = the initial bounds.
-    pub block_bounds: HashMap<i32, [f64; 6]>,
+    pub block_bounds: BlockBounds,
     /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
     pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
     /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
@@ -880,7 +907,7 @@ impl World {
             item_serial: 0,
             tnt_serial: 0,
             item_spawns: Vec::new(),
-            block_bounds: HashMap::new(),
+            block_bounds: BlockBounds::default(),
             menu_snapshots: std::collections::VecDeque::new(),
             maps: std::collections::BTreeMap::new(),
             map_count: None,

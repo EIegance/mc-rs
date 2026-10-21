@@ -497,6 +497,16 @@ impl Packet for PlayerUse {
     fn dump(&self) -> String {
         dump_fields!(self; x, y, z, face, itemInHand, faceX, faceY, faceZ)
     }
+    fn exact_cursor(&self) -> Option<[f32; 3]> {
+        Some([self.faceX, self.faceY, self.faceZ])
+    }
+}
+
+impl PlayerUse {
+    /// The cursor as the wire gives it back: `read` of what `write` made (`(int)(f * 16.0F)` as a byte, `/ 16.0F`).
+    pub fn wire_cursor(c: [f32; 3]) -> [f32; 3] {
+        c.map(|f| (f * 16.0f32) as i32 as i8 as u8 as f32 / 16.0f32)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

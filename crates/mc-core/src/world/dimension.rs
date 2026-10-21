@@ -17,7 +17,7 @@ pub struct SharedStatics {
     item_serial: i64,
     tnt_serial: i64,
     container_randoms: HashMap<i32, JavaRandom>,
-    block_bounds: HashMap<i32, [f64; 6]>,
+    block_bounds: BlockBounds,
     item_random: Option<JavaRandom>,
     enchant_random: Option<JavaRandom>,
     dispense_flags: (bool, bool),
@@ -27,6 +27,12 @@ pub struct SharedStatics {
 }
 
 impl World {
+    /// Makes this world read and write the block bounds `b` holds (see [`BlockBounds`]): an integrated game's client and server worlds, which are
+    /// one JVM's and so share the `Block` objects.
+    pub fn share_block_bounds(&mut self, b: BlockBounds) {
+        self.block_bounds = b;
+    }
+
     /// The shared statics, as this world has them now.
     pub fn take_statics(&self) -> SharedStatics {
         SharedStatics {
@@ -81,6 +87,8 @@ impl World {
     /// (`NetherChunkGenerator`) and `World.random` (unseeded in vanilla: the oracle pins it, a live server seeds it).
     pub fn new_nether_of(overworld: &World, seed: i64, random_seed: i64) -> World {
         let mut w = World::new(false);
+        // (the block objects are one set: this world's collision queries leave the bounds the overworld's read)
+        w.block_bounds = overworld.block_bounds.clone();
         w.dimension = -1;
         w.generator_flat = overworld.generator_flat;
         w.yeets_water = true;
@@ -116,6 +124,7 @@ impl World {
     /// no sky) and `World.random` (unseeded in vanilla: the oracle pins it, a live server seeds it).
     pub fn new_end_of(overworld: &World, seed: i64, random_seed: i64) -> World {
         let mut w = World::new(false);
+        w.block_bounds = overworld.block_bounds.clone();
         w.dimension = 1;
         w.generator_flat = overworld.generator_flat;
         w.source = Some(Box::new(ChunkSource::new_end(seed)));

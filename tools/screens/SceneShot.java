@@ -122,6 +122,7 @@ public final class SceneShot extends Minecraft {
     private boolean simOn;
     /** simlive=1 (P18c): the timer's partial tick is not pinned once the live ticks run, and every frame logs the camera's eye height (LIVEFRAME). */
     private boolean simLiveLog;
+    private boolean simBoundsLog;
     private int simBase;
     private boolean simFrozen;
     private int simFreeze;
@@ -141,6 +142,7 @@ public final class SceneShot extends Minecraft {
         this.save = scene.getProperty("save", "scene");
         if (scene.getProperty("sim") != null) {
             simOn = true;
+            simBoundsLog = scene.getProperty("simbounds") != null;
             simLiveLog = scene.getProperty("simlive") != null && !scene.getProperty("simlive").trim().equals("0");
             simBase = Integer.parseInt(scene.getProperty("sim").trim());
             simFreeze = Integer.parseInt(scene.getProperty("simfreeze", "0").trim());
@@ -281,8 +283,19 @@ public final class SceneShot extends Minecraft {
         // never grab the user's mouse
     }
 
+    /** simbounds=1 (P7-2): the bounds the shared Block singletons of stairs / slab / fence hold when a tick starts (what the last frame and tick left). */
+    private String simPre = "";
+
+    private static String simBounds(int id) {
+        net.minecraft.block.Block b = net.minecraft.block.Block.BY_ID[id];
+        return id + "[" + b.getMinX() + "," + b.getMinY() + "," + b.getMinZ() + "," + b.getMaxX() + "," + b.getMaxY() + "," + b.getMaxZ() + "]";
+    }
+
     @Override
     public void tick() {
+        if (simBoundsLog) {
+            simPre = simBounds(67) + ";" + simBounds(44) + ";" + simBounds(85) + ";" + simBounds(53) + ";" + simBounds(126);
+        }
         if (!simFrozen) {
             super.tick();
         }
@@ -293,6 +306,9 @@ public final class SceneShot extends Minecraft {
         ticksInWorld++;
         if (ticksInWorld == 1) {
             resolveCamera();
+            if (simBoundsLog) {
+                installUseLog();
+            }
         }
         if (ticksInWorld > 20 && commandStep < commands.size() && ticksInWorld % 5 == 0) {
             this.player.sendChat(commands.get(commandStep++));
@@ -302,6 +318,45 @@ public final class SceneShot extends Minecraft {
             simStep();
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /** simbounds=1: the interaction manager is replaced by one that logs every block use (the click's target and the bounds the singletons hold at that moment). */
+    private void installUseLog() {
+        try {
+            net.minecraft.client.ClientPlayerInteractionManager old = this.interactionManager;
+            UseLog m = new UseLog(this, this.player.networkHandler);
+            for (Field f : net.minecraft.client.ClientPlayerInteractionManager.class.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isFinal(f.getModifiers()) || java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                f.setAccessible(true);
+                f.set(m, f.get(old));
+            }
+            this.interactionManager = m;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private class UseLog extends net.minecraft.client.ClientPlayerInteractionManager {
+        UseLog(net.minecraft.client.Minecraft mc, net.minecraft.client.network.handler.ClientNetworkHandler h) {
+            super(mc, h);
+        }
+
+        @Override
+        public boolean useBlock(net.minecraft.entity.living.player.PlayerEntity player, net.minecraft.world.World world, net.minecraft.item.ItemStack item,
+                                int x, int y, int z, int face, net.minecraft.util.math.Vec3d facePos) {
+            System.out.println("USE s=" + (ticksInWorld - simBase) + " at=" + x + ":" + y + ":" + z + ":" + face + " cursor=" + ((float)facePos.x - x) + "," + ((float)facePos.y - y) + ","
+                + ((float)facePos.z - z) + " b=" + simBounds(67) + ";" + simBounds(44) + ";" + simBounds(85) + ";" + simBounds(53) + ";" + simBounds(126));
+            int px = x + (face == 4 ? -1 : face == 5 ? 1 : 0), py = y + (face == 0 ? -1 : face == 1 ? 1 : 0), pz = z + (face == 2 ? -1 : face == 3 ? 1 : 0);
+            int before = world.getBlock(px, py, pz);
+            int size0 = item == null ? 0 : item.size;
+            boolean ret = super.useBlock(player, world, item, x, y, z, face, facePos);
+            System.out.println("USERET s=" + (ticksInWorld - simBase) + " ret=" + ret + " cell=" + px + ":" + py + ":" + pz + " before=" + before + " after=" + world.getBlock(px, py, pz)
+                + "/" + world.getBlockMetadata(px, py, pz) + " size " + size0 + "->" + (item == null ? 0 : item.size) + " box=" + player.shape.minX + "," + player.shape.minY + "," + player.shape.minZ
+                + ".." + player.shape.maxX + "," + player.shape.maxY + "," + player.shape.maxZ + " b=" + simBounds(67));
+            return ret;
         }
     }
 
@@ -327,7 +382,7 @@ public final class SceneShot extends Minecraft {
             System.out.println("SIM s=" + s + " x=" + pl.x + " y=" + pl.y + " z=" + pl.z + " lastX=" + pl.lastX + " lastY=" + pl.lastY + " lastZ=" + pl.lastZ
                 + " off=" + pl.eyeHeightSneakOffset + " limbAmt=" + pl.walkAnimationSpeed + " lastLimbAmt=" + pl.lastWalkAnimationSpeed
                 + " limbSwing=" + pl.walkAnimationProgress + " yaw=" + pl.yaw + " bodyYaw=" + pl.bodyYaw + " lastBodyYaw=" + pl.lastBodyYaw + " ticks=" + pl.ticks
-                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simColumn(pl));
+                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simColumn(pl) + simTarget());
         }
         if (s >= simFreeze && s >= 1 && !simFrozen) {
             simFrozen = true;
@@ -352,6 +407,17 @@ public final class SceneShot extends Minecraft {
         }
         java.util.Map.Entry<Integer, Boolean> ue = simUse.floorEntry(s + 1);
         this.options.useKey.pressed = ue != null && ue.getValue();
+    }
+
+    /** simbounds=1: the pick the tick's click used (the target at the end of the tick's start) and the bounds at the start of the tick. */
+    private String simTarget() {
+        if (!simBoundsLog) {
+            return "";
+        }
+        net.minecraft.world.HitResult h = this.crosshairTarget;
+        String t = h == null ? "none" : h.type == net.minecraft.world.HitResult.Type.BLOCK
+            ? h.x + ":" + h.y + ":" + h.z + ":" + h.face + ":" + (float)(h.facePos.x - h.x) + ":" + (float)(h.facePos.y - h.y) + ":" + (float)(h.facePos.z - h.z) : "entity";
+        return " ct=" + t + " pre=" + simPre;
     }
 
     /** P8-6: the client world's blocks in the player's column (y 3 up to 30, the non-air ones as y:id/meta) and the held stack. */
@@ -379,6 +445,20 @@ public final class SceneShot extends Minecraft {
         for (int[] c : simWatch) {
             b.append(c[0]).append(':').append(c[1]).append(':').append(c[2]).append('=').append(this.world.getBlock(c[0], c[1], c[2])).append('/')
                 .append(this.world.getBlockMetadata(c[0], c[1], c[2])).append(',');
+        }
+        if (simBoundsLog) {
+            // the integrated server's own blocks in the watched cells (its thread runs apart from this one; a read of the last state)
+            b.append(" swatch=");
+            try {
+                IntegratedServer srv = (IntegratedServer) Names.field(Minecraft.class, "server").get(this);
+                net.minecraft.server.world.ServerWorld sw0 = srv == null ? null : srv.worlds[0];
+                for (int[] c : simWatch) {
+                    b.append(c[0]).append(':').append(c[1]).append(':').append(c[2]).append('=').append(sw0 == null ? -1 : sw0.getBlock(c[0], c[1], c[2])).append('/')
+                        .append(sw0 == null ? -1 : sw0.getBlockMetadata(c[0], c[1], c[2])).append(',');
+                }
+            } catch (Exception e) {
+                b.append("err");
+            }
         }
         return b.toString();
     }
