@@ -22,7 +22,7 @@ fn body(text: &str) -> Vec<&str> {
 fn the_sample_file_sets_every_key_off_its_default() {
     let o = resolve(&sample_map(), &no_env, &mut Vec::new());
     assert_eq!(o.renderer, if cfg!(feature = "vulkan") { "vulkan" } else { "gl" });
-    assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix), (false, true, false, false));
+    assert_eq!((o.particle_culling, o.client_relight, o.gpu_culling, o.rod_fix, o.slab_shading_fix), (false, true, false, false, true));
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -193,13 +193,14 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     now.entity_path = DrawPath::Emulated;
     now.gpu_culling = !start.gpu_culling;
     now.client_relight = true;
+    now.slab_shading_fix = true;
     now.frame_limiter = LimiterKind::Vanilla;
     now.limiter_point = LimiterPoint::BeforeInput;
     now.mip.levels = 2;
     now.mip.anisotropic = 16;
     assert_eq!(
         restart_keys(&start, &now),
-        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic"]
+        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "slab_shading_fix", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic"]
     );
     // what applies at once asks for nothing
     let mut live = start.clone();

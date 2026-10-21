@@ -124,7 +124,7 @@ impl World {
         if bred && age < 0 && !eating {
             let b = e.shape.expanded(16.0, 16.0, 16.0);
             let mut best: Option<(f64, u64)> = None;
-            for id in self.entities_in_box(Some(e.id), &b) {
+            for id in self.entities_in_box_of(Some(e.id), &b, section_class::MOB) {
                 let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
                 if !o.living.horse.as_ref().is_some_and(|oh| oh.flag(16)) {
                     continue;

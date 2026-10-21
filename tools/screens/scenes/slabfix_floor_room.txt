@@ -1,0 +1,11 @@
+# VK-S (slab_shading_fix): the corner of a floor of bottom half slabs in a closed room (x 40..46, z 10..16, one torch); world 'slabs'
+world=slabs
+seed=1
+x=46.3
+y=6.1
+z=16.3
+yaw=135
+pitch=24
+time=6000
+weather=clear
+wait=60

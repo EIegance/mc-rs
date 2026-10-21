@@ -39,6 +39,7 @@ pub mod menu_net;
 pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
+pub mod tickstat;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]

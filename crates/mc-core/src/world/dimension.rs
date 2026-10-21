@@ -149,7 +149,8 @@ impl World {
         self.chunk_at(cx, cz);
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
-        self.section_add(e.base_mut(), cx, cz);
+        let class = section_class::of(&e);
+        self.section_add(e.base_mut(), class, cx, cz);
         let id = e.base().id;
         if self.log_changes {
             self.log_entity_added(e.base().network_id, "Player");
@@ -204,6 +205,7 @@ impl World {
     /// chunk section its position is in, if that chunk is loaded).
     pub fn tick_entity_unforced(&mut self, id: u64) {
         let mut e = self.entity_map.remove(&id).expect("the entity");
+        let class = section_class::of(&e);
         let b = e.base_mut();
         assert!(!(b.x.is_nan() || b.y.is_nan() || b.z.is_nan()), "an entity position became NaN");
         let (cx, cy, cz) = (floor_d(b.x / 16.0), floor_d(b.y / 16.0), floor_d(b.z / 16.0));
@@ -213,7 +215,7 @@ impl World {
                 self.section_remove(id, ox, oy, oz);
             }
             if self.is_chunk_loaded_at(cx, cz) {
-                self.section_add(b, cx, cz);
+                self.section_add(b, class, cx, cz);
             } else {
                 b.in_chunk = false;
             }

@@ -480,6 +480,8 @@ pub struct Settings {
     pub stats_per_world: bool,
     /// The Rust client's graphics options (client performance / Vulkan track): written to `rust-graphics.txt` for each Rust launch.
     pub graphics: GraphicsSettings,
+    /// The launcher's own look: false = the light content panel (the default), true = the dark one. Only the launcher reads it.
+    pub launcher_dark: bool,
 }
 
 /// The graphics options file the launcher writes into the Rust client's game folder, and passes as `--graphics`.
@@ -505,6 +507,9 @@ pub struct GraphicsSettings {
     /// `rod_fix` (VK-R, not vanilla): the fishing line leaves the rod's tip as drawn. Off with the GL renderer (exactly vanilla), on
     /// with the Vulkan one ([`rod_fix_default`]).
     pub rod_fix: bool,
+    /// `slab_shading_fix` (VK-S, not vanilla): a top slab or an upside-down stair also takes the light of its open lower half, so the walls
+    /// and ceilings beside it lose the black band vanilla draws. Off: the vanilla look.
+    pub slab_shading_fix: bool,
     /// `fps_limit` (VK-F): none = the game's own Performance option decides (the key is not written); `Some(0)` = unlimited; otherwise 10 to 260
     /// frames per second in steps of 10 ([`FPS_LIMIT_RANGE`]).
     pub fps_limit: Option<u32>,
@@ -791,11 +796,12 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 13] = [
+pub const GRAPHICS_KEYS: [&str; 14] = [
     "renderer",
     "particle_culling",
     "client_relight",
     "rod_fix",
+    "slab_shading_fix",
     "fps_limit",
     "frame_limiter",
     "limiter_point",
@@ -852,6 +858,7 @@ impl Default for GraphicsSettings {
             particle_culling: true,
             client_relight: false,
             rod_fix: rod_fix_default(GRAPHICS_RENDERERS[0]),
+            slab_shading_fix: false,
             fps_limit: None,
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
@@ -881,6 +888,7 @@ impl GraphicsSettings {
             ("particle_culling", if self.particle_culling { "on" } else { "off" }.to_string()),
             ("client_relight", if self.client_relight { "on" } else { "off" }.to_string()),
             ("rod_fix", if self.rod_fix { "on" } else { "off" }.to_string()),
+            ("slab_shading_fix", if self.slab_shading_fix { "on" } else { "off" }.to_string()),
         ];
         if let Some(limit) = self.fps_limit {
             v.push(("fps_limit", fps_limit_text(limit)));
@@ -936,6 +944,7 @@ impl GraphicsSettings {
         g.rod_fix = flag("rod_fix").unwrap_or_else(|| rod_fix_default(&g.renderer));
         g.particle_culling = flag("particle_culling").unwrap_or(g.particle_culling);
         g.client_relight = flag("client_relight").unwrap_or(g.client_relight);
+        g.slab_shading_fix = flag("slab_shading_fix").unwrap_or(g.slab_shading_fix);
         g.fps_limit = get("fps_limit").and_then(|v| match v.to_ascii_lowercase().as_str() {
             "unlimited" | "off" | "none" | "0" => Some(0),
             n => n.parse::<u32>().ok().map(|n| n.clamp(*FPS_LIMIT_RANGE.start(), *FPS_LIMIT_RANGE.end())),
@@ -1054,6 +1063,7 @@ impl Default for Settings {
             share_skin: true,
             stats_per_world: true,
             graphics: GraphicsSettings::default(),
+            launcher_dark: false,
         }
     }
 }
