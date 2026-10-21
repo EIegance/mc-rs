@@ -28,6 +28,7 @@ mod village_blocks;
 mod villagers;
 mod trade;
 mod tick;
+mod light_engine;
 mod relight_ext;
 mod siege;
 mod golems;
@@ -1472,9 +1473,6 @@ impl World {
         };
         self.chunk_list.push((cx, cz));
         self.chunks.insert((cx, cz), c);
-        if self.server_relight {
-            self.relight_suspect(cx, cz);
-        }
         // chunk.load(): adds its entities / block entities to the world (none when generated)
         // population's features are their own instances with notifyNeighbors = false, even when this chunk is
         // generated in the middle of a sapling's (notifying) tree
@@ -1550,7 +1548,8 @@ impl World {
         }
         self.insert_chunk(chunk);
         if self.server_relight {
-            self.relight_suspect(cx, cz);
+            // (the extension: its lit neighbours' border light is checked when it is lit)
+            self.loaded_mut(cx, cz).light_edge_check = true;
         }
         // AnvilChunkStorage.loadChunk: the saved entities are made (in list order) and put into the chunk's lists; then
         // WorldChunk.load() hands them to the world
@@ -1606,6 +1605,11 @@ impl World {
             self.entity_map.get_mut(&vid).expect("the loaded vehicle").base_mut().rider = Some(rid);
         }
         self.populate_neighbors(cx, cz);
+        if self.server_relight {
+            // the extension: a populated chunk from storage may complete its own and its +x / +z neighbours' readiness
+            self.light_queue_around(cx, cz);
+            self.light_flush();
+        }
     }
 
     /// `WorldChunk.populate(source, source, x, z)`: this chunk and its -x / -z / -x-z neighbours are populated once
@@ -1660,10 +1664,9 @@ impl World {
                 s.populating -= 1;
             }
             if self.server_relight {
-                // (the population writes at +8: the 2 x 2 chunks cx..cx+1, cz..cz+1)
-                for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    self.relight_suspect(cx + dx, cz + dz);
-                }
+                // the extension: the chunks this population may have made final are lit (at the end of the outermost one)
+                self.light_queue_around(cx, cz);
+                self.light_flush();
             }
         }
     }
@@ -2003,7 +2006,10 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn set_block_in_chunk(&mut self, cx: i32, cz: i32, lx: i32, y: i32, lz: i32, id: i32, metadata: i32) -> bool {
         let has_sky = self.has_sky_light;
+        let on = self.server_relight;
         let c = self.loaded_mut(cx, cz);
+        // (the extension `server-relight` owns this chunk's light)
+        let lit = on && c.light_lit;
         let col = (lz << 4 | lx) as usize;
         if y >= c.precipitation_height[col] - 1 {
             c.precipitation_height[col] = -999;
@@ -2023,7 +2029,12 @@ impl World {
             if id == 0 {
                 return false;
             }
-            c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
+            let mut s = Section::new((y >> 4) << 4, has_sky);
+            if lit && has_sky {
+                // (the extension: the new section holds the light the missing one had implicitly)
+                relight_ext::init_section_sky(&mut s, &c.height_map);
+            }
+            c.sections[(y >> 4) as usize] = Some(Box::new(s));
             created = y >= old_height;
         }
         let (wx, wz) = (cx.wrapping_mul(16).wrapping_add(lx), cz.wrapping_mul(16).wrapping_add(lz));
@@ -2070,9 +2081,22 @@ impl World {
             return false;
         }
         s.set_metadata(lx, y & 15, lz, metadata);
-        if created {
+        if created && lit {
+            // the extension: vanilla's heights, and the engine relights the columns whose height changed
+            let before = c.height_map.clone();
+            c.populate_heights_only();
+            let changed: Vec<(i32, i32, i32)> = (0..256)
+                .filter(|&i| c.height_map[i] != before[i])
+                .map(|i| (cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4), before[i]))
+                .collect();
+            if has_sky {
+                for (x, z, old) in changed {
+                    self.light_column_changed(x, z, old);
+                }
+            }
+        } else if created {
             c.populate_height_map(has_sky);
-            if self.server_relight {
+            if on {
                 self.light_mark_chunk(cx, cz);
             }
         } else {
@@ -2162,6 +2186,18 @@ impl World {
         }
         let wx = lx.wrapping_add(cx.wrapping_mul(16));
         let wz = lz.wrapping_add(cz.wrapping_mul(16));
+        if self.server_relight {
+            // the extension: vanilla's heights; the sky light of the column is the engine's (with the block's `checkLight`)
+            let c = self.loaded_mut(cx, cz);
+            c.height_map[col] = h;
+            if h < c.lowest_height {
+                c.lowest_height = h;
+            }
+            if has_sky && c.light_lit {
+                self.light_column_changed(wx, wz, old);
+            }
+            return;
+        }
         self.on_height_map_changed(wx, wz, h, old);
         let c = self.loaded_mut(cx, cz);
         c.height_map[col] = h;
@@ -2210,13 +2246,6 @@ impl World {
             self.chunk_update_sky_light(wx, wz - 1, lo, hi);
             self.chunk_update_sky_light(wx, wz + 1, lo, hi);
             self.chunk_update_sky_light(wx, wz, lo, hi);
-            if self.server_relight {
-                // the column's sky light was rewritten from `old` / `h` up and down to the first dark cell
-                self.light_mark_range(cx, cz, (h.min(old) - 16) >> 4, h.max(old) >> 4);
-                // vanilla's column rewrite plus its five `updateSkyLight` passes can leave a cell one level off (a leaf decayed in a
-                // loaded area: no bail-out, nothing else queues the chunks): the neighbourhood is suspect (SRL-4)
-                self.relight_suspect_cell(wx, wz);
-            }
         }
     }
 
@@ -2226,8 +2255,6 @@ impl World {
             for y in min_y..max_y {
                 self.update_light(LightType::Sky, x, y, z);
             }
-        } else if max_y > min_y && self.server_relight {
-            self.relight_suspect_cell(x, z);
         }
     }
 
@@ -2249,6 +2276,11 @@ impl World {
 
     /// `checkLight(x, y, z)`.
     pub fn check_light(&mut self, x: i32, y: i32, z: i32) {
+        if self.server_relight {
+            // the extension: the engine relights the cell and the column changes the height map recorded
+            self.light_block_changed(x, y, z);
+            return;
+        }
         if self.has_sky_light {
             self.update_light(LightType::Sky, x, y, z);
         }
@@ -2345,10 +2377,11 @@ impl World {
     /// (`x - ox + 32 | (y - oy + 32) << 6 | (z - oz + 32) << 12 | level << 18`), the `< 17` Manhattan cut-off and the
     /// queue-capacity checks exactly as in the original.
     pub fn update_light(&mut self, t: LightType, x: i32, y: i32, z: i32) {
+        if self.server_relight {
+            // (the extension's engine owns the light: `light_block_changed`)
+            return;
+        }
         if !self.is_area_loaded(x, y, z, 17) {
-            if self.server_relight {
-                self.relight_suspect_cell(x, z);
-            }
             return;
         }
         let mut head = 0usize;
@@ -2383,14 +2416,8 @@ impl World {
                                 if nl == level - op && tail < self.queue.len() {
                                     self.queue[tail] = (nx - x + 32) | (ny - y + 32) << 6 | (nz - z + 32) << 12 | (level - op) << 18;
                                     tail += 1;
-                                } else if nl == level - op && self.server_relight {
-                                    // (the queue is full: the light beyond is left as it was)
-                                    self.relight_suspect_cell(x, z);
                                 }
                             }
-                        } else if self.server_relight {
-                            // (the Manhattan cut-off: the light beyond it is left as it was)
-                            self.relight_suspect_cell(x, z);
                         }
                     }
                 }
@@ -2436,9 +2463,6 @@ impl World {
                             self.queue[tail] = enc(ex, ey, ez + 1);
                             tail += 1;
                         }
-                    } else if self.server_relight {
-                        // (the cut-off or the full queue: what is beyond is not raised)
-                        self.relight_suspect_cell(x, z);
                     }
                 }
             }
