@@ -31,6 +31,9 @@ fn settle(w: &mut World) {
     }
 }
 
+/// A chunk's position, blocks, metadata and section layout.
+type Snap = (i32, i32, Vec<i32>, Vec<i32>, [bool; 16]);
+
 fn loaded(w: &World, cx: i32, cz: i32) -> bool {
     w.chunk(cx, cz).is_some()
 }
@@ -204,7 +207,7 @@ fn the_corrector_changes_only_light() {
     let snapshot = |w: &World| {
         let mut keys: Vec<(i32, i32)> = w.chunk_map().keys().copied().collect();
         keys.sort_unstable();
-        let mut out: Vec<(i32, i32, Vec<i32>, Vec<i32>, [bool; 16])> = Vec::new();
+        let mut out: Vec<Snap> = Vec::new();
         for (cx, cz) in keys {
             let c = w.chunk(cx, cz).unwrap();
             let mut blocks = Vec::new();
@@ -309,5 +312,5 @@ fn a_clean_scan_and_a_reseed_cost_little() {
     let reseed_ms = t.elapsed().as_secs_f64() * 1000.0 / 9.0;
     assert_eq!(total_wrong(&w, 2).0, 0, "a re-seed of right light changes nothing");
     assert!(scan_ms < 25.0 && reseed_ms < 250.0, "scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms");
-    assert!(scan_ms < 0.0, "TIMING scan {scan_ms:.3} ms, reseed {reseed_ms:.3} ms");
+    eprintln!("scan {scan_ms:.3} ms per clean chunk, re-seed {reseed_ms:.3} ms (release, aws: 0.54 / 0.92)");
 }
