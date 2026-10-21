@@ -22,7 +22,7 @@ the old client sandbox stays behind `--sandbox` until slice 1.7 deletes it.
   monster-spawn-max-light + /setworldspawn (PT3), multi-client readiness + crash/kick fixes (PT1), chaos soak (3 more panics fixed),
   async region IO (autosave hitch 1.2-2.75 s -> 0.6-1.2 s), fog follows the render distance only (vanilla rule), launcher redesign
   (classic-site theme, Extensions page), SP4 + SP5 (+6 % each, busy), VK-S slab shading option, Vulkan native GUI/sky/items (N2/N3/N5).
-  Builds v0.6.6 (fog fix) in U:\mcwtogfix\dist; main 6cc7ef47 has more (autosave + panic fixes). GCP gone: AWS x86 (--vm aws) + Oracle.
+  Builds v0.6.6 (fog fix) in U:/mcwt/fogfix/dist; main 6cc7ef47 has more (autosave + panic fixes). GCP gone: AWS x86 (--vm aws) + Oracle.
 - PC screens owed (user was playing; lands ran --no-screens): VK-S, N2/N5, N3. FPS A/B for N2/N3 on a quiet PC still to do.
 - Usage (new week 2026-10-21): HARD CAP 11 % per 5-hour window; no new agents until the user allows.
 - Next: QUEUE (AUTOSAVE landed, SPWN2, STRUCTDAT, VKDIFF, entities/N4 Opus slice paused in worktree agent-a25f7f3ad0741265c).
