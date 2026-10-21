@@ -255,6 +255,68 @@ impl Inner {
     }
 
     /// [`Inner::entity_draw`], timed when the profile is on.
+    /// One queued op of a native matrix region (`emu_thread`): what the GL thread's `PartMatrices` and the emulator's calls would have done
+    /// with it, in the same order - `entity_region_begin` / `_end`, the stack's ops inside a taken region, the GL matrix commands (`call_mv`)
+    /// outside one, `entity_draw` / `entity_draw_at`.
+    pub fn region_op(&mut self, op: mstack::RegionOp) {
+        use mstack::RegionOp as Op;
+        let active = self.regions.m.is_active();
+        match op {
+            Op::Begin => {
+                let r = &mut *self.regions;
+                if active {
+                    r.m.nest();
+                    r.taken.push(true);
+                } else if self.comp.is_none() && self.st.matrix_mode == g::MODELVIEW {
+                    r.m.enter(*self.st.modelview.top());
+                    r.taken.push(true);
+                } else {
+                    r.taken.push(false);
+                }
+            }
+            Op::End => {
+                if self.regions.taken.pop() == Some(true) {
+                    if let Some(m) = self.regions.m.leave() {
+                        *self.st.modelview.top_mut() = m;
+                    }
+                }
+            }
+            Op::Draw(mesh) => {
+                if active {
+                    let at = *self.regions.m.top();
+                    self.timed_entity_draw(mesh, Some(&at));
+                } else {
+                    self.timed_entity_draw(mesh, None);
+                }
+            }
+            _ if active => {
+                let m = &mut self.regions.m;
+                match op {
+                    Op::Push => m.push(),
+                    Op::Pop => m.pop(),
+                    Op::Translate(x, y, z) => m.translate(x, y, z),
+                    Op::Rotate(a, x, y, z) => m.rotate(a, x, y, z),
+                    Op::Scale(x, y, z) => m.scale(x, y, z),
+                    Op::Begin | Op::End | Op::Draw(_) => unreachable!(),
+                }
+            }
+            _ => {
+                // (`Emu::call_mv`: a state change unless the matrix is the modelview)
+                if self.st.matrix_mode != g::MODELVIEW {
+                    self.epoch += 1;
+                }
+                match op {
+                    Op::Push => self.c_push_matrix(),
+                    Op::Pop => self.c_pop_matrix(),
+                    Op::Translate(x, y, z) => self.c_translate(x, y, z),
+                    Op::Rotate(a, x, y, z) => self.c_rotate(a, x, y, z),
+                    Op::Scale(x, y, z) => self.c_scale(x, y, z),
+                    Op::Begin | Op::End | Op::Draw(_) => unreachable!(),
+                }
+            }
+        }
+    }
+
     fn timed_entity_draw(&mut self, mesh: u32, at: Option<&Mat4>) {
         let t0 = self.prof.enabled.then(Instant::now);
         self.entity_draw(mesh, at);
@@ -477,12 +539,18 @@ impl Emu {
 
     /// Draws a registered mesh under the current GL state. `tag` is the profile tag of the subsystem drawing (`render_gl::emu_tag`).
     pub fn entity_draw(&self, mesh: u32, tag: usize) {
-        self.run_pure(|| tag, |i| i.timed_entity_draw(mesh, None));
+        self.post_pure(|| tag, move |i| i.timed_entity_draw(mesh, None));
+    }
+
+    /// An op of a native matrix region of a threaded emulator (`emu_thread`), queued: see [`Inner::region_op`].
+    pub fn region(&self, op: mstack::RegionOp, tag: usize) {
+        self.post_pure(|| tag, move |i| i.region_op(op));
     }
 
     /// [`Emu::entity_draw`] under the modelview `at` (a part of a native matrix region: the emulator's own modelview is not the part's).
     pub fn entity_draw_at(&self, mesh: u32, tag: usize, at: &Mat4) {
-        self.run_pure(|| tag, |i| i.timed_entity_draw(mesh, Some(at)));
+        let at = *at;
+        self.post_pure(|| tag, move |i| i.timed_entity_draw(mesh, Some(&at)));
     }
 
     /// Opens a native matrix region: the modelview matrix as the emulator holds it now (the top of the modelview stack), or `None` when the

@@ -36,6 +36,7 @@ pub mod rec;
 pub mod ring;
 pub mod state;
 pub mod texture;
+pub mod thread;
 
 mod calls;
 #[cfg(feature = "gl-stub")]
@@ -162,6 +163,8 @@ pub struct Inner {
     pub ent: crate::entities::EntityState,
     /// Merged draws (N2 / N5).
     pub merge: merge::MergeState,
+    /// The native matrix regions of a threaded emulator (`emu_thread`): the worker keeps the part matrices the GL thread keeps otherwise.
+    pub regions: Box<crate::entities::mstack::WorkerRegions>,
 }
 
 impl Inner {
@@ -184,6 +187,7 @@ impl Inner {
             epoch: 0,
             ent: crate::entities::EntityState::new(),
             merge: merge::MergeState::default(),
+            regions: Box::default(),
         }
     }
 
@@ -297,7 +301,11 @@ pub struct NativeFrame<'a> {
 
 /// The GL emulator: a `GlApi` (feature `gl-stub`) and the `FrameClient` of the renderer.
 pub struct Emu {
-    inner: Mutex<Inner>,
+    /// `Some` with `emu_thread`: the commands are queued and a worker runs them (`thread`).
+    thread: Option<thread::Threaded>,
+    inner: Arc<Mutex<Inner>>,
+    /// The profile is on (fixed when the emulator is made): a queued command carries its subsystem tag.
+    profiling: bool,
 }
 
 /// The emulator `register` made, for [`native_pass`].
@@ -314,6 +322,7 @@ pub fn active() -> Option<Arc<Emu>> {
 }
 
 /// [`Emu::native_pass`] on the registered emulator; None when there is none, or no frame is in progress.
+#[track_caller]
 pub fn native_pass<R>(f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
     let emu = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     emu.native_pass(f)
@@ -336,6 +345,8 @@ pub struct EmuOptions {
     pub merge_draws: bool,
     /// Merge consecutive draws of a display list when it is compiled (`sky_path=native`, N5; `MC_EMU_MERGE_LISTS=0|1` wins).
     pub merge_lists: bool,
+    /// Run the emulator's work on a worker thread (`emu_thread`; `MC_EMU_THREAD=0|1` wins): see `thread`.
+    pub thread: bool,
 }
 
 /// `0` / `1` of an environment variable (anything else: not set).
@@ -355,6 +366,14 @@ pub fn set_merge_request(draws: bool, lists: bool) {
     MERGE_REQUEST.store(1 | u8::from(draws) << 1 | u8::from(lists) << 2, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// What the client chose for `emu_thread`: 0 not set, 1 off, 2 on.
+static THREAD_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets whether the next emulator runs its work on a worker thread (the client's `emu_thread`; `MC_EMU_THREAD` wins).
+pub fn set_thread_request(on: bool) {
+    THREAD_REQUEST.store(1 + u8::from(on), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// (draws, lists): the request of [`set_merge_request`], else off.
 fn merge_request() -> (bool, bool) {
     let v = MERGE_REQUEST.load(std::sync::atomic::Ordering::Relaxed);
@@ -370,6 +389,7 @@ impl EmuOptions {
             entity_indirect: std::env::var("MC_EMU_ENTITY_INDIRECT").is_ok_and(|v| v.trim() == "1"),
             merge_draws: env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(merge_request().0),
             merge_lists: env_flag("MC_EMU_MERGE_LISTS").unwrap_or(merge_request().1),
+            thread: env_flag("MC_EMU_THREAD").unwrap_or(THREAD_REQUEST.load(std::sync::atomic::Ordering::Relaxed) == 2),
         }
     }
 }
@@ -403,23 +423,56 @@ impl Emu {
         if options.merge_draws || options.merge_lists {
             eprintln!("[render-vk] merged draws: {}, merged list draws: {}", if options.merge_draws { "on" } else { "off" }, if options.merge_lists { "on" } else { "off" });
         }
-        Ok(Emu { inner: Mutex::new(inner) })
+        let inner = Arc::new(Mutex::new(inner));
+        let thread = options.thread.then(|| thread::Threaded::start(Arc::clone(&inner)));
+        if options.thread {
+            eprintln!("[render-vk] emu_thread: the emulator's work runs on a worker thread");
+        }
+        Ok(Emu { thread, inner, profiling: options.profile_every.is_some() })
     }
 
     /// The profile report of the window so far (tests and debugging).
     pub fn profile_report(&self) -> String {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.lock();
         g.prof.report(&g.counts())
     }
 
     /// An emulator with no device (tests of the state machine): draws are dropped, texture names are handed out.
     pub fn detached() -> Emu {
-        Emu { inner: Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))) }
+        Emu::detached_with(false)
     }
 
-    /// Runs `f` on the state. `tag` gives the subsystem tag of the call (only asked for when the profile is on).
+    /// [`Emu::detached`], threaded or not (tests of the queue).
+    pub fn detached_with(threaded: bool) -> Emu {
+        let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
+        let thread = threaded.then(|| thread::Threaded::start(Arc::clone(&inner)));
+        Emu { thread, inner, profiling: false }
+    }
+
+    /// Whether the commands are queued for a worker (`emu_thread`).
+    pub fn threaded(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    /// The worker's figures since the last call (`None` when not threaded): the frame log's `#emu_*` columns.
+    pub fn take_thread_stats(&self) -> Option<thread::ThreadStats> {
+        self.thread.as_ref().map(thread::Threaded::take_stats)
+    }
+
+    /// The state under the lock, after every queued command has run (a sync point when threaded).
+    #[track_caller]
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        if let Some(t) = &self.thread {
+            t.drain(std::panic::Location::caller());
+        }
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `f` on the state and gives its result (a sync point when threaded). `tag` gives the subsystem tag of the call (only asked for when
+    /// the profile is on).
+    #[track_caller]
     pub fn run<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         // (a command that may change what a draw looks like ends the native entity batch's claim on "the same state")
         g.epoch += 1;
         Self::run_locked(&mut g, tag, f)
@@ -427,9 +480,42 @@ impl Emu {
 
     /// [`Emu::run`] for a command that changes nothing a native entity batch depends on: the current colour, normal and texture coordinates,
     /// a vertex, the modelview matrix (its stack and its transforms), the queries. The batch goes on across it.
+    #[track_caller]
     pub fn run_pure<R>(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         Self::run_locked(&mut g, tag, f)
+    }
+
+    /// [`Emu::run`] of a command with no result: queued for the worker when threaded, run now otherwise.
+    #[inline]
+    pub fn post(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post_with(tag, &[], move |i, _| {
+            i.epoch += 1;
+            f(i)
+        });
+    }
+
+    /// [`Emu::run_pure`] of a command with no result: queued for the worker when threaded, run now otherwise.
+    #[inline]
+    pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.post_with(tag, &[], move |i, _| f(i));
+    }
+
+    /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
+    #[inline]
+    pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        if let Some(t) = &self.thread {
+            let tag = if self.profiling { tag() } else { 0 };
+            // (on a thread that is not the queue's the command runs there, after what was handed over)
+            if t.is_owner() {
+                t.push(payload, move |i, p| Self::run_locked(i, || tag, |i| f(i, p)));
+                return;
+            }
+            let mut g = self.lock();
+            return Self::run_locked(&mut g, || tag, |i| f(i, payload));
+        }
+        let mut g = self.lock();
+        Self::run_locked(&mut g, tag, |i| f(i, payload))
     }
 
     fn run_locked<R>(g: &mut Inner, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) -> R) -> R {
@@ -450,8 +536,9 @@ impl Emu {
     /// Runs a native pass (VK7b) at this point of the GL stream: the rendering scope is open (begun with `LOAD` ops if an upload ended it) and
     /// `f` records into the frame's command buffers; afterwards the emulator forgets what it had bound, so its next draw sets every piece of
     /// state again. `f` must not make GL calls. None when no frame is in progress (a minimised window, the emulator is shut down).
+    #[track_caller]
     pub fn native_pass<R>(&self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         // (the entity parts drawn so far come first)
         g.flush_batches();
         let Inner { gpu, frame, prof, .. } = &mut *g;
@@ -481,26 +568,30 @@ impl Emu {
 
     /// Whether the modern tier is in use: the native entity batches take their textures from the bindless tables (N1c).
     pub fn bindless_active(&self) -> bool {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).gpu.as_ref().is_some_and(|g| g.bindless.is_some())
+        self.lock().gpu.as_ref().is_some_and(|g| g.bindless.is_some())
     }
 
     /// Whether the profile is on (the API layer reads the tag only then).
     pub fn profiling(&self) -> bool {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).prof.enabled
+        self.lock().prof.enabled
     }
 }
 
 impl FrameClient for Emu {
     fn begin_frame(&self, ctx: &FrameCtx) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).begin_frame(*ctx);
+        self.lock().begin_frame(*ctx);
     }
 
     fn end_frame(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).end_frame();
+        // (threaded: the worker has run the whole frame before the renderer submits it)
+        self.lock().end_frame();
     }
 
     fn shutdown(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).shutdown_now();
+        self.lock().shutdown_now();
+        if let Some(t) = &self.thread {
+            t.report();
+        }
     }
 }
 

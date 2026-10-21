@@ -6,12 +6,17 @@
 //! N1b: the model code's matrix calls around the parts (`entity_sink::mx`) are this module's inside a region: a native stack
 //! (`render_vk::entities::mstack`) that starts from the emulator's modelview and gives every part its own, so those calls never reach the
 //! emulator's dispatch. The functions here return whether the call was theirs; the caller makes the GL call when it was not.
+//!
+//! With `emu_thread` (the emulator's work on a worker thread) the stack is the worker's (`render_vk::entities::mstack::RegionOp`): a region
+//! is always opened here and its ops are queued in order, so the GL thread never waits for the emulator's modelview; the worker decides, as
+//! [`region_begin`] does here otherwise, whether the region is taken or its ops are the GL matrix commands they would have been.
 
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use render_vk::emu::Emu;
-use render_vk::entities::mstack::PartMatrices;
+use render_vk::entities::mstack::{PartMatrices, RegionOp};
 use render_vk::entities::MeshBuilder;
 
 use crate::entity_model::Part;
@@ -20,11 +25,35 @@ use crate::entity_sink::{part_quads, EntitySink};
 thread_local! {
     /// The render thread's native matrix stack: open while the model code is inside an `entity_sink::mx` region.
     static MATRICES: UnsafeCell<PartMatrices> = const { UnsafeCell::new(PartMatrices::new()) };
+    /// With `emu_thread`: the regions open on this thread (their stack is the worker's).
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The sink's emulator is threaded (`emu_thread`): the regions are queued.
+static THREADED: AtomicBool = AtomicBool::new(false);
+
+/// With `emu_thread` and a region open: queues `op` (true); false otherwise (the caller makes the GL call, queued as well).
+#[inline]
+fn queued(op: RegionOp) -> bool {
+    if !THREADED.load(Ordering::Relaxed) || DEPTH.with(Cell::get) == 0 {
+        return false;
+    }
+    if let Some(emu) = EMU.get() {
+        emu.region(op, render_gl::emu_tag::get() as usize);
+    }
+    true
 }
 
 /// The emulator the native sink draws through (set when the sink is made; unset with the GL renderer and with `entity_path=emulated`, where
 /// no region is ever opened).
 static EMU: OnceLock<Arc<Emu>> = OnceLock::new();
+
+/// The emulator when it is threaded (`emu_thread`), for the code that hands it work to finish in the stream's order (the flight recorder's GL
+/// state of an entity draw). Asked once: the emulator is made before the first frame.
+pub fn threaded_emu() -> Option<Arc<Emu>> {
+    static T: OnceLock<Option<Arc<Emu>>> = OnceLock::new();
+    T.get_or_init(|| render_vk::emu::active().filter(|e| e.threaded())).clone()
+}
 
 /// Runs `f` on this thread's stack.
 #[inline]
@@ -37,6 +66,12 @@ fn with<R>(f: impl FnOnce(&mut PartMatrices) -> R) -> R {
 /// Opens a matrix region (true: the caller must call [`region_end`]); false when the model code's matrix calls stay GL calls.
 #[inline]
 pub fn region_begin() -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        let Some(emu) = EMU.get() else { return false };
+        DEPTH.with(|d| d.set(d.get() + 1));
+        emu.region(RegionOp::Begin, render_gl::emu_tag::get() as usize);
+        return true;
+    }
     with(|m| {
         if m.is_active() {
             m.nest();
@@ -56,6 +91,13 @@ pub fn region_begin() -> bool {
 /// Closes the region [`region_begin`] opened; the outermost one writes the matrix back to the emulator when the region changed it.
 #[inline]
 pub fn region_end() {
+    if THREADED.load(Ordering::Relaxed) {
+        DEPTH.with(|d| d.set(d.get() - 1));
+        if let Some(emu) = EMU.get() {
+            emu.region(RegionOp::End, render_gl::emu_tag::get() as usize);
+        }
+        return;
+    }
     if let Some(m) = with(|m| m.leave()) {
         if let Some(emu) = EMU.get() {
             emu.entity_region_end(render_gl::emu_tag::get() as usize, &m);
@@ -66,6 +108,9 @@ pub fn region_end() {
 /// `glPushMatrix` of the model code: true when a region took it.
 #[inline]
 pub fn push() -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        return queued(RegionOp::Push);
+    }
     with(|m| m.is_active() && {
         m.push();
         true
@@ -75,6 +120,9 @@ pub fn push() -> bool {
 /// `glPopMatrix`: true when a region took it.
 #[inline]
 pub fn pop() -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        return queued(RegionOp::Pop);
+    }
     with(|m| m.is_active() && {
         m.pop();
         true
@@ -84,6 +132,9 @@ pub fn pop() -> bool {
 /// `glTranslatef`: true when a region took it.
 #[inline]
 pub fn translate(x: f32, y: f32, z: f32) -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        return queued(RegionOp::Translate(x, y, z));
+    }
     with(|m| m.is_active() && {
         m.translate(x, y, z);
         true
@@ -93,6 +144,9 @@ pub fn translate(x: f32, y: f32, z: f32) -> bool {
 /// `glRotatef`: true when a region took it.
 #[inline]
 pub fn rotate(angle: f32, x: f32, y: f32, z: f32) -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        return queued(RegionOp::Rotate(angle, x, y, z));
+    }
     with(|m| m.is_active() && {
         m.rotate(angle, x, y, z);
         true
@@ -102,6 +156,9 @@ pub fn rotate(angle: f32, x: f32, y: f32, z: f32) -> bool {
 /// `glScalef`: true when a region took it.
 #[inline]
 pub fn scale(x: f32, y: f32, z: f32) -> bool {
+    if THREADED.load(Ordering::Relaxed) {
+        return queued(RegionOp::Scale(x, y, z));
+    }
     with(|m| m.is_active() && {
         m.scale(x, y, z);
         true
@@ -112,6 +169,11 @@ pub fn scale(x: f32, y: f32, z: f32) -> bool {
 /// outside one (the item sink's draws, N3).
 pub fn draw_mesh(emu: &Emu, handle: u32) {
     let tag = render_gl::emu_tag::get() as usize;
+    if emu.threaded() {
+        // (the worker draws it under its region's top, or under the emulator's modelview outside a region)
+        emu.region(RegionOp::Draw(handle), tag);
+        return;
+    }
     with(|m| {
         if m.is_active() {
             emu.entity_draw_at(handle, tag, m.top());
@@ -128,7 +190,9 @@ pub struct NativeEntitySink {
 impl NativeEntitySink {
     pub fn new(emu: Arc<Emu>) -> NativeEntitySink {
         // (the first sink's emulator is the one the regions read; a second sink would be a second renderer)
-        let _ = EMU.set(Arc::clone(&emu));
+        if EMU.set(Arc::clone(&emu)).is_ok() {
+            THREADED.store(emu.threaded(), Ordering::Relaxed);
+        }
         NativeEntitySink { emu }
     }
 }

@@ -491,41 +491,59 @@ fn flight_entity_draw(e: &Entity, v: &View, level: i32, pos: (f64, f64, f64)) {
         Entity::PathMob(m) => m.living.body_yaw,
         _ => b.yaw,
     };
+    let head = format_args!(
+        "id={} net={} {} at {:.3},{:.3},{:.3} rel {dx:.2},{dy:.2},{dz:.2} yaw {:.1} bodyyaw {body_yaw:.1} light {level} (sky {sky} block {block}) lightmap ({u},{vv})",
+        b.id,
+        b.network_id,
+        FlightLabel(e),
+        pos.0,
+        pos.1,
+        pos.2,
+        b.yaw
+    );
+    // (`emu_thread`: the GL state is the worker's to read - a query here would wait for the whole frame so far - so the line is finished there,
+    // in the stream's order)
+    #[cfg(feature = "vulkan")]
+    if let Some(emu) = crate::vk_entity_sink::threaded_emu() {
+        let head = head.to_string();
+        emu.post_pure(|| 0, move |i| {
+            let on = |cap: u32| i.c_is_enabled(cap) != 0;
+            let caps = FLIGHT_CAPS.map(on);
+            let get = |pname: u32| i.c_get(pname).unwrap_or_default();
+            let mut color = [0.0f32; 4];
+            for (c, v) in color.iter_mut().zip(get(gl::CURRENT_COLOR)) {
+                *c = v as f32;
+            }
+            let int = |pname: u32| get(pname).first().map_or(0, |v| v.round() as i32);
+            flight_entity_line(order, format_args!("{head}"), caps, color, int(gl::ACTIVE_TEXTURE), int(gl::TEXTURE_BINDING_2D));
+        });
+        return;
+    }
     let (mut color, mut active, mut bound) = ([0.0f32; 4], 0i32, 0i32);
-    let on = |cap: u32| unsafe { gl::IsEnabled(cap) != 0 };
-    let (lighting, light0, light1, cmat, rescale, normalize, tex, blend, cull, alpha) =
-        (on(gl::LIGHTING), on(gl::LIGHT0), on(gl::LIGHT1), on(gl::COLOR_MATERIAL), on(RESCALE_NORMAL), on(GL_NORMALIZE), on(gl::TEXTURE_2D), on(gl::BLEND), on(gl::CULL_FACE), on(gl::ALPHA_TEST));
+    let caps = FLIGHT_CAPS.map(|cap| unsafe { gl::IsEnabled(cap) != 0 });
     unsafe {
         gl::GetFloatv(gl::CURRENT_COLOR, color.as_mut_ptr());
         gl::GetIntegerv(gl::ACTIVE_TEXTURE, &mut active);
         gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut bound);
     }
+    flight_entity_line(order, head, caps, color, active, bound);
+}
+
+/// The capabilities a flight recorder line of an entity draw gives (lighting, light 0, light 1, colour material, rescale normal, normalize,
+/// texture 2D, blend, cull face, alpha test).
+const FLIGHT_CAPS: [u32; 10] = [gl::LIGHTING, gl::LIGHT0, gl::LIGHT1, gl::COLOR_MATERIAL, RESCALE_NORMAL, GL_NORMALIZE, gl::TEXTURE_2D, gl::BLEND, gl::CULL_FACE, gl::ALPHA_TEST];
+
+/// Writes the flight recorder's line of an entity draw: `head` (the entity) and the GL state.
+fn flight_entity_line(order: u32, head: std::fmt::Arguments, caps: [bool; 10], color: [f32; 4], active: i32, bound: i32) {
+    let [lighting, light0, light1, cmat, rescale, normalize, tex, blend, cull, alpha] = caps.map(u8::from);
     crate::flight::entity_draw(
         order,
         format_args!(
-            "id={} net={} {} at {:.3},{:.3},{:.3} rel {dx:.2},{dy:.2},{dz:.2} yaw {:.1} bodyyaw {body_yaw:.1} light {level} (sky {sky} block {block}) lightmap ({u},{vv}) | gl lighting {} l0 {} l1 {} cmat {} rescale {} normalize {} tex2d {} blend {} cull {} alpha {} color {:.2},{:.2},{:.2},{:.2} unit {:#x} tex {bound}",
-            b.id,
-            b.network_id,
-            FlightLabel(e),
-            pos.0,
-            pos.1,
-            pos.2,
-            b.yaw,
-            lighting as u8,
-            light0 as u8,
-            light1 as u8,
-            cmat as u8,
-            rescale as u8,
-            normalize as u8,
-            tex as u8,
-            blend as u8,
-            cull as u8,
-            alpha as u8,
+            "{head} | gl lighting {lighting} l0 {light0} l1 {light1} cmat {cmat} rescale {rescale} normalize {normalize} tex2d {tex} blend {blend} cull {cull} alpha {alpha} color {:.2},{:.2},{:.2},{:.2} unit {active:#x} tex {bound}",
             color[0],
             color[1],
             color[2],
             color[3],
-            active
         ),
     );
 }

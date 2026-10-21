@@ -152,20 +152,30 @@ impl Emu {
     /// [`Inner::gui_glyph`] under the lock: one call instead of ten (charged to the caller's profile tag).
     pub fn gui_glyph(&self, page: u32, v: &[[f32; 5]; 4], tag: usize) {
         // (pure but for the texture: the epoch stays as it was when the page is the bound one)
-        self.run_pure(|| tag, |i| i.gui_glyph(page, v));
+        let v = *v;
+        self.post_pure(|| tag, move |i| i.gui_glyph(page, &v));
     }
 
     /// [`Inner::gui_quad`] under the lock: one call instead of ten.
     pub fn gui_quad(&self, v: &[[f32; 5]; 4], tag: usize) {
-        self.run_pure(|| tag, |i| i.gui_quad(v));
+        let v = *v;
+        self.post_pure(|| tag, move |i| i.gui_quad(&v));
     }
 
-    /// [`Inner::tess_draw`] under the lock: one call instead of about a dozen.
+    /// [`Inner::tess_draw`] under the lock: one call instead of about a dozen. Threaded (`emu_thread`) the `count` vertices are copied into
+    /// the queue.
     ///
     /// # Safety
     /// `data` must hold `count` vertices of 32 bytes.
     pub unsafe fn tess_draw(&self, mode: u32, data: &[u32], count: i32, f: TessFlags, tag: usize) {
-        // SAFETY: the caller's contract
-        self.run(|| tag, |i| unsafe { i.tess_draw(mode, data, count, f) });
+        let words = (count.max(0) as usize * 8).min(data.len());
+        // SAFETY: `data[..words]` is `words` initialised u32s
+        let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, words * 4) };
+        self.post_with(|| tag, bytes, move |i, b| {
+            i.epoch += 1;
+            // SAFETY: `b` is the caller's words or their copy in the queue (8-aligned), `count` vertices of them (the caller's contract)
+            let data = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u32, b.len() / 4) };
+            unsafe { i.tess_draw(mode, data, count, f) }
+        });
     }
 }

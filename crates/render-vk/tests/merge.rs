@@ -107,7 +107,7 @@ impl Rig {
     }
 }
 
-const MERGE_OFF: EmuOptions = EmuOptions { static_blend: false, profile_every: None, tier: render_vk::TierRequest::Auto, entity_indirect: false, merge_draws: false, merge_lists: false };
+const MERGE_OFF: EmuOptions = EmuOptions { static_blend: false, profile_every: None, tier: render_vk::TierRequest::Auto, entity_indirect: false, merge_draws: false, merge_lists: false, thread: false };
 
 fn merge_on() -> EmuOptions {
     EmuOptions { merge_draws: true, merge_lists: true, ..MERGE_OFF }

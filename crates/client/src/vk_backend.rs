@@ -290,6 +290,13 @@ mod real {
         pub fn take_gpu_us(&self) -> u64 {
             self.lock().take_gpu_us()
         }
+
+        /// With `emu_thread`: the emulator worker's busy time, the main thread's waits for it (both microseconds) and the sync points since
+        /// the last call (the frame log's `#emu_*` columns); `None` otherwise.
+        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64)> {
+            let s = render_vk::emu::active()?.take_thread_stats()?;
+            Some((s.worker_ns / 1000, s.wait_ns / 1000, s.syncs))
+        }
     }
 
     impl Drop for VkState {
@@ -374,6 +381,10 @@ mod none {
             match *self {}
         }
         pub fn take_gpu_us(&self) -> u64 {
+            match *self {}
+        }
+
+        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64)> {
             match *self {}
         }
     }
