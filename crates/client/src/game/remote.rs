@@ -1764,6 +1764,13 @@ impl Game {
                     b.base.invisible = v;
                 }
             }
+            Event::SelfArrows(n) => {
+                // `ClientNetworkHandler.handleEntityData` on the local player: `getStuckArrows` (the arrows `renderStuckArrows` draws in the
+                // third person views, and the lights it sets again for the entities drawn after the body; P7-12)
+                if let Some(b) = self.body.as_mut() {
+                    b.living.stuck_arrows = n;
+                }
+            }
             Event::SelfFire(v) => {
                 // `getFlag(0)` of the synced data: what `isOnFire` of the client's own body reads (its timer is 0 on a client)
                 if let Some(b) = self.body.as_mut() {

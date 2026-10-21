@@ -103,6 +103,9 @@ pub struct RemoteEntity {
     creeper_state: i32,
     /// `RemoteClientPlayerEntity.usingItem`: the item in use has been taken from the synced flag.
     using_item: bool,
+    /// Where the entity stands in `World.entities` (`ClientWorld.forceEntity` appends it when its spawn packet comes): the order
+    /// `WorldRenderer.renderEntities` draws in. A respawned id (the old one removed) goes to the end.
+    pub seq: u64,
 }
 
 /// What `handleEntityMove` / `handleEntityTeleport` call: `entity.lerpPositionAndAngles(x, y, z, yaw, pitch, 3)`. A living entity
@@ -444,6 +447,11 @@ pub struct Entities {
     pub own_box: Option<mc_core::entity::Aabb>,
     /// What the local player's own click made (`world.addParticle` in `interact`): shown by the next tick.
     pending_particles: Vec<ClientParticle>,
+    /// The place of the next entity added to `World.entities` ([`RemoteEntity::seq`]).
+    next_seq: u64,
+    /// The local player's place in `World.entities`: `Minecraft.setWorld` adds it to the new world before any entity comes (0),
+    /// `respawnPlayer` appends the new player to the entities there are ([`Entities::own_joined`]).
+    pub own_seq: u64,
 }
 
 impl Default for Entities {
@@ -460,7 +468,23 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new() }
+        Self { map: BTreeMap::new(), scratch: w, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), next_seq: 1, own_seq: 0 }
+    }
+
+    /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
+    /// entities): `world.addEntity(player)` appends the new local player to `World.entities`.
+    pub fn own_joined(&mut self) {
+        self.own_seq = self.next_seq;
+        self.next_seq += 1;
+    }
+
+    /// What to draw this frame, in `World.entities` order (`WorldRenderer.renderEntities`: the order of the spawn packets; the
+    /// order matters, a renderer's GL state reaches the entities drawn after it: `LivingEntityRenderer.renderStuckArrows` sets the
+    /// lights again in the player's model space, P7-12).
+    pub fn draw_order(&self) -> Vec<&RemoteEntity> {
+        let mut v: Vec<&RemoteEntity> = self.map.values().filter(|r| !r.hidden).collect();
+        v.sort_unstable_by_key(|r| r.seq);
+        v
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
@@ -624,6 +648,8 @@ impl Entities {
     fn insert(&mut self, id: i32, kind: &str, name: &str, entity: Entity, known: (i32, i32, i32), object_type: i32) {
         let b = entity.base();
         let target = (b.x, b.y, b.z, b.yaw, living_ref(&entity).map_or(0.0, |l| l.pitch));
+        let seq = self.next_seq;
+        self.next_seq += 1;
         self.map.insert(
             id,
             RemoteEntity {
@@ -642,6 +668,7 @@ impl Entities {
                 swing_ticks: 0,
                 creeper_state: -1,
                 using_item: false,
+                seq,
             },
         );
     }
@@ -3390,5 +3417,28 @@ mod tests {
         assert_eq!(ps.len(), 1);
         assert_eq!((ps[0].pos, ps[0].vel), ((x, y + (h / 2.0f32) as f64, z), (0.0, 0.0, 0.0)));
         assert!(poofs(&mut e, &mut w, "largeexplode").is_empty(), "once");
+    }
+    /// P7-12: `WorldRenderer.renderEntities` draws `World.entities` in its order: the spawn packets' order (not the ids'), a respawned
+    /// id at the end, the local player where `setWorld` put it (before everything) or `respawnPlayer` appended it.
+    #[test]
+    fn the_draw_order_is_the_order_the_entities_joined_the_world() {
+        let mut e = Entities::new();
+        e.own_id = Some(1);
+        assert!(e.add_mob(30, 90, (3 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None));
+        e.add_player(10, "Archer", (4 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None);
+        assert!(e.add_mob(20, 92, (5 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None));
+        let ids = |e: &Entities| e.draw_order().iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&e), vec![30, 10, 20], "the spawn order, not the ids'");
+        // (the local player joined the world first: it is drawn before all of them)
+        assert!(e.draw_order().iter().all(|r| r.seq > e.own_seq));
+        // a spawn packet for an id the world has (`forceEntity`: the old one removed, the new one appended)
+        e.add_player(10, "Archer", (4 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None);
+        assert_eq!(ids(&e), vec![30, 20, 10]);
+        // `respawnPlayer`: the new local player comes after the entities there are, before the ones that come later
+        e.own_joined();
+        assert!(e.draw_order().iter().all(|r| r.seq < e.own_seq));
+        assert!(e.add_mob(5, 90, (6 * 32, 64 * 32, 3 * 32), 0, 0, 0, &None));
+        assert!(e.map[&5].seq > e.own_seq);
+        assert_eq!(ids(&e), vec![30, 20, 10, 5]);
     }
 }

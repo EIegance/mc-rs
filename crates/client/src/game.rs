@@ -2807,16 +2807,42 @@ impl Game {
         let culling = true;
         #[cfg(debug_assertions)]
         debug_assert!(unsafe { gl::IsEnabled(gl::CULL_FACE) } != 0, "render_entities: face culling should be on");
+        // `WorldRenderer.renderEntities`: the camera's own entity is drawn in the third person views and when it sleeps (the body, with
+        // the sandbox's inventory) (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is
+        // out of the view, so the body is never seen from inside)
+        let draw_body = |ctx: &mut Ctx| {
+            if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
+                let mut copy = b.clone();
+                copy.inventory = self.player.borrow().inv.clone();
+                let e = Entity::Player(copy);
+                crate::entity_render::set_camera_entity(true);
+                crate::entity_render::render_entity(ctx, &e, &view);
+                crate::entity_render::set_camera_entity(false);
+            }
+        };
         crate::entity_render::begin();
-        // a server game: the entities the server told about (interpolated between its packets)
+        // a server game: the entities the server told about (interpolated between its packets), in `World.entities` order: the
+        // order of their spawn packets, the local player where `setWorld` / `respawnPlayer` put it (first, unless it respawned).
+        // The order is seen: a renderer's GL state reaches the entities after it (`renderStuckArrows` sets the lights again in its
+        // player's model space; P7-12: the own body was drawn last and so took every arrow-stuck player's lights).
+        let mut body_drawn = false;
         if let Some(r) = self.remote.as_ref() {
+            let own_seq = r.net.entities.own_seq;
             self.with_culler(cam, &frustum, true, |cull| {
-                for e in r.net.entities.iter() {
-                    if cull.is_drawn(e) {
-                        draw(ctx, e);
+                for re in r.net.entities.draw_order() {
+                    if !body_drawn && re.seq > own_seq {
+                        draw_body(ctx);
+                        body_drawn = true;
+                    }
+                    if cull.is_drawn(&re.entity) {
+                        draw(ctx, &re.entity);
                     }
                 }
             });
+            if !body_drawn {
+                draw_body(ctx);
+                body_drawn = true;
+            }
         }
         self.with_culler(cam, &frustum, false, |cull| {
             for e in w.entities() {
@@ -2829,19 +2855,12 @@ impl Game {
                 }
             }
         });
-        // the particles of picked-up entities (`EntityPickupParticle`)
-        self.render_pickups(ctx, &view, cam, partial);
-        // `WorldRenderer.renderEntities`: the camera's own entity is drawn when it sleeps (the body, with the sandbox's inventory)
-        // (through the same `culler.isVisible(shape)` as every entity: the 0.2 box under the pillow camera is out of the view, so
-        // the body is never seen from inside)
-        if let Some(b) = self.body.as_ref().filter(|b| self.body_visible_of(b) && camera_entity_in_frustum(&b.base, cam)) {
-            let mut copy = b.clone();
-            copy.inventory = self.player.borrow().inv.clone();
-            let e = Entity::Player(copy);
-            crate::entity_render::set_camera_entity(true);
-            crate::entity_render::render_entity(ctx, &e, &view);
-            crate::entity_render::set_camera_entity(false);
+        // (the sandbox: its own body after its entities)
+        if !body_drawn {
+            draw_body(ctx);
         }
+        // the particles of picked-up entities (`EntityPickupParticle`: `ParticleManager.renderLit`, after `renderEntities`)
+        self.render_pickups(ctx, &view, cam, partial);
         crate::entity_render::end();
         if let Some(q) = occlusion.as_ref() {
             crate::frame_log::count("#occ_tested", q.tested.get() as u64);
