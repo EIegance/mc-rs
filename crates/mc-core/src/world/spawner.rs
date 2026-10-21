@@ -369,7 +369,8 @@ impl World {
                     && self.monster_pathfinding_favor_for(MobKind::Silverfish, x, y, z) >= 0.0
                     && self.nearest_player(b.x, b.y, b.z, 5.0).is_none()
             }
-            Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Witch | MobKind::Enderman) => {
+            // (WitherEntity: a MonsterEntity with no canSpawn of its own, the same chain)
+            Entity::PathMob(m) if matches!(m.kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::CaveSpider | MobKind::Witch | MobKind::Enderman | MobKind::Wither) => {
                 // MonsterEntity.canSpawn: not peaceful, dark enough, then PathFinderMobEntity.canSpawn
                 self.difficulty > 0
                     && self.monster_light_ok(&b, &m.living)

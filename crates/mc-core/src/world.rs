@@ -1483,6 +1483,31 @@ impl World {
         self.feature_notify = notify;
     }
 
+    /// The starts of the stronghold generator in its map's order: (chunk x, chunk z, valid, `getCenterPos()` of the first piece, every
+    /// piece's id and bounds (min x y z, max x y z)); for the tests.
+    #[allow(clippy::type_complexity)]
+    pub fn stronghold_start_pieces(&self) -> Vec<(i32, i32, bool, (i32, i32, i32), Vec<(String, [i32; 6])>)> {
+        let Some(source) = self.source.as_ref() else { return Vec::new() };
+        let Some(f) = source.structures.iter().flatten().find(|f| f.kind == crate::structure::StartKind::Stronghold) else { return Vec::new() };
+        f.in_map_order()
+            .into_iter()
+            .map(|i| {
+                let s = &f.starts[i];
+                let c = s.pieces.first().map_or((0, 0, 0), |p| p.center_pos());
+                let pieces = s
+                    .pieces
+                    .iter()
+                    .map(|p| {
+                        let b = &p.base().bounds;
+                        let id = p.to_nbt().get_string("id").map(|j| j.to_string()).unwrap_or_default();
+                        (id, [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z])
+                    })
+                    .collect();
+                (s.chunk_x, s.chunk_z, s.is_valid(), c, pieces)
+            })
+            .collect()
+    }
+
     /// `World.findNearestStructure("Stronghold", x, y, z)`: the overworld generator's stronghold generator
     /// (`findNearestPosition`); the Nether's and the End's generators know none.
     pub fn find_nearest_stronghold(&mut self, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {

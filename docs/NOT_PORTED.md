@@ -4,7 +4,7 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 157 game-path sites, 12 open, 145 D (kept).
+Counts: 158 game-path sites, 13 open, 145 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Counts: 157 game-path sites, 12 open, 145 D (kept).
 | projectiles | 0 | 12 | 12 |
 | vehicles | 0 | 10 | 10 |
 | redstone | 3 | 6 | 9 |
-| spawning | 0 | 5 | 5 |
+| spawning | 1 | 5 | 6 |
 | entities | 1 | 3 | 4 |
 | server/commands | 0 | 4 | 4 |
 | server/dimension | 0 | 4 | 4 |
@@ -33,16 +33,17 @@ Counts: 157 game-path sites, 12 open, 145 D (kept).
 | server/netio | 0 | 1 | 1 |
 | server/tracker | 0 | 1 | 1 |
 
-## Open (12)
+## Open (13)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
 | `crates/mc-core/src/flat.rs:78` | guard | S1 | Integer.parseInt of a string with non-ASCII digits is not ported | java_parse_int |
 | `crates/mc-core/src/flat.rs:111` | guard | S1 | Double.parseDouble of a hexadecimal literal is not ported | java_parse_double |
-| `crates/mc-core/src/structure/mod.rs:641` | guard | S1 | Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list) | from_nbt |
-| `crates/mc-core/src/structure/mod.rs:759` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
-| `crates/mc-core/src/structure/stronghold.rs:243` | arm | S1 | a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of) | from_nbt |
+| `crates/mc-core/src/structure/mod.rs:653` | guard | S1 | Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list) | from_nbt |
+| `crates/mc-core/src/structure/mod.rs:771` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
+| `crates/mc-core/src/structure/stronghold.rs:247` | arm | S1 | a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of) | from_nbt |
 | `crates/mc-core/src/world/entities.rs:1073` | guard | M | a non-living entity but an item touching a nether portal is not ported | move_entity_ex |
+| `crates/mc-core/src/world/mob_spawner.rs:227` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-core/src/world/pistons.rs:510` | guard | S1 | an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported | moving_move_entities |
 | `crates/mc-core/src/world/pistons.rs:521` | guard | M | a burning primed TNT put out while a piston moves it is not ported | piston_tnt_ops |
 | `crates/mc-core/src/world/pistons.rs:525` | arm | M | a primed TNT meeting {other:?} while a piston moves it is not ported | piston_tnt_ops |
@@ -79,7 +80,7 @@ Counts: 157 game-path sites, 12 open, 145 D (kept).
 | `crates/mc-core/src/scoreboard.rs:726` | an unknown criterion in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:733` | a score of an unknown objective in scoreboard.dat is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/scoreboard.rs:764` | a team member that is no string is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world.rs:1981` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
+| `crates/mc-core/src/world.rs:2006` | block callbacks not ported yet (replacing {old} with {id}) | REMOVABLE and PLACEABLE contain every registered id 0-173 | np1-block-arms |
 | `crates/mc-core/src/world/beds.rs:247` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:114` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
@@ -123,9 +124,9 @@ Counts: 157 game-path sites, 12 open, 145 D (kept).
 | `crates/mc-core/src/world/mining.rs:728` | a beacon over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1351` | a command block over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1687` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/mob_spawner.rs:203` | a spawner of {kind_name} is not ported | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:312` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
-| `crates/mc-core/src/world/mob_spawner.rs:325` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
+| `crates/mc-core/src/world/mob_spawner.rs:219` | a spawner of {kind_name} is not ported | `MobSpawner.setType` has 5 callers: DungeonFeature (Skeleton / Zombie / Spider), FortressPieces (Blaze), MineshaftPieces (CaveSpider), StrongholdPieces (Silverfish) and the default Pig; no item, command or packet sets it | np9-open-sites |
+| `crates/mc-core/src/world/mob_spawner.rs:340` | a spawner entry whose entity rides a mount is not ported | SpawnPotentials / SpawnData exist only in a crafted block entity tag (no generator writes them) | np9-open-sites |
+| `crates/mc-core/src/world/mob_spawner.rs:353` | a spawner entry that does not read back is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/mobs.rs:1505` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1600` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
 | `crates/mc-core/src/world/mobs.rs:1603` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
