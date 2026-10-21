@@ -270,6 +270,8 @@ pub struct Net {
     pub net_mode: bool,
     /// Tests that compare no entity packets: any fixed identity hash will do for an entity's attributes.
     pub arbitrary_attr_hashes: bool,
+    /// The extension `server-relight`: when `Some`, every light resend is logged here as (tick, cx, cz, sections) (tests).
+    pub light_resend_log: Option<Vec<(i32, i32, i32, i32)>>,
     /// The players that left, with their packet logs (not kept in network mode).
     pub departed: Vec<ServerPlayer>,
     /// The entity ids a respawned player's connection had before (the old player object, which things that were made by it still
@@ -437,6 +439,7 @@ impl Net {
             net_mode: false,
             eager_flush: None,
             arbitrary_attr_hashes: false,
+            light_resend_log: None,
             departed: Vec::new(),
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
@@ -984,6 +987,13 @@ impl Net {
                         self.send(idx, tick, pkt.as_ref());
                     }
                 }
+                if world.server_relight {
+                    // (the extension `server-relight`: the full chunks carry the light as it is now)
+                    for &key in &list {
+                        let to = self.players[idx].eid;
+                        self.light_full_chunk_sent(world, key, to);
+                    }
+                }
                 // entityMap.addPlayer(player, chunk): the tracked entities in each chunk are shown to the player
                 for &(cx, cz) in &list {
                     self.entity_map_add_player(world, p.base.network_id, cx, cz);
@@ -1307,9 +1317,18 @@ impl Server {
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.
     /// False is vanilla. Call after the dimensions exist.
     pub fn set_server_relight(&mut self, on: bool) {
+        let was = self.world.server_relight;
         self.world.server_relight = on;
+        if on && !was {
+            // (what was generated or loaded before the switch is checked too)
+            self.world.server_relight_queue_loaded();
+        }
         for o in self.net().others.iter_mut() {
+            let was = o.world.server_relight;
             o.world.server_relight = on;
+            if on && !was {
+                o.world.server_relight_queue_loaded();
+            }
         }
     }
 
