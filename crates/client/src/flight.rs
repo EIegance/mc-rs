@@ -8,7 +8,8 @@
 //!   port diagnostics and panics;
 //! - the frame times (microseconds per frame);
 //! - for the last ~2 seconds, every entity draw: id, type, position, yaw, the lightmap coordinates it was drawn with, the draw order in
-//!   the frame and the GL state (lighting, normal rescale, texture, colour) at that moment.
+//!   the frame; the GL state (lighting, normal rescale, texture, colour) of each draw only for the capture frame (F3 + R makes the frame it
+//!   is pressed in read it back; the always-on record copies a compact tuple and never queries GL, which cost 1.7 ms CPU per frame).
 //!
 //! A capture writes `<game dir>/flight-recorder/flight-<date>.txt` and, from the key, a screenshot of the frame beside it
 //! (`flight-<date>.png`). `MC_FLIGHT_RECORDER=0` turns it off (the hooks then cost one relaxed atomic load), `MC_FLIGHT_SECONDS` sets the
@@ -37,6 +38,9 @@ static SECONDS: AtomicU32 = AtomicU32::new(30);
 static LAST_HEALTH: AtomicU32 = AtomicU32::new(0);
 /// Draw order in the current frame (reset by [`frame_begin`]); read without the lock so a skipped entity costs nothing.
 static ENTITY_ORDER: AtomicU32 = AtomicU32::new(0);
+/// This frame also keeps the GL state of each entity draw (set by [`frame_begin`] when a capture is waiting: the state is read back from GL
+/// only then, never in the always-on path).
+static DETAIL_FRAME: AtomicBool = AtomicBool::new(false);
 
 /// One recorded line: a time, the tick, a global sequence number (the merge order) and up to `W` bytes of text.
 #[derive(Clone, Copy)]
@@ -103,6 +107,98 @@ impl<const W: usize> Ring<W> {
     }
 }
 
+/// What an entity draw is called: no allocation (a mob's kind, a player's name in a fixed array, or a fixed word).
+#[derive(Clone, Copy)]
+pub enum Label {
+    Mob(mc_core::entity::MobKind),
+    Player { name: [u8; 24], len: u8 },
+    Kind(&'static str),
+}
+
+impl Label {
+    /// A player's label; a long name is cut at a character boundary.
+    pub fn player(name: &str) -> Self {
+        let mut n = name.len().min(24);
+        while !name.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut bytes = [0u8; 24];
+        bytes[..n].copy_from_slice(&name.as_bytes()[..n]);
+        Label::Player { name: bytes, len: n as u8 }
+    }
+}
+
+impl std::fmt::Display for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Label::Mob(k) => write!(f, "{k:?}"),
+            Label::Player { name, len } => write!(f, "Player({})", String::from_utf8_lossy(&name[..*len as usize])),
+            Label::Kind(s) => f.write_str(s),
+        }
+    }
+}
+
+/// The values the renderer already knows about an entity draw (a compact copy: no text is made, no GL state read, while recording).
+#[derive(Clone, Copy)]
+pub struct EntityDraw {
+    pub id: u64,
+    pub net: i32,
+    pub label: Label,
+    pub pos: (f64, f64, f64),
+    /// The position relative to the camera.
+    pub rel: (f64, f64, f64),
+    pub yaw: f32,
+    pub body_yaw: f32,
+    /// The packed light level the lightmap coordinates were set from.
+    pub level: i32,
+}
+
+impl EntityDraw {
+    /// The recorder's line (`f<frame> #<order> ...`), as it was before the GL state was left out of the always-on record.
+    fn text(&self, out: &mut String, frame: u32, order: u32) {
+        let (sky, block) = (self.level >> 20 & 0xF, self.level >> 4 & 0xF);
+        let (u, v) = (self.level % 65536, self.level / 65536);
+        let _ = write!(
+            out,
+            "f{frame} #{order} id={} net={} {} at {:.3},{:.3},{:.3} rel {:.2},{:.2},{:.2} yaw {:.1} bodyyaw {:.1} light {} (sky {sky} block {block}) lightmap ({u},{v})",
+            self.id, self.net, self.label, self.pos.0, self.pos.1, self.pos.2, self.rel.0, self.rel.1, self.rel.2, self.yaw, self.body_yaw, self.level
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct EntityRec {
+    frame: u32,
+    order: u32,
+    ms: u32,
+    tick: i32,
+    draw: EntityDraw,
+}
+
+/// Fixed-size ring of entity draws (allocated once).
+struct EntityRing {
+    recs: Vec<Option<EntityRec>>,
+    head: usize,
+    count: usize,
+}
+
+impl EntityRing {
+    fn new(capacity: usize) -> Self {
+        Self { recs: vec![None; capacity.max(1)], head: 0, count: 0 }
+    }
+    fn push(&mut self, r: EntityRec) {
+        let cap = self.recs.len();
+        self.recs[self.head] = Some(r);
+        self.head = (self.head + 1) % cap;
+        self.count = (self.count + 1).min(cap);
+    }
+    fn iter(&self) -> impl Iterator<Item = &EntityRec> {
+        let cap = self.recs.len();
+        let start = (self.head + cap - self.count) % cap;
+        (0..self.count).filter_map(move |i| self.recs[(start + i) % cap].as_ref())
+    }
+}
+
 struct Flight {
     start: Instant,
     tick: i32,
@@ -111,7 +207,11 @@ struct Flight {
     ticks: Ring<320>,
     packets: Ring<192>,
     events: Ring<200>,
-    entities: Ring<176>,
+    entities: EntityRing,
+    /// The GL state text of the entity draws of the capture frame: (frame, draw order, text). Only filled in a [`detail_frame`].
+    details: Vec<(u32, u32, String)>,
+    /// The time of the frame's start (milliseconds), so that an entity draw needs no clock read.
+    frame_ms: u32,
     /// (ms since start, frame time in microseconds)
     frames: Vec<(u32, u32)>,
     frame_head: usize,
@@ -146,7 +246,9 @@ pub fn init(game_dir: &Path) {
         ticks: Ring::new(s * 20 + 40),
         packets: Ring::new(s * 300),
         events: Ring::new(s * 200),
-        entities: Ring::new(ENTITY_SECONDS as usize * 60 * ENTITIES_PER_FRAME as usize / 2),
+        entities: EntityRing::new(ENTITY_SECONDS as usize * 60 * ENTITIES_PER_FRAME as usize / 2),
+        details: Vec::new(),
+        frame_ms: 0,
         frames: vec![(0, 0); s * 240],
         frame_head: 0,
         frame_count: 0,
@@ -183,9 +285,17 @@ pub fn request_capture() {
     }
 }
 
-/// True once after [`request_capture`].
+/// True once after [`request_capture`], at the end of a frame that was a [`detail_frame`] (one that started with the request pending; a
+/// request that comes in during a frame waits for the next one).
 pub fn take_capture_request() -> bool {
-    CAPTURE.swap(false, Ordering::Relaxed)
+    DETAIL_FRAME.load(Ordering::Relaxed) && CAPTURE.swap(false, Ordering::Relaxed)
+}
+
+/// Whether this frame keeps the GL state of its entity draws (the frame a capture will be written at the end of). Only then does the
+/// caller read GL state back; the always-on recording never does.
+#[inline]
+pub fn detail_frame() -> bool {
+    DETAIL_FRAME.load(Ordering::Relaxed)
 }
 
 fn with<R>(f: impl FnOnce(&mut Flight) -> R) -> Option<R> {
@@ -254,7 +364,15 @@ pub fn frame_begin() {
         return;
     }
     ENTITY_ORDER.store(0, Ordering::Relaxed);
-    with(|f| f.frame = f.frame.wrapping_add(1));
+    let detail = CAPTURE.load(Ordering::Relaxed);
+    DETAIL_FRAME.store(detail, Ordering::Relaxed);
+    with(|f| {
+        f.frame = f.frame.wrapping_add(1);
+        f.frame_ms = f.ms();
+        if detail {
+            f.details.clear();
+        }
+    });
 }
 
 /// A frame ended after `micros` microseconds of work.
@@ -277,12 +395,15 @@ pub fn entity_slot() -> Option<u32> {
     (n < ENTITIES_PER_FRAME).then_some(n)
 }
 
-/// One entity draw: `what` is the entity (id, type, position, yaw ... as the caller formats it), `gl` the GL state at that moment.
-pub fn entity_draw(order: u32, args: Arguments) {
+/// One entity draw: the compact tuple of what the renderer knows (copied into a ring, nothing formatted). `gl` is the GL state text and is
+/// only given in a [`detail_frame`].
+pub fn entity_draw(order: u32, draw: EntityDraw, gl: Option<String>) {
     with(|f| {
-        let (s, ms, t) = f.next();
-        let frame = f.frame;
-        f.entities.push(s, ms, t, format_args!("f{frame} #{order} {args}"));
+        let (frame, ms, tick) = (f.frame, f.frame_ms, f.tick);
+        f.entities.push(EntityRec { frame, order, ms, tick, draw });
+        if let Some(text) = gl {
+            f.details.push((frame, order, text));
+        }
     });
 }
 
@@ -429,10 +550,16 @@ fn render(reason: &str, context: &str) -> Option<String> {
 
     // entity draws of the last ~2 s
     let ent_from = now.saturating_sub(ENTITY_SECONDS * 1000);
-    let ents: Vec<&Line<176>> = f.entities.iter().filter(|l| l.ms >= ent_from).collect();
-    let _ = writeln!(out, "\n== entity draws of the last {ENTITY_SECONDS} s ({} lines; f = frame, # = draw order in the frame, at most {ENTITIES_PER_FRAME} per frame) ==", ents.len());
+    let ents: Vec<&EntityRec> = f.entities.iter().filter(|l| l.ms >= ent_from).collect();
+    let _ = writeln!(out, "\n== entity draws of the last {ENTITY_SECONDS} s ({} lines; f = frame, # = draw order in the frame, at most {ENTITIES_PER_FRAME} per frame; the GL state ('| gl ...') is read back only for the capture frame) ==", ents.len());
     for l in ents {
-        let _ = writeln!(out, "[{:>8} t={:<6}] {}", l.ms, l.tick, l.text());
+        let mut text = String::with_capacity(256);
+        l.draw.text(&mut text, l.frame, l.order);
+        if let Some((_, _, gl)) = f.details.iter().find(|(fr, o, _)| *fr == l.frame && *o == l.order) {
+            text.push_str(" | ");
+            text.push_str(gl);
+        }
+        let _ = writeln!(out, "[{:>8} t={:<6}] {}", l.ms, l.tick, text);
     }
     Some(out)
 }
@@ -510,5 +637,33 @@ mod tests {
         assert_eq!(letter_code('m'), Some(50));
         assert_eq!(letter_code('1'), None);
         assert_eq!(DEFAULT_KEY, letter_code('R').unwrap());
+    }
+
+    #[test]
+    fn entity_draws_are_kept_compact_and_the_gl_state_only_in_the_capture_frame() {
+        let draw = |id: u64| EntityDraw { id, net: 7, label: Label::player("Steve"), pos: (1.5, 64.0, -2.25), rel: (0.5, -1.0, 3.0), yaw: 90.0, body_yaw: 45.0, level: 15728880 };
+        init(Path::new("flight-test-unused"));
+        assert!(enabled());
+        // an ordinary frame: no GL state wanted, the line comes without it
+        frame_begin();
+        assert!(!detail_frame());
+        let order = entity_slot().unwrap();
+        entity_draw(order, draw(1), None);
+        // a capture request: the frame after it is the detail frame, and only its end takes the request
+        request_capture();
+        assert!(!take_capture_request());
+        frame_begin();
+        assert!(detail_frame());
+        let order = entity_slot().unwrap();
+        entity_draw(order, draw(2), Some(String::from("gl lighting 1")));
+        assert!(take_capture_request());
+        assert!(!take_capture_request());
+        let text = render("test", "").unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("Player(Steve)")).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("id=1 net=7 Player(Steve) at 1.500,64.000,-2.250 rel 0.50,-1.00,3.00 yaw 90.0 bodyyaw 45.0 light 15728880 (sky 15 block 15) lightmap (240,240)"), "{}", lines[0]);
+        assert!(!lines[0].contains("| gl"));
+        assert!(lines[1].ends_with("| gl lighting 1"), "{}", lines[1]);
+        ENABLED.store(false, Ordering::Relaxed);
     }
 }
