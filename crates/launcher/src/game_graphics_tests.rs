@@ -28,6 +28,8 @@ fn sample_settings() -> GraphicsSettings {
         terrain_path: DrawPath::Emulated,
         particle_path: DrawPath::Emulated,
         entity_path: DrawPath::Emulated,
+        gui_path: DrawPath::Emulated,
+        sky_path: DrawPath::Emulated,
         particle_amounts: [50, 0, 10, 20, 30, 40, 60, 70, 80, 90],
         potion_particles: false,
         far_block_particles: false,

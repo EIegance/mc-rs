@@ -171,6 +171,8 @@ impl Inner {
             self.unsup.dropped_without_frame += 1;
             return;
         }
+        // (the merged draws so far come first)
+        self.flush_merge();
         if self.ent.meshes[m].pending.is_some() {
             if let Err(e) = self.upload_entity_mesh(m) {
                 self.unsup.error("an entity mesh upload", &e);
