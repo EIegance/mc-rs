@@ -542,7 +542,7 @@ fn a_spawner_near_a_player_smokes_burns_and_turns_on_a_client() {
         }
         rotation = (rotation + (1000.0f32 / (delay as f32 + 200.0f32)) as f64) % 360.0;
         let (fx, fy, fz) = ((6.0f32 + reference.next_float()) as f64, (70.0f32 + reference.next_float()) as f64, (7.0f32 + reference.next_float()) as f64);
-        let made: Vec<_> = w.client_particles.drain(..).collect();
+        let made = std::mem::take(&mut w.client_particles);
         assert_eq!(made.len(), 2, "tick {tick}");
         assert_eq!((made[0].name.as_ref(), made[1].name.as_ref()), ("smoke", "flame"));
         for p in &made {
