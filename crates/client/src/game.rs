@@ -1298,7 +1298,7 @@ impl Game {
             (r.net.entities.iter().count() as i32 + camera, rendered as i32)
         } else {
             // a viewed scene: its frozen entities (the camera's own player is in the scene, not drawn)
-            let rendered = self.with_culler(cam, frustum, false, |cull| self.scene_entities.iter().filter(|e| cull.is_drawn(e)).count());
+            let rendered = self.with_culler(cam, frustum, true, |cull| self.scene_entities.iter().filter(|e| cull.is_drawn(e)).count());
             (self.scene_entities.len() as i32 + camera, rendered as i32)
         };
         c.entities = total;
@@ -2843,7 +2843,8 @@ impl Game {
             }
             static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let dump = std::env::var_os("MC_SCENE_DUMP").is_some() && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed);
-            self.with_culler(cam, &frustum, false, |cull| {
+            // (a scene's players are the original's `RemoteClientPlayerEntity`s: `viewDistanceScaling` 10)
+            self.with_culler(cam, &frustum, true, |cull| {
                 for e in &self.scene_entities {
                     if dump {
                         let b = e.base();

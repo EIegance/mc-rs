@@ -1,0 +1,17 @@
+# P7-9: name tags of players asleep in beds of the four facings (RemoteClientPlayerEntity + trySleep: eyeHeight 0.2, size 0.2), seen from back
+world=bed4
+seed=1
+x=19.5
+y=5.62
+z=17.0
+yaw=180
+pitch=10
+time=6000
+weather=clear
+nametags=1
+wait=200
+e1=player 10.5 4.9375 9.9 yaw=0 name=Facing_0 sleep=10:4:9
+e2=player 16.1 4.9375 8.5 yaw=0 name=Facing_1 sleep=16:4:8
+e3=player 22.5 4.9375 7.1 yaw=0 name=Facing_2 sleep=22:4:7
+e4=player 29.9 4.9375 8.5 yaw=0 name=Facing_3 sleep=29:4:8
+e5=player 19.5 4 12.0 yaw=180 name=Standing
