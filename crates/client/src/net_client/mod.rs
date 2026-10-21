@@ -1763,6 +1763,111 @@ mod tests {
         assert_eq!(shakes, before, "a regeneration is no damage");
     }
 
+    /// A settled game against the integrated server (the player stands, the health is known to the client), the counters at zero.
+    fn hurt_game(tmp: &std::path::Path) -> (mc_server::integrated::IntegratedServer, MiniClient) {
+        let (mut server, mut c) = live_game(tmp);
+        server.host.server.net().cheats = true;
+        run(&mut server, &mut c, 40);
+        (c.shakes, c.flashes, c.health_init) = (0, 0, c.health_init);
+        c.order.clear();
+        (server, c)
+    }
+
+    /// The hurt effects of the player's own body in a server game (P7-7 regression, "no shake for fall damage and most damage"): the
+    /// server sends status 2 (packet 38) at the hit, then the synced health (packet 40, the tracker of the same tick) and only then
+    /// packet 8 (`tickPlayer` in the move packet's handling) - vanilla's order, golden `worldarmed` tick 67 - so `damageTo` finds no
+    /// loss in packet 8 and the shake and the flash come from status 2 alone. The camera shake (`damagedTimer`) and the heart flash
+    /// (`invulnerableTimer`) must start for every kind of damage, whichever of the packets the damage moved, and never without damage.
+    #[test]
+    fn every_damage_of_the_own_player_shakes_the_view() {
+        use mc_core::world::mining::PlayerDamage;
+        // a hit between ticks (a mob, fire, magic, hunger as the damage sources of a player): status 2, the data, packet 8
+        for (name, source, amount) in [
+            ("fire", PlayerDamage::OnFire, 1.0f32),
+            ("fireblock", PlayerDamage::Fire, 1.0),
+            ("magic", PlayerDamage::Magic, 3.0),
+            ("starve", PlayerDamage::Starve, 1.0),
+            ("drown", PlayerDamage::Drown, 2.0),
+            ("cactus", PlayerDamage::Cactus, 1.0),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            let t = server.host.server.net().ticks + 1;
+            assert!(server.host.server.damage_player_at(0, t, source, amount), "{name}: the damage was taken");
+            run(&mut server, &mut c, 30);
+            assert_eq!(c.shakes, 1, "{name}: one shake, packets {:?}", c.order);
+            assert!(c.flashes >= 1, "{name}: the flash, packets {:?}", c.order);
+            assert_eq!(c.order, ["status2", "data", "packet8"], "{name}: the server's order");
+        }
+        // a zombie at the player's side hits it in the server's tick (the damage happens in the world's tick: status 2, the data of the
+        // tracker, packet 8 of the move packet)
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            let (x, y, z) = (c.eye.0, c.eye.1 - 1.62, c.eye.2);
+            let zombie = mc_core::entity::Entity::PathMob(server.host.server.world.new_animal(mc_core::entity::MobKind::Zombie, x + 1.0, y, z));
+            let t = server.host.server.net().ticks + 1;
+            assert!(server.host.server.add_entity_at(zombie, t));
+            run(&mut server, &mut c, 120);
+            assert!(c.shakes >= 1, "a zombie hit shakes, packets {:?}", c.order);
+            assert!(c.flashes >= c.shakes, "every shake flashes (a regeneration flashes too: invulnerableTimer 10)");
+            assert_eq!(&c.order[..3], ["status2", "data", "packet8"], "the server's order");
+        }
+        // fall damage, by the movement packets of the client (the damage happens while the server handles a packet)
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            let feet = c.eye.1 - 1.62;
+            c.script.extend([(feet + 4.0, false), (feet + 8.0, false), (feet + 6.0, false), (feet + 4.0, false), (feet + 2.0, false), (feet, true)]);
+            run(&mut server, &mut c, 30);
+            assert_eq!(c.shakes, 1, "the fall shakes, packets {:?}", c.order);
+            assert!(c.flashes >= 1, "the fall flashes, packets {:?}", c.order);
+        }
+        // drowning: 300 ticks of air under water, then 2 points a second
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            let (x, y, z) = (c.eye.0.floor() as i32, c.eye.1.floor() as i32, c.eye.2.floor() as i32);
+            let t = server.host.server.net().ticks + 1;
+            server.host.server.world_edit_at(t, |w| {
+                for dx in -2..=2 {
+                    for dz in -2..=2 {
+                        for dy in -1..=2 {
+                            w.set_block_with_metadata(x + dx, y + dy, z + dz, 9, 0, 2);
+                        }
+                    }
+                }
+            });
+            run(&mut server, &mut c, 400);
+            assert!(c.shakes >= 1, "drowning shakes, packets {:?}", c.order);
+            assert!(c.flashes >= c.shakes, "every shake flashes (a regeneration flashes too: invulnerableTimer 10)");
+        }
+        // starving: the hunger effect empties the food bar, then the health goes down with the difficulty
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            c.remote.send_chat("/effect McLocal 17 1000 100");
+            run(&mut server, &mut c, 900);
+            assert!(c.shakes >= 1, "starving shakes, packets {:?}", c.order);
+            assert!(c.flashes >= c.shakes, "every shake flashes (a regeneration flashes too: invulnerableTimer 10)");
+        }
+        // a healed player: no damage, no shake whatever the packets (the regeneration after a loss)
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = hurt_game(tmp.path());
+            let t = server.host.server.net().ticks + 1;
+            assert!(server.host.server.damage_player_at(0, t, PlayerDamage::Magic, 10.0));
+            run(&mut server, &mut c, 30);
+            assert_eq!(c.shakes, 1, "the hit shakes, packets {:?}", c.order);
+            (c.shakes, c.flashes) = (0, 0);
+            c.order.clear();
+            c.remote.send_chat("/effect McLocal 10 20 2");
+            run(&mut server, &mut c, 400);
+            assert!(c.order.contains(&"packet8"), "the regeneration reached the client: {:?}", c.order);
+            assert_eq!(c.shakes, 0, "regeneration is no damage, packets {:?}", c.order);
+        }
+    }
+
     /// P8-7: the player's own fire. The server sets bit 0 of the synced flags (0) of a burning player and sends it to the player too (packet
     /// 40); `Entity.isOnFire()` of the client's own body reads it (a client's timer is 0), which the overlay and the F5 flames draw.
     #[test]
@@ -2024,11 +2129,24 @@ mod tests {
         /// The renderer's dirty bookkeeping as `Game` keeps it: a new queue for a new world (the `Respawn` event), a chunk packet marks
         /// its column (`Event::ChunkLoaded` / `ChunkUnloaded`).
         mesh: crate::mesh_queue::MeshQueue,
+        /// The own body as the game keeps it, fed by [`crate::game::remote::own_health_event`] (what the game does with packets 8, 40 and
+        /// 38), with its hurt timers counting down a tick at a time (`LivingEntity.onLivingUpdate`).
+        body: Box<mc_core::entity::PlayerEntity>,
+        health_init: bool,
+        /// The hurt shakes (`damagedTimer` set to 10 from below) and the heart flashes (`invulnerableTimer` set to 10 or more from below)
+        /// the events started, and the order the own health events arrived in (`status2`, `packet8`, `data`).
+        shakes: u32,
+        flashes: u32,
+        order: Vec<&'static str>,
+        /// The feet y and ground flag to send on the next ticks instead of standing still (a fall).
+        script: std::collections::VecDeque<(f64, bool)>,
     }
 
     impl MiniClient {
         fn tick(&mut self) {
             self.ticks += 1;
+            self.body.living.damaged_timer = (self.body.living.damaged_timer - 1).max(0);
+            self.body.living.invulnerable_timer = (self.body.living.invulnerable_timer - 1).max(0);
             let mut events = self.remote.tick(&mut self.world);
             loop {
                 for e in std::mem::take(&mut events) {
@@ -2053,6 +2171,17 @@ mod tests {
                             self.creditsat = Some(self.ticks + 30);
                         }
                         Event::Disconnected(f) => panic!("disconnected: {f:?}"),
+                        Event::Health { .. } | Event::SelfHealthData(_) | Event::SelfStatus(2) => {
+                            self.order.push(match e {
+                                Event::Health { .. } => "packet8",
+                                Event::SelfHealthData(_) => "data",
+                                _ => "status2",
+                            });
+                            let (shake, flash) = (self.body.living.damaged_timer, self.body.living.invulnerable_timer);
+                            crate::game::remote::own_health_event(&mut self.body, &mut self.health_init, &e);
+                            self.shakes += (shake < 10 && self.body.living.damaged_timer == 10) as u32;
+                            self.flashes += (flash < 10 && self.body.living.invulnerable_timer >= 10) as u32;
+                        }
                         _ => {}
                     }
                 }
@@ -2065,6 +2194,10 @@ mod tests {
                 self.remote.send_respawn();
             }
             let (x, y, z) = self.eye;
+            if let Some((feet, ground)) = self.script.pop_front() {
+                self.remote.send_movement(x, feet, feet + 1.62, z, 0.0, 0.0, ground, false, false);
+                return;
+            }
             self.remote.send_movement(x, y - 1.62, y, z, 0.0, 0.0, true, false, false);
         }
 
@@ -2106,7 +2239,7 @@ mod tests {
                 Err(f) => panic!("the login failed: {f:?}"),
             }
         };
-        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3)) };
+        let mut c = MiniClient { remote, world: crate::game::remote::client_world(&info), eye: (0.0, 0.0, 0.0), dimension: 0, respawns: vec![], teleports: 0, credits: false, creditsat: None, ticks: 0, mesh: crate::mesh_queue::MeshQueue::new(crate::render_world::chunk_count(3)), body: crate::game::remote::make_remote_body("McLocal", false), health_init: false, shakes: 0, flashes: 0, order: vec![], script: Default::default() };
         for _ in 0..30 {
             server.step();
             c.tick();
