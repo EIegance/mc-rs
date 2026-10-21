@@ -277,13 +277,8 @@ impl Threaded {
         }
     }
 
-    /// Hands over the block being written (the owner thread; a no-op elsewhere) and waits until the worker has run every block handed over.
-    /// Raises a panic of the worker's again.
-    pub(super) fn drain(&self, at: &'static std::panic::Location<'static>) {
-        let s = &*self.shared;
-        if let Some(t) = &self.trace {
-            *t.lock().unwrap_or_else(|e| e.into_inner()).entry((at.file(), at.line())).or_insert(0) += 1;
-        }
+    /// Hands over the block being written (the owner thread; a no-op elsewhere) without waiting: the worker starts on it.
+    pub(super) fn flush(&self) {
         if self.is_owner() {
             // SAFETY: only the owner thread gets here
             let rec = unsafe { &mut *self.rec.get() };
@@ -291,6 +286,39 @@ impl Threaded {
                 self.submit(b);
             }
         }
+    }
+
+    /// Waits until `ready` holds or the worker has run every block handed over (a command that panicked never makes `ready` hold), the time
+    /// counted as a wait at a sync point. Raises a panic of the worker's again.
+    pub(super) fn wait_for(&self, ready: impl Fn() -> bool) {
+        let s = &*self.shared;
+        let want = s.submitted.load(Ordering::Relaxed);
+        if !ready() && s.done.load(Ordering::Acquire) < want {
+            let t0 = Instant::now();
+            let mut spins = 0u32;
+            while !ready() && s.done.load(Ordering::Acquire) < want {
+                if spins < 20_000 {
+                    std::hint::spin_loop();
+                    spins += 1;
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            s.wait_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+        if let Some(p) = s.panic.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            std::panic::resume_unwind(p);
+        }
+    }
+
+    /// Hands over the block being written (the owner thread; a no-op elsewhere) and waits until the worker has run every block handed over.
+    /// Raises a panic of the worker's again.
+    pub(super) fn drain(&self, at: &'static std::panic::Location<'static>) {
+        let s = &*self.shared;
+        if let Some(t) = &self.trace {
+            *t.lock().unwrap_or_else(|e| e.into_inner()).entry((at.file(), at.line())).or_insert(0) += 1;
+        }
+        self.flush();
         let want = s.submitted.load(Ordering::Relaxed);
         s.syncs.fetch_add(1, Ordering::Relaxed);
         if s.done.load(Ordering::Acquire) < want {

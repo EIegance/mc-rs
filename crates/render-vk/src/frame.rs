@@ -198,7 +198,8 @@ pub struct Renderer {
     readback: Readback,
     readback_fence: vk::Fence,
     query_pool: vk::QueryPool,
-    gpu_acc_us: u64,
+    /// GPU microseconds of the frames that finished (shared: the client reads it without the renderer's lock, see [`Renderer::gpu_us_counter`]).
+    gpu_acc_us: Arc<std::sync::atomic::AtomicU64>,
     coherent_atom: u64,
     stats: Stats,
     client: Option<Arc<dyn FrameClient>>,
@@ -278,7 +279,7 @@ impl Renderer {
             readback: Readback { buffer: vk::Buffer::null(), alloc: None, size: 0 },
             readback_fence: vk::Fence::null(),
             query_pool: vk::QueryPool::null(),
-            gpu_acc_us: 0,
+            gpu_acc_us: Arc::default(),
             coherent_atom,
             stats: Stats::default(),
             client: None,
@@ -441,7 +442,13 @@ impl Renderer {
 
     /// The GPU time of the frames that finished since the last call, in microseconds (0 without `gpu_timer`).
     pub fn take_gpu_us(&mut self) -> u64 {
-        std::mem::take(&mut self.gpu_acc_us)
+        self.gpu_acc_us.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What [`Renderer::take_gpu_us`] takes, readable without the renderer's lock (the render thread of `emu_thread` may hold it while it waits
+    /// for an image).
+    pub fn gpu_us_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.gpu_acc_us)
     }
 
     /// Makes the swapchain (or the offscreen target) and the depth targets for the current size and request. A zero-sized window leaves
@@ -611,8 +618,19 @@ impl Renderer {
     /// Starts a frame. `Ok(false)`: nothing can be drawn this time (the window is minimised, or the surface gave no image in time): the
     /// caller skips the frame's drawing and does not call `end_frame` (calling it is harmless).
     pub fn begin_frame(&mut self) -> Result<bool, VkError> {
+        self.begin_frame_with(true).map(|(b, _)| b)
+    }
+
+    /// [`Renderer::begin_frame`] without telling the client: the frame's [`FrameCtx`] is given back instead (`None` when no frame was begun
+    /// now: none can be drawn, or one is in progress already). The emulator's render thread (`emu_thread`) begins the frame this way and
+    /// gives the context to the emulator itself, which it holds locked already.
+    pub fn begin_frame_detached(&mut self) -> Result<(bool, Option<FrameCtx>), VkError> {
+        self.begin_frame_with(false)
+    }
+
+    fn begin_frame_with(&mut self, tell: bool) -> Result<(bool, Option<FrameCtx>), VkError> {
         if self.state != State::Idle {
-            return Ok(true);
+            return Ok((true, None));
         }
         let d = self.device.clone();
         let slot = self.cur;
@@ -626,8 +644,7 @@ impl Renderer {
                 self.rebuild()?;
             }
             self.state = State::Acquired { image: 0, waited: true };
-            self.client_begin(0)?;
-            return Ok(true);
+            return Ok((true, self.client_begin(0, tell)?));
         }
         for attempt in 0..2 {
             if self.dirty || self.swapchain.is_none() {
@@ -635,7 +652,7 @@ impl Renderer {
             }
             let Some(sc) = self.swapchain.as_ref() else {
                 self.stats.skipped += 1;
-                return Ok(false);
+                return Ok((false, None));
             };
             let Some(sc_fn) = d.swapchain() else { return Err(VkError::Missing("the swapchain extension")) };
             let acquired = unsafe { sc_fn.acquire_next_image(sc.handle, ACQUIRE_TIMEOUT_NS, self.slots[slot].acquire, vk::Fence::null()) };
@@ -646,26 +663,41 @@ impl Renderer {
                         self.dirty = true;
                     }
                     self.state = State::Acquired { image: image as usize, waited: false };
-                    self.client_begin(image as usize)?;
-                    return Ok(true);
+                    return Ok((true, self.client_begin(image as usize, tell)?));
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => self.dirty = true,
                 Err(vk::Result::TIMEOUT | vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     self.stats.skipped += 1;
-                    return Ok(false);
+                    return Ok((false, None));
                 }
                 Err(e) => return Err(VkError::Vk("vkAcquireNextImageKHR", e)),
             }
         }
         self.stats.skipped += 1;
-        Ok(false)
+        Ok((false, None))
+    }
+
+    /// Whether a frame is in progress (`begin_frame` gave one and `end_frame` has not ended it).
+    pub fn in_frame(&self) -> bool {
+        matches!(self.state, State::Acquired { .. })
     }
 
     /// Finishes the frame: clears it, submits and presents. A no-op when `begin_frame` gave no frame.
     pub fn end_frame(&mut self) -> Result<(), VkError> {
+        self.end_frame_with(true)
+    }
+
+    /// [`Renderer::end_frame`] without telling the client: the caller has ended the client's frame itself (the emulator's render thread).
+    pub fn end_frame_detached(&mut self) -> Result<(), VkError> {
+        self.end_frame_with(false)
+    }
+
+    fn end_frame_with(&mut self, tell: bool) -> Result<(), VkError> {
         let State::Acquired { image, .. } = self.state else { return Ok(()) };
         if let Some(client) = self.client.clone() {
-            client.end_frame();
+            if tell {
+                client.end_frame();
+            }
             self.submit_client(image, false)?;
         } else {
             self.submit(image, false)?;
@@ -712,7 +744,7 @@ impl Renderer {
         self.slots[slot].query_pending = false;
         match r {
             Ok(()) => {
-                self.gpu_acc_us += present::timestamp_us(data[0], data[1], d.timestamp_period_ns(), d.timestamp_valid_bits());
+                self.gpu_acc_us.fetch_add(present::timestamp_us(data[0], data[1], d.timestamp_period_ns(), d.timestamp_valid_bits()), std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
             // (the fence is signalled, so the result is there; NOT_READY would be a driver quirk, the frame's time is dropped)
@@ -928,9 +960,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// A client's frame starts: both command buffers begin and the targets go to their attachment layouts, then the client is told.
-    fn client_begin(&mut self, image: usize) -> Result<(), VkError> {
-        let Some(client) = self.client.clone() else { return Ok(()) };
+    /// A client's frame starts: both command buffers begin and the targets go to their attachment layouts, then the client is told (`tell`)
+    /// or the context is given back.
+    fn client_begin(&mut self, image: usize, tell: bool) -> Result<Option<FrameCtx>, VkError> {
+        let Some(client) = self.client.clone() else { return Ok(None) };
         self.record_start(image, false)?;
         self.serial += 1;
         let slot = &self.slots[self.cur];
@@ -948,8 +981,11 @@ impl Renderer {
             color_image,
             depth_image: slot.depth.image,
         };
+        if !tell {
+            return Ok(Some(ctx));
+        }
         client.begin_frame(&ctx);
-        Ok(())
+        Ok(None)
     }
 
     /// Resets and begins the slot's two command buffers. `resume`: after a readback (the colour image is in `TRANSFER_SRC_OPTIMAL`, the
