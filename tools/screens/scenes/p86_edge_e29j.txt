@@ -1,0 +1,21 @@
+# P8-6 (check_p8_6_inside.py): edge_e29j, 33 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=inblock_survival
+seed=1
+x=256.71
+y=5.620001
+z=248.5
+yaw=-90
+pitch=60
+tpfeet=1
+time=6000
+weather=clear
+wait=163
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:;4:j;18:;24:j
+simlook=1:-90.0,60.0
+simuse=1:0;4:1;18:0
+simfreeze=33
+cmds=/give Pillar 1 64
