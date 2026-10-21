@@ -116,7 +116,7 @@ impl Host {
                 } else {
                     world.source = Some(Box::new(mc_core::world::ChunkSource::new(data.seed, generator_type(&name), data.map_features)));
                 }
-                world.storage = Some(RegionStorage::new(&dir));
+                world.storage = Some(RegionStorage::new_server(&dir));
                 load_villages(&mut world, &dir);
                 load_scoreboard(&mut world, &dir);
                 load_maps(&mut world, &dir);
@@ -151,7 +151,7 @@ impl Host {
                 };
                 let mut world = started.world;
                 world.seed_unpinned(t);
-                world.storage = Some(RegionStorage::new(&dir));
+                world.storage = Some(RegionStorage::new_server(&dir));
                 let level = NewLevel {
                     seed: cfg.seed,
                     generator_name: type_key.into(),
@@ -183,10 +183,10 @@ impl Host {
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
         // the Nether: its Randoms are unseeded in the original
         server.enable_nether(level.seed, t ^ 0x4E45_5448, r.next_int(), r.next_int_bounded(12000));
-        server.with_nether(|w| w.storage = Some(RegionStorage::new(dir.join("DIM-1"))));
+        server.with_nether(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM-1"))));
         // the End: likewise (its chunks under DIM1)
         server.enable_end(level.seed, t ^ 0x454E_4420, r.next_int(), r.next_int_bounded(12000));
-        server.with_end(|w| w.storage = Some(RegionStorage::new(dir.join("DIM1"))));
+        server.with_end(|w| w.storage = Some(RegionStorage::new_server(dir.join("DIM1"))));
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_monster_spawn_max_light(cfg.monster_spawn_max_light);
         server.net().net_mode = true;
@@ -208,7 +208,7 @@ impl Host {
         setup(server.net(), &level);
         std::fs::create_dir_all(&dir).expect("the world directory");
         if !integrated || dat.is_none() && old.is_none() {
-            write_world(&mut server, &dir, &level);
+            write_world(&mut server, &dir, &level, true);
         }
         Ok(Host { server, level, dir, files: cfg.files })
     }
@@ -240,7 +240,7 @@ impl Host {
             if self.server.net().saving_disabled {
                 self.server.save_players();
             } else {
-                self.save(false);
+                self.autosave();
             }
         }
         // `save-all` / `stop` ask for it; the players, the worlds and the data files are written after the tick
@@ -262,6 +262,23 @@ impl Host {
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
+        self.save_worlds(true);
+    }
+
+    /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
+    /// writes them and the region files while the server goes on ticking (every NBT is built on the tick thread, now).
+    pub fn autosave(&mut self) {
+        self.save_worlds(false);
+    }
+
+    /// `ChunkIo.waitUntilFinished` for the three dimensions: everything queued is in the region files (before a world's folder is deleted).
+    pub fn wait_chunk_io(&mut self) {
+        self.server.world.wait_chunk_io();
+        self.server.with_nether(|w| w.wait_chunk_io());
+        self.server.with_end(|w| w.wait_chunk_io());
+    }
+
+    fn save_worlds(&mut self, wait: bool) {
         // (`deleteWorldAndStop` set `stopping`: `saveWorlds` does nothing from then on)
         if self.server.net().delete_world_requested {
             return;
@@ -270,7 +287,7 @@ impl Host {
         if self.server.net().dedicated {
             self.level.game_type = self.server.net().default_game_mode;
         }
-        write_world(&mut self.server, &self.dir, &self.level);
+        write_world(&mut self.server, &self.dir, &self.level, wait);
     }
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
@@ -327,18 +344,25 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
     }
 }
 
-fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel) {
+/// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
+fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool) {
     server.save_players();
-    if let Err(e) = server.world.save_all_chunks() {
-        eprintln!("Saving the chunks failed: {e}");
-    }
-    // (the Nether's chunks: DIM-1/region)
-    if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
-        eprintln!("Saving the Nether's chunks failed: {e}");
-    }
-    // (the End's chunks: DIM1/region)
-    if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
-        eprintln!("Saving the End's chunks failed: {e}");
+    if wait {
+        if let Err(e) = server.world.save_all_chunks() {
+            eprintln!("Saving the chunks failed: {e}");
+        }
+        // (the Nether's chunks: DIM-1/region)
+        if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
+            eprintln!("Saving the Nether's chunks failed: {e}");
+        }
+        // (the End's chunks: DIM1/region)
+        if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
+            eprintln!("Saving the End's chunks failed: {e}");
+        }
+    } else {
+        server.world.autosave_chunks();
+        server.with_nether(|w| w.autosave_chunks());
+        server.with_end(|w| w.autosave_chunks());
     }
     save_villages(server, dir);
     save_scoreboard(server, dir);

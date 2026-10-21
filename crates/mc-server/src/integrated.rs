@@ -614,6 +614,8 @@ impl IntegratedServer {
         // `deleteWorldAndStop` (the owner died in a hardcore world): the world's folder is deleted, nothing is saved from then on
         if host.server.net().delete_world_requested && host.dir.exists() {
             eprintln!("Deleting the world {}", host.dir.display());
+            // (the File IO Threads finish first, or a late flush would make the folder again)
+            host.wait_chunk_io();
             let _ = std::fs::remove_dir_all(&host.dir);
         }
         let losses = std::mem::take(&mut host.server.net().connection_losses);
