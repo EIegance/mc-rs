@@ -87,11 +87,23 @@ impl Connection {
         Self { transport, rbuf: Vec::new(), wbuf: Vec::new(), enc: None, dec: None, secret: None, closed: None, sent: 0, received: 0 }
     }
 
+    /// An integrated game's block bounds, shared with the server's worlds (the pipe's; a socket's game has none).
+    pub fn shared_block_bounds(&self) -> Option<mc_core::world::BlockBounds> {
+        match &self.transport {
+            Transport::Memory(pipe) => Some(pipe.block_bounds()),
+            Transport::Tcp(_) => None,
+        }
+    }
+
     /// Queues a packet (id, body).
     pub fn send(&mut self, p: &dyn Packet) {
         let mut o = Out::new();
         if p.write(&mut o).is_err() {
             return;
+        }
+        // (`LocalConnection`: the server gets the packet object, so a use packet's cursor is not rounded to sixteenths)
+        if let (Transport::Memory(pipe), Some(c)) = (&self.transport, p.exact_cursor()) {
+            pipe.push_exact_use(c);
         }
         let mut v = vec![p.id()];
         v.extend_from_slice(&o.buf);

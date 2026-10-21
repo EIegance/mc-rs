@@ -119,6 +119,9 @@ pub struct ServerPlayer {
     pub complete_health: f32,
     /// Packets the client sent that are still to be read by the handler: (tick to read at, bytes with the id).
     pub incoming: Vec<(i32, Vec<u8>)>,
+    /// An integrated game's use packets' cursors as the client's packet objects held them, in order (`LocalConnection` passes the object, so
+    /// `(int)(faceX * 16.0F)` never rounds them): `handle_player_use` takes the front one when it quantizes to what the bytes say.
+    pub exact_use: std::collections::VecDeque<[f32; 3]>,
     /// Network mode: how much of the outbox was sent before the connection closed (a 255 `handleDisconnect`, or the handler's own
     /// `disconnect`): `LocalConnection.send` drops everything after it. Set on the player when it leaves.
     pub closed_at: Option<usize>,
@@ -198,6 +201,7 @@ impl ServerPlayer {
             last_sent_xp: -99999999,
             complete_health: f32::from_bits(1),
             incoming: Vec::new(),
+            exact_use: std::collections::VecDeque::new(),
             close_requested: false,
             memory: false,
             disconnected: false,

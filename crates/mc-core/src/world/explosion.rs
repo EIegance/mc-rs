@@ -1024,7 +1024,7 @@ impl World {
                 };
                 [0.0, y0 as f64, 0.0, 1.0, y1 as f64, 1.0]
             }
-            _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+            _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).unwrap_or(props.shape),
             // pistons, signs, ladders, levers, plates, buttons, trap doors, stems, ...: `ray_shapes.rs` (stored by it)
             other => match self.ray_extra_bounds(other, x, y, z) {
                 Some(b) => b,
@@ -1042,7 +1042,7 @@ impl World {
     /// moving block's position, its fields kept as for any ray trace) minus the facing times the progress (`1 - progress` when extending);
     /// else the fields as the last call left them. `fresh` is the full cube they start as.
     fn moving_ray_bounds(&mut self, x: i32, y: i32, z: i32, fresh: [f64; 6]) -> [f64; 6] {
-        let kept = self.block_bounds.get(&36).copied().unwrap_or(fresh);
+        let kept = self.block_bounds.get(&36).unwrap_or(fresh);
         let bounds = match self.lookup_block_entity(x, y, z) {
             super::pistons::Found::Moving(m) => {
                 let (moved, mut progress, extending, facing) = {
@@ -1054,7 +1054,7 @@ impl World {
                         let meta = self.get_block_metadata(x, y, z);
                         let b = if mprops.class == "StairsBlock" {
                             // StairsBlock.updateShape: the octant its last ray trace or collision left (`stairs_ray_hit`)
-                            self.block_bounds.get(&moved).copied().unwrap_or(mprops.shape)
+                            self.block_bounds.get(&moved).unwrap_or(mprops.shape)
                         } else {
                             let b = self.ray_bounds_for(moved, mprops, meta, x, y, z);
                             // (`var6.updateShape(world, x, y, z)` sets the moved block's own fields: they stay, and its

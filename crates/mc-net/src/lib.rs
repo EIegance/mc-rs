@@ -92,6 +92,11 @@ pub trait Packet {
     fn size(&self) -> Result<i32, NetError>;
     /// The fields in declaration order as `name=value;` (the format of the oracle's reflection dump).
     fn dump(&self) -> String;
+    /// `LocalConnection` hands the server the packet object itself, not its bytes: a field the wire format rounds (the use packet's cursor,
+    /// `(int)(faceX * 16.0F)`) arrives exact in an integrated game. The values of such a packet (`PlayerUse`: faceX, faceY, faceZ), else `None`.
+    fn exact_cursor(&self) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 /// `DataInput` over a byte slice.

@@ -671,6 +671,12 @@ impl Net {
             15 => {
                 let mut p = mc_net::packets::PlayerUse::default();
                 p.read(&mut r).expect("a well-formed packet");
+                // an integrated game's packet is the client's object: its cursor was never rounded to sixteenths
+                if let Some(e) = self.players[idx].exact_use.pop_front() {
+                    if mc_net::packets::PlayerUse::wire_cursor(e) == [p.faceX, p.faceY, p.faceZ] {
+                        [p.faceX, p.faceY, p.faceZ] = e;
+                    }
+                }
                 return self.handle_player_use(world, idx, &p);
             }
             130 => {

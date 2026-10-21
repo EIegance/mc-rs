@@ -14,7 +14,7 @@ impl World {
     pub(super) fn ray_extra_bounds(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<[f64; 6]> {
         let props = block::by_id(id)?;
         let meta = self.get_block_metadata(x, y, z);
-        let kept = self.block_bounds.get(&id).copied().unwrap_or(props.shape);
+        let kept = self.block_bounds.get(&id).unwrap_or(props.shape);
         let f = |a: f32, b: f32, c: f32, d: f32, e: f32, g: f32| [a as f64, b as f64, c as f64, d as f64, e as f64, g as f64];
         let s: [f64; 6] = match id {
             // PistonBaseBlock.updateShape: shortened by a quarter on the side of its head when extended

@@ -1144,7 +1144,8 @@ impl World {
             dy = 0.0;
             dz = 0.0;
         }
-        if e.step_height > 0.0 && was_on_ground && e.eye_height_sneak_offset < 0.05f32 && (dx0 != dx || dz0 != dz) {
+        // (`stepHeight > 0.0F && flag1 && (flag || this.ySize < 0.05F) && ...`: a sneaking player on the ground steps up whatever its ySize)
+        if e.step_height > 0.0 && was_on_ground && (sneak_edge || e.eye_height_sneak_offset < 0.05f32) && (dx0 != dx || dz0 != dz) {
             // step up: the move again from the old box, first up by stepHeight, then back down
             let (sx, sy, sz) = (dx, dy, dz);
             dx = dx0;
@@ -1410,7 +1411,7 @@ impl World {
                         3 => [0.0, 0.0, 0.0, 1.0, 1.0, 0.75],
                         4 => [0.25, 0.0, 0.0, 1.0, 1.0, 1.0],
                         5 => [0.0, 0.0, 0.0, 0.75, 1.0, 1.0],
-                        _ => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+                        _ => self.block_bounds.get(&id).unwrap_or(props.shape),
                     }
                 } else {
                     [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
@@ -1420,7 +1421,7 @@ impl World {
             }
             // PistonHeadBlock: the bounds as last set (addCollisions leaves a full cube)
             34 => {
-                let s = self.block_bounds.get(&id).copied().unwrap_or(props.shape);
+                let s = self.block_bounds.get(&id).unwrap_or(props.shape);
                 Some(table(&s))
             }
             // MovingBlock: by its block entity
@@ -1454,7 +1455,7 @@ impl World {
                     3 => [0.0, 0.0, 0.0, 1.0, 1.0, t as f64],
                     4 => [(1.0f32 - t) as f64, 0.0, 0.0, 1.0, 1.0, 1.0],
                     5 => [0.0, 0.0, 0.0, t as f64, 1.0, 1.0],
-                    _ => self.block_bounds.get(&id).copied().unwrap_or(props.shape),
+                    _ => self.block_bounds.get(&id).unwrap_or(props.shape),
                 };
                 self.block_bounds.insert(id, s);
                 Some(table(&s))
@@ -1539,12 +1540,12 @@ impl World {
             // LilyPadBlock: its bounds (it skips boats only)
             111 => Some(table(&props.shape)),
             // ChestBlock: the bounds as last set (the constructor's, or ChestBlock.updateShape from a ray trace)
-            54 | 146 | 120 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            54 | 146 | 120 => Some(table(&self.block_bounds.get(&id).unwrap_or(props.shape))),
             // bounds from updateShape state (beds, anvils, daylight sensors)
             // BedBlock: updateShape always sets the default bounds (the constructor's)
             26 => Some(table(&props.shape)),
             // AnvilBlock: the bounds as last set (the constructor's full cube, or updateShape from a ray trace)
-            145 => Some(table(&self.block_bounds.get(&id).copied().unwrap_or(props.shape))),
+            145 => Some(table(&self.block_bounds.get(&id).unwrap_or(props.shape))),
             // TrapdoorBlock / CocoaBlock.getCollisionShape: updateShape(metadata), then the box it set (`ray_shapes.rs`)
             96 | 127 => {
                 let s = self.ray_extra_bounds(id, x, y, z).expect("a ray shape for the class");
@@ -1616,7 +1617,7 @@ impl World {
     /// `StairsBlock.addCollisions`: the base half slab, then the "inner stair" shape, then (for an inner stair beside a
     /// stair that makes a corner) the step shape; each box added if it meets `b`. All shape values are floats.
     fn stairs_collisions(&mut self, x: i32, y: i32, z: i32, b: &Aabb, out: &mut Vec<Aabb>) {
-        let meta = self.get_block_metadata(x, y, z);
+        let (base, inner, step) = self.stair_parts(x, y, z);
         let mut add = |s: [f32; 6]| {
             let c = Aabb::new(
                 x as f64 + s[0] as f64,
@@ -1630,8 +1631,23 @@ impl World {
                 out.push(c);
             }
         };
+        add(base);
+        add(inner);
+        if let Some(s) = step {
+            add(s);
+        }
+        // setShape(0, 0, 0, 1, 1, 1): the block's bounds are left a full cube
+        let id = self.get_block(x, y, z);
+        self.block_bounds.insert(id, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// The shapes `StairsBlock.setBaseShapeForCollisions`, `isInnerStair` and (when that says inner and `setStepShapeForCollisions` finds a
+    /// stair beside) `setStepShapeForCollisions` set, in that order (floats). `addCollisions` tests each; `BlockRenderer.tesselateStairs` leaves the
+    /// last as the block's bounds.
+    pub(super) fn stair_parts(&mut self, x: i32, y: i32, z: i32) -> ([f32; 6], [f32; 6], Option<[f32; 6]>) {
+        let meta = self.get_block_metadata(x, y, z);
         // setBaseShapeForCollisions
-        add(if meta & 4 != 0 { [0.0, 0.5, 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, 0.5, 1.0] });
+        let base = if meta & 4 != 0 { [0.0, 0.5, 0.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0, 0.5, 1.0] };
         // isInnerStair
         let dir = meta & 3;
         let (mut y0, mut y1) = (0.5f32, 1.0f32);
@@ -1682,8 +1698,9 @@ impl World {
                 }
             }
         }
-        add([x0, y0, z0, x1, y1, z1]);
+        let inner_shape = [x0, y0, z0, x1, y1, z1];
         // setStepShapeForCollisions
+        let mut step_shape = None;
         if inner {
             let (mut sx0, mut sx1, mut sz0, mut sz1) = (0.0f32, 0.5f32, 0.5f32, 1.0f32);
             let mut step = false;
@@ -1728,12 +1745,36 @@ impl World {
                 }
             }
             if step {
-                add([sx0, y0, sz0, sx1, y1, sz1]);
+                step_shape = Some([sx0, y0, sz0, sx1, y1, sz1]);
             }
         }
-        // setShape(0, 0, 0, 1, 1, 1): the block's bounds are left a full cube
-        let id = self.get_block(x, y, z);
-        self.block_bounds.insert(id, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        (base, inner_shape, step_shape)
+    }
+
+    /// What `BlockRenderer.tesselateInWorld` leaves in the shared bounds of the blocks it renders (all of `RenderChunk.compile`'s section, y then z
+    /// then x, layer 0): a stair ends on its last step shape (`tesselateStairs` sets the base, the inner and perhaps the step shape), a fence on
+    /// `updateShape` (the post with the connected arms, 1 high), a slab on `updateShape` (its half). The blocks rendered later overwrite the
+    /// earlier ones' bounds, class by class, so the last one in the loop decides what `getCollisionShape` reads afterwards.
+    pub fn render_section_bounds(&mut self, ox: i32, oy: i32, oz: i32) {
+        for y in oy..oy + 16 {
+            for z in oz..oz + 16 {
+                for x in ox..ox + 16 {
+                    let id = self.get_block(x, y, z);
+                    if id <= 0 {
+                        continue;
+                    }
+                    match id {
+                        85 | 113 | 44 | 126 => self.update_shape_at(id, x, y, z),
+                        _ if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") => {
+                            let (_, inner, step) = self.stair_parts(x, y, z);
+                            let s = step.unwrap_or(inner);
+                            self.block_bounds.insert(id, s.map(|v| v as f64));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     /// `PaneBlock.addCollisions` (iron bars, glass panes): up to two bars along x and two along z, thin (0.4375 ..
@@ -1826,12 +1867,12 @@ impl World {
             // (the end portal block has no `getCollisionShape` of its own: the default's box from its bounds, which `updateShape` -
             // reached by a ray trace - makes a plate 1/16 high; until then a full cube, so a world's `isFullCube` says yes)
             85 | 113 | 43 | 44 | 125 | 126 | 34 | 101 | 102 | 154 | 117 | 118 | 119 => {
-                let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
+                let s = self.block_bounds.get(&id).unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }
             // stairs: their bounds as last set (addCollisions resets them to a full cube, rayTrace leaves a corner)
             _ if block::by_id(id).is_some_and(|p| p.class == "StairsBlock") => {
-                let s = self.block_bounds.get(&id).copied().unwrap_or(block::by_id(id).expect("registered").shape);
+                let s = self.block_bounds.get(&id).unwrap_or(block::by_id(id).expect("registered").shape);
                 Some(Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]))
             }
             // walls and cake compute theirs

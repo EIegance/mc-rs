@@ -1382,11 +1382,16 @@ impl App {
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.tick();
         }
+        if let Some(g) = self.game.as_mut() {
+            g.p86_pre_tick();
+        }
         // `Minecraft.tick`: `pick(1.0F)` before the mouse events - a click uses the aim of this moment, not the one the last tick ended with
         if self.stack.is_empty() && self.inputs.iter().any(|i| matches!(i, Input::Button { pressed: true, .. })) {
             if let Some(g) = self.game.as_mut() {
                 g.pick_for_clicks();
             }
+        } else if let Some(g) = self.game.as_mut() {
+            g.pick_effect_at_tick_start();
         }
         for input in std::mem::take(&mut self.inputs) {
             if flight::enabled() {
