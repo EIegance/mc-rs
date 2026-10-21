@@ -200,6 +200,10 @@ mod real {
                 .map_err(|e| format!("the native particles: {e}"))?;
             *PARTICLES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Mutex::new(NativeShared::new(pass))));
         }
+        // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
+        // variables, win)
+        render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
+        crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
@@ -214,6 +218,13 @@ mod real {
                     crate::entity_sink::install(Box::new(crate::vk_entity_sink::NativeEntitySink::new(emu)));
                 }
                 None => eprintln!("[client] entity_path is native but the emulator is not there: the model parts are display lists"),
+            }
+        }
+        // the native 2D path (N2): glyphs and tesselator batches are one call each into the emulator
+        if paths.gui_path == DrawPath::Native {
+            match render_vk::emu::active() {
+                Some(emu) => crate::vk_gui_sink::install(emu),
+                None => eprintln!("[client] gui_path is native but the emulator is not there: the glyphs are GL calls"),
             }
         }
         Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation })

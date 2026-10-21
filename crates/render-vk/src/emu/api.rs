@@ -116,7 +116,13 @@ impl GlApi for Emu {
     }
 
     unsafe fn BindTexture(&self, target: types::GLenum, texture: types::GLuint) {
-        self.call(|i| i.c_bind_texture(target, texture));
+        // (binding the texture that is bound already changes nothing a batch depends on: the font binds its page before every glyph)
+        self.run_pure(tag_now, |i| {
+            if i.comp.is_some() || target != g::TEXTURE_2D || i.st.bound.get(i.st.active_unit) != Some(&texture) {
+                i.epoch += 1;
+            }
+            i.c_bind_texture(target, texture)
+        });
     }
 
     unsafe fn BlendFunc(&self, sfactor: types::GLenum, dfactor: types::GLenum) {
