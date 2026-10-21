@@ -2439,6 +2439,11 @@ pub(crate) fn capture_begin() -> bool {
     })
 }
 
+/// Whether a capture is on.
+pub(crate) fn capturing() -> bool {
+    CAPTURE.with(|c| c.borrow().is_some())
+}
+
 /// Draws what was collected as one mesh (nothing when nothing was, or outside a capture). The caller changes the GL state the quads are drawn
 /// under only after this.
 pub(crate) fn capture_flush() {

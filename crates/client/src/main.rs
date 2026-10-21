@@ -406,6 +406,15 @@ impl Ctx {
         [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
     }
 
+    /// [`Ctx::bind_atlas_sprite`] without the bind: the sprite's coordinates in an atlas that is bound already (the caller knows it is; the
+    /// atlas is made and bound when it does not exist yet).
+    pub fn atlas_sprite_uv(&mut self, atlas: i32, name: Option<&str>) -> [f32; 4] {
+        let i = usize::from(atlas != 0);
+        let Some((a, _)) = self.atlases[i].as_ref() else { return self.bind_atlas_sprite(atlas, name) };
+        let s = name.map_or_else(|| a.missing(), |n| a.sprite(n));
+        [s.u_min(), s.u_max(), s.v_min(), s.v_max()]
+    }
+
     /// `Minecraft.getTime()`.
     pub fn time_ms(&self) -> i64 {
         self.timer.millis()

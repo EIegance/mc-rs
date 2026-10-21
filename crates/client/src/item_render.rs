@@ -412,12 +412,17 @@ struct Shape {
     /// `[uMin, uMax, vMin, vMax]` of the sprite the faces are drawn with: its rectangle of the stitched blocks atlas
     /// (`Shape::bind`).
     sprite_uv: [f32; 4],
+    /// A face has bound the blocks atlas ([`Shape::bind`]).
+    bound: bool,
 }
 
 impl Shape {
     /// Binds the blocks atlas and takes the sprite's coordinates in it (`None`: `missingno`).
     fn bind(&mut self, ctx: &mut Ctx, sprite: Option<&str>) {
-        self.sprite_uv = ctx.bind_atlas_sprite(0, sprite);
+        // (N3: inside a capture the atlas the first face bound stays bound - nothing in between binds another texture - so the later faces
+        // only look up their sprite; the GL calls of the emulated path are the vanilla ones)
+        self.sprite_uv = if self.bound && crate::entity_render::capturing() { ctx.atlas_sprite_uv(0, sprite) } else { ctx.bind_atlas_sprite(0, sprite) };
+        self.bound = true;
     }
 
     /// `sprite.getU(d)`.
