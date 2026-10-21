@@ -65,6 +65,21 @@ mod real {
     static FOG_CURVE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
+    /// The emulator when its work runs on a worker (`emu_thread`): what [`push_current_normal`] queues on.
+    static THREADED: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
+
+    /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
+    /// one: true then, and the caller does not read the normal.
+    pub fn push_current_normal() -> bool {
+        THREADED.get().map(|e| e.push_current_normal()).is_some()
+    }
+
+    /// `glNormal3f` of what [`push_current_normal`] saved (only after it gave true).
+    pub fn pop_current_normal() {
+        if let Some(e) = THREADED.get() {
+            e.pop_current_normal();
+        }
+    }
 
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
     pub fn terrain_f3_lines() -> Vec<String> {
@@ -120,6 +135,10 @@ mod real {
         skipped: std::sync::atomic::AtomicBool,
         counters: Arc<render_vk::instance::Counters>,
         validation: bool,
+        /// `emu_thread`'s render thread (EMU-RT): the emulator's worker begins, submits and presents the frames; the main thread queues them.
+        pipelined: Option<Arc<render_vk::emu::Emu>>,
+        /// The renderer's GPU time counter (`MC_GPU_TIMER`), read without its lock.
+        gpu_us: Arc<std::sync::atomic::AtomicU64>,
     }
 
     /// Makes the window and the renderer: a surface and swapchain for the window, or one offscreen target of `size` for a screenshot run
@@ -206,6 +225,7 @@ mod real {
         // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
         render_vk::emu::set_thread_request(paths.emu_thread);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
+        let gpu_us = renderer.gpu_us_counter();
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
             return Err("a GL backend is registered already".to_string());
@@ -238,7 +258,11 @@ mod real {
                 None => eprintln!("[client] item_path is native but the emulator is not there: the item sprites are tesselator batches"),
             }
         }
-        Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation })
+        let pipelined = render_vk::emu::active().filter(|e| e.pipelined());
+        if let Some(e) = render_vk::emu::active().filter(|e| e.threaded()) {
+            let _ = THREADED.set(e);
+        }
+        Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation, pipelined, gpu_us })
     }
 
     impl VkState {
@@ -264,6 +288,12 @@ mod real {
 
         /// Starts the frame; false when it cannot be drawn (minimised): the game's GL calls go to the stub either way.
         pub fn begin_frame(&self) -> bool {
+            if let Some(emu) = &self.pipelined {
+                // (the render thread begins it; whether it could is known a little later: the last frame's answer is given)
+                emu.queue_begin_frame();
+                Self::check(emu);
+                return !emu.frame_skipped();
+            }
             match self.lock().begin_frame() {
                 Ok(b) => {
                     self.skipped.store(!b, std::sync::atomic::Ordering::Relaxed);
@@ -276,8 +306,24 @@ mod real {
             }
         }
 
+        /// A Vulkan error of a frame the render thread began or ended: reported as the main thread's own are.
+        fn check(emu: &render_vk::emu::Emu) {
+            if let Some(e) = emu.take_frame_error() {
+                eprintln!("mc-client: Vulkan: {e}");
+                std::process::exit(1);
+            }
+        }
+
         /// Clears the frame to the fog colour and presents it.
         pub fn end_frame(&self) {
+            if let Some(emu) = &self.pipelined {
+                if emu.frame_skipped() {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                emu.queue_end_frame();
+                Self::check(emu);
+                return;
+            }
             if self.skipped.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 // a minimised window presents nothing, so nothing paces the loop: a frame's time is slept instead of spinning
                 std::thread::sleep(std::time::Duration::from_millis(16));
@@ -290,7 +336,7 @@ mod real {
 
         /// The GPU time of the frames that finished since the last call, microseconds (`MC_GPU_TIMER`).
         pub fn take_gpu_us(&self) -> u64 {
-            self.lock().take_gpu_us()
+            self.gpu_us.swap(0, std::sync::atomic::Ordering::Relaxed)
         }
 
         /// With `emu_thread`: the emulator worker's busy time, the main thread's waits for it (both microseconds) and the sync points since
@@ -303,6 +349,10 @@ mod real {
 
     impl Drop for VkState {
         fn drop(&mut self) {
+            // (the render thread's frames are presented first: it holds the renderer only while it runs one)
+            if let Some(emu) = self.pipelined.take() {
+                emu.finish();
+            }
             let stats = self.lock().stats();
             // the renderer goes first: the validation layer reports leaks while the instance is destroyed
             drop(self.renderer.take());
@@ -320,7 +370,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -354,6 +404,14 @@ mod none {
 
     /// No Vulkan in this build: nothing to forget.
     pub fn resources_reloaded() {}
+
+    /// No Vulkan in this build: the caller reads the normal itself.
+    pub fn push_current_normal() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: never called ([`push_current_normal`] gave false).
+    pub fn pop_current_normal() {}
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_f3_lines() -> Vec<String> {
@@ -393,7 +451,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

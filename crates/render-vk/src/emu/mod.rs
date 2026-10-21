@@ -165,6 +165,8 @@ pub struct Inner {
     pub merge: merge::MergeState,
     /// The native matrix regions of a threaded emulator (`emu_thread`): the worker keeps the part matrices the GL thread keeps otherwise.
     pub regions: Box<crate::entities::mstack::WorkerRegions>,
+    /// The current normals saved by [`Emu::push_current_normal`] (a threaded emulator's `glGetFloatv(GL_CURRENT_NORMAL)` .. `glNormal3f` pair).
+    pub saved_normals: Vec<[f32; 3]>,
 }
 
 impl Inner {
@@ -188,6 +190,7 @@ impl Inner {
             ent: crate::entities::EntityState::new(),
             merge: merge::MergeState::default(),
             regions: Box::default(),
+            saved_normals: Vec::new(),
         }
     }
 
@@ -306,6 +309,29 @@ pub struct Emu {
     inner: Arc<Mutex<Inner>>,
     /// The profile is on (fixed when the emulator is made): a queued command carries its subsystem tag.
     profiling: bool,
+    /// `Some` with `emu_thread`'s render thread (EMU-RT): the worker also begins, submits and presents the frames ([`Emu::queue_end_frame`]).
+    pipe: Option<Arc<Pipe>>,
+    /// `GL_UNPACK_ALIGNMENT` and `GL_UNPACK_ROW_LENGTH` as the GL thread's `glPixelStorei` calls left them (the worker's state at the same point
+    /// of the stream): how many bytes a queued texture upload copies (EMU-RT).
+    unpack: [std::sync::atomic::AtomicI32; 2],
+}
+
+/// What the GL thread and the render thread share about the frames the worker begins and ends (EMU-RT).
+#[derive(Default)]
+struct Pipe {
+    /// Frame ends queued by the GL thread / run by the worker.
+    ends_queued: std::sync::atomic::AtomicU64,
+    ends_done: std::sync::atomic::AtomicU64,
+    /// The last frame the worker tried to begin could not be drawn (a minimised window).
+    skipped: std::sync::atomic::AtomicBool,
+    /// The first Vulkan error of a frame's begin or end on the worker (the client reports it and exits, as it does for its own).
+    error: Mutex<Option<VkError>>,
+}
+
+impl Pipe {
+    fn fail(&self, e: VkError) {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+    }
 }
 
 /// The emulator `register` made, for [`native_pass`].
@@ -347,6 +373,9 @@ pub struct EmuOptions {
     pub merge_lists: bool,
     /// Run the emulator's work on a worker thread (`emu_thread`; `MC_EMU_THREAD=0|1` wins): see `thread`.
     pub thread: bool,
+    /// With `thread`: the worker is a render thread, it also begins, submits and presents the frames (EMU-RT; `MC_EMU_PIPELINE=0` turns it
+    /// off, a bench knob): see [`Emu::queue_end_frame`].
+    pub pipeline: bool,
 }
 
 /// `0` / `1` of an environment variable (anything else: not set).
@@ -380,6 +409,12 @@ fn merge_request() -> (bool, bool) {
     (v & 3 == 3, v & 5 == 5)
 }
 
+/// The unpack state of a new context ([`Emu`]'s `unpack`).
+fn unpack_default() -> [std::sync::atomic::AtomicI32; 2] {
+    let st = GlState::default();
+    [std::sync::atomic::AtomicI32::new(st.unpack_alignment), std::sync::atomic::AtomicI32::new(st.unpack_row_length)]
+}
+
 impl EmuOptions {
     pub fn from_env() -> EmuOptions {
         EmuOptions {
@@ -390,6 +425,7 @@ impl EmuOptions {
             merge_draws: env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(merge_request().0),
             merge_lists: env_flag("MC_EMU_MERGE_LISTS").unwrap_or(merge_request().1),
             thread: env_flag("MC_EMU_THREAD").unwrap_or(THREAD_REQUEST.load(std::sync::atomic::Ordering::Relaxed) == 2),
+            pipeline: env_flag("MC_EMU_PIPELINE").unwrap_or(true),
         }
     }
 }
@@ -425,10 +461,14 @@ impl Emu {
         }
         let inner = Arc::new(Mutex::new(inner));
         let thread = options.thread.then(|| thread::Threaded::start(Arc::clone(&inner)));
+        let pipe = (options.thread && options.pipeline).then(Arc::default);
         if options.thread {
-            eprintln!("[render-vk] emu_thread: the emulator's work runs on a worker thread");
+            eprintln!(
+                "[render-vk] emu_thread: the emulator's work runs on a worker thread{}",
+                if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
+            );
         }
-        Ok(Emu { thread, inner, profiling: options.profile_every.is_some() })
+        Ok(Emu { thread, inner, profiling: options.profile_every.is_some(), pipe, unpack: unpack_default() })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -446,12 +486,131 @@ impl Emu {
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
         let thread = threaded.then(|| thread::Threaded::start(Arc::clone(&inner)));
-        Emu { thread, inner, profiling: false }
+        Emu { thread, inner, profiling: false, pipe: None, unpack: unpack_default() }
     }
 
     /// Whether the commands are queued for a worker (`emu_thread`).
     pub fn threaded(&self) -> bool {
         self.thread.is_some()
+    }
+
+    /// Whether the worker is a render thread (EMU-RT): the client queues the frame's begin and end ([`Emu::queue_begin_frame`],
+    /// [`Emu::queue_end_frame`]) instead of calling the renderer's.
+    pub fn pipelined(&self) -> bool {
+        self.pipe.is_some()
+    }
+
+    /// Queues `f` for the worker (on the queue's thread), else runs it now under the lock after what was queued.
+    fn push_or_run(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        if let Some(t) = self.thread.as_ref().filter(|t| t.is_owner()) {
+            t.push(f);
+        } else {
+            f(&mut self.lock());
+        }
+    }
+
+    /// The renderer's `begin_frame` at this point of the command stream, run by the render thread (EMU-RT): it waits for the slot's fence,
+    /// acquires the image, begins the command buffers and gives the frame to the emulator, while the GL thread goes on. A no-op without the
+    /// render thread.
+    pub fn queue_begin_frame(&self) {
+        let Some(pipe) = self.pipe.clone() else { return };
+        self.push_or_run(move |i| {
+            let Some(r) = i.renderer.upgrade() else { return };
+            let begun = r.lock().unwrap_or_else(|e| e.into_inner()).begin_frame_detached();
+            match begun {
+                Ok((drawn, ctx)) => {
+                    pipe.skipped.store(!drawn, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(ctx) = ctx {
+                        i.begin_frame(ctx);
+                    }
+                }
+                Err(e) => pipe.fail(e),
+            }
+        });
+    }
+
+    /// The renderer's `end_frame` at this point of the command stream, run by the render thread (EMU-RT): the emulator ends its frame, the
+    /// renderer submits and presents it. The block is handed over at once, then the GL thread waits until the frame *before* this one has been
+    /// presented: the worker is at most one frame behind (the input of a frame is not read more than one frame ahead of its picture). A no-op
+    /// without the render thread.
+    pub fn queue_end_frame(&self) {
+        let (Some(t), Some(pipe)) = (self.thread.as_ref(), self.pipe.clone()) else { return };
+        use std::sync::atomic::Ordering;
+        let n = pipe.ends_queued.fetch_add(1, Ordering::Relaxed) + 1;
+        let p = Arc::clone(&pipe);
+        self.push_or_run(move |i| {
+            if let Some(r) = i.renderer.upgrade() {
+                let mut r = r.lock().unwrap_or_else(|e| e.into_inner());
+                // (as `Renderer::end_frame`: the client's frame ends only when a frame is in progress)
+                if r.in_frame() {
+                    i.end_frame();
+                    if let Err(e) = r.end_frame_detached() {
+                        p.fail(e);
+                    }
+                }
+            }
+            p.ends_done.store(n, Ordering::Release);
+        });
+        t.flush();
+        t.wait_for(|| pipe.ends_done.load(Ordering::Acquire) + 1 >= n);
+    }
+
+    /// `glGetFloatv(GL_CURRENT_NORMAL)` whose values only go back to `glNormal3f` later ([`Emu::pop_current_normal`]): the worker keeps them,
+    /// so the pair is two queued commands instead of a sync point (EMU-RT; the GUI's 3D items save the normal round their draw). The same
+    /// values as the read: the normal is kept as `f32`, which the read gives back exactly.
+    pub fn push_current_normal(&self) {
+        self.post_pure(|| 0, |i| {
+            let n = i.st.normal;
+            i.saved_normals.push(n);
+        });
+    }
+
+    /// `glNormal3f` of the normal the matching [`Emu::push_current_normal`] saved.
+    pub fn pop_current_normal(&self) {
+        self.post_pure(|| 0, |i| {
+            let n = i.saved_normals.pop().expect("a current normal saved before it is restored");
+            i.c_normal3f(n[0], n[1], n[2]);
+        });
+    }
+
+    /// `glPixelStorei` on the GL thread: the unpack state a queued upload measures its pixels with.
+    pub(crate) fn note_pixel_store(&self, pname: u32, v: i32) {
+        let k = match pname {
+            glenum::UNPACK_ALIGNMENT => 0,
+            glenum::UNPACK_ROW_LENGTH => 1,
+            _ => return,
+        };
+        self.unpack[k].store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The bytes a `glTexSubImage2D` of these arguments reads from `pixels` when it can be queued with a copy of them (threaded, a format the
+    /// emulator converts, a non-empty image): the length the emulator's upload computes from the same unpack state.
+    pub(crate) fn queued_upload_len(&self, w: i32, h: i32, format: u32, ty: u32, pixels: *const std::ffi::c_void) -> Option<usize> {
+        if self.thread.is_none() || pixels.is_null() || w <= 0 || h <= 0 {
+            return None;
+        }
+        let bpp = texture::Source::of(format, ty)?.bytes_per_pixel();
+        let (align, row) = (self.unpack[0].load(std::sync::atomic::Ordering::Relaxed), self.unpack[1].load(std::sync::atomic::Ordering::Relaxed));
+        let stride = texture::source_row_stride(w as usize, bpp, row, align);
+        Some(texture::source_len(w as usize, h as usize, bpp, stride))
+    }
+
+    /// The first Vulkan error of a frame the render thread began or ended (EMU-RT), once.
+    pub fn take_frame_error(&self) -> Option<VkError> {
+        self.pipe.as_ref()?.error.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// The last frame the render thread began could not be drawn (a minimised window).
+    pub fn frame_skipped(&self) -> bool {
+        self.pipe.as_ref().is_some_and(|p| p.skipped.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Waits until the worker has run everything queued (the frames ended so far are presented): before the renderer goes away.
+    #[track_caller]
+    pub fn finish(&self) {
+        if let Some(t) = &self.thread {
+            t.drain(std::panic::Location::caller());
+        }
     }
 
     /// The worker's figures since the last call (`None` when not threaded): the frame log's `#emu_*` columns.

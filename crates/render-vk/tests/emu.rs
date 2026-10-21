@@ -1801,3 +1801,67 @@ fn the_profile_charges_calls_and_draws_to_the_tag_in_force() {
     assert!(report.contains("other"), "untagged calls are charged to `other`: {report}");
     rig.finish();
 }
+
+/// EMU-RT: frames the render thread begins, submits and presents (`emu_thread` with its pipeline) draw what the frames the GL thread drives
+/// itself draw, frame after frame (more frames than are in flight); with a texture upload queued with a copy of its pixels (a row length that
+/// is not the width) and the current normal saved and restored by the worker.
+#[test]
+fn the_render_thread_draws_what_the_frames_of_the_gl_thread_draw() {
+    let run = |pipelined: bool| -> Option<(Vec<Vec<u8>>, [f32; 3])> {
+        let rig = Rig::with(16, 8, EmuOptions { thread: pipelined, pipeline: pipelined, ..EmuOptions::default() })?;
+        assert_eq!(rig.emu.pipelined(), pipelined);
+        let e = &rig.emu;
+        // a 6-texel-wide image: the uploads read 2 of each row
+        let image: Vec<u8> = (0..6 * 2 * 4).map(|i| (i * 37 % 256) as u8).collect();
+        let mut frames = Vec::new();
+        let mut normal = [0f32; 3];
+        for k in 0..6u8 {
+            if pipelined {
+                e.queue_begin_frame();
+            } else {
+                rig.begin();
+            }
+            rig.setup_2d();
+            unsafe {
+                e.Enable(gl::TEXTURE_2D);
+                e.Normal3f(0.25, f32::from(k), -1.0);
+            }
+            texture(e, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, &[k * 40; 16]);
+            rig.color([1.0, 0.5, 0.25, 1.0]);
+            textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+            if pipelined {
+                e.push_current_normal();
+            }
+            unsafe {
+                e.PixelStorei(gl::UNPACK_ROW_LENGTH, 6);
+                e.TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 2, 2, gl::RGBA, gl::UNSIGNED_BYTE, image[usize::from(k % 4) * 4..].as_ptr() as *const _);
+                e.PixelStorei(gl::UNPACK_ROW_LENGTH, 0);
+                e.Normal3f(9.0, 9.0, 9.0);
+            }
+            if pipelined {
+                e.pop_current_normal();
+            } else {
+                unsafe { e.Normal3f(0.25, f32::from(k), -1.0) };
+            }
+            textured_quad(e, 8.0, 0.0, 16.0, 8.0, 0.0);
+            frames.push(rig.read().rgba);
+            let mut n = [0f32; 4];
+            unsafe { e.GetFloatv(gl::CURRENT_NORMAL, n.as_mut_ptr()) };
+            normal = [n[0], n[1], n[2]];
+            if pipelined {
+                e.queue_end_frame();
+            } else {
+                rig.end();
+            }
+        }
+        // (the render thread has presented every frame before the renderer goes)
+        e.finish();
+        assert!(e.take_frame_error().is_none());
+        rig.finish();
+        Some((frames, normal))
+    };
+    let Some(want) = run(false) else { return };
+    let got = run(true).expect("a device for the second run too");
+    assert_eq!(got.1, [0.25, 5.0, -1.0]);
+    assert_eq!(got, want);
+}
