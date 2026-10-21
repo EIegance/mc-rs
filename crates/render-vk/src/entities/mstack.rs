@@ -113,6 +113,30 @@ pub struct PartMatrices {
     pub overflows: u32,
 }
 
+/// One op of the model code's matrix calls inside a region, as a threaded emulator queues it (`emu_thread`: the worker keeps the stack, see
+/// `Inner::region_op`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RegionOp {
+    Begin,
+    End,
+    Push,
+    Pop,
+    Translate(f32, f32, f32),
+    Rotate(f32, f32, f32, f32),
+    Scale(f32, f32, f32),
+    /// A part (a registered mesh) drawn under the region's top, or under the emulator's modelview outside a region.
+    Draw(u32),
+}
+
+/// The regions of a threaded emulator: the stack the GL thread keeps otherwise, and per open region whether it was taken (the emulator's
+/// matrix mode was the modelview and no list was being compiled) - one that was not leaves the ops to the emulator's own matrices, as the
+/// GL calls they would have been.
+#[derive(Default)]
+pub struct WorkerRegions {
+    pub m: PartMatrices,
+    pub taken: Vec<bool>,
+}
+
 impl Default for PartMatrices {
     fn default() -> Self {
         PartMatrices::new()

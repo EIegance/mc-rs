@@ -203,6 +203,8 @@ mod real {
         // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
         // variables, win)
         render_vk::emu::set_merge_request(paths.gui_path == DrawPath::Native, paths.sky_path == DrawPath::Native);
+        // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
+        render_vk::emu::set_thread_request(paths.emu_thread);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
@@ -290,6 +292,13 @@ mod real {
         pub fn take_gpu_us(&self) -> u64 {
             self.lock().take_gpu_us()
         }
+
+        /// With `emu_thread`: the emulator worker's busy time, the main thread's waits for it (both microseconds) and the sync points since
+        /// the last call (the frame log's `#emu_*` columns); `None` otherwise.
+        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64)> {
+            let s = render_vk::emu::active()?.take_thread_stats()?;
+            Some((s.worker_ns / 1000, s.wait_ns / 1000, s.syncs))
+        }
     }
 
     impl Drop for VkState {
@@ -374,6 +383,10 @@ mod none {
             match *self {}
         }
         pub fn take_gpu_us(&self) -> u64 {
+            match *self {}
+        }
+
+        pub fn take_emu_stats(&self) -> Option<(u64, u64, u64)> {
             match *self {}
         }
     }

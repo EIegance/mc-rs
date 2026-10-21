@@ -558,6 +558,8 @@ pub struct GraphicsSettings {
     /// `gpu_culling` (VK11, Vulkan renderer): the frustum and facing tests of the native terrain run in a compute pass, the opaque draws are
     /// `vkCmdDrawIndexedIndirectCount`. The picture is the same; [`GPU_CULLING_DEFAULT`] (the client's `gfx_options::GPU_CULLING_DEFAULT`).
     pub gpu_culling: bool,
+    /// `emu_thread` (EP2, Vulkan renderer): the GL emulator's work on a worker thread. The picture is the same; [`EMU_THREAD_DEFAULT`].
+    pub emu_thread: bool,
     /// `render_distance` (VK-RD, Vulkan renderer): chunks drawn, 2 to 32 ([`RENDER_DISTANCE_RANGE`]), instead of the game's Far / Normal / Short /
     /// Tiny presets (16 / 8 / 4 / 2 chunks). It is also the single-player server's view distance (over `server_view_distance`), and on a server the
     /// client draws what the server sends. The OpenGL renderer keeps the presets and ignores it.
@@ -840,7 +842,7 @@ pub fn fps_limit_text(limit: u32) -> String {
 
 /// The base keys of `rust-graphics.txt` (so the launcher can drop an `MC_GFX_<KEY>` of its own environment for each; the particle
 /// keys of VK-P are dropped too, see [`PARTICLE_AMOUNTS`] and `potion_particles` / `far_block_particles`).
-pub const GRAPHICS_KEYS: [&str; 17] = [
+pub const GRAPHICS_KEYS: [&str; 18] = [
     "renderer",
     "particle_culling",
     "client_relight",
@@ -850,6 +852,7 @@ pub const GRAPHICS_KEYS: [&str; 17] = [
     "frame_limiter",
     "limiter_point",
     "gpu_culling",
+    "emu_thread",
     "render_distance",
     "vk_tier",
     "terrain_path",
@@ -869,6 +872,9 @@ pub const GL_RENDER_DISTANCE_RANGE: std::ops::RangeInclusive<u32> = 2..=16;
 
 /// The default of `gpu_culling` (the client's `gfx_options::GPU_CULLING_DEFAULT`).
 pub const GPU_CULLING_DEFAULT: bool = true;
+
+/// The default of `emu_thread` (the client's `gfx_options::EMU_THREAD_DEFAULT`).
+pub const EMU_THREAD_DEFAULT: bool = false;
 
 /// The particle groups of the amounts (VK-P): the file's key of each and the label the launcher shows. The client's
 /// `gfx_options::PARTICLE_GROUPS` has the same keys in the same order.
@@ -910,6 +916,7 @@ impl Default for GraphicsSettings {
             frame_limiter: FrameLimiter::default(),
             limiter_point: LimiterPoint::default(),
             gpu_culling: GPU_CULLING_DEFAULT,
+            emu_thread: EMU_THREAD_DEFAULT,
             render_distance: RENDER_DISTANCE_DEFAULT,
             render_distance_gl: None,
             vk_tier: VkTier::default(),
@@ -946,6 +953,7 @@ impl GraphicsSettings {
         v.push(("frame_limiter", self.frame_limiter.key().to_string()));
         v.push(("limiter_point", self.limiter_point.key().to_string()));
         v.push(("gpu_culling", if self.gpu_culling { "on" } else { "off" }.to_string()));
+        v.push(("emu_thread", if self.emu_thread { "on" } else { "off" }.to_string()));
         v.push(("render_distance", self.render_distance.clamp(*RENDER_DISTANCE_RANGE.start(), *RENDER_DISTANCE_RANGE.end()).to_string()));
         if let Some(gl) = self.render_distance_gl {
             v.push(("render_distance_gl", gl.clamp(*GL_RENDER_DISTANCE_RANGE.start(), *GL_RENDER_DISTANCE_RANGE.end()).to_string()));
@@ -1010,6 +1018,7 @@ impl GraphicsSettings {
             g.limiter_point = [LimiterPoint::BeforePresent, LimiterPoint::BeforeInput, LimiterPoint::AfterPresent][i];
         }
         g.gpu_culling = flag("gpu_culling").unwrap_or(g.gpu_culling);
+        g.emu_thread = flag("emu_thread").unwrap_or(g.emu_thread);
         if let Some(n) = get("render_distance").and_then(|v| v.parse::<i64>().ok()) {
             g.render_distance = n.clamp(i64::from(*RENDER_DISTANCE_RANGE.start()), i64::from(*RENDER_DISTANCE_RANGE.end())) as u32;
         }
@@ -1602,7 +1611,7 @@ mod tests {
     fn gpu_culling_is_written_after_the_limiter_and_round_trips() {
         let default = GraphicsSettings::default().file_text();
         let word = if GPU_CULLING_DEFAULT { "on" } else { "off" };
-        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
+        assert!(default.contains(&format!("limiter_point=before_present\ngpu_culling={word}\nemu_thread=off\nrender_distance=12\nvk_tier=auto\nterrain_path=native\nparticle_path=native\nentity_path=native\ngui_path=native\nsky_path=native\nitem_path=native\nparticle_amount_block_break=100\n")), "{default}");
         let off = GraphicsSettings { gpu_culling: false, ..GraphicsSettings::default() };
         assert!(off.file_text().contains("gpu_culling=off\n"));
         let s = Settings { graphics: off, ..Settings::default() };

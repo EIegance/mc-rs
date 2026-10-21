@@ -80,6 +80,7 @@ pub const RENDERER: &[Row] = &[
     row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, true, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
     row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, true, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
     row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
+    row("emu_thread", "Emulator Thread", Control::Toggle, true, true, "The GL emulator's work (state, batching, recording the Vulkan commands) runs on a worker thread; the main thread only queues the GL calls. The picture is the same."),
 ];
 
 /// Performance: culling and the frame rate (the particle amounts are their own screen, [`PARTICLES`]).
