@@ -13,8 +13,9 @@
 //! - `particle_path=native|emulated` (VK7b, `renderer=vulkan` only): the same for the particles (instanced billboards or the emulator's immediate mode).
 //! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
 //!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
-//! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread; the
-//!   main thread only queues the GL calls. The picture is the same; default [`EMU_THREAD_DEFAULT`].
+//! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread,
+//!   which also submits and presents the frames (EMU-RT); the main thread only queues the GL calls and goes on to the next frame. The picture
+//!   is the same; default [`EMU_THREAD_DEFAULT`].
 //! - `particle_culling=on`: a particle whose billboard lies wholly outside the view frustum is not built (changes no pixel).
 //! - `rod_fix`: the fishing line leaves the rod's tip as drawn, not vanilla's approximate place (`rod_fix.rs`). Default `off` with the `gl` renderer
 //!   (exactly vanilla), `on` with `vulkan` ([`default_rod_fix`]).
