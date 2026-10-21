@@ -1,7 +1,7 @@
 //! The extension `server-relight` (P7-14, SRL-4): what the corrector and the light resend cost. Off the extension is vanilla's code
 //! path, so the bench is "on against off", interleaved A B A B on fresh seed-3 servers, the same two scenarios as the perf probe:
 //! `crowd` (8 creative players fly outwards for 400 ticks: generation, population, light, chunk packets) and `edit` (blocks dug and
-//! filled around the spawn, 4 a tick, 600 ticks: the vanilla light engine plus the corrector's scans after every height change).
+//! filled around the spawn, 4 a tick, 600 ticks: the light engine on every block change, and the resends).
 //!
 //! A bench, not a check: it does nothing unless `SRL4_BENCH` is set (`remote.py test ... -- -k srl4_bench --env SRL4_BENCH=1`), and then
 //! it ends in a panic that carries the numbers (a runner that hides the output of passing tests shows them). Wall time of the tick
@@ -52,8 +52,9 @@ fn drain(server: &mut Server) -> u64 {
 struct Stats {
     ms: Vec<f64>,
     bytes: u64,
-    scans: u64,
-    reseeds: u64,
+    lightings: u64,
+    runs: u64,
+    engine_ms: f64,
     pending: usize,
 }
 
@@ -79,6 +80,7 @@ fn crowd(on: bool, dir: &std::path::Path) -> Stats {
     }
     let mut st = Stats::default();
     st.bytes += drain(&mut server);
+    let n0 = server.world.server_relight_engine_nanos();
     let start_tick = server.net().ticks;
     for (i, &(idx, eid)) in flyers.iter().enumerate() {
         let (x0, y0, z0, yaw, pitch) = match &server.world.entity_map[&eid] {
@@ -100,8 +102,9 @@ fn crowd(on: bool, dir: &std::path::Path) -> Stats {
         st.bytes += drain(&mut server);
     }
     let (s, r) = server.world.server_relight_counts();
-    st.scans = s;
-    st.reseeds = r;
+    st.lightings = s;
+    st.runs = r;
+    st.engine_ms = (server.world.server_relight_engine_nanos() - n0) as f64 / 1e6 / st.ms.len() as f64;
     st.pending = server.world.server_relight_pending();
     st
 }
@@ -121,6 +124,7 @@ fn edit(on: bool, dir: &std::path::Path) -> Stats {
         server.tick();
         drain(&mut server);
     }
+    let n0 = server.world.server_relight_engine_nanos();
     let mut rng = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move |m: u64| {
         rng ^= rng << 13;
@@ -147,8 +151,9 @@ fn edit(on: bool, dir: &std::path::Path) -> Stats {
         st.bytes += drain(&mut server);
     }
     let (s, r) = server.world.server_relight_counts();
-    st.scans = s;
-    st.reseeds = r;
+    st.lightings = s;
+    st.runs = r;
+    st.engine_ms = (server.world.server_relight_engine_nanos() - n0) as f64 / 1e6 / st.ms.len() as f64;
     st.pending = server.world.server_relight_pending();
     st
 }
@@ -186,10 +191,11 @@ fn bench() -> String {
             let means: Vec<String> = sides[i].iter().map(|s| format!("{:.2}", s.ms.iter().sum::<f64>() / s.ms.len() as f64)).collect();
             let last = sides[i].last().unwrap();
             out.push_str(&format!(
-                "{name:5} {label}: tick ms mean {m:.2} median {med:.2} p95 {p95:.2} p99 {p99:.2} max {max:.2} (round means {means:?}); sent {:.2} MB; scans {} reseeds {} pending {}\n",
+                "{name:5} {label}: tick ms mean {m:.2} median {med:.2} p95 {p95:.2} p99 {p99:.2} max {max:.2} (round means {means:?}); sent {:.2} MB; engine {:.3} ms a tick; initial lightings {} block runs {} pending {}\n",
                 bytes / 1e6,
-                last.scans,
-                last.reseeds,
+                last.engine_ms,
+                last.lightings,
+                last.runs,
                 last.pending
             ));
         }

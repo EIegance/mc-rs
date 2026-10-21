@@ -255,6 +255,11 @@ pub struct Chunk {
     pub recheck_gaps: bool,
     /// `WorldChunk.nextBorderLightCheck` (4096: done; the Nether's generator resets it to 0). Not saved.
     pub next_border_light_check: i32,
+    /// Not vanilla (the extension `server-relight`, `world/light_engine.rs`): the engine owns this chunk's light (its initial
+    /// lighting ran). Unlit chunks are invisible to the engine. Not saved.
+    pub light_lit: bool,
+    /// Not vanilla (`server-relight`): the chunk was read from storage; its lit neighbours' border light is checked when it is lit.
+    pub light_edge_check: bool,
 }
 
 /// A block entity the chunk loaded with an id the port does not read: its compound verbatim, and its absolute position
@@ -341,6 +346,8 @@ impl Chunk {
             recheck_gap: vec![false; 256],
             recheck_gaps: false,
             next_border_light_check: 4096,
+            light_lit: false,
+            light_edge_check: false,
         }
     }
 
@@ -444,6 +451,31 @@ impl Chunk {
                             break;
                         }
                     }
+                }
+            }
+        }
+        self.recheck_gap.iter_mut().for_each(|g| *g = true);
+        self.recheck_gaps = true;
+    }
+
+    /// [`Chunk::populate_height_map`] without its sky light (the extension `server-relight`: the engine relights the columns whose
+    /// height changed). Heights, lowest height and precipitation heights as vanilla.
+    pub fn populate_heights_only(&mut self) {
+        let top = self.highest_section_offset();
+        self.lowest_height = i32::MAX;
+        for x in 0..16 {
+            for z in 0..16 {
+                self.precipitation_height[(x + (z << 4)) as usize] = -999;
+                let mut y = top + 16 - 1;
+                while y > 0 {
+                    if block::opacity(self.get_block(x, y - 1, z)) != 0 {
+                        self.height_map[(z << 4 | x) as usize] = y;
+                        if y < self.lowest_height {
+                            self.lowest_height = y;
+                        }
+                        break;
+                    }
+                    y -= 1;
                 }
             }
         }
