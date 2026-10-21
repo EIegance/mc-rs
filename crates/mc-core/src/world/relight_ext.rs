@@ -35,6 +35,9 @@
 use super::light_engine::{Engine, BLOCK, SKY};
 use super::*;
 
+/// A section's light layers (block, sky) as they were.
+type SectionLight = (Vec<u8>, Option<Vec<u8>>);
+
 /// One chunk's marks: sections out of band, in band, lazy (see the module doc), and the world time of the last change.
 #[derive(Clone, Copy, Default)]
 struct Marks {
@@ -103,9 +106,14 @@ impl World {
         self.relight_ext.marks.get(&(cx, cz)).map(|m| (m.oob as i32, m.inb as i32, m.lazy as i32, m.t))
     }
 
-    /// SRL2-3: the clients relit the chunk's in-band sections themselves.
-    pub fn light_marks_clear_in_band(&mut self, cx: i32, cz: i32) {
+    /// SRL2-3, in the tick the block changes went out: `bailed` (a client's `updateLight` may have bailed out) makes the in-band and
+    /// lazy sections out of band; otherwise the clients relit the in-band ones themselves and they are dropped.
+    pub fn light_marks_settle_in_band(&mut self, cx: i32, cz: i32, bailed: bool) {
         if let Some(e) = self.relight_ext.marks.get_mut(&(cx, cz)) {
+            if bailed {
+                e.oob |= e.inb | e.lazy;
+                e.lazy = 0;
+            }
             e.inb = 0;
             if e.oob | e.lazy == 0 {
                 self.relight_ext.marks.remove(&(cx, cz));
@@ -255,7 +263,7 @@ impl World {
         let (edge_check, before, top) = {
             let c = self.chunks.get_mut(&(cx, cz)).expect("a queued chunk is loaded");
             c.light_lit = true;
-            let before: Vec<Option<(Vec<u8>, Option<Vec<u8>>)>> =
+            let before: Vec<Option<SectionLight>> =
                 c.sections.iter().map(|s| s.as_ref().map(|s| (s.block_light.clone(), s.sky_light.clone()))).collect();
             let heights = c.height_map.clone();
             for s in c.sections.iter_mut().flatten() {

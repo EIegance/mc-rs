@@ -507,8 +507,10 @@ fn lightorigin_client_light() {
     assert!(on.counts.0 > 0 && on.partials > 0);
     assert!(on.max_per_tick <= 8, "at most 8 resends a tick");
     assert!(on.min_gap >= 20, "a chunk at most every 20 ticks");
-    assert_eq!(on.server_wrong, 0, "the corrector's target in every chunk with a loaded 5 x 5");
-    assert_eq!(on.client_wrong, 0, "no wrong received light once settled");
+    assert_eq!(on.server_wrong, 0, "the engine's light in every chunk with a loaded 5 x 5");
+    // (SRL2-3: a block change's light is the client's own business, relit by vanilla's engine as with a vanilla server, unless its
+    // `updateLight` bailed out near the edge of the view; what vanilla's engine leaves off there stays: at most 1 % of vanilla's)
+    assert!(on.client_wrong * 100 <= off.client_wrong, "received light: {} wrong cells on, {} off", on.client_wrong, off.client_wrong);
     // (SRL3_SHOW=1: fail at the end so that a runner that hides the output of passing tests shows the numbers)
     assert!(std::env::var("SRL3_SHOW").is_err(), "SRL3_SHOW: numbers above");
 }

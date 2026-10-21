@@ -246,14 +246,35 @@ impl Net {
         }
         let now = world.time;
         let tick = self.ticks;
+        // SRL2-3: this tick's block changes went out with vanilla's flush and the clients relit them with vanilla's engine, unless its
+        // `updateLight` bailed out (`isAreaLoaded(17)` round the change: the chunk within 3 of the edge of a client's view). Decided
+        // now, where the players are when they get the change.
+        let v = self.chunk_map.view_distance;
+        for at in 0..n {
+            let key = self.chunk_map.chunks[at];
+            let Some((_, inb, lazy, _)) = world.light_marks_split(key.0, key.1) else { continue };
+            if inb | lazy == 0 {
+                continue;
+            }
+            let bailed = self.chunk_map.holders[&key].players.iter().any(|&eid| {
+                self.players.iter().find(|p| p.eid == eid).is_some_and(|p| {
+                    let (pcx, pcz) = ((p.tracked_x as i32) >> 4, (p.tracked_z as i32) >> 4);
+                    (key.0 - pcx).abs().max((key.1 - pcz).abs()) >= v - 3
+                })
+            });
+            world.light_marks_settle_in_band(key.0, key.1, bailed);
+        }
+        if !world.light_marks_any() {
+            return;
+        }
         let start = self.chunk_map.light_cursor % n;
         let mut sent = 0;
         let mut next = start;
         for i in 0..n {
             let at = (start + i) % n;
             let key = self.chunk_map.chunks[at];
-            let Some((oob, inb, lazy, written)) = world.light_marks_split(key.0, key.1) else { continue };
-            let mask = oob | inb | lazy;
+            let Some((oob, _, lazy, written)) = world.light_marks_split(key.0, key.1) else { continue };
+            let mask = oob | lazy;
             let quiet = now - written;
             if mask == 0 || quiet < LIGHT_SETTLE_TICKS {
                 continue;
@@ -270,20 +291,9 @@ impl Net {
                 world.light_marks_clear(key.0, key.1, mask);
                 continue;
             }
-            // SRL2-3: in-band light (a block change's) went to the clients with the block, and they relit it with vanilla's engine,
-            // unless its `updateLight` bailed out (`isAreaLoaded(17)` round the change: the chunk within 2 of the edge of their view)
-            let v = self.chunk_map.view_distance;
-            let near_edge = receivers.iter().any(|&eid| {
-                self.players.iter().find(|p| p.eid == eid).is_some_and(|p| {
-                    let (pcx, pcz) = ((p.tracked_x as i32) >> 4, (p.tracked_z as i32) >> 4);
-                    (key.0 - pcx).abs().max((key.1 - pcz).abs()) >= v - 2
-                })
-            });
-            let lazy_due = near_edge || (quiet >= LIGHT_LAZY_SETTLE_TICKS && since >= LIGHT_LAZY_INTERVAL);
-            let mask = oob | if near_edge { inb } else { 0 } | if lazy_due { lazy } else { 0 };
-            if !near_edge && inb != 0 {
-                world.light_marks_clear_in_band(key.0, key.1);
-            }
+            // (lazy light: a height moved; the clients' own relight of the column is partial, the fix waits for a quiet chunk)
+            let lazy_due = quiet >= LIGHT_LAZY_SETTLE_TICKS && since >= LIGHT_LAZY_INTERVAL;
+            let mask = oob | if lazy_due { lazy } else { 0 };
             if mask == 0 {
                 continue;
             }

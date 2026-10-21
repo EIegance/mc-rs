@@ -18,14 +18,12 @@ vanilla's engine, and clients get it through the normal sends. Option off = byte
 - Decrease: a neighbour brighter than `target` has another source and goes to the increase queue with RECHECK. An
   emitter neighbour goes back in as a WRITE_LEVEL source. Every other neighbour is set to 0 and queued for decrease. The
   increases run after all decreases.
-- A changed block is a "checkBlock": the cell goes to its source value, a decrease with its old value, and an increase if
-  it is a source. Many changes in one chunk are batched into one run.
+- A changed block is a "checkBlock" (source value, decrease of the old, increase if a source); one run per chunk's batch.
 - Sky: a column walk from above the highest non-empty section, seeding 15s only where they can spread. A heightmap skips
   neighbours that are already 15. A covered column becomes 15-level removals down the column.
 - Loading: an edge check compares both sides of each chunk border with `calculateLightValue`, and mismatches become
   checkBlocks. Light never goes into a chunk that is not loaded or not lit.
-- Speed: about 7x fewer light reads and up to 40x fewer block reads than vanilla per update, and no hash-map
-  queues/dedup.
+- Speed: about 7x fewer light reads and up to 40x fewer block reads than vanilla per update, no hash-map queues/dedup.
 
 **Phosphor** (jellysquid / Angeline, 1.12 Forge `me.jellysquid.mods.phosphor`, LGPL-3.0 per README; mirror
 github.com/Stonebound/phosphor-forge `1.12.x/stable`; CaffeineMC/phosphor-fabric) keeps vanilla's model and fixes its engine:
@@ -35,8 +33,7 @@ github.com/Stonebound/phosphor-forge `1.12.x/stable`; CaffeineMC/phosphor-fabric
   cell is queued deduplicates it. There is no 17-block cut-off and no 32768 cap.
 - Light work cut short by an unloaded neighbour leaves a per-chunk flag: 2 types x 4 sides x 2 halves x in/out, saved as
   `NeighborLightChecks`. The checks are replayed when that neighbour loads.
-- `initChunkLighting`: block light is checked once all 3x3 neighbours are loaded; `isLightPopulated` waits for them all.
-  `initSkylightForSection` fills a new section correctly instead of rerunning `generateSkylightMap`.
+- `initChunkLighting` once the 3x3 is loaded (`isLightPopulated` waits); `initSkylightForSection` instead of `generateSkylightMap`.
 
 ## 2. Vanilla 1.6.4 (our port, `world.rs` / `world/tick.rs`) and why it is slow and stale
 - `updateLight` (the port's `update_light`) handles one cell per call. Every queued cell calls `findLight`, which reads
@@ -125,25 +122,28 @@ Starlight's model removes both. **On = our engine owns all light of lit chunks. 
 | SRL2-3 | M | Sonnet | client: marks into the 64-change mask, in-band exemption, replay received-light test, vanilla client check, bytes A/B |
 | SRL2-4 | S-M | Sonnet | perf: opacity/emission tables, column skip of 15s, `remote.py mutate`, SERVER_PERF section 3 numbers |
 
-## 8. SRL2-1 done (2026-10-21): `world/light_engine.rs` + `world/relight_ext.rs`
-- The engine follows sections 3 and 4. It reuses no `relight::Relighter` code: a 3x3 window of raw section pointers, `u64`
-  entries (x, z, y, level, direction set), a skip-before-block-read increase, and opacity/emission tables equal to `findLight`'s
-  rules. `Chunk.light_lit` / `light_edge_check` are not saved. SRL-2's corrector and SRL-4's height trigger are gone.
-- Marks keep SRL-3's meaning: every engine change is marked. An initial lighting marks only the sections that differ from what
-  the chunk held. SRL2-3 is to drop the runs a vanilla client works out the same.
-- Tests: `mc-core/tests/server_relight.rs`, 8 tests. Every chunk with a lit 3x3 equals `Dense::relight_all`:
-  - after generation, after 500 random changes, and after a 40x40 roof is removed and rebuilt twice;
-  - after unload/edit/reload, after switching on a vanilla world (no block, meta, height, entity or Random change), in the Nether.
-  - SRL-3's `lightorigin_client_light` gives 0 wrong stored and 0 wrong received cells (579 partial packets, max 8 a tick,
-    gap >= 20).
-- Cost (aws release, `server_relight.rs` micro bench): an initial lighting takes 0.069 ms a chunk (the corrector's re-seed took
-  0.92). A block change takes 0.016 ms with the engine, 0.070 with vanilla's.
-- `srl4_bench` A/B, wall ms a tick, off -> on (3 interleaved rounds):
+## 8. Done 2026-10-21: SRL2-1 (`world/light_engine.rs`, `world/relight_ext.rs`) and SRL2-3's mark policy (`chunk_map.rs`)
+- The engine follows sections 3 and 4. It shares no code with `relight::Relighter`: a 3x3 window of raw section pointers, `u64`
+  entries (x, z, y, level, direction set), skip-before-block-read, opacity/emission tables equal to `findLight`. Lit state is not
+  saved (SRL2-2). SRL-2's corrector and SRL-4's height trigger are removed.
+- Marks have three kinds:
+  - **Out of band** (an initial lighting, only the sections that changed; a border check): rides vanilla's 64-change Packet51
+    when one goes out, otherwise SRL-3's resend.
+  - **In band** (a block change, no height moved): vanilla's client relights it itself. It is dropped in the tick it goes
+    out, unless a watcher has the chunk within 3 of its view's edge (`updateLight` bails out); then it becomes out of band.
+  - **Lazy** (a height moved): the client has no `lightGaps`. It is sent after 40 quiet ticks, at most every 100 ticks.
+- Tests:
+  - `mc-core/tests/server_relight.rs`, 8 tests: every chunk with a lit 3x3 equals `Dense::relight_all` after generation, after
+    500 changes, after a 40x40 roof twice, after unload/edit/reload, after switching on a vanilla world (no block, meta,
+    height, entity or Random change), and in the Nether.
+  - `srl3 lightorigin_client_light`: the client model now applies 52/53 with vanilla's engine. Stored light has 0 wrong cells.
+    Received light has 207 wrong cells (vanilla leftovers after in-band changes) against 106609 off; the test asserts <= 1 %.
+- Micro (aws release): an initial lighting takes 0.069 ms a chunk (the corrector's re-seed took 0.92). A block change takes
+  0.016 ms against vanilla's 0.070. `srl4_bench` A/B, 3 interleaved rounds, wall ms a tick, off -> on:
 
   | Scenario | Mean | p95 | Engine | Bytes |
   |---|---|---|---|---|
-  | crowd | 38.10 -> 38.40 | 89.45 -> 88.47 | 0.76 ms | 24.74 -> 29.30 MB |
-  | edit | 1.01 -> 1.36 | 2.25 -> 2.88 | 0.079 ms | 0.70 -> 1.77 MB |
-
-  In edit the engine is 0.08 ms of the +0.35 ms. The rest is SRL-3 resending every edited chunk: packet building and zlib for
-  +1.07 MB. That is SRL2-3's job (the in-band exemption).
+  | crowd | 38.00 -> 38.26 | 89.37 -> 88.02 | 0.70 ms | 24.74 -> 29.13 MB |
+  | edit (4 digs/fills a tick) | 0.96 -> 1.18 | 2.09 -> 2.53 | 0.065 ms | 0.70 -> 1.25 MB |
+- The engine costs less than vanilla's; what remains is resends. In edit, the lazy resends of heights changed every tick cost
+  +0.22 ms (zlib of +0.55 MB). Next: SRL2-2, then tune `LIGHT_LAZY_*` or drop lazy marks for single digs.
