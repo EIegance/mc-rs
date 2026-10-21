@@ -311,6 +311,9 @@ pub struct Emu {
     profiling: bool,
     /// `Some` with `emu_thread`'s render thread (EMU-RT): the worker also begins, submits and presents the frames ([`Emu::queue_end_frame`]).
     pipe: Option<Arc<Pipe>>,
+    /// `GL_UNPACK_ALIGNMENT` and `GL_UNPACK_ROW_LENGTH` as the GL thread's `glPixelStorei` calls left them (the worker's state at the same point
+    /// of the stream): how many bytes a queued texture upload copies (EMU-RT).
+    unpack: [std::sync::atomic::AtomicI32; 2],
 }
 
 /// What the GL thread and the render thread share about the frames the worker begins and ends (EMU-RT).
@@ -406,6 +409,12 @@ fn merge_request() -> (bool, bool) {
     (v & 3 == 3, v & 5 == 5)
 }
 
+/// The unpack state of a new context ([`Emu`]'s `unpack`).
+fn unpack_default() -> [std::sync::atomic::AtomicI32; 2] {
+    let st = GlState::default();
+    [std::sync::atomic::AtomicI32::new(st.unpack_alignment), std::sync::atomic::AtomicI32::new(st.unpack_row_length)]
+}
+
 impl EmuOptions {
     pub fn from_env() -> EmuOptions {
         EmuOptions {
@@ -459,7 +468,7 @@ impl Emu {
                 if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
             );
         }
-        Ok(Emu { thread, inner, profiling: options.profile_every.is_some(), pipe })
+        Ok(Emu { thread, inner, profiling: options.profile_every.is_some(), pipe, unpack: unpack_default() })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -477,7 +486,7 @@ impl Emu {
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
         let thread = threaded.then(|| thread::Threaded::start(Arc::clone(&inner)));
-        Emu { thread, inner, profiling: false, pipe: None }
+        Emu { thread, inner, profiling: false, pipe: None, unpack: unpack_default() }
     }
 
     /// Whether the commands are queued for a worker (`emu_thread`).
@@ -562,6 +571,28 @@ impl Emu {
             let n = i.saved_normals.pop().expect("a current normal saved before it is restored");
             i.c_normal3f(n[0], n[1], n[2]);
         });
+    }
+
+    /// `glPixelStorei` on the GL thread: the unpack state a queued upload measures its pixels with.
+    pub(crate) fn note_pixel_store(&self, pname: u32, v: i32) {
+        let k = match pname {
+            glenum::UNPACK_ALIGNMENT => 0,
+            glenum::UNPACK_ROW_LENGTH => 1,
+            _ => return,
+        };
+        self.unpack[k].store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The bytes a `glTexSubImage2D` of these arguments reads from `pixels` when it can be queued with a copy of them (threaded, a format the
+    /// emulator converts, a non-empty image): the length the emulator's upload computes from the same unpack state.
+    pub(crate) fn queued_upload_len(&self, w: i32, h: i32, format: u32, ty: u32, pixels: *const std::ffi::c_void) -> Option<usize> {
+        if self.thread.is_none() || pixels.is_null() || w <= 0 || h <= 0 {
+            return None;
+        }
+        let bpp = texture::Source::of(format, ty)?.bytes_per_pixel();
+        let (align, row) = (self.unpack[0].load(std::sync::atomic::Ordering::Relaxed), self.unpack[1].load(std::sync::atomic::Ordering::Relaxed));
+        let stride = texture::source_row_stride(w as usize, bpp, row, align);
+        Some(texture::source_len(w as usize, h as usize, bpp, stride))
     }
 
     /// The first Vulkan error of a frame the render thread began or ended (EMU-RT), once.

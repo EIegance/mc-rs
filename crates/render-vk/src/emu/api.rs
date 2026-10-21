@@ -505,6 +505,7 @@ impl GlApi for Emu {
     }
 
     unsafe fn PixelStorei(&self, pname: types::GLenum, param: types::GLint) {
+        self.note_pixel_store(pname, param);
         self.call(move |i| i.c_pixel_store(pname, param));
     }
 
@@ -622,6 +623,18 @@ impl GlApi for Emu {
         type_: types::GLenum,
         pixels: *const c_void,
     ) {
+        // (threaded: the pixels are copied into the queue, no sync point; EMU-RT)
+        if let Some(len) = self.queued_upload_len(width, height, format, type_, pixels) {
+            // SAFETY: GL's contract: `pixels` is the described image, `len` bytes under the unpack state
+            let bytes = unsafe { std::slice::from_raw_parts(pixels as *const u8, len) };
+            self.post_with(tag_now, bytes, move |i, p| {
+                // (as `get`: the command moves the epoch on)
+                i.epoch += 1;
+                // SAFETY: `p` is the copy of the described image
+                unsafe { i.c_tex_sub_image2d(target, level, xoffset, yoffset, width, height, format, type_, p.as_ptr() as *const c_void) }
+            });
+            return;
+        }
         // SAFETY: GL's contract: `pixels` is the described image
         self.get(|i| unsafe { i.c_tex_sub_image2d(target, level, xoffset, yoffset, width, height, format, type_, pixels) });
     }
