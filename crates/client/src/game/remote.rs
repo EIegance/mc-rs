@@ -106,6 +106,13 @@ fn trace_body() -> bool {
     *ON.get_or_init(|| std::env::var_os("MC_TRACE_BODY").is_some())
 }
 
+/// `MC_TRACE_HEALTH=1`: every write of the own body's health (packet 8, the synced data of packet 40, the status of packet 38) and
+/// every hurt shake it starts (P7-7: a shake with no damage).
+fn trace_health() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_TRACE_HEALTH").is_some())
+}
+
 /// The boxes of the entities that block building (`Entity.blocksBuilding`, not removed) on this client: the server's entities in the
 /// table and the player's own body (`LocalClientPlayerEntity` is in the client world's list in vanilla, and a `LivingEntity`).
 /// `FoodItem.startUsing`: `player.canEat(alwaysEdible)` (`(alwaysEdible || needsFood) && !abilities.invulnerable`, so never in
@@ -450,6 +457,36 @@ fn apply_xp(body: Option<&mut PlayerEntity>, player: &SharedPlayer, progress: f3
         b.xp_level = level;
     }
     player.borrow_mut().xp_level = level;
+}
+
+/// `LocalClientPlayerEntity.damageTo` / `InputClientPlayerEntity.damageTo` (`handlePlayerHealth`, packet 8): the first one only sets
+/// the health; a later one compares with `getHealth()` - a decrease is damage (the hurt shake, the red flash), an increase the
+/// half invulnerability.
+fn player_damage_to(b: &mut PlayerEntity, initialized: &mut bool, health: f32) {
+    if trace_health() {
+        eprintln!("[health] packet8 {} -> {health} (initialized {})", b.living.health, *initialized);
+    }
+    if !*initialized {
+        b.living.health = health;
+        *initialized = true;
+        return;
+    }
+    let lost = b.living.health - health;
+    if lost <= 0.0 {
+        b.living.health = health;
+        if lost < 0.0 {
+            b.living.invulnerable_timer = 20 / 2;
+        }
+    } else {
+        b.living.last_damage_taken = lost;
+        b.living.invulnerable_timer = 20;
+        b.living.health = health;
+        b.living.damaged_timer = 10;
+        b.living.damaged_time = 10;
+        if trace_health() {
+            eprintln!("[health] SHAKE lost {lost}");
+        }
+    }
 }
 
 fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
@@ -1430,25 +1467,7 @@ impl Game {
             Event::Health { health, food, saturation } => {
                 r.vitals = (health, food, saturation);
                 if let Some(b) = self.body.as_mut() {
-                    // LocalClientPlayerEntity.damageTo / InputClientPlayerEntity.damageTo
-                    if !r.health_initialized {
-                        b.living.health = health;
-                        r.health_initialized = true;
-                    } else {
-                        let lost = b.living.health - health;
-                        if lost <= 0.0 {
-                            b.living.health = health;
-                            if lost < 0.0 {
-                                b.living.invulnerable_timer = 20 / 2;
-                            }
-                        } else {
-                            b.living.last_damage_taken = lost;
-                            b.living.invulnerable_timer = 20;
-                            b.living.health = health;
-                            b.living.damaged_timer = 10;
-                            b.living.damaged_time = 10;
-                        }
-                    }
+                    player_damage_to(b, &mut r.health_initialized, health);
                     b.food_level = food;
                     b.saturation = saturation;
                 }
@@ -1758,6 +1777,16 @@ impl Game {
                     }
                 }
             }
+            Event::SelfHealthData(h) => {
+                // `DataWatcher` index 6 of the own entity (`handleEntityData` 40): `getHealth()` reads it, so it moves the health
+                // with no hurt (packet 8's `damageTo` compares with it afterwards)
+                if let Some(b) = self.body.as_mut() {
+                    if trace_health() {
+                        eprintln!("[health] data {} -> {h}", b.living.health);
+                    }
+                    b.living.health = h;
+                }
+            }
             Event::SelfInvisible(v) => {
                 // `setInvisible` from the synced data: the client's own body (`isInvisible` of the local player)
                 if let Some(b) = self.body.as_mut() {
@@ -1774,7 +1803,12 @@ impl Game {
                 // `LivingEntity.doEvent` 2 / 3: the hurt / death sound; `PlayerEntity.doEvent` 9: `finishUsingItem` on the client
                 if let (Some(w), Some(b)) = (self.world.as_mut(), self.body.as_mut()) {
                     match status {
-                        2 | 3 => w.player_client_hurt_sound(b),
+                        2 | 3 => {
+                            if trace_health() {
+                                eprintln!("[health] status {status}: hurt sound");
+                            }
+                            w.player_client_hurt_sound(b)
+                        }
                         9 => {
                             if let Some((slot, _)) = r.use_state.take() {
                                 swap_inventory(&self.player, b);
@@ -2668,6 +2702,49 @@ mod tests {
         assert_eq!(Game::adjusted_movement_speed(&b), plain);
         apply_attributes(&mut b, &[("generic.maxHealth".to_string(), 20.0, vec![(8.0, 0, (1, 2))])]);
         assert_eq!(b.living.max_health, 28.0);
+    }
+
+    /// P7-7 (reopened): packet 8 compares with `getHealth()` (the synced data 6), which a packet 40 of the own entity moves silently:
+    /// a regeneration never shakes, a damage shakes only when packet 8 comes first (when the data came first, vanilla shows none).
+    #[test]
+    fn the_health_packets_shake_only_for_a_loss_packet_8_sees() {
+        let mut b = make_remote_body("Hurt", false);
+        let mut init = false;
+        player_damage_to(&mut b, &mut init, 20.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (20.0, 0));
+        // damage: packet 8 first, then the data
+        player_damage_to(&mut b, &mut init, 15.0);
+        assert_eq!((b.living.health, b.living.damaged_timer, b.living.last_damage_taken), (15.0, 10, 5.0));
+        b.living.damaged_timer = 0;
+        // regeneration: the data first (a packet 40, `b.living.health = 16`), then packet 8; and packet 8 alone
+        b.living.health = 16.0;
+        player_damage_to(&mut b, &mut init, 16.0);
+        player_damage_to(&mut b, &mut init, 17.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (17.0, 0));
+        // damage whose data came first: no shake
+        b.living.health = 12.0;
+        player_damage_to(&mut b, &mut init, 12.0);
+        assert_eq!((b.living.health, b.living.damaged_timer), (12.0, 0));
+    }
+
+    /// P7-7 (reopened): the client body neither heals nor starves. `PlayerEntity.tick` ticks the `HungerManager` only when
+    /// `!world.isMultiplayer`, and `LocalClientPlayerEntity.heal` does nothing (the peaceful regeneration of `mobTick`), so the
+    /// health stays what packet 8 said; a local heal ahead of the server made the next packet 8 look like damage (a phantom shake).
+    #[test]
+    fn a_client_body_does_not_heal_or_starve_by_itself() {
+        for difficulty in [0, 1, 3] {
+            for food in [20, 0] {
+                let (mut w, mut b) = flat_client_world();
+                w.difficulty = difficulty;
+                b.living.health = 10.0;
+                for _ in 0..400 {
+                    b.food_level = food;
+                    w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+                }
+                assert_eq!(b.living.health, 10.0, "difficulty {difficulty} food {food}");
+                assert_eq!(b.living.damaged_timer, 0);
+            }
+        }
     }
 
     /// `LivingEntity.tickStatusEffects` with `isMultiplayer`: the time runs down but the effect stays at 0 until packet 42, a poison
