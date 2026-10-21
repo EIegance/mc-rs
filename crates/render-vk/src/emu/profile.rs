@@ -8,8 +8,8 @@
 use super::Counts;
 
 /// The subsystem tags, by index: the same order as `render_gl::emu_tag::Tag` (a test with the `gl-stub` feature compares them).
-pub const TAG_NAMES: [&str; COUNT] = ["other", "gui", "text", "hud", "sky", "terrain", "entities", "block_entities", "hand", "particles"];
-pub const COUNT: usize = 10;
+pub const TAG_NAMES: [&str; COUNT] = ["other", "gui", "text", "hud", "sky", "terrain", "entities", "block_entities", "hand", "particles", "shadows", "name_tags"];
+pub const COUNT: usize = 12;
 
 /// A tag as an index into [`TAG_NAMES`] (an out-of-range index counts as `other`).
 pub type Tag = usize;
@@ -64,6 +64,8 @@ pub struct Totals {
     /// preps below), the state of a new batch (`Prep` and the texture's table entries), and recording the batches.
     pub entity_draw_ns: u64,
     pub entity_prep_ns: u64,
+    /// How often that state was built (a part under a new epoch).
+    pub entity_preps: u64,
     pub entity_flush_ns: u64,
     /// Merged draws (N2 / N5, `merge`): the draws that joined a batch, the batches recorded, glyphs that joined without their GL calls
     /// (`Emu::gui_glyph`'s fast path) and tesselator batches handed over whole (`Emu::tess_draw`).
@@ -219,10 +221,11 @@ impl Profile {
         }
         if t.entity_batches > 0 && t.entity_draw_ns > 0 {
             s.push_str(&format!(
-                "[emu-profile]   native entities CPU: {:.3} ms/frame in draw calls (of which {:.3} building the state of a new part, {:.3} recording batches)
+                "[emu-profile]   native entities CPU: {:.3} ms/frame in draw calls (of which {:.3} building the state of a new part {:.0} times, {:.3} recording batches)
 ",
                 t.entity_draw_ns as f64 / 1e6 / n,
                 t.entity_prep_ns as f64 / 1e6 / n,
+                t.entity_preps as f64 / n,
                 t.entity_flush_ns as f64 / 1e6 / n
             ));
         }

@@ -877,6 +877,7 @@ fn render_on_fire(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), v: &View) {
 /// `EntityRenderer.renderShadow` / `renderShadowOnBlock`: a quad of the shadow texture on top of every cube block under the
 /// entity within the shadow's reach, darker the closer the entity is to it and the brighter the block.
 fn render_shadow(ctx: &mut Ctx, e: &Entity, d: (f64, f64, f64), strength: f32, size: f32, v: &View) {
+    let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Shadows);
     unsafe {
         gl::Enable(gl::BLEND);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
@@ -2225,6 +2226,7 @@ fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d:
     // `entity.squaredDistanceTo(dispatcher.camera)`: the entity's and the camera entity's own places
     let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
     let Some(plan) = name_tag_plan(e.sneaking, sleeping, e.height, d, dx * dx + dy * dy + dz * dz) else { return };
+    let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::NameTags);
     let scale = plan.scale;
     let w = ctx.font.width(name);
     unsafe {

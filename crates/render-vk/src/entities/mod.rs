@@ -20,7 +20,7 @@
 //!   batch (`PipelineKey::bindless`: the entry points of the `emu_bindless` module). Only a state that really differs (blend, depth function,
 //!   texture matrix, the lightmap ...) or another command ends a batch, as before, so the order of everything drawn is the game's. A table
 //!   that is full, or the baseline tier, gives the per-texture batches of N1. A bindless batch is drawn by one `vkCmdDrawIndexed` per run of one
-//!   mesh, or (`EmuOptions::entity_indirect`) by one `vkCmdDrawIndexedIndirect`.
+//!   mesh, or (`EmuOptions::entity_indirect`, and by default from [`INDIRECT_MIN_RUNS`] runs on) by one `vkCmdDrawIndexedIndirect`.
 //!
 //! The batch's state is tracked by the emulator's epoch: [`crate::emu::Emu::run`] counts every command that may change what a draw looks like;
 //! the pure ones (colour, normal, texture coordinates, vertices, modelview transforms and queries: `run_pure`) do not. A part under an unchanged
@@ -39,7 +39,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 
 use self::batch::{batchable, calls_into, indirect_command, runs_into, Call, Prep, Run, INDIRECT_STRIDE, PART_INPUTS};
-use self::instance::{is_affine, Instance, INSTANCE_SIZE};
+use self::instance::{is_affine, Instance, NrmCache, INSTANCE_SIZE};
 use self::mesh::ArenaPlan;
 use crate::emu::glenum as g;
 use crate::emu::matrix::Mat4;
@@ -100,7 +100,18 @@ pub struct EntityState {
     unbatched: bool,
     /// A bindless batch is drawn by one `vkCmdDrawIndexedIndirect` (`EmuOptions::entity_indirect`) instead of one `vkCmdDrawIndexed` per run.
     pub(crate) indirect: bool,
+    /// ... or only when the batch has at least [`INDIRECT_MIN_RUNS`] runs (`EmuOptions::entity_indirect_auto`).
+    pub(crate) indirect_auto: bool,
+    /// The last normal matrix (most parts of a model share their entity's 3x3).
+    nrm: NrmCache,
+    /// The instance buffer of the last batch and its descriptor set (a frame's batches mostly sit in one ring chunk).
+    inst_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
+
+/// The runs from which a bindless batch is drawn by one indirect call when [`EmuOptions::entity_indirect_auto`] is on (fewer: direct draws).
+///
+/// [`EmuOptions::entity_indirect_auto`]: crate::emu::EmuOptions::entity_indirect_auto
+pub const INDIRECT_MIN_RUNS: usize = 4;
 
 impl Default for EntityState {
     fn default() -> Self {
@@ -110,7 +121,7 @@ impl Default for EntityState {
 
 impl EntityState {
     pub fn new() -> EntityState {
-        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
+        EntityState { meshes: Vec::new(), plan: ArenaPlan::new(ARENA_CHUNK), chunks: Vec::new(), cur: None, ids: Vec::new(), bytes: Vec::new(), run_buf: Vec::new(), call_buf: Vec::new(), why: Default::default(), indirect: false, indirect_auto: false, nrm: NrmCache::default(), inst_set: None, unbatched: std::env::var("MC_EMU_ENTITY_BATCH").is_ok_and(|v| v.trim() == "0") }
     }
 
     /// Forgets the batch in progress (the emulator shuts down).
@@ -206,7 +217,9 @@ impl Inner {
             }
             let tx = tx.unwrap_or([0; 2]);
             if let Some(t) = t_prep {
-                self.prof.totals_mut().entity_prep_ns += t.elapsed().as_nanos() as u64;
+                let tot = self.prof.totals_mut();
+                tot.entity_prep_ns += t.elapsed().as_nanos() as u64;
+                tot.entity_preps += 1;
             }
             match self.ent.cur.as_mut() {
                 Some(c) if c.prep == prep => {
@@ -232,9 +245,9 @@ impl Inner {
         }
         let tx = self.ent.cur.as_ref().map_or([0; 2], |c| c.tx);
         let st = &self.st;
-        let mut inst = Instance::new(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1]);
+        let mut inst = Instance::new_cached(&mv, st.cap(g::LIGHTING), st.color, st.texcoord[1], &mut self.ent.nrm);
         inst.tex = tx;
-        self.ent.bytes.extend_from_slice(&inst.to_bytes());
+        inst.write_to(&mut self.ent.bytes);
         self.ent.ids.push(mesh);
         self.prof.totals_mut().entity_instances += 1;
         self.leave_state(m);
@@ -308,7 +321,14 @@ impl Inner {
         }
         // SAFETY: the slice is `len` writable bytes
         unsafe { std::ptr::copy_nonoverlapping(ent.bytes.as_ptr(), sl.ptr, len) };
-        let set = gpu.inst_set(sl.buffer)?;
+        let set = match ent.inst_set {
+            Some((b, s)) if b == sl.buffer => s,
+            _ => {
+                let s = gpu.inst_set(sl.buffer)?;
+                ent.inst_set = Some((sl.buffer, s));
+                s
+            }
+        };
         // (the draws' firstInstance counts from the start of the chunk)
         let base = (sl.offset / INSTANCE_SIZE as u64) as u32;
         let mut runs = std::mem::take(&mut ent.run_buf);
@@ -352,7 +372,7 @@ impl Inner {
             unsafe { raw.cmd_bind_index_buffer(cmd, gpu.quad_ib.buffer, 0, vk::IndexType::UINT32) };
             frame.bound.ibuf = gpu.quad_ib.buffer;
         }
-        if bindless && ent.indirect {
+        if bindless && (ent.indirect || (ent.indirect_auto && runs.len() >= INDIRECT_MIN_RUNS)) {
             // one indirect call for the runs that read one arena chunk (in general all of them): the commands are written to the slot's ring
             let n = runs.len();
             let ring = gpu.slots[slot].indirect.alloc(&dev, n as u64 * u64::from(INDIRECT_STRIDE), 16)?;

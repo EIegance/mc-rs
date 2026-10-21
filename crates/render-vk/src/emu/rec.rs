@@ -55,6 +55,11 @@ pub struct FrameState {
     /// The uniform block last written to the ring, and where.
     last_ub: Option<[u8; UB_SIZE]>,
     ub_loc: Option<(vk::Buffer, u32)>,
+    /// The one written before it, and where (EP2: draws that alternate between two states, a mob's parts and its shadow, the parts and a
+    /// name tag, bind the two blocks again instead of writing a copy each time).
+    prev_ub: Option<([u8; UB_SIZE], (vk::Buffer, u32))>,
+    /// The descriptor set of the last uniform ring chunk bound.
+    ubo_set: Option<(vk::Buffer, vk::DescriptorSet)>,
 }
 
 /// The binding steps every draw goes through (the plain draw and the entity batches), on the frame's command buffer.
@@ -62,23 +67,49 @@ impl FrameState {
     /// Binds the uniform block `ub`: a new slice of the ring when it differs from the last one written.
     pub(crate) fn bind_uniform(&mut self, gpu: &mut Gpu, prof: &mut Profile, ub: &[u8; UB_SIZE]) -> Result<(), VkError> {
         let dev = Arc::clone(&gpu.device);
-        let (slot, cmd) = (self.ctx.slot, self.ctx.cmd);
+        let slot = self.ctx.slot;
         if self.last_ub.as_ref() != Some(ub) || self.ub_loc.is_none() {
+            if let (Some((prev, loc)), Some(last), Some(last_loc)) = (self.prev_ub.as_ref(), self.last_ub, self.ub_loc) {
+                if prev == ub {
+                    // (the block before the last one: still in the ring, where it was written this frame)
+                    let loc = *loc;
+                    self.prev_ub = Some((last, last_loc));
+                    self.last_ub = Some(*ub);
+                    self.ub_loc = Some(loc);
+                    return self.bind_ub_loc(gpu, prof);
+                }
+            }
             let sl = gpu.slots[slot].uniform.alloc(&dev, gpu.ubo_stride, gpu.ubo_stride)?;
             if sl.ptr.is_null() {
                 return Err(VkError::Alloc("the uniform ring is not mapped".into()));
             }
             // SAFETY: the slice is `ubo_stride >= UB_SIZE` writable bytes
             unsafe { std::ptr::copy_nonoverlapping(ub.as_ptr(), sl.ptr, UB_SIZE) };
+            if let (Some(last), Some(last_loc)) = (self.last_ub, self.ub_loc) {
+                self.prev_ub = Some((last, last_loc));
+            }
             self.last_ub = Some(*ub);
             self.ub_loc = Some((sl.buffer, sl.offset as u32));
         }
+        self.bind_ub_loc(gpu, prof)
+    }
+
+    /// Binds the uniform block at `ub_loc` (its chunk's set at its offset) unless it is bound.
+    fn bind_ub_loc(&mut self, gpu: &mut Gpu, prof: &mut Profile) -> Result<(), VkError> {
+        let cmd = self.ctx.cmd;
         if let Some((buffer, offset)) = self.ub_loc {
-            let set = gpu.ubo_set(buffer)?;
+            let set = match self.ubo_set {
+                Some((b, s)) if b == buffer => s,
+                _ => {
+                    let s = gpu.ubo_set(buffer)?;
+                    self.ubo_set = Some((buffer, s));
+                    s
+                }
+            };
             if self.bound.ubo != Some((set, offset)) {
                 // SAFETY: `cmd` is recording inside a rendering scope; the set and layout are alive
                 unsafe {
-                    dev.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
+                    gpu.device.raw().cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, gpu.layout, 0, &[set], &[offset]);
                 }
                 self.bound.ubo = Some((set, offset));
                 prof.totals_mut().uniform_binds += 1;
@@ -128,7 +159,7 @@ impl FrameState {
 
 impl FrameState {
     pub fn new(ctx: FrameCtx) -> FrameState {
-        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None }
+        FrameState { ctx, rendering: false, bound: Bound::default(), last_ub: None, ub_loc: None, prev_ub: None, ubo_set: None }
     }
 
     /// Starts a rendering scope on the colour and depth targets: the first of the frame clears (colour black, depth 0 = far), the later
@@ -171,6 +202,7 @@ impl FrameState {
         self.bound = Bound::default();
         self.last_ub = None;
         self.ub_loc = None;
+        self.prev_ub = None;
     }
 
     /// Sets the viewport (GL's origin is bottom-left: the viewport is flipped with a negative height, which also keeps GL's winding) and

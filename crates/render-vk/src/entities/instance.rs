@@ -31,19 +31,79 @@ pub fn is_affine(mv: &Mat4) -> bool {
     mv.0[3] == 0.0 && mv.0[7] == 0.0 && mv.0[11] == 0.0 && mv.0[15] == 1.0
 }
 
+/// The rows of the normal matrix of an instance (see [`Instance::nrm`]) under `mv`: the emulator's `lighting::normal_matrix`.
+fn nrm_rows(mv: &Mat4) -> [[f32; 4]; 3] {
+    // (a singular modelview has no inverse: the emulator's block holds the identity then)
+    let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
+    [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
+}
+
+/// The bits of the upper 3x3 of `mv` (column-major: elements 0-2, 4-6, 8-10), all the normal matrix depends on.
+fn upper3x3_bits(mv: &Mat4) -> [u32; 9] {
+    let m = &mv.0;
+    [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]].map(f32::to_bits)
+}
+
+/// The last normal matrix made (EP1): the parts of one model that turn with it but not on their own (a body, legs at rest, a head looking
+/// ahead) have the same 3x3 under their own translations, so most parts reuse it. Keyed by the bits of the 3x3: the function is pure, so a hit
+/// gives the very bits a call would.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NrmCache {
+    last: Option<([u32; 9], [[f32; 4]; 3])>,
+    pub hits: u64,
+}
+
+impl NrmCache {
+    pub fn rows(&mut self, mv: &Mat4) -> [[f32; 4]; 3] {
+        let key = upper3x3_bits(mv);
+        if let Some((k, rows)) = self.last {
+            if k == key {
+                self.hits += 1;
+                return rows;
+            }
+        }
+        let rows = nrm_rows(mv);
+        self.last = Some((key, rows));
+        rows
+    }
+}
+
 impl Instance {
     /// The instance of a draw under `mv`. `lit`: lighting is on (the normal matrix is needed).
     pub fn new(mv: &Mat4, lit: bool, color: [f32; 4], uv1: [f32; 2]) -> Instance {
+        Instance::with_nrm(mv, if lit { nrm_rows(mv) } else { [[0.0; 4]; 3] }, color, uv1)
+    }
+
+    /// [`Instance::new`] with the normal matrix from `cache` (the same bits).
+    pub fn new_cached(mv: &Mat4, lit: bool, color: [f32; 4], uv1: [f32; 2], cache: &mut NrmCache) -> Instance {
+        Instance::with_nrm(mv, if lit { cache.rows(mv) } else { [[0.0; 4]; 3] }, color, uv1)
+    }
+
+    fn with_nrm(mv: &Mat4, nrm: [[f32; 4]; 3], color: [f32; 4], uv1: [f32; 2]) -> Instance {
         let m = &mv.0;
         let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
-        let nrm = if lit {
-            // (a singular modelview has no inverse: the emulator's block holds the identity then)
-            let (n, scale) = normal_matrix(mv).unwrap_or(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0));
-            [[n[0][0], n[0][1], n[0][2], scale], [n[1][0], n[1][1], n[1][2], 0.0], [n[2][0], n[2][1], n[2][2], 0.0]]
-        } else {
-            [[0.0; 4]; 3]
-        };
         Instance { rows: [row(0), row(1), row(2)], nrm, color, uv1, tex: [0; 2] }
+    }
+
+    /// Appends the record's 128 bytes (as [`Instance::to_bytes`]) to `out`.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
+        let mut w = [0u32; INSTANCE_SIZE / 4];
+        for r in 0..3 {
+            for c in 0..4 {
+                w[r * 4 + c] = self.rows[r][c].to_bits();
+                w[12 + r * 4 + c] = self.nrm[r][c].to_bits();
+            }
+        }
+        for c in 0..4 {
+            w[24 + c] = self.color[c].to_bits();
+        }
+        w[28] = self.uv1[0].to_bits();
+        w[29] = self.uv1[1].to_bits();
+        w[30] = self.tex[0];
+        w[31] = self.tex[1];
+        for v in w {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
     }
 
     /// The record's 128 bytes (little endian, the shader's layout).
@@ -72,6 +132,59 @@ mod tests {
 
     fn f32_at(b: &[u8], off: usize) -> f32 {
         f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn write_to_appends_the_bytes_of_to_bytes() {
+        let mut mv = Mat4::IDENTITY;
+        for (i, v) in mv.0.iter_mut().enumerate() {
+            *v = i as f32 * 0.37 - 2.0;
+        }
+        mv.0[3] = 0.0;
+        mv.0[7] = 0.0;
+        mv.0[11] = 0.0;
+        mv.0[15] = 1.0;
+        let mut inst = Instance::new(&mv, true, [0.1, 0.2, 0.3, 0.4], [7.0, 9.0]);
+        inst.tex = [5, 0x8000_0001];
+        let mut out = vec![1u8, 2];
+        inst.write_to(&mut out);
+        assert_eq!(out.len(), 2 + INSTANCE_SIZE);
+        assert_eq!(&out[2..], &inst.to_bytes()[..]);
+    }
+
+    #[test]
+    fn the_normal_matrix_cache_gives_the_bits_of_a_call() {
+        let mut cache = NrmCache::default();
+        let mut state = 0x1234_5678u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % 2000) as f32 / 300.0 - 3.0
+        };
+        let mut base = Mat4::IDENTITY;
+        for k in 0..2000 {
+            if k % 5 == 0 {
+                for i in [0, 1, 2, 4, 5, 6, 8, 9, 10] {
+                    base.0[i] = next();
+                }
+            }
+            // a translation of its own (the cache must not look at it) and sometimes a zero or singular 3x3
+            let mut mv = base;
+            mv.0[12] = next();
+            mv.0[13] = next();
+            if k % 97 == 0 {
+                mv.0[0] = 0.0;
+                mv.0[4] = 0.0;
+                mv.0[8] = 0.0;
+            }
+            for lit in [true, false] {
+                let a = Instance::new(&mv, lit, [1.0; 4], [0.0; 2]);
+                let b = Instance::new_cached(&mv, lit, [1.0; 4], [0.0; 2], &mut cache);
+                assert_eq!(a.to_bytes(), b.to_bytes(), "{k} {lit}");
+            }
+        }
+        assert!(cache.hits > 1000, "{}", cache.hits);
     }
 
     #[test]
