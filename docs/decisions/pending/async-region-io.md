@@ -14,7 +14,7 @@ write the changed region files once the queue is empty (`flush_async`). `Host::a
 Inline mode (the default of `new`) is the old code path unchanged.
 
 **Why.** PT1 soak: the 900-tick autosave held the tick thread 0.7-3 s (zlib of every loaded chunk + `fsync`ed writes of
-every changed region file), growing with the explored area. Now the tick thread only builds + encodes the NBT.
+every changed region file), growing with the explored area. Now the tick thread only builds the NBT trees.
 
 **Choices.**
 - The queue holds the NBT *tree* (built on the tick thread: the state capture); the thread encodes it (`NbtIo.write`),
