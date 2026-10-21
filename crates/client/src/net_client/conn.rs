@@ -95,6 +95,9 @@ impl Connection {
         }
         let mut v = vec![p.id()];
         v.extend_from_slice(&o.buf);
+        // (the flight recorder: what went out, with the packet's own field dump)
+        // (a typed chat line or command is not copied: it may hold a password)
+        crate::flight::packet('>', p.id(), v.len(), || if p.id() == 3 { String::from("(chat text left out)") } else { p.dump() });
         if let Some(e) = &mut self.enc {
             e.encrypt(&mut v);
         }
@@ -238,6 +241,8 @@ impl Connection {
         }
         let used = self.rbuf.len() - r.remaining();
         let raw: Vec<u8> = self.rbuf.drain(..used).collect();
+        // (the flight recorder: what came in, with the packet's own field dump)
+        crate::flight::packet('<', id, raw.len(), || p.dump());
         // the server's empty `ClientReply` is the last clear packet: what follows (already read in the clear) is decrypted
         if id == 252 {
             if let Some(s) = self.secret {

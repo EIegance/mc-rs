@@ -17,6 +17,7 @@ mod atlas;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod flight;
 mod cam_matrix;
 mod gfx_options;
 mod gfx_rows;
@@ -1382,6 +1383,20 @@ impl App {
             c.stats.borrow_mut().store.tick();
         }
         for input in std::mem::take(&mut self.inputs) {
+            if flight::enabled() {
+                let screen = self.stack.last().map_or("game", |s| s.type_name());
+                match input {
+                    Input::Key { code, .. } => {
+                        flight::event("input", format_args!("key {code} screen={screen}"));
+                        // F3 + R: the flight recorder (the key is not used by 1.6.4's F3 combinations)
+                        if code == flight::key() && self.ctx.as_ref().is_some_and(|c| c.keys_down.contains(&keys::F3)) {
+                            flight::request_capture();
+                        }
+                    }
+                    Input::Button { button, pressed, .. } => flight::event("input", format_args!("button {button} pressed={pressed} screen={screen}")),
+                    Input::Move { .. } => {}
+                }
+            }
             if let Input::Key { code, .. } = input {
                 hotkeys::key_pressed(self.game.as_mut(), code);
             }
@@ -1971,6 +1986,85 @@ impl App {
 
     /// `runGameLoop`: advance the timer, run the ticks, render (`GameRenderer.render`), swap.
     /// The background frame cap's pace for this frame (`Full` when it is off, without asking the window).
+    /// F3 + R: writes `flight-recorder/flight-<date>.txt` (the recording and what only this thread knows: the renderer and its options,
+    /// the screens, the game's state) and the picture of the frame just drawn beside it, and tells the chat.
+    fn flight_capture(&mut self, dw: i32, dh: i32) {
+        let Some(ctx) = self.ctx.as_ref() else { return };
+        let game_dir = ctx.game_dir.clone();
+        let stem = flight::next_stem(&game_dir, "");
+        let context = self.flight_context(dw, dh);
+        let shot = if self.gl.is_some() && self.screenshot.is_none() {
+            match save_screenshot(&stem.with_extension("png"), dw, dh) {
+                Ok(()) => "screenshot: saved beside this file".to_string(),
+                Err(e) => format!("screenshot: failed: {e}"),
+            }
+        } else {
+            "screenshot: not taken (only the OpenGL renderer can read its frame back)".to_string()
+        };
+        let text = match flight::write(&stem, "saved by the key (F3 + R)", &format!("{context}{shot}
+")) {
+            Ok(path) => format!("Saved flight recorder: {}", path.file_name().unwrap_or_default().to_string_lossy()),
+            Err(e) => format!("Failed to save the flight recorder: {e}"),
+        };
+        eprintln!("[flight] {text}");
+        let ctx = self.ctx.as_ref().unwrap();
+        ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+    }
+
+    /// The part of a flight recorder capture that only the main thread can tell: the renderer, the options, the screens, the game.
+    fn flight_context(&self, dw: i32, dh: i32) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        let gl_string = |name: u32| unsafe {
+            let p = gl::GetString(name);
+            if p.is_null() {
+                "?".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(p as *const _).to_string_lossy().into_owned()
+            }
+        };
+        if self.gl.is_some() {
+            let _ = writeln!(s, "renderer: OpenGL, {} / {} / {}", gl_string(gl::VENDOR), gl_string(gl::RENDERER), gl_string(gl::VERSION));
+        } else if self.vk.is_some() {
+            let _ = writeln!(s, "renderer: Vulkan");
+        } else {
+            let _ = writeln!(s, "renderer: none");
+        }
+        let (sw, sh, scale, _) = self.scaled_size();
+        let _ = writeln!(s, "window: display {dw}x{dh}, gui {sw}x{sh} (scale {scale}), fullscreen {}, vsync {}, uncapped {}, focus-less test window {}", self.fullscreen, self.vsync, self.uncapped, self.no_focus);
+        let _ = writeln!(s, "frames drawn: {}, paused {}, mouse grabbed {}", self.frames, self.paused, self.grabbed);
+        let screens: Vec<&str> = self.stack.iter().map(|sc| sc.type_name()).collect();
+        let _ = writeln!(s, "screens (bottom to top): [{}]", screens.join(", "));
+        if let Some(ctx) = self.ctx.as_ref() {
+            let o = &ctx.options;
+            let _ = writeln!(
+                s,
+                "options: view distance {}, fancy {}, ao {}, clouds {}, fov {}, gamma {}, gui scale {}, particles {}, fps limit {}, bobbing {}, advanced opengl {}, language {}",
+                o.view_distance, o.fancy_graphics, o.ambient_occlusion, o.render_clouds, o.fov, o.gamma, o.gui_scale, o.particles, o.fps_limit, o.view_bobbing, o.advanced_opengl, o.language
+            );
+        }
+        let _ = writeln!(s, "rust graphics options (as now): {:?}", gfx_options::current());
+        let mut env: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with("MC_")).map(|(k, v)| format!("{k}={v}")).collect();
+        env.sort();
+        let _ = writeln!(s, "environment: {}", env.join(" "));
+        let _ = writeln!(s, "integrated server: {}", self.integrated.is_some());
+        match self.game.as_ref() {
+            Some(g) => {
+                let _ = writeln!(s, "game: {}", g.phase_state());
+                if let Some(sum) = g.remote_summary() {
+                    let _ = writeln!(s, "server game: {sum}");
+                }
+                if let Some(extra) = g.flight_summary() {
+                    let _ = writeln!(s, "{extra}");
+                }
+            }
+            None => {
+                let _ = writeln!(s, "game: none (a menu)");
+            }
+        }
+        s
+    }
+
     fn pace(&self) -> bg_fps::Pace {
         if !self.bg.enabled() {
             return bg_fps::Pace::Full;
@@ -2005,6 +2099,7 @@ impl App {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = std::time::Instant::now();
+        flight::frame_begin();
         frame_log::count("#start_t_us", frame_limiter::micros_since_start());
         let pace = self.pace();
         let ticks = {
@@ -2117,6 +2212,7 @@ impl App {
         self.apply_resource_reload();
         self.frames += 1;
         self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
+        flight::frame_end(frame_start.elapsed().as_micros() as u64);
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
             let ready = match self.game.as_ref() {
@@ -2172,6 +2268,10 @@ impl App {
         if let Some(text) = hotkeys::take_screenshot(&ctx.game_dir, dw, dh) {
             eprintln!("[screenshot] {text}");
             ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+        }
+        // the flight recorder's key (F3 + R): the text, and the picture of this frame beside it
+        if flight::take_capture_request() {
+            self.flight_capture(dw, dh);
         }
         // (the Vulkan renderer's timestamps come from its own queries; the GL timer finds no GL functions loaded then)
         let gpu_us = self.vk.as_ref().map_or_else(gpu_timer::end, |v| v.take_gpu_us());
@@ -3173,6 +3273,7 @@ impl ApplicationHandler for App {
 /// `gameCrashed`, `-2` when the report could not be saved).
 fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Send)) -> ! {
     let message = mc_server::crash::payload_message(payload);
+    flight::on_crash(game_dir, &message);
     // (the event loop hands a panic of a callback on with a payload of its own: then the hook's record of the last panic is the message)
     let record = mc_server::crash::last_panic()
         .filter(|r| r.message == message || message == "a panic without a message")
@@ -3192,6 +3293,21 @@ fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Se
             std::process::exit(-2)
         }
     }
+}
+
+/// Chains the flight recorder onto the panic hook (after the crash report's own): every panic, also one a path catches and goes on from,
+/// is an event of the recording and (rate limited) saves it.
+fn install_flight_panic_hook() {
+    if !flight::enabled() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let message = mc_server::crash::payload_message(info.payload());
+        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        flight::on_panic(&message, &location);
+    }));
 }
 
 fn fatal(msg: &str) -> ! {
@@ -3367,6 +3483,9 @@ fn main() {
     // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
     // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
     mc_server::crash::install_panic_hook();
+    // the flight recorder (not vanilla, on unless MC_FLIGHT_RECORDER=0): a panic anywhere saves it (see flight.rs)
+    flight::init(&game_dir_for_scene);
+    install_flight_panic_hook();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
     match ran {
         Ok(Ok(())) => {}

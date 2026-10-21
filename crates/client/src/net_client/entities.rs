@@ -1156,6 +1156,7 @@ impl Entities {
     /// `handleEntityAnimation`.
     pub fn animation(&mut self, id: i32, action: i32) {
         let Some(r) = self.map.get_mut(&id) else { return };
+        crate::flight::event("anim", format_args!("entity {id} ({}) animation {action}{}", r.kind, if action == 2 { ": hurt flash (damagedTimer 10)" } else { "" }));
         match action {
             1 => {
                 // `LivingEntity.swingArm`: half of `getArmSwingDuration()` (6; haste and mining fatigue change it)
@@ -1177,6 +1178,7 @@ impl Entities {
     /// `handleEntityEvent` -> `doEvent`.
     pub fn event(&mut self, id: i32, event: i8) {
         let Some(r) = self.map.get_mut(&id) else { return };
+        crate::flight::event("status", format_args!("entity {id} ({}) status {event}{}", r.kind, match event { 2 => ": hurt shake triggered (damagedTime 10, invulnerableTimer 20)", 3 => ": death, health 0", _ => "" }));
         match event {
             // LivingEntity.doEvent(2 | 3): the hurt flash and the sound (the server plays its own as well), the death sound
             2 | 3 => {

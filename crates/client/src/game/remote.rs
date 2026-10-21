@@ -266,6 +266,10 @@ pub(super) fn right_click_block(
     at: (i32, i32, i32, usize),
     cursor: (f32, f32, f32),
 ) -> RightClick {
+    let own_box_text = own.as_deref().filter(|_| crate::flight::enabled()).map(|b| {
+        let s = &b.base.shape;
+        format!("{:.4},{:.4},{:.4}..{:.4},{:.4},{:.4}", s.min_x, s.min_y, s.min_z, s.max_x, s.max_y, s.max_z)
+    });
     let sent = click_block(inter, net, world, own.as_deref(), slot, held, block_uses, at, cursor);
     // `useBlock` after the packet: `item.useOn(player, world, x, y, z, face, ...)` on the client's own world, so a placed block is there
     // (and one less in the hand) at once; the server's answer comes later and says the same. The player is ignored by `canPlace`
@@ -282,6 +286,18 @@ pub(super) fn right_click_block(
         let mut stack = s.clone();
         predicted = Some(world.client_item_use_on(body, &mut stack, at.0, at.1, at.2, at.3 as i32, cursor, &others, &all, &hanging));
         used = Some(stack);
+    }
+    // (the flight recorder: the click, what the client's own `useOn` made of it, and where the own box was)
+    if crate::flight::enabled() {
+        let (hx, hy, hz, hf) = at;
+        let (ox, oy, oz) = (hx + [0, 0, 0, 0, -1, 1][hf.min(5)], hy + [-1, 1, 0, 0, 0, 0][hf.min(5)], hz + [0, 0, -1, 1, 0, 0][hf.min(5)]);
+        let now = world.get_block(ox, oy, oz);
+        let (id, size) = held.as_ref().map_or((0, 0), |s| (s.id, s.size));
+        let body = own_box_text.as_deref().unwrap_or("-");
+        crate::flight::event(
+            "place",
+            format_args!("click {hx},{hy},{hz} face {hf} held {id}x{size} block_uses {block_uses} sent {sent} predicted {predicted:?} cell {ox},{oy},{oz} now block {now} own box {body}"),
+        );
     }
     // (a block the port cannot place, or no body to ask: the click is taken as used, as before)
     let took = block_uses || predicted.unwrap_or_else(|| held.as_ref().is_some_and(|s| sent && s.id < 256));
@@ -715,6 +731,53 @@ impl Game {
         self.pitch = b.living.pitch;
     }
 
+    /// The flight recorder's line of this tick: the body, the keys, the prediction and dig state, the health (and a health change nothing
+    /// else explained).
+    fn flight_tick(&self, ctx: &Ctx, playing: bool, keys: &WalkKeys) {
+        crate::flight::set_tick(self.age);
+        let (Some(b), Some(r)) = (self.body.as_ref(), self.remote.as_ref()) else { return };
+        let held = {
+            let p = self.player.borrow();
+            let sel = p.selected;
+            p.selected_stack().map_or(format!("{sel}:-"), |s| format!("{sel}:{}x{}@{}", s.id, s.size, s.metadata))
+        };
+        let k = |on: bool, c: char| if on { c } else { '.' };
+        let keytext: String = [k(keys.forward, 'F'), k(keys.back, 'B'), k(keys.left, 'L'), k(keys.right, 'R'), k(keys.jump, 'J'), k(keys.sneak, 'S'), k(keys.sprint, 'P')].iter().collect();
+        let sh = &b.base.shape;
+        crate::flight::tick_line(format_args!(
+            "pos {} {} {} box {}..{} vel {} {} {} ground {} coll h{} v{} any{} yaw {} pitch {} sneak {} sprint {} held {held} keys {keytext} mouse {}{} play {playing} cd {} use {:?}/{} dig [{}] hp {} food {} tp {} started {}",
+            b.base.x,
+            b.base.y,
+            b.base.z,
+            sh.min_y,
+            sh.max_y,
+            b.base.velocity_x,
+            b.base.velocity_y,
+            b.base.velocity_z,
+            b.base.on_ground as u8,
+            b.base.colliding_horizontally as u8,
+            b.base.colliding_vertically as u8,
+            b.base.colliding as u8,
+            b.base.yaw,
+            b.living.pitch,
+            b.base.sneaking as u8,
+            b.base.sprinting as u8,
+            if ctx.mouse_down { 'L' } else { '.' },
+            if ctx.mouse_right { 'R' } else { '.' },
+            self.use_key_cooldown,
+            r.use_state,
+            r.using as u8,
+            r.inter.flight_state(),
+            b.living.health,
+            r.vitals.1,
+            r.teleports,
+            r.started as u8,
+        ));
+        if let Some(old) = crate::flight::health_seen(b.living.health) {
+            crate::flight::event("health", format_args!("source: none seen (local change or another path): {old} -> {} hurt timers {}/{}", b.living.health, b.living.damaged_time, b.living.damaged_timer));
+        }
+    }
+
     /// `MC_TRACE_P86`: the line of this tick (see `trace_p86`): the body's feet and speed, the client world's blocks in its column
     /// (`y:id/metadata` for y 3..=30) and the held stack.
     pub(super) fn p86_trace_line(&self) {
@@ -954,6 +1017,25 @@ impl Game {
                 .collect::<Vec<_>>()
                 .join(" "),
             r.net.packets_in
+        ))
+    }
+
+    /// What a flight recorder capture says of the game besides the timeline: the prediction and dig state, the body, the vitals.
+    pub fn flight_summary(&self) -> Option<String> {
+        let r = self.remote.as_ref()?;
+        let b = self.body.as_ref();
+        Some(format!(
+            "client state: dig [{}]; use_state {:?}, using {}, use_key_cooldown {}; teleports {}; started {}; vitals (health, food, saturation) {:?}; body {:?}; target {:?}; screens open for the game: {}",
+            r.inter.flight_state(),
+            r.use_state,
+            r.using,
+            self.use_key_cooldown,
+            r.teleports,
+            r.started,
+            r.vitals,
+            b.map(|b| (b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.shape.max_y, b.base.on_ground)),
+            self.target.map(|t| (t.x, t.y, t.z, t.face)),
+            r.close_screen,
         ))
     }
 
@@ -1208,6 +1290,9 @@ impl Game {
         if super::trace_p86() {
             self.p86_trace_line();
         }
+        if crate::flight::enabled() {
+            self.flight_tick(ctx, playing, &keys);
+        }
         self.remesh();
     }
 
@@ -1395,6 +1480,7 @@ impl Game {
             Event::Suggestions(list) => ctx.chat.borrow_mut().suggestions = Some(list),
             Event::Teleport { x, eye_y, feet_y: _, z, yaw, pitch } => {
                 r.teleports += 1;
+                crate::flight::event("teleport", format_args!("server position packet {}: eye {x:.4},{eye_y:.4},{z:.4} yaw {yaw} pitch {pitch}; body was {:?}", r.teleports, self.body.as_ref().map(|b| (b.base.x, b.base.y, b.base.z))));
                 let creative = self.player.borrow().creative;
                 if self.body.is_none() {
                     let mut b = make_remote_body(&self.local_name, creative);
@@ -1429,6 +1515,13 @@ impl Game {
             }
             Event::Health { health, food, saturation } => {
                 r.vitals = (health, food, saturation);
+                if crate::flight::enabled() {
+                    let old = self.body.as_ref().map(|b| b.living.health);
+                    // (a drop is the hurt shake: damagedTime / damagedTimer 10, invulnerableTimer 20; a rise only the 10 ticks of invulnerability)
+                    let shake = r.health_initialized && old.is_some_and(|o| o - health > 0.0);
+                    crate::flight::event("health", format_args!("source: packet 8 (update health): {old:?} -> {health}, food {food}, saturation {saturation}, hurt shake triggered: {shake}"));
+                    crate::flight::health_seen(health);
+                }
                 if let Some(b) = self.body.as_mut() {
                     // LocalClientPlayerEntity.damageTo / InputClientPlayerEntity.damageTo
                     if !r.health_initialized {
