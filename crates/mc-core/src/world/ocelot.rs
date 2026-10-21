@@ -198,7 +198,7 @@ impl World {
     /// `ChestBlock.isLockedByOcelot(world, x, y, z)`: an ocelot sitting in the cell above the chest.
     pub(super) fn locked_by_ocelot(&mut self, x: i32, y: i32, z: i32) -> bool {
         let b = Aabb::new(x as f64, (y + 1) as f64, z as f64, (x + 1) as f64, (y + 2) as f64, (z + 1) as f64);
-        self.entities_in_box(None, &b).into_iter().any(|id| matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == MobKind::Ocelot && m.tame.sitting))
+        self.entities_in_box_of(None, &b, section_class::MOB).into_iter().any(|id| matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == MobKind::Ocelot && m.tame.sitting))
     }
 
     /// `OcelotSitOnBlockGoal.canSitOnBlock(world, x, y, z)`: a chest nobody has open, a lit furnace, the foot of a bed.
