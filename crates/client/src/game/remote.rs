@@ -530,7 +530,44 @@ fn player_damage_to(b: &mut PlayerEntity, initialized: &mut bool, health: f32) {
     }
 }
 
-fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
+/// `Entity.doEvent(2)` of the own player (`handleEntityEvent` 38 -> `LivingEntity.doEvent`): the hurt state - the walk animation, the
+/// invulnerability (`invulnerableTicks`, which the heart flash reads), `damagedTimer = damagedTime = 10` (the camera tilt and the red
+/// flash of the model) and `damagedSwingDir = 0`. The sound is the caller's (it needs the world), and `takeDamage(GENERIC, 0)` is
+/// `LocalClientPlayerEntity.takeDamage`: nothing. The server sends this status first (`setEntityState` at the hit), before the
+/// health of packets 8 and 40, so every damage shakes by it whatever the health packets then say.
+fn player_hurt_status(b: &mut PlayerEntity) {
+    b.living.walk_animation_speed = 1.5;
+    b.living.invulnerable_timer = 20;
+    b.living.damaged_timer = 10;
+    b.living.damaged_time = 10;
+    b.living.damaged_swing_dir = 0.0;
+    if trace_health() {
+        eprintln!("[health] status 2: SHAKE");
+    }
+}
+
+/// The own player's health events as the client applies them, in the order they arrive: packet 8 (`handlePlayerHealth`: `damageTo`,
+/// the food and the saturation), the synced health of packet 40 (silent) and the status 2 of packet 38 (the hurt state). One function
+/// so a test replays a server's packet sequence through exactly what the game does.
+pub fn own_health_event(b: &mut PlayerEntity, initialized: &mut bool, ev: &Event) {
+    match *ev {
+        Event::Health { health, food, saturation } => {
+            player_damage_to(b, initialized, health);
+            b.food_level = food;
+            b.saturation = saturation;
+        }
+        Event::SelfHealthData(h) => {
+            if trace_health() {
+                eprintln!("[health] data {} -> {h}", b.living.health);
+            }
+            b.living.health = h;
+        }
+        Event::SelfStatus(2) => player_hurt_status(b),
+        _ => {}
+    }
+}
+
+pub fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
     let mut scratch = World::new(true);
     for cx in 0..2 {
         for cz in 0..2 {
@@ -1627,9 +1664,7 @@ impl Game {
                     crate::flight::health_seen(health);
                 }
                 if let Some(b) = self.body.as_mut() {
-                    player_damage_to(b, &mut r.health_initialized, health);
-                    b.food_level = food;
-                    b.saturation = saturation;
+                    own_health_event(b, &mut r.health_initialized, &Event::Health { health, food, saturation });
                 }
             }
             Event::Xp { progress, total, level } => apply_xp(self.body.as_deref_mut(), &self.player, progress, total, level),
@@ -1944,10 +1979,7 @@ impl Game {
                 // `DataWatcher` index 6 of the own entity (`handleEntityData` 40): `getHealth()` reads it, so it moves the health
                 // with no hurt (packet 8's `damageTo` compares with it afterwards)
                 if let Some(b) = self.body.as_mut() {
-                    if trace_health() {
-                        eprintln!("[health] data {} -> {h}", b.living.health);
-                    }
-                    b.living.health = h;
+                    own_health_event(b, &mut r.health_initialized, &Event::SelfHealthData(h));
                 }
             }
             Event::SelfInvisible(v) => {
@@ -1977,7 +2009,9 @@ impl Game {
                             if trace_health() {
                                 eprintln!("[health] status {status}: hurt sound");
                             }
-                            w.player_client_hurt_sound(b)
+                            // (`doEvent` sets the hurt state, then plays the sound)
+                            own_health_event(b, &mut r.health_initialized, &Event::SelfStatus(status));
+                            w.player_client_hurt_sound(b);
                         }
                         9 => {
                             if let Some((slot, _)) = r.use_state.take() {
@@ -2891,10 +2925,28 @@ mod tests {
         player_damage_to(&mut b, &mut init, 16.0);
         player_damage_to(&mut b, &mut init, 17.0);
         assert_eq!((b.living.health, b.living.damaged_timer), (17.0, 0));
-        // damage whose data came first: no shake
+        // damage whose data came first: packet 8 alone shows no shake (vanilla: it is status 2 that shakes, `player_hurt_status`)
         b.living.health = 12.0;
         player_damage_to(&mut b, &mut init, 12.0);
         assert_eq!((b.living.health, b.living.damaged_timer), (12.0, 0));
+    }
+
+    /// Status 2 of the own entity (`LivingEntity.doEvent`): the hurt state of every damage - the camera shake, the heart flash.
+    #[test]
+    fn status_2_starts_the_hurt_shake_and_the_flash() {
+        let mut b = make_remote_body("Hurt", false);
+        let mut init = true;
+        own_health_event(&mut b, &mut init, &Event::SelfStatus(2));
+        assert_eq!((b.living.damaged_timer, b.living.damaged_time, b.living.invulnerable_timer), (10, 10, 20));
+        assert_eq!((b.living.damaged_swing_dir, b.living.walk_animation_speed), (0.0, 1.5));
+        assert!(super::hand::hurt_cam(&b.living, 0.0).tilt.is_some_and(|(_, t)| t.abs() < 1e-3), "the tilt starts at 0");
+        // (the hearts blink from the third tick on: 17 / 3 % 2 == 1)
+        assert!(!crate::survival::blinks(20) && crate::survival::blinks(17));
+        // the other statuses of the own entity hurt nothing
+        let mut c = make_remote_body("Calm", false);
+        own_health_event(&mut c, &mut init, &Event::SelfStatus(9));
+        own_health_event(&mut c, &mut init, &Event::SelfStatus(3));
+        assert_eq!((c.living.damaged_timer, c.living.invulnerable_timer), (0, 0));
     }
 
     /// P7-7 (reopened): the client body neither heals nor starves. `PlayerEntity.tick` ticks the `HungerManager` only when
