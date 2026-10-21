@@ -530,6 +530,34 @@ mod tests {
         }
     }
 
+    /// An instant block (tall grass) sets no cooldown: the button held after the click goes on with the next block every tick, one per tick, and the hold
+    /// of the click's own tick works on the crosshair the tick began with (the block the click broke: air by now, which `tickBlockMining` starts mining).
+    /// The whole tick, with the pick before the click and the hold before the player's update, is `tools/scripts/check_dig_hold.py` against the original.
+    #[test]
+    fn instant_blocks_go_one_per_tick_while_the_button_is_held() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = plateau(2);
+        hold(&mut b, None);
+        for x in 8..=11 {
+            chunks::set_block(&mut w, x, 63, 8, 31, 1);
+        }
+        let gone = |w: &mut World| (8..=11).map(|x| u8::from(w.get_block(x, 63, 8) == 0)).collect::<Vec<_>>();
+        let mut m = Interaction::default();
+        // the tick of the click: the click breaks the crosshair's block; the hold is on the same crosshair, now air
+        m.start(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        m.tick(&mut net, &mut w, &mut b, false, 8, 63, 8, 1);
+        assert_eq!(gone(&mut w), vec![1, 0, 0, 0]);
+        assert_eq!(m.cooldown, 0, "no cooldown after an instant break");
+        // the next ticks: the pick finds the next block each time
+        for (tick, x) in (9..=11).enumerate() {
+            m.tick(&mut net, &mut w, &mut b, false, x, 63, 8, 1);
+            let mut want = vec![1; 2 + tick];
+            want.resize(4, 0);
+            assert_eq!(gone(&mut w), want, "tick {}", tick + 2);
+            assert_eq!(m.cooldown, 0);
+        }
+    }
+
     #[test]
     fn creative_breaks_at_once_and_every_five_ticks() {
         let (mut net, _peer) = remote();

@@ -131,6 +131,9 @@ public final class SceneShot extends Minecraft {
     private final java.util.TreeMap<Integer, float[]> simLook = new java.util.TreeMap<Integer, float[]>();
     /** simuse=&lt;tick&gt;:&lt;0|1&gt;;... (P8-6): the use key (right mouse button) held from live tick N on. */
     private final java.util.TreeMap<Integer, Boolean> simUse = new java.util.TreeMap<Integer, Boolean>();
+    /** simattack=&lt;tick&gt;:&lt;hold&gt;,&lt;click&gt;;... (check_dig_hold.py): the attack key (left mouse button) held from live tick N on; a click (`KeyBinding.click`) only
+     *  in the live tick named. The mouse counts as grabbed (`focused`), as in play. */
+    private final java.util.TreeMap<Integer, int[]> simAttack = new java.util.TreeMap<Integer, int[]>();
     /** simwatch=&lt;x&gt;:&lt;y&gt;:&lt;z&gt;;... (P8-6b): more cells of the client world logged every live tick (id/metadata), besides the player's column. */
     private final java.util.ArrayList<int[]> simWatch = new java.util.ArrayList<int[]>();
 
@@ -165,6 +168,13 @@ public final class SceneShot extends Minecraft {
                 if (!e.trim().isEmpty()) {
                     String[] a = e.trim().split(":");
                     simWatch.add(new int[] {Integer.parseInt(a[0].trim()), Integer.parseInt(a[1].trim()), Integer.parseInt(a[2].trim())});
+                }
+            }
+            for (String e : scene.getProperty("simattack", "").split(";")) {
+                if (!e.trim().isEmpty()) {
+                    String[] kv = e.trim().split(":", -1);
+                    String[] hc = kv[1].trim().split(",");
+                    simAttack.put(Integer.parseInt(kv[0].trim()), new int[] {Integer.parseInt(hc[0].trim()), Integer.parseInt(hc[1].trim())});
                 }
             }
             for (String e : scene.getProperty("simuse", "").split(";")) {
@@ -407,6 +417,15 @@ public final class SceneShot extends Minecraft {
         }
         java.util.Map.Entry<Integer, Boolean> ue = simUse.floorEntry(s + 1);
         this.options.useKey.pressed = ue != null && ue.getValue();
+        if (!simAttack.isEmpty()) {
+            java.util.Map.Entry<Integer, int[]> ae = simAttack.floorEntry(s + 1);
+            this.options.attackKey.pressed = ae != null && ae.getValue()[0] == 1;
+            this.focused = true;
+            int[] exact = simAttack.get(s + 1);
+            if (exact != null && exact[1] == 1) {
+                net.minecraft.client.options.KeyBinding.click(this.options.attackKey.keyCode);
+            }
+        }
     }
 
     /** simbounds=1: the pick the tick's click used (the target at the end of the tick's start) and the bounds at the start of the tick. */

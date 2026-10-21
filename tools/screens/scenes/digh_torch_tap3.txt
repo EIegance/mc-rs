@@ -1,0 +1,22 @@
+# DIGHOLD (check_dig_hold.py): torch_tap3, 14 live ticks of scripted input; generated, do not edit
+username=Pillar
+world=dighold
+seed=1
+x=263.5
+y=5.620001
+z=256.5
+yaw=-90.0
+pitch=3.0
+tpfeet=1
+time=6000
+weather=clear
+wait=144
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:
+simlook=1:-90.0,3.0
+simuse=1:0
+simattack=1:0,0;2:0,0;3:0,0;4:1,1;5:1,0;6:1,0;7:0,0;8:0,0;9:0,0;10:0,0;11:0,0;12:0,0;13:0,0;14:0,0
+simfreeze=14
+simwatch=264:5:256;265:5:256;266:5:256;267:5:256;268:5:256;269:5:256;270:5:256;271:5:256

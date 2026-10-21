@@ -1768,6 +1768,17 @@ impl App {
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.mouse_right = f.get(3) == Some(&"1");
                 }
+                // (a field `lmb=HOLD,CLICK` (check_dig_hold.py): the left button held for the tick, and a click of it queued for it)
+                if let Some(m) = f.iter().skip(4).find_map(|p| p.strip_prefix("lmb=")) {
+                    let (hold, click) = m.split_once(',').unwrap_or((m, "0"));
+                    if let Some(ctx) = self.ctx.as_mut() {
+                        ctx.mouse_down = hold == "1";
+                    }
+                    // (the click is an input like the window's: the next tick picks first, then runs it)
+                    if click == "1" {
+                        self.inputs.push(Input::Button { x: self.mouse.0, y: self.mouse.1, button: 0, pressed: true });
+                    }
+                }
             }
 
             // leftdown / leftup: the left mouse button is held / let go (digging in survival)

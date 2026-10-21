@@ -252,6 +252,9 @@ pub struct Game {
     /// No screen was open at the last tick (`KeyBinding.pressed` is cleared while one is): the player list may show.
     list_playing: bool,
     target: Option<Hit>,
+    /// `crosshairTarget` as the tick began (`gameRenderer.pick(1.0F)` at the start of `Minecraft.tick`): what the held left button works on, whatever a click of
+    /// the same tick has broken since.
+    tick_pick: Option<Hit>,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
@@ -507,6 +510,7 @@ impl Game {
             pickups: Vec::new(),
             list_playing: false,
             target: None,
+            tick_pick: None,
             mesh,
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
