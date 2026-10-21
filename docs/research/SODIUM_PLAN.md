@@ -1,0 +1,368 @@
+# Sodium's techniques, rebuilt for 1.6.4 and our Vulkan renderer (research + plan)
+
+Architect, 2026-10-21. Research and plan only: nothing here is built yet. The plan starts **after the Vulkan renderer is fully
+native** (`docs/CLIENT_PERF_VULKAN.md` 6.1a: the emulator counter reads ~0 in normal play). Companion documents:
+`docs/CLIENT_PERF_VULKAN.md` (sections 3, 6.1, 6.1a, 6.1b), `docs/PERF.md` (8.4, 10.1, 14, 16),
+`docs/decisions/pending/vk9-native-terrain.md`, `vk10-indirect-octree.md`, `vk11-gpu-culling.md`, `vk0-research.md`, and VKDIFF
+(commit 09bc6a4d, `vkdiff-vulkan-terrain-exact.md`, not on main yet).
+
+**The user's rule for this plan (2026-10-21):** "Sodium done right is all invisible optimizations. The hard part is just
+rewriting them for old Minecraft and Vulkan." So every Sodium technique is treated as lossless in intent. Where a literal
+port would change the picture (because Sodium targets modern Minecraft, or because Sodium also fixes vanilla bugs on
+purpose), this plan gives the **exact form**: which 1.6.4 behaviour the port must keep, and how a test proves the picture
+did not change. Nothing here may change what the GL renderer draws (it stays the parity reference, 0.000 % in `screens.py`).
+
+---
+
+## 1. Executive summary
+
+- **What Sodium is.** Sodium (CaffeineMC, JellySquid and others) replaces modern Minecraft's world renderer:
+  - a terrain path built on multi-draw over large shared buffers;
+  - a fast mesher (flat world snapshots, light and colour caches);
+  - section culling by a visibility graph, run on a worker since 0.9;
+  - many CPU fixes for entities, particles, text and animated textures.
+
+  Since 0.9.0 (Minecraft 26.2, Mojang's experimental Vulkan backend) it also has Vulkan draw backends. They use
+  `VK_EXT_multi_draw` where present, else `vkCmdDrawIndexedIndirect` from a mapped ring.
+- **Where we already are.** Our native Vulkan terrain (VK9-VK11) already has most of Sodium's draw side, often in a more
+  GPU-driven form than Sodium has:
+  - region arenas with deferred frees;
+  - a shared quad index buffer;
+  - facing buckets ("block face culling");
+  - indirect multi-draw;
+  - an octree frustum;
+  - compute culling with `DrawIndirectCount`.
+
+  Draw submission costs 36-47 µs of CPU per frame at view 10-16 (VK11). Sodium's remaining value for us is in the other
+  half of its work: **the mesher, the occlusion graph, the vertex size, and the small per-frame CPU savings**.
+- **The five best opportunities**, ranked by gain for the effort:
+  1. **Mesher rebuild (SOD-1..4).** Rebuild the mesher's inputs the Sodium way, with the 1.6.4 maths unchanged:
+     - a flat world slice;
+     - a light/AO input cache;
+     - a biome-tint cache;
+     - a fluid-height cache.
+
+     Expected gain: 1.5-2.5x per section meshed, from Sodium's published 40-60 % meshing cut and our profile. Meshing is the
+     largest client hot spot (30 % of a flying frame, PERF 8.4; 0.42-0.67 ms per frame on the main thread, PERF 16.6). The
+     win shows in chunk loading, flying and 1 % lows. It helps **both renderers**: the mesh bytes are identical, so the GL
+     call trace does not change.
+  2. **Exact visibility-graph culling (SOD-6).** Build the graph from the meshes' own whole-cell opaque faces (C1's
+     `FaceMasks`), not from a block table. The BFS walks outwards only, with no angle or ray heuristics. Expected gain:
+     30-80 % fewer sections drawn underground and in mountains at view 16-32 (an estimate; SOD-0 measures it). It also feeds
+     C1's entity dry-draw.
+  3. **Exact vertex compression (SOD-5).** Per-section palettes of the exact `f32` values, which the shader fetches
+     bit-exactly. The vertex shrinks from 28 bytes to 16-20 bytes: 30-43 % less terrain memory, upload and vertex bandwidth.
+     This matters at view 32 and for LOD.
+  4. **Animated-sprite visibility tracking (SOD-8).** Every sprite keeps ticking; a sprite is uploaded only when something
+     drawn uses it. The gain is small with vanilla 16x textures and large with HD packs.
+  5. **Mesh-ahead scheduling (SOD-12).** A cost estimator, a clone cache and per-thread scratch buffers, with vanilla's pick
+     order untouched. Expected gain: smoother 1 % lows in chunk-load storms.
+- **What we do not take literally:**
+  - **Sodium's own look changes.** Its smooth-light rewrite fixes MC-148689 / MC-12558 / MC-138211, and it also adds smooth
+    fluid light, smooth biome blending, the RGSS / texel-shrink sampling, chunk fade, and the sky skip under water.
+  - **Its quad sorting inside sections.** 1.6.4 does not sort translucent quads inside a section.
+  - **Its ray / angle occlusion heuristics.** They cannot be proven exact.
+
+  For each, section 2 says what the exact port keeps instead.
+- **Licence.**
+  - Sodium is **PolyForm Shield 1.0.0** since 2024-04-06. It was LGPL-3.0 before, and Embeddium is an LGPL fork of
+    Sodium 0.5.8.
+  - We study the techniques and write our own code from that understanding. No Sodium code is copied into the repository
+    (section 6).
+
+---
+
+## 2. The technique catalogue
+
+Legend:
+- *Lossless?*:
+  - **yes**: Sodium's form changes no pixel.
+  - **exact form**: Sodium's form changes pixels (it targets modern MC or fixes a bug), and the port given keeps the 1.6.4
+    picture.
+- *GL / VK*: where it can live.
+  - **GL** means the default GL renderer may take it **only if its GL call trace stays identical** (`gltrace.py`), or as an
+    opt-in perf-layer option whose pixels are 0.000 %. **GL-no** means GL keeps vanilla's way.
+- *Done*: our status, with the file or doc.
+- *Gain* is Sodium's published figure where there is one (sources in section 7); otherwise our estimate, marked "est.".
+- *Effort*: S <= 1 porter day, M <= 3, L > 3.
+
+### 2.1 Terrain: geometry, buffers and draws
+
+| # | technique (Sodium source area) | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
+|---|---|---|---|---|---|---|---|---|---|
+| T1 | **Region arenas**: one big buffer per region and pass, sub-allocated; 8 x 4 x 8 sections per region (`gpu/arena/*`, `render/chunk/region/RenderRegion`) | yes | yes (16^3 sections) | GL-no (display lists stay) | yes | **done** VK9: 8 x 8 x 16 regions, best-fit arena per layer, grow by GPU copy, deferred frees (`render-vk/src/terrain/{alloc,book,renderer}.rs`) | fewer binds; base of everything below | - | none (VK9 look gate) |
+| T2 | **Defragmenting arena / pending copies** (`DefragmentingBufferArena`, `PendingBufferCopyCommand`) | yes | yes | GL-no | yes | partly: free-neighbour merge and grow, no compaction | memory at long sessions (est. 10-25 % arena slack) | S | none: offsets are moved by GPU copies before use; deferred by frames in flight |
+| T3 | **Staging upload batching**: mapped staging ring, one upload batch per frame (`gpu/arena/staging/MappedStagingBuffer`) | yes | yes | GL-no | yes | **done** VK9 (staging per frame slot) | no stalls | - | none |
+| T4 | **Shared quad index buffer** (`SharedQuadIndexBuffer`; 0.5.0: "up to 25 % less VRAM bandwidth") | yes | yes (all quads) | GL-no | yes | **done** VK9 (index order (0 1 2)(0 2 3) kept as the emulator's, VKDIFF item 5) | -25 % index memory (Sodium) | - | triangle split diagonal must stay GL's (`GL_QUADS` -> (0 1 2)(0 2 3)); kept |
+| T5 | **Compact vertex** (`CompactChunkVertex`, 20 B: 3 x 20-bit positions over a 32-block range, 15-bit uv + a sign bit for an in-shader texel shrink, RGBA8 with AO pre-multiplied, light u8 x 2 + material + section id) | **exact form** | yes | GL-no | yes | partly: VK9 had 16 B (i16 pos, u16 uv), **VKDIFF went to 28 B `f32`** because quantised uv / positions moved texel edges (plants at 6.1333, sprite uvs like 0.125019535) | 0.5.1: "VRAM and bandwidth -20 %" | M | Sodium's quantisation and its uv shrink are not exact. **Exact form (SOD-5):** per-section **palettes of the distinct `f32` values** (x, y, z, u, v). The vertex stores u16 indices; the shader fetches the exact `f32` from a storage buffer (a fetch is bit-exact, `NoContraction` still holds for the matrix chain). The encoder decodes on the CPU and compares bits, and falls back to 28 B per section when a palette overflows. 16-20 B per vertex |
+| T6 | **Quads bucketed by facing + "block face culling"** (`ModelQuadFacing`, `DefaultChunkRenderer.getVisibleFaces`; 0.5.0: "hugely improves GPU utilisation, biggest in foliage") | yes | yes | GL-no | yes | **done** VK10 (`vertex.rs` buckets, nearest plane per bucket, 0.05 margin; 42 % of quads skipped on the bench) | GPU vertex work -40-45 % (measured) | - | translucent layer never bucketed (blend order); kept |
+| T7 | **Multi-draw**: one `glMultiDrawElementsBaseVertex` per region; on Vulkan `vkCmdDrawMultiIndexedEXT` (`VK_EXT_multi_draw`) else indirect from a mapped ring (`gpu/device/{batch,context}/VK*`) | yes | yes | GL-no (1.6.4's `glCallLists` per render origin is the reference) | yes | **done** VK10 (`draw.rs`), then VK11 count draws | Sodium 0.1: ">90 % less CPU overhead" for chunk rendering | - | none; `VK_EXT_multi_draw` only matters on GPUs without `drawIndirectCount` (rare at our baseline tier) |
+| T8 | **Cached per-region command batches** (`region.getCachedBatch(pass)`, rebuilt only when the list changes) | yes | yes | GL-no | yes | superseded: VK11 builds the commands on the GPU | - | - | - |
+| T9 | **Camera-relative region offsets in push constants** (region origin minus camera, in `float`) | **exact form** | yes | GL-no | yes | **done differently**: VKDIFF replays 1.6.4's `f32` chain `MV * T(group - camera) * T(section & 1023) * T(-8) * S(1.000001) * T(8)` | precision | - | Sodium's camera-relative sum rounds differently from 1.6.4's 1024-block render origins; keep VKDIFF's replay |
+| T10 | **Render-pass consolidation**: solid + cutout + mipped cutout in one pass with per-quad alpha-cutoff bits (`terrain/material/*`, 0.5.0) | yes (it is 1.6.4's own layout) | 1.6.4 already has one opaque pass (layer 0) with `glAlphaFunc(GREATER, 0.1)` | - | yes | **done** (layer 0 = one pass) | - | - | the reverse (SOD-10) is the gain: see T11 |
+| T11 | **Early-Z for solid quads**: draw quads whose texels are all opaque without `discard` | **exact form** | yes | GL-no | yes | not yet | GPU-bound scenes only: est. 5-15 % of terrain fragment time | S-M | Splitting solid and cutout into two draws reorders quads. With `LEQUAL`, equal-depth coplanar ties change: the grass side overlay sits on the dirt side, and its later draw must win. **Exact form (SOD-10):** a quad is "solid" only if its sprite rect is opaque in every animation frame (C1's `OpaqueMap`). Sections holding a coplanar overlapping pair in which a cutout quad precedes a solid one stay unsplit; the mesher detects such pairs. Proof: `MC_GFX_DIFF` random cameras + look gate |
+| T12 | **Translucency sorting** (`translucent_sorting/**`: GFNI triggers, static topological sort, BSP trees, quad splitting; PR #2016, 0.7 quad splitting) | **exact form** | **no**: 1.6.4 never sorts translucent quads inside a section; sections are drawn in `sortedChunks` order (`DistanceChunkSorter`: **near to far**, re-sorted only after a 4-block move, the `(int)(... * 1024.0)` overflow included), grouped per 1024-block render origin (`renderChunks` / `chunkRenderers`) | - | yes (order only) | **done in exact form**: the mesher's quad order + the game's section order (VK9, VK10 runs per arena) | - | M (GPU part) | **Never port the sorting** (it would fix vanilla's water and ice look). The useful part for us is moving the blended pass to the GPU: VK11 left it on the CPU because the atomic append is unordered. **Exact form (SOD-7):** an ordered compaction (prefix sum over the game's list), so the GPU emits commands in vanilla's order |
+| T13 | **Chunk fade-in** (0.9: `u_SectionTimeInfo`, `fadeFactor`) | no (a look feature) | - | GL-no | option | planned F1 (`chunk_fade=none` default) | - | - | default off (none), as planned |
+| T14 | **Texel sampling**: `sampleNearest` with texel-centre snapping, RGSS super-sampling, uv shrink bias | no (look) | - | GL-no | option at most | not taken; F5 mipmaps off by default | - | - | 1.6.4 is plain `GL_NEAREST` with no mipmaps; keep it |
+
+### 2.2 Terrain: culling
+
+| # | technique | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
+|---|---|---|---|---|---|---|---|---|---|
+| C1s | **Section frustum culling** (`SimpleFrustum`, region boxes) | yes | yes (1.6.4 tests each `RenderChunk` and re-tests visible ones 1/16 per frame: `cullChunks`) | GL: the vanilla flag only | yes | **done**: game flag (PERF 16.2 fix 1), VK10 octree on vertex bounds, VK11 compute | VK11: terrain CPU 152 -> 47 µs at view 16 | - | culling must stay at or within the GPU clip (0.25 block margin), as VK10 / VK11 prove |
+| C2s | **Visibility-graph occlusion culling**: BFS over sections through the 6 x 6 face-connectivity sets, outward directions only (`render/chunk/occlusion/OcclusionCuller`, `VisibilityEncoding`; 0.5.0: "25-45 % faster, long-standing bugs fixed") | **exact form** | **no**: 1.6.4 has no visibility graph. Its only occlusion is the optional "Advanced OpenGL" `ARB_occlusion_query`, with a frame of lag (`WorldRenderer.checkOcclusionQueries`), which the port keeps as vanilla | GL: opt-in only (fewer `glCallLists`, same pixels, different trace) | yes | not yet (C1 culls entities only) | est. 30-80 % fewer sections underground / in mountains at view 16-32 | L | See SOD-6 |
+| C3s | **Angle occlusion and the ray "portal" tree** (`getAngleVisibilityMask*`, `RayOcclusionSectionTree`: 12 sampled steps) | no (heuristics; false negatives possible) | - | GL-no | no | - | - | - | **Not ported.** Use the provable parts only (C2s); hidden geometry the graph misses goes to M2 Hi-Z |
+| C4s | **Fog occlusion**: skip sections beyond the opaque fog distance (`getEffectiveRenderDistance`), plus the sky skip under water (MC-152504 fix) | **exact form** | 1.6.4: terrain beyond the fog end is fog-coloured, but the sky behind it is not; culling would show sky | GL-no | yes | not yet | small (fragment cost) | S | **Exact form (SOD-11):** never cull. Sections wholly beyond the fog end draw with a cheap pipeline: depth plus the fog colour; texture fetch only for alpha-tested quads. Only for fog modes where the fog factor saturates exactly (linear at or past end). No sky skip |
+| C5s | **Async graph culling + frame-independent task scheduling** (PR #2887, 0.9.0/0.9.1: "avoids frame drops when the camera moves") | **exact form** | - | GL-no | yes | partly: VK11 moved per-section tests to the GPU | CPU off the frame | M | A stale result is exact only if it is conservative for the current eye. Sodium's own "wide" variant (visible from anywhere in the neighbouring sections) is the model: compute the BFS for the eye box (camera section +-1) on a worker; reuse it while the eye stays inside. Part of SOD-6 |
+| C6s | **GPU occlusion** (Nvidium: mesh / task shaders rasterise region and section boxes against depth, a temporal pass for the newly visible; LGPL-3.0, NVIDIA Turing+) | **exact form** | - | GL-no | modern tier | planned **M2** (two-phase Hi-Z) / **M4** (mesh shaders) | large hidden sets | M / L | Two-phase is exact only if the opaque draw order does not matter: coplanar ties across sections (VK11 saw 1-pixel 3/255 differences in `water`). M2 must order the phase-2 commands like phase 1, or accept only provably tie-free sections |
+
+### 2.3 Meshing (chunk building)
+
+| # | technique | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
+|---|---|---|---|---|---|---|---|---|---|
+| M-a | **World snapshot for workers** (`world/cloned/ClonedChunkSection`, `ClonedChunkSectionCache`, an LRU shared by neighbouring builds) | yes | yes | yes (same mesh) | yes | partly: `mesh_ahead.rs` copies a `MeshInput` (3 x 3 columns x 3 sections), proves it equals the world, then uses the worker's mesh. No clone cache | copy cost (est. 10-20 % of a worker mesh) | S | none: the equality proof stays |
+| M-b | **Flat level slice**: a 3 x 3 x 3 section array with direct indexing instead of map lookups (`world/LevelSlice`) | yes | yes | yes (same mesh, trace identical) | yes | not yet: `ChunkMapView` goes window -> chunk -> section -> nibble with a bound check on every read (`block_renderer.rs` 69-250) | the "ChunkMapView lookups" hot spot (PERF 8.4) | M | Reads beyond +-1 section: some 1.6.4 renderers read further (doors y +-1 across a section edge, beds, pistons, tall plants). The slice keeps the escape flag (`ViewBound`) and falls back to the map. Proof: byte-identical `CompiledChunk` over the scene worlds + gltrace |
+| M-c | **Light-data cache** (`model/light/data/ArrayLightDataCache`: packed light / AO / flags per block of the section + 2, flat array) | yes | yes | yes | yes | not yet: `light_color`, `ao_light`, `raw_brightness` are recomputed per corner sample | AO tesselation is the top meshing cost (PERF 8.4) | S-M | Cache the **inputs** only, never Sodium's pipeline: 1.6.4's `getMixedBrightnessForBlock` with its neighbour rule for slabs, farmland and stairs; `getAmbientOcclusionLightValue` (0.2 / 1.0); the `canBlockGrass` flags that pick the corner samples. Keyed by the VK-S `slab_shading_fix` and VK-L `client_relight` overlay states. Proof: identical meshes |
+| M-d | **Smooth-light pipeline rewrite** (`SmoothLightPipeline`: fixes MC-148689, MC-12558, MC-138211, MC-11783, MC-108621, MC-260989; caches per-face results; fast path for aligned full faces) | **exact form** | - | yes (caches only) | yes | not yet | part of M-c | S | Take the **per-face reuse** (a block's quads on the same face share the 4 corner results: grass side + overlay, double plants) and the aligned-face fast path *only where 1.6.4's maths gives the same floats*. Every bug fix stays out of core (VK-S is already the explicit option for one of them) |
+| M-e | **Biome colour cache** (`world/biome/LevelColorCache`, a box blur over the slice) | yes | yes: 1.6.4 grass / leaves / water average 3 x 3 biomes per block (`color_tint`, `block_renderer.rs` 718), 9 biome lookups per tinted block | yes | yes | not yet | est. 5-10 % of meshing in grass / forest | S | No blend radius: keep 1.6.4's 3 x 3 integer average (`r/9`), the spruce / birch constants, the swamp water `0xE0FFAE`; cache per (x, z) and colour kind |
+| M-f | **Fluid renderer** (`DefaultFluidRenderer`: smooth-lit fluids, cached heights) | **exact form** | yes (`renderBlockFluids`) | yes | yes | not yet | est. 5-15 % of meshing in ocean / river sections | S | Keep 1.6.4's flat fluid light (`LiquidBlock.getLightColor`: max of the cell and the one above), its flow angle and its corner heights. Cache only `getFluidHeight` per corner column: each value is read by 4 blocks |
+| M-g | **Builder buffers reused per thread** (`ChunkBuildBuffers`, `ChunkBuildContext`; 0.5.0: "allocation rate -80 %") | yes | yes | yes | yes | partly: `Tesselator::end` keeps its allocation (PERF 8.4), VK-A audit | allocation | S | none |
+| M-h | **Worker pool + job queue, cost and upload estimators, defer modes** (`compile/executor/*`, `compile/estimation/*`, `DeferMode`, `ChunkUpdateTypes`) | **exact form** | 1.6.4 decides **which sections compile in which frame** (`MeshQueue::take_next` = `compileChunks` with `DirtyChunkSorter`); that is visible during loading and after block changes | yes | yes | partly: `mesh_ahead.rs` makes vanilla's next picks ahead on workers, uploads stay in pick order; C2 fill gate is a perf-layer option | smoother frames | M | Sodium's scheduler changes when geometry appears. **Exact form (SOD-12):** keep vanilla's picks. Use the estimators only to choose *which guesses* to mesh ahead and how many workers to wake; add Sodium's clone cache and per-thread scratch |
+| M-i | **Shape-comparison cache** for face culling (`ShapeComparisonCache`, voxel shapes) | n/a | 1.6.4 `shouldSideBeRendered` is a table / override per block id | - | - | already a table (`block_render_table.rs`) | - | - | - |
+| M-j | **Section visibility data** made while meshing (`VisGraph`-style 6 x 6 face connectivity) | yes | input for C2s | - | yes | partly: C1 `FaceMasks::scan` already extracts the whole-cell opaque, eye-independent quads of layer 0 (`occlusion.rs` 141-235) | - | S (inside SOD-6) | see SOD-6 |
+
+### 2.4 Textures, lightmap, sky, clouds, weather
+
+| # | technique | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
+|---|---|---|---|---|---|---|---|---|---|
+| X1 | **Animated sprites uploaded only when visible** (`mixin/features/textures/animations/tracking/*`: sprites marked active by the chunk mesh, particles, GUI, fluids) | **exact form** | yes: `TextureMap.updateAnimations` ticks and uploads every animated sprite each tick | GL: opt-in (uploads are in the trace) | yes | not yet (VK-D only has the `animated_textures` freeze toggle) | vanilla 16x: < 0.05 ms est.; HD packs: large | S-M | Every sprite's `frameCounter` still ticks, so the animation phase is vanilla's. A sprite becomes "used" when a drawn section's sprite set includes it (the mesher records the animated sprite ids per layer), or when a particle, item, entity or GUI draw uses it. Upload the current frame before the first draw that needs it. Clock / compass (`TextureClock`, `TextureCompass`) follow the same rule |
+| X2 | **Lightmap upload only when dirty** | yes | 1.6.4 updates once a tick | yes | yes | **done** (PERF 16.2 fix 3) | 0.28 ms | - | - |
+| X3 | **Clouds**: geometry cached, pointer writes (`CloudRendererMixin`, 0.4.7) | yes | 1.6.4 rebuilds fancy clouds every frame | GL-no | yes | **done** N5 (`l_clouds` 0.185 -> 0.075 ms; the shader scroll was not exact, so built once per frame for both passes) | - | - | - |
+| X4 | **Sky / stars** static buffers | yes | yes | GL-no | yes | **done** N5 (sky lists 169 -> 1 draw) | - | - | the under-water sky skip is not exact (C4s) |
+| X5 | **Mipmap improvements** | no (look) | 1.6.4 has none | - | option | F5 (off) | - | - | - |
+
+### 2.5 Entities, block entities, particles, text, immediate mode
+
+| # | technique | lossless? | 1.6.4? | GL | VK | done here | gain | effort | parity risks and the exact form |
+|---|---|---|---|---|---|---|---|---|---|
+| E1 | **Entity culling by the section graph** (`EntityRendererMixin.shouldRender` -> `isEntityVisible`) | **exact form** | - | GL: with C1 (perf layer) | yes | partly: C1 dry-draw by proven occluders (`occlusion.rs`); no graph | dense mob farms behind walls | S (after SOD-6) | 1.6.4 renderers keep model poses in **shared structs** (C1 found it: a roosting bat's pose feeds the next bat). So the exact form is **dry, not skipped**: run the renderer and drop only the part geometry. Shadows, name tags (drawn through walls), leads and held items stay drawn. A graph-unreached section set becomes one more proof source for `Query::is_hidden` |
+| E2 | **Fast model-part transforms and cuboid writing** (`ModelPartMixin`, `render/immediate/model/EntityRenderer`) | yes | yes | GL-no (display lists) | yes | **done** N1 / N1b (instanced parts, native matrix stack) | 0.4.10: "mobs and block entities up to 20 %"; 0.8: "7-10 % in busy worlds" | - | - |
+| E3 | **Glint / special effects batching** | yes | yes | GL-no | yes | **done** N3 (glint one call) | 0.4.10: "up to 300 %" | - | - |
+| E4 | **Block-entity culling by the graph** | **exact form** | - | as E1 | yes | partly C1 (chests, ender chests, signs, skulls dried) | - | S | same dry rule; vanilla's 64-block limit stays |
+| P1 | **Particle vertex build without quaternions** (`QuadParticleRenderStateMixin`) | yes | 1.6.4 uses `rotX`, `rotZ`, ... (no quaternion) | - | yes | **done better**: VK12 GPU billboards | - | - | - |
+| P2 | **Particle frustum culling** (older Sodium option) | yes | 1.6.4 draws every particle | yes | yes | **done** VK1 (exact, on by default) | part_storm 0.53 -> 0.50 ms | - | layer 3 excluded (own GL state); kept |
+| F1x | **Text glyph intrinsics** (`BakedGlyphMixin`) | yes | yes | GL-no | yes | **done** N2 (one batch per layer; F3 937 -> 33 draws) | - | - | - |
+| I1 | **Vertex writer intrinsics / no per-frame garbage** (`BufferBuilderMixin`, off-heap `MemoryIntrinsics`) | yes | - | - | - | n/a in Rust; VK-A audit done | - | - | - |
+
+### 2.6 Platform and driver
+
+| # | technique | lossless? | GL | VK | done here | notes |
+|---|---|---|---|---|---|---|
+| D1 | **"No error" GL context** (`KHR_no_error`, 0.5.0: "skips CPU overhead in the driver") | yes (by spec) | opt-in for player builds, measured first; parity runs keep the default context | n/a (validation off in release) | not yet | small, driver-dependent; GL-side only (SOD-14) |
+| D2 | Driver workaround / probe system | - | - | - | n/a | - |
+| D3 | Frames in flight / render-ahead limit, persistent mapping | yes | - | yes | **done** (VK5 frame loop, F frames, mapped rings) | - |
+| D4 | Sodium Extra toggles (fog, sky, stars, sun / moon, clouds, animations, particles, details, FPS overlay, "steady debug HUD") | toggles change the look on purpose | both | both | **done** VK-D / VK-P / VK-FOG / VK-F (defaults vanilla) | a "steady F3" refresh interval would be one more VK-D key, default off |
+| D5 | LOD beyond the view (Voxy / Distant Horizons; not Sodium) | look feature | - | yes | planned (D4 `lod` field, VK11 table) | outside this plan |
+
+---
+
+## 3. What we already have compared with Sodium
+
+| area | Sodium (26.x, 0.9) | our Vulkan path (main + VKDIFF) | verdict |
+|---|---|---|---|
+| buffers | regions 8 x 4 x 8, arenas, staging | regions 8 x 8 x 16, arenas per layer, staging ring, deferred frees | equal |
+| vertex | 20 B quantised (not exact) | 28 B exact `f32` | Sodium smaller; SOD-5 closes it exactly |
+| index | shared quad IB | shared quad IB | equal |
+| face culling | per-section facing masks on the CPU | facing buckets, then on the GPU in VK11 | ours further |
+| draw | multidraw / indirect from the CPU, cached per region | GPU-built commands + `DrawIndirectCount`, CPU list only for translucent | ours further (translucent: SOD-7) |
+| frustum | CPU per section in the BFS | octree + compute | ours further |
+| occlusion | graph BFS (async since 0.9) + angle / ray heuristics | **none for terrain**; C1 for entities | **gap**: SOD-6, then M2 |
+| translucency | per-section quad sort (BSP / topo / distance) | vanilla order (no sort), by design | correct for 1.6.4 |
+| meshing | flat slices, light / colour caches, worker pool with estimators | vanilla's renderer, `ChunkMapView` lookups, exact mesh-ahead on workers | **gap**: SOD-1..4, SOD-12 |
+| entities / GUI / particles | CPU intrinsics | instanced / batched GPU paths (N1-N3, N5, VK12) | ours further |
+| textures | visible-only animation uploads | all uploads (vanilla) | **gap**: SOD-8 |
+
+### 3.1 The 1.6.4 differences that shape every port
+
+- **No block states and no JSON models.** A block is an id plus 4 bits of metadata. `RenderBlocks` (our `block_renderer.rs`
+  plus the generated table) computes geometry procedurally, per render type. Sodium's quad / model abstractions
+  (`ModelQuadView`, `BakedQuad` caches) have no counterpart. What carries over is the *data access* (slices, caches).
+- **Sections and passes.**
+  - Each 16^3 `RenderChunk` holds two layers. The opaque layer 0 has alpha test always on; the translucent layer 1 holds
+    water, ice and portals.
+  - Display lists are drawn by `glCallLists`, grouped per 1024-block render origin.
+  - With fancy graphics, layer 1 is drawn twice: a depth-only pass, then the blended pass.
+  - Modern MC has 4-5 render types and per-section quad sorting.
+- **Order is part of the picture.**
+  - Opaque: equal-depth ties under `LEQUAL` (grass overlays, coplanar block faces).
+  - Translucent: the near-to-far section order with vanilla's re-sort threshold and int-cast quirk, and the mesher's quad
+    order inside a section.
+- **Culling quirks to keep.**
+  - The `visible` flag is re-tested 1/16 per frame and stays up to 16 frames after a section leaves the view.
+  - "Advanced OpenGL" occlusion queries lag a frame.
+  - The F3 "C: / F: / O: / E:" counters come from vanilla's flags, so any new culling must not change those counts.
+  - Compile scheduling reads the `visible` flag, so the graph must not feed the compile order.
+- **The light model.**
+  - Vanilla smooth light and AO: `getMixedBrightnessForBlock` with its slab / farmland / stairs neighbour rule, the
+    0.2 / 1.0 AO values, `canBlockGrass` corner selection, and partial-block sampling offsets.
+  - Flat fluid light.
+  - The 16 x 16 lightmap, updated once a tick.
+  - Sodium's fixes to these are exactly what core must *not* take.
+- **Fixed function.** Fog is linear / exp / exp2, planar or radial (`GL_NV_fog_distance` on NVIDIA, the goldens' GPU). Colour
+  is per vertex with no normals. Our Vulkan shaders replay this (VKDIFF: per-vertex fog distance, multiplied linear scale,
+  `NoContraction`).
+- **Tessellator.** `GL_QUADS` only for terrain, split (0 1 2)(0 2 3). Vertex positions are `f32` relative to the section after
+  `setTranslation`.
+
+---
+
+## 4. Phased plan (after "Vulkan fully native")
+
+Order by gain / effort. "Both" = the GL renderer takes it too, because the mesh bytes (and so the GL trace) are identical.
+Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulkan slices also pass the look gate
+(`screens.py --renderer vulkan`) with no scene worse than before, plus `MC_GFX_DIFF` byte-identity of the option on vs off.
+
+| id | size | slice | renderers | needs | proof of identity |
+|---|---|---|---|---|---|
+| **SOD-0** | S | **Measurement first.** A `mesh_bench` example: `compile_all` and per-section ns over fixed worlds (explore, forest, jungle, ocean, cave, superflat), median of 7. The cave / mountain occlusion scenes and view 16 / 24 / 32 fly paths of section 5. F3 / stats: sections listed vs drawn, vertex bytes, arena slack | - | - | numbers only |
+| **SOD-1** | M | **Level slice for the mesher.** Flat arrays for the 3 x 3 x 3 sections around the built one (ids, metadata, block and sky light, biome ids). Built once per compile, from the world or from `MeshInput`; `ChunkMapView` reads go through it, with the out-of-slice escape fallback. Also a **clone cache** shared by neighbouring `MeshInput`s (Sodium's LRU idea) | both | SOD-0 | `CompiledChunk` byte-identical old vs new over every scene world and 10 k random sections; `gltrace` 40/40; screens 0.000 % |
+| **SOD-2** | S-M | **Light / AO input cache** (20^3 lazily filled `i32`s: `light_color` with the neighbour rule, `ao_light`, flags) **+ per-face corner reuse**. 1.6.4 maths unchanged | both | SOD-1 | as SOD-1, plus a unit test: cache vs direct over random worlds with slabs, stairs, farmland, `slab_shading_fix` on / off, relight overlay on / off |
+| **SOD-3** | S | **Biome tint cache** (grass, foliage, water; 18 x 18 per compile; 1.6.4's 3 x 3 integer average) | both | SOD-1 | as SOD-1 (biome-border worlds) |
+| **SOD-4** | S | **Fluid corner-height cache** | both | SOD-1 | as SOD-1 (oceans, rivers, lava falls) |
+| **SOD-5** | M | **Exact palette vertex** (16-20 B): per-section `f32` palettes in a storage buffer; the vertex holds u16 indices + colour + light. The encoder self-checks and falls back to 28 B per section. M1's buffer device address / vertex pulling reads it; the VK11 cull table is unchanged | Vulkan | VKDIFF landed | Vulkan frames byte-identical to the 28 B path (`MC_GFX_DIFF=vertex_palette`, look gate unchanged per scene); vertex bytes / section in stats |
+| **SOD-6** | L | **Exact visibility-graph culling** (details below) | Vulkan; GL opt-in perf-layer key, default off | SOD-0; C1 `FaceMasks` | `MC_GFX_DIFF=section_graph:2000:seed` on cave / mountain / village worlds; a brute-force ray test; F3 counters unchanged; compile order unchanged (`mesh_order_log`) |
+| **SOD-7** | M | **Translucent pass on the GPU in vanilla order**: a prefix-sum compaction over the game's list (3 small dispatches), command order = list order across region arenas | Vulkan | VK11 | translucent scenes (`water`, `view_water`, ice) byte-identical to VK11's CPU path |
+| **SOD-8** | S-M | **Animated sprites uploaded only when used**: per-layer animated-sprite sets from the mesher, use marks from particles / items / GUI / entities, a lazy upload before the first use, one batched copy per frame | Vulkan; GL opt-in | - | `part_*`, `view_water`, lava / fire / portal / clock / compass scenes byte-identical over 200 frames (animation phase); upload bytes per frame |
+| **SOD-9** | S | **Graph -> entity / block-entity dry-draw**: C1's `Query::is_hidden` also accepts "every section the bounds touch is unreached by SOD-6" | both with C1 | SOD-6 | C1's random-camera differential (`MC_OCC_DIFF`) |
+| **SOD-10** | S-M | **Early-Z split of layer 0** (solid without `discard` + cutout), with the coplanar-order guard | Vulkan | measure first (only when GPU-bound) | `MC_GFX_DIFF` + look gate; a mesh-level unit test for the guard |
+| **SOD-11** | S | **Fully-fogged sections pipeline** (depth + fog colour) | Vulkan | SOD-0 shows GPU time beyond the fog | `MC_GFX_DIFF` at Far / view 32 with each fog mode |
+| **SOD-12** | M | **Mesh-ahead scheduling**: a cost estimator per section kind (empty, solid, fluid, foliage) for the guesses, worker wake-up by budget, per-thread scratch, clone-cache reuse. Vanilla's picks and upload order untouched | both (perf layer) | SOD-1 | `mesh_order_log` identical; screens 0.000 %; 1 % lows in `fly` / chunk-load storm |
+| **SOD-13** | M / L | **M2 two-phase Hi-Z** (already planned), now behind the graph, with the tie-order rule of C6s | Vulkan modern | SOD-6, VK11 | as M2 |
+| **SOD-14** | S | GL `KHR_no_error` context as a player-build option | GL opt-in | - | screens 0.000 % with it on; FPS A/B |
+
+**Order.** SOD-0 -> SOD-1 -> (SOD-2, SOD-3, SOD-4 in parallel: separate functions, then one merge) -> SOD-6 -> SOD-5 ->
+SOD-8 -> SOD-9 -> SOD-12 -> SOD-7. Then SOD-10 / SOD-11 / SOD-13 only if SOD-0 shows the GPU as the limit.
+
+### 4.1 Which slices may speed up the OpenGL renderer, and where GL stays vanilla
+
+- **May take by default:** SOD-1..4 and SOD-12. They change how the mesher *reads* the world, not what it emits. The
+  `TessBuffer` bytes, the display lists and the GL trace are identical, and `gltrace.py` proves it per slice.
+- **Opt-in, default off in GL:**
+  - SOD-6 graph culling, SOD-8 lazy uploads, SOD-9 and SOD-14.
+  - They are pixel-identical but change the GL call sequence (fewer `glCallLists` / `glTexSubImage2D`, another context).
+  - GL's job is to *execute vanilla's call sequence* as the parity reference. These are perf-layer keys, shown in the
+    launcher with "same picture, not the reference path".
+- **Never in GL:** display lists replaced by VBOs / multidraw, compact or palette vertices, facing buckets, GPU culling,
+  sorting, early-Z split. That is the Vulkan path's territory.
+
+### 4.2 SOD-6 in detail (the exact visibility graph)
+
+1. **Wall cells are checked against the mesh, not taken from a block table alone.** A cell is a **wall** when all three
+   hold:
+   - It is a 1.6.4 opaque cube drawn by the standard cube path, so its sides are culled against opaque-cube neighbours by
+     `shouldSideBeRendered`.
+   - All six face sprites are opaque in every animation frame (C1's `OpaqueMap`).
+   - No neighbour is an opaque cube that is *not* a wall. No face is drawn between two opaque cubes, so a wall next to a
+     see-through opaque cube would leak.
+
+   Every boundary between a wall and a non-wall cell must then carry a drawn, opaque, whole-cell quad facing the
+   non-wall cell. C1's `FaceMasks::scan` reads exactly those quads from the finished layer-0 buffer, and a debug assertion /
+   unit test checks the rule against it. Anything translucent, cut out, partial, unmeshed or outside the window is open.
+   The slice audits the block table for 1.6.4's `isOpaqueCube` exceptions (fast vs fancy leaves, glass, ice, pistons,
+   special render types).
+2. **Per section**, flood-fill the non-wall cells (6-connectivity). Record which pairs of the 6 section faces connect (15 bits;
+   Sodium's 6 x 6 encoding is the reference shape). A section with no mesh yet is all-open.
+3. **BFS from the eye.**
+   - Start from every section the eye's **1-block box** touches. This covers the near plane (0.05) and the third-person
+     camera clip: a face closer than the near plane is clipped by the GPU and does not occlude.
+   - Traverse only directions that point away from the start in their axis. Straight rays are monotone per axis, so this
+     loses nothing.
+   - Cross a section only through face pairs that connect.
+   - No angle masks, no ray tree.
+4. **Use.**
+   - The result only *removes sections from the draw list* given to VK11's cull pass.
+   - The game's `visible` flags, the compile order (`MeshQueue`), the F3 counters and C1's other decisions are untouched.
+   - A worker computes it for the eye box (current section +-1) and reuses it while the eye stays inside: Sodium's async
+     "wide" idea, made conservative.
+5. **Proof.**
+   - Unit: the BFS result vs brute-force rays from random eyes in random worlds (no false negative allowed).
+   - Picture: `MC_GFX_DIFF=section_graph` random cameras on cave, ravine, mountain and village worlds, all byte-identical.
+   - Mutants for the direction mask, the eye box and the closed-face rule.
+
+---
+
+## 5. Measurement plan
+
+- **Scenes / paths** (existing tools: `perf_bench.py`, `perf_ab.py`, `MC_GFX_BENCH`, `examples/terrain_bench`, `frame_log.rs`,
+  `MC_GPU_TIMER`, `MC_EMU_PROFILE`, the VK10 `DrawStats` F3 lines):
+  - `spin` / `fly` at view 10 / 16 / 24 / 32, GL vs Vulkan.
+  - **cave** (underground, view 16 and 32) and **mountain / ravine** for SOD-6.
+  - **ocean / river** and **forest / jungle** (fluids, tint, foliage) for SOD-1..4.
+  - A **chunk-load storm**: fly at sprint speed into new terrain, 60 s.
+  - `part_storm`, lava / fire / portal rooms for SOD-8.
+  - `terrain_bench` dense (8405 sections) for SOD-5 / SOD-7.
+- **Metrics:**
+  - Mesher: ns per section by kind; `compile_all` wall; main-thread meshing ms per frame.
+  - Frames: average FPS, 1 % low, p99 frame time, main-thread CPU ms per frame.
+  - Terrain: `record_us`, GPU ms; sections listed / drawn / graph-culled; vertex bytes and arena bytes per section.
+  - Uploads: bytes and copies per frame.
+  - Memory: RSS and device memory at view 32.
+- **Method.**
+  - Interleaved A/B rounds (>= 3, medians), PC idle; concurrent GPU load is noted, as the memory `gpu-shared-by-agents`
+    asks.
+  - Each slice reports before / after in a new PERF.md section.
+  - Exactness gates come before any number counts: screens 0.000 % (GL), `GLTRACE OK` where the trace must hold,
+    `MC_GFX_DIFF` byte-identical, and the look gate no worse per scene.
+
+---
+
+## 6. Licence
+
+- **Now:** PolyForm Shield 1.0.0. The repository says `LICENSE.md` "PolyForm Shield License 1.0.0", and the README: "the
+  content of this repository is provided under the Polyform Shield 1.0.0 license by JellySquid".
+  - It changed on **2024-04-06** (commit d70c1042, "Change license to Polyform Shield 1.0.0").
+  - Before that, Sodium was **LGPL-3.0**: 2020-02-01 to 2023-12; split into GPL / LGPL parts in Dec 2023, then PolyForm.
+  - PolyForm Shield allows use, changes and distribution for any purpose **except providing a product that competes with
+    the software** (its "Noncompete" clause). "Goods and services compete even when they provide functionality through
+    different kinds of interfaces or for different technical platforms".
+  - It also requires keeping the licence and any `Required Notice:` lines.
+- **Older code under LGPL-3.0:** sodium-fabric releases up to 0.5.8 (early 2024), and **Embeddium** (an LGPL fork of
+  Sodium 0.5.8). Nvidium, Sodium Extra and VulkanMod are LGPL-3.0.
+- **What it means for us:**
+  1. Our project is a renderer for a block game. A port of Sodium's code could be argued to "compete" with Sodium, so
+     copying PolyForm-era code is out.
+  2. LGPL code would force LGPL terms on the derived files.
+  3. Hence the rule already used for VulkanMod, Starlight and the C1 sources (PERF 10, vk0-research): **we study the
+     techniques and reimplement them from our understanding in our own Rust code. No Sodium source (Java, GLSL) is copied
+     or translated line by line, and no Sodium names or constants are carried over where they are not facts of the
+     technique.**
+  4. Algorithms and ideas are not covered by copyright. Where a constant is a fact of 1.6.4 or of Vulkan (16^3 sections,
+     the quad index pattern), it is ours anyway.
+  5. Each SOD slice's decision note names the Sodium concept it follows (attribution) and states "reimplemented, no code
+     copied".
+- The repository stays private and is not distributed (memory `repo-private`), which further lowers the exposure. The rule
+  above stands regardless.
+
+---
+
+## 7. Sources
+
+- Sodium repository (dev branch, read 2026-10-21; files under `common/src/main/java/net/caffeinemc/mods/sodium/client/**` and
+  `assets/sodium/shaders/**`): https://github.com/CaffeineMC/sodium
+- Licence: https://github.com/CaffeineMC/sodium/blob/dev/LICENSE.md; licence change: https://github.com/CaffeineMC/sodium/commit/d70c1042;
+  PolyForm Shield 1.0.0: https://polyformproject.org/licenses/shield/1.0.0
+- Releases and their measured claims (0.1.0 ">90 % CPU overhead", 0.4.10 "+20 % entities, glint 300 %, +10 % draw calls", 0.5.0
+  "meshing 40-60 % faster, allocation -80 %, culling 25-45 % faster, shared index buffers -25 % bandwidth, render-pass consolidation, block face
+  culling, no-error context", 0.5.1 "VRAM / bandwidth -20 %", 0.8 "+7-10 % entities", 0.8.12 "world rendering up to +115 %", 0.9.0 "experimental Vulkan,
+  async graph culling"): https://github.com/CaffeineMC/sodium/releases
+- Async graph culling and frame-independent task scheduling: https://github.com/CaffeineMC/sodium/pull/2887
+- Translucency sorting (BSP trees and heuristics): https://github.com/CaffeineMC/sodium/pull/2016, follow-up https://github.com/CaffeineMC/sodium/pull/2352,
+  first draft https://github.com/CaffeineMC/sodium-fabric/pull/1687, author's notes https://hackmd.io/@douira100/sodium-sl-gfni
+- Minecraft 26.2 experimental Vulkan backend: https://www.minecraft.net/en-us/article/minecraft-26-2-snapshot-2
+- Nvidium (mesh-shader backend for Sodium, LGPL-3.0): https://github.com/MCRcortex/nvidium
+- Embeddium (LGPL fork of Sodium 0.5.8): https://github.com/FiniteReality/embeddium
+- Sodium Extra (LGPL-3.0): https://github.com/FlashyReese/sodium-extra
+- VulkanMod (LGPL-3.0): https://github.com/xCollateral/VulkanMod
+- Voxy (LOD, for later): https://github.com/MCRcortex/voxy
+- 1.6.4 reference read for the parity notes: `reference/src/client/net/minecraft/client/render/world/WorldRenderer.java` (occlusion queries,
+  `renderChunks`, re-sort after 4 blocks), `DistanceChunkSorter.java` (near-to-far, int cast).
