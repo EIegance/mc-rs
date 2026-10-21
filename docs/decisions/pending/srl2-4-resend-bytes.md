@@ -25,7 +25,7 @@ cells, dropped. A per-player byte budget: not needed after 1+2. SRL2-2 (save the
 | edit | 0.96 -> 1.03 | 2.07 -> 2.14 | 0.70 -> 0.83 (+18 %, was +80 %) | 0.13 |
 
 Received wrong cells (`lightorigin_client_light`, vanilla-engine client model, asserts <= 1 % of off's 65839): 207 before,
-now below 658 (T=4: 472, T=8: 645). Stored wrong cells 0. New test `far_and_small_light_waits`; `resend_budget_and_timing` marks
+now 509 (T=4: 472, T=8: 645). Stored wrong cells 0. New test `far_and_small_light_waits`; `resend_budget_and_timing` marks
 near chunks only and allows the 5-tick look. Off = vanilla untouched (full mc-server/mc-core suite: 1001 passed).
 Sweep (T, near, far-quiet -> crowd resend MB / wrong cells): 24,48,400 -> 0.07 / 1051 (too stale); 8,64,300 -> 0.36 / 645;
-6,64,300 (chosen) -> 0.44 / ~560; 8,96,300 -> 0.78 / 665.
+6,64,300 (chosen) -> 0.44 / 509; 8,96,300 -> 0.78 / 665.
