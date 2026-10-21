@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import perf_bench as pb  # noqa: E402
 import setup_reference as s  # noqa: E402
 
@@ -108,7 +109,7 @@ def main():
     proc = None
     try:
         with open(log, "w", encoding="utf-8") as lf:
-            proc = subprocess.Popen(cmd, cwd=game, env=env, startupinfo=pb.no_activate(), stdout=lf, stderr=subprocess.STDOUT)
+            proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)
             proc.wait(timeout=a.timeout)
     finally:
         if proc is not None and proc.poll() is None:

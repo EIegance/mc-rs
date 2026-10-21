@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
 import screens as sc  # noqa: E402
 import setup_reference as s  # noqa: E402
 
@@ -71,7 +72,7 @@ def run_scene(exe, scene):
     env = {**os.environ, "MC_NO_FOCUS": "1", "MC_ALLOC_COUNT": "1", "MC_ALLOC_WARM": WARM, "MC_ALLOC_TOP": "30"}
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
         env["MC_SCENE_FBO"] = "1"
-    r = subprocess.run(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     shutil.rmtree(game, ignore_errors=True)
     return report_of(r.stdout)
 
