@@ -2149,10 +2149,10 @@ impl Game {
                     self.particles.add_emitter(w, id, magic, velocity);
                 }
             }
-            Event::Firework { x, y, z, explosions } => {
+            Event::Firework { x, y, z, velocity, explosions } => {
                 // `FireworksEntity.doEvent(17)` -> `ClientWorld.addFireworksParticle`: the starter plays the blast
                 self.particles.settings.camera = self.pos;
-                self.particles.add_firework_starter((x, y, z), &explosions);
+                self.particles.add_firework_starter((x, y, z), velocity, &explosions);
             }
             Event::Status { status, x, y, z, width, height } => {
                 if let Some(w) = self.world.as_mut() {

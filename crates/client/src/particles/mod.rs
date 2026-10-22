@@ -17,8 +17,6 @@
 
 pub mod display;
 pub mod events;
-// (kept for the server game: `FireworksEntity.doEvent(17)` is not wired to it yet, only the removed sandbox's rockets were; slice 1.7)
-#[allow(dead_code)]
 pub mod fireworks;
 pub mod fx;
 pub mod kinds;
@@ -166,7 +164,7 @@ pub struct ParticleManager {
     /// `GameRenderer.random` (reseeded each tick by `tickRain`) and `GameRenderer.weatherSoundAttempts`.
     rain_random: JavaRandom,
     weather_sound_attempts: i32,
-    /// The `FireworksParticles.Starter`s alive (their sounds only: see [`fireworks`]).
+    /// The `FireworksParticles.Starter`s alive (see [`fireworks`]).
     starters: Vec<fireworks::Starter>,
     /// The boxes of the entities an `EmitterParticle` may follow, by network id: (x, min y, z, width, height). The game fills it
     /// before the particles tick (the server's entities are not in the world).
@@ -322,7 +320,12 @@ impl ParticleManager {
                 }
                 kinds::tick(&mut self.layers[l][i], world, &self.math, &mut spawns, player);
                 for s in spawns {
-                    self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+                    match &s.spark {
+                        Some(child) => self.add_spark_child(&s, child),
+                        None => {
+                            self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+                        }
+                    }
                 }
                 if self.layers[l][i].removed {
                     self.layers[l].remove(i);
@@ -382,9 +385,12 @@ impl ParticleManager {
                 p.rand = own;
                 return self.keep_add(name, (x, y, z), p);
             }
+            // `FireworksParticles.Spark` (a rocket's trail): made whatever the option and the distance
             "fireworksSpark" => {
-                report_once(&mut self.reported, name);
-                return Made::Gone;
+                let own = self.next_own();
+                let mut p = kinds::firework_spark(Rnd { own: &own, math: &self.math }, x, y, z, vx, vy, vz);
+                p.rand = own;
+                return self.keep_add(name, (x, y, z), p);
             }
             _ => {}
         }

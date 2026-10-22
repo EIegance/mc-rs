@@ -134,7 +134,8 @@ impl ParticleManager {
             let mut var14 = var8 - rec.x;
             let mut var16 = var10 - rec.y;
             let mut var18 = var12 - rec.z;
-            let var20 = (var14 * var14 + var16 * var16 + var18 * var18).sqrt();
+            // (`MathHelper.sqrt(double)` is a float: the length is rounded to one before it divides the direction)
+            let var20 = mc_core::math_helper::sqrt_d(var14 * var14 + var16 * var16 + var18 * var18) as f64;
             var14 /= var20;
             var16 /= var20;
             var18 /= var20;
