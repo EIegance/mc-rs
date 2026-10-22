@@ -596,6 +596,8 @@ impl Entities {
                 }
                 (Entity::Player(n), Entity::Player(o)) => {
                     n.item_use_timer = o.item_use_timer;
+                    // `fishingBobber`: the line of an angler, which the bobber's spawn packet set
+                    n.fish_hook = o.fish_hook;
                     // `trySleep`'s state only animation 3 changes: the bed, the 0.2 box and the eyes 0.2 up
                     n.sleeping_time = o.sleeping_time;
                     if o.living.sleeping {

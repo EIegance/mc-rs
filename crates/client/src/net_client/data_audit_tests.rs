@@ -129,3 +129,15 @@ fn a_boat_and_a_minecart_burn_by_the_synced_flag() {
         assert!(!crate::entity_render::is_on_fire(&e.map[&id].entity), "{id}: out");
     }
 }
+
+/// An angler's cast line (`fishingBobber`, the rod drawn cast) is not lost when a data packet (sprint, sneak, a potion colour) rebuilds
+/// the player's body.
+#[test]
+fn a_remote_anglers_line_stays_cast_through_a_data_packet() {
+    let mut e = Entities::new();
+    e.add_player(2, "Angler", (3 * 32, 4 * 32, 3 * 32), 0, 0, 346, &None);
+    assert!(e.add_object(10, 90, (6 * 32, 4 * 32, 6 * 32), 0, 0, (0, 0, 0), 2));
+    assert_eq!(player(&e, 2).fish_hook, Some(10));
+    e.data(2, &byte(0, 8));
+    assert_eq!(player(&e, 2).fish_hook, Some(10), "still casting after the sprint flag");
+}
