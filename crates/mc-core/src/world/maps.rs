@@ -258,8 +258,8 @@ impl MapData {
             _ => None,
         };
         if width == 128 && height == 128 {
+            // (kept as it is, whatever its length: the original writes it back and only fails where it indexes past the end)
             self.colors = array()?;
-            assert!(self.colors.len() == 16384, "a map with another number of colours is not ported");
         } else {
             let old = array()?;
             self.colors = vec![0u8; 16384];

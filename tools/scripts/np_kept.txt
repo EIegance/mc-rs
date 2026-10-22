@@ -70,7 +70,6 @@ crates/mc-server/src/netio.rs:handling packet {other} | the reader accepts only 
 
 # --- np5: enchant / potion / map data (4 sites) ---
 crates/mc-core/src/enchant.rs:enchantment {id} is not ported | the 22 registered ids are armed; any other id is an NPE in vanilla | np5-enchant-potion-map-data
-crates/mc-core/src/world/maps.rs:a map with another number of colours | vanilla keeps the array, then ArrayIndexOutOfBounds in the server tick | np5-enchant-potion-map-data
 
 # --- np6: mob AI states (7 sites) ---
 crates/mc-core/src/world/mobs.rs:a mob's movement control | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states

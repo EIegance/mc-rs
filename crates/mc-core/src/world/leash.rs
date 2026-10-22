@@ -23,7 +23,7 @@ struct Holder {
 }
 
 /// `instanceof Monster` (`MonsterEntity`s, slimes, ghasts, the dragon): never `isTameable()`.
-fn is_monster(kind: MobKind) -> bool {
+pub(super) fn is_monster(kind: MobKind) -> bool {
     !matches!(
         kind,
         MobKind::Chicken

@@ -321,7 +321,7 @@ impl World {
     /// knockback, the overkill stat and `setLastAttackedMob` follow; nothing that needs a living target (the critical hit,
     /// enchantments, the weapon's wear, the damage stat); the fatigue.
     pub(super) fn player_attack_crystal(&mut self, p: &mut PlayerEntity, target: u64) {
-        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
+        let dmg = crate::entity::attribute_value(p.attack_base, &p.attack_mods) as f32;
         let mut knockback = 0;
         if p.base.sprinting {
             knockback += 1;

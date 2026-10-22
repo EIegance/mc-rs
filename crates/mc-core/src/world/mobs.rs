@@ -122,7 +122,7 @@ impl World {
         base.set_size(0.5, 0.9);
         base.set_position(x, y, z);
         living.is_bat = true;
-        BatEntity { base, living, mob: MobBase::default(), roosting: true, hang_pos: None, roost_version: 0 }
+        BatEntity { base, living, mob: MobBase::default(), roosting: true, extra_flags: 0, hang_pos: None, roost_version: 0 }
     }
 
     /// `BatEntity.tick`.

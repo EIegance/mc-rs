@@ -55,6 +55,7 @@ mod explosion;
 mod vec3_pool;
 mod ray_shapes;
 mod leash;
+pub mod client_predict;
 mod mob_items;
 mod tools;
 mod hoppers;
@@ -1630,7 +1631,7 @@ impl World {
         }
         let mut ids = Vec::with_capacity(loaded.len());
         for e in loaded {
-            self.add_loaded_entity(e);
+            self.add_loaded_entity_in(e, Some((cx, cz)));
             ids.push(self.next_entity_id);
         }
         // Entity.startRiding(vehicle), for each link of each chain

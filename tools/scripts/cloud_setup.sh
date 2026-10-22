@@ -88,6 +88,30 @@ rustup component add clippy >/dev/null   # remote.py clippy / verify need it (th
 log "$(cargo --version), $(rustc --version)"
 done_step
 
+# ------------------------------------------------------------------ 1a'. sccache (shared compile cache, D189 / D-pending sccache-vm)
+# tools/env.sh and testpar.py set RUSTC_WRAPPER when tools/rust/sccache/sccache exists; the cache lives in /tmp/mcwt-sccache
+# (40 GB cap). Mozilla's release tarball, SHA-256 from the sidecar file published next to it. MCR_SCCACHE_VERSION overrides.
+step sccache
+SCV="${MCR_SCCACHE_VERSION:-0.18.0}"
+SCDIR="$ROOT/tools/rust/sccache"
+if [ -x "$SCDIR/sccache" ]; then
+    log "sccache: $("$SCDIR/sccache" --version)"
+else
+    case "$(uname -m)" in x86_64|amd64) SCA=x86_64 ;; *) SCA=aarch64 ;; esac
+    SCN="sccache-v$SCV-$SCA-unknown-linux-musl"
+    SCU="https://github.com/mozilla/sccache/releases/download/v$SCV/$SCN.tar.gz"
+    sctmp="$(mktemp -d)"
+    retry "$RETRIES" curl -sSfL -o "$sctmp/sc.tgz" "$SCU"
+    retry "$RETRIES" curl -sSfL -o "$sctmp/sc.sha256" "$SCU.sha256"
+    [ "$(sha256sum "$sctmp/sc.tgz" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$sctmp/sc.sha256" | tr -d '[:space:]')" ] || die "sccache SHA-256 mismatch"
+    mkdir -p "$SCDIR"
+    tar -xzf "$sctmp/sc.tgz" -C "$sctmp"
+    install -m 755 "$sctmp/$SCN/sccache" "$SCDIR/sccache"
+    rm -rf "$sctmp"
+    log "sccache: $("$SCDIR/sccache" --version)"
+fi
+done_step
+
 # ------------------------------------------------------------------ 1b. Java (Azul Zulu, SHA-256 checked)
 # install_zulu VERSION DEST: the Zulu JDK tar.gz for Linux / this arch (glibc), checked against the SHA-256 that Azul's
 # metadata API publishes, unpacked into DEST (top directory stripped). Skipped when DEST/bin/java exists.

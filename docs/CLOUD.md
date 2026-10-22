@@ -66,7 +66,10 @@ Timings and sizes are from the first cloud run on Ubuntu (Oracle Cloud, 20 vCPU)
 
 Mutation worktrees go to `<checkout>/../mcwt/w<N>` with `target<N>` next to them (`$MCR_WT` overrides). Reports go to
 `<that dir>/reports/<list>-<timestamp>/`. The heavy-run lock slots are in `/tmp/mcwt-locks` (`MCR_LOCK_DIR`).
-sccache is used only if `tools/rust/sccache/sccache` exists, with its cache in `/tmp/mcwt-sccache`.
+sccache is used only if `tools/rust/sccache/sccache` exists, with its cache in `/tmp/mcwt-sccache` (40 GB cap). `cloud_setup.sh`
+installs it (step `sccache`: Mozilla's v0.18.0 musl release, SHA-256 checked); every job started by `remote.py` sources `tools/env.sh`,
+which sets `RUSTC_WRAPPER`, so test / clippy / verify / perf / capture / mutate builds all share one cache across targets and
+snapshots. `remote.py sccache` shows hits and size; `--no-sccache` on `test` / `clippy` builds without it.
 
 ## Mutation baseline
 

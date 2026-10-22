@@ -506,10 +506,16 @@ impl World {
 
     /// `World.loadEntities` for one entity read from a chunk's NBT: it is already in its chunk's lists (`WorldChunk.addEntity`
     /// ran when it was read); joins the world's list and is announced to the listeners.
-    pub fn add_loaded_entity(&mut self, mut e: Entity) {
+    pub fn add_loaded_entity(&mut self, e: Entity) {
+        self.add_loaded_entity_in(e, None);
+    }
+
+    /// [`World::add_loaded_entity`] into the chunk it was read from (`WorldChunk.addEntity` puts an entity in the chunk that
+    /// loads it, whatever its position says: the original only logs "Wrong location!"); `None`: the chunk of its position.
+    pub fn add_loaded_entity_in(&mut self, mut e: Entity, chunk: Option<(i32, i32)>) {
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
-        let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        let (cx, cz) = chunk.unwrap_or_else(|| (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0)));
         let class = section_class::of(&e);
         self.section_add(e.base_mut(), class, cx, cz);
         let id = e.base().id;
@@ -602,6 +608,27 @@ impl World {
             }
         }
         out
+    }
+
+    /// `World.updateEntities` of the client's OWN entity list: what the client itself added to its world (`PlayerEntity.dropItem` has no
+    /// `isMultiplayer` guard: a bucket or bottle that does not fit the full inventory, a creative-menu drop) is ticked like any entity -
+    /// an item falls, slides and bounces, and never despawns or merges (`ItemEntity.tick`: `!isMultiplayer`); the server's own item of
+    /// the same drop is another entity (it comes by packet). Items only: the client's world holds nothing else (the server's entities
+    /// are the net handler's). One killed (cactus, fire, lava) leaves the list.
+    pub fn client_tick_own_items(&mut self) {
+        let ids: Vec<u64> = self.entity_order.iter().copied().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Item(_)))).collect();
+        for id in ids {
+            if self.entity_map.get(&id).is_some_and(|e| e.base().removed) {
+                self.remove_entity_now(id);
+                continue;
+            }
+            self.tick_entity(id);
+            // (a portal the item touched: the server moves it, not the client)
+            self.pending_transfers.clear();
+            if self.entity_map.get(&id).is_some_and(|e| e.base().removed) {
+                self.remove_entity_now(id);
+            }
+        }
     }
 
     /// `ServerWorld.tickEntities`: with no players, entities stop ticking after 1200 idle calls; else

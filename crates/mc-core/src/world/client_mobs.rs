@@ -300,6 +300,10 @@ impl World {
         }
         // LivingEntity.mobTick
         self.client_living_physics(&mut c.base, &mut c.living, lerped, ctx.rider);
+        // AnimalEntity.mobTick (the `super.mobTick()` of the class' own): the love the client's own feeding started
+        if super::client_predict::mob_is_animal(kind) {
+            self.client_animal_love(c);
+        }
         // the class' own mobTick
         match kind {
             MobKind::Chicken => Self::chicken_client_tick(c),
@@ -346,6 +350,31 @@ impl World {
             Entity::Bat(b) => self.living_tick_rest(&mut b.base, &mut b.living, Some(&mut b.mob)),
             Entity::Player(p) => self.living_tick_rest(&mut p.base, &mut p.living, None),
             _ => {}
+        }
+    }
+
+    /// `AnimalEntity.mobTick` after `LivingEntity.mobTick`: an animal that is a baby (or no longer a grown one) is out of love; the love
+    /// timer counts down and every tenth tick a heart rises (three gaussians for its drift, three floats for its place). A client's timer
+    /// is only ever started by its own feeding (`lovePlayer`; the server's is not synced, its event 18 shows seven hearts once).
+    fn client_animal_love(&mut self, c: &mut PathMob) {
+        if c.age != 0 {
+            c.in_love = 0;
+        }
+        if c.in_love > 0 {
+            c.in_love -= 1;
+            if c.in_love % 10 == 0 {
+                let r = &c.living.random;
+                let vx = r.next_gaussian() * 0.02;
+                let vy = r.next_gaussian() * 0.02;
+                let vz = r.next_gaussian() * 0.02;
+                let width = c.base.width;
+                let x = c.base.x + (r.next_float() * width * 2.0f32 - width) as f64;
+                let y = c.base.y + 0.5 + (r.next_float() * c.base.height) as f64;
+                let z = c.base.z + (r.next_float() * width * 2.0f32 - width) as f64;
+                self.remote_particles.push(ClientParticle { name: "heart".into(), pos: (x, y, z), vel: (vx, vy, vz) });
+            }
+        } else {
+            c.breeding_ticks = 0;
         }
     }
 

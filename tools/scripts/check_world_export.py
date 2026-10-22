@@ -76,11 +76,22 @@ def stop_after(cmd, marker, cwd=None, extra_wait=0.0):
     return "".join(out)
 
 
+def free_ports(n):
+    """n different ports nothing listens on (agents' servers on the shared VM may hold any fixed one): the sockets stay open
+    together until all are chosen, so no port comes twice."""
+    socks = [socket.socket() for _ in range(n)]
+    try:
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+
+
 def free_port():
-    """A port nothing listens on (agents' servers on the shared VM may hold any fixed one)."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A port nothing listens on."""
+    return free_ports(1)[0]
 
 
 def main():

@@ -22,7 +22,13 @@ disagree, the port is wrong. Never "fix" vanilla behaviour, never claim parity w
 ## Commands (bash: run `. tools/env.sh` first for cargo; Python always `python -I`)
 - capture: `python -I tools/scripts/oracle.py -j 8 <suite>` (prints `deterministic` per suite)
 - your test: `python -I tools/scripts/testpar.py --profile release -k <oracle_x>`
-- regressions before you report: `python -I tools/scripts/testpar.py --profile release -p mc-server -p mc-core --no-doc`
+- BEFORE YOU REPORT (required, replaces a separate regression run and clippy run): `python -I tools/scripts/preland.py`
+  (runs on the AWS VM; commit first or not, it checks the work as it is). It runs clippy for every feature set the land uses
+  (default, perf-layer + client/vulkan, `--all-targets`), the tests of the crates you touched AND their dependents (both
+  profiles, like the land) and of any crate that reads a file you changed (e.g. client/testdata -> launcher), the
+  tools/scripts/test_*.py of scripts you changed, and the not-ported check. Its last line must be `PRELAND OK ...`; a
+  `PRELAND FAILED: <reasons>` is yours to fix (6 lands failed on exactly this kind of trivia, ~1 h each). `--dry-run`
+  shows the plan; `--quick` = release profile only (iterating; the final run is the full one). Put the OK line in the report.
 - NEVER run mutation tests on the PC, not even an ad-hoc scratch script that sed-patches and reruns a test: only
   `remote.py mutate ... --vm oracle` (or `--vm aws` when Oracle is busy). `mutate.py` refuses to run on Windows.
 - HEAVY JOBS RUN ON THE AWS VM (the `remote.py` default), not the user's PC (user, 2026-10-15; GCP replaced by AWS 2026-10-20): captures `python -I tools/scripts/remote.py capture
@@ -64,7 +70,7 @@ the coordinator merges. In the main checkout: do not commit.
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
   `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
 - Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
-- Rust 1.99: before reporting, clippy is clean: `python -I tools/scripts/remote.py clippy --vm aws` (verify's two passes, default + perf layer, on your uncommitted work; prints CLIPPY OK). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
+- Rust 1.99: clippy is part of `preland.py` (above); alone: `python -I tools/scripts/remote.py clippy --vm aws` (verify.CLIPPY_PASSES: default + perf layer incl. client/vulkan, prints CLIPPY OK). The VM builds go through a shared sccache (cold first build of a fresh target is no longer 10-15 min). Never run `remote.py verify` from a worktree (it shares one VM dir with the coordinator's land).
 
 - VM disk (2026-10-19: the old GCP VM filled to 100 % four times in a day): mutation runs go to the Oracle VM (`--vm oracle -n 1`, only the
   tests that can kill the mutants). As your LAST step before reporting, delete your own VM build dirs on every VM you used (aws, oracle):
@@ -81,7 +87,7 @@ avoids a merge conflict per slice. Rows for docs/NOT_PORTED.md: list them in the
 ## Report back (<= 250 words, this shape)
 - **Branch / commits**: names and hashes.
 - **Result**: one line per item: fixed / vanilla (with the oracle that proves it) / not reproduced / left.
-- **Evidence**: the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`), the regression summary
-  line, clippy clean.
+- **Evidence**: the final test line(s) (e.g. `breed: 18241 packets in 400 ticks identical`), the `PRELAND OK ...`
+  line (regressions + clippy + not-ported check).
 - **Not ported / open**: what still panics, what you were unsure of, suggestions you did not do.
 Never push; commit only in a worktree (see above).

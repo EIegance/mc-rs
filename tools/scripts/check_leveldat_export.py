@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
-from check_world_export import stop_after  # noqa: E402
+from check_world_export import free_ports, stop_after  # noqa: E402
 
 CLOCK = {"LastPlayed", "Time", "DayTime", "rainTime", "raining", "thunderTime", "thundering"}
 
@@ -98,7 +98,8 @@ def main():
     (work / "seed").mkdir(parents=True)
     exe = ROOT / "target" / "release" / "mc_serve.exe"
     # a world to start from
-    out = stop_after([str(exe), "--world", str(work / "seed" / "world"), "--files", str(work / "seed"), "--seed", "3", "--port", "25597"], "Done.")
+    seed_port, orig_port, ours_port = free_ports(3)
+    out = stop_after([str(exe), "--world", str(work / "seed" / "world"), "--files", str(work / "seed"), "--seed", "3", "--port", str(seed_port)], "Done.")
     assert "Stopping the server" in out, out
     root = load(work / "seed" / "world" / "level.dat")
     data = root["Data"][1]
@@ -112,8 +113,8 @@ def main():
     for name in ("ours", "orig"):
         shutil.copytree(work / "seed" / "world", work / name / "world")
         save(work / name / "world" / "level.dat", root)
-    (work / "orig" / "server.properties").write_text("online-mode=false\nserver-port=25598\nlevel-name=world\n")
-    (work / "ours" / "server.properties").write_text("server-port=25599\n")
+    (work / "orig" / "server.properties").write_text(f"online-mode=false\nserver-port={orig_port}\nlevel-name=world\n")
+    (work / "ours" / "server.properties").write_text(f"server-port={ours_port}\n")
     java = ROOT / "tools" / "jdk" / "zulu8" / "bin" / "java.exe"
     jar = ROOT / "vendor-private" / "1.6.4" / "server.jar"
     stop_after([str(java), "-Xmx1G", "-cp", str(jar), "net.minecraft.server.MinecraftServer", "nogui"], "Done (", cwd=work / "orig")
