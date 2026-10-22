@@ -2194,7 +2194,8 @@ impl Game {
                 eprintln!("[client] use on block {id} at {},{},{} face {} with {:?}", h.x, h.y, h.z, h.face, held.as_ref().map(|s| s.id));
                 // (the client's own `Block.use` and `BlockItem.onPlace` predict the result: a placeable block or a block with a
                 // use is taken as used here)
-                let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id);
+                let meta = self.world.as_deref_mut().map_or(0, |w| w.get_block_metadata(h.x, h.y, h.z));
+                let block_uses = !(sneaking && held.is_some()) && Self::block_has_use(id, meta, held.as_ref());
                 // `useBlock`: no `use` happened and the held item is a `BlockItem`: `onPlace` refuses a cell with an entity in it (the
                 // client's own player too) and then no click is sent; the click falls through to `useItem`. The held item's client
                 // `useOn` (an eye of ender, a bed ...) decides whether `useItem` follows; `right_click_block` sends its in-air use then.
@@ -3280,6 +3281,89 @@ mod tests {
             let (sent, got) = click(&mut net, &mut peer, &mut w, None, STONE, (9, 65, 8, 4));
             assert!(sent, "{got:?}");
             assert_eq!(got, ["15: x=9;y=65;z=8;face=4;itemInHand=item(1,1,0,-);faceX=f3f000000;faceY=f3f800000;faceZ=f3f000000;"]);
+        }
+
+        /// One right click as the game makes it: `block_uses` is what the client's `Block.use` of the clicked block answers (with the held
+        /// stack and the block's metadata), then `right_click_block`. Returns whether the click went out.
+        fn real_click(net: &mut Remote, peer: &mut TcpStream, w: &mut World, own: &mut PlayerEntity, held: ItemStack, at: (i32, i32, i32, usize)) -> bool {
+            let clicked = w.get_block(at.0, at.1, at.2);
+            let meta = w.get_block_metadata(at.0, at.1, at.2);
+            let held = Some(held);
+            let block_uses = Game::block_has_use(clicked, meta, held.as_ref());
+            let mut inter = Interaction::default();
+            let rc = right_click_block(&mut inter, net, w, Some(own), 0, &held, block_uses, at, (0.5, 1.0, 0.5));
+            let _ = peer;
+            rc.sent
+        }
+
+        #[test]
+        fn only_flint_and_steel_makes_the_tnt_block_take_the_click() {
+            // `TntBlock.use`: flint and steel lights it, anything else is `Block.use` (false): a TNT block is a place to put a block against
+            let tnt = 46;
+            assert!(!Game::block_has_use(tnt, 0, None));
+            for held in [1, tnt, 267, 259 + 1] {
+                assert!(!Game::block_has_use(tnt, 0, Some(&ItemStack::new(held, 1, 0))), "{held}");
+            }
+            assert!(Game::block_has_use(tnt, 0, Some(&ItemStack::new(259, 1, 0))));
+            // a flower pot takes a plant into an empty pot only, a jukebox answers only with a record in it
+            assert!(!Game::block_has_use(140, 0, None));
+            assert!(!Game::block_has_use(140, 0, Some(&ItemStack::new(1, 1, 0))));
+            assert!(Game::block_has_use(140, 0, Some(&ItemStack::new(38, 1, 0))));
+            assert!(!Game::block_has_use(140, 1, Some(&ItemStack::new(38, 1, 0))));
+            assert!(!Game::block_has_use(84, 0, Some(&ItemStack::new(1, 1, 0))));
+            assert!(Game::block_has_use(84, 1, Some(&ItemStack::new(1, 1, 0))));
+        }
+
+        #[test]
+        fn tnt_is_not_placed_into_the_own_feet_cell_from_a_tnt_block_or_anywhere_else() {
+            // the playtest: pillaring up on TNT blocks (the click is on the TNT block under the feet)
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            let mut body = body.unwrap();
+            crate::net_client::chunks::set_block(&mut w, 8, 63, 8, 46, 0);
+            assert!(!real_click(&mut net, &mut peer, &mut w, &mut body, ItemStack::new(46, 1, 0), (8, 63, 8, 1)), "TNT on a TNT block under the feet");
+            // beside the player, the same click is sent
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 46, 0);
+            assert!(real_click(&mut net, &mut peer, &mut w, &mut body, ItemStack::new(46, 1, 0), (12, 63, 12, 1)));
+            // flint and steel on the TNT block is the block's own use
+            assert!(real_click(&mut net, &mut peer, &mut w, &mut body, ItemStack::new(259, 1, 0), (8, 63, 8, 1)));
+        }
+
+        /// Every placeable block into the cells the own box touches, from a neighbouring stone block, in several poses and at the edges of the
+        /// box: the click is never sent when the block's collision box meets the own box (`canPlace(.., null, ..)`), and the same
+        /// click is sent when it does not.
+        #[test]
+        fn no_block_with_a_collision_box_is_sent_into_the_own_box_in_any_pose() {
+            // (feet y, x, z): standing, jumping, on a half step, and the box's edges (0.3 either side of the cell border at x = 9)
+            let poses = [(64.0, 8.5, 8.5), (64.9, 8.5, 8.5), (64.5, 8.699, 8.5), (64.0, 8.701, 8.5), (64.0, 8.5, 8.701), (64.0, 8.3, 8.3)];
+            let mut checked = 0;
+            let mut sent_total = 0;
+            for &(fy, bx, bz) in &poses {
+                for id in 1..256 {
+                    if !mc_core::world::mining::is_placeable_item(id) {
+                        continue;
+                    }
+                    // the cells round the box: the three of the column and the four beside it; a stone block next to each to click on
+                    let (mut net, mut peer) = remote();
+                    for cell in [(8, 64, 8), (8, 65, 8), (8, 66, 8), (9, 64, 8), (8, 64, 9), (9, 65, 8), (8, 65, 9), (8, 66, 9)] {
+                        let (mut w, body) = setup(true);
+                        let mut body = body.unwrap();
+                        body.base.set_position(bx, fy + 1.62, bz);
+                        // (the stone east of the cell, clicked on its west face: the cell is the one asked)
+                        let click_at = (cell.0 + 1, cell.1, cell.2);
+                        crate::net_client::chunks::set_block(&mut w, click_at.0, click_at.1, click_at.2, 1, 0);
+                        let shape = w.collision_shape(id, cell.0, cell.1, cell.2);
+                        let meets = shape.is_some_and(|b| b.intersects(&body.base.shape));
+                        let sent = real_click(&mut net, &mut peer, &mut w, &mut body, ItemStack::new(id, 1, 0), (click_at.0, click_at.1, click_at.2, 4));
+                        checked += 1;
+                        if meets {
+                            assert!(!sent, "block {id} into {cell:?} with the feet at ({bx}, {fy}, {bz}): box {:?} meets {:?}", shape, body.base.shape);
+                        }
+                        sent_total += sent as i32;
+                    }
+                }
+            }
+            assert!(checked > 2000 && sent_total > 100, "{checked} {sent_total}");
         }
 
         #[test]

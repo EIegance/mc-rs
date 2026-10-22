@@ -1844,9 +1844,21 @@ impl Game {
         }
     }
 
-    /// Whether `Block.use` does something ported for the block (the classes `World.block_use` handles).
-    fn block_has_use(id: i32) -> bool {
-        if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 46 | 26) {
+    /// Whether `Block.use` answers true for the block (the classes `World.block_use` handles), as the client's `useBlock` asks it with
+    /// the clicked block's metadata and the held stack: primed TNT is lit only by flint and steel (`TntBlock.use`: otherwise `Block.use`,
+    /// false, and the held block item is asked `onPlace`), a flower pot takes only a plant into an empty pot, a jukebox answers only
+    /// with a record in it.
+    fn block_has_use(id: i32, meta: i32, held: Option<&ItemStack>) -> bool {
+        match id {
+            // TntBlock.use
+            46 => return held.is_some_and(|s| s.id == 259),
+            // FlowerPotBlock.use: a stack in hand, an empty pot and a plant
+            140 => return held.is_some_and(|s| meta == 0 && mc_core::world::World::flower_pot_metadata(s) > 0),
+            // JukeboxBlock.use: false for an empty jukebox
+            84 => return meta != 0,
+            _ => {}
+        }
+        if matches!(id, 58 | 54 | 146 | 61 | 62 | 23 | 158 | 154 | 145 | 138 | 116 | 117 | 130 | 69 | 26) {
             return true;
         }
         matches!(
