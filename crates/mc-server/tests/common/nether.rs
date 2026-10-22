@@ -168,6 +168,8 @@ fn run_nether_inner(golden: &str, seed: i64, spawn_monsters: bool, ticks_expecte
                 run.server.world_edit_at(t, |w| add_probe_entity(w, kind, x, y, z, v, extra));
             }
         }
+        // (the piston scenarios of the moved entities' `Entity.move` tail: `pse`)
+        apply_pse(&mut run, t);
         for r in run.records.at_tick(t).filter(|r| r.op == "omob" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (kind, x, y, z, yaw, init) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f(), r.v(6).i() != 0);
             run.server.world_edit_at(t, |w| make_mob(w, kind, x, y, z, yaw, init, -1));

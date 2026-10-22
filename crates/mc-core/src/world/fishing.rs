@@ -470,7 +470,7 @@ impl World {
     /// `Entity.move(dx, dy, dz)` of a bobber (`makesSteps()` is true: the step distance, the swim sound in water, the
     /// block's step sound), then block collisions and fire. True when it touched an end portal block (the transfer is queued; the
     /// bobber is removed and its tick ends).
-    fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64, lx: f64, lz: f64) -> bool {
+    pub(super) fn bobber_move(&mut self, t: &mut BobberEntity, dx: f64, dy: f64, dz: f64, lx: f64, lz: f64) -> bool {
         if t.base.no_clip {
             Self::move_no_clip(&mut t.base, dx, dy, dz);
             return false;
@@ -479,39 +479,7 @@ impl World {
         let m = self.move_collide(&mut t.base, dx, dy, dz);
         Self::entity_check_fall(&mut t.base, m.dy);
         Self::move_zero_velocity(&mut t.base, &m);
-        if t.base.vehicle.is_none() {
-            let e = &mut t.base;
-            let (ddx, mut ddy, ddz) = (e.x - x0, e.y - y0, e.z - z0);
-            let id = self.block_under_feet(e);
-            if id != 65 {
-                ddy = 0.0;
-            }
-            e.walk_distance = (e.walk_distance as f64 + sqrt_d(ddx * ddx + ddz * ddz) as f64 * 0.6) as f32;
-            e.distance_moved = (e.distance_moved as f64 + sqrt_d(ddx * ddx + ddy * ddy + ddz * ddz) as f64 * 0.6) as f32;
-            if e.distance_moved > e.blocks_walked_on as f32 && id > 0 {
-                e.blocks_walked_on = e.distance_moved as i32 + 1;
-                if t.in_water {
-                    let mut v = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.35f32;
-                    if v > 1.0f32 {
-                        v = 1.0f32;
-                    }
-                    let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
-                    self.living_sound(e, "liquid.swim", v, pitch);
-                }
-                // playStepSound: the block's step sound (snow on top; not for liquids); onSteppedOn
-                let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
-                let b = crate::block::by_id(id).expect("registered");
-                let snow = self.get_block(x, y + 1, z) == 78;
-                let s = if snow { &crate::block::by_id(78).expect("registered").sounds } else { &b.sounds };
-                if snow || !b.material.props().liquid {
-                    self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
-                }
-                // RedstoneOreBlock.onSteppedOn: interact; the other blocks' is a no-op
-                if id == 73 || id == 74 {
-                    self.redstone_ore_interact(x, y, z);
-                }
-            }
-        }
+        self.entity_steps(&mut t.base, t.in_water, &mut t.random, x0, y0, z0);
         let (damage, fizz) = self.move_tail(&mut t.base, t.in_water, 0);
         for op in damage {
             match op {

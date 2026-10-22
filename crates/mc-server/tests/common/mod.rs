@@ -593,6 +593,46 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
     Entity::PathMob(m)
 }
 
+/// The `pse` records of this tick (the piston scenarios of the moved entities' `Entity.move` tail, `ScenarioPistfire` / `ScenarioPistportal`):
+/// `pse i:tick i:kind d:x d:y d:z i:extra i:fire i:rest i:fallingTicks` - an entity of a kind [`add_probe_entity`] knows, made before the tick;
+/// `fire`: seconds it burns (`setOnFireFor`), `rest` 1: velocity zeroed after the constructor, `fallingTicks`: a falling block's counter.
+#[allow(dead_code)]
+pub fn apply_pse(run: &mut Run, t: i32) {
+    use mc_core::entity::Entity;
+    let recs: Vec<_> = run.records.iter().filter(|r| r.op == "pse" && r.v(0).i() == t).cloned().collect();
+    for r in recs {
+        let (kind, x, y, z, extra) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).i());
+        let (fire, rest, falling) = (r.v(6).i(), r.v(7).i() != 0, r.v(8).i());
+        run.server.world_edit_at(t, |w| {
+            if kind == 1 && rest {
+                // (the probe zeroes an item's velocity before `addEntity`: the probe's item pinner then leaves it alone, as it does a stack
+                // `velocity_set` says was given one; the constructor's random direction is drawn all the same)
+                let mut i = mc_core::entity::ItemEntity::new(x, y, z, mc_core::item::ItemStack::new(4, 3, 0));
+                i.velocity_set = true;
+                (i.base.velocity_x, i.base.velocity_y, i.base.velocity_z) = (0.0, 0.0, 0.0);
+                assert!(w.add_entity(Entity::Item(i)));
+            } else {
+                add_probe_entity(w, kind, x, y, z, (0.0, 0.0, 0.0), extra);
+            }
+            let id = *w.entity_order.last().expect("the entity just added");
+            let e = w.entity_map.get_mut(&id).expect("the entity");
+            if rest {
+                let b = e.base_mut();
+                (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
+            }
+            if falling > 0 {
+                match e {
+                    Entity::FallingBlock(f) => f.falling_ticks = falling,
+                    _ => panic!("fallingTicks of an entity that is no falling block"),
+                }
+            }
+            if fire > 0 {
+                e.base_mut().on_fire_timer = fire * 20;
+            }
+        });
+    }
+}
+
 /// An entity of a kind the probes make in a world (`oent i:tick i:kind d:x d:y d:z d:vx d:vy d:vz i:extra`): `Entities.create` /
 /// the constructor with the position, the velocity set (except for the kinds whose constructor throws them in a random direction:
 /// items, orbs and primed TNT), `addEntity`. Kinds: 1 item (3 cobblestone), 2 orb (value `extra`), 7 egg, 10 arrow, 11 snowball,
