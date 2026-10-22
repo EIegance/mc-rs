@@ -44,7 +44,7 @@ final class ScenarioPistportal extends ScenarioNether {
             setb(c, cx, py, cz - 2, 33, 3, 3);
             setb(c, cx + 1, py, cz - 2, 33, 3, 3);
         }
-        if (since == 28) ent(c, 10, cx + 0.5, py, cz - 0.5, 0, 0, true, 0);
+        if (since == 28) ent(c, 10, cx + 0.5, py + 0.3, cz - 0.5, 0, 0, true, 0);
         if (since == 40) {
             // (a primed TNT is 0.98 high: its position is the floor plus half of that)
             ent(c, 20, cx + 0.5, py + 0.5, cz - 0.5, 0, 0, true, 0);

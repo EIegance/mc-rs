@@ -9,7 +9,7 @@ use common::nether::run_nether;
 #[test]
 fn pistportal_matches_oracle() {
     let mut adds: std::collections::BTreeMap<&'static str, usize> = Default::default();
-    let (total, in_nether) = run_nether("worldpistportal.golden", 260, &["built", "found", "cached", "cached", "cached", "cached"], &mut |run, _t| {
+    let (total, in_nether) = run_nether("worldpistportal.golden", 260, &["built", "found", "cached", "cached", "cached", "cached", "cached"], &mut |run, _t| {
         run.server.with_nether(|w| {
             for (_, kind) in &w.entity_add_log {
                 *adds.entry(kind).or_default() += 1;

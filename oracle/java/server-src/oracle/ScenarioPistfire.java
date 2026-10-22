@@ -115,7 +115,7 @@ final class ScenarioPistfire extends StageBase {
         }
         if (c.i == 65) late(c, ox(2) + 3, py, z, 81, 0, 2);
         // slot 3: an arrow (stuck in the floor by now) into a cactus
-        if (c.i == 88) ent(c, 10, ox(3) + 2.5, py, z + 0.5, 0, 0, 0);
+        if (c.i == 88) ent(c, 10, ox(3) + 2.5, py + 0.3, z + 0.5, 0, 0, 0);
         if (c.i == 96) late(c, ox(3) - 1, py, z, 152, 0, 3);
         if (c.i == 97) late(c, ox(3) + 3, py, z, 81, 0, 2);
         // slot 4: a rocket into a cactus

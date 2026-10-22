@@ -957,6 +957,20 @@ mod tests {
         assert!(!w.piston_moving_entity);
     }
 
+    /// A pushed arrow (makes no steps) is marked damaged by a cactus and in a portal by a nether portal block.
+    #[test]
+    fn a_pushed_arrow_meets_a_cactus_and_a_nether_portal() {
+        let arrow = |w: &mut World| {
+            let mut a = crate::entity::ArrowEntity::new(0.5, 64.0, 0.5, 3);
+            (a.base.velocity_x, a.base.velocity_y, a.base.velocity_z) = (0.0, 0.0, 0.0);
+            added(w, Entity::Arrow(a))
+        };
+        let (w, id) = push(81, arrow);
+        assert!(w.entity_map[&id].base().damaged);
+        let (w, id) = push(90, arrow);
+        assert!(w.entity_map[&id].base().in_portal);
+    }
+
     /// A pushed eye of ender and a bobber are marked in a nether portal block; a large fireball is damaged by a cactus, a small one and a wither
     /// skull take nothing (`SmallFireballEntity.takeDamage` is false and no more).
     #[test]

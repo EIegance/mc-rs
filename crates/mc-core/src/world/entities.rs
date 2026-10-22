@@ -1074,11 +1074,8 @@ impl World {
     /// components that collided, block collisions, and fire.
     /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
     /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
-    pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<crate::entity::HazardOp>, bool) {
-        self.move_entity_ex(e, dx, dy, dz, makes_steps, false)
-    }
-
-    /// [`World::move_entity`]; with `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`).
+    ///
+    /// With `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`); without, it is refused.
     pub(super) fn move_entity_ex(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool, portal_ok: bool) -> (Vec<crate::entity::HazardOp>, bool) {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
