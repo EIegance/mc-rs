@@ -50,8 +50,7 @@ fn a_slot_past_the_menu_throws_in_every_mode_that_looks_it_up() {
         throws(None, false, n, 0, 6);
         throws(stone(), false, n + 1, 1, 6);
         // mode 5, stage 1 (the second part of a drag): the cursor holds a stack, the stage before was 0 (after the stage 0 of mode 0)
-        let mut inv = PlayerInventory::default();
-        inv.cursor = stone();
+        let mut inv = PlayerInventory { cursor: stone(), ..Default::default() };
         let mut menu = PlayerMenu::new(kind.clone());
         let r = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
@@ -59,8 +58,7 @@ fn a_slot_past_the_menu_throws_in_every_mode_that_looks_it_up() {
             m.click(n, 1, 5)
         }));
         assert!(r.is_err(), "a drag over slot {n} throws");
-        let mut inv = PlayerInventory::default();
-        inv.cursor = stone();
+        let mut inv = PlayerInventory { cursor: stone(), ..Default::default() };
         let mut menu = PlayerMenu::new(kind.clone());
         let r = catch_unwind(AssertUnwindSafe(|| {
             let mut m = Menu { inv: &mut inv, menu: &mut menu, creative: false, events: Vec::new(), world: None };
