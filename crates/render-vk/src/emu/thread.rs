@@ -15,7 +15,8 @@
 //! The queue: blocks of 8-byte words, each entry `[thunk][closure]` or `[thunk][payload length, closure][payload]` (the thunk knows the
 //! closure's size and gives the entry's length: a colour is 3 words, every word written is a cache line the worker reads); a full block goes to the worker
 //! through a mutex-guarded deque (one lock per block, not per command); emptied blocks come back through a free list. The worker spins a
-//! little before it sleeps on a condition variable; the GL thread spins while it waits at a sync point (that time is still its CPU time).
+//! little before it sleeps on a condition variable; the GL thread, waiting at a sync point or for the frame before, spins a little too, then
+//! parks until the worker has run a block (EMU-RT2: a wait no longer burns its CPU time).
 
 use std::cell::{Cell, UnsafeCell};
 use std::collections::VecDeque;
@@ -41,6 +42,12 @@ fn worker_spin() -> Duration {
     static S: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *S.get_or_init(|| Duration::from_micros(std::env::var("MC_EMU_THREAD_SPIN_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(50)))
 }
+/// How long the GL thread spins at a wait before it parks (`MC_EMU_WAIT_SPIN_US`, a bench knob; default 30 us).
+fn wait_spin() -> Duration {
+    static S: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *S.get_or_init(|| Duration::from_micros(std::env::var("MC_EMU_WAIT_SPIN_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30)))
+}
+
 /// Runs the entry whose closure is at the pointer and gives the entry's length in words (with the thunk's).
 type Thunk = unsafe fn(*mut u8, &mut Inner) -> usize;
 
@@ -127,6 +134,10 @@ struct Shared {
     busy_ns: AtomicU64,
     wait_ns: AtomicU64,
     syncs: AtomicU64,
+    /// The GL thread is parked in [`Threaded::wait_until`]: the worker wakes it after each block it ran.
+    parked: AtomicBool,
+    park: Mutex<()>,
+    unpark: Condvar,
 }
 
 /// The GL thread's side: the block being written.
@@ -155,12 +166,35 @@ fn thread_mark() -> usize {
     }
 }
 
-/// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`).
+/// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`, `emu_worker_cpu`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadStats {
     pub worker_ns: u64,
     pub wait_ns: u64,
     pub syncs: u64,
+    /// The CPU cycles the worker thread spent, its spins included (`QueryThreadCycleTime`; 0 off Windows).
+    pub worker_cycles: u64,
+}
+
+/// The CPU cycles `thread` has spent (Windows; 0 elsewhere).
+fn thread_cycles(thread: &std::thread::JoinHandle<()>) -> u64 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+        }
+        let mut c = 0u64;
+        // SAFETY: the handle is the live thread's (the join handle owns it); `c` is the one u64 written
+        unsafe { QueryThreadCycleTime(thread.as_raw_handle(), &mut c) };
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = thread;
+        0
+    }
 }
 
 /// The queue and the worker of a threaded emulator.
@@ -170,6 +204,8 @@ pub(super) struct Threaded {
     /// [`thread_mark`] of the thread that queues (the first that did); 0 before.
     owner: AtomicUsize,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// The worker's CPU cycles at the last [`Threaded::take_stats`].
+    worker_cycles: AtomicU64,
     /// `MC_EMU_SYNC_TRACE=1`: the sync points by the place that asked for them (printed at shutdown).
     trace: Option<Mutex<std::collections::HashMap<(&'static str, u32), u64>>>,
 }
@@ -191,11 +227,14 @@ impl Threaded {
             busy_ns: AtomicU64::new(0),
             wait_ns: AtomicU64::new(0),
             syncs: AtomicU64::new(0),
+            parked: AtomicBool::new(false),
+            park: Mutex::new(()),
+            unpark: Condvar::new(),
         });
         let s = Arc::clone(&shared);
         let worker = std::thread::Builder::new().name("emu-worker".into()).spawn(move || worker(&s, &inner)).expect("the emulator's worker thread");
         let trace = std::env::var("MC_EMU_SYNC_TRACE").is_ok_and(|v| v.trim() == "1").then(Default::default);
-        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None }), owner: AtomicUsize::new(0), worker: Some(worker), trace }
+        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None }), owner: AtomicUsize::new(0), worker: Some(worker), worker_cycles: AtomicU64::new(0), trace }
     }
 
     /// Whether this thread is the one that queues (the first to ask becomes it).
@@ -293,22 +332,41 @@ impl Threaded {
     pub(super) fn wait_for(&self, ready: impl Fn() -> bool) {
         let s = &*self.shared;
         let want = s.submitted.load(Ordering::Relaxed);
-        if !ready() && s.done.load(Ordering::Acquire) < want {
-            let t0 = Instant::now();
-            let mut spins = 0u32;
-            while !ready() && s.done.load(Ordering::Acquire) < want {
-                if spins < 20_000 {
-                    std::hint::spin_loop();
-                    spins += 1;
-                } else {
-                    std::thread::yield_now();
-                }
-            }
-            s.wait_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        }
+        self.wait_until(|| ready() || s.done.load(Ordering::Acquire) >= want);
         if let Some(p) = s.panic.lock().unwrap_or_else(|e| e.into_inner()).take() {
             std::panic::resume_unwind(p);
         }
+    }
+
+    /// Waits until `ready` holds (it must become true once the worker has run the blocks handed over), the time counted as a wait: a spin of
+    /// [`wait_spin`], then parked until the worker has run another block (with a timeout, a guard only).
+    fn wait_until(&self, ready: impl Fn() -> bool) {
+        if ready() {
+            return;
+        }
+        let s = &*self.shared;
+        let t0 = Instant::now();
+        let spin = wait_spin();
+        let mut spins = 0u32;
+        loop {
+            if ready() {
+                break;
+            }
+            spins += 1;
+            if !spins.is_multiple_of(64) || t0.elapsed() < spin {
+                std::hint::spin_loop();
+                continue;
+            }
+            let g = s.park.lock().unwrap_or_else(|e| e.into_inner());
+            s.parked.store(true, Ordering::SeqCst);
+            // (the worker counts a block done, then looks at `parked`: one of the two sees the other's write)
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if !ready() {
+                drop(s.unpark.wait_timeout(g, Duration::from_millis(2)));
+            }
+            s.parked.store(false, Ordering::Relaxed);
+        }
+        s.wait_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// Hands over the block being written (the owner thread; a no-op elsewhere) and waits until the worker has run every block handed over.
@@ -321,19 +379,7 @@ impl Threaded {
         self.flush();
         let want = s.submitted.load(Ordering::Relaxed);
         s.syncs.fetch_add(1, Ordering::Relaxed);
-        if s.done.load(Ordering::Acquire) < want {
-            let t0 = Instant::now();
-            let mut spins = 0u32;
-            while s.done.load(Ordering::Acquire) < want {
-                if spins < 20_000 {
-                    std::hint::spin_loop();
-                    spins += 1;
-                } else {
-                    std::thread::yield_now();
-                }
-            }
-            s.wait_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        }
+        self.wait_until(|| s.done.load(Ordering::Acquire) >= want);
         if let Some(p) = s.panic.lock().unwrap_or_else(|e| e.into_inner()).take() {
             std::panic::resume_unwind(p);
         }
@@ -353,7 +399,9 @@ impl Threaded {
 
     pub(super) fn take_stats(&self) -> ThreadStats {
         let s = &*self.shared;
-        ThreadStats { worker_ns: s.busy_ns.swap(0, Ordering::Relaxed), wait_ns: s.wait_ns.swap(0, Ordering::Relaxed), syncs: s.syncs.swap(0, Ordering::Relaxed) }
+        let cycles = self.worker.as_ref().map_or(0, thread_cycles);
+        let worker_cycles = cycles.saturating_sub(self.worker_cycles.swap(cycles, Ordering::Relaxed));
+        ThreadStats { worker_ns: s.busy_ns.swap(0, Ordering::Relaxed), wait_ns: s.wait_ns.swap(0, Ordering::Relaxed), syncs: s.syncs.swap(0, Ordering::Relaxed), worker_cycles }
     }
 }
 
@@ -416,7 +464,13 @@ fn worker(s: &Shared, inner: &Mutex<Inner>) {
         if block.words.len() == block_words() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).push(block);
         }
-        s.done.fetch_add(1, Ordering::Release);
+        s.done.fetch_add(1, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if s.parked.load(Ordering::SeqCst) {
+            // (taking the lock waits until the GL thread is in its wait)
+            drop(s.park.lock().unwrap_or_else(|e| e.into_inner()));
+            s.unpark.notify_one();
+        }
     }
 }
 
