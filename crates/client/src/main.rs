@@ -1593,7 +1593,7 @@ impl App {
         if playing && self.game.as_ref().is_some_and(|g| g.is_dead()) {
             let (score, hardcore) = (self.game.as_ref().map_or(0, |g| g.score()), ctx.world_hardcore);
             self.set_grab(false);
-            self.handle(Action::Open(Box::new(death::DeathScreen::new(score, hardcore))), event_loop);
+            self.handle(Action::Open(Box::new(death::DeathScreen::new(score, hardcore, self.ctx.as_ref().is_some_and(|c| c.integrated)))), event_loop);
         }
         // a container window the server opened
         if playing && self.game.as_mut().is_some_and(|g| g.take_screen_request()) {
@@ -2618,7 +2618,7 @@ impl App {
         let ctx = self.ctx.as_mut().unwrap();
         let screen: Box<dyn Screen> = match spec.menu.as_str() {
             "gamemenu" => Box::new(game::GameMenuScreen::new()),
-            "death" => Box::new(death::DeathScreen::new(num("score"), spec.keys.contains_key("hardcore"))),
+            "death" => Box::new(death::DeathScreen::new(num("score"), spec.keys.contains_key("hardcore"), true)),
             "chat" => Box::new(chat::ChatScreen::new(ctx, spec.keys.get("text").map_or("", |s| s.as_str()))),
             "sleep" => Box::new(sleep_screen::SleepScreen::new(ctx)),
             "lan" => Box::new(lan_screen::OpenToLanScreen::new()),

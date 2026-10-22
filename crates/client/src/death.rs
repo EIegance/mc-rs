@@ -2,27 +2,26 @@
 //! world, the title scaled by 2, the score line, and "Respawn" / "Title screen" buttons that switch on after 20 ticks.
 
 use crate::gui::{self, Button};
-use crate::screen::{Action, Base, MessageScreen, Screen};
+use crate::screen::{Action, Base, Screen};
 use crate::Ctx;
 use render_gl::gl;
 
 /// What a click on a button of the death screen does (`DeathScreen.buttonClicked`).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Click {
-    /// Button 1 in a normal game: `respawn()` then `openScreen(null)`.
+    /// Button 1: `respawn()` then `openScreen(null)`. In a hardcore game too, where the button reads "Delete World" (or "Leave Server"): the
+    /// click is the same `ClientStatusPacket(1)`, and the SERVER ends the game (`handleClientStatus`: the owner of an integrated world is
+    /// disconnected and the world deleted, anyone else banned and disconnected).
     Respawn,
-    /// Button 1 in a hardcore game: the delete / leave button (not ported).
-    DeleteWorld,
     /// Button 2: the title screen.
     TitleScreen,
     None,
 }
 
-pub(crate) fn click_outcome(id: i32, hardcore: bool) -> Click {
-    match (id, hardcore) {
-        (1, false) => Click::Respawn,
-        (1, true) => Click::DeleteWorld,
-        (2, _) => Click::TitleScreen,
+pub(crate) fn click_outcome(id: i32) -> Click {
+    match id {
+        1 => Click::Respawn,
+        2 => Click::TitleScreen,
         _ => Click::None,
     }
 }
@@ -31,12 +30,14 @@ pub struct DeathScreen {
     base: Base,
     score: i32,
     hardcore: bool,
+    /// `minecraft.isIntegratedServerRunning()`: the hardcore button deletes the world, else it leaves the server.
+    integrated: bool,
     ticks_since_death: i32,
 }
 
 impl DeathScreen {
-    pub fn new(score: i32, hardcore: bool) -> Self {
-        Self { base: Base::default(), score, hardcore, ticks_since_death: 0 }
+    pub fn new(score: i32, hardcore: bool, integrated: bool) -> Self {
+        Self { base: Base::default(), score, hardcore, integrated, ticks_since_death: 0 }
     }
 }
 
@@ -46,8 +47,8 @@ impl Screen for DeathScreen {
         let t = |k: &str| ctx.lang.translate(k);
         let (w2, h4) = (width / 2, height / 4);
         if self.hardcore {
-            // an integrated server: the world is deleted
-            self.base.buttons.push(Button::new(1, w2 - 100, h4 + 96, &t("deathScreen.deleteWorld")));
+            let label = if self.integrated { "deathScreen.deleteWorld" } else { "deathScreen.leaveServer" };
+            self.base.buttons.push(Button::new(1, w2 - 100, h4 + 96, &t(label)));
         } else {
             self.base.buttons.push(Button::new(1, w2 - 100, h4 + 72, &t("deathScreen.respawn")));
             self.base.buttons.push(Button::new(2, w2 - 100, h4 + 96, &t("deathScreen.titleScreen")));
@@ -93,13 +94,12 @@ impl Screen for DeathScreen {
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
         for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
-            match click_outcome(id, self.hardcore) {
+            match click_outcome(id) {
                 // `player.respawn()` (ClientStatus 1, sent by the game on this tick), then `openScreen(null)`
                 Click::Respawn => {
                     ctx.respawn = true;
                     return Action::ResumeGame;
                 }
-                Click::DeleteWorld => return Action::Open(Box::new(MessageScreen::not_ported(ctx, "deathScreen.deleteWorld", "Delete world"))),
                 // `world.disconnect()`, `setWorld(null)`, the title screen
                 Click::TitleScreen => return Action::QuitWorld,
                 Click::None => {}
@@ -131,20 +131,20 @@ mod tests {
     /// the flag) and `ResumeGame` (the screen closes on that click). The second click cannot happen: the screen is gone.
     #[test]
     fn respawn_is_the_outcome_of_button_one_in_a_normal_game() {
-        assert_eq!(click_outcome(1, false), Click::Respawn);
+        assert_eq!(click_outcome(1), Click::Respawn);
     }
 
     #[test]
-    fn hardcore_button_one_deletes_the_world_and_button_two_quits() {
-        assert_eq!(click_outcome(1, true), Click::DeleteWorld);
-        assert_eq!(click_outcome(2, false), Click::TitleScreen);
-        assert_eq!(click_outcome(2, true), Click::TitleScreen);
-        assert_eq!(click_outcome(3, false), Click::None);
+    fn button_one_respawns_whatever_its_label_and_button_two_quits() {
+        // (hardcore: the label says "Delete World" / "Leave Server", the click is the same respawn request: the server does the rest)
+        assert_eq!(click_outcome(1), Click::Respawn);
+        assert_eq!(click_outcome(2), Click::TitleScreen);
+        assert_eq!(click_outcome(3), Click::None);
     }
 
     #[test]
     fn the_death_screen_is_a_death_screen_and_pauses_nothing() {
-        let s = DeathScreen::new(7, false);
+        let s = DeathScreen::new(7, false, true);
         assert!(s.is_death());
         assert!(!s.pauses_game());
     }
