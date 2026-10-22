@@ -189,6 +189,32 @@ fn a_client_body_takes_no_damage_by_itself() {
 }
 
 #[test]
+fn a_water_bucket_in_the_nether_of_a_client_is_silent() {
+    // BucketItem.place: `world.playSound(x, y, z, "random.fizz", ..)` is the 6-argument one - a client's listener is empty, the server's
+    // packet 62 is what is heard. The particles are the client's own.
+    for (multiplayer, sounds) in [(true, 0), (false, 1)] {
+        let mut w = client();
+        w.is_multiplayer = multiplayer;
+        w.yeets_water = true;
+        w.log_sounds = true;
+        let mut p = body(&mut w);
+        // (the eyes 1.5 over the floor, looking straight down)
+        p.base.set_position(8.5, 65.5, 8.5);
+        p.living.last_pitch = 90.0;
+        p.living.pitch = 90.0;
+        p.living.last_x = p.base.x;
+        p.living.last_y = p.base.y;
+        p.living.last_z = p.base.z;
+        let sel = p.selected_slot as usize;
+        p.inventory.items[sel] = Some(mc_core::item::ItemStack::new(326, 1, 0));
+        w.player_use_bucket(&mut p);
+        let fizz = w.heard.iter().filter(|e| matches!(e, mc_core::world::EntityEvent::Sound { name: "random.fizz", .. })).count();
+        assert_eq!(fizz, sounds, "is_multiplayer {multiplayer}");
+        assert_eq!(w.get_block(8, 64, 8), 0, "the Nether does not take the water");
+    }
+}
+
+#[test]
 fn a_dead_client_body_drops_no_experience_orbs() {
     // `LivingEntity.tickPostDeath`: `!this.world.isMultiplayer && (...)` - the orbs are the server's (packet 26)
     let mut w = client();
@@ -201,3 +227,22 @@ fn a_dead_client_body_drops_no_experience_orbs() {
     assert_eq!(w.entities().count(), 0, "no orb in the client's world");
 }
 
+#[test]
+fn a_client_body_presses_no_plate_and_touches_no_portal() {
+    // AbstractPressurePlateBlock.onEntityCollision / EndPortalBlock.onEntityCollision are `!world.isMultiplayer`
+    let mut w = client();
+    set(&mut w, 8, 64, 8, 70, 0);
+    let mut p = body(&mut w);
+    for _ in 0..3 {
+        tick(&mut w, &mut p);
+    }
+    assert_eq!(w.get_block_metadata(8, 64, 8), 0, "the plate is pressed by the server's body, not by this one");
+    assert_eq!(w.scheduled_ticks().count(), 0);
+    let mut w = client();
+    set(&mut w, 8, 64, 8, 119, 0);
+    let mut p = body(&mut w);
+    for _ in 0..3 {
+        tick(&mut w, &mut p);
+    }
+    assert!(!w.end_portal_hit);
+}
