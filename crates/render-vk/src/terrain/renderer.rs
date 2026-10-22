@@ -331,8 +331,10 @@ struct Inner {
     shader: vk::ShaderModule,
     atlas_sampler: vk::Sampler,
     light_sampler: vk::Sampler,
-    /// The atlas filter the sampler was made for (F5).
+    /// The atlas filter asked for (F5; [`Terrain::set_filter`] changes it, the sampler follows at the next frame's begin).
     filter: TerrainFilter,
+    /// The filter `atlas_sampler` (and the descriptor set layout that holds it) was made for.
+    built_filter: TerrainFilter,
     /// The anisotropy the atlas sampler uses (1.0 = off).
     anisotropy: f32,
     retired: VecDeque<(u64, Retired)>,
@@ -376,6 +378,28 @@ fn sampler_anisotropy(requested: u32, device_limit: f32) -> f32 {
     (requested as f32).clamp(1.0, device_limit.max(1.0))
 }
 
+/// The atlas sampler for `filter` and the anisotropy it uses (1.0 = off): nearest and repeat without mip levels (`TextureUtil.uploadImage`), else
+/// [`mipped_atlas_sampler`] with the anisotropy the device allows.
+fn make_atlas_sampler(dev: &Device, filter: TerrainFilter) -> Result<(vk::Sampler, f32), VkError> {
+    let d = dev.raw();
+    if filter.mip_levels == 0 {
+        let info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::NEAREST)
+            .min_filter(vk::Filter::NEAREST)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(vk::SamplerAddressMode::REPEAT)
+            .address_mode_v(vk::SamplerAddressMode::REPEAT)
+            .address_mode_w(vk::SamplerAddressMode::REPEAT)
+            .max_lod(0.0);
+        return Ok((unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, 1.0));
+    }
+    // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
+    // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
+    let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
+    let info = mipped_atlas_sampler(anisotropy);
+    Ok((unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy))
+}
+
 /// The atlas sampler of a terrain with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between
 /// levels, repeat (`TextureUtil.uploadImage`), the anisotropy given (1 or less = off). The lod range is open: the view limits it to the levels the
 /// atlas image has.
@@ -412,6 +436,21 @@ impl Terrain {
     /// descriptor set layout).
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
         Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?) })
+    }
+
+    /// LIVE-GFX: another atlas filter. The levels the client is asked to build ([`Terrain::wanted_mip_levels`]) change at once; the sampler (it is part of
+    /// the descriptor set layout) is made again when the next frame begins, after the device is idle, so no frame in flight sees the old one go.
+    /// The caller uploads the atlas again with the new number of levels (`set_atlas_mipped` / `set_atlas`). Returns whether the filter changed.
+    pub fn set_filter(&self, filter: TerrainFilter) -> bool {
+        let mut g = self.lock();
+        let changed = g.filter != filter;
+        g.filter = filter;
+        changed
+    }
+
+    /// The filter asked for (the one of [`Terrain::with_filter`] or the last [`Terrain::set_filter`]).
+    pub fn filter(&self) -> TerrainFilter {
+        self.lock().filter
     }
 
     /// The mip levels the client is asked to build (the filter's; 0 = none).
@@ -602,15 +641,7 @@ impl Inner {
             unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")
         };
         // the atlas: nearest, repeat (TextureUtil.uploadImage); the lightmap: linear, clamped (GameRenderer.enableLightMap)
-        let (atlas_sampler, anisotropy) = if filter.mip_levels == 0 {
-            (mk_sampler(vk::Filter::NEAREST, vk::SamplerAddressMode::REPEAT)?, 1.0)
-        } else {
-            // with mip levels (F5): nearest magnification (close up it is the same pixel art), linear minification and between levels; the
-            // anisotropy from the device's limit. The lod range is open: the view limits it to the levels the atlas image has
-            let anisotropy = sampler_anisotropy(filter.anisotropy, dev.max_anisotropy());
-            let info = mipped_atlas_sampler(anisotropy);
-            (unsafe { d.create_sampler(&info, None) }.ctx("vkCreateSampler")?, anisotropy)
-        };
+        let (atlas_sampler, anisotropy) = make_atlas_sampler(&dev, filter)?;
         let light_sampler = mk_sampler(vk::Filter::LINEAR, vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
         let mut me = Inner {
             book: Book::new(),
@@ -652,6 +683,7 @@ impl Inner {
             atlas_sampler,
             light_sampler,
             filter,
+            built_filter: filter,
             anisotropy,
             retired: VecDeque::new(),
             submitted: 0,
@@ -688,6 +720,13 @@ impl Inner {
         )?;
         let words = crate::shaders::terrain_spirv();
         self.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ctx("vkCreateShaderModule")?;
+        self.init_set_layouts()
+    }
+
+    /// The descriptor set layout (it holds the atlas and the lightmap samplers), the pipeline layout and the pool of the per-slot sets.
+    fn init_set_layouts(&mut self) -> Result<(), VkError> {
+        let dev = self.dev.clone();
+        let d = dev.raw();
         let atlas_s = [self.atlas_sampler];
         let light_s = [self.light_sampler];
         let bindings = [
@@ -960,7 +999,49 @@ impl Inner {
 
     // ---- the frame
 
+    /// LIVE-GFX: the atlas sampler for the filter asked for. It is immutable in the descriptor set layout, so the layout, the pipeline layout, the
+    /// pipelines (they were made with that layout) and the pool with the per-slot sets are made again, after the device is idle (the only
+    /// frames that could use them are in flight, and the frame that begins has recorded nothing of the terrain yet).
+    fn apply_filter(&mut self) -> Result<(), VkError> {
+        let dev = self.dev.clone();
+        let d = dev.raw();
+        unsafe {
+            let _ = d.device_wait_idle();
+            for (_, p) in self.pipelines.drain() {
+                d.destroy_pipeline(p, None);
+            }
+            if self.pool != vk::DescriptorPool::null() {
+                d.destroy_descriptor_pool(self.pool, None);
+            }
+            if self.pipeline_layout != vk::PipelineLayout::null() {
+                d.destroy_pipeline_layout(self.pipeline_layout, None);
+            }
+            if self.set_layout != vk::DescriptorSetLayout::null() {
+                d.destroy_descriptor_set_layout(self.set_layout, None);
+            }
+            d.destroy_sampler(self.atlas_sampler, None);
+        }
+        self.pool = vk::DescriptorPool::null();
+        self.pipeline_layout = vk::PipelineLayout::null();
+        self.set_layout = vk::DescriptorSetLayout::null();
+        self.atlas_sampler = vk::Sampler::null();
+        // (the sets went with the pool)
+        for s in &mut self.slots {
+            s.set = vk::DescriptorSet::null();
+        }
+        self.built_filter = self.filter;
+        let (sampler, anisotropy) = make_atlas_sampler(&dev, self.filter)?;
+        self.atlas_sampler = sampler;
+        self.anisotropy = anisotropy;
+        self.init_set_layouts()
+    }
+
     fn begin_frame(&mut self, submitted: u64, frames_in_flight: usize) {
+        if self.filter != self.built_filter {
+            if let Err(e) = self.apply_filter() {
+                eprintln!("[render-vk] terrain: the atlas filter cannot be changed: {e}");
+            }
+        }
         self.submitted = submitted;
         self.in_frame = true;
         self.frames_in_flight = frames_in_flight.max(1);

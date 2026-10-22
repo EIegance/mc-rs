@@ -61,37 +61,90 @@ mod real {
 
     /// The native terrain of the running Vulkan renderer (`init` makes it with `terrain_path=native`; `VkState::drop` lets go of it).
     static TERRAIN: Mutex<Option<Arc<Terrain>>> = Mutex::new(None);
+    /// The native terrain is the one the world draws through (`terrain_path=native`; LIVE-GFX: the in-game screen changes it, the pass of an
+    /// earlier native terrain stays as an idle world pass).
+    static TERRAIN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The native particle pass is the one the particles draw through (`particle_path=native`).
+    static PARTICLES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// `sky_path=native` (the sky's display lists are merged when compiled, the clouds are built once per frame).
+    static SKY_NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The Vulkan renderer runs, so `fog_mode=curve` can be drawn (VK-FOG).
     static FOG_CURVE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
-    /// The emulator when its work runs on a worker (`emu_thread`): what [`push_current_normal`] queues on.
-    static THREADED: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
+    /// The emulator, whose work may run on a worker (`emu_thread`, which can change while the game runs): what [`push_current_normal`] queues on.
+    static NORMAL_EMU: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
 
     /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
     /// one: true then, and the caller does not read the normal.
     pub fn push_current_normal() -> bool {
-        THREADED.get().map(|e| e.push_current_normal()).is_some()
+        NORMAL_EMU.get().filter(|e| e.threaded()).map(|e| e.push_current_normal()).is_some()
     }
 
     /// `glNormal3f` of what [`push_current_normal`] saved (only after it gave true).
     pub fn pop_current_normal() {
-        if let Some(e) = THREADED.get() {
+        if let Some(e) = NORMAL_EMU.get() {
             e.pop_current_normal();
         }
     }
 
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
     pub fn terrain_f3_lines() -> Vec<String> {
+        if !terrain_active() {
+            return Vec::new();
+        }
         match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             Some(t) => t.stats().f3_lines().to_vec(),
             None => Vec::new(),
         }
     }
 
+    /// Whether the world draws through the native terrain now (the Vulkan renderer with `terrain_path=native`).
+    pub fn terrain_active() -> bool {
+        TERRAIN_ON.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the particles draw through the native pass now.
+    pub fn particles_native() -> bool {
+        PARTICLES_ON.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether `sky_path=native` is in use now.
+    pub fn sky_native() -> bool {
+        SKY_NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether the renderer draws the custom fog curve: the Vulkan renderer is running (VK-FOG).
     pub fn fog_curve_active() -> bool {
         FOG_CURVE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// LIVE-GFX: `mipmap_levels` / `anisotropic` changed while the game runs. The native terrain's sampler follows at the next frame; true when there
+    /// is a native terrain and its filter changed (the caller then uploads the atlas again, with the chain it wants now). False for the GL renderer
+    /// and `terrain_path=emulated` (the display lists have no mip chain).
+    pub fn set_terrain_filter(mip: crate::mip_options::MipOptions) -> bool {
+        let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+        let filter = render_vk::terrain::TerrainFilter { mip_levels: u32::from(mip.levels), anisotropy: u32::from(mip.effective_anisotropy()) };
+        let changed = t.set_filter(filter);
+        if changed {
+            eprintln!(
+                "[client] terrain mipmaps now: {} level(s), anisotropic filtering {}",
+                mip.levels,
+                if mip.effective_anisotropy() == 0 { "off".to_string() } else { format!("{}x", mip.effective_anisotropy()) }
+            );
+        }
+        changed
+    }
+
+    /// (mip levels, anisotropy) the native terrain's sampler is made for: what its atlas is fed with. (0, 0) without a native terrain.
+    pub fn terrain_filter_key() -> (u8, u8) {
+        match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(t) => {
+                let f = t.filter();
+                (f.mip_levels as u8, if f.mip_levels == 0 { 0 } else { f.anisotropy as u8 })
+            }
+            None => (0, 0),
+        }
     }
 
     /// The in-game fog curve editor changed the curve: the shaders read the new points from the next frame on (VK-UI). Without a running
@@ -108,6 +161,9 @@ mod real {
 
     /// The `TerrainSink` of the Vulkan renderer, or None while the GL renderer runs or `terrain_path=emulated` (the display lists).
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
+        if !terrain_active() {
+            return None;
+        }
         let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         Some(Box::new(crate::vk_terrain::VkTerrainSink::new(t)))
     }
@@ -121,8 +177,12 @@ mod real {
 
     /// The `ParticleSink` of the Vulkan renderer, or None while the GL renderer runs or `particle_path=emulated`.
     pub fn particle_sink() -> Option<Box<dyn crate::particles::sink::ParticleSink>> {
+        if !particles_native() {
+            return None;
+        }
         let shared = PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        let terrain = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // (the native terrain's atlas follows the animated sprites only while the terrain is the one in use)
+        let terrain = if terrain_active() { TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None };
         Some(Box::new(NativeParticleSink::new(shared, terrain)))
     }
 
@@ -135,10 +195,13 @@ mod real {
         skipped: std::sync::atomic::AtomicBool,
         counters: Arc<render_vk::instance::Counters>,
         validation: bool,
-        /// `emu_thread`'s render thread (EMU-RT): the emulator's worker begins, submits and presents the frames; the main thread queues them.
-        pipelined: Option<Arc<render_vk::emu::Emu>>,
+        /// The emulator. With `emu_thread`'s render thread (EMU-RT, [`render_vk::emu::Emu::pipelined`]; it can change while the game runs) the emulator's
+        /// worker begins, submits and presents the frames, and the main thread queues them.
+        emu: Option<Arc<render_vk::emu::Emu>>,
         /// The renderer's GPU time counter (`MC_GPU_TIMER`), read without its lock.
         gpu_us: Arc<std::sync::atomic::AtomicU64>,
+        /// LIVE-GFX: the options the backend's paths are set up for ([`VkState::apply_options`] looks again when `gfx_options::current` is another).
+        applied: Mutex<Arc<crate::gfx_options::GfxOptions>>,
     }
 
     /// Makes the window and the renderer: a surface and swapchain for the window, or one offscreen target of `size` for a screenshot run
@@ -213,11 +276,13 @@ mod real {
             }
             renderer.set_world_pass(terrain.clone());
             *TERRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(terrain);
+            TERRAIN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if paths.particle_path == DrawPath::Native {
             let pass = ParticlePass::new(renderer.device(), renderer.color_format(), render_vk::frame::DEPTH_FORMAT, renderer.frames_in_flight())
                 .map_err(|e| format!("the native particles: {e}"))?;
             *PARTICLES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Mutex::new(NativeShared::new(pass))));
+            PARTICLES_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
         // variables, win)
@@ -225,6 +290,7 @@ mod real {
         // `emu_thread` (EP2): the emulator's work on a worker thread (`MC_EMU_THREAD`, the bench tools' variable, wins)
         render_vk::emu::set_thread_request(paths.emu_thread);
         crate::sky_render::set_native_clouds(paths.sky_path == DrawPath::Native);
+        SKY_NATIVE.store(paths.sky_path == DrawPath::Native, std::sync::atomic::Ordering::Relaxed);
         let gpu_us = renderer.gpu_us_counter();
         let renderer = Arc::new(Mutex::new(renderer));
         if !render_vk::gl_stub::register(renderer.clone()) {
@@ -234,44 +300,165 @@ mod real {
         render_vk::fog_curve::set(render_vk::fog_curve::Curve::new(paths.fog.curve.points()));
         FOG_CURVE_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
         // the native entities (N1): the model parts become meshes and instances of the emulator's frame
-        if paths.entity_path == DrawPath::Native {
-            match render_vk::emu::active() {
-                Some(emu) => {
-                    crate::entity_sink::install(Box::new(crate::vk_entity_sink::NativeEntitySink::new(emu)));
+        // (LIVE-GFX: the three sinks are installed whatever the paths say and used while their path is native, so the in-game screen can switch
+        // them between frames; an installed sink that is not in use is the GL path to the last call)
+        match render_vk::emu::active() {
+            Some(emu) => {
+                crate::entity_sink::install(Box::new(crate::vk_entity_sink::NativeEntitySink::new(emu.clone())));
+                crate::entity_sink::set_native(paths.entity_path == DrawPath::Native);
+                // the native 2D path (N2): glyphs and tesselator batches are one call each into the emulator
+                crate::vk_gui_sink::install(emu.clone());
+                crate::vk_gui_sink::set_enabled(paths.gui_path == DrawPath::Native);
+                // the native items (N3): the extruded item sprites become meshes and instances of the entity path
+                crate::item_sink::install(Box::new(crate::vk_item_sink::NativeItemSink::new(emu)));
+                crate::item_sink::set_native(paths.item_path == DrawPath::Native);
+            }
+            None => {
+                if paths.entity_path == DrawPath::Native {
+                    eprintln!("[client] entity_path is native but the emulator is not there: the model parts are display lists");
                 }
-                None => eprintln!("[client] entity_path is native but the emulator is not there: the model parts are display lists"),
-            }
-        }
-        // the native 2D path (N2): glyphs and tesselator batches are one call each into the emulator
-        if paths.gui_path == DrawPath::Native {
-            match render_vk::emu::active() {
-                Some(emu) => crate::vk_gui_sink::install(emu),
-                None => eprintln!("[client] gui_path is native but the emulator is not there: the glyphs are GL calls"),
-            }
-        }
-        // the native items (N3): the extruded item sprites become meshes and instances of the entity path
-        if paths.item_path == DrawPath::Native {
-            match render_vk::emu::active() {
-                Some(emu) => {
-                    crate::item_sink::install(Box::new(crate::vk_item_sink::NativeItemSink::new(emu)));
+                if paths.gui_path == DrawPath::Native {
+                    eprintln!("[client] gui_path is native but the emulator is not there: the glyphs are GL calls");
                 }
-                None => eprintln!("[client] item_path is native but the emulator is not there: the item sprites are tesselator batches"),
+                if paths.item_path == DrawPath::Native {
+                    eprintln!("[client] item_path is native but the emulator is not there: the item sprites are tesselator batches");
+                }
             }
         }
-        let pipelined = render_vk::emu::active().filter(|e| e.pipelined());
-        if let Some(e) = render_vk::emu::active().filter(|e| e.threaded()) {
-            let _ = THREADED.set(e);
+        let emu = render_vk::emu::active();
+        if let Some(e) = &emu {
+            let _ = NORMAL_EMU.set(e.clone());
         }
-        Ok(VkState { window, renderer: Some(renderer), offscreen, skipped: Default::default(), counters, validation: options.validation, pipelined, gpu_us })
+        Ok(VkState {
+            window,
+            renderer: Some(renderer),
+            offscreen,
+            skipped: Default::default(),
+            counters,
+            validation: options.validation,
+            emu,
+            gpu_us,
+            applied: Mutex::new(Arc::new(paths.clone())),
+        })
     }
 
     impl VkState {
+        /// The emulator while the render thread runs the frames.
+        fn piped(&self) -> Option<&Arc<render_vk::emu::Emu>> {
+            self.emu.as_ref().filter(|e| e.pipelined())
+        }
+
         fn lock(&self) -> MutexGuard<'_, Renderer> {
             self.renderer.as_ref().expect("the renderer lives until the state is dropped").lock().unwrap_or_else(|e| e.into_inner())
         }
 
         pub fn window(&self) -> &Window {
             &self.window
+        }
+
+        /// LIVE-GFX: sets the paths up for the options as the in-game screen has them now, between two frames: `gpu_culling`, the merged draws
+        /// (`gui_path`, `sky_path`), the three sinks (`gui_path`, `item_path`, `entity_path`), the native particle pass and the native terrain
+        /// (`particle_path`, `terrain_path`, made when they are first wanted). The game's parts that hold what these chose (the particle manager,
+        /// the world renderer, the sky) look at [`particles_native`], [`terrain_active`] and [`sky_native`] and follow.
+        pub fn apply_options(&self) {
+            let now = crate::gfx_options::current();
+            let was = {
+                let mut applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+                if Arc::ptr_eq(&applied, &now) {
+                    return;
+                }
+                std::mem::replace(&mut *applied, now.clone())
+            };
+            let native = |p: DrawPath| p == DrawPath::Native;
+            if now.gpu_culling != was.gpu_culling {
+                if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
+                        t.set_gpu_culling(now.gpu_culling);
+                    }
+                    if now.gpu_culling && !t.gpu_culling_active() {
+                        eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+                    }
+                }
+            }
+            if now.emu_thread != was.emu_thread {
+                // (between frames: nothing is begun, and turning it off runs what is queued first)
+                if let Some(emu) = &self.emu {
+                    if emu.set_thread(now.emu_thread) {
+                        crate::vk_entity_sink::set_threaded(emu.threaded());
+                    }
+                }
+            }
+            if let Some(emu) = render_vk::emu::active() {
+                if now.gui_path != was.gui_path || now.sky_path != was.sky_path {
+                    emu.set_merge(native(now.gui_path), native(now.sky_path));
+                }
+            }
+            if now.gui_path != was.gui_path {
+                crate::vk_gui_sink::set_enabled(native(now.gui_path));
+            }
+            if now.item_path != was.item_path {
+                crate::item_sink::set_native(native(now.item_path));
+            }
+            if now.entity_path != was.entity_path {
+                crate::entity_sink::set_native(native(now.entity_path));
+            }
+            if now.sky_path != was.sky_path {
+                crate::sky_render::set_native_clouds(native(now.sky_path));
+                SKY_NATIVE.store(native(now.sky_path), std::sync::atomic::Ordering::Relaxed);
+            }
+            if now.particle_path != was.particle_path {
+                self.set_particles(native(now.particle_path));
+            }
+            if now.terrain_path != was.terrain_path {
+                self.set_terrain(native(now.terrain_path), &now);
+            }
+        }
+
+        /// The native particle pass in use or not; made the first time it is wanted.
+        fn set_particles(&self, on: bool) {
+            if on {
+                let mut slot = PARTICLES.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    let r = self.lock();
+                    match ParticlePass::new(r.device(), r.color_format(), render_vk::frame::DEPTH_FORMAT, r.frames_in_flight()) {
+                        Ok(pass) => *slot = Some(Arc::new(Mutex::new(NativeShared::new(pass)))),
+                        Err(e) => {
+                            eprintln!("[client] the native particles cannot be made, the particles stay on the GL path: {e}");
+                            return;
+                        }
+                    }
+                }
+            }
+            PARTICLES_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// The native terrain in use or not; made the first time it is wanted, with the options' mip filter and `gpu_culling`. One that is not in use
+        /// stays as an idle world pass (it draws nothing).
+        fn set_terrain(&self, on: bool, now: &crate::gfx_options::GfxOptions) {
+            if on {
+                let mut slot = TERRAIN.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    let mip = now.mip;
+                    let filter = render_vk::terrain::TerrainFilter { mip_levels: u32::from(mip.levels), anisotropy: u32::from(mip.effective_anisotropy()) };
+                    let device = self.lock().device().clone();
+                    let terrain = match Terrain::with_filter(device, filter) {
+                        Ok(t) => Arc::new(t),
+                        Err(e) => {
+                            eprintln!("[client] the native terrain cannot be made, the terrain stays on the display lists: {e}");
+                            return;
+                        }
+                    };
+                    if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
+                        terrain.set_gpu_culling(now.gpu_culling);
+                    }
+                    match render_vk::emu::active() {
+                        Some(emu) => emu.set_world_pass(terrain.clone()),
+                        None => self.lock().set_world_pass(terrain.clone()),
+                    }
+                    *slot = Some(terrain);
+                }
+            }
+            TERRAIN_ON.store(on, std::sync::atomic::Ordering::Relaxed);
         }
 
         /// The window changed size (a screenshot run's target keeps its size).
@@ -288,7 +475,7 @@ mod real {
 
         /// Starts the frame; false when it cannot be drawn (minimised): the game's GL calls go to the stub either way.
         pub fn begin_frame(&self) -> bool {
-            if let Some(emu) = &self.pipelined {
+            if let Some(emu) = self.piped() {
                 // (the render thread begins it; whether it could is known a little later: the last frame's answer is given)
                 emu.queue_begin_frame();
                 Self::check(emu);
@@ -316,7 +503,7 @@ mod real {
 
         /// Clears the frame to the fog colour and presents it.
         pub fn end_frame(&self) {
-            if let Some(emu) = &self.pipelined {
+            if let Some(emu) = self.piped() {
                 if emu.frame_skipped() {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                 }
@@ -350,7 +537,7 @@ mod real {
     impl Drop for VkState {
         fn drop(&mut self) {
             // (the render thread's frames are presented first: it holds the renderer only while it runs one)
-            if let Some(emu) = self.pipelined.take() {
+            if let Some(emu) = self.emu.take().filter(|e| e.pipelined()) {
                 emu.finish();
             }
             let stats = self.lock().stats();
@@ -370,7 +557,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -396,6 +583,31 @@ mod none {
 
     /// No Vulkan in this build: no custom fog curve to update.
     pub fn apply_fog_curve(_points: &[(f32, f32)]) {}
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn terrain_active() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: no native particles.
+    pub fn particles_native() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: no native sky.
+    pub fn sky_native() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: no native terrain.
+    pub fn terrain_filter_key() -> (u8, u8) {
+        (0, 0)
+    }
+
+    /// No Vulkan in this build: no native terrain to filter.
+    pub fn set_terrain_filter(_mip: crate::mip_options::MipOptions) -> bool {
+        false
+    }
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_sink() -> Option<Box<dyn crate::terrain_sink::TerrainSink>> {
@@ -431,6 +643,9 @@ mod none {
         pub fn resize(&self, _width: u32, _height: u32) {
             match *self {}
         }
+        pub fn apply_options(&self) {
+            match *self {}
+        }
         pub fn set_present(&self, _vsync: bool, _uncapped: bool) {
             match *self {}
         }
@@ -451,7 +666,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, pop_current_normal, push_current_normal, resources_reloaded, terrain_f3_lines, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

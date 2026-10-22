@@ -206,14 +206,14 @@ impl SpriteAnim {
 
 /// `TextureAtlasSprite.activeFrame` / `frameTicks` of the animated sprites of an atlas, and their `tick()`.
 pub struct AtlasAnimator {
-    /// (sprite index, activeFrame, frameTicks)
-    sprites: Vec<(usize, usize, i32)>,
+    /// (sprite index, activeFrame, frameTicks, the strip frame in the atlas: 0 until a tick uploads another)
+    sprites: Vec<(usize, usize, i32, usize)>,
 }
 
 impl AtlasAnimator {
     pub fn new(atlas: &Atlas) -> Self {
         // `TextureAtlas.animatedSprites`: the stitched sprites with an animation, in the stitcher's order
-        let sprites = atlas.sprites.iter().enumerate().filter(|(_, s)| s.anim.is_some()).map(|(i, _)| (i, 0, 0)).collect();
+        let sprites = atlas.sprites.iter().enumerate().filter(|(_, s)| s.anim.is_some()).map(|(i, _)| (i, 0, 0, 0)).collect();
         Self { sprites }
     }
 
@@ -240,6 +240,12 @@ impl AtlasAnimator {
         }
     }
 
+    /// The animated sprites that show another frame than the first one now: the (sprite index, strip frame) pairs. A game that uploads the atlas
+    /// again from its first frames (LIVE-GFX: the terrain's filter or sink changed) puts these back on top, and the animation goes on where it was.
+    pub fn shown(&self) -> Vec<(usize, usize)> {
+        self.sprites.iter().filter(|st| st.3 != 0).map(|st| (st.0, st.3)).collect()
+    }
+
     /// `TextureAtlasSprite.tick()` of every animated sprite, without the upload: the (sprite index, strip frame) pairs it uploads.
     pub fn advance(&mut self, atlas: &Atlas) -> Vec<(usize, usize)> {
         let mut changed = Vec::new();
@@ -253,6 +259,7 @@ impl AtlasAnimator {
                 st.2 = 0;
                 let var3 = a.index[st.1];
                 if var1 != var3 && var3 < s.frames.len() {
+                    st.3 = var3;
                     changed.push((st.0, var3));
                 }
             }
@@ -734,6 +741,26 @@ mod tests {
         Atlas { width: 4, height: 4, sprites, index, missing: 3 }
     }
 
+    /// LIVE-GFX: the frames the animation shows now (what an atlas uploaded again from its first frames gets back on top): the sprites that left frame 0.
+    #[test]
+    fn shown_lists_the_sprites_that_left_their_first_frame() {
+        let atlas = synthetic_atlas();
+        let mut an = AtlasAnimator::new(&atlas);
+        assert!(an.shown().is_empty());
+        // tick 1: fire flips to strip frame 0, which the first upload already had
+        an.advance(&atlas);
+        assert!(an.shown().is_empty());
+        // tick 2: water to frame 1, fire back to 1
+        an.advance(&atlas);
+        assert_eq!(an.shown(), vec![(0, 1), (2, 1)]);
+        // tick 3: fire to 0 again (the first frame), water stays
+        an.advance(&atlas);
+        assert_eq!(an.shown(), vec![(0, 1)]);
+        // tick 4: water to frame 2, fire to 1
+        an.advance(&atlas);
+        assert_eq!(an.shown(), vec![(0, 2), (2, 1)]);
+    }
+
     /// `animated_textures=off` (VK-D): no sprite ticks, so no frame is ever uploaded and every sprite keeps the frame 0 the atlas started with
     /// (and the counters stand still); switched on again, the animation starts from there, as a fresh one does.
     #[test]
@@ -744,7 +771,7 @@ mod tests {
         for _ in 0..300 {
             assert!(an.advance_enabled(false, &atlas).is_empty());
         }
-        assert!(an.sprites.iter().all(|&(_, active, ticks)| active == 0 && ticks == 0), "the counters did not move");
+        assert!(an.sprites.iter().all(|&(_, active, ticks, _)| active == 0 && ticks == 0), "the counters did not move");
         // on: the same changes as a fresh animator, tick by tick (fire: frame 0 of its list is strip frame 1, so it flips to 0 at once)
         let mut fresh = AtlasAnimator::new(&atlas);
         let mut seen = Vec::new();

@@ -444,6 +444,14 @@ impl WorldRenderer {
         self.reload(self.view_distance);
     }
 
+    /// LIVE-GFX (`terrain_path` changed while the game runs): the sections go to another sink. Every compiled section is dropped from the old one
+    /// and the atlas is fed to the new one from its first frames (the caller starts the animations over and compiles the sections again).
+    pub fn replace_sink(&mut self, sink: Box<dyn TerrainSink>, atlas: &Atlas) {
+        self.clear_world();
+        self.sink = sink;
+        self.reset_atlas_first_frames(atlas);
+    }
+
     /// The atlas at another animation tick (a scene pins the animated sprites' frames).
     pub fn set_atlas(&mut self, atlas: &Atlas, anim: i32) {
         if anim == self.atlas_anim {

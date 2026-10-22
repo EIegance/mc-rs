@@ -137,8 +137,10 @@ pub struct Part {
     pub boxes: Vec<CuboidBox>,
     pub children: Vec<Part>,
     /// `ModelPart.compile(scale)`: the display lists of the boxes, by the bits of the scale they were compiled with
-    /// (a clone shares them: the lists are never deleted, and `add_box` forgets them).
-    lists: std::cell::RefCell<Vec<(u32, u32)>>,
+    /// (a clone shares them: the lists are never deleted, and `add_box` forgets them). Each entry is (scale bits, the sink that compiled it:
+    /// `entity_sink::kind`, the handle), so that `entity_path` can change while the game runs: both kinds of handle stay valid, and the one of
+    /// the sink in use is compiled at its first use.
+    lists: std::cell::RefCell<Vec<(u32, u32, u32)>>,
 }
 
 impl Part {
@@ -194,7 +196,8 @@ impl Part {
             return;
         }
         let bits = scale.to_bits();
-        let found = self.lists.borrow().iter().find(|e| e.0 == bits).map(|e| e.1);
+        let kind = crate::entity_sink::kind();
+        let found = self.lists.borrow().iter().find(|e| e.0 == bits && e.1 == kind).map(|e| e.2);
         let id = match found {
             Some(id) => id,
             None => {
@@ -205,6 +208,7 @@ impl Part {
                 // (the key is built in a kept buffer and looked up as a slice; only a part seen for the first time keeps a copy)
                 let mut key = KEY_BUF.with(|k| std::mem::take(&mut *k.borrow_mut()));
                 self.geometry_key_into(bits, &mut key);
+                key.push(kind);
                 let shared = SHARED_LISTS.with(|m| m.borrow().get(key.as_slice()).copied());
                 let id = match shared {
                     Some(id) => {
@@ -221,7 +225,7 @@ impl Part {
                     }
                 };
                 KEY_BUF.with(|k| *k.borrow_mut() = key);
-                self.lists.borrow_mut().push((bits, id));
+                self.lists.borrow_mut().push((bits, kind, id));
                 id
             }
         };

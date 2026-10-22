@@ -50,10 +50,14 @@ fn queued(op: RegionOp) -> bool {
 static EMU: OnceLock<Arc<Emu>> = OnceLock::new();
 
 /// The emulator when it is threaded (`emu_thread`), for the code that hands it work to finish in the stream's order (the flight recorder's GL
-/// state of an entity draw). Asked once: the emulator is made before the first frame.
+/// state of an entity draw).
 pub fn threaded_emu() -> Option<Arc<Emu>> {
-    static T: OnceLock<Option<Arc<Emu>>> = OnceLock::new();
-    T.get_or_init(|| render_vk::emu::active().filter(|e| e.threaded())).clone()
+    EMU.get().filter(|e| e.threaded()).cloned()
+}
+
+/// The emulator's worker started or ended (`emu_thread` changed while the game runs, between frames): the regions are queued or not.
+pub fn set_threaded(on: bool) {
+    THREADED.store(on, Ordering::Relaxed);
 }
 
 /// Runs `f` on this thread's stack.
@@ -67,6 +71,10 @@ fn with<R>(f: impl FnOnce(&mut PartMatrices) -> R) -> R {
 /// Opens a matrix region (true: the caller must call [`region_end`]); false when the model code's matrix calls stay GL calls.
 #[inline]
 pub fn region_begin() -> bool {
+    // (`entity_path=emulated`, or switched to it while the game runs: the model code's matrix calls stay GL calls)
+    if !crate::entity_sink::native() {
+        return false;
+    }
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
         DEPTH.fetch_add(1, Ordering::Relaxed);

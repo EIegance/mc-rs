@@ -294,6 +294,14 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
+    /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
+    /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
+    live_gen: (u64, u64),
+    mip_applied: (u8, u8),
+    /// LIVE-GFX: which backend paths this game follows (`follow_backend_paths`): the world renders through the native terrain; the sky was
+    /// compiled for `sky_path=native`.
+    terrain_native: bool,
+    sky_native: bool,
     /// VK-RD: the radius, in chunks, a server (not the integrated one) is seen to send round the player (`update_served_radius`; the highest seen on this
     /// connection); the fog of a custom render distance on that server ends there (P8-5).
     served_radius: i32,
@@ -535,6 +543,10 @@ impl Game {
             last_eased_pitch: 0.0,
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
+            live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
+            mip_applied: crate::vk_backend::terrain_filter_key(),
+            terrain_native: crate::vk_backend::terrain_active(),
+            sky_native: crate::vk_backend::sky_native(),
             served_radius: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
             last_world_render: None,
@@ -957,13 +969,88 @@ impl Game {
     /// every section; a viewed one is compiled at once.
     fn reload_renderers(&mut self, ctx: &Ctx) {
         let o = &ctx.options;
-        if o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {
+        // LIVE-GFX: the options of the Rust graphics screen that change what the sections are meshed from (or what the atlas is)
+        let mut remesh = self.follow_backend_paths();
+        self.apply_mip_options();
+        let live = (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation());
+        if live != self.live_gen {
+            remesh = true;
+            let was = std::mem::replace(&mut self.live_gen, live);
+            if live.0 != was.0 {
+                // (the overlay is made again from the chunks that are there, or dropped; the sections are meshed again below)
+                let (has_sky, chunks) = match self.world.as_ref() {
+                    Some(w) => (w.has_sky_light, w.chunk_map()),
+                    None => (self.sky.dimension != -1 && self.sky.dimension != 1, &self.view_chunks),
+                };
+                crate::client_light::restart(chunks, has_sky);
+            }
+        }
+        if !remesh && o.fancy_graphics == self.fancy && o.ambient_occlusion == self.ao && o.advanced_opengl == self.advanced_opengl {
             return;
         }
         self.fancy = o.fancy_graphics;
         self.ao = o.ambient_occlusion;
         self.advanced_opengl = o.advanced_opengl;
         self.rebuild_chunks(ctx);
+    }
+
+    /// LIVE-GFX: the Vulkan backend (`VkState::apply_options`, at the start of the frame) switched `terrain_path` or `sky_path`. The world renderer
+    /// goes to the other terrain sink (the atlas fed to it again, animations starting over as at a start) and the sky's display lists are compiled
+    /// again (the merged draws of the lists are decided when they are compiled). True when the sections have to be compiled again.
+    fn follow_backend_paths(&mut self) -> bool {
+        let mut remesh = false;
+        let sky = crate::vk_backend::sky_native();
+        if sky != self.sky_native {
+            self.sky_native = sky;
+            self.sky_renderer = crate::sky_render::SkyRenderer::new();
+        }
+        let terrain = crate::vk_backend::terrain_active();
+        if terrain != self.terrain_native {
+            self.terrain_native = terrain;
+            let sink = crate::vk_backend::terrain_sink().unwrap_or_else(|| Box::<crate::terrain_sink::GlTerrainSink>::default());
+            self.renderer.replace_sink(sink, &self.atlas);
+            self.put_back_shown_frames();
+            self.mip_applied = crate::vk_backend::terrain_filter_key();
+            remesh = true;
+        }
+        remesh
+    }
+
+    /// LIVE-GFX: the atlas is uploaded again from its first frames (`replace_atlas`: the GL texture and the Vulkan terrain's image, with its mip chain
+    /// as the filter wants it) and the sprites the animation is showing another frame of get that frame back; the animation goes on where it was.
+    fn refeed_atlas(&mut self) {
+        self.renderer.replace_atlas(&self.atlas);
+        self.put_back_shown_frames();
+    }
+
+    /// The atlas holds the first frames (the world renderer just uploaded it): the frames the animator shows are uploaded over them, into the GL
+    /// texture and the terrain sink, as a tick that changed them would (`tick_block_atlas`; the context's copy for the GUI never lost them).
+    fn put_back_shown_frames(&mut self) {
+        let shown = self.atlas_anim.shown();
+        if shown.is_empty() {
+            return;
+        }
+        self.renderer.atlas_texture().bind();
+        for &(i, frame) in &shown {
+            let s = &self.atlas.sprites[i];
+            crate::atlas::upload_sub(&s.frames[frame], s.width, s.height, s.x, s.y);
+        }
+        self.renderer.atlas_sprites_changed(&self.atlas, &shown);
+    }
+
+    /// LIVE-GFX: `mipmap_levels` / `anisotropic` changed. The Vulkan terrain makes its atlas sampler again and the atlas is uploaded again with
+    /// the chain (or without it), animations starting over as at a start (the sections keep their meshes: the chain is not in them).
+    fn apply_mip_options(&mut self) {
+        let mip = crate::gfx_options::current().mip;
+        let key = (mip.levels, mip.effective_anisotropy());
+        if key == self.mip_applied {
+            return;
+        }
+        let was = std::mem::replace(&mut self.mip_applied, key);
+        // (only another number of levels changes the atlas image; the anisotropy is the sampler's)
+        if crate::vk_backend::set_terrain_filter(mip) && was.0 != key.0 {
+            self.refeed_atlas();
+        }
     }
 
     /// `Minecraft.reloadResources` for the open world: the blocks atlas and the colour maps are the new packs' (`TextureManager`

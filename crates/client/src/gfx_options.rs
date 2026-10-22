@@ -348,16 +348,17 @@ pub fn path_from(args: &[String], env: Option<&str>) -> Option<std::path::PathBu
 /// The live values of the boolean keys take the options' (and the renderer that runs is told).
 fn seed_live(o: &GfxOptions) {
     apply_live(o);
-    LIVE[2].store(o.client_relight, Ordering::Relaxed);
-    LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     RD_VULKAN.store(o.renderer == "vulkan", Ordering::Relaxed);
 }
 
-/// The live values that can change while the client runs take the options' (the in-game screens, [`edit`]). `client_relight` is read at its
-/// start only: the overlay it needs is built while the chunks arrive; so is `slab_shading_fix` (the chunks are meshed with it).
+/// The live values that can change while the client runs take the options' (the in-game screens, [`edit`]). `client_relight` and
+/// `slab_shading_fix` too (LIVE-GFX): the game looks at [`relight_generation`] / [`slab_generation`] and meshes every section again (and builds or
+/// drops the relight overlay), see `Game::reload_renderers`.
 fn apply_live(o: &GfxOptions) {
     LIVE[0].store(o.particle_culling, Ordering::Relaxed);
     LIVE[1].store(o.rod_fix, Ordering::Relaxed);
+    LIVE[2].store(o.client_relight, Ordering::Relaxed);
+    LIVE[3].store(o.slab_shading_fix, Ordering::Relaxed);
     seed_details(&o.details);
     RD_LIVE.store(o.render_distance.unwrap_or(0), Ordering::Relaxed);
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
@@ -1099,6 +1100,12 @@ struct Global {
 
 impl Global {
     fn set_current(&mut self, eff: GfxOptions) {
+        if eff.client_relight != self.current.client_relight {
+            RELIGHT_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+        if eff.slab_shading_fix != self.current.slab_shading_fix {
+            SLAB_GEN.fetch_add(1, Ordering::Relaxed);
+        }
         if eff.fog.curve != self.current.fog.curve {
             crate::vk_backend::apply_fog_curve(eff.fog.curve.points());
         }
@@ -1111,6 +1118,21 @@ impl Global {
 }
 
 static GLOBAL: OnceLock<Mutex<Global>> = OnceLock::new();
+/// Count the changes of `client_relight` and `slab_shading_fix` (LIVE-GFX): the game builds again what depends on them when its copy of the number
+/// is old.
+static RELIGHT_GEN: AtomicU64 = AtomicU64::new(0);
+static SLAB_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// How many times `client_relight` changed since the start.
+pub fn relight_generation() -> u64 {
+    RELIGHT_GEN.load(Ordering::Relaxed)
+}
+
+/// How many times `slab_shading_fix` changed since the start.
+pub fn slab_generation() -> u64 {
+    SLAB_GEN.load(Ordering::Relaxed)
+}
+
 /// Counts the changes of the options (a consumer that copied some of them looks again when it moved).
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -1186,20 +1208,6 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     };
     note(start.renderer != now.renderer, "renderer");
     note(start.vk_tier != now.vk_tier, "vk_tier");
-    note(start.terrain_path != now.terrain_path, "terrain_path");
-    note(start.particle_path != now.particle_path, "particle_path");
-    note(start.entity_path != now.entity_path, "entity_path");
-    note(start.gui_path != now.gui_path, "gui_path");
-    note(start.sky_path != now.sky_path, "sky_path");
-    note(start.item_path != now.item_path, "item_path");
-    note(start.gpu_culling != now.gpu_culling, "gpu_culling");
-    note(start.emu_thread != now.emu_thread, "emu_thread");
-    note(start.client_relight != now.client_relight, "client_relight");
-    note(start.slab_shading_fix != now.slab_shading_fix, "slab_shading_fix");
-    note(start.frame_limiter != now.frame_limiter, "frame_limiter");
-    note(start.limiter_point != now.limiter_point, "limiter_point");
-    note(start.mip.levels != now.mip.levels, "mipmap_levels");
-    note(start.mip.anisotropic != now.mip.anisotropic, "anisotropic");
     v
 }
 
@@ -1838,10 +1846,10 @@ mod entity_path_tests {
         // it does not touch the other paths
         let (o, _) = options("item_path=emulated", &[]);
         assert_eq!((o.entity_path, o.gui_path, o.sky_path), (DrawPath::Native, DrawPath::Native, DrawPath::Native));
-        // it is written to the file and a change of it asks for a restart
+        // it is written to the file and a change of it applies at once (LIVE-GFX)
         let on = GfxOptions { item_path: DrawPath::Emulated, ..GfxOptions::default() };
         assert!(entries(&on).contains(&("item_path".to_string(), "emulated".to_string())));
-        assert!(restart_keys(&GfxOptions::default(), &on).contains(&"item_path"));
+        assert!(restart_keys(&GfxOptions::default(), &on).is_empty());
     }
 }
 

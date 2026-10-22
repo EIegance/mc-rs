@@ -189,10 +189,6 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     let mut now = start.clone();
     now.renderer = "vulkan".into();
     now.vk_tier = VkTier::Modern;
-    now.terrain_path = DrawPath::Emulated;
-    now.particle_path = DrawPath::Emulated;
-    now.entity_path = DrawPath::Emulated;
-    now.gpu_culling = !start.gpu_culling;
     now.client_relight = true;
     now.slab_shading_fix = true;
     now.frame_limiter = LimiterKind::Vanilla;
@@ -201,11 +197,25 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     now.mip.anisotropic = 16;
     assert_eq!(
         restart_keys(&start, &now),
-        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "slab_shading_fix", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic"]
+        ["renderer", "vk_tier"]
     );
     // what applies at once asks for nothing
     let mut live = start.clone();
     live.particle_culling = false;
+    live.terrain_path = DrawPath::Emulated;
+    live.particle_path = DrawPath::Emulated;
+    live.entity_path = DrawPath::Emulated;
+    live.gui_path = DrawPath::Emulated;
+    live.sky_path = DrawPath::Emulated;
+    live.item_path = DrawPath::Emulated;
+    live.gpu_culling = !start.gpu_culling;
+    live.emu_thread = !start.emu_thread;
+    live.client_relight = true;
+    live.slab_shading_fix = true;
+    live.frame_limiter = LimiterKind::Vanilla;
+    live.limiter_point = LimiterPoint::BeforeInput;
+    live.mip.levels = 2;
+    live.mip.anisotropic = 16;
     live.rod_fix = true;
     live.fps_limit = Some(FpsLimit::Fps(60));
     live.render_distance = Some(20);
@@ -214,6 +224,30 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.particles.amounts[0] = 10;
     live.fog.mode = crate::fog_options::FogMode::Curve;
     assert!(restart_keys(&start, &live).is_empty());
+}
+
+#[test]
+fn switching_relight_or_slab_moves_the_generations_the_game_follows() {
+    // (the options are process-wide; the test binary runs each test in its own process under testpar, and no other test here edits them)
+    let (r, s) = (relight_generation(), slab_generation());
+    edit_many(&[("slab_shading_fix", Some("on"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r, s + 1));
+    assert!(slab_shading_fix() && !client_relight());
+    // the same value again changes nothing
+    edit_many(&[("slab_shading_fix", Some("on"))]);
+    assert_eq!(slab_generation(), s + 1);
+    edit_many(&[("client_relight", Some("on")), ("slab_shading_fix", Some("off"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
+    assert!(client_relight() && !slab_shading_fix());
+    // an edit of something else moves neither
+    edit_many(&[("rod_fix", Some("off"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
+    // neither of them, nor the mip options, nor the limiter, asks for a restart
+    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on"))]);
+    assert!(pending_restart().is_empty(), "{:?}", pending_restart());
+    assert_eq!(current().mip.levels, 3);
+    edit_many(&[("vk_tier", Some("modern"))]);
+    assert_eq!(pending_restart(), ["vk_tier"]);
 }
 
 #[test]
