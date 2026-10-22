@@ -254,6 +254,11 @@ fn a_bucket_that_does_not_fit_leaves_no_item_in_the_clients_world() {
     let mut w = client();
     let mut p = body(&mut w);
     p.base.set_position(8.5, 65.5, 8.5);
+    p.living.last_pitch = 90.0;
+    p.living.pitch = 90.0;
+    p.living.last_x = p.base.x;
+    p.living.last_y = p.base.y;
+    p.living.last_z = p.base.z;
     set(&mut w, 8, 64, 8, 9, 0);
     for slot in p.inventory.items.iter_mut() {
         *slot = Some(mc_core::item::ItemStack::new(STONE, 64, 0));
