@@ -4,7 +4,7 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 157 game-path sites, 10 open, 147 D (kept).
+Counts: 158 game-path sites, 11 open, 147 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
@@ -26,6 +26,7 @@ Counts: 157 game-path sites, 10 open, 147 D (kept).
 | server/handler | 0 | 2 | 2 |
 | core/item_attrs | 0 | 1 | 1 |
 | core/java_math | 1 | 0 | 1 |
+| core/packets | 1 | 0 | 1 |
 | core/stronghold | 1 | 0 | 1 |
 | server/host | 1 | 0 | 1 |
 | server/integrated | 0 | 1 | 1 |
@@ -33,7 +34,7 @@ Counts: 157 game-path sites, 10 open, 147 D (kept).
 | server/netio | 0 | 1 | 1 |
 | server/tracker | 0 | 1 | 1 |
 
-## Open (10)
+## Open (11)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
@@ -45,6 +46,7 @@ Counts: 157 game-path sites, 10 open, 147 D (kept).
 | `crates/mc-core/src/world/entities.rs:1089` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_ex |
 | `crates/mc-core/src/world/mob_spawner.rs:227` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
+| `crates/mc-net/src/packets.rs:281` | guard | S1 | a synced id outside 0..31 is not ported | put |
 | `crates/mc-server/src/host.rs:103` | diag | M | {}: level.dat has version {} (the Anvil format is 19133). The original converts such a world when it loads it; that is not ported. | open_impl |
 | `crates/mc-server/src/lib.rs:1150` | guard | S1 | a respawn of a removed player is not ported | handle_on_departed |
 
