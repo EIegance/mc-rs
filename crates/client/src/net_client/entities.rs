@@ -108,6 +108,8 @@ pub struct RemoteEntity {
     creeper_state: i32,
     /// `RemoteClientPlayerEntity.usingItem`: the item in use has been taken from the synced flag.
     using_item: bool,
+    /// `PlayerEntity.itemUseTimer` of that item: counts down while it is in use, below 0 too (the body's `item_use_timer` stops at 0).
+    use_count: i32,
     /// Where the entity stands in `World.entities` (`ClientWorld.forceEntity` appends it when its spawn packet comes): the order
     /// `WorldRenderer.renderEntities` draws in. A respawned id (the old one removed) goes to the end.
     pub seq: u64,
@@ -687,6 +689,7 @@ impl Entities {
                 swing_ticks: 0,
                 creeper_state: -1,
                 using_item: false,
+                use_count: 0,
                 seq,
             },
         );
@@ -1666,17 +1669,25 @@ impl Entities {
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
             if let Entity::Player(p) = &mut *e {
-                // PlayerEntity.tick: the use timer of an item in use counts down (`itemInUseCount`)
-                if p.item_use_timer > 0 {
-                    p.item_use_timer -= 1;
+                // PlayerEntity.tick: the item in use - food shows its bits in the last 25 ticks, every fourth - and the use timer counts down
+                if r.using_item {
+                    if r.use_count <= 25 && r.use_count % 4 == 0 {
+                        if let Some(held) = r.equipment[0].as_ref() {
+                            world.client_remote_player_consume(p, held.id, particles);
+                        }
+                    }
+                    r.use_count -= 1;
+                    p.item_use_timer = r.use_count.max(0);
                 }
                 // RemoteClientPlayerEntity.tick: the synced flag 4 (`isUsingItem`) starts and ends the use of the item in hand
                 let flag = r.data.get(&0).is_some_and(|v| matches!(v, SyncedValue::Byte(b) if *b as i32 & 16 != 0));
                 if !r.using_item && flag && r.equipment[0].is_some() {
-                    p.item_use_timer = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    r.use_count = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    p.item_use_timer = r.use_count;
                     r.using_item = true;
                 } else if r.using_item && !flag {
                     p.item_use_timer = 0;
+                    r.use_count = 0;
                     r.using_item = false;
                 }
             }

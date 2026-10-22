@@ -70,6 +70,48 @@ fn a_sleeping_player_stays_in_bed_when_a_data_packet_comes() {
     assert_eq!((p.base.x, p.base.y, p.base.z), at, "at the pillow");
 }
 
+/// `RemoteClientPlayerEntity.tick` starts the use of the held item by the synced flag 4 and `PlayerEntity.tick` then throws the bits of
+/// food every fourth tick of the last 25 (`onConsumeItem(stack, 5)`: `iconcrack_<id>` at the mouth, `y + 1.82` of a remote body); a bow
+/// or a drink throws none; the server's sound is the only sound.
+#[test]
+fn another_player_eating_throws_bits_while_the_flag_is_set() {
+    let mut w = world();
+    let mut e = Entities::new();
+    // bread (297) and a potion (373) held, a bow (261)
+    for (id, held) in [(9, 297), (10, 373), (11, 261)] {
+        e.add_player(id, "Eater", (8 * 32, 64 * 32, 8 * 32), 0, 0, held, &None);
+    }
+    for id in [9, 10, 11] {
+        e.data(id, &byte(0, 16));
+    }
+    let mut bits = |e: &mut Entities, w: &mut World| e.tick(w).into_iter().filter(|p| p.name.starts_with("iconcrack")).collect::<Vec<_>>();
+    // the tick that sees the flag starts the use (timer 32); the bites come when the timer reads 24, 20, ... 0
+    assert!(bits(&mut e, &mut w).is_empty());
+    let mut per_tick = Vec::new();
+    for _ in 0..40 {
+        per_tick.push(bits(&mut e, &mut w));
+    }
+    let counts: Vec<usize> = per_tick.iter().map(Vec::len).collect();
+    assert_eq!(counts.iter().sum::<usize>(), 8 * 5, "eight bites of five, the bread's only: {counts:?}");
+    assert!(counts.iter().enumerate().all(|(t, n)| *n == if [8, 12, 16, 20, 24, 28, 32, 36].contains(&t) { 5 } else { 0 }), "{counts:?}");
+    for p in per_tick.iter().flatten() {
+        assert_eq!(p.name, "iconcrack_297");
+        let b = player(&e, 9).base.clone();
+        // facing +z: 0.6 ahead, the eyes 1.82 over the feet and 0.3 to 0.9 under them
+        assert!((p.pos.2 - b.z - 0.6).abs() < 0.2 && p.pos.1 >= b.y + 1.82 - 0.9 - 1e-9 && p.pos.1 <= b.y + 1.82 - 0.3 + 1e-9, "{:?}", p.pos);
+    }
+    // the flag going ends the use and the bites
+    for id in [9, 10, 11] {
+        e.data(id, &byte(0, 0));
+    }
+    // (`PlayerEntity.tick` still has the item in use in that tick - the timer reads -8, a bite - and `RemoteClientPlayerEntity.tick` lets go)
+    assert_eq!(bits(&mut e, &mut w).len(), 5);
+    assert_eq!(player(&e, 9).item_use_timer, 0);
+    for _ in 0..8 {
+        assert!(bits(&mut e, &mut w).is_empty());
+    }
+}
+
 /// `Entity.isOnFire` reads the synced flag 0 on a client for every entity: a boat or a minecart that burns (lava) shows its flames.
 #[test]
 fn a_boat_and_a_minecart_burn_by_the_synced_flag() {
