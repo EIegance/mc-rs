@@ -143,24 +143,63 @@ impl ParticleSink for VkParticleSink {
 
 /// The pass and what it holds, shared by the sinks of successive managers (a world closes and another opens; the pass lives as long as the
 /// renderer).
+///
+/// EMU-RT2: the pass is recorded, and its textures are changed, at their place in the GL emulator's command stream (`Emu::in_stream`): with
+/// `emu_thread` on the worker, after the GL calls made before and before those made after. What the game thread decides (which textures it
+/// has handed over) is `sent`; what the pass has (the blocks atlas it samples) is `pass`'s.
 pub struct NativeShared {
+    pub pass: Mutex<PassSide>,
+    /// What each slot's texture was handed over from (a key); None: not yet. The game thread's: a changed key makes it again.
+    sent: Mutex<[Option<u64>; TextureSlot::COUNT]>,
+    /// Emptied batches back from the stream, for the next pass.
+    spare: Mutex<Vec<Batch>>,
+}
+
+/// What the stream's commands touch: the pass, the key of the blocks texture it samples (the terrain's atlas or a copy), the failures
+/// reported.
+pub struct PassSide {
     pub pass: ParticlePass,
-    /// What each slot's texture was made from; None: no texture yet. A changed key makes it again.
-    uploaded: [Option<u64>; TextureSlot::COUNT],
+    blocks: Option<u64>,
+    reported: [bool; TextureSlot::COUNT],
+    failed: bool,
 }
 
 impl NativeShared {
     pub fn new(pass: ParticlePass) -> NativeShared {
-        NativeShared { pass, uploaded: [None; TextureSlot::COUNT] }
+        NativeShared {
+            pass: Mutex::new(PassSide { pass, blocks: None, reported: [false; TextureSlot::COUNT], failed: false }),
+            sent: Mutex::new([None; TextureSlot::COUNT]),
+            spare: Mutex::new(Vec::new()),
+        }
     }
 
-    /// The resources were reloaded (a pack was switched): every texture is made again at its next use.
-    pub fn forget_textures(&mut self) {
-        self.uploaded = [None; TextureSlot::COUNT];
+    fn sent(&self) -> std::sync::MutexGuard<'_, [Option<u64>; TextureSlot::COUNT]> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-pub type SharedNative = Arc<Mutex<NativeShared>>;
+/// The pass' side under its lock.
+fn side(shared: &NativeShared) -> std::sync::MutexGuard<'_, PassSide> {
+    shared.pass.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The resources were reloaded (a pack was switched): every texture is made again at its next use.
+pub fn forget_textures(shared: &SharedNative) {
+    *shared.sent() = [None; TextureSlot::COUNT];
+    let s = Arc::clone(shared);
+    in_stream(move || side(&s).blocks = None);
+}
+
+pub type SharedNative = Arc<NativeShared>;
+
+/// Runs `f` at this point of the GL command stream: queued for the emulator's worker with `emu_thread`, else now; now when there is no
+/// emulator.
+fn in_stream(f: impl FnOnce() + Send + 'static) {
+    match render_vk::emu::active() {
+        Some(emu) => emu.in_stream(move |_| f()),
+        None => f(),
+    }
+}
 
 /// The particle pass' fog from the game's.
 pub fn fog_of(f: &FogState) -> Fog {
@@ -185,16 +224,30 @@ pub fn current_light_of(c: [f32; 4]) -> u32 {
     ((c[1] as i32 as u32 & 0xFFFF) << 16) | (c[0] as i32 as u32 & 0xFFFF)
 }
 
-/// Reads unit 1's current texture coordinate through the GL calls (the emulator holds them as the driver would).
-fn current_light() -> u32 {
-    let mut c = [0f32; 4];
-    // SAFETY: `c` holds the four floats `GL_CURRENT_TEXTURE_COORDS` writes
-    unsafe {
-        gl::ClientActiveTexture(gl::TEXTURE1);
-        gl::GetFloatv(gl::CURRENT_TEXTURE_COORDS, c.as_mut_ptr());
-        gl::ClientActiveTexture(gl::TEXTURE0);
+/// Uploads `rgba` as `slot`'s texture in the stream ([`upload_now`]).
+fn upload_in_stream(shared: &SharedNative, slot: TextureSlot, width: u32, height: u32, rgba: Vec<u8>, blocks_key: Option<u64>) {
+    let s = Arc::clone(shared);
+    in_stream(move || upload_now(&s, slot, width, height, &rgba, blocks_key));
+}
+
+/// Uploads `rgba` as `slot`'s texture now (a command of the stream; it must not queue another); a failure is reported once and hands the
+/// slot back (the game thread tries again at its next use).
+fn upload_now(s: &NativeShared, slot: TextureSlot, width: u32, height: u32, rgba: &[u8], blocks_key: Option<u64>) {
+    let mut p = side(s);
+    match p.pass.upload_texture(slot, width, height, rgba, false) {
+        Ok(()) => {
+            if let Some(k) = blocks_key {
+                p.blocks = Some(k);
+            }
+        }
+        Err(e) => {
+            if !std::mem::replace(&mut p.reported[slot.index()], true) {
+                eprintln!("[client] particle texture {slot:?} ({e}): not available, its particles are not drawn");
+            }
+            drop(p);
+            s.sent()[slot.index()] = None;
+        }
     }
-    current_light_of(c)
 }
 
 /// The Vulkan sink of the frame integration (VK7b; `particle_path=native`).
@@ -207,12 +260,11 @@ pub struct NativeParticleSink {
     view: Option<ViewState>,
     /// Texture paths already reported as missing.
     reported: Vec<String>,
-    failed: bool,
 }
 
 impl NativeParticleSink {
     pub fn new(shared: SharedNative, terrain: Option<Arc<Terrain>>) -> NativeParticleSink {
-        NativeParticleSink { shared, terrain, batch: Batch::default(), vectors: None, view: None, reported: Vec::new(), failed: false }
+        NativeParticleSink { shared, terrain, batch: Batch::default(), vectors: None, view: None, reported: Vec::new() }
     }
 
     fn push(&mut self, slot: TextureSlot, view: ViewVectors, inst: &ParticleInstance) {
@@ -229,47 +281,66 @@ impl NativeParticleSink {
 
     /// `slot`'s texture from the PNG at `path` (once).
     fn ensure_png(&mut self, ctx: &mut Ctx, slot: TextureSlot, path: &str) {
-        if self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[slot.index()].is_some() {
+        if self.shared.sent()[slot.index()].is_some() {
             return;
         }
         let Some(img) = ctx.res.get(path).ok().and_then(|b| render_gl::Image::decode_png(&b).ok()) else {
             self.report(path);
             return;
         };
-        self.upload(slot, img.width, img.height, &img.rgba, 0);
+        self.upload(slot, img.width, img.height, img.rgba, 0);
     }
 
-    fn upload(&mut self, slot: TextureSlot, width: u32, height: u32, rgba: &[u8], key: u64) {
-        let mut n = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        match n.pass.upload_texture(slot, width, height, rgba, false) {
-            Ok(()) => n.uploaded[slot.index()] = Some(key),
-            Err(e) => {
-                drop(n);
-                self.report(&format!("{slot:?} ({e})"));
-            }
-        }
+    fn upload(&mut self, slot: TextureSlot, width: u32, height: u32, rgba: Vec<u8>, key: u64) {
+        self.shared.sent()[slot.index()] = Some(key);
+        upload_in_stream(&self.shared, slot, width, height, rgba, (slot == TextureSlot::Blocks).then_some(key));
     }
 
-    /// The blocks atlas: the terrain's own image where there is one (it follows the animated sprites), else the first frames.
+    /// The blocks atlas: the terrain's own image where there is one (it follows the animated sprites), else the first frames. Whether the
+    /// terrain's atlas is ready is known in the stream (its upload is there too): a copy of the first frames goes along the first time.
     fn ensure_blocks(&mut self, atlas: &Atlas) {
-        if let Some((view, generation)) = self.terrain.as_ref().and_then(|t| t.atlas_view()) {
-            let key = 1 << 32 | generation;
-            let mut n = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if n.uploaded[TextureSlot::Blocks.index()] != Some(key) {
-                match n.pass.set_external_texture(TextureSlot::Blocks, view, false) {
-                    Ok(()) => n.uploaded[TextureSlot::Blocks.index()] = Some(key),
-                    Err(e) => {
-                        drop(n);
-                        self.report(&format!("the blocks atlas ({e})"));
-                    }
-                }
+        let first = {
+            let mut sent = self.shared.sent();
+            let first = sent[TextureSlot::Blocks.index()].is_none();
+            sent[TextureSlot::Blocks.index()].get_or_insert(0);
+            first
+        };
+        let Some(terrain) = self.terrain.clone() else {
+            if first {
+                let img = atlas.first_frames_image();
+                upload_in_stream(&self.shared, TextureSlot::Blocks, img.width, img.height, img.rgba.clone(), Some(0));
             }
             return;
-        }
-        if self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[TextureSlot::Blocks.index()].is_none() {
+        };
+        let copy = first.then(|| {
             let img = atlas.first_frames_image();
-            self.upload(TextureSlot::Blocks, img.width, img.height, &img.rgba, 0);
-        }
+            (img.width, img.height, img.rgba.clone())
+        });
+        let s = Arc::clone(&self.shared);
+        in_stream(move || {
+            let mut p = side(&s);
+            if let Some((view, generation)) = terrain.atlas_view() {
+                let key = 1 << 32 | generation;
+                if p.blocks != Some(key) {
+                    match p.pass.set_external_texture(TextureSlot::Blocks, view, false) {
+                        Ok(()) => p.blocks = Some(key),
+                        Err(e) => {
+                            if !std::mem::replace(&mut p.reported[TextureSlot::Blocks.index()], true) {
+                                eprintln!("[client] particle texture the blocks atlas ({e}): not available, its particles are not drawn");
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            // (the terrain's atlas is not drawn yet: a copy of the first frames, once)
+            if p.blocks.is_none() {
+                if let Some((w, h, rgba)) = copy {
+                    drop(p);
+                    upload_now(&s, TextureSlot::Blocks, w, h, &rgba, Some(0));
+                }
+            }
+        });
     }
 }
 
@@ -296,10 +367,11 @@ impl ParticleSink for NativeParticleSink {
 
     fn draw_layer(&mut self, ctx: &mut Ctx, batch: &LayerBatch) {
         let slot = layer_slot(batch.layer);
-        if slot == TextureSlot::Items && self.shared.lock().unwrap_or_else(|e| e.into_inner()).uploaded[slot.index()].is_none() {
+        if slot == TextureSlot::Items && self.shared.sent()[slot.index()].is_none() {
             // (built by `bind_atlas_sprite` just before)
             if let Some(img) = ctx.atlases[1].as_ref().map(|(a, _)| a.first_frames_image()) {
-                self.upload(slot, img.width, img.height, &img.rgba, 0);
+                let (w, h, rgba) = (img.width, img.height, img.rgba.clone());
+                self.upload(slot, w, h, rgba, 0);
             }
         }
         for inst in batch.instances {
@@ -329,23 +401,45 @@ impl ParticleSink for NativeParticleSink {
         if self.batch.is_empty() {
             return;
         }
-        let state = FrameState {
+        let mut state = FrameState {
             modelview: vs.model_view,
             projection: vs.proj,
             view: vectors,
             fog: fog_of(&vs.fog),
             lightmap: vs.lightmap,
-            current_light: current_light(),
+            current_light: 0,
         };
-        let (shared, batch) = (&self.shared, &self.batch);
-        let r = render_vk::emu::native_pass(|nf| shared.lock().unwrap_or_else(|e| e.into_inner()).pass.record(nf.cmd, nf.target.slot, nf.target.extent, &state, batch));
-        if let Some(Err(e)) = r {
-            if !self.failed {
-                eprintln!("[client] the particle pass failed: {e}");
-                self.failed = true;
-            }
+        // unit 1's current texture coordinate (the lightmap coordinate of a particle without its own): the GL calls of the read, the value
+        // read on the emulator's side where `glGetFloatv(GL_CURRENT_TEXTURE_COORDS)` would have read it (unit 1 is the client unit in between;
+        // the switch back to unit 0 changes no coordinate), so the stream holds no sync point (EMU-RT2)
+        unsafe {
+            gl::ClientActiveTexture(gl::TEXTURE1);
+            gl::ClientActiveTexture(gl::TEXTURE0);
         }
-        self.batch.clear();
+        let Some(emu) = render_vk::emu::active() else {
+            self.batch.clear();
+            return;
+        };
+        let spare = self.shared.spare.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default();
+        let mut batch = std::mem::replace(&mut self.batch, spare);
+        let s = Arc::clone(&self.shared);
+        // (no frame in progress, a minimised window: the pass is not drawn)
+        emu.in_stream(move |i| {
+            let t = i.st.texcoord[1];
+            state.current_light = current_light_of([t[0], t[1], 0.0, 1.0]);
+            let r = i.native_pass(|nf| side(&s).pass.record(nf.cmd, nf.target.slot, nf.target.extent, &state, &batch));
+            if let Some(Err(e)) = r {
+                let mut p = side(&s);
+                if !std::mem::replace(&mut p.failed, true) {
+                    eprintln!("[client] the particle pass failed: {e}");
+                }
+            }
+            batch.clear();
+            let mut spare = s.spare.lock().unwrap_or_else(|e| e.into_inner());
+            if spare.len() < 2 {
+                spare.push(batch);
+            }
+        });
     }
 }
 

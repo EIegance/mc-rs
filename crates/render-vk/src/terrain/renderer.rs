@@ -342,7 +342,22 @@ struct Inner {
     frames_in_flight: usize,
     started: Instant,
     stats: TerrainStats,
+    /// `stats` as the last frame ended (the F3 lines while the passes are recorded on the emulator's worker, EMU-RT2).
+    ended_stats: TerrainStats,
+    /// The handles of each client id ([`Terrain::upload_section_id`]); index 0 is never given out.
+    ids: Vec<[u32; LAYERS]>,
+    /// The handles of a pass of client ids, translated (kept between passes to spare the allocation).
+    id_scratch: Vec<u32>,
     warned: bool,
+}
+
+/// The client ids of a [`Terrain`] (EMU-RT2): handed out and taken back on the game thread when it uploads and removes a section, while the
+/// upload itself, which picks the table slot, may run later on the emulator's worker. An id comes back at once: the upload that gets it
+/// again runs after the removal that freed it (one command stream).
+#[derive(Default)]
+struct IdAlloc {
+    next: u32,
+    free: Vec<u32>,
 }
 
 /// The newest tag released when a frame begins with `submitted` frames behind it: the begin has waited for the fence of the frame that used
@@ -371,6 +386,7 @@ fn variant(layer: usize, depth_only: bool) -> u8 {
 /// A native terrain: share it between the sink (`upload_section`, `queue_pass`) and the renderer (`Renderer::set_world_pass`).
 pub struct Terrain {
     inner: Mutex<Inner>,
+    ids: Mutex<IdAlloc>,
 }
 
 /// The anisotropy a sampler is made with: the request (0 and 1 are off) limited to the device's `maxSamplerAnisotropy`.
@@ -435,7 +451,7 @@ impl Terrain {
     /// A terrain whose atlas is filtered as `filter` says (F5). The filter is fixed for the terrain's life (the sampler is part of the
     /// descriptor set layout).
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
-        Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?) })
+        Ok(Terrain { inner: Mutex::new(Inner::new(dev, filter)?), ids: Mutex::default() })
     }
 
     /// LIVE-GFX: another atlas filter. The levels the client is asked to build ([`Terrain::wanted_mip_levels`]) change at once; the sampler (it is part of
@@ -480,6 +496,49 @@ impl Terrain {
         self.lock().remove_section(key, handle);
     }
 
+    /// A client id for an upload ([`Terrain::upload_section_id`]); never 0. Given out by the thread that queues the uploads (EMU-RT2).
+    pub fn new_id(&self) -> u32 {
+        let mut a = self.ids.lock().unwrap_or_else(|e| e.into_inner());
+        a.free.pop().unwrap_or_else(|| {
+            a.next += 1;
+            a.next
+        })
+    }
+
+    /// Takes back a client id whose section was removed ([`Terrain::remove_section_id`] queued before any upload that gets it again).
+    pub fn free_id(&self, id: u32) {
+        if id != 0 {
+            self.ids.lock().unwrap_or_else(|e| e.into_inner()).free.push(id);
+        }
+    }
+
+    /// Whether a layer given to `upload_section` draws something (gets a handle).
+    pub fn layer_draws(layer: &Option<Arc<CompactLayer>>) -> bool {
+        layer.as_ref().is_some_and(|l| !l.is_empty())
+    }
+
+    /// [`Terrain::upload_section`] under a client id (EMU-RT2): the caller's handle of layer `l` is `id` where [`Terrain::layer_draws`] and 0
+    /// elsewhere, which it may use in [`Terrain::draw_pass_ids_in_frame`] and [`Terrain::remove_section_id`] before this runs (the upload is
+    /// queued with them). `id` 0: a section that draws nothing.
+    pub fn upload_section_id(&self, id: u32, key: SectionKey, lod: u8, layers: [Option<Arc<CompactLayer>>; LAYERS]) {
+        let mut g = self.lock();
+        let handles = g.upload_section(key, lod, layers);
+        if id != 0 {
+            let i = id as usize;
+            if g.ids.len() <= i {
+                g.ids.resize(i + 1, [0; LAYERS]);
+            }
+            g.ids[i] = handles;
+        }
+    }
+
+    /// [`Terrain::remove_section`] of the section uploaded under `id`.
+    pub fn remove_section_id(&self, key: SectionKey, id: u32) {
+        let mut g = self.lock();
+        let handle = g.ids.get_mut(id as usize).map_or([0; LAYERS], std::mem::take);
+        g.remove_section(key, handle);
+    }
+
     /// The blocks atlas, whole (RGBA, row 0 at the top): a new stitch.
     pub fn set_atlas(&self, width: u32, height: u32, rgba: Vec<u8>) {
         self.lock().set_atlas(width, height, rgba);
@@ -517,6 +576,20 @@ impl Terrain {
         }
     }
 
+    /// [`Terrain::draw_pass_in_frame`] of the sections named by client ids ([`Terrain::upload_section_id`]); an id with nothing in the pass'
+    /// layer draws nothing.
+    pub fn draw_pass_ids_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, ids: impl IntoIterator<Item = u32>) {
+        let mut g = self.lock();
+        let mut handles = std::mem::take(&mut g.id_scratch);
+        handles.clear();
+        handles.extend(ids.into_iter().map(|id| g.ids.get(id as usize).map_or(0, |h| h[params.layer])));
+        g.queue_pass(params, &handles);
+        g.id_scratch = handles;
+        if let Err(e) = g.record_pass_in_frame(nf) {
+            eprintln!("[render-vk] terrain: the pass could not be recorded: {e}");
+        }
+    }
+
     /// The atlas image's view and a number that changes when the image is replaced; None until the atlas has been uploaded (the view is in
     /// `SHADER_READ_ONLY_OPTIMAL` whenever a frame draws, see `record_transfers`). The particle pass samples the same pixels.
     pub fn atlas_view(&self) -> Option<(vk::ImageView, u64)> {
@@ -526,6 +599,12 @@ impl Terrain {
 
     pub fn stats(&self) -> TerrainStats {
         self.lock().stats()
+    }
+
+    /// The draw figures (`passes`, `draws`, `frame`) of the last frame that ended: what the F3 lines show while the passes are recorded on the
+    /// emulator's worker, which may be in the middle of a frame when the game reads them (EMU-RT2).
+    pub fn ended_frame_stats(&self) -> TerrainStats {
+        self.lock().ended_stats
     }
 
     /// How the draw lists are made (VK10).
@@ -690,6 +769,9 @@ impl Inner {
             frames_in_flight: 1,
             started: Instant::now(),
             stats: TerrainStats::default(),
+            ended_stats: TerrainStats::default(),
+            ids: vec![[0; LAYERS]],
+            id_scratch: Vec::new(),
             warned: false,
             dev,
         };
@@ -1079,6 +1161,7 @@ impl Inner {
             eprintln!("[terrain-log] frame {} passes {} {:?}", self.submitted, self.stats.passes, self.stats.frame);
         }
         self.stats.total_draws += u64::from(self.stats.draws);
+        self.ended_stats = self.stats;
         self.last_plans = self.passes.drain(..).map(|p| p.plan).collect();
         self.drawn = 0;
         self.transferred = false;

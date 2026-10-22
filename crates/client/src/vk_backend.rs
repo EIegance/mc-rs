@@ -94,9 +94,17 @@ mod real {
             return Vec::new();
         }
         match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            // (with `emu_thread` the worker records the passes, maybe in the middle of a frame now: the last frame it ended, EMU-RT2)
+            Some(t) if render_vk::emu::active_threaded() => t.ended_frame_stats().f3_lines().to_vec(),
             Some(t) => t.stats().f3_lines().to_vec(),
             None => Vec::new(),
         }
+    }
+
+    /// The camera's matrices taken on the emulator's side for the native terrain's next passes (`Emu::snapshot_camera`, EMU-RT2); false
+    /// without an emulator (the caller reads them with `glGetFloatv`).
+    pub fn snapshot_camera() -> bool {
+        render_vk::emu::snapshot_camera()
     }
 
     /// Whether the world draws through the native terrain now (the Vulkan renderer with `terrain_path=native`).
@@ -171,7 +179,7 @@ mod real {
     /// `Ctx::reload_resources` ran: the particle textures of the packs are loaded again at their next use.
     pub fn resources_reloaded() {
         if let Some(p) = PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            p.lock().unwrap_or_else(|e| e.into_inner()).forget_textures();
+            crate::particles::vk_sink::forget_textures(&p);
         }
     }
 
@@ -281,7 +289,7 @@ mod real {
         if paths.particle_path == DrawPath::Native {
             let pass = ParticlePass::new(renderer.device(), renderer.color_format(), render_vk::frame::DEPTH_FORMAT, renderer.frames_in_flight())
                 .map_err(|e| format!("the native particles: {e}"))?;
-            *PARTICLES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Mutex::new(NativeShared::new(pass))));
+            *PARTICLES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(NativeShared::new(pass)));
             PARTICLES_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // `gui_path` / `sky_path` (N2 / N5): the merged draws of the emulator made at `register` below (`MC_EMU_MERGE_*`, the bench tools'
@@ -421,7 +429,7 @@ mod real {
                 if slot.is_none() {
                     let r = self.lock();
                     match ParticlePass::new(r.device(), r.color_format(), render_vk::frame::DEPTH_FORMAT, r.frames_in_flight()) {
-                        Ok(pass) => *slot = Some(Arc::new(Mutex::new(NativeShared::new(pass)))),
+                        Ok(pass) => *slot = Some(Arc::new(NativeShared::new(pass))),
                         Err(e) => {
                             eprintln!("[client] the native particles cannot be made, the particles stay on the GL path: {e}");
                             return;
@@ -557,7 +565,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
+pub use real::{apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -586,6 +594,11 @@ mod none {
 
     /// No Vulkan in this build: no native terrain.
     pub fn terrain_active() -> bool {
+        false
+    }
+
+    /// No Vulkan in this build: no emulator to take the camera.
+    pub fn snapshot_camera() -> bool {
         false
     }
 
@@ -666,7 +679,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
+pub use none::{apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_sink, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;
