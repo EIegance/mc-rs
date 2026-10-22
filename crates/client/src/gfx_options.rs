@@ -1208,7 +1208,6 @@ pub fn restart_keys(start: &GfxOptions, now: &GfxOptions) -> Vec<&'static str> {
     };
     note(start.renderer != now.renderer, "renderer");
     note(start.vk_tier != now.vk_tier, "vk_tier");
-    note(start.emu_thread != now.emu_thread, "emu_thread");
     v
 }
 

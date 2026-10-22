@@ -304,13 +304,15 @@ pub struct NativeFrame<'a> {
 
 /// The GL emulator: a `GlApi` (feature `gl-stub`) and the `FrameClient` of the renderer.
 pub struct Emu {
-    /// `Some` with `emu_thread`: the commands are queued and a worker runs them (`thread`).
-    thread: Option<thread::Threaded>,
+    /// Not null with `emu_thread`: the commands are queued and a worker runs them (`thread`). A box made with `Box::into_raw`; LIVE-GFX: the GL thread
+    /// ([`Emu::set_thread`]) starts and stops the worker between two frames, so it is a pointer. Nothing but the GL thread may call the emulator while
+    /// it changes (the client calls it from no other thread), which is what makes the dereference in [`Emu::thread`] sound.
+    thread: std::sync::atomic::AtomicPtr<thread::Threaded>,
     inner: Arc<Mutex<Inner>>,
     /// The profile is on (fixed when the emulator is made): a queued command carries its subsystem tag.
     profiling: bool,
     /// `Some` with `emu_thread`'s render thread (EMU-RT): the worker also begins, submits and presents the frames ([`Emu::queue_end_frame`]).
-    pipe: Option<Arc<Pipe>>,
+    pipe: Mutex<Option<Arc<Pipe>>>,
     /// `GL_UNPACK_ALIGNMENT` and `GL_UNPACK_ROW_LENGTH` as the GL thread's `glPixelStorei` calls left them (the worker's state at the same point
     /// of the stream): how many bytes a queued texture upload copies (EMU-RT).
     unpack: [std::sync::atomic::AtomicI32; 2],
@@ -430,6 +432,25 @@ impl EmuOptions {
     }
 }
 
+/// The queue and worker of a threaded emulator as the raw pointer of [`Emu`]'s `thread` field (null: not threaded).
+fn new_thread(on: bool, inner: &Arc<Mutex<Inner>>) -> *mut thread::Threaded {
+    if on {
+        Box::into_raw(Box::new(thread::Threaded::start(Arc::clone(inner))))
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+impl Drop for Emu {
+    fn drop(&mut self) {
+        let t = std::mem::replace(self.thread.get_mut(), std::ptr::null_mut());
+        if !t.is_null() {
+            // SAFETY: the box `new_thread` made, out of the field now
+            drop(unsafe { Box::from_raw(t) });
+        }
+    }
+}
+
 impl Emu {
     /// An emulator for `renderer`'s device, with the options of the environment. `Err` when its Vulkan objects cannot be made.
     pub fn new(renderer: &Arc<Mutex<Renderer>>) -> Result<Emu, VkError> {
@@ -460,7 +481,7 @@ impl Emu {
             eprintln!("[render-vk] merged draws: {}, merged list draws: {}", if options.merge_draws { "on" } else { "off" }, if options.merge_lists { "on" } else { "off" });
         }
         let inner = Arc::new(Mutex::new(inner));
-        let thread = options.thread.then(|| thread::Threaded::start(Arc::clone(&inner)));
+        let thread = new_thread(options.thread, &inner);
         let pipe = (options.thread && options.pipeline).then(Arc::default);
         if options.thread {
             eprintln!(
@@ -468,7 +489,7 @@ impl Emu {
                 if pipe.is_some() { ", which also submits and presents the frames" } else { "" }
             );
         }
-        Ok(Emu { thread, inner, profiling: options.profile_every.is_some(), pipe, unpack: unpack_default() })
+        Ok(Emu { thread: thread.into(), inner, profiling: options.profile_every.is_some(), pipe: Mutex::new(pipe), unpack: unpack_default() })
     }
 
     /// The profile report of the window so far (tests and debugging).
@@ -485,8 +506,8 @@ impl Emu {
     /// [`Emu::detached`], threaded or not (tests of the queue).
     pub fn detached_with(threaded: bool) -> Emu {
         let inner = Arc::new(Mutex::new(Inner::new(None, Weak::new(), Profile::new(None))));
-        let thread = threaded.then(|| thread::Threaded::start(Arc::clone(&inner)));
-        Emu { thread, inner, profiling: false, pipe: None, unpack: unpack_default() }
+        let thread = new_thread(threaded, &inner);
+        Emu { thread: thread.into(), inner, profiling: false, pipe: Mutex::new(None), unpack: unpack_default() }
     }
 
     /// LIVE-GFX: another `gui_path` (`draws`) / `sky_path` (`lists`) while the game runs. It takes its place in the command stream like any
@@ -513,18 +534,59 @@ impl Emu {
 
     /// Whether the commands are queued for a worker (`emu_thread`).
     pub fn threaded(&self) -> bool {
-        self.thread.is_some()
+        self.thread().is_some()
+    }
+
+    /// The queue and its worker, while there are any.
+    #[inline]
+    fn thread(&self) -> Option<&thread::Threaded> {
+        // SAFETY: the pointer is null or a live box ([`Emu::set_thread`] and `Drop` are the only places that free it, and they run on the GL thread
+        // while no other thread calls the emulator, see the field)
+        unsafe { self.thread.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+    }
+
+    /// The frame pipe of the render thread, while there is one.
+    fn pipe(&self) -> Option<Arc<Pipe>> {
+        self.pipe.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// LIVE-GFX: `emu_thread` switched while the game runs. Called by the GL thread between two frames (no frame begun and not ended). Turning it on
+    /// starts the worker (and the render thread of the frames, unless `MC_EMU_PIPELINE=0`); turning it off first lets the worker run everything
+    /// queued and present the frames ended so far, then ends it. The state of the emulator is the same either way (the worker runs the very same
+    /// command stream), so the picture does not change. `MC_EMU_THREAD` still wins. Returns whether the mode changed.
+    pub fn set_thread(&self, on: bool) -> bool {
+        use std::sync::atomic::Ordering;
+        let on = env_flag("MC_EMU_THREAD").unwrap_or(on);
+        if on == self.threaded() {
+            return false;
+        }
+        if on {
+            let pipeline = env_flag("MC_EMU_PIPELINE").unwrap_or(true);
+            *self.pipe.lock().unwrap_or_else(|e| e.into_inner()) = pipeline.then(Arc::default);
+            self.thread.store(new_thread(true, &self.inner), Ordering::Release);
+            eprintln!("[render-vk] emu_thread: the emulator's work runs on a worker thread{}", if pipeline { ", which also submits and presents the frames" } else { "" });
+        } else {
+            let t = self.thread.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !t.is_null() {
+                // SAFETY: the box `new_thread` made; the pointer is out of the field, so nobody else reaches it. Dropping it runs what is queued
+                // (the frames ended so far are presented) and ends the worker.
+                drop(unsafe { Box::from_raw(t) });
+            }
+            *self.pipe.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            eprintln!("[render-vk] emu_thread off: the emulator's work runs on the game's thread");
+        }
+        true
     }
 
     /// Whether the worker is a render thread (EMU-RT): the client queues the frame's begin and end ([`Emu::queue_begin_frame`],
     /// [`Emu::queue_end_frame`]) instead of calling the renderer's.
     pub fn pipelined(&self) -> bool {
-        self.pipe.is_some()
+        self.pipe().is_some()
     }
 
     /// Queues `f` for the worker (on the queue's thread), else runs it now under the lock after what was queued.
     fn push_or_run(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
-        if let Some(t) = self.thread.as_ref().filter(|t| t.is_owner()) {
+        if let Some(t) = self.thread().filter(|t| t.is_owner()) {
             t.push(f);
         } else {
             f(&mut self.lock());
@@ -535,7 +597,7 @@ impl Emu {
     /// acquires the image, begins the command buffers and gives the frame to the emulator, while the GL thread goes on. A no-op without the
     /// render thread.
     pub fn queue_begin_frame(&self) {
-        let Some(pipe) = self.pipe.clone() else { return };
+        let Some(pipe) = self.pipe() else { return };
         self.push_or_run(move |i| {
             let Some(r) = i.renderer.upgrade() else { return };
             let begun = r.lock().unwrap_or_else(|e| e.into_inner()).begin_frame_detached();
@@ -556,7 +618,7 @@ impl Emu {
     /// presented: the worker is at most one frame behind (the input of a frame is not read more than one frame ahead of its picture). A no-op
     /// without the render thread.
     pub fn queue_end_frame(&self) {
-        let (Some(t), Some(pipe)) = (self.thread.as_ref(), self.pipe.clone()) else { return };
+        let (Some(t), Some(pipe)) = (self.thread(), self.pipe()) else { return };
         use std::sync::atomic::Ordering;
         let n = pipe.ends_queued.fetch_add(1, Ordering::Relaxed) + 1;
         let p = Arc::clone(&pipe);
@@ -608,7 +670,7 @@ impl Emu {
     /// The bytes a `glTexSubImage2D` of these arguments reads from `pixels` when it can be queued with a copy of them (threaded, a format the
     /// emulator converts, a non-empty image): the length the emulator's upload computes from the same unpack state.
     pub(crate) fn queued_upload_len(&self, w: i32, h: i32, format: u32, ty: u32, pixels: *const std::ffi::c_void) -> Option<usize> {
-        if self.thread.is_none() || pixels.is_null() || w <= 0 || h <= 0 {
+        if self.thread().is_none() || pixels.is_null() || w <= 0 || h <= 0 {
             return None;
         }
         let bpp = texture::Source::of(format, ty)?.bytes_per_pixel();
@@ -619,31 +681,31 @@ impl Emu {
 
     /// The first Vulkan error of a frame the render thread began or ended (EMU-RT), once.
     pub fn take_frame_error(&self) -> Option<VkError> {
-        self.pipe.as_ref()?.error.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.pipe()?.error.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The last frame the render thread began could not be drawn (a minimised window).
     pub fn frame_skipped(&self) -> bool {
-        self.pipe.as_ref().is_some_and(|p| p.skipped.load(std::sync::atomic::Ordering::Relaxed))
+        self.pipe().is_some_and(|p| p.skipped.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Waits until the worker has run everything queued (the frames ended so far are presented): before the renderer goes away.
     #[track_caller]
     pub fn finish(&self) {
-        if let Some(t) = &self.thread {
+        if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
     }
 
     /// The worker's figures since the last call (`None` when not threaded): the frame log's `#emu_*` columns.
     pub fn take_thread_stats(&self) -> Option<thread::ThreadStats> {
-        self.thread.as_ref().map(thread::Threaded::take_stats)
+        self.thread().map(thread::Threaded::take_stats)
     }
 
     /// The state under the lock, after every queued command has run (a sync point when threaded).
     #[track_caller]
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        if let Some(t) = &self.thread {
+        if let Some(t) = self.thread() {
             t.drain(std::panic::Location::caller());
         }
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -679,7 +741,7 @@ impl Emu {
     /// [`Emu::run_pure`] of a command with no result: queued for the worker when threaded, run now otherwise.
     #[inline]
     pub fn post_pure(&self, tag: impl FnOnce() -> usize, f: impl FnOnce(&mut Inner) + Send + 'static) {
-        if let Some(t) = &self.thread {
+        if let Some(t) = self.thread() {
             // (on a thread that is not the queue's the command runs there, after what was handed over)
             if t.is_owner() {
                 // (the tag is only carried while the profile is on; `run_locked` without the profile is the call itself)
@@ -699,7 +761,7 @@ impl Emu {
     /// [`Emu::post_pure`] of a command that reads `payload` (copied into the queue when threaded; the epoch is the command's business).
     #[inline]
     pub fn post_with(&self, tag: impl FnOnce() -> usize, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
-        if let Some(t) = &self.thread {
+        if let Some(t) = self.thread() {
             if t.is_owner() {
                 if self.profiling {
                     let tag = tag();
@@ -785,7 +847,7 @@ impl FrameClient for Emu {
 
     fn shutdown(&self) {
         self.lock().shutdown_now();
-        if let Some(t) = &self.thread {
+        if let Some(t) = self.thread() {
             t.report();
         }
     }

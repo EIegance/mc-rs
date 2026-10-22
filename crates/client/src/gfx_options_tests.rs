@@ -189,7 +189,6 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     let mut now = start.clone();
     now.renderer = "vulkan".into();
     now.vk_tier = VkTier::Modern;
-    now.emu_thread = !start.emu_thread;
     now.client_relight = true;
     now.slab_shading_fix = true;
     now.frame_limiter = LimiterKind::Vanilla;
@@ -198,7 +197,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     now.mip.anisotropic = 16;
     assert_eq!(
         restart_keys(&start, &now),
-        ["renderer", "vk_tier", "emu_thread"]
+        ["renderer", "vk_tier"]
     );
     // what applies at once asks for nothing
     let mut live = start.clone();
@@ -210,6 +209,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.sky_path = DrawPath::Emulated;
     live.item_path = DrawPath::Emulated;
     live.gpu_culling = !start.gpu_culling;
+    live.emu_thread = !start.emu_thread;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;

@@ -72,18 +72,18 @@ mod real {
     static FOG_CURVE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// The native particle pass (`particle_path=native`).
     static PARTICLES: Mutex<Option<SharedNative>> = Mutex::new(None);
-    /// The emulator when its work runs on a worker (`emu_thread`): what [`push_current_normal`] queues on.
-    static THREADED: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
+    /// The emulator, whose work may run on a worker (`emu_thread`, which can change while the game runs): what [`push_current_normal`] queues on.
+    static NORMAL_EMU: std::sync::OnceLock<Arc<render_vk::emu::Emu>> = std::sync::OnceLock::new();
 
     /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
     /// one: true then, and the caller does not read the normal.
     pub fn push_current_normal() -> bool {
-        THREADED.get().map(|e| e.push_current_normal()).is_some()
+        NORMAL_EMU.get().filter(|e| e.threaded()).map(|e| e.push_current_normal()).is_some()
     }
 
     /// `glNormal3f` of what [`push_current_normal`] saved (only after it gave true).
     pub fn pop_current_normal() {
-        if let Some(e) = THREADED.get() {
+        if let Some(e) = NORMAL_EMU.get() {
             e.pop_current_normal();
         }
     }
@@ -194,8 +194,9 @@ mod real {
         skipped: std::sync::atomic::AtomicBool,
         counters: Arc<render_vk::instance::Counters>,
         validation: bool,
-        /// `emu_thread`'s render thread (EMU-RT): the emulator's worker begins, submits and presents the frames; the main thread queues them.
-        pipelined: Option<Arc<render_vk::emu::Emu>>,
+        /// The emulator. With `emu_thread`'s render thread (EMU-RT, [`render_vk::emu::Emu::pipelined`]; it can change while the game runs) the emulator's
+        /// worker begins, submits and presents the frames, and the main thread queues them.
+        emu: Option<Arc<render_vk::emu::Emu>>,
         /// The renderer's GPU time counter (`MC_GPU_TIMER`), read without its lock.
         gpu_us: Arc<std::sync::atomic::AtomicU64>,
         /// LIVE-GFX: the options the backend's paths are set up for ([`VkState::apply_options`] looks again when `gfx_options::current` is another).
@@ -323,9 +324,9 @@ mod real {
                 }
             }
         }
-        let pipelined = render_vk::emu::active().filter(|e| e.pipelined());
-        if let Some(e) = render_vk::emu::active().filter(|e| e.threaded()) {
-            let _ = THREADED.set(e);
+        let emu = render_vk::emu::active();
+        if let Some(e) = &emu {
+            let _ = NORMAL_EMU.set(e.clone());
         }
         Ok(VkState {
             window,
@@ -334,13 +335,18 @@ mod real {
             skipped: Default::default(),
             counters,
             validation: options.validation,
-            pipelined,
+            emu,
             gpu_us,
             applied: Mutex::new(Arc::new(paths.clone())),
         })
     }
 
     impl VkState {
+        /// The emulator while the render thread runs the frames.
+        fn piped(&self) -> Option<&Arc<render_vk::emu::Emu>> {
+            self.emu.as_ref().filter(|e| e.pipelined())
+        }
+
         fn lock(&self) -> MutexGuard<'_, Renderer> {
             self.renderer.as_ref().expect("the renderer lives until the state is dropped").lock().unwrap_or_else(|e| e.into_inner())
         }
@@ -370,6 +376,14 @@ mod real {
                     }
                     if now.gpu_culling && !t.gpu_culling_active() {
                         eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+                    }
+                }
+            }
+            if now.emu_thread != was.emu_thread {
+                // (between frames: nothing is begun, and turning it off runs what is queued first)
+                if let Some(emu) = &self.emu {
+                    if emu.set_thread(now.emu_thread) {
+                        crate::vk_entity_sink::set_threaded(emu.threaded());
                     }
                 }
             }
@@ -460,7 +474,7 @@ mod real {
 
         /// Starts the frame; false when it cannot be drawn (minimised): the game's GL calls go to the stub either way.
         pub fn begin_frame(&self) -> bool {
-            if let Some(emu) = &self.pipelined {
+            if let Some(emu) = self.piped() {
                 // (the render thread begins it; whether it could is known a little later: the last frame's answer is given)
                 emu.queue_begin_frame();
                 Self::check(emu);
@@ -488,7 +502,7 @@ mod real {
 
         /// Clears the frame to the fog colour and presents it.
         pub fn end_frame(&self) {
-            if let Some(emu) = &self.pipelined {
+            if let Some(emu) = self.piped() {
                 if emu.frame_skipped() {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                 }
@@ -522,7 +536,7 @@ mod real {
     impl Drop for VkState {
         fn drop(&mut self) {
             // (the render thread's frames are presented first: it holds the renderer only while it runs one)
-            if let Some(emu) = self.pipelined.take() {
+            if let Some(emu) = self.emu.take().filter(|e| e.pipelined()) {
                 emu.finish();
             }
             let stats = self.lock().stats();

@@ -50,10 +50,14 @@ fn queued(op: RegionOp) -> bool {
 static EMU: OnceLock<Arc<Emu>> = OnceLock::new();
 
 /// The emulator when it is threaded (`emu_thread`), for the code that hands it work to finish in the stream's order (the flight recorder's GL
-/// state of an entity draw). Asked once: the emulator is made before the first frame.
+/// state of an entity draw).
 pub fn threaded_emu() -> Option<Arc<Emu>> {
-    static T: OnceLock<Option<Arc<Emu>>> = OnceLock::new();
-    T.get_or_init(|| render_vk::emu::active().filter(|e| e.threaded())).clone()
+    EMU.get().filter(|e| e.threaded()).cloned()
+}
+
+/// The emulator's worker started or ended (`emu_thread` changed while the game runs, between frames): the regions are queued or not.
+pub fn set_threaded(on: bool) {
+    THREADED.store(on, Ordering::Relaxed);
 }
 
 /// Runs `f` on this thread's stack.

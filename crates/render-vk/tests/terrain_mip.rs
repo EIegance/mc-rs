@@ -400,3 +400,53 @@ fn anisotropic_filtering_reads_a_finer_level_along_a_floor_than_the_plain_chain(
     let fine = |px: &[[u8; 4]]| px.iter().filter(|p| p[2] < 40 && p[0] + p[1] > 200).count() + px.iter().filter(|p| p[0] < 40 && p[2] < 40 && p[1] > 200).count();
     assert!(fine(&aniso) > fine(&plain), "finer levels (red, green, yellow) in {} pixels with anisotropy, {} without", fine(&aniso), fine(&plain));
 }
+
+/// LIVE-GFX: the floor scene of `floor_pixels`, started with the filter `first`, then switched to `then` while the terrain runs (`Terrain::set_filter`,
+/// and the atlas fed again when the number of levels changed, as the client does). The picture of the frame after the switch, and of the one after that.
+fn floor_pixels_switched(first: TerrainFilter, then: TerrainFilter) -> Option<(Vec<[u8; 4]>, Vec<[u8; 4]>, f32)> {
+    let mut r = renderer()?;
+    let t = Arc::new(Terrain::with_filter(r.device().clone(), first).expect("terrain"));
+    r.set_world_pass(t.clone());
+    let colours = [RED, GREEN, BLUE, [255, 255, 255, 255], [255, 255, 0, 255]];
+    let uniform = |k: u32| -> Vec<u8> { colours[k as usize].repeat(((ATLAS >> k) * (ATLAS >> k)) as usize) };
+    let feed = |t: &Terrain, levels: u32| t.set_atlas_mipped(ATLAS, ATLAS, uniform(0), AtlasTiles::default(), (1..=levels).map(uniform).collect());
+    feed(&t, first.mip_levels);
+    let (x0, x1, near, far, y) = (0.0f32, 16.0f32, 20.0f32, -30.0f32, 8.0f32);
+    let corner = |x: f32, z: f32, u: f32, v: f32| [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits(), u32::from_le_bytes([255; 4]), 0, 0];
+    let words: Vec<u32> = [corner(x0, near, 0.0, 0.0), corner(x1, near, 1.0, 0.0), corner(x1, far, 1.0, 64.0), corner(x0, far, 0.0, 64.0)].concat();
+    let n = words.len() / 8;
+    let h = t.upload_section((0, 0, 0), 0, [Some(Arc::new(compact(&words, n as i32, 7, true, true, true))), None])[0];
+    let pixels = |f: &render_vk::Frame| -> Vec<[u8; 4]> { (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| f.pixel(x, y)).collect() };
+    let _before = frame(&mut r, &t, (8.0, 8.5, 22.0), &[h]);
+    assert_eq!(t.set_filter(then), first != then);
+    assert_eq!(t.wanted_mip_levels(), then.mip_levels, "the levels the client is asked for change at once");
+    if first.mip_levels != then.mip_levels {
+        feed(&t, then.mip_levels);
+    }
+    let a = pixels(&frame(&mut r, &t, (8.0, 8.5, 22.0), &[h]));
+    let b = pixels(&frame(&mut r, &t, (8.0, 8.5, 22.0), &[h]));
+    let used = t.anisotropy_in_use();
+    finish(r, t, "switched");
+    Some((a, b, used))
+}
+
+#[test]
+fn a_filter_switched_while_the_terrain_runs_draws_what_a_fresh_start_with_it_draws() {
+    let off = TerrainFilter::default();
+    let two = TerrainFilter { mip_levels: 2, anisotropy: 4 };
+    let cases = [
+        ("off to the chain", off, MIPPED),
+        ("the chain to off", MIPPED, off),
+        ("only the anisotropy", MIPPED, TerrainFilter { mip_levels: 4, anisotropy: 0 }),
+        ("fewer levels", MIPPED, two),
+        ("more levels", two, MIPPED),
+    ];
+    for (what, first, then) in cases {
+        let Some((a, b, used)) = floor_pixels_switched(first, then) else { return };
+        // (a fresh start: the same scene started with `then`, the atlas fed with its levels)
+        let (fresh, _, fresh_used) = floor_pixels_switched(then, then).unwrap();
+        assert_eq!(used, fresh_used, "{what}: the sampler's anisotropy");
+        assert!(a == fresh, "{what}: the first frame after the switch differs from a fresh start in {} pixels", a.iter().zip(&fresh).filter(|(x, y)| x != y).count());
+        assert!(b == fresh, "{what}: the second frame after the switch differs from a fresh start");
+    }
+}

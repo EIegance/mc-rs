@@ -457,6 +457,39 @@ mod tests {
         assert_eq!(epoch, (0..20_000u64).filter(|k| k % 1000 != 7 && k % 3 != 0).count() as u64);
     }
 
+    /// LIVE-GFX: the worker can be started and stopped between commands (`Emu::set_thread`); the commands run in order across the changes, and
+    /// asking for the mode it is in changes nothing.
+    #[test]
+    fn the_worker_can_be_started_and_stopped_between_commands() {
+        if std::env::var_os("MC_EMU_THREAD").is_some() {
+            return;
+        }
+        let e = Emu::detached_with(false);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let post = |k: u64| {
+            let s = Arc::clone(&seen);
+            e.post(|| 0, move |_| s.lock().unwrap().push(k));
+        };
+        post(0);
+        post(1);
+        assert!(!e.threaded() && !e.set_thread(false), "already off");
+        assert!(e.set_thread(true) && e.threaded());
+        assert!(!e.set_thread(true), "already on");
+        for k in 2..5000 {
+            post(k);
+        }
+        assert!(e.set_thread(false) && !e.threaded());
+        // (turning it off ran what was queued)
+        assert_eq!(seen.lock().unwrap().len(), 5000);
+        for k in 5000..5010 {
+            post(k);
+        }
+        assert!(e.set_thread(true) && e.threaded());
+        post(5010);
+        e.run_pure(|| 0, |_| ());
+        assert_eq!(*seen.lock().unwrap(), (0..=5010).collect::<Vec<_>>());
+    }
+
     /// The same GL commands leave the same state, threaded or not.
     #[cfg(feature = "gl-stub")]
     #[test]
