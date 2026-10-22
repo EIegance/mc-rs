@@ -151,3 +151,20 @@ fn a_player_that_moves_less_than_five_hundredths_of_a_block_a_tick_does_not_turn
         assert_eq!(p.living.body_yaw, 0.0, "tick {tick}: too slow to turn the body");
     }
 }
+
+/// Packet-coverage audit: `handleAddPlayer` / `handleAddMob` read the angle bytes as `packet.yaw * 360 / 256.0F` (an int product, a float
+/// division): 100 is 140.625 degrees, not the 140 of an integer division. The mob's head and pitch the same.
+#[test]
+fn the_angle_bytes_of_a_spawn_packet_keep_their_fraction_of_a_degree() {
+    let mut e = Entities::new();
+    e.add_player(9, "Turner", (8 * 32, 64 * 32, 8 * 32), 100, -5, 0, &None);
+    let p = player(&e, 9);
+    assert_eq!(p.base.yaw, 140.625f32);
+    assert_eq!(p.living.pitch, -7.03125f32);
+    const COW: i32 = 92;
+    assert!(e.add_mob(5, COW, (8 * 32, 64 * 32, 8 * 32), 100, -5, 3, &None));
+    let Entity::PathMob(m) = &e.map[&5].entity else { panic!("a mob") };
+    assert_eq!(m.base.yaw, 140.625f32);
+    assert_eq!(m.living.pitch, -7.03125f32);
+    assert_eq!(m.living.head_yaw, 4.21875f32);
+}
