@@ -310,6 +310,17 @@ pub(super) fn right_click_block(
     // server, and the items that leave it to the server answer true or false as their `isMultiplayer` test says: `Item.useOn` is false for the rest)
     let mut used = None;
     let mut predicted = None;
+    // `TntBlock.use` with flint and steel (the client's own `Block.use`): `ignite` does nothing on a client (`!isMultiplayer`), but the block
+    // goes (`world.removeBlock`) and the stack wears by 1 (`takeDamageAndBreak`; a break is the local player's `random.break`)
+    let mut own = own;
+    if sent && block_uses && held.as_ref().is_some_and(|s| s.id == 259) && world.get_block(at.0, at.1, at.2) == 46 {
+        crate::net_client::chunks::set_block(world, at.0, at.1, at.2, 0, 0);
+        if let (Some(s), Some(body)) = (held.as_ref(), own.as_deref_mut()) {
+            let mut stack = s.clone();
+            world.stack_take_damage_and_break(body, &mut stack, 1);
+            used = Some(stack);
+        }
+    }
     if let (true, false, Some(s), Some(body)) = (sent, block_uses, held.as_ref().filter(|s| s.id >= 256 || (1..256).contains(&s.id) && mc_core::world::mining::is_placeable_item(s.id)), own) {
         let others = blocking_boxes(net, None);
         let mut all = others.clone();
@@ -1467,11 +1478,21 @@ impl Game {
         // `Minecraft.runTick`: the button released while an item is used: `stopUsingHand`
         if !ctx.mouse_right {
             let slot = self.player.borrow().selected as i32;
+            let mut released = false;
             if let Some(r) = self.remote.as_mut() {
-                r.use_state = None;
                 if std::mem::take(&mut r.using) {
                     r.inter.stop_using(&mut r.net, slot);
+                    released = true;
                 }
+            }
+            if released {
+                // `stopUsingHand`: `player.stopUsingItem()` after the packet, on the body that still holds the item in use (a released bow
+                // wears and takes its arrow here too; one that wears out is heard by its own player)
+                self.sync_use_to_body();
+                self.with_body(|w, b| w.player_client_stop_using_item(b));
+            }
+            if let Some(r) = self.remote.as_mut() {
+                r.use_state = None;
             }
             self.sync_use_to_body();
         }
@@ -3413,6 +3434,32 @@ mod tests {
             assert!(!Game::block_has_use(140, 1, Some(&ItemStack::new(38, 1, 0))));
             assert!(!Game::block_has_use(84, 0, Some(&ItemStack::new(1, 1, 0))));
             assert!(Game::block_has_use(84, 1, Some(&ItemStack::new(1, 1, 0))));
+        }
+
+        /// S3 (sound audit): flint and steel on a TNT block is the client's own `TntBlock.use`: the block goes at once and the stack wears by
+        /// one; the last point of wear breaks it and the local player hears `random.break` (the server's own goes to the others only).
+        #[test]
+        fn flint_and_steel_on_tnt_wears_and_a_broken_one_is_heard_locally() {
+            let (mut net, _peer) = remote();
+            let (mut w, body) = setup(true);
+            let mut body = body.unwrap();
+            w.log_sounds = true;
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 46, 0);
+            let held = Some(ItemStack::new(259, 1, 3));
+            let mut inter = Interaction::default();
+            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, true, (12, 63, 12, 1), (0.5, 1.0, 0.5));
+            assert!(rc.sent && rc.took);
+            assert_eq!(w.get_block(12, 63, 12), 0, "`world.removeBlock`");
+            let worn = rc.used.expect("the worn stack");
+            assert_eq!((worn.size, worn.metadata), (1, 4));
+            assert!(w.heard.is_empty(), "{:?}", w.heard);
+            // the last point of wear
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 46, 0);
+            let held = Some(ItemStack::new(259, 1, 64));
+            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, true, (12, 63, 12, 1), (0.5, 1.0, 0.5));
+            assert_eq!(rc.used.map(|s| s.size), Some(0));
+            let names: Vec<&str> = w.heard.iter().filter_map(|e| if let EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect();
+            assert_eq!(names, ["random.break"], "{:?}", w.heard);
         }
 
         #[test]

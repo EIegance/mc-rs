@@ -57,7 +57,10 @@ macro_rules! piston_plain_after {
         } else if $fizz {
             let pitch = 1.6f32 + ($e.random.next_float() - $e.random.next_float()) * 0.4f32;
             let (sx, sy, sz) = ($e.base.x, $e.base.y - $e.base.eye_height as f64, $e.base.z);
-            $world.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+            // (the client's copy of a moving piston block is `quiet_neighbors`: `Entity.playSound` is silent there)
+            if !$world.quiet_neighbors {
+                $world.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+            }
         }
     }};
 }

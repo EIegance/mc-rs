@@ -283,3 +283,31 @@ fn a_bucket_that_does_not_fit_leaves_an_item_the_client_ticks() {
     }
     assert_eq!(ys(&w).len(), 1, "no despawn at age 6000 on a client");
 }
+
+/// S3 (sound audit): the items a client ticks (the ones the server told about, and its own drops) make no sound: the lava bounce's
+/// `random.fizz` of `ItemEntity.tick` and the fizz of `Entity.move` for a burning item that reaches water are `Entity.playSound` =
+/// `World.playSound(entity, ...)`, whose only listener on a client is empty. The server's packet 62 is what is heard.
+#[test]
+fn an_item_ticked_by_a_client_is_silent_in_lava_and_when_put_out_by_water() {
+    let mut w = client();
+    w.log_sounds = true;
+    for x in 5..11 {
+        for z in 5..11 {
+            set(&mut w, x, 63, z, 11, 0);
+        }
+    }
+    for x in 20..26 {
+        for z in 5..11 {
+            set(&mut w, x, 63, z, 9, 0);
+        }
+    }
+    let mut lava = mc_core::entity::ItemEntity::new(8.5, 63.5, 8.5, mc_core::item::ItemStack::new(4, 1, 0));
+    let mut fire = mc_core::entity::ItemEntity::new(23.5, 65.0, 8.5, mc_core::item::ItemStack::new(4, 1, 0));
+    fire.base.on_fire_timer = 200;
+    for _ in 0..80 {
+        w.client_item_tick(&mut lava);
+        w.client_item_tick(&mut fire);
+    }
+    let names: Vec<&str> = w.heard.iter().filter_map(|e| if let mc_core::world::EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect();
+    assert!(names.is_empty(), "{names:?}");
+}

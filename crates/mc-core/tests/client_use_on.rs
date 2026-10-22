@@ -398,3 +398,60 @@ fn a_placed_block_makes_no_sound_on_the_client_itself() {
     assert!(took);
     assert!(!w.heard.iter().any(|e| matches!(e, mc_core::world::EntityEvent::Sound { .. })), "{:?}", w.heard);
 }
+
+/// S3 (sound audit): `ClientPlayerInteractionManager.stopUsingHand` runs `player.stopUsingItem()` on the client after the packet, so a
+/// released bow runs `BowItem.stopUsing` there: the wear (`takeDamageAndBreak`), the arrow taken from the inventory, a break heard by its
+/// own player - and no arrow entity, no shot sound (`world.playSound((Entity)player, ...)` is silent, `addEntity` needs `!isMultiplayer`).
+#[test]
+fn a_bow_released_on_the_client_wears_takes_an_arrow_and_a_broken_one_is_heard() {
+    let (mut w, mut p) = setup();
+    w.log_sounds = true;
+    let sounds = |w: &World| -> Vec<&'static str> { w.heard.iter().filter_map(|e| if let mc_core::world::EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect() };
+    p.inventory.items[0] = Some(ItemStack::new(261, 1, 10));
+    p.inventory.items[1] = Some(ItemStack::new(262, 3, 0));
+    p.selected_slot = 0;
+    p.item_in_use = Some(0);
+    p.item_use_timer = 72000 - 20;
+    let before = w.entity_map.len();
+    w.player_client_stop_using_item(&mut p);
+    assert_eq!(p.inventory.items[0].as_ref().map(|s| s.metadata), Some(11), "the bow wore by one");
+    assert_eq!(p.inventory.items[1].as_ref().map(|s| s.size), Some(2), "an arrow went");
+    assert_eq!(w.entity_map.len(), before, "`if (!world.isMultiplayer) world.addEntity(arrow)`");
+    assert!(sounds(&w).is_empty(), "the shot's sound is the server's packet: {:?}", w.heard);
+    assert!(p.item_in_use.is_none());
+    // a draw too short to shoot does nothing
+    p.item_in_use = Some(0);
+    p.item_use_timer = 72000 - 1;
+    w.player_client_stop_using_item(&mut p);
+    assert_eq!((p.inventory.items[0].as_ref().map(|s| s.metadata), p.inventory.items[1].as_ref().map(|s| s.size)), (Some(11), Some(2)));
+    // the last point of wear: the bow breaks and its player hears it
+    p.inventory.items[0] = Some(ItemStack::new(261, 1, 384));
+    p.item_in_use = Some(0);
+    p.item_use_timer = 72000 - 20;
+    w.player_client_stop_using_item(&mut p);
+    assert!(p.inventory.items[0].is_none(), "a bow that broke leaves the hand");
+    assert_eq!(sounds(&w), ["random.break"], "{:?}", w.heard);
+    // creative: neither wear nor arrow
+    w.heard.clear();
+    p.abilities.creative_mode = true;
+    p.inventory.items[0] = Some(ItemStack::new(261, 1, 384));
+    p.item_in_use = Some(0);
+    p.item_use_timer = 72000 - 20;
+    w.player_client_stop_using_item(&mut p);
+    assert_eq!((p.inventory.items[0].as_ref().map(|s| s.metadata), p.inventory.items[1].as_ref().map(|s| s.size)), (Some(384), Some(1)), "(the broken bow's release took the second arrow)");
+    assert!(sounds(&w).is_empty());
+}
+
+/// S3 (sound audit): `FlintAndSteelItem.useOn` runs `stack.takeDamageAndBreak(1, player)` on the client too, and a stack that breaks is
+/// `LivingEntity.onBrokenItem` -> `playSound("random.break", ...)` of the local player: `InputClientPlayerEntity.playSound` plays it (the
+/// 7-argument `ClientWorld.playSound`), unlike the 6-argument `fire.ignite` of the same click (silent on a client).
+#[test]
+fn a_flint_and_steel_that_breaks_on_the_click_is_heard_by_its_own_player() {
+    let (mut w, mut p) = setup();
+    w.log_sounds = true;
+    let (took, st) = use_on(&mut w, &mut p, 259, 1, 64, (12, 63, 12), 1);
+    assert!(took && w.get_block(12, 64, 12) == 51);
+    assert_eq!(st.size, 0, "it broke");
+    let names: Vec<&str> = w.heard.iter().filter_map(|e| if let mc_core::world::EntityEvent::Sound { name, .. } = e { Some(*name) } else { None }).collect();
+    assert_eq!(names, ["random.break"], "the ignite is the server's packet, the break is local: {:?}", w.heard);
+}

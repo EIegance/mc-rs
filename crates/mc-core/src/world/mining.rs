@@ -1628,11 +1628,13 @@ impl World {
         };
         // every sound a `useOn` makes is the 6-argument `World.playSound` (BlockItem's place sound, the hoe's, flint and steel's ...): it only
         // calls the client's listener, `WorldRenderer.playSound`, which is empty. What is heard is the server's packet 62 (once; the placer
-        // is not excluded). World events (a disc's, a door's) stay.
+        // is not excluded). World events (a disc's, a door's) stay. So does the one sound of the local player's own `playSound`: a tool that
+        // wears out in the click (`takeDamageAndBreak` -> `LivingEntity.onBrokenItem` -> `random.break`) is played by
+        // `InputClientPlayerEntity.playSound` (the 7-argument `ClientWorld.playSound`), the server's own going to the others only.
         let mut at = 0;
         self.heard.retain(|ev| {
             at += 1;
-            at <= heard_before || !matches!(ev, EntityEvent::Sound { .. })
+            at <= heard_before || !matches!(ev, EntityEvent::Sound { name, .. } if *name != "random.break")
         });
         took
     }

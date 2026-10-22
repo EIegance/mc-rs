@@ -1257,32 +1257,46 @@ impl World {
         if power > 1.0f32 {
             power = 1.0f32;
         }
-        let mut arrow = self.new_shot_arrow(p, power * 2.0f32);
-        if power == 1.0f32 {
-            arrow.critical = true;
-        }
-        // power (damage + level * 0.5 + 0.5, left to right), punch, flame (on fire for 100 seconds)
-        let power_level = super::monsters::ench_level(held.as_ref(), 48);
-        if power_level > 0 {
-            arrow.damage = arrow.damage + power_level as f64 * 0.5 + 0.5;
-        }
-        let punch = super::monsters::ench_level(held.as_ref(), 49);
-        if punch > 0 {
-            arrow.punch_level = punch;
-        }
-        if super::monsters::ench_level(held.as_ref(), 50) > 0 {
-            Self::arrow_set_on_fire_for(&mut arrow, 100);
+        // (the client's own copy of the player releases the bow too, `stopUsingHand`: the arrow is made and then not added
+        // (`if (!world.isMultiplayer) world.addEntity`), its sound is the silent `playSound(player, ...)`; the wear and the arrow taken
+        // from the inventory are real, and a bow that breaks is the local player's `random.break`)
+        let client = self.is_multiplayer;
+        let mut arrow = (!client).then(|| self.new_shot_arrow(p, power * 2.0f32));
+        if let Some(arrow) = arrow.as_mut() {
+            if power == 1.0f32 {
+                arrow.critical = true;
+            }
+            // power (damage + level * 0.5 + 0.5, left to right), punch, flame (on fire for 100 seconds)
+            let power_level = super::monsters::ench_level(held.as_ref(), 48);
+            if power_level > 0 {
+                arrow.damage = arrow.damage + power_level as f64 * 0.5 + 0.5;
+            }
+            let punch = super::monsters::ench_level(held.as_ref(), 49);
+            if punch > 0 {
+                arrow.punch_level = punch;
+            }
+            if super::monsters::ench_level(held.as_ref(), 50) > 0 {
+                Self::arrow_set_on_fire_for(arrow, 100);
+            }
         }
         // the bow's wear, the shot's sound (to everyone, from the static Item.random)
-        if self.take_damage_and_break(p, slot, 1) {
+        if self.take_damage_and_break(p, slot, 1) && !client {
             self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 16973824 + 261, amount: 1 });
         }
-        let r = self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned");
-        let pitch = 1.0f32 / (r.next_float() * 0.4f32 + 1.2f32) + power * 0.5f32;
-        let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
-        self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 1.0f32, pitch, except: None });
+        let draw = if client {
+            self.item_random.as_ref().map(|r| r.next_float())
+        } else {
+            Some(self.item_random.as_ref().expect("Item.random (unseeded, static) is not pinned").next_float())
+        };
+        if let (Some(draw), false) = (draw, client) {
+            let pitch = 1.0f32 / (draw * 0.4f32 + 1.2f32) + power * 0.5f32;
+            let (x, y, z) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.bow", x, y, z, volume: 1.0f32, pitch, except: None });
+        }
         if free {
-            arrow.pickup = 2;
+            if let Some(arrow) = arrow.as_mut() {
+                arrow.pickup = 2;
+            }
         } else if let Some(i) = p.inventory.items.iter().position(|s| s.as_ref().is_some_and(|s| s.id == 262)) {
             let st = p.inventory.items[i].as_mut().unwrap();
             st.size -= 1;
@@ -1290,7 +1304,22 @@ impl World {
                 p.inventory.items[i] = None;
             }
         }
-        self.add_entity(Entity::Arrow(arrow));
+        if let Some(arrow) = arrow {
+            self.add_entity(Entity::Arrow(arrow));
+        }
+    }
+
+    /// `PlayerEntity.stopUsingItem` on the client's own copy of the player (`ClientPlayerInteractionManager.stopUsingHand` sends the packet and
+    /// then runs it): a released bow wears and takes an arrow (see `bow_stop_using`); food does nothing.
+    pub fn player_client_stop_using_item(&mut self, p: &mut PlayerEntity) {
+        assert!(self.is_multiplayer, "a client's stopUsingItem is for a client world");
+        // (the stack in use is the one in the slot the client set it from; one the server has since changed is not the bow of the draw)
+        if let Some(slot) = p.item_in_use {
+            if p.inventory.items.get(slot).and_then(|s| s.as_ref()).is_some_and(|s| s.id == 261) {
+                self.bow_stop_using(p, slot, p.item_use_timer);
+            }
+        }
+        Self::player_clear_item_in_use(p);
     }
 
     /// The arrow dispense behaviour: an arrow (pickup 1) at the dispense position, aimed as the throwables.
