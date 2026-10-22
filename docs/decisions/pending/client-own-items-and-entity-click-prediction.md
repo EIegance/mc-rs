@@ -33,3 +33,5 @@ knockback); client 985 tests pass (aws). Not compared with the original client (
 **Not ported (NOT_PORTED rows).** Horse `interactMob` on the client (feeding, armour, saddle, chest: answers false as before); wolf/ocelot
 tame state beyond the checks above; `Stats` increments of a blow (`ITEMS_USED`, `DAMAGE_DEALT`); dragon parts; Fire Aspect's transient
 `setOnFireFor(1)` + `extinguish()` (no net effect); the creative menu's drop (`dropItem` local ghost - now ticked, the menu code itself unchecked).
+
+**Superseded (2026-10-22, container-audit leftovers):** the "client ticks its own dropped item" part is reverted. Vanilla `EntityClientPlayerMP.joinEntityItemWithWorld` / `LocalClientPlayerEntity.spawnItem` is empty: a client drop only counts the stat and spawns nothing (see container-audit-leftovers.md). The entity-click prediction part stands.
