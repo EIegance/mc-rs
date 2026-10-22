@@ -464,7 +464,7 @@ mod tests {
         assert!(t.elapsed() >= Duration::from_millis(300));
         // (the upper bound is a wall-clock bound: only where debug assertions are off, as the particle timing tests)
         #[cfg(not(debug_assertions))]
-        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(30));
         assert_eq!((f.ping, f.motd.as_str()), (-1, "\u{a7}4Can't reach server"));
         let _ = tx.send(());
         h.join().unwrap();

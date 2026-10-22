@@ -28,6 +28,11 @@ Usage:
   --features F    cargo features for the build (repeatable, e.g. mc-core/perf-layer: the performance layer, PERF.md);
                   without --target-dir they build in <root>/target/features-<names> (no rebuild churn in target/)
   --test-timeout S  hard wall-clock limit per test process in seconds (0 = none); overrides the defaults below
+  --by-binary     with -k and no -p: build only the integration test binaries whose NAME contains a -k pattern (plus the
+                  unit tests of every lib / bin), instead of all ~500 (linking them is most of a cold build, with a warm
+                  compile cache too). A test that matches a -k pattern only by its function name, in a binary whose name
+                  does not, is then not built or run; no binary name matching at all falls back to the full build.
+                  For iterating on one oracle test (`-k oracle_breed --by-binary`); the land runs everything.
 
 Every test process has a hard limit (a hung live test once held a VM for 16 hours): TEST_TIMEOUT_S per profile, and
 LONG_TEST_TIMEOUT_S for the soaks by name. On expiry its whole process tree is killed (its own session and process
@@ -237,11 +242,30 @@ def peak_mb(proc):
     return 0
 
 
-def build(profile, root, target_dir, packages, env, show_builds=False, features=()):
+def narrow_targets(names, patterns):
+    """The integration test target names (of `names`) a -k pattern selects by binary name: the pattern's part before
+    "::" must be a substring of the name. >>> narrow_targets(["oracle_breed", "oracle_attack", "common"], ["oracle_breed::x"])
+    ['oracle_breed']"""
+    return sorted(n for n in names if any(p.split("::")[0] in n for p in patterns))
+
+
+def test_target_names(root, env):
+    """The names of the workspace's integration test targets (cargo metadata, no dependencies)."""
+    p = subprocess.run([cargo_exe(env), "metadata", "--no-deps", "--format-version", "1"], cwd=root, env=env,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        return []
+    return sorted({t["name"] for pkg in json.loads(p.stdout)["packages"] for t in pkg["targets"] if "test" in t["kind"]})
+
+
+def build(profile, root, target_dir, packages, env, show_builds=False, features=(), only_tests=None):
     """`cargo test --no-run` for the profile: the test executables (package, target, kind, exe, manifest dir).
-    show_builds: cargo's "Compiling <crate>" lines are printed (mutate.py checks which crates a mutant rebuilt)."""
+    show_builds: cargo's "Compiling <crate>" lines are printed (mutate.py checks which crates a mutant rebuilt).
+    only_tests: integration test target names; the build is then these plus the lib / bin unit tests (--by-binary)."""
     cmd = [cargo_exe(env), "test", "--profile", profile, "--no-run", "--message-format=json-render-diagnostics"]
     cmd += [x for p in packages for x in ("-p", p)] if packages else ["--workspace"]
+    if only_tests:
+        cmd += ["--lib", "--bins"] + [x for n in only_tests for x in ("--test", n)]
     if target_dir:
         cmd += ["--target-dir", str(target_dir)]
     if features:
@@ -299,6 +323,7 @@ def main(argv):
     ap.add_argument("--features", action="append", default=[])
     ap.add_argument("--show-builds", action="store_true", help="print cargo's Compiling lines (mutate.py)")
     ap.add_argument("--test-timeout", type=float, help="hard limit per test process, seconds (0 = none)")
+    ap.add_argument("--by-binary", action="store_true", help="with -k and no -p: build only the test binaries named like a -k pattern")
     a = ap.parse_args(argv)
     if a.nice:
         lower_priority()
@@ -323,8 +348,12 @@ def main(argv):
 
     t_start = time.time()
     jobs = []
+    only = None
+    if a.by_binary and a.k and not a.p and not a.list:
+        only = narrow_targets(test_target_names(root, env), a.k)
+        print(f"[testpar] --by-binary: {', '.join(only) if only else 'no test binary is named like ' + ', '.join(a.k) + ' (full build)'}", flush=True)
     for prof in profiles:
-        exes = build(prof, root, a.target_dir, a.p, env, a.show_builds, a.features)
+        exes = build(prof, root, a.target_dir, a.p, env, a.show_builds, a.features, only)
         (out_root / prof).mkdir(parents=True, exist_ok=True)
         for exe in exes:
             for name in list_tests(exe, env):

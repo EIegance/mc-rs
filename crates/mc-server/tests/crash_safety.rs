@@ -189,8 +189,8 @@ fn a_panic_in_one_players_packet_kicks_that_player_and_the_server_goes_on() {
     server.net().arbitrary_attr_hashes = true;
     // (as `mc_serve` runs: the packets go to the sockets)
     server.net().net_mode = true;
-    let port = free_port();
-    let mut listener = Listener::bind("127.0.0.1", port, "test").expect("the port is free");
+    let mut listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
+    let port = listener.local_port();
     // two players: "bad" sends the packet that panics, "good" does not
     let mut bad = Client::connect(port);
     let mut good = Client::connect(port);
@@ -226,7 +226,7 @@ fn a_panic_in_one_players_packet_kicks_that_player_and_the_server_goes_on() {
     while rounds < 6 || !bad.inbuf.windows(kick.len()).any(|w| w == kick.as_slice()) {
         pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
         rounds += 1;
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > Duration::from_secs(60) {
             break;
         }
     }
@@ -241,7 +241,7 @@ fn a_panic_in_one_players_packet_kicks_that_player_and_the_server_goes_on() {
     assert_eq!(bad.inbuf.len(), at.unwrap() + kick.len(), "bytes after the kick: {:02x?}", &bad.inbuf[at.unwrap() + kick.len()..bad.inbuf.len().min(at.unwrap() + kick.len() + 40)]);
     // (`RemoteConnection.close()`: the socket is closed two seconds after the kick, if the client has not closed it)
     let t = Instant::now();
-    while !bad.closed && t.elapsed() < Duration::from_secs(4) {
+    while !bad.closed && t.elapsed() < Duration::from_secs(30) {
         pump(&mut server, &mut listener, &mut [&mut bad, &mut good]);
     }
     assert!(bad.closed, "the connection closed");

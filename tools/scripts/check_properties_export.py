@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
-from check_world_export import stop_after  # noqa: E402
+from check_world_export import free_ports, stop_after  # noqa: E402
 
 def java_hash(s):
     """String.hashCode() of an ASCII string."""
@@ -64,11 +64,11 @@ def main():
     jar = ROOT / "vendor-private" / "1.6.4" / "server.jar"
     ok = True
     for i, (name, body, want_seed) in enumerate(CASES):
-        port = 25610 + 2 * i
+        ports = dict(zip(("orig", "ours"), free_ports(2)))
         base = "online-mode=false\nlevel-name=world\n"
         for side in ("orig", "ours"):
             (work / side).mkdir(parents=True)
-            (work / side / "server.properties").write_text(base + f"server-port={port + (side == 'ours')}\n" + body, encoding="latin-1")
+            (work / side / "server.properties").write_text(base + f"server-port={ports[side]}\n" + body, encoding="latin-1")
         stop_after([str(java), "-Xmx1G", "-cp", str(jar), "net.minecraft.server.MinecraftServer", "nogui"], "Done (", cwd=work / "orig", extra_wait=1.0)
         out = stop_after([str(exe), "--files", str(work / "ours"), "--world", str(work / "ours" / "world")], "Done.", extra_wait=1.0)
         assert "Stopping the server" in out, out
@@ -97,7 +97,7 @@ def main():
         shutil.rmtree(work / "ours")
     # whitelist on / off are written to the file
     (work / "wl").mkdir(parents=True)
-    (work / "wl" / "server.properties").write_text("server-port=25640\n")
+    (work / "wl" / "server.properties").write_text(f"server-port={free_ports(1)[0]}\n")
     p = subprocess.Popen([str(exe), "--files", str(work / "wl"), "--world", str(work / "wl" / "world"), "--seed", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     seen = []
     sent = 0

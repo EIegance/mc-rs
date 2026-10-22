@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
-from check_world_export import stop_after  # noqa: E402
+from check_world_export import free_ports, stop_after  # noqa: E402
 
 # ---- typed NBT: a compound is a dict name -> (tag type, value); a list is (element type, [values])
 
@@ -247,7 +247,8 @@ def main():
     gen = work / 'gen'
     gen.mkdir(parents=True)
     props = 'online-mode=false\nlevel-name=world\n'
-    (gen / 'server.properties').write_text(props + 'server-port=25593\n')
+    gen_port, ours_port, orig_port = free_ports(3)
+    (gen / 'server.properties').write_text(props + 'server-port=%d\n' % gen_port)
     java = ROOT / 'tools' / 'jdk' / 'zulu8' / 'bin' / 'java.exe'
     jar = ROOT / 'vendor-private' / '1.6.4' / 'server.jar'
     exe = ROOT / 'target' / 'release' / 'mc_serve.exe'
@@ -267,14 +268,14 @@ def main():
     # 3. mc_serve opens and saves it
     ours = work / 'ours'
     shutil.copytree(start / 'world', ours)
-    out = stop_after([str(exe), '--world', str(ours), '--port', '25594'], 'Done.')
+    out = stop_after([str(exe), '--world', str(ours), '--port', str(ours_port)], 'Done.')
     assert 'Stopping the server: saving' in out, out[-2000:]
     after_ours = count(ours)
 
     # 4. the original opens mc_serve's copy and re-saves it
     orig = work / 'orig'
     (orig).mkdir()
-    (orig / 'server.properties').write_text(props + 'server-port=25595\n')
+    (orig / 'server.properties').write_text(props + 'server-port=%d\n' % orig_port)
     shutil.copytree(ours, orig / 'world')
     log = stop_after([str(java), '-Xmx1G', '-cp', str(jar), 'net.minecraft.server.MinecraftServer', 'nogui'], 'Done (', cwd=orig)
     harmless = ('SocketException', 'ops.txt', 'white-list.txt')
