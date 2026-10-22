@@ -328,7 +328,7 @@ impl Threaded {
                 break;
             }
             spins += 1;
-            if spins % 64 != 0 || t0.elapsed() < spin {
+            if !spins.is_multiple_of(64) || t0.elapsed() < spin {
                 std::hint::spin_loop();
                 continue;
             }
