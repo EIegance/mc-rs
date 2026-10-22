@@ -1957,7 +1957,8 @@ impl World {
         if changed && flags & 2 != 0 && self.log_changes {
             self.changed_blocks.push((x, y, z));
         }
-        if changed && flags & 1 != 0 {
+        // (`!this.isMultiplayer && (flags & 1) != 0`: a client's world never tells the neighbours - the server does)
+        if changed && flags & 1 != 0 && !self.is_multiplayer {
             self.update_neighbors(x, y, z, old);
             if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
                 self.update_neighbor_comparators(x, y, z, id);
@@ -2027,7 +2028,7 @@ impl World {
         if flags & 2 != 0 && self.log_changes {
             self.changed_blocks.push((x, y, z));
         }
-        if flags & 1 != 0 {
+        if flags & 1 != 0 && !self.is_multiplayer {
             self.update_neighbors(x, y, z, id);
             if block::by_id(id).is_some_and(|b| b.is_analog_signal_source) {
                 self.update_neighbor_comparators(x, y, z, id);
@@ -2073,7 +2074,11 @@ impl World {
         }
         let (wx, wz) = (cx.wrapping_mul(16).wrapping_add(lx), cz.wrapping_mul(16).wrapping_add(lz));
         c.sections[(y >> 4) as usize].as_mut().unwrap().set_block(lx, y & 15, lz, id);
-        if old == LEAVES {
+        if self.is_multiplayer {
+            // `isMultiplayer`: no `beforeRemoved` / `onRemoved` (the server's work, which the client sees as block changes); an old block that
+            // has a block entity and is not the new block loses it
+            self.client_block_entity_removed(wx, y, wz, old, id);
+        } else if old == LEAVES {
             self.leaves_on_removed(wx, y, wz);
         } else if old == LOG {
             self.log_on_removed(wx, y, wz);
@@ -2146,59 +2151,65 @@ impl World {
             c.recheck_gap[(lx + lz * 16) as usize] = true;
             c.recheck_gaps = true;
         }
-        if id != 0 && is_falling_block(id) {
-            // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
-            self.schedule_tick(wx, y, wz, id, 2, 0);
-        }
-        if id == 122 {
-            // DragonEggBlock.onAdded: scheduleTick(getTickRate() = 5)
-            self.schedule_tick(wx, y, wz, id, 5, 0);
-        }
-        if (8..=11).contains(&id) {
-            self.liquid_on_added(wx, y, wz, id);
-        }
-        if id == 54 || id == 146 {
-            self.chest_on_added(id, wx, y, wz);
-        }
-        if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
-            // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
-            // exit portal, `forcePlace`, stays)
-            self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
-        }
-        if id == 50 {
-            self.torch_on_added(50, wx, y, wz);
-        }
-        if id == 75 || id == 76 {
-            self.rstorch_on_added(id, wx, y, wz);
-        }
-        if matches!(id, 66 | 27 | 28 | 157) {
-            self.rail_on_added(wx, y, wz, id);
-        }
-        match id {
-            // RedstoneWireBlock, TripwireBlock, PistonBaseBlock (no block entity at a piston), DiodeBlock,
-            // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
-            55 => self.wire_on_added(wx, y, wz),
-            132 => self.tripwire_on_added(wx, y, wz),
-            29 | 33 => self.piston_on_added(wx, y, wz),
-            93 | 94 => self.repeater_on_added(wx, y, wz, id),
-            149 | 150 => self.comparator_on_added(id, wx, y, wz),
-            23 | 158 => self.dispenser_on_added(wx, y, wz),
-            // FurnaceBlock.onAdded: the same facing rule as the dispenser
-            61 | 62 => self.dispenser_on_added(wx, y, wz),
-            46 => self.tnt_check(wx, y, wz),
-            51 => self.fire_on_added(wx, y, wz),
-            123 | 124 => self.lamp_update(id, wx, y, wz),
-            154 => self.hopper_update_enabled(wx, y, wz),
-            _ => {}
+        // (`Chunk.setBlockWithMetadataAt`: `if (!this.world.isMultiplayer) block.onAdded(...)`)
+        if !self.is_multiplayer {
+            if id != 0 && is_falling_block(id) {
+                // FallingBlock.onAdded: world.scheduleTick(x, y, z, id, getTickRate() = 2)
+                self.schedule_tick(wx, y, wz, id, 2, 0);
+            }
+            if id == 122 {
+                // DragonEggBlock.onAdded: scheduleTick(getTickRate() = 5)
+                self.schedule_tick(wx, y, wz, id, 5, 0);
+            }
+            if (8..=11).contains(&id) {
+                self.liquid_on_added(wx, y, wz, id);
+            }
+            if id == 54 || id == 146 {
+                self.chest_on_added(id, wx, y, wz);
+            }
+            if id == 119 && !self.end_portal_force_place && self.dimension != 0 {
+                // EndPortalBlock.onAdded: outside the overworld the block removes itself (`world.removeBlock`; only the dragon's
+                // exit portal, `forcePlace`, stays)
+                self.set_block_with_metadata(wx, y, wz, 0, 0, 3);
+            }
+            if id == 50 {
+                self.torch_on_added(50, wx, y, wz);
+            }
+            if id == 75 || id == 76 {
+                self.rstorch_on_added(id, wx, y, wz);
+            }
+            if matches!(id, 66 | 27 | 28 | 157) {
+                self.rail_on_added(wx, y, wz, id);
+            }
+            match id {
+                // RedstoneWireBlock, TripwireBlock, PistonBaseBlock (no block entity at a piston), DiodeBlock,
+                // DispenserBlock (BlockWithBlockEntity.onAdded is a no-op), TntBlock
+                55 => self.wire_on_added(wx, y, wz),
+                132 => self.tripwire_on_added(wx, y, wz),
+                29 | 33 => self.piston_on_added(wx, y, wz),
+                93 | 94 => self.repeater_on_added(wx, y, wz, id),
+                149 | 150 => self.comparator_on_added(id, wx, y, wz),
+                23 | 158 => self.dispenser_on_added(wx, y, wz),
+                // FurnaceBlock.onAdded: the same facing rule as the dispenser
+                61 | 62 => self.dispenser_on_added(wx, y, wz),
+                46 => self.tnt_check(wx, y, wz),
+                51 => self.fire_on_added(wx, y, wz),
+                123 | 124 => self.lamp_update(id, wx, y, wz),
+                154 => self.hopper_update_enabled(wx, y, wz),
+                _ => {}
+            }
         }
         if id > 0 && block::by_id(id).is_some_and(|b| b.has_block_entity) {
             // getBlockEntityAt: create the block entity if missing (clearBlockCache: not modelled)
             self.get_block_entity(wx, y, wz);
         }
+        if self.is_multiplayer {
+            self.client_block_entity_placed(wx, y, wz, old, id);
+        }
         if self.track_dirty {
             self.dirty.push((wx, y, wz));
         }
-        if id == 86 || id == 91 {
+        if (id == 86 || id == 91) && !self.is_multiplayer {
             // PumpkinBlock.onAdded: the golems
             self.pumpkin_on_added(wx, y, wz);
         }

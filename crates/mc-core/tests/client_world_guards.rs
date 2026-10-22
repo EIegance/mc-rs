@@ -1,0 +1,142 @@
+//! Client-server guard audit (2026-10-21): the client's own `World` (`isMultiplayer`) must not do the work vanilla runs only on the server.
+//! `World.setBlockWithMetadata` / `setBlockMetadata` tell the neighbours only `if (!this.isMultiplayer && (flags & 1) != 0)`,
+//! `World.neighborChanged` is `if (!this.isMultiplayer)`, and `WorldChunk.setBlockWithMetadataAt` runs `beforeRemoved` / `onRemoved` /
+//! `onAdded` `if (!this.world.isMultiplayer)`. The client's predicted placements (`client_item_use_on`, a bucket, a lily pad ...) reach these
+//! through `set_block_with_metadata`: a pumpkin on a golem pattern made a golem of its own, a placed lamp or piston next to a powered block
+//! switched on, a placed sand scheduled a fall, a removed support dropped the torch as an item entity.
+
+use mc_core::chunk::Chunk;
+use mc_core::world::World;
+
+const STONE: i32 = 1;
+
+/// A client world with a stone floor up to y 63.
+fn client() -> World {
+    let mut w = World::new(true);
+    w.log_changes = false;
+    w.empty_for_missing = true;
+    w.is_multiplayer = true;
+    w.item_random = Some(mc_jvm::JavaRandom::new(7));
+    let mut blocks = vec![0u8; 16 * 16 * 128];
+    for bx in 0..16 {
+        for bz in 0..16 {
+            for y in 0..64 {
+                blocks[bx << 11 | bz << 7 | y] = STONE as u8;
+            }
+        }
+    }
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::from_blocks(&blocks, cx, cz, true));
+        }
+    }
+    w
+}
+
+fn set(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+    w.set_block_with_metadata(x, y, z, id, meta, 3);
+}
+
+#[test]
+fn a_client_world_never_builds_a_golem() {
+    // snow golem: two snow blocks, the pumpkin on top (PumpkinBlock.onAdded is `!isMultiplayer`)
+    let mut w = client();
+    set(&mut w, 8, 64, 8, 80, 0);
+    set(&mut w, 8, 65, 8, 80, 0);
+    set(&mut w, 8, 66, 8, 86, 0);
+    assert_eq!(w.entities().count(), 0, "no golem in the client's world");
+    assert_eq!((w.get_block(8, 64, 8), w.get_block(8, 65, 8), w.get_block(8, 66, 8)), (80, 80, 86), "the blocks stay until the server says");
+    // iron golem: the T of iron blocks
+    let mut w = client();
+    for (x, y, z) in [(8, 64, 8), (8, 65, 8), (7, 65, 8), (9, 65, 8)] {
+        set(&mut w, x, y, z, 42, 0);
+    }
+    set(&mut w, 8, 66, 8, 86, 0);
+    assert_eq!(w.entities().count(), 0);
+    assert_eq!((w.get_block(7, 65, 8), w.get_block(8, 66, 8)), (42, 86));
+}
+
+#[test]
+fn a_client_world_schedules_no_block_ticks_for_the_blocks_it_places() {
+    let mut w = client();
+    // FallingBlock.onAdded, DragonEggBlock.onAdded, LiquidBlock.onAdded, a lit redstone torch, fire, rails ...
+    for (n, id) in [12, 13, 122, 8, 9, 10, 11, 76, 75, 51, 66, 27, 28, 157, 50, 55, 93, 94, 149, 150, 123, 124, 154, 29, 33, 23, 158, 61, 62, 54, 146, 46].into_iter().enumerate() {
+        set(&mut w, 2 + n as i32 % 12, 64 + n as i32 / 12 * 2, 3, id, 0);
+    }
+    assert_eq!(w.scheduled_ticks().count(), 0, "the server schedules them (and sends the results)");
+    assert_eq!(w.entities().count(), 0);
+}
+
+#[test]
+fn a_client_world_does_not_switch_a_lamp_a_piston_or_a_dispenser_by_itself() {
+    let mut w = client();
+    // the lamp is placed next to a redstone block: RedstoneLampBlock.onAdded is `!isMultiplayer` (it would light up: 123 -> 124)
+    set(&mut w, 5, 64, 5, 152, 0);
+    set(&mut w, 6, 64, 5, 123, 0);
+    assert_eq!(w.get_block(6, 64, 5), 123);
+    // a lit lamp whose power goes: RedstoneLampBlock.neighborChanged / tick
+    set(&mut w, 8, 64, 5, 124, 0);
+    set(&mut w, 8, 64, 6, 152, 0);
+    set(&mut w, 8, 64, 6, 0, 0);
+    assert_eq!(w.get_block(8, 64, 5), 124, "a client does not turn it off");
+    // a sticky piston at rest next to the redstone block keeps its metadata (no block event, no head)
+    set(&mut w, 10, 64, 5, 152, 0);
+    set(&mut w, 11, 64, 5, 29, 1);
+    assert_eq!((w.get_block(11, 64, 5), w.get_block_metadata(11, 64, 5)), (29, 1));
+    assert_eq!(w.get_block(11, 65, 5), 0);
+}
+
+#[test]
+fn a_client_world_never_breaks_a_block_that_lost_its_support() {
+    let mut w = client();
+    // a torch / a vine / a snow layer / a carpet / a cactus / a rail on a block that goes: `neighborChanged` is the server's, so the
+    // item entity (`dropItems` is `!isMultiplayer` too) and the removal never happen here
+    set(&mut w, 4, 64, 4, STONE, 0);
+    set(&mut w, 4, 65, 4, 50, 5);
+    set(&mut w, 6, 64, 4, STONE, 0);
+    set(&mut w, 6, 65, 4, 171, 0);
+    set(&mut w, 8, 64, 4, STONE, 0);
+    set(&mut w, 8, 65, 4, 66, 0);
+    set(&mut w, 10, 64, 4, 12, 0);
+    set(&mut w, 10, 65, 4, 78, 0);
+    for x in [4, 6, 8, 10] {
+        set(&mut w, x, 64, 4, 0, 0);
+    }
+    assert_eq!((w.get_block(4, 65, 4), w.get_block(6, 65, 4), w.get_block(8, 65, 4), w.get_block(10, 65, 4)), (50, 171, 66, 78));
+    assert_eq!(w.entities().count(), 0, "no dropped item in the client's world");
+}
+
+#[test]
+fn a_client_world_does_not_decay_leaves_next_to_a_removed_log() {
+    // LeavesBlock.onRemoved / LogBlock.onRemoved set the decay-check bit (`setBlockMetadata(.., 4)`): on the server
+    let mut w = client();
+    set(&mut w, 8, 64, 8, 17, 0);
+    set(&mut w, 8, 65, 8, 18, 0);
+    set(&mut w, 8, 64, 8, 0, 0);
+    assert_eq!(w.get_block_metadata(8, 65, 8), 0);
+}
+
+#[test]
+fn a_client_world_pairs_no_chest_by_itself() {
+    // ChestBlock.onAdded -> updateState is `!isMultiplayer` (it turns the chest and its neighbour to face one way)
+    let mut w = client();
+    set(&mut w, 8, 64, 8, 54, 2);
+    set(&mut w, 9, 64, 8, 54, 5);
+    assert_eq!((w.get_block_metadata(8, 64, 8), w.get_block_metadata(9, 64, 8)), (2, 5));
+}
+
+#[test]
+fn a_client_world_updates_no_neighbours_by_flag_one() {
+    let mut w = client();
+    // a lit wire / repeater chain: the neighbours of a changed block get no `neighborChanged` (the cactus beside a block would break)
+    set(&mut w, 8, 64, 8, 12, 0);
+    set(&mut w, 8, 65, 8, 81, 0);
+    set(&mut w, 9, 65, 8, 1, 0); // a solid block next to a cactus: CactusBlock.neighborChanged would break it
+    assert_eq!(w.get_block(8, 65, 8), 81);
+    assert_eq!(w.entities().count(), 0);
+    // set_block_metadata with flag 1 as well (a door's open bit)
+    set(&mut w, 12, 64, 12, 64, 0);
+    set(&mut w, 12, 65, 12, 64, 8);
+    w.set_block_metadata(12, 64, 12, 4, 3);
+    assert_eq!(w.get_block(12, 65, 12), 64);
+}
