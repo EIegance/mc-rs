@@ -186,6 +186,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(a) = byte(d, 9) {
         put("stuck", a.to_string());
     }
+    // LivingEntity.getBreath: the air (data 1, a short), which the client counts down under water between the server's packets
+    if let Some(a) = int(d, 1) {
+        put("breath", a.to_string());
+    }
     // MobEntity: the custom name (10) and `getCustomNameVisibility` (11, true only for 1)
     if let Some(SyncedValue::Str(n)) = d.get(&10) {
         let n = n.to_string();
@@ -1482,6 +1486,17 @@ impl Entities {
                     }
                 }
             }
+            // SpawnerMinecartEntity.tick (after MinecartEntity.tick): `spawner.tick()` runs on a client too - the smoke and flame of a player
+            // within its range, at the cart's floored place, and the display mob's spin. The cart's spawner is its defaults (no packet
+            // carries its state to a client).
+            if let Entity::Minecart(m) = &mut r.entity {
+                if m.variant == 4 {
+                    let (x, y, z) = (m.base.x.floor() as i32, m.base.y.floor() as i32, m.base.z.floor() as i32);
+                    if let Some(s) = m.spawner.as_mut() {
+                        particles.extend(world.client_spawner_step(s, x, y, z));
+                    }
+                }
+            }
             // TntMinecartEntity.tick (after MinecartEntity.tick): the fuse burns down with a puff of smoke; at 0 `explode` is the
             // server's (`!isMultiplayer`)
             if let Entity::Minecart(m) = &mut r.entity {
@@ -2635,6 +2650,81 @@ mod tests {
         assert!(bubbles.iter().any(|b| b.vel.1 < spray[0].vel.1), "the bubbles' velocity is the bobber's less a jitter");
     }
 
+    /// `LivingEntity.baseTick` on a client for a remote mob: under water the air (synced data 1) counts down by one a tick from the
+    /// server's value; at -20 it is 0 again and 8 `bubble`s rise from the body (the drowning hurts nothing on a client). A data packet sets
+    /// the count, and the rebuilt entity reads it back.
+    #[test]
+    fn a_remote_mob_drowns_on_its_own_count_and_blows_eight_bubbles_at_minus_twenty() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 0..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &None));
+        e.data(5, &entry(1, SyncedValue::Short(-18)));
+        let breath = |e: &Entities| match &e.map[&5].entity {
+            Entity::PathMob(m) => m.living.breath,
+            _ => unreachable!(),
+        };
+        assert_eq!(breath(&e), -18, "the server's count is the client's");
+        e.tick(&mut w);
+        assert_eq!(breath(&e), -19);
+        let bubbles = |ps: &[ClientParticle]| ps.iter().filter(|p| p.name == "bubble").count();
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), bubbles(&ps)), (0, 8), "the -20 tick: the air resets and eight bubbles");
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        for p in ps.iter().filter(|p| p.name == "bubble") {
+            assert!((p.pos.0 - m.base.x).abs() <= 1.0 && (p.pos.1 - m.base.y).abs() <= 1.0 && (p.pos.2 - m.base.z).abs() <= 1.0, "{:?}", p.pos);
+        }
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), bubbles(&ps)), (-1, 0), "the count starts again");
+        // the server's next count replaces the client's
+        e.data(5, &entry(1, SyncedValue::Short(250)));
+        assert_eq!(breath(&e), 250);
+    }
+
+    /// A mob out of the water has its air back at 300, whatever the packet said, and draws no bubbles.
+    #[test]
+    fn a_remote_mob_out_of_the_water_has_its_air_back_at_300() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.data(5, &entry(1, SyncedValue::Short(-19)));
+        let ps = e.tick(&mut w);
+        assert!(ps.iter().all(|p| p.name != "bubble"), "no bubbles on land");
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.living.breath, 300);
+    }
+
+    /// A remote player's air is its own too (eyes at 1.82, `RemoteClientPlayerEntity`): counted down under water, eight bubbles at -20.
+    #[test]
+    fn a_remote_player_drowns_on_its_own_count_and_blows_eight_bubbles_at_minus_twenty() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 0..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        e.add_player(9, "Diver", (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &entry(1, SyncedValue::Short(-19)));
+        let breath = |e: &Entities| match &e.map[&9].entity {
+            Entity::Player(p) => p.living.breath,
+            _ => unreachable!(),
+        };
+        assert_eq!(breath(&e), -19);
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), ps.iter().filter(|p| p.name == "bubble").count()), (0, 8));
+    }
+
     /// `EnderEyeEntity.tick` on a client (the server's velocity carries it): one portal particle a tick (the not-in-water branch
     /// of the original: one `addParticle("portal")`, not four), behind it - at its place less a quarter of its velocity and 0.5
     /// down, with the Random's 0.6 jitter in x and z - and with its velocity.
@@ -2732,6 +2822,53 @@ mod tests {
         assert_eq!(m.fuel, 0);
         let tail: usize = (0..20).map(|_| e.tick(&mut w).iter().filter(|p| p.name == "largesmoke").count()).sum();
         assert_eq!(tail, 0, "the fuel is gone: no smoke");
+    }
+
+    /// `SpawnerMinecartEntity.tick` on a client: `MobSpawner.tick` with `isMultiplayer` runs for the cart after its own tick - with a
+    /// player within 16 of the cart's floored place it makes a `smoke` and a `flame` at one random place of the block (three draws of the
+    /// world's Random, per tick), counts the delay (20 by default) down to 0 and turns the display mob. Nobody near: nothing.
+    #[test]
+    fn a_spawner_minecart_smokes_and_flames_near_a_player_on_a_client() {
+        let mut w = world();
+        floor(&mut w);
+        w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (16 * 32, 4 * 32, 16 * 32), 0, 0, (0, 0, 0), 4));
+        let spawner = |e: &Entities| match &e.map[&8].entity {
+            Entity::Minecart(m) => m.spawner.clone().expect("a spawner cart has its spawner"),
+            _ => unreachable!(),
+        };
+        assert_eq!(spawner(&e).delay, 20, "the defaults: nothing read from a packet");
+        // nobody near: no draw, no particle, no change
+        w.client_players = vec![(16.5, 4.5 + 30.0, 16.5)];
+        let made: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "smoke" || p.name == "flame").collect();
+        assert!(made.is_empty());
+        assert_eq!((spawner(&e).delay, spawner(&e).rotation), (20, 0.0));
+        let untouched = mc_jvm::JavaRandom::new(99);
+        assert_eq!(w.random.next_float().to_bits(), untouched.next_float().to_bits(), "no draw while nobody is near");
+        // a player at 15 blocks: smoke and flame each tick, three draws each, the delay 20 -> 0 over 20 ticks
+        w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+        let reference = mc_jvm::JavaRandom::new(99);
+        w.client_players = vec![(16.5, 4.5 + 15.0, 16.5)];
+        let (mut delay, mut rotation) = (20i32, 0.0f64);
+        for tick in 1..=25 {
+            let made: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "smoke" || p.name == "flame").collect();
+            if delay > 0 {
+                delay -= 1;
+            }
+            rotation = (rotation + (1000.0f32 / (delay as f32 + 200.0f32)) as f64) % 360.0;
+            let (fx, fy, fz) = ((16.0f32 + reference.next_float()) as f64, (4.0f32 + reference.next_float()) as f64, (16.0f32 + reference.next_float()) as f64);
+            assert_eq!(made.len(), 2, "tick {tick}");
+            assert_eq!((made[0].name.as_ref(), made[1].name.as_ref()), ("smoke", "flame"));
+            for p in &made {
+                assert_eq!((p.pos.0.to_bits(), p.pos.1.to_bits(), p.pos.2.to_bits()), (fx.to_bits(), fy.to_bits(), fz.to_bits()), "tick {tick}");
+                assert_eq!(p.vel, (0.0, 0.0, 0.0));
+            }
+            let s = spawner(&e);
+            assert_eq!((s.delay, s.rotation.to_bits()), (delay, rotation.to_bits()), "tick {tick}");
+        }
+        assert_eq!(spawner(&e).delay, 0, "the delay stops at 0");
+        assert_eq!(w.random.next_float().to_bits(), reference.next_float().to_bits(), "three draws per tick, no more");
     }
 
     /// `WolfEntity.doEvent(8)` and `tick`: the shake starts at the status, plays its sound, sprays after 0.4, ends at 2.0; a begging wolf
