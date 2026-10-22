@@ -162,6 +162,10 @@ impl Interaction {
             }
             net.send_dig(0, x, y, z, face as i32);
             let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
+            if id > 0 && self.progress == 0.0 {
+                // `Block.BY_ID[id].startMining(world, x, y, z, player)` on the client's own world: redstone ore sparks, a dragon egg's trail
+                world.client_block_touched(x, y, z);
+            }
             if id > 0 && world.client_player_mining_speed(b, x, y, z) >= 1.0 {
                 self.finish(world, b, creative, x, y, z);
             } else {

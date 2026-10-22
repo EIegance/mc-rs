@@ -2307,6 +2307,13 @@ impl Game {
                     b.base.yaw = self.yaw;
                     b.living.pitch = self.pitch;
                 }
+                // `useBlock`: the client's own `Block.use` first (unless sneaking with a stack): redstone ore sparks and lights, a dragon egg shows
+                // its trail
+                if !(sneaking && held.is_some()) {
+                    if let Some(w) = self.world.as_deref_mut() {
+                        w.client_block_touched(h.x, h.y, h.z);
+                    }
+                }
                 let click = match (self.remote.as_mut(), self.world.as_deref_mut()) {
                     (Some(r), Some(w)) => right_click_block(&mut r.inter, &mut r.net, w, self.body.as_deref_mut(), slot, &held, block_uses, (h.x, h.y, h.z, h.face), (h.fx, h.fy, h.fz)),
                     _ => RightClick::default(),

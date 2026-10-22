@@ -144,6 +144,20 @@ impl World {
             let b = self.random.next_int_bounded(16);
             let tz = z + a - b;
             if self.get_block(tx, ty, tz) == 0 {
+                if self.is_multiplayer {
+                    // a client only shows the trail: 128 `portal` particles on the line from the new place to the egg
+                    for _ in 0..128 {
+                        let t = self.random.next_double();
+                        let vx = ((self.random.next_float() - 0.5f32) * 0.2f32) as f64;
+                        let vy = ((self.random.next_float() - 0.5f32) * 0.2f32) as f64;
+                        let vz = ((self.random.next_float() - 0.5f32) * 0.2f32) as f64;
+                        let px = tx as f64 + (x - tx) as f64 * t + (self.random.next_double() - 0.5) * 1.0 + 0.5;
+                        let py = ty as f64 + (y - ty) as f64 * t + self.random.next_double() * 1.0 - 0.5;
+                        let pz = tz as f64 + (z - tz) as f64 * t + (self.random.next_double() - 0.5) * 1.0 + 0.5;
+                        self.client_particle(super::client_ticks::ClientParticle { name: "portal".into(), pos: (px, py, pz), vel: (vx, vy, vz) });
+                    }
+                    return;
+                }
                 let m = self.get_block_metadata(x, y, z);
                 self.set_block_with_metadata(tx, ty, tz, 122, m, 2);
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
