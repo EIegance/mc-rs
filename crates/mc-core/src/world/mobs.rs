@@ -1313,6 +1313,7 @@ impl World {
 
     /// `Entity.move(dx, dy, dz)` of a living entity.
     pub(super) fn living_move_by(&mut self, e: &mut EntityBase, l: &mut LivingBase, vx: f64, vy: f64, vz: f64) {
+        e.move_dy = f64::NAN;
         if e.no_clip {
             Self::move_no_clip(e, vx, vy, vz);
             return;
@@ -1320,6 +1321,7 @@ impl World {
         assert!(l.armor >= 0);
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
+        e.move_dy = m.dy;
         // (a client's copy of a mob the server runs - `remote_mob_move` - goes on as the original's does: `takeDamage` is false there, the
         // sounds and particles are the client's own, and the block changes are the server's)
         if l.checks_fall {

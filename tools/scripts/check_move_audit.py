@@ -156,7 +156,7 @@ def port_script(name):
 def golden_log(name, recapture):
     for base in ("golden-overlay", "golden"):
         log = ROOT / "oracle" / base / "screens" / f"mv_{name}" / "client.log"
-        if log.exists() and not recapture:
+        if log.exists() and not recapture and "SIM s=" in log.read_text(encoding="utf-8", errors="replace"):
             return log
     return None
 
@@ -225,9 +225,33 @@ def compare(name, v, p, sched, shown=8):
         return False, [f"{name}: NO TICKS (vanilla {len(v)}, port {len(p)})"], None
     bad, lines, first = 0, [], None
     ticks_bad = set()
+    # the walk distances start from whatever the teleport phase left (the original stood pinned for 100 ticks): compared as the growth since tick 1
+    base = {key: (f32(v[1][key]), f32(p[1][key])) for key in ("wd", "dm")}
+    # the `sent*` memory starts from the teleport phase too (the position last sent, the ticks since): compared from the first tick on which both just sent a
+    # position packet (ticks 0), and from tick 25 at the latest (a body that stands sends one every 20 ticks)
+    sync = None
+    for k in range(1, n + 1):
+        tv, tp = v[k].get("sent", "").rstrip(",").split(",")[-1], p[k].get("sent", "").rstrip(",").split(",")[-1]
+        if tv == "0" and tp == "0":
+            sync = k
+            break
+    sync = sync or 25
     for k in range(1, n + 1):
         for key in DOUBLES + FLOATS + EXACT + ("sent",):
             a, b = v[k].get(key), p[k].get(key)
+            if key == "sent" and k < sync:
+                continue
+            if key in base:
+                a, b = f32(a) - base[key][0], f32(b) - base[key][1]
+                if abs(a - b) < 1e-5:
+                    continue
+                bad += 1
+                ticks_bad.add(k)
+                if first is None:
+                    first = (k, key)
+                if bad <= shown:
+                    lines.append(f"  tick {k} {key} growth: vanilla {a} port {b}  [keys {sched[k - 1][0]!r}]")
+                continue
             if not same(key, a, b):
                 bad += 1
                 ticks_bad.add(k)

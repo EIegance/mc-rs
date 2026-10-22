@@ -987,7 +987,7 @@ impl Game {
         let sent = self.remote.as_ref().map_or(String::new(), |r| r.net.sent_trace(b.base.on_ground));
         let mv = format!(
             "fd={} chz={} cvt={} spr={} snk={} inw={} wd={} dm={} web={} dts={} spt={} pjt={} sent={sent}",
-            b.base.fall_distance, b.base.colliding_horizontally, b.base.colliding_vertically, b.base.sprinting, b.base.sneaking, b.base.in_water, b.base.walk_distance,
+            b.base.fall_distance, b.base.colliding_horizontally, b.base.colliding_vertically, b.base.sprinting, b.base.sneaking, b.living.in_water, b.base.walk_distance,
             b.base.distance_moved, b.base.in_cobweb, self.walk.double_tap_sprint_time, self.walk.sprint_timer, b.pressed_jump_twice_timer
         );
         eprintln!(
@@ -1628,7 +1628,6 @@ impl Game {
         swap_inventory(&self.player, b);
         let walk = &mut self.walk;
         super::third_person::pose_before(b);
-        let y0 = b.base.y;
         let result = catch_unwind(AssertUnwindSafe(|| {
             let keys = if b.living.health <= 0.0 { WalkKeys::default() } else { *keys };
             walk.tick(w, b, &keys);
@@ -1638,8 +1637,9 @@ impl Game {
                 r.use_state = b.item_in_use.map(|_| (slot, b.item_use_timer));
             }
             // the sounds of the client's own player (D213): a landing (`Entity.checkFallDamage`)
-            if b.living.health > 0.0 {
-                w.player_client_check_fall(b, b.base.y - y0, b.base.on_ground);
+            // (`Entity.move` hands its own `dy` - after the collisions and the step - to `checkFallDamage`; a noclip move makes no check)
+            if b.living.health > 0.0 && !b.base.move_dy.is_nan() {
+                w.player_client_check_fall(b, b.base.move_dy, b.base.on_ground);
             }
         }));
         swap_inventory(&self.player, b);

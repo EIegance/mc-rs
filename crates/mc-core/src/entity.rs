@@ -301,6 +301,9 @@ pub struct EntityBase {
     /// The `fallDistance` `checkFallDamage` handed to `takeFallDamage` on the last move (0: none), for the entities that
     /// override it (a falling anvil).
     pub landed_fall: f32,
+    /// The `dy` the last `Entity.move` handed to `checkFallDamage` (NaN: the move made no check, e.g. a noclip one); the client's own player
+    /// runs the check after its tick with it (the original runs it inside the move).
+    pub move_dy: f64,
 }
 
 #[allow(clippy::clone_on_copy)]
@@ -378,6 +381,7 @@ impl Clone for EntityBase {
             riding_pitch_delta: self.riding_pitch_delta.clone(),
             blocks_building: self.blocks_building.clone(),
             landed_fall: self.landed_fall.clone(),
+            move_dy: self.move_dy.clone(),
         }
     }
 
@@ -456,6 +460,7 @@ impl Clone for EntityBase {
             riding_pitch_delta: _,
             blocks_building: _,
             landed_fall: _,
+            move_dy: _,
         } = source;
         self.id.clone_from(&source.id);
         self.network_id.clone_from(&source.network_id);
@@ -528,6 +533,7 @@ impl Clone for EntityBase {
         self.riding_pitch_delta.clone_from(&source.riding_pitch_delta);
         self.blocks_building.clone_from(&source.blocks_building);
         self.landed_fall.clone_from(&source.landed_fall);
+        self.move_dy.clone_from(&source.move_dy);
     }
 }
 
@@ -614,6 +620,7 @@ impl EntityBase {
             riding_pitch_delta: 0.0,
             blocks_building: false,
             landed_fall: 0.0,
+            move_dy: f64::NAN,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
