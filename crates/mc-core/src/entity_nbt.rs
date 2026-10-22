@@ -626,7 +626,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                 // GhastEntity.writeCustomNbt
                 (MobKind::Ghast, _) => n.put("ExplosionPower", Nbt::Int(c.ghast.fireball_strength)),
                 // SlimeEntity.writeCustomNbt
-                (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size - 1)),
+                (MobKind::Slime | MobKind::MagmaCube, _) => n.put("Size", Nbt::Int(c.slime.size.wrapping_sub(1))),
                 // EndermanEntity.writeCustomNbt
                 (MobKind::Enderman, _) => {
                     n.put("carried", Nbt::Short(c.ender.carried_block as i16));
@@ -1282,7 +1282,7 @@ impl World {
                         }
                     }
                     // SlimeEntity.readCustomNbt: setSize(Size + 1)
-                    MobKind::Slime | MobKind::MagmaCube => Self::slime_set_size(&mut m, get_int(n, "Size").ok()? + 1),
+                    MobKind::Slime | MobKind::MagmaCube => Self::slime_set_size(&mut m, get_int(n, "Size").ok()?.wrapping_add(1)),
                     MobKind::Zombie | MobKind::ZombiePigman => {
                         // ZombieEntity.readCustomNbt: setBaby / setType / setConversionTime (the status event 16 reaches nobody: the
                         // entity is not tracked yet)
