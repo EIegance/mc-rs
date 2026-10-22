@@ -30,6 +30,8 @@ pub enum Page {
     Details,
     Lighting,
     Fog,
+    /// Options > "Music & Sounds..." (EXT-SND): not below the hub, opened from the Options screen.
+    Sounds,
 }
 
 /// Where a button that is not a row leads.
@@ -51,6 +53,7 @@ impl Page {
             Page::Details => "Details",
             Page::Lighting => "Lighting",
             Page::Fog => "Fog",
+            Page::Sounds => "Music & Sounds",
         }
     }
 
@@ -64,6 +67,7 @@ impl Page {
             "details" => Page::Details,
             "lighting" => Page::Lighting,
             "fog" => Page::Fog,
+            "sounds" | "sound" | "music" => Page::Sounds,
             _ => return None,
         })
     }
@@ -77,6 +81,7 @@ impl Page {
             Page::Details => rows::DETAILS,
             Page::Lighting => rows::LIGHTING,
             Page::Fog => rows::FOG,
+            Page::Sounds => rows::SOUNDS,
         }
     }
 
@@ -104,6 +109,7 @@ impl Page {
             Page::Lighting => &[
                 "Slab Shading Fix lights the faces beside a top slab or an upside-down stair with the light of the open half under it, so ceilings of slabs get no black band along the walls. The setting applies after the next start of the game.",
             ],
+            Page::Sounds => &["Every level multiplies the Music and Sound sliders of Options; 100% everywhere is vanilla. Changes apply at once."],
             Page::Fog => &["Custom Curve is drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in that mode. Only the fog over the render distance changes."],
             _ => &[],
         }
@@ -385,14 +391,14 @@ pub fn draw_tooltip(ctx: &mut Ctx, text: &str, mouse_x: i32, mouse_y: i32, width
 mod tests {
     use super::*;
 
-    const PAGES: [Page; 7] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog];
+    const PAGES: [Page; 8] = [Page::Hub, Page::Renderer, Page::Performance, Page::Particles, Page::Details, Page::Lighting, Page::Fog, Page::Sounds];
 
     #[test]
     fn every_page_has_a_name_and_the_scene_and_open_names_find_it() {
         for p in PAGES {
             assert!(!p.title().is_empty());
         }
-        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog)] {
+        for (name, page) in [("", Page::Hub), ("hub", Page::Hub), ("Renderer", Page::Renderer), (" performance ", Page::Performance), ("particles", Page::Particles), ("details", Page::Details), ("lighting", Page::Lighting), ("fog", Page::Fog), ("Sounds", Page::Sounds)] {
             assert_eq!(Page::parse(name), Some(page), "{name}");
         }
         assert_eq!(Page::parse("curve"), None, "the curve editor is not a page of rows");
