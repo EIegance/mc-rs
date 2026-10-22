@@ -3,6 +3,14 @@
 
 use crate::lang::Lang;
 use std::path::PathBuf;
+
+/// How many times [`Options::save`] was called (`GameOptions.save` -> `syncClientSettings`).
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of `Options::save` calls so far: a game with a connection sends the client settings again when it grows.
+pub fn saves() -> u64 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Parity mode of the visual oracle (`vanilla_menus=1` in a scene, or the environment variable `MC_VANILLA_MENUS=1`): Options, Video Settings and
@@ -403,8 +411,10 @@ impl GameOptions {
         Some(())
     }
 
-    /// `save()`: every option in vanilla's order.
+    /// `save()`: every option in vanilla's order. It ends with `syncClientSettings()` (a game in progress sends packet 204 again: the
+    /// difficulty of a single-player world, the chat visibility, the cape): [`saves`] counts the calls so the game can see them.
     pub fn save(&self) {
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let f = java_float;
         let mut s = String::new();
         let mut line = |k: &str, v: String| {
@@ -715,6 +725,19 @@ fn chat_width(v: f32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packet coverage audit: `GameOptions.save()` ends with `syncClientSettings()`; the game counts the saves to send packet 204 again.
+    #[test]
+    fn every_save_of_the_options_is_counted() {
+        let dir = std::env::temp_dir().join(format!("mc-options-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let o = GameOptions::new(&dir);
+        let before = saves();
+        o.save();
+        o.save();
+        assert!(saves() >= before + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn java_float_format() {

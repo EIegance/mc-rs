@@ -70,6 +70,8 @@ pub(super) struct RemoteGame {
     pub script_keys: Option<(WalkKeys, i32)>,
     /// `--do sneak:on`: the sneak key is held until `sneak:off`.
     pub script_sneak: bool,
+    /// [`crate::options::saves`] as the settings last went out: a `GameOptions.save` since then sends `syncClientSettings` again.
+    pub settings_saves: u64,
 }
 
 impl RemoteGame {
@@ -101,6 +103,7 @@ impl RemoteGame {
                 stand: None,
                 script_keys: None,
                 script_sneak: false,
+                settings_saves: crate::options::saves(),
         }
     }
 }
@@ -1302,6 +1305,14 @@ impl Game {
         // ClientPlayerInteractionManager.tick -> updateSelectedHotbarSlot
         let selected = self.player.borrow().selected as i32;
         r.inter.update_slot(&mut r.net, selected);
+        // `GameOptions.save()` ends with `syncClientSettings()` while a player exists: the options screens save on every Done / Back (the
+        // difficulty of a single-player world, the chat visibility, the cape reach the server through this packet; one per tick here)
+        let saves = crate::options::saves();
+        if saves != r.settings_saves {
+            r.settings_saves = saves;
+            let s = crate::connect::client_settings(ctx);
+            r.net.send_client_settings(&s);
+        }
         // DownloadingTerrainScreen.tick: the keep-alive every 20 ticks until the first position packet
         if !r.started {
             r.ticks += 1;
@@ -1314,6 +1325,12 @@ impl Game {
             self.remote = Some(r);
             return;
         };
+        // `Minecraft.tick` before `World.tickEntities`: `lightningCooldown--`, then the global entities tick first (a lightning bolt sets the
+        // cooldown to 2 while it strikes, which flashes the sky)
+        if world.lightning_cooldown > 0 {
+            world.lightning_cooldown -= 1;
+        }
+        world.tick_global_entities();
         if world.has_sky_light {
             let wt = &mut world.weather;
             wt.prev_rain = wt.rain;
@@ -1929,8 +1946,11 @@ impl Game {
                 r.info.game_mode = game_mode;
                 self.new_remote_body(game_mode);
             }
-            Event::Abilities { invulnerable, flying, allow_flying, creative } => {
+            Event::Abilities { invulnerable, flying, allow_flying, creative, fly_speed, walk_speed } => {
                 if let Some(b) = self.body.as_mut() {
+                    // setFlySpeed / setWalkSpeed
+                    b.abilities.fly_speed = fly_speed;
+                    b.abilities.walk_speed = walk_speed;
                     b.abilities.invulnerable = invulnerable;
                     b.abilities.flying = flying;
                     b.abilities.allow_flying = allow_flying;
@@ -2085,6 +2105,11 @@ impl Game {
                     self.particles.settings.camera = self.pos;
                     self.particles.add_emitter(w, id, magic, velocity);
                 }
+            }
+            Event::Firework { x, y, z, explosions } => {
+                // `FireworksEntity.doEvent(17)` -> `ClientWorld.addFireworksParticle`: the starter plays the blast
+                self.particles.settings.camera = self.pos;
+                self.particles.add_firework_starter((x, y, z), &explosions);
             }
             Event::Status { status, x, y, z, width, height } => {
                 if let Some(w) = self.world.as_mut() {

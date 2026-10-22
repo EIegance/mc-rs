@@ -26,6 +26,11 @@ pub fn net_item(s: &ItemStack) -> NetItem {
     NetItem { id: s.id, size: s.size, metadata: s.metadata, nbt: s.nbt.clone().map(|c| mc_core::nbt::NamedCompound { name: c.name.clone(), compound: c }) }
 }
 
+/// `packet.yaw * 360 / 256.0F`: an angle byte of a spawn packet as degrees (the product is an `int`, the division is in `float`).
+pub fn angle_of(byte: i8) -> f32 {
+    (byte as i32 * 360) as f32 / 256.0f32
+}
+
 /// The scene-line kind of a mob's type id (`Entities.create`), None for those the client cannot draw yet.
 pub fn mob_kind(type_id: i32) -> Option<&'static str> {
     Some(match type_id {
@@ -832,10 +837,10 @@ impl Entities {
         let Some(kind) = mob_kind(type_id) else { return false };
         let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
         let extra = [
-            ("yaw", (yaw as i32 * 360 / 256).to_string()),
-            ("pitch", (pitch as i32 * 360 / 256).to_string()),
-            ("head", (head as i32 * 360 / 256).to_string()),
-            ("body", (yaw as i32 * 360 / 256).to_string()),
+            ("yaw", angle_of(yaw).to_string()),
+            ("pitch", angle_of(pitch).to_string()),
+            ("head", angle_of(head).to_string()),
+            ("body", angle_of(yaw).to_string()),
         ];
         let s = spec(id, kind, (x, y, z), &BTreeMap::new(), &extra);
         let Some(e) = self.build(&s) else { return false };
@@ -844,17 +849,28 @@ impl Entities {
         true
     }
 
+    /// `handleAddMob`: `velocityX = packet.velocityX / 8000.0F` (a float division, then widened; `lerpVelocity` of the other packets divides
+    /// in double), set before the synced data comes in (a rebuild keeps it).
+    pub fn spawn_velocity(&mut self, id: i32, v: (i32, i32, i32)) {
+        if let Some(r) = self.map.get_mut(&id) {
+            let b = r.entity.base_mut();
+            b.velocity_x = (v.0 as f32 / 8000.0f32) as f64;
+            b.velocity_y = (v.1 as f32 / 8000.0f32) as f64;
+            b.velocity_z = (v.2 as f32 / 8000.0f32) as f64;
+        }
+    }
+
     /// `handleAddPlayer`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_player(&mut self, id: i32, name: &str, pos: (i32, i32, i32), yaw: i8, pitch: i8, held: i32, data: &Option<Vec<Option<SyncedEntry>>>) {
         let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
-        let yawd = yaw as i32 * 360 / 256;
+        let yawd = angle_of(yaw);
         let extra = [
             ("name", name.to_string()),
             ("yaw", yawd.to_string()),
             ("body", yawd.to_string()),
             ("head", yawd.to_string()),
-            ("pitch", (pitch as i32 * 360 / 256).to_string()),
+            ("pitch", angle_of(pitch).to_string()),
         ];
         let s = spec(id, "player", (x, y, z), &BTreeMap::new(), &extra);
         let Some(mut e) = self.build(&s) else { return };

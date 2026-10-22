@@ -29,7 +29,8 @@ impl World {
         let fire_attempts = random.next_int_bounded(3) + 1;
         let bolt = LightningBolt { base, random, stage: 2, seed, fire_attempts, in_water: false };
         // (!world.isMultiplayer && doFireTick (default on) && difficulty >= 2 && isAreaLoaded(.., 10))
-        if self.game_rules.get_bool("doFireTick") && self.difficulty >= 2 && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
+        if !self.is_multiplayer
+            && self.game_rules.get_bool("doFireTick") && self.difficulty >= 2 && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
             let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
             if self.get_block(bx, by, bz) == 0 && self.fire_can_be_placed(bx, by, bz) {
                 self.set_block_with_metadata(bx, by, bz, FIRE_BLOCK, 0, 3);
@@ -56,13 +57,21 @@ impl World {
         self.entity_notify(EntityEvent::GlobalEntity { network_id, x: bx, y: by, z: bz });
     }
 
+    /// `ClientNetworkHandler.handleAddGlobalEntity` (type 1): `new LightningBoltEntity(world, x, y, z)` of a client world (no fire),
+    /// `networkId = packet.id`, `world.addGlobalEntity(bolt)` (no packet: a client sends nothing).
+    pub fn client_add_lightning_bolt(&mut self, network_id: i32, x: f64, y: f64, z: f64) {
+        let mut bolt = self.new_lightning_bolt(x, y, z);
+        bolt.base.network_id = network_id;
+        self.global_entities.push(bolt);
+    }
+
     /// `FireBlock.canBePlaced`: a solid top below, or a flammable neighbour.
     fn fire_can_be_placed(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.has_solid_top(x, y - 1, z) || self.fire_has_flammable_neighbor(x, y, z)
     }
 
     /// `World.tickEntities`' first loop: the global entities tick (`ticks++`, then `tick()`), one that removed itself leaves.
-    pub(super) fn tick_global_entities(&mut self) {
+    pub fn tick_global_entities(&mut self) {
         if self.global_entities.is_empty() {
             return;
         }
@@ -87,10 +96,15 @@ impl World {
         self.lightning_base_tick(b);
         let (x, y, z) = (b.base.x, b.base.y, b.base.z);
         if b.stage == 2 {
+            // (the 6-argument `World.playSound` only calls the listeners: a client's is empty, the packet 62 is what is heard)
             let pitch = 0.8f32 + b.random.next_float() * 0.2f32;
-            self.entity_notify(EntityEvent::Sound { name: "ambient.weather.thunder", x, y, z, volume: 10000.0f32, pitch, except: None });
+            if !self.is_multiplayer {
+                self.entity_notify(EntityEvent::Sound { name: "ambient.weather.thunder", x, y, z, volume: 10000.0f32, pitch, except: None });
+            }
             let pitch = 0.5f32 + b.random.next_float() * 0.2f32;
-            self.entity_notify(EntityEvent::Sound { name: "random.explode", x, y, z, volume: 2.0f32, pitch, except: None });
+            if !self.is_multiplayer {
+                self.entity_notify(EntityEvent::Sound { name: "random.explode", x, y, z, volume: 2.0f32, pitch, except: None });
+            }
         }
         b.stage -= 1;
         if b.stage < 0 {
@@ -100,7 +114,7 @@ impl World {
                 b.fire_attempts -= 1;
                 b.stage = 1;
                 b.seed = b.random.next_long();
-                if self.game_rules.get_bool("doFireTick") && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
+                if !self.is_multiplayer && self.game_rules.get_bool("doFireTick") && self.is_area_loaded(floor_d(x), floor_d(y), floor_d(z), 10) {
                     let (bx, by, bz) = (floor_d(x), floor_d(y), floor_d(z));
                     if self.get_block(bx, by, bz) == 0 && self.fire_can_be_placed(bx, by, bz) {
                         self.set_block_with_metadata(bx, by, bz, FIRE_BLOCK, 0, 3);
@@ -108,7 +122,10 @@ impl World {
                 }
             }
         }
-        if b.stage >= 0 {
+        if b.stage >= 0 && self.is_multiplayer {
+            // a client flashes the sky instead of striking
+            self.lightning_cooldown = 2;
+        } else if b.stage >= 0 {
             let r = 3.0;
             let area = crate::entity::Aabb::new(x - r, y - r, z - r, x + r, y + 6.0 + r, z + r);
             for id in self.entities_in_box(None, &area) {
@@ -130,7 +147,10 @@ impl World {
                     volume = 1.0f32;
                 }
                 let pitch = 1.0f32 + (b.random.next_float() - b.random.next_float()) * 0.4f32;
-                self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: e.x, y: e.y, z: e.z, volume, pitch, except: None });
+                // (`Entity.playSound(entity, ..)` only calls the listeners: the client's is empty)
+                if !self.is_multiplayer {
+                    self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: e.x, y: e.y, z: e.z, volume, pitch, except: None });
+                }
                 let n = 1.0f32 + b.base.width * 20.0f32;
                 let mut k = 0;
                 while (k as f32) < n {
