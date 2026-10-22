@@ -50,6 +50,8 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | PT8-1 | REGRESSION: fall damage and most damage no longer play the hurt shake / heart flash (likely the P7-7 fix: own metadata health applied silently; vanilla's own-player hurt comes from Packet38 status 2 via handleHealthUpdate(2) and packet 8 decreases) | S-M | Sonnet | running |
 | PT8-2 | Instant-break blocks (crops, grass, flowers) have no cooldown: one click breaks everything in reach (vanilla: once per tick, blockHitDelay / leftClickCounter) | S | Sonnet | running |
 
+| PT8-5 | LOW PRIORITY (user: 'on a second look isn't really too bad'): note block + repeater music felt laggy on mc_serve and could slow the server for others; agent stopped early, partial work in worktree agent-a81bf376ae5953d21 (measure vs the original server first) | M | Sonnet | low priority |
+
 ## NEXT PRIORITY + QUEUED EXTENSIONS (user, 2026-10-21)
 | # | Item | Size | Model | Status |
 |---|---|---|---|---|
