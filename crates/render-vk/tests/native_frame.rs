@@ -484,7 +484,7 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
                 e.in_stream_with(&bytes, move |i, b| {
                     let mut p = plain_pass();
                     (p.proj, p.model_view) = i.camera;
-                    let ids = b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                    let ids = b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c));
                     assert!(i.native_pass(|nf| tt.draw_pass_ids_in_frame(nf, p, ids)).is_some(), "a frame is in progress");
                 });
             } else {

@@ -135,7 +135,7 @@ impl TerrainSink for VkTerrainSink {
         emu.in_stream_with(&self.handles, move |i, bytes| {
             // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
             (params.proj, params.model_view) = i.camera;
-            let ids = bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
             i.native_pass(|nf| terrain.draw_pass_ids_in_frame(nf, params, ids));
         });
     }
