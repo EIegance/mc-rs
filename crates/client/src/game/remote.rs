@@ -70,6 +70,8 @@ pub(super) struct RemoteGame {
     pub script_keys: Option<(WalkKeys, i32)>,
     /// `--do sneak:on`: the sneak key is held until `sneak:off`.
     pub script_sneak: bool,
+    /// [`crate::options::saves`] as the settings last went out: a `GameOptions.save` since then sends `syncClientSettings` again.
+    pub settings_saves: u64,
 }
 
 impl RemoteGame {
@@ -101,6 +103,7 @@ impl RemoteGame {
                 stand: None,
                 script_keys: None,
                 script_sneak: false,
+                settings_saves: crate::options::saves(),
         }
     }
 }
@@ -1302,6 +1305,14 @@ impl Game {
         // ClientPlayerInteractionManager.tick -> updateSelectedHotbarSlot
         let selected = self.player.borrow().selected as i32;
         r.inter.update_slot(&mut r.net, selected);
+        // `GameOptions.save()` ends with `syncClientSettings()` while a player exists: the options screens save on every Done / Back (the
+        // difficulty of a single-player world, the chat visibility, the cape reach the server through this packet; one per tick here)
+        let saves = crate::options::saves();
+        if saves != r.settings_saves {
+            r.settings_saves = saves;
+            let s = crate::connect::client_settings(ctx);
+            r.net.send_client_settings(&s);
+        }
         // DownloadingTerrainScreen.tick: the keep-alive every 20 ticks until the first position packet
         if !r.started {
             r.ticks += 1;

@@ -1060,6 +1060,20 @@ impl Remote {
         }
     }
 
+    /// `GameOptions.syncClientSettings` after the login: `ClientSettingsPacket(language, viewDistance, chatVisibility, chatColors,
+    /// difficulty, showCape)` again with the options as they are now (every `GameOptions.save`).
+    pub fn send_client_settings(&mut self, s: &Settings) {
+        self.send(&ClientSettings {
+            language: JString::from(s.language.as_str()),
+            viewDistance: s.view_distance,
+            chatVisibility: s.chat_visibility,
+            chatColors: s.chat_colors,
+            difficulty: s.difficulty,
+            showCape: s.show_cape,
+        });
+        self.settings = s.clone();
+    }
+
     /// `InventoryMenuConfirmPacket(window, id, true)`: the answer to a refused click.
     pub fn send_confirm(&mut self, window: i32, id: i16) {
         self.send(&InventoryMenuConfirm { menuId: window, interactionId: id, accepted: true });
@@ -1189,6 +1203,46 @@ mod tests {
         assert_eq!(actions, 3, "{events:?}");
         assert_eq!(notes.len(), 1, "one note: the bass drum's, {events:?}");
         assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
+    }
+
+    /// Packet coverage audit: `GameOptions.save` -> `syncClientSettings` sends packet 204 with the options as they are now (the difficulty
+    /// of a single-player world follows the options screen through it).
+    #[test]
+    fn the_client_settings_go_out_again_with_the_new_options() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        let mut s = settings();
+        s.difficulty = 3;
+        s.chat_visibility = 1;
+        s.show_cape = false;
+        remote.send_client_settings(&s);
+        remote.flush();
+        let mut want = vec![204u8, 0, 5];
+        for c in "en_US".encode_utf16() {
+            want.extend_from_slice(&c.to_be_bytes());
+        }
+        // viewDistance 3, chat visibility 1 | chat colors << 3, difficulty 3, no cape
+        want.extend_from_slice(&[3, 1 | 8, 3, 0]);
+        peer.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 256];
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !got.ends_with(&want) && std::time::Instant::now() < give_up {
+            remote.flush();
+            match peer.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(_) => {}
+            }
+        }
+        assert!(got.ends_with(&want), "{got:?}");
+        assert_eq!(remote.settings.difficulty, 3);
     }
 
     /// Packet coverage audit: the status 17 of a rocket (packet 38) reaches the game with the explosions of the item's "Fireworks" tag; a
