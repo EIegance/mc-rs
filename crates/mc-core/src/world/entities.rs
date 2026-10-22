@@ -616,9 +616,11 @@ impl World {
                 self.remove_entity_now(id);
                 continue;
             }
+            let heard_before = self.heard.len();
             self.tick_entity(id);
-            // (a portal the item touched: the server moves it, not the client)
+            // (a portal the item touched: the server moves it, not the client; its fizz is `Entity.playSound`: silent on a client)
             self.pending_transfers.clear();
+            self.drop_sounds_since(heard_before);
             if self.entity_map.get(&id).is_some_and(|e| e.base().removed) {
                 self.remove_entity_now(id);
             }

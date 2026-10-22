@@ -85,9 +85,22 @@ impl World {
     /// gravity, the blocks, the friction; no merging and no despawn (`world.isMultiplayer`). The server's position packets set the
     /// item right.
     pub fn client_item_tick(&mut self, it: &mut ItemEntity) {
+        let heard_before = self.heard.len();
         self.item_tick(it);
         // (a portal the item touched: the server moves it, not the client)
         self.pending_transfers.clear();
+        self.drop_sounds_since(heard_before);
+    }
+
+    /// The sounds an entity's tick logged in a client world since `heard_before` were `Entity.playSound` = `World.playSound(entity, ...)` (the
+    /// lava bounce's fizz, a burning item put out by water ...): the client's listener for it is empty, so the draws were made and nothing
+    /// is heard; the server's packet 62 is what the player hears. World events stay.
+    pub(super) fn drop_sounds_since(&mut self, heard_before: usize) {
+        let mut at = 0;
+        self.heard.retain(|ev| {
+            at += 1;
+            at <= heard_before || !matches!(ev, EntityEvent::Sound { .. })
+        });
     }
 
     /// What `Entity.move` did to an item on the way: a nether portal touched (`onPortalCollision`, facing from `(lx, lz)`), the end portal
