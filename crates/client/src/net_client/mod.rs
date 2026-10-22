@@ -1053,6 +1053,12 @@ impl Remote {
         }
     }
 
+    /// `MC_TRACE_P86` (MVAUDIT harness): what `sendMovement` last remembered (the original logs its `sent*` fields in the same order).
+    pub fn sent_trace(&self, on_ground: bool) -> String {
+        let s = &self.sent;
+        format!("{},{},{},{},{},{},{},{},{},{}", s.x, s.min_y, s.y, s.z, s.yaw, s.pitch, on_ground, s.sneaking, s.sprinting, s.ticks_since_position)
+    }
+
     /// `handlePlayerMove`'s answer: the packet goes back with the position the body took (`sentX` and the others stay).
     pub fn send_teleport_echo(&mut self, x: f64, min_y: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
         self.send(&PlayerMovePositionAndAngles { x, minY: min_y, z, y, yaw, pitch, onGround: false, hasPos: true, hasAngles: true });

@@ -392,7 +392,7 @@ public final class SceneShot extends Minecraft {
             System.out.println("SIM s=" + s + " x=" + pl.x + " y=" + pl.y + " z=" + pl.z + " lastX=" + pl.lastX + " lastY=" + pl.lastY + " lastZ=" + pl.lastZ
                 + " off=" + pl.eyeHeightSneakOffset + " limbAmt=" + pl.walkAnimationSpeed + " lastLimbAmt=" + pl.lastWalkAnimationSpeed
                 + " limbSwing=" + pl.walkAnimationProgress + " yaw=" + pl.yaw + " bodyYaw=" + pl.bodyYaw + " lastBodyYaw=" + pl.lastBodyYaw + " ticks=" + pl.ticks
-                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simColumn(pl) + simTarget());
+                + " pitch=" + pl.pitch + " lastPitch=" + pl.lastPitch + " lastYaw=" + pl.lastYaw + " ground=" + pl.onGround + " vy=" + pl.velocityY + " minY=" + pl.shape.minY + " blk=" + this.world.getBlock(MathHelper.floor(pl.x), 3, MathHelper.floor(pl.z)) + " noClip=" + pl.noClip + " fly=" + pl.abilities.flying + simMove(pl) + simColumn(pl) + simTarget());
         }
         if (s >= simFreeze && s >= 1 && !simFrozen) {
             simFrozen = true;
@@ -437,6 +437,32 @@ public final class SceneShot extends Minecraft {
         String t = h == null ? "none" : h.type == net.minecraft.world.HitResult.Type.BLOCK
             ? h.x + ":" + h.y + ":" + h.z + ":" + h.face + ":" + (float)(h.facePos.x - h.x) + ":" + (float)(h.facePos.y - h.y) + ":" + (float)(h.facePos.z - h.z) : "entity";
         return " ct=" + t + " pre=" + simPre;
+    }
+
+    /** MVAUDIT (check_move_audit.py): the flags and counters the movement chain leaves (fall distance, collision flags, sprint / sneak, water, walk distances,
+     *  the double-tap timers) and what {@code sendMovement} last remembered of its packets (the cadence of packets 10 to 13). */
+    private static String rv(Object o, String name) {
+        try {
+            return String.valueOf(SceneEntities.field(o.getClass(), name).get(o));
+        } catch (Exception e) {
+            return "err:" + name;
+        }
+    }
+
+    private String simMove(net.minecraft.entity.living.player.PlayerEntity pl) {
+        StringBuilder b = new StringBuilder();
+        for (String[] n : new String[][] {{"fd", "fallDistance"}, {"chz", "collidingHorizontally"}, {"cvt", "collidingVertically"}, {"inw", "inWater"}, {"wd", "walkDistance"},
+            {"dm", "distanceMoved"}, {"web", "inCobweb"}, {"dts", "doubleTapSprintTime"}, {"spt", "sprintTimer"}, {"pjt", "pressedJumpTwiceTimer"}}) {
+            b.append(' ').append(n[0]).append('=').append(rv(pl, n[1]));
+        }
+        b.append(" spr=").append(pl.isSprinting()).append(" snk=").append(pl.isSneaking());
+        if (pl instanceof net.minecraft.client.entity.living.player.LocalClientPlayerEntity) {
+            b.append(" sent=");
+            for (String n : new String[] {"sentX", "sentMinY", "sentY", "sentZ", "sentYaw", "sentPitch", "sentOnGround", "sentSneaking", "sentSprinting", "ticksSinceSentPosition"}) {
+                b.append(rv(pl, n)).append(',');
+            }
+        }
+        return b.toString();
     }
 
     /** P8-6: the client world's blocks in the player's column (y 3 up to 30, the non-air ones as y:id/meta) and the held stack. */

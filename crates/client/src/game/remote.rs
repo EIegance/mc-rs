@@ -983,8 +983,15 @@ impl Game {
             let ct = self.target.map_or("none".to_string(), |t| format!("{}:{}:{}:{}:{:?}:{:?}:{:?}", t.x, t.y, t.z, t.face, t.fx, t.fy, t.fz));
             extra = format!(" ct={ct} pre={}", P86_PRE.with(|p| p.borrow().clone()));
         }
+        // (MVAUDIT: the flags and counters the movement chain leaves, and the `sent*` memory of `sendMovement`; the original's `simMove`)
+        let sent = self.remote.as_ref().map_or(String::new(), |r| r.net.sent_trace(b.base.on_ground));
+        let mv = format!(
+            "fd={} chz={} cvt={} spr={} snk={} inw={} wd={} dm={} web={} dts={} spt={} pjt={} sent={sent}",
+            b.base.fall_distance, b.base.colliding_horizontally, b.base.colliding_vertically, b.base.sprinting, b.base.sneaking, b.base.in_water, b.base.walk_distance,
+            b.base.distance_moved, b.base.in_cobweb, self.walk.double_tap_sprint_time, self.walk.sprint_timer, b.pressed_jump_twice_timer
+        );
         eprintln!(
-            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={}{extra}",
+            "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={} {mv}{extra}",
             b.base.x, b.base.y, b.base.z, b.base.shape.min_y, b.base.on_ground, b.base.velocity_x, b.base.velocity_y, b.base.velocity_z, b.base.yaw, b.living.pitch,
             self.hand.height, b.living.attack_animation_progress
         );
