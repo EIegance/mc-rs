@@ -226,22 +226,56 @@ struct Flight {
 
 static FLIGHT: Mutex<Option<Box<Flight>>> = Mutex::new(None);
 
-/// Starts the recorder (once, at program start). `game_dir` is where `flight-recorder/` goes.
-pub fn init(game_dir: &Path) {
+/// Where `flight-recorder/` goes, and when the program started (the times of a recording are milliseconds since then, also for a recording
+/// the Extensions screen switched on later).
+static HOME: std::sync::OnceLock<(PathBuf, Instant)> = std::sync::OnceLock::new();
+
+/// The settings from the environment: (on, seconds kept, key letter). `MC_FLIGHT_RECORDER` (0 / off / false: off), `MC_FLIGHT_SECONDS` (5 to
+/// 120, 30), `MC_FLIGHT_KEY` (a letter; R). (The game's start resolves them in `ext_options`; this is the tests'.)
+#[cfg(test)]
+pub fn env_settings() -> (bool, u32, char) {
     let enabled = !matches!(std::env::var("MC_FLIGHT_RECORDER").ok().as_deref(), Some("0") | Some("off") | Some("false"));
     let seconds = std::env::var("MC_FLIGHT_SECONDS").ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(30).clamp(5, 120);
-    if let Some(c) = std::env::var("MC_FLIGHT_KEY").ok().and_then(|s| s.trim().chars().next()) {
-        if let Some(code) = letter_code(c) {
-            KEY.store(code, Ordering::Relaxed);
-        }
+    let key = std::env::var("MC_FLIGHT_KEY").ok().and_then(|s| s.trim().chars().next()).filter(|c| letter_code(*c).is_some()).map_or('R', |c| c.to_ascii_uppercase());
+    (enabled, seconds, key)
+}
+
+/// Starts the recorder with the settings of the environment (the tests'). `game_dir` is where `flight-recorder/` goes.
+#[cfg(test)]
+pub fn init(game_dir: &Path) {
+    let (enabled, seconds, key) = env_settings();
+    init_with(game_dir, enabled, seconds, key);
+}
+
+/// Starts the recorder (once, at program start) with these settings (`ext_options`: the environment, the extensions file, the defaults).
+pub fn init_with(game_dir: &Path, enabled: bool, seconds: u32, key: char) {
+    let _ = HOME.set((game_dir.to_path_buf(), Instant::now()));
+    configure(enabled, seconds, key);
+}
+
+/// Sets the recorder: on or off, the seconds kept (5 to 120) and the letter of the capture key. Turning it on, or changing the length of a
+/// recording that runs, starts a new recording (what was kept is dropped); turning it off drops the recording. Before [`init_with`] this does
+/// nothing but remember the key and the length.
+pub fn configure(enabled: bool, seconds: u32, key: char) {
+    if let Some(code) = letter_code(key) {
+        KEY.store(code, Ordering::Relaxed);
     }
-    SECONDS.store(seconds, Ordering::Relaxed);
+    let seconds = seconds.clamp(5, 120);
+    let running = ENABLED.load(Ordering::Relaxed);
     if !enabled {
+        ENABLED.store(false, Ordering::Relaxed);
+        *FLIGHT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        SECONDS.store(seconds, Ordering::Relaxed);
         return;
     }
+    if running && SECONDS.load(Ordering::Relaxed) == seconds {
+        return;
+    }
+    SECONDS.store(seconds, Ordering::Relaxed);
+    let Some((game_dir, start)) = HOME.get() else { return };
     let s = seconds as usize;
     let f = Flight {
-        start: Instant::now(),
+        start: *start,
         tick: 0,
         frame: 0,
         seq: 0,
@@ -256,7 +290,7 @@ pub fn init(game_dir: &Path) {
         frame_count: 0,
         last_auto: None,
         autos: 0,
-        game_dir: game_dir.to_path_buf(),
+        game_dir: game_dir.clone(),
     };
     *FLIGHT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
     ENABLED.store(true, Ordering::Relaxed);

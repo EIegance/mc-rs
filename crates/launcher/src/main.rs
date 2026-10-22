@@ -9,6 +9,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod ext_file;
 mod extensions_tab;
 mod game;
 mod packs;
@@ -126,7 +127,7 @@ impl App {
         }
     }
 
-    /// What the game's Rust Graphics screens saved in `rust-graphics.txt` becomes the launcher's graphics settings (at most twice a second).
+    /// What the game's Rust Graphics screens saved in `rust-graphics.txt`, and its Extensions screens in `rust-extensions.txt`, become the launcher's settings (at most twice a second).
     fn read_back_graphics(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if now - self.graphics_polled < 0.5 {
@@ -135,6 +136,7 @@ impl App {
         self.graphics_polled = now;
         if let Ok(layout) = &self.layout {
             layout.adopt_game_graphics(&mut self.settings);
+            layout.adopt_game_extensions(&mut self.settings);
         }
     }
 
@@ -159,6 +161,7 @@ impl App {
     fn play(&mut self, ctx: &egui::Context) {
         let Ok(layout) = &self.layout else { return };
         layout.adopt_game_graphics(&mut self.settings);
+        layout.adopt_game_extensions(&mut self.settings);
         let server_up = self.server.as_mut().is_some_and(|s| s.is_running());
         let connect = (self.settings.join_local_server && server_up).then(|| format!("localhost:{}", self.settings.server_port));
         let ctx2 = ctx.clone();
