@@ -2342,6 +2342,215 @@ mod tests {
         assert!(c.world.loaded_chunk_count() > 4, "{} chunks", c.world.loaded_chunk_count());
     }
 
+    /// Playtest 2026-10-21: an exploded primed TNT must leave the client (remove packet 29 or its own fuse, whichever comes first).
+    #[test]
+    fn an_exploded_primed_tnt_leaves_the_client() {
+        use mc_core::entity::{Entity, PrimedTntEntity};
+        for fuse in [80, 20, 5, 1, 0] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut server, mut c) = live_game(tmp.path());
+            let (px, py, pz) = feet(&mut server);
+            let t = server.host.server.net().ticks + 1;
+            server.host.server.world_edit_at(t, |w| {
+                let mut e = PrimedTntEntity::new(px as f64 + 4.5, py as f64 + 1.0, pz as f64 + 0.5);
+                e.fuse = fuse;
+                assert!(w.add_entity(Entity::PrimedTnt(e)));
+            });
+            let count = |c: &MiniClient| c.remote.entities.map.values().filter(|r| matches!(r.entity, Entity::PrimedTnt(_))).count();
+            let mut seen = 0;
+            for n in 0..140 {
+                run(&mut server, &mut c, 1);
+                seen = seen.max(count(&c));
+                if n > 100 {
+                    assert_eq!(count(&c), 0, "fuse {fuse}: tick {n}: the TNT is still on the client");
+                }
+            }
+            assert!(seen > 0, "fuse {fuse}: the client saw the TNT");
+        }
+    }
+
+    /// [`an_exploded_primed_tnt_leaves_the_client`] for a chain: a lit block of 200 TNT (the chain's primed entities have fuses of 10 to 29
+    /// ticks and go in the dozens a tick; the server's destroy packets come 127 ids at a time).
+    #[test]
+    fn a_chain_of_primed_tnt_leaves_the_client() {
+        use mc_core::entity::Entity;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let (px, py, pz) = feet(&mut server);
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for x in px + 6..px + 12 {
+                for z in pz - 3..pz + 4 {
+                    for y in py - 3..py + 6 {
+                        w.set_block_with_metadata(x, y, z, if y < py { 1 } else { 46 }, 0, 2);
+                    }
+                }
+            }
+            w.light_tnt_block(px + 6, py, pz);
+        });
+        let count = |c: &MiniClient| c.remote.entities.map.values().filter(|r| matches!(r.entity, Entity::PrimedTnt(_))).count();
+        let (mut seen, mut server_left) = (0, 0);
+        for n in 0..400 {
+            run(&mut server, &mut c, 1);
+            seen = seen.max(count(&c));
+            server_left = server.host.server.world.entity_map.values().filter(|e| matches!(e, Entity::PrimedTnt(_))).count();
+            if n > 300 {
+                assert_eq!((count(&c), server_left), (0, 0), "tick {n}: TNT left on the client / server");
+            }
+        }
+        assert!(seen > 20, "the chain primed many: {seen}");
+        let _ = server_left;
+        assert_eq!(c.world.entities().count(), 0, "the client's own world holds no entity (the server's come by packets)");
+        let items: Vec<i32> = server.host.server.world.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(i.stack.id) } else { None }).collect();
+        eprintln!("server items after the chain: {items:?}");
+        assert!(!items.contains(&46), "TNT dropped as an item: {items:?}");
+        // and the client's blocks are the server's (no TNT block, no crater block left behind)
+        let mut wrong = Vec::new();
+        for x in px - 12..px + 24 {
+            for z in pz - 14..pz + 14 {
+                for y in py - 8..py + 14 {
+                    let (a, b) = (server.host.server.world.get_block(x, y, z), c.world.get_block(x, y, z));
+                    if a != b {
+                        wrong.push((x - px, y - py, z - pz, a, b));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} cells differ, first {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    }
+
+    /// [`an_exploded_primed_tnt_leaves_the_client`] for TNT piled at one spot, in water, over lava, far away and in the air.
+    #[test]
+    fn primed_tnt_in_odd_places_leaves_the_client() {
+        use mc_core::entity::{Entity, PrimedTntEntity};
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let (px, py, pz) = feet(&mut server);
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            // a pool of water at +10, a lava bed at -10
+            for x in px + 8..px + 13 {
+                for z in pz - 2..pz + 3 {
+                    for y in py - 3..py + 4 {
+                        w.set_block_with_metadata(x, y, z, if y < py - 1 { 1 } else if y < py + 2 { 9 } else { 0 }, 0, 2);
+                    }
+                }
+            }
+            for x in px - 13..px - 7 {
+                for z in pz - 2..pz + 3 {
+                    for y in py - 3..py + 4 {
+                        w.set_block_with_metadata(x, y, z, if y < py - 1 { 1 } else if y < py { 11 } else { 0 }, 0, 2);
+                    }
+                }
+            }
+            let mut fuse = 8;
+            let mut add = |w: &mut World, x: f64, y: f64, z: f64| {
+                let mut e = PrimedTntEntity::new(x, y, z);
+                e.fuse = fuse;
+                fuse = 8 + (fuse * 7 + 3) % 70;
+                assert!(w.add_entity(Entity::PrimedTnt(e)));
+            };
+            for _ in 0..40 {
+                add(w, px as f64 + 3.5, py as f64 + 1.0, pz as f64 + 0.5);
+            }
+            for i in 0..10 {
+                add(w, px as f64 + 10.5, py as f64 + 1.0, pz as f64 + 0.5 + (i % 3) as f64);
+                add(w, px as f64 - 10.5, py as f64 + 1.0, pz as f64 + 0.5 + (i % 3) as f64);
+                add(w, px as f64 + 0.5, py as f64 + 30.0, pz as f64 + 0.5);
+                add(w, px as f64 + 40.5, py as f64 + 3.0, pz as f64 + 0.5);
+                add(w, px as f64 + 90.5, py as f64 + 3.0, pz as f64 + 0.5);
+            }
+        });
+        let count = |c: &MiniClient| c.remote.entities.map.values().filter(|r| matches!(r.entity, Entity::PrimedTnt(_))).count();
+        let mut seen = 0;
+        for n in 0..300 {
+            run(&mut server, &mut c, 1);
+            seen = seen.max(count(&c));
+            let server_left = server.host.server.world.entity_map.values().filter(|e| matches!(e, Entity::PrimedTnt(_))).count();
+            if n > 200 {
+                assert_eq!((count(&c), server_left), (0, 0), "tick {n}: TNT left on the client / server");
+            }
+        }
+        assert!(seen > 20, "{seen}");
+    }
+
+    /// A guest over a real socket (the LAN game / `mc_serve` path) sees a primed TNT chain leave, as the owner does.
+    #[test]
+    fn a_socket_guest_sees_primed_tnt_leave() {
+        use mc_core::entity::{Entity, PrimedTntEntity};
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        use std::time::{Duration, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut cfg = IntegratedConfig::new(host_config(tmp.path()), "McOwner");
+        cfg.lan_net = Some(mc_server::lan::LanNet { host: Some(std::net::Ipv4Addr::LOCALHOST) });
+        let mut server = IntegratedServer::open(cfg, pipe.clone()).expect("the world opens");
+        server.step();
+        let mut owner = Remote::local(pipe.clone(), "McOwner", settings());
+        let give_up = Instant::now() + Duration::from_secs(120);
+        loop {
+            server.step();
+            match owner.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(Instant::now() < give_up, "no login for the owner"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        server.step();
+        server.step();
+        pipe.publish(1, false);
+        server.step();
+        let port: u16 = pipe.take_publish_result().expect("answered").expect("a port").parse().expect("a number");
+        let conn = Remote::open("127.0.0.1", port).expect("the LAN game takes connections");
+        let mut guest = Remote::new(conn, "127.0.0.1", port as i32, "McGuest", settings());
+        loop {
+            server.step();
+            match guest.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    assert!(Instant::now() < give_up, "no login for the guest");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(f) => panic!("the guest's login failed: {f:?}"),
+            }
+        }
+        let (mut world_o, mut world_g) = (live_client_world(), live_client_world());
+        for _ in 0..40 {
+            server.step();
+            owner.tick(&mut world_o);
+            guest.tick(&mut world_g);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (px, py, pz) = feet(&mut server);
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            for i in 0..60 {
+                let mut e = PrimedTntEntity::new(px as f64 + 2.5 + (i % 5) as f64, py as f64 + 1.0, pz as f64 + 0.5);
+                e.fuse = 10 + (i * 3) % 60;
+                assert!(w.add_entity(Entity::PrimedTnt(e)));
+            }
+        });
+        let count = |r: &Remote| r.entities.map.values().filter(|r| matches!(r.entity, Entity::PrimedTnt(_))).count();
+        let (mut seen_o, mut seen_g) = (0, 0);
+        for n in 0..240 {
+            server.step();
+            owner.tick(&mut world_o);
+            guest.tick(&mut world_g);
+            std::thread::sleep(Duration::from_millis(2));
+            seen_o = seen_o.max(count(&owner));
+            seen_g = seen_g.max(count(&guest));
+            if n > 150 {
+                assert_eq!((count(&owner), count(&guest)), (0, 0), "tick {n}: TNT left on the owner / guest");
+            }
+        }
+        assert!(seen_o > 10 && seen_g > 10, "{seen_o} {seen_g}");
+        guest.disconnect();
+        owner.disconnect();
+        server.step();
+        server.step();
+        server.shutdown();
+    }
+
     /// P6-9: a creative player (`PlayerEntity.getMaxNetherPortalTime` is 0) changes dimension on the first tick in the portal, in a world
     /// made creative and in one switched to creative by `/gamemode`; a survivor waits the 80 ticks. (The server's side is the oracle's:
     /// `oracle_portal::creative_nether_portal_matches_oracle`.)

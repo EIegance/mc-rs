@@ -2094,6 +2094,28 @@ mod tests {
         assert!(e.map[&9].entity.base().x > 8.0);
     }
 
+    /// Playtest 2026-10-21: a primed TNT that never de-renders. `TntBlock.onBroken` / `ignite` only spawn the entity on the server
+    /// (`!world.isMultiplayer`); the client's own world (prediction of a placed block or a switched redstone block next to a TNT block)
+    /// must not get a primed TNT of its own: nothing ticks or removes it there, and the second pass of `render_entities` draws it for good.
+    #[test]
+    fn a_client_world_never_primes_a_tnt_entity() {
+        let spawned = |w: &World| w.entities().filter(|e| matches!(e, Entity::PrimedTnt(_))).count();
+        // the TNT is placed next to a powering block
+        let mut w = world();
+        w.is_multiplayer = true;
+        floor(&mut w);
+        w.set_block_with_metadata(5, 4, 5, 152, 0, 3);
+        w.set_block_with_metadata(6, 4, 5, 46, 0, 3);
+        assert_eq!(spawned(&w), 0, "TNT placed next to a redstone block (onAdded)");
+        // the powering block is placed next to the TNT
+        let mut w = world();
+        w.is_multiplayer = true;
+        floor(&mut w);
+        w.set_block_with_metadata(6, 4, 5, 46, 0, 3);
+        w.set_block_with_metadata(5, 4, 5, 152, 0, 3);
+        assert_eq!(spawned(&w), 0, "a redstone block placed next to TNT (neighborChanged)");
+    }
+
     /// `PrimedTntEntity.tick` on a client: it falls on its gravity between the server's packets (0.04, drag 0.98) instead of waiting
     /// for them (the stutter of a falling primed TNT), puffs one `smoke` a tick 0.5 above itself while the fuse (80) burns, keeps
     /// the fuse and the velocity a data packet found, and is gone at the end of the fuse (the explosion is the server's).
