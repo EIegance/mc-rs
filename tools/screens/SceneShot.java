@@ -463,6 +463,7 @@ public final class SceneShot extends Minecraft {
             net.minecraft.server.world.ServerWorld sw0 = srv == null ? null : srv.worlds[0];
             if (sw0 != null && !sw0.players.isEmpty()) {
                 net.minecraft.entity.living.player.PlayerEntity sp = sw0.players.get(0);
+                b.append(" shp=").append(sp.getHealth()).append(" sfd=").append(rv(sp, "fallDistance")).append(" ssy=").append(sp.shape.minY).append(" ssv=").append(sp.velocityY);
                 b.append(" ssp=").append(sp.isSprinting()).append(" sspd=").append(sp.getAttribute(net.minecraft.entity.living.attribute.EntityAttributes.MOVEMENT_SPEED).get());
             }
         } catch (Exception e) {

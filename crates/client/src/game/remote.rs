@@ -1705,6 +1705,9 @@ impl Game {
     }
 
     fn remote_event(&mut self, ctx: &Ctx, r: &mut RemoteGame, ev: Event) {
+        if super::trace_p86() && matches!(ev, Event::OwnVelocity(..) | Event::Health { .. } | Event::SelfStatus(_) | Event::Teleport { .. } | Event::SelfSprint(_)) {
+            eprintln!("[p86e] {ev:?}");
+        }
         match ev {
             Event::Chat(raw) => {
                 let text = crate::net_client::text::build_chat_string(&ctx.lang, &raw);

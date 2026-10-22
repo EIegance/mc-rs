@@ -291,6 +291,13 @@ def build(i):
         a.set(24, 5, 22, FENCE)
         a.set(24, 4, 24, FENCE)
         a.set(24, 5, 24, SLAB, 8)
+        # cacti on sand (creative: no damage; the box is inset 1/16), a flower-pot-high step and lily pads on grass
+        for k, h in enumerate((1, 2, 1, 3)):
+            a.set(4 + 4 * k, 3, 25, SAND)
+            for y in range(4, 4 + h):
+                a.set(4 + 4 * k, y, 25, CACTUS)
+        a.set(6, 3, 24, SAND)
+        a.set(6, 4, 24, CACTUS)
     elif name == "ledges":
         a.plateau(3, 3, 6, 6, 1)
         a.plateau(11, 3, 6, 6, 2)

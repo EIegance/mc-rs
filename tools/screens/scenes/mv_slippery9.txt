@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): slippery9, 400 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse
+seed=1
+x=357.5
+y=5.620001
+z=264.69
+yaw=33.25
+pitch=11.0
+tpfeet=1
+time=6000
+weather=clear
+wait=530
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:j;23:b;37:fj;67:f;83:bj;92:f;112:b;128:bl;153:j;155:;158:j;160:;163:j;166:;168:j;169:;171:j;174:;176:fsj;215:fj;242:bs;253:j;256:;259:j;261:;262:j;265:;268:j;271:;272:j;275:;277:j;280:;283:fj;314:f;340:;342:f;366:fls
+simlook=1:33.25,11.0;23:149.0,11.0;37:329.0,-13.0;83:374.0,-13.0;92:554.0,-13.0;112:599.0,16.5;128:554.0,16.5;176:644.0,16.5;215:689.0,-1.25;242:779.0,-1.25;253:824.0,-1.25;283:869.0,-1.25;340:959.0,-1.25;342:914.0,-1.25
+simuse=1:0
+simfreeze=400

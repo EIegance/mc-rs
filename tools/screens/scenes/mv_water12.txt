@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): water12, 400 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse
+seed=1
+x=291.69
+y=5.620001
+z=273.69
+yaw=-133.75
+pitch=-2.0
+tpfeet=1
+time=6000
+weather=clear
+wait=530
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:f;3:;5:fj;30:f;31:;32:f;98:b;130:fl;146:bs;173:f;175:;177:fj;210:s;240:f;243:;245:f;280:;282:fj;321:f;355:fj;375:f;378:;379:f
+simlook=1:-133.75,-2.0;30:-178.75,-2.0;98:-268.75,-2.0;146:-238.5,-2.0;240:-283.5,-2.0;278:-124.0,-2.0;355:-214.0,35.75;375:-124.0,35.75;385:-169.0,35.75
+simuse=1:0
+simfreeze=400

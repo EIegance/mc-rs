@@ -273,7 +273,7 @@ def compare(name, v, p, sched, shown=8):
     raced = None
     for k in range(1, n + 1):
         sv, sp = v[k].get("sent", "").rstrip(",").split(","), p[k].get("sent", "").rstrip(",").split(",")
-        if v[k].get("spr") != p[k].get("spr") or (k >= sync and len(sv) > 8 and len(sp) > 8 and sv[8] != sp[8]):
+        if v[k].get("spr") != p[k].get("spr") or (v[k].get("spd") is not None and p[k].get("spd") is not None and float(v[k]["spd"]) != float(p[k]["spd"])) or (k >= sync and len(sv) > 8 and len(sp) > 8 and sv[8] != sp[8]):
             raced = k
             break
     if raced:
@@ -331,9 +331,14 @@ def main():
         return 0
     if a.gen:
         return 0
-    todo = [n for n in names if golden_log(n, a.recapture) is None]
-    if todo:
-        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", "-j", str(a.j), *[f"mv_{n}" for n in todo]], cwd=ROOT, check=True, timeout=7200)
+    if a.recapture:  # (the old captures go first, so that a run that dies half way can be repeated without redoing the finished ones)
+        for n in names:
+            shutil.rmtree(ROOT / "oracle" / "golden-overlay" / "screens" / f"mv_{n}", ignore_errors=True)
+    for attempt in range(5):  # (bgproc's CreateDesktop fails now and then while other agents hold desktops)
+        todo = [n for n in names if golden_log(n, False) is None]
+        if not todo:
+            break
+        subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "scripts" / "screens.py"), "oracle", "-j", str(a.j), *[f"mv_{n}" for n in todo]], cwd=ROOT, timeout=7200)
     if not a.no_build:
         import testpar
         env = testpar.cargo_env()

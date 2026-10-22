@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): ledgesS1, 300 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse_survival
+seed=1
+x=309.69
+y=5.620001
+z=313.69
+yaw=81.75
+pitch=5.75
+tpfeet=1
+time=6000
+weather=clear
+wait=430
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:j;9:f;20:fr;48:j;49:;51:j;54:;56:j;59:;60:j;63:;66:j;69:;71:j;72:;75:s;96:fj;117:fls;127:fj;165:j;166:;168:j;171:;173:f;207:fj;213:j;216:;218:j;221:;222:j;225:;226:j;229:;230:j;232:;233:j;236:;238:fj;259:j;277:fj
+simlook=1:81.75,5.75;75:-61.75,5.75;96:-151.75,5.75;117:28.25,5.75;127:28.25,1.25;136:73.25,1.25;173:118.25,1.25;197:208.25,-20.25;207:40.75,-20.25;208:49.75,-20.25;209:58.75,-20.25;210:67.75,-20.25;211:76.75,-20.25;212:85.75,-20.25
+simuse=1:0
+simfreeze=300
