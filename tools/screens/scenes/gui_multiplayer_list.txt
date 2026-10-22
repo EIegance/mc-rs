@@ -1,0 +1,6 @@
+# GUI-AUDIT: the server list with three entries (nothing listens: Can't connect to server after the ping fails), one selected
+menu=multiplayer
+servers=Local Test|127.0.0.1:1;Hidden One|127.0.0.1:2|1;A Very Long Server Name That Does Not Fit In The Slot At All Really|127.0.0.1:3
+frames=150
+mouse=213:80
+do=click:213:70

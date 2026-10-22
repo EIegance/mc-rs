@@ -237,7 +237,7 @@ public final class MenuShot extends Minecraft {
         public void render() {
             boolean pinned = pinnedThisFrame;
             pinnedThisFrame = false;
-            if (done || !pinned || framesAfterOpen < 4) {
+            if (done || !pinned || framesAfterOpen < Integer.parseInt(spec.getProperty("frames", "4").trim())) {
                 return;
             }
             done = true;

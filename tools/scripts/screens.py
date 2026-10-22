@@ -184,6 +184,8 @@ def prepare_menu_game(keys, game):
         scene_packs.build(game, keys["packs"].split(","))
     if "saves" in keys:
         menu_saves.build(game, keys["saves"])
+    if "servers" in keys:
+        menu_saves.build_servers(game, keys["servers"])
 
 
 def capture_menu(cp, name, path, keys, game):
@@ -225,7 +227,7 @@ def render_rust_menu(name, path, keys, opts, exe):
     if out.exists():
         out.unlink()
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--menu", str(path),
-           "--screenshot", str(out), "--frames", "6", "--width", keys.get("width", "854"), "--height", keys.get("height", "480"),
+           "--screenshot", str(out), "--frames", keys.get("frames", "6"), "--width", keys.get("width", "854"), "--height", keys.get("height", "480"),
            "--username", keys.get("username", "Oracle")]
     env = {**os.environ, "MC_NO_FOCUS": "1"}
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})

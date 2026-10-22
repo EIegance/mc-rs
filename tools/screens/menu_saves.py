@@ -14,6 +14,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_world as bw  # noqa: E402
 
 
+def build_servers(game_dir, spec):
+    """`servers=<name>|<ip>[|<hideAddress 0/1>];...`: servers.dat (uncompressed NBT, `ServerList.save`)."""
+    items = []
+    for entry in spec.split(";"):
+        entry = entry.strip()
+        if not entry:
+            continue
+        f = entry.split("|")
+        items.append({"name": bw.s(f[0]), "ip": bw.s(f[1]), "hideAddress": bw.b_(int(f[2]) if len(f) > 2 else 0)})
+    root = {"servers": (bw.LIST, (bw.COMPOUND, items))}
+    (Path(game_dir) / "servers.dat").write_bytes(bw.nbt_bytes("", root))
+
+
 def build(game_dir, spec):
     for entry in spec.split(";"):
         entry = entry.strip()
