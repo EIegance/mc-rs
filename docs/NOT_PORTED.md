@@ -4,11 +4,11 @@ Made by `python -I tools/scripts/np_triage.py --write-not-ported`: it scans `cra
 
 `python -I tools/scripts/np_triage.py --check` (run by verify.py) fails when a game-path site is neither kept nor a row here, or a row / allowlist entry no longer matches the source. It matches file and message, not line numbers, so regenerate after a change: `--write-not-ported`. Full detail (effort guesses, vanilla names): docs/reports/np-triage.md.
 
-Counts: 158 game-path sites, 11 open, 147 D (kept).
+Counts: 163 game-path sites, 16 open, 147 D (kept).
 
 | area | open | D (kept) | total |
 |---|---|---|---|
-| items | 0 | 28 | 28 |
+| items | 5 | 28 | 33 |
 | mobs | 0 | 23 | 23 |
 | combat | 0 | 20 | 20 |
 | blocks | 0 | 17 | 17 |
@@ -34,7 +34,7 @@ Counts: 158 game-path sites, 11 open, 147 D (kept).
 | server/netio | 0 | 1 | 1 |
 | server/tracker | 0 | 1 | 1 |
 
-## Open (11)
+## Open (16)
 
 | site | kind | effort | message | fn |
 |---|---|---|---|---|
@@ -44,6 +44,11 @@ Counts: 158 game-path sites, 11 open, 147 D (kept).
 | `crates/mc-core/src/structure/mod.rs:771` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
 | `crates/mc-core/src/structure/stronghold.rs:247` | arm | S1 | a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of) | from_nbt |
 | `crates/mc-core/src/world/entities.rs:1089` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_ex |
+| `crates/mc-core/src/world/maps.rs:120` | guard | D? | ArrayIndexOutOfBoundsException: an empty map packet (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:122` | guard | D? | ArrayIndexOutOfBoundsException: a map colour run without its column and row (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:127` | guard | D? | ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:141` | guard | D? | ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported | update |
+| `crates/mc-core/src/world/maps.rs:362` | guard | D? | FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported | map_on_result |
 | `crates/mc-core/src/world/mob_spawner.rs:227` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-jvm/src/java_math.rs:114` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:281` | guard | S1 | a synced id outside 0..31 is not ported | put |
@@ -113,8 +118,8 @@ Counts: 158 game-path sites, 11 open, 147 D (kept).
 | `crates/mc-core/src/world/lightning.rs:331` | a lightning bolt striking an entity that is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/liquid.rs:177` | neighborChanged of block {other} not ported yet | NEIGHBOR_NOOP (86 ids) plus the arms cover every registered id | np1-block-arms |
 | `crates/mc-core/src/world/liquid.rs:328` | tick of block {other} not ported yet | every scheduled-tick producer is handled by tick_block or random_tick_block | np1-block-arms |
-| `crates/mc-core/src/world/maps.rs:232` | a map with another number of colours is not ported | vanilla keeps the array, then ArrayIndexOutOfBounds in the server tick | np5-enchant-potion-map-data |
-| `crates/mc-core/src/world/maps.rs:578` | a map over an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/maps.rs:262` | a map with another number of colours is not ported | vanilla keeps the array, then ArrayIndexOutOfBounds in the server tick | np5-enchant-potion-map-data |
+| `crates/mc-core/src/world/maps.rs:620` | a map over an unloaded chunk is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/mining.rs:325` | mining a TripwireBlock without its player is not ported (beforeMinedByPlayer reads the held item) | player_mine_block has no callers | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:654` | a brewing stand over {other:?} is not ported | a block entity of another class cannot sit under the block (setBlock removes it) | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:692` | NullPointerException / ClassCastException: an enchanting table over {other:?} is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
