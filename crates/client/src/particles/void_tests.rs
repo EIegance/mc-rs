@@ -22,17 +22,24 @@ fn empty() -> World {
 #[test]
 fn the_void_keeps_the_layer_at_its_cap_without_a_stall() {
     for y in [-10.0_f64, -50.0, -200.0] {
-        let mut w = empty();
-        let mut pm = ParticleManager::new(21);
-        pm.settings.camera = (8.5, y, 8.5);
-        pm.settings.particles = 0;
-        let t = std::time::Instant::now();
-        for _ in 0..100 {
-            pm.random_display_ticks(&mut w, 8, y as i32, 8);
-            pm.tick(&mut w, None);
+        // (a loaded machine stretches one run, a real stall shows in every run: the best of up to three runs counts)
+        let mut per_tick = f64::MAX;
+        for _ in 0..if cfg!(debug_assertions) { 1 } else { 3 } {
+            let mut w = empty();
+            let mut pm = ParticleManager::new(21);
+            pm.settings.camera = (8.5, y, 8.5);
+            pm.settings.particles = 0;
+            let t = std::time::Instant::now();
+            for _ in 0..100 {
+                pm.random_display_ticks(&mut w, 8, y as i32, 8);
+                pm.tick(&mut w, None);
+            }
+            per_tick = per_tick.min(t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+            assert_eq!(pm.counts(), [MAX_PER_LAYER, 0, 0, 0], "y {y}");
+            if per_tick < 15.0 {
+                break;
+            }
         }
-        let per_tick = t.elapsed().as_secs_f64() * 1000.0 / 100.0;
-        assert_eq!(pm.counts(), [MAX_PER_LAYER, 0, 0, 0], "y {y}");
         eprintln!("y {y}: {per_tick:.2} ms a tick");
         // (a wall-clock bound only in the optimised, assertion-free profile: the checked profile and a loaded machine take several times longer)
         #[cfg(not(debug_assertions))]
@@ -65,10 +72,6 @@ fn stone() -> World {
 #[test]
 fn a_big_explosion_next_to_the_camera_makes_its_particles_without_a_stall() {
     let r = 20_i32;
-    let mut w = stone();
-    let mut pm = ParticleManager::new(21);
-    pm.settings.camera = (8.5, 40.5, 8.5);
-    pm.settings.particles = 0;
     let mut list = Vec::new();
     for x in -r..=r {
         for y in -r..=r {
@@ -79,15 +82,28 @@ fn a_big_explosion_next_to_the_camera_makes_its_particles_without_a_stall() {
             }
         }
     }
-    let p = mc_net::packets::Explosion { x: 8.5, y: 40.5, z: 8.5, power: 4.0, damagedBlocks: Some(list), ..Default::default() };
-    let t = std::time::Instant::now();
-    let crate::net_client::Event::Explosion { x, y, z, power, blocks, .. } = crate::net_client::explosion_event(&p, &mut w) else { panic!("an explosion") };
-    let rec = mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities: Vec::new() };
-    pm.explosion(&mut w, &rec);
-    let ms = t.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(pm.counts()[0], MAX_PER_LAYER);
-    eprintln!("{ms:.1} ms for {} blocks", rec.blocks.len());
+    // (a loaded machine stretches one run, a real stall shows in every run: the best of up to three runs counts)
+    let mut ms = f64::MAX;
+    let mut n_blocks = 0;
+    for _ in 0..if cfg!(debug_assertions) { 1 } else { 3 } {
+        let mut w = stone();
+        let mut pm = ParticleManager::new(21);
+        pm.settings.camera = (8.5, 40.5, 8.5);
+        pm.settings.particles = 0;
+        let p = mc_net::packets::Explosion { x: 8.5, y: 40.5, z: 8.5, power: 4.0, damagedBlocks: Some(list.clone()), ..Default::default() };
+        let t = std::time::Instant::now();
+        let crate::net_client::Event::Explosion { x, y, z, power, blocks, .. } = crate::net_client::explosion_event(&p, &mut w) else { panic!("an explosion") };
+        let rec = mc_core::world::ExplosionRecord { x, y, z, power, blocks, velocities: Vec::new() };
+        pm.explosion(&mut w, &rec);
+        ms = ms.min(t.elapsed().as_secs_f64() * 1000.0);
+        n_blocks = rec.blocks.len();
+        assert_eq!(pm.counts()[0], MAX_PER_LAYER);
+        if ms < 600.0 {
+            break;
+        }
+    }
+    eprintln!("{ms:.1} ms for {n_blocks} blocks");
     // (a wall-clock bound only where debug assertions are off: the checked profile takes several times longer, and a loaded VM stretches either)
     #[cfg(not(debug_assertions))]
-    assert!(ms < 600.0, "{ms:.1} ms for {} blocks", rec.blocks.len());
+    assert!(ms < 600.0, "{ms:.1} ms for {n_blocks} blocks");
 }

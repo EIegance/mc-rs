@@ -18,6 +18,24 @@ import testpar  # noqa: E402
 SLEEP = "import time; time.sleep(120)"
 
 
+class ByBinary(unittest.TestCase):
+    NAMES = ["oracle_breed", "oracle_attack", "oracle_breed_twice", "common_sense"]
+
+    def test_pattern_selects_binaries_whose_name_contains_it(self):
+        self.assertEqual(testpar.narrow_targets(self.NAMES, ["oracle_breed"]), ["oracle_breed", "oracle_breed_twice"])
+
+    def test_the_test_part_after_the_colons_is_ignored(self):
+        self.assertEqual(testpar.narrow_targets(self.NAMES, ["oracle_attack::hits_match"]), ["oracle_attack"])
+
+    def test_several_patterns_and_none(self):
+        self.assertEqual(testpar.narrow_targets(self.NAMES, ["oracle_attack", "common"]), ["common_sense", "oracle_attack"])
+        self.assertEqual(testpar.narrow_targets(self.NAMES, ["no_such"]), [])
+
+    def test_the_real_workspace_lists_its_test_targets(self):
+        names = testpar.test_target_names(testpar.ROOT, testpar.cargo_env())
+        self.assertIn("oracle_breed", names)
+
+
 def alive(pid):
     """True while the process exists (a zombie counts as gone: it has been killed)."""
     if os.name == "nt":

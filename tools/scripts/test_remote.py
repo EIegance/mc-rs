@@ -268,6 +268,20 @@ class MergedAgents(unittest.TestCase):
         self.assertEqual([n for n, _, _ in out], ["target-s-agent-b", "s-agent-b", "s-agent-a"])
 
 
+class JobEnv(unittest.TestCase):
+    def test_no_sccache_flag_sets_the_env_switch(self):
+        import argparse
+        self.assertEqual(remote.job_env(argparse.Namespace(no_sccache=True)), {"MCR_NO_SCCACHE": "1"})
+        self.assertEqual(remote.job_env(argparse.Namespace(no_sccache=False)), {})
+        self.assertEqual(remote.job_env(argparse.Namespace()), {})
+
+    def test_clippy_runs_verifys_passes_in_its_own_snapshot(self):
+        import inspect
+        src = inspect.getsource(remote.cmd_clippy)
+        self.assertIn("verify.CLIPPY_PASSES", src)
+        self.assertIn('name + "-lint"', src)
+
+
 def load_tests(loader, tests, ignore):
     tests.addTests(doctest.DocTestSuite(remote))
     return tests

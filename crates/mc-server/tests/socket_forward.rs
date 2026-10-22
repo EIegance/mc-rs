@@ -138,12 +138,8 @@ fn login() -> (Server, Listener, Client, usize) {
     world.spawn_animals = false;
     world.do_mob_spawning = false;
     let mut server = Server::new(world, 3, 20, 16);
-    // a free port
-    let port = {
-        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
-        l.local_addr().unwrap().port()
-    };
-    let mut listener = Listener::bind("127.0.0.1", port, "test").expect("the port is free");
+    let mut listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
+    let port = listener.local_port();
     let stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts");
     stream.set_nonblocking(true).unwrap();
     stream.set_nodelay(true).unwrap();
