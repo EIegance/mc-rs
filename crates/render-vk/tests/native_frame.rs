@@ -57,6 +57,10 @@ impl Rig {
 
     /// `gpu`: the terrain makes its opaque draw lists on the GPU (VK11); None (skipped) on a device without `drawIndirectCount`.
     fn new_with(gpu: bool) -> Option<Rig> {
+        Rig::with_emu(gpu, EmuOptions { thread: emu_thread(), ..EmuOptions::default() })
+    }
+
+    fn with_emu(gpu: bool, emu_opts: EmuOptions) -> Option<Rig> {
         let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
         let mut r = match Renderer::new_offscreen(W, H, &opts) {
             Ok(r) => r,
@@ -91,7 +95,7 @@ impl Rig {
         }
         terrain.set_atlas(32, 32, rgba);
         let r = Arc::new(Mutex::new(r));
-        let emu = Arc::new(Emu::with_options(&r, EmuOptions { thread: emu_thread(), ..EmuOptions::default() }).expect("the emulator"));
+        let emu = Arc::new(Emu::with_options(&r, emu_opts).expect("the emulator"));
         r.lock().unwrap().set_client(emu.clone());
         Some(Rig { r, emu, terrain, counters })
     }
@@ -426,4 +430,127 @@ fn particles_sit_among_the_emulated_draws_with_their_depth() {
     rig.end();
     drop(pass);
     rig.finish();
+}
+
+/// The pass parameters of the queued-terrain test (the matrices are the caller's).
+fn plain_pass() -> PassParams {
+    PassParams {
+        layer: 0,
+        depth_only: false,
+        cam: CAM,
+        proj: IDENTITY,
+        model_view: IDENTITY,
+        fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+        alpha_ref: 0.1,
+        lightmap: [WHITE; 256],
+    }
+}
+
+/// EMU-RT2: the native terrain's uploads, removals, atlas writes and passes queued in the emulator's command stream (client ids for the table
+/// slots, the camera taken on the emulator's side) draw what the GL thread's own calls draw, frame after frame on the render thread: a section
+/// replaced every frame (ids and table slots given back and used again), the camera moving, an atlas rectangle written mid-run, a section
+/// uploaded after the frame's pass (drawn from the next frame on).
+#[test]
+fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
+    let run = |queued: bool| -> Option<Vec<Vec<u8>>> {
+        let rig = Rig::with_emu(false, EmuOptions { thread: queued, pipeline: queued, ..EmuOptions::default() })?;
+        assert_eq!(rig.emu.pipelined(), queued);
+        let (e, t) = (&rig.emu, &rig.terrain);
+        let upload = |key: (i32, i32, i32), x0: f32, uv: [f32; 2]| -> [u32; 2] {
+            let layers = [rect_quad((x0, x0 + 3.0), (4.0, 12.0), 8.0, uv), None];
+            if !queued {
+                return t.upload_section(key, 0, layers);
+            }
+            let draws = layers.each_ref().map(Terrain::layer_draws);
+            let id = t.new_id();
+            let tt = Arc::clone(t);
+            e.in_stream(move |_| tt.upload_section_id(id, key, 0, layers));
+            draws.map(|d| if d { id } else { 0 })
+        };
+        let remove = |key: (i32, i32, i32), h: [u32; 2]| {
+            if !queued {
+                return t.remove_section(key, h);
+            }
+            let id = h[0].max(h[1]);
+            let tt = Arc::clone(t);
+            e.in_stream(move |_| tt.remove_section_id(key, id));
+            t.free_id(id);
+        };
+        let pass = |handles: Vec<u32>| {
+            if queued {
+                e.snapshot_camera();
+                let tt = Arc::clone(t);
+                let bytes: Vec<u8> = handles.iter().flat_map(|h| h.to_le_bytes()).collect();
+                e.in_stream_with(&bytes, move |i, b| {
+                    let mut p = plain_pass();
+                    (p.proj, p.model_view) = i.camera;
+                    let ids = b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                    assert!(i.native_pass(|nf| tt.draw_pass_ids_in_frame(nf, p, ids)).is_some(), "a frame is in progress");
+                });
+            } else {
+                let mut p = plain_pass();
+                unsafe {
+                    e.GetFloatv(gl::PROJECTION_MATRIX, p.proj.as_mut_ptr());
+                    e.GetFloatv(gl::MODELVIEW_MATRIX, p.model_view.as_mut_ptr());
+                }
+                assert!(e.native_pass(|nf| t.draw_pass_in_frame(nf, p, &handles)).is_some(), "a frame is in progress");
+            }
+        };
+        let mut live: Vec<((i32, i32, i32), [u32; 2])> = Vec::new();
+        let mut frames = Vec::new();
+        for k in 0..8i32 {
+            if queued {
+                e.queue_begin_frame();
+            } else {
+                rig.begin();
+            }
+            let mut mv = IDENTITY;
+            mv[12] = k as f32 * 0.5 - 1.5;
+            rig.setup_3d_with(&mv);
+            rig.gl_quad(30.0, 40.0, [0.0, 0.0, 1.0]);
+            // three sections live: the oldest goes, a new one comes (the keys come round again)
+            if live.len() >= 3 {
+                let (key, h) = live.remove(0);
+                remove(key, h);
+            }
+            let key = (k % 3 - 1, 0, 0);
+            live.push((key, upload(key, (k * 3 % 11) as f32 + 1.0, if k % 2 == 0 { RED_UV } else { GREEN_UV })));
+            if k == 3 {
+                // the red quadrant turns white
+                let white = vec![255u8; 16 * 16 * 4];
+                if queued {
+                    e.in_stream({
+                        let tt = Arc::clone(t);
+                        move |_| tt.atlas_region(0, 0, 16, 16, white)
+                    });
+                } else {
+                    t.atlas_region(0, 0, 16, 16, white);
+                }
+            }
+            pass(live.iter().map(|(_, h)| h[0]).collect());
+            rig.gl_quad(1.0, 10.0, [0.0, 1.0, 0.0]);
+            if k == 5 {
+                // after the frame's pass: in the next frame's picture only
+                live.push(((5, 0, 0), upload((5, 0, 0), 2.0, GREEN_UV)));
+            }
+            frames.push(rig.read());
+            if queued {
+                e.queue_end_frame();
+            } else {
+                rig.end();
+            }
+        }
+        e.finish();
+        assert!(e.take_frame_error().is_none());
+        rig.finish();
+        Some(frames)
+    };
+    let Some(want) = run(false) else { return };
+    let got = run(true).expect("a device for the second run too");
+    assert_eq!(got.len(), want.len());
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(g == w, "frame {k} differs");
+    }
+    // (the scene does change from frame to frame)
+    assert!(want.windows(2).all(|p| p[0] != p[1]));
 }
