@@ -23,7 +23,7 @@ use mc_core::level::NewLevel;
 use mc_net::{In, NetError};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -68,6 +68,10 @@ struct Shared {
     publish_result: Mutex<Option<Option<String>>>,
     /// `IntegratedServer.isPublished()`: the game is open to the LAN (the client no longer pauses it).
     published: AtomicBool,
+    /// The owner's synced flags byte (entry 0: on fire 1, sneaking 2, sprinting 8, using an item 16, invisible 32) as the server's entity has it at the end of its
+    /// last tick, or -1: the `EntityDataPacket` of a `LocalConnection` carries the server's live `SyncedData.Entry` objects, so the client reads what the value is
+    /// when it handles the packet, not what it was when the packet was sent.
+    owner_flags: AtomicI32,
 }
 
 /// The connection between the client and the integrated server. Cloning shares it (the client keeps one end, the server
@@ -107,6 +111,12 @@ impl MemoryPipe {
             return mc_core::world::BlockBounds::default();
         }
         self.0.block_bounds.clone()
+    }
+
+    /// Client: the server's current flags byte of the owner (see `Shared::owner_flags`), if it has one.
+    pub fn owner_flags(&self) -> Option<i32> {
+        let f = self.0.owner_flags.load(Ordering::SeqCst);
+        (f >= 0).then_some(f)
     }
 
     /// Client: the next chunk the server sent.
@@ -446,6 +456,17 @@ impl Link {
 
     fn flush_owner(&mut self, server: &mut Server) {
         let Some(conn) = self.conn else { return };
+        let flags = {
+            let eid = server.net().players.iter().find(|p| p.conn == conn).map(|p| p.eid);
+            match eid.and_then(|e| server.world.entity_map.get(&e)) {
+                Some(mc_core::entity::Entity::Player(p)) => {
+                    let b = &p.base;
+                    (b.fire_flag as i32) | (b.sneaking as i32) << 1 | (b.sprinting as i32) << 3 | (b.using_item as i32) << 4 | (b.invisible as i32) << 5
+                }
+                _ => -1,
+            }
+        };
+        self.pipe.0.owner_flags.store(flags, Ordering::SeqCst);
         let net = server.net();
         let mut out = Vec::new();
         let mut closed = false;

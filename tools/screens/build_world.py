@@ -1304,6 +1304,22 @@ WORLDS["useon"] = (world_useon, (256, 4, 248))
 WORLDS["useon_creative"] = (lambda: world_useon(1), (256, 4, 248))
 
 
+def world_movecourse(game_type=1):
+    """MVAUDIT (check_move_audit.py): eight arenas of movement terrain (tools/screens/move_course.py), every x / z shifted like `inblock`'s."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import move_course
+    w = World()
+    w.generator = "default"
+    w.ring = 14
+    w.game_type = game_type
+    move_course.apply(w)
+    return w
+
+
+WORLDS["movecourse"] = (world_movecourse, (270, 4, 270))
+WORLDS["movecourse_survival"] = (lambda: world_movecourse(0), (270, 4, 270))
+
+
 def world_spawners():
     """P7-6: a row of mob spawners (block 52) of different mobs, each with `RequiredPlayerRange` 0 (nobody is ever near: the server spawns
     nothing, the client makes no particles and the display mob stands at rotation 0) and the packet-132 data a client gets."""

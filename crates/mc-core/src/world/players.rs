@@ -71,6 +71,8 @@ impl World {
         p.living.fire_protection = super::protection::highest_level(&p.inventory.armor, 1);
         // PlayerEntity.makesSteps: a flying player makes no steps
         p.living.makes_steps = !p.abilities.flying;
+        // PlayerEntity.onCobwebCollision: a flying player is not held by a cobweb (and its fall distance is not reset)
+        p.base.ignores_cobweb = p.abilities.flying;
         // (a packet's handler holds the player outside the entity map; in the original it is a world entity all the while: the plates and
         // the string the move touches look the entities up in the world's lists, and `check_block_collisions` writes the moved body into
         // the map's entry, so a copy stands in for the player until the move is done)
@@ -298,6 +300,8 @@ impl World {
         p.living.damage_immune = p.abilities.invulnerable;
         // PlayerEntity.makesSteps: a flying player makes no steps
         p.living.makes_steps = !p.abilities.flying;
+        // PlayerEntity.onCobwebCollision: a flying player is not held by a cobweb (and its fall distance is not reset)
+        p.base.ignores_cobweb = p.abilities.flying;
         let travel = Self::walk_travel(p);
         // (as in `player_move`: the packet handler holds the player outside the entity map, in the original it is a world entity all the
         // while, and the plates and the string its own movement touches find it in the chunks' lists: S2, a dead body that is on a plate

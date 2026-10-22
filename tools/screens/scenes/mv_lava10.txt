@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): lava10, 400 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse
+seed=1
+x=336.5
+y=5.620001
+z=269.5
+yaw=127.25
+pitch=-4.0
+tpfeet=1
+time=6000
+weather=clear
+wait=530
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:ls;38:l;53:f;62:j;63:;65:j;66:;68:f;93:r;121:f;168:j;232:f;255:;257:f;312:fj;379:f;381:;383:fj
+simlook=1:127.25,-4.0;53:127.25,23.75;121:127.25,50.0;168:307.25,50.0;207:437.75,50.0;232:527.75,50.0;253:617.75,50.0;312:527.75,50.0;395:527.75,36.75
+simuse=1:0
+simfreeze=400
