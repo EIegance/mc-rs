@@ -782,7 +782,8 @@ pub fn render_entity_with(ctx: &mut Ctx, e: &Entity, v: &View, at: Option<(f64, 
             NAME.with(|n| {
                 let mut n = n.borrow_mut();
                 let info = n.get_or_insert_with(NameInfo::default);
-                info.name.clone_from(&pl.name);
+                info.raw_name.clone_from(&pl.name);
+                info.name = player_display_name(&pl.name);
                 info.show = !CAMERA_ENTITY.with(|c| c.get());
                 info.hides_cape = pl.player_flags & 2 != 0;
                 info.player = true;
@@ -2252,7 +2253,8 @@ fn render_living_with(ctx: &mut Ctx, r: &mut Renderers, k: Kind, base: &EntityBa
     NAME.with(|n| {
         if let Some(info) = n.borrow().as_ref() {
             if info.show && v.display_gui && !base.invisible && base.rider.is_none() && crate::gfx_options::name_tags() {
-                render_name_tag(ctx, base, l.sleeping, &info.name, (d.0, dy, d.2), v);
+                let below = if info.player { below_name_text(&info.raw_name) } else { None };
+                render_name_tag(ctx, base, l.sleeping, &info.name, below.as_deref(), (d.0, dy, d.2), v);
             }
         }
     });
@@ -2347,7 +2349,21 @@ fn strip_formatting(s: &str) -> String {
 
 /// `LivingEntityRenderer.renderNameTag(entity, dx, dy, dz)`: a sneaking entity's tag is a dim one (32 blocks, drawn without
 /// depth), anything else's is the white one seen through walls (64 blocks) over the dim one.
-fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d: (f64, f64, f64), v: &View) {
+fn render_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, below: Option<&str>, d: (f64, f64, f64), v: &View) {
+    // `PlayerRenderer.renderNameTag` (a tag that is not a sneaking one): within 10 blocks a second tag, the score under the objective's name,
+    // and the name's own tag rises by `fontHeight * 1.15F * scale`
+    let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
+    let mut d = d;
+    if let Some(score_line) = below.filter(|_| !e.sneaking && dx * dx + dy * dy + dz * dz < 100.0) {
+        draw_name_tag(ctx, e, sleeping, score_line, d, v);
+        let scale = 0.016666668f32 * 1.6f32;
+        d.1 += (ctx.font.font_height as f32 * 1.15f32 * scale) as f64;
+    }
+    draw_name_tag(ctx, e, sleeping, name, d, v);
+}
+
+/// One tag: the sneaking one or the plain one (`LivingEntityRenderer.renderNameTag`).
+fn draw_name_tag(ctx: &mut Ctx, e: &EntityBase, sleeping: bool, name: &str, d: (f64, f64, f64), v: &View) {
     // `entity.squaredDistanceTo(dispatcher.camera)`: the entity's and the camera entity's own places
     let (dx, dy, dz) = (e.x - v.camera.0, e.y - v.camera.1, e.z - v.camera.2);
     let Some(plan) = name_tag_plan(e.sneaking, sleeping, e.height, d, dx * dx + dy * dy + dz * dz) else { return };
@@ -2707,6 +2723,8 @@ pub(crate) fn draw_extruded(u0: f32, v0: f32, u1: f32, v1: f32, width: i32, heig
 #[derive(Clone, Default)]
 struct NameInfo {
     name: String,
+    /// `getName()` of a player (`name` is its `getDisplayName()`: the team's prefix and suffix around it).
+    raw_name: String,
     show: bool,
     hides_cape: bool,
     player: bool,
@@ -2714,6 +2732,40 @@ struct NameInfo {
 
 thread_local! {
     static NAME: RefCell<Option<NameInfo>> = const { RefCell::new(None) };
+    /// `world.getScoreboard()` for the entities drawn this frame (set by the game before the world is drawn).
+    static SCOREBOARD: RefCell<Option<std::rc::Rc<RefCell<mc_core::scoreboard::Scoreboard>>>> = const { RefCell::new(None) };
+}
+
+/// The scoreboard the name tags read.
+pub fn set_scoreboard(sb: Option<std::rc::Rc<RefCell<mc_core::scoreboard::Scoreboard>>>) {
+    SCOREBOARD.with(|s| *s.borrow_mut() = sb);
+}
+
+/// `PlayerEntity.getDisplayName()`: `Team.getMemberDisplayName(getScoreboardTeam(), name)`.
+fn player_display_name(name: &str) -> String {
+    SCOREBOARD.with(|s| {
+        let s = s.borrow();
+        let Some(sb) = s.as_ref() else { return name.to_string() };
+        let sb = sb.borrow();
+        let owner = mc_jvm::JString::from(name);
+        match sb.team_of_member(&owner) {
+            Some(t) => sb.team(t).member_display_name(name),
+            None => name.to_string(),
+        }
+    })
+}
+
+/// `PlayerRenderer.renderNameTag`'s second line: the score of the objective shown below the name (display slot 2) and the objective's name,
+/// "`<score> <display name>`" (`getScore(name, objective)` makes a zero score for a player that has none).
+fn below_name_text(name: &str) -> Option<String> {
+    SCOREBOARD.with(|s| {
+        let s = s.borrow();
+        let sb = s.as_ref()?;
+        let mut sb = sb.borrow_mut();
+        let obj = sb.get_display_objective(2)?;
+        let score = sb.get_score(&mc_jvm::JString::from(name), obj);
+        Some(format!("{score} {}", sb.objective(obj).display_name.to_string_lossy()))
+    })
 }
 
 /// `CreeperRenderer.render` / `CreeperEntity.getFuse(tickDelta)`: the fuse between the previous tick's (`lastFuse`, kept by the

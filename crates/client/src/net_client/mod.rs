@@ -269,7 +269,7 @@ pub struct Remote {
     /// `ClientNetworkHandler.onlinePlayers`: the player list (packet 201), in the order the players came.
     pub online: Vec<OnlinePlayer>,
     /// `world.getScoreboard()`: the objectives, scores and teams the server sent (packets 206 to 209).
-    pub scoreboard: std::cell::RefCell<mc_core::scoreboard::Scoreboard>,
+    pub scoreboard: std::rc::Rc<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>,
     ignored: BTreeSet<u8>,
     sent: Sent,
     /// The first position packet came (`started`): the player stands in the world.
@@ -352,7 +352,7 @@ impl Remote {
             log: Vec::new(),
             packets_in: BTreeMap::new(),
             online: Vec::new(),
-            scoreboard: std::cell::RefCell::new(mc_core::scoreboard::Scoreboard::new()),
+            scoreboard: std::rc::Rc::new(std::cell::RefCell::new(mc_core::scoreboard::Scoreboard::new())),
             ignored: BTreeSet::new(),
             sent: Sent::default(),
             started: false,

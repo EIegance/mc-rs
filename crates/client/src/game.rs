@@ -227,7 +227,7 @@ pub struct Game {
     /// `hudstate=` of a scene (GUI-AUDIT): what the HUD shows of the survival player.
     scene_hud_state: Option<crate::hud_scene::SceneHud>,
     /// `scoreboard=` of a scene (GUI-AUDIT): the scoreboard of the viewed world.
-    scene_scoreboard: Option<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>,
+    scene_scoreboard: Option<std::rc::Rc<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>>,
     /// `plist=<max>;<name>:<ping>;...` of a scene (GUI-AUDIT): the player list with its key held.
     scene_list: Option<(i32, Vec<(String, i32)>)>,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
@@ -1977,6 +1977,8 @@ impl Game {
     /// the sky, the clouds, the terrain through the lightmap, the entities, the translucent pass (fancy: a depth-only
     /// pass first), the target's outline and the mining crack.
     pub fn render_world(&mut self, ctx: &mut Ctx, partial: f32) {
+        // (the players' name tags read the scoreboard: their team's prefix and suffix, the score below the name)
+        crate::entity_render::set_scoreboard(self.scoreboard().cloned());
         crate::frame_log::lap("l_pre");
         if let Some(anim) = self.pin_block_anim.filter(|_| crate::gfx_options::animated_textures()) {
             ctx.pin_block_sprites(&self.atlas, anim);

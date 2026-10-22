@@ -2471,14 +2471,14 @@ impl Game {
 
 impl Game {
     /// `world.getScoreboard()`: the server's (packets 206 to 209), or a scene's.
-    pub(super) fn scoreboard(&self) -> Option<&std::cell::RefCell<mc_core::scoreboard::Scoreboard>> {
+    pub(super) fn scoreboard(&self) -> Option<&std::rc::Rc<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>> {
         self.remote.as_ref().map(|r| &r.net.scoreboard).or(self.scene_scoreboard.as_ref())
     }
 
     /// `scoreboard=` of a viewed scene (GUI-AUDIT, SceneShot's `SceneScoreboard`): see [`crate::hud_scene::build_scoreboard`].
     pub fn set_scene_scoreboard(&mut self, spec: &str) {
         let sb = crate::hud_scene::build_scoreboard(spec).unwrap_or_else(|e| crate::fatal(&format!("scoreboard: {e}")));
-        self.scene_scoreboard = Some(std::cell::RefCell::new(sb));
+        self.scene_scoreboard = Some(std::rc::Rc::new(std::cell::RefCell::new(sb)));
     }
 
     /// `plist=<max>;<name>:<ping>;...` of a viewed scene: the player list is drawn (as with the key held) for these players.
