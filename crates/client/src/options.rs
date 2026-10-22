@@ -273,6 +273,7 @@ impl GameOptions {
                 k("key.playerlist", 15),
                 k("key.pickItem", -98),
                 k("key.command", 53),
+                k("key.zoom", 46),
             ],
             difficulty: 2,
             last_server: String::new(),

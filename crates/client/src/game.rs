@@ -264,6 +264,8 @@ pub struct Game {
     mesh_hashes: Option<MeshHashes>,
     /// The sneak key was down at the last tick (a sneaking click with an item in hand does not use the block).
     sneaking: bool,
+    /// EXT-ZOOM (not vanilla): the zoom key is held and no screen is open (`set_zoom`, from the frame): the world's FOV is a quarter.
+    zoom: bool,
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
     /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
@@ -516,6 +518,7 @@ impl Game {
             mesh_ahead: None,
             mesh_hashes: None,
             sneaking: false,
+            zoom: false,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -643,12 +646,19 @@ impl Game {
         message_line::diagnostic(text);
     }
 
+    /// EXT-ZOOM (not vanilla): the frame says whether the world is zoomed now (`crate::zoom::held` and no screen open).
+    pub fn set_zoom(&mut self, zoomed: bool) {
+        self.zoom = zoomed;
+    }
+
     /// Mouse look (`GameRenderer.updateCameraAndRender`: sensitivity curve, then `Entity.updateLocalPlayerCamera` of the camera's player,
     /// every frame): the angles move at once and the previous tick's angles move by the same amount, so the frame's lerp of them
     /// (the camera, the model's head pitch in F5) follows the mouse and not the ticks.
     pub fn look(&mut self, ctx: &Ctx, dx: f64, dy: f64) {
         let f = ctx.options.sensitivity * 0.6 + 0.2;
         let f = f * f * f * 8.0;
+        // (EXT-ZOOM: a quarter as fast while the zoom key is held; times exactly 1 otherwise)
+        let f = f * crate::zoom::mouse_factor(crate::zoom::held(ctx));
         let (mx, my) = (dx as f32 * f, -dy as f32 * f);
         let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
         third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
@@ -1839,6 +1849,10 @@ impl Game {
         let liquid = self.liquid_inside(cam);
         if liquid != 0 && block::by_id(liquid).is_some_and(|b| b.material == mc_core::block::Material::Water) {
             fov = fov * 60.0 / 70.0;
+        }
+        // (EXT-ZOOM: the world's FOV is divided by 4 while zoomed; the hand keeps its own)
+        if fov_changed {
+            fov = crate::zoom::fov(fov, self.zoom);
         }
         fov
     }

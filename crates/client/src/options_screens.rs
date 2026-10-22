@@ -380,7 +380,9 @@ impl Screen for ControlsScreen {
             let name = Self::bound_name(ctx, i);
             self.base.buttons.push(Button::sized(n, x + n % 2 * 160, height / 6 + 24 * (n >> 1), 70, 20, &name));
         }
-        self.base.buttons.push(Button::new(200, width / 2 - 100, height / 6 + 168, &ctx.lang.translate("gui.done")));
+        // (the rows of the keys, two a row: Done is the row after the last one, 168 with vanilla's fourteen)
+        let done = height / 6 + 24 * ((ctx.options.keys.len() as i32 + 1) / 2);
+        self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
         self.title = ctx.lang.translate("controls.title");
     }
 
