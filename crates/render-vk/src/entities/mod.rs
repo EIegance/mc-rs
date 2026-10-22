@@ -544,7 +544,19 @@ impl Emu {
 
     /// An op of a native matrix region of a threaded emulator (`emu_thread`), queued: see [`Inner::region_op`].
     pub fn region(&self, op: mstack::RegionOp, tag: usize) {
-        self.post_pure(|| tag, move |i| i.region_op(op));
+        use mstack::RegionOp as Op;
+        // (EMU-RT2: one closure per kind of op, holding only the op's arguments: the push, the pop and the region's ends are one word of the
+        // queue, a draw two, a transform three, instead of four each; every word written is a cache line the worker reads)
+        match op {
+            Op::Begin => self.post_pure(|| tag, |i| i.region_op(Op::Begin)),
+            Op::End => self.post_pure(|| tag, |i| i.region_op(Op::End)),
+            Op::Push => self.post_pure(|| tag, |i| i.region_op(Op::Push)),
+            Op::Pop => self.post_pure(|| tag, |i| i.region_op(Op::Pop)),
+            Op::Draw(mesh) => self.post_pure(|| tag, move |i| i.region_op(Op::Draw(mesh))),
+            Op::Translate(x, y, z) => self.post_pure(|| tag, move |i| i.region_op(Op::Translate(x, y, z))),
+            Op::Scale(x, y, z) => self.post_pure(|| tag, move |i| i.region_op(Op::Scale(x, y, z))),
+            Op::Rotate(a, x, y, z) => self.post_pure(|| tag, move |i| i.region_op(Op::Rotate(a, x, y, z))),
+        }
     }
 
     /// [`Emu::entity_draw`] under the modelview `at` (a part of a native matrix region: the emulator's own modelview is not the part's).

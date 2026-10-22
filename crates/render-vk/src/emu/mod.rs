@@ -167,6 +167,9 @@ pub struct Inner {
     pub regions: Box<crate::entities::mstack::WorkerRegions>,
     /// The current normals saved by [`Emu::push_current_normal`] (a threaded emulator's `glGetFloatv(GL_CURRENT_NORMAL)` .. `glNormal3f` pair).
     pub saved_normals: Vec<[f32; 3]>,
+    /// The projection and modelview matrices as `glGetFloatv(GL_PROJECTION_MATRIX / GL_MODELVIEW_MATRIX)` gave them at the last
+    /// [`Emu::snapshot_camera`]: what the native terrain's queued passes draw with (EMU-RT2; read at the point where the game reads them).
+    pub camera: ([f32; 16], [f32; 16]),
 }
 
 impl Inner {
@@ -191,6 +194,7 @@ impl Inner {
             merge: merge::MergeState::default(),
             regions: Box::default(),
             saved_normals: Vec::new(),
+            camera: ([0.0; 16], [0.0; 16]),
         }
     }
 
@@ -288,6 +292,38 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// [`Emu::native_pass`] on the state at hand: the GL thread's under the lock, or the worker's when the pass was queued
+    /// ([`Emu::in_stream`]). None when no frame is in progress.
+    pub fn native_pass<R>(&mut self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
+        // (the entity parts drawn so far come first)
+        self.flush_batches();
+        let Inner { gpu, frame, prof, .. } = self;
+        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return None };
+        if !frame.rendering {
+            frame.begin_rendering(&gpu.device, true);
+        }
+        let ctx = frame.ctx;
+        let nf = NativeFrame {
+            cmd: ctx.cmd,
+            upload_cmd: ctx.upload_cmd,
+            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot },
+            serial: ctx.serial,
+            _marker: std::marker::PhantomData,
+        };
+        let t0 = prof.enabled.then(std::time::Instant::now);
+        let r = f(&nf);
+        // (the pass bound its own pipeline, sets and dynamic state)
+        frame.reset_bound();
+        if let Some(t0) = t0 {
+            let t = prof.totals_mut();
+            t.native_passes += 1;
+            t.native_ns += t0.elapsed().as_nanos() as u64;
+        }
+        Some(r)
+    }
+}
+
 /// The frame as a native pass sees it (VK7b): the command buffers of the emulator's frame, with the rendering scope open on `cmd`.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeFrame<'a> {
@@ -354,6 +390,32 @@ pub fn active() -> Option<Arc<Emu>> {
 pub fn native_pass<R>(f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
     let emu = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     emu.native_pass(f)
+}
+
+/// [`Emu::in_stream`] on the registered emulator; false (and `f` is not run) when there is none.
+pub fn in_stream(f: impl FnOnce(&mut Inner) + Send + 'static) -> bool {
+    let Some(emu) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+    emu.in_stream(f);
+    true
+}
+
+/// [`Emu::in_stream_with`] on the registered emulator; false (and `f` is not run) when there is none.
+pub fn in_stream_with(payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) -> bool {
+    let Some(emu) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+    emu.in_stream_with(payload, f);
+    true
+}
+
+/// [`Emu::snapshot_camera`] on the registered emulator; false when there is none.
+pub fn snapshot_camera() -> bool {
+    let Some(emu) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+    emu.snapshot_camera();
+    true
+}
+
+/// Whether the registered emulator queues its commands for a worker (`emu_thread`).
+pub fn active_threaded() -> bool {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|e| e.threaded())
 }
 
 /// What can be chosen when the emulator is made (tests choose; the client reads the environment).
@@ -796,32 +858,38 @@ impl Emu {
     /// state again. `f` must not make GL calls. None when no frame is in progress (a minimised window, the emulator is shut down).
     #[track_caller]
     pub fn native_pass<R>(&self, f: impl FnOnce(&NativeFrame<'_>) -> R) -> Option<R> {
-        let mut g = self.lock();
-        // (the entity parts drawn so far come first)
-        g.flush_batches();
-        let Inner { gpu, frame, prof, .. } = &mut *g;
-        let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return None };
-        if !frame.rendering {
-            frame.begin_rendering(&gpu.device, true);
+        self.lock().native_pass(f)
+    }
+
+    /// Runs `f` at this point of the GL command stream without a sync point (EMU-RT2): queued for the worker when threaded (it runs after
+    /// every GL command made before it and before every one made after it, as the GL thread would have run it here), else now under the
+    /// lock. A native pass is recorded through here (`f` calls [`Inner::native_pass`]), and so is every change of what such a pass reads
+    /// (the native terrain's sections, atlas and passes; the particle pass' textures): the worker sees them in the very order the GL thread
+    /// made them, so the frames are the same, only later. `f` must not make GL calls.
+    pub fn in_stream(&self, f: impl FnOnce(&mut Inner) + Send + 'static) {
+        self.push_or_run(f);
+    }
+
+    /// [`Emu::in_stream`] of a command that reads `payload` (copied into the queue when threaded).
+    pub fn in_stream_with(&self, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
+        if let Some(t) = self.thread().filter(|t| t.is_owner()) {
+            t.push_with(payload, f);
+        } else {
+            f(&mut self.lock(), payload);
         }
-        let ctx = frame.ctx;
-        let nf = NativeFrame {
-            cmd: ctx.cmd,
-            upload_cmd: ctx.upload_cmd,
-            target: PassTarget { extent: ctx.extent, color_format: ctx.color_format, slot: ctx.slot },
-            serial: ctx.serial,
-            _marker: std::marker::PhantomData,
-        };
-        let t0 = prof.enabled.then(std::time::Instant::now);
-        let r = f(&nf);
-        // (the pass bound its own pipeline, sets and dynamic state)
-        frame.reset_bound();
-        if let Some(t0) = t0 {
-            let t = prof.totals_mut();
-            t.native_passes += 1;
-            t.native_ns += t0.elapsed().as_nanos() as u64;
-        }
-        Some(r)
+    }
+
+    /// `glGetFloatv(GL_PROJECTION_MATRIX)` and `glGetFloatv(GL_MODELVIEW_MATRIX)` kept on the emulator's side ([`Inner::camera`]) for the
+    /// native passes queued after it, instead of two sync points (EMU-RT2): the values are the reads' (the matrices are `f32`, which the reads
+    /// give back exactly).
+    pub fn snapshot_camera(&self) {
+        self.post_pure(|| 0, |i| {
+            let get = |i: &Inner, pname| {
+                let v = i.c_get(pname).expect("the emulator holds the matrices");
+                std::array::from_fn::<f32, 16, _>(|k| v[k] as f32)
+            };
+            i.camera = (get(i, glenum::PROJECTION_MATRIX), get(i, glenum::MODELVIEW_MATRIX));
+        });
     }
 
     /// Whether the modern tier is in use: the native entity batches take their textures from the bindless tables (N1c).

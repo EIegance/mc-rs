@@ -2414,10 +2414,12 @@ impl App {
         render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
         // (`emu_thread`: the emulator worker's share of the frame that was just submitted)
-        if let Some((worker_us, wait_us, syncs)) = self.vk.as_ref().and_then(|v| v.take_emu_stats()) {
+        if let Some((worker_us, wait_us, syncs, worker_cycles)) = self.vk.as_ref().and_then(|v| v.take_emu_stats()) {
             frame_log::count("#emu_worker_us", worker_us);
             frame_log::count("#emu_wait_us", wait_us);
             frame_log::count("#emu_syncs", syncs);
+            // (the worker thread's CPU time, its spins included: cycles, shown as ms like the main thread's spans)
+            frame_log::count("emu_worker_cpu", worker_cycles);
         }
         // (the frame log's time axis: when the frame started and when its swap returned, microseconds since the start)
         frame_log::count("#swap_t_us", frame_limiter::micros_since_start());
