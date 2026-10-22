@@ -1375,6 +1375,8 @@ impl Game {
                 }
             }
         }
+        // (and the items the client's own world holds: its own drops, `PlayerEntity.dropItem` has no `isMultiplayer` guard)
+        world.client_tick_own_items();
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);
