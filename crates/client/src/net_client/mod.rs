@@ -150,7 +150,7 @@ pub enum Event {
     GameMode(i32),
     Rain(bool),
     Respawn { dimension: i32, difficulty: i32, game_mode: i32 },
-    Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool },
+    Abilities { invulnerable: bool, flying: bool, allow_flying: bool, creative: bool, fly_speed: f32, walk_speed: f32 },
     ChunkLoaded(i32, i32),
     ChunkUnloaded(i32, i32),
     /// `handleGameEvent` 4: `openScreen(new CreditsScreen())` (the way out of the End; its end answers with `ClientStatus 1`).
@@ -922,7 +922,7 @@ impl Remote {
             }
             202 => {
                 let p: PlayerAbilities = raw.parse();
-                ev.push(Event::Abilities { invulnerable: p.invulnerable, flying: p.flying, allow_flying: p.allowFlying, creative: p.creativeMode });
+                ev.push(Event::Abilities { invulnerable: p.invulnerable, flying: p.flying, allow_flying: p.allowFlying, creative: p.creativeMode, fly_speed: p.flySpeed, walk_speed: p.walkSpeed });
             }
             250 => {
                 // handleCustomPayload: `MC|TrList` hands the trader screen its offers; `MC|Brand` is the server's name (not shown)
@@ -1175,6 +1175,68 @@ mod tests {
         assert_eq!(actions, 3, "{events:?}");
         assert_eq!(notes.len(), 1, "one note: the bass drum's, {events:?}");
         assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
+    }
+
+    /// Packet coverage audit: `handlePlayerAbilities` takes the fly and the walk speed too (`setFlySpeed`, `setWalkSpeed`), not only the four flags.
+    #[test]
+    fn packet_202_carries_the_fly_and_walk_speeds_to_the_game() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        let mut out = mc_net::Out::new();
+        PlayerAbilities { invulnerable: true, flying: false, allowFlying: true, creativeMode: true, flySpeed: 0.125, walkSpeed: 0.25 }.write(&mut out).unwrap();
+        peer.write_all(&[202]).unwrap();
+        peer.write_all(&out.buf).unwrap();
+        let mut world = World::new(true);
+        let mut events = Vec::new();
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while events.is_empty() && std::time::Instant::now() < give_up {
+            events.extend(remote.tick(&mut world));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            matches!(events.as_slice(), [Event::Abilities { invulnerable: true, flying: false, allow_flying: true, creative: true, fly_speed, walk_speed }] if *fly_speed == 0.125 && *walk_speed == 0.25),
+            "{events:?}"
+        );
+    }
+
+    /// Packet coverage audit: packet 71 (type 1) puts a lightning bolt into the client world's global entities, at the packet's place
+    /// (1/32 blocks) with the packet's network id; another type makes nothing.
+    #[test]
+    fn packet_71_adds_a_lightning_bolt_to_the_client_world() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        for (id, r#type) in [(41, 1), (42, 2)] {
+            let mut out = mc_net::Out::new();
+            mc_net::packets_gen::AddGlobalEntity { id, x: 8 * 32 + 16, y: 64 * 32, z: -3 * 32, r#type }.write(&mut out).unwrap();
+            peer.write_all(&[71]).unwrap();
+            peer.write_all(&out.buf).unwrap();
+        }
+        let mut world = World::new(true);
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        // (the keep-alive after the packets is not one: the loop waits for the bolt, then ticks once more for the second packet)
+        while world.global_entities.is_empty() && std::time::Instant::now() < give_up {
+            remote.tick(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for _ in 0..20 {
+            remote.tick(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(world.global_entities.len(), 1, "type 2 makes nothing");
+        let b = &world.global_entities[0];
+        assert_eq!((b.base.network_id, b.base.x, b.base.y, b.base.z), (41, 8.5, 64.0, -3.0));
     }
 
     /// Q6: packet 133 is the game's event (the place and the action), and what the sign editor hands back goes out as packet 130 with the

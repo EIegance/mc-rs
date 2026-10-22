@@ -1935,8 +1935,11 @@ impl Game {
                 r.info.game_mode = game_mode;
                 self.new_remote_body(game_mode);
             }
-            Event::Abilities { invulnerable, flying, allow_flying, creative } => {
+            Event::Abilities { invulnerable, flying, allow_flying, creative, fly_speed, walk_speed } => {
                 if let Some(b) = self.body.as_mut() {
+                    // setFlySpeed / setWalkSpeed
+                    b.abilities.fly_speed = fly_speed;
+                    b.abilities.walk_speed = walk_speed;
                     b.abilities.invulnerable = invulnerable;
                     b.abilities.flying = flying;
                     b.abilities.allow_flying = allow_flying;
