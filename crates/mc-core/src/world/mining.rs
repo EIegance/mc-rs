@@ -304,16 +304,57 @@ impl World {
         }
     }
 
-    /// `RedstoneOreBlock.interact` (`startMining`): `addParticles` draws three `nextFloat` for each of its six
-    /// particles (the server's listeners ignore them), then unlit ore (73) becomes lit ore (74, flags 3).
-    pub(super) fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
-        for _ in 0..6 {
-            self.random.next_float();
-            self.random.next_float();
-            self.random.next_float();
+    /// `Block.startMining` / `Block.use` as the client runs them itself (`ClientPlayerInteractionManager.startMiningBlock` with no progress,
+    /// `useBlock` with the player not sneaking over a stack): redstone ore (`RedstoneOreBlock.interact`, `use` answers false afterwards) sparks and
+    /// lights, a dragon egg (`tryTeleport`; its `use` answers true) shows the portal trail of the move the server makes. The server's
+    /// own call of the same is [`World::player_start_mining`] / `block_use`.
+    pub fn client_block_touched(&mut self, x: i32, y: i32, z: i32) {
+        match self.get_block(x, y, z) {
+            73 | 74 => self.redstone_ore_interact(x, y, z),
+            122 => self.dragon_egg_teleport(x, y, z),
+            _ => {}
         }
+    }
+
+    /// `RedstoneOreBlock.interact` (`startMining`, `onSteppedOn`, `use`): `addParticles`, then unlit ore (73) becomes lit ore (74, flags 3).
+    pub(super) fn redstone_ore_interact(&mut self, x: i32, y: i32, z: i32) {
+        self.redstone_ore_particles(x, y, z);
         if self.get_block(x, y, z) == 73 {
             self.set_block_with_metadata(x, y, z, 74, 0, 3);
+        }
+    }
+
+    /// `RedstoneOreBlock.addParticles`: a `reddust` on each of the six faces (three `nextFloat` of the world's Random for the place, one cell
+    /// off the face when nothing solid lies against it; the bounds test of the original compares y with 0, not with the cell). The server's
+    /// listeners ignore them, a client's world shows them ([`World::client_particle`]).
+    pub(super) fn redstone_ore_particles(&mut self, x: i32, y: i32, z: i32) {
+        let var6 = 0.0625;
+        for face in 0..6 {
+            let mut var9 = (x as f32 + self.random.next_float()) as f64;
+            let mut var11 = (y as f32 + self.random.next_float()) as f64;
+            let mut var13 = (z as f32 + self.random.next_float()) as f64;
+            let solid = |w: &mut World, dx: i32, dy: i32, dz: i32| crate::block::is_solid_render(w.get_block(x + dx, y + dy, z + dz));
+            if face == 0 && !solid(self, 0, 1, 0) {
+                var11 = (y + 1) as f64 + var6;
+            }
+            if face == 1 && !solid(self, 0, -1, 0) {
+                var11 = y as f64 + 0.0 - var6;
+            }
+            if face == 2 && !solid(self, 0, 0, 1) {
+                var13 = (z + 1) as f64 + var6;
+            }
+            if face == 3 && !solid(self, 0, 0, -1) {
+                var13 = z as f64 + 0.0 - var6;
+            }
+            if face == 4 && !solid(self, 1, 0, 0) {
+                var9 = (x + 1) as f64 + var6;
+            }
+            if face == 5 && !solid(self, -1, 0, 0) {
+                var9 = x as f64 + 0.0 - var6;
+            }
+            if var9 < x as f64 || var9 > (x + 1) as f64 || var11 < 0.0 || var11 > (y + 1) as f64 || var13 < z as f64 || var13 > (z + 1) as f64 {
+                self.client_particle(super::client_ticks::ClientParticle { name: "reddust".into(), pos: (var9, var11, var13), vel: (0.0, 0.0, 0.0) });
+            }
         }
     }
 
@@ -1776,7 +1817,7 @@ impl World {
     }
 
     /// `PlayerEntity.dropItem(stack, false)`: an item entity at `y - 0.3F + getEyeHeight()`, thrown where the player looks at 0.3 with the player's Random scattering it, picked up after 40
-    /// ticks; added to the world (the `stat.drop` statistic is local). (The server player's eye height is 1.62F.)
+    /// ticks; added to the world of a server (a client's player has an empty `spawnItem`: nothing is added there). (The server player's eye height is 1.62F.)
     pub fn player_drop_item(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) -> Option<u64> {
         if stack.size == 0 {
             return None;
@@ -1800,6 +1841,11 @@ impl World {
         it.base.velocity_x += mc_jvm::java_math::cos(angle as f64) * g as f64;
         it.base.velocity_y += ((r.next_float() - r.next_float()) * 0.1f32) as f64;
         it.base.velocity_z += mc_jvm::java_math::sin(angle as f64) * g as f64;
+        // `LocalClientPlayerEntity.spawnItem` is empty: a client's `dropItem` makes the item (and draws the Random) but adds nothing to its world;
+        // the server's item comes by packet
+        if self.is_multiplayer {
+            return None;
+        }
         self.add_entity_id(Entity::Item(it))
     }
 }

@@ -38,6 +38,12 @@ fn selected_tab() -> i32 {
     SELECTED_TAB.with(|t| t.get())
 }
 
+/// `handleInventoryMenuSlotContent`'s `var3`: the creative screen is open on a tab other than the inventory tab (its menu is not the player's
+/// own, so a slot of window 0 is not for it).
+pub fn tab_hides_player_menu() -> bool {
+    selected_tab() != INVENTORY_TAB
+}
+
 fn inv_get(k: usize) -> Option<ItemStack> {
     INVENTORY.with(|i| i.borrow()[k].clone())
 }
@@ -313,8 +319,13 @@ impl CreativeScreen {
         }
     }
 
+    /// `player.dropItem(stack)` (the client's own: no item, but the statistic counts a stack that is not empty).
     fn drop(&mut self, s: ItemStack) {
-        self.player.borrow_mut().drops.push(s);
+        let mut p = self.player.borrow_mut();
+        if s.size != 0 {
+            p.stat_drops += 1;
+        }
+        p.drops.push(s);
     }
 
     fn set_cursor(&mut self, c: Option<ItemStack>) {
@@ -852,6 +863,7 @@ impl Screen for CreativeScreen {
         let tab = selected_tab();
         SELECTED_TAB.with(|t| t.set(-1));
         self.set_selected_tab(ctx, tab);
+        self.player.borrow_mut().menu_screen = true;
         self.player.borrow_mut().creative_attach();
     }
 
@@ -1023,6 +1035,7 @@ mod tests {
         s.click_slot(None, -999, 0, 0);
         assert_eq!(cursor(&s), None);
         assert_eq!(s.player.borrow().drops.iter().map(|d| (d.id, d.size)).collect::<Vec<_>>(), vec![(46, 64)], "dropped outside");
+        assert_eq!(s.player.borrow().stat_drops, 1, "the client's own dropItem counts the statistic");
         s.click_slot(Some(2), 2, 2, 2);
         assert_eq!(hotbar(&s, 2), Some((3, 64)), "hotbar key 3 over the list: a full stack into slot 3");
         s.click_slot(Some(46), 46, 0, 1);

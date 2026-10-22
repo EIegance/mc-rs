@@ -17,8 +17,6 @@
 
 pub mod display;
 pub mod events;
-// (kept for the server game: `FireworksEntity.doEvent(17)` is not wired to it yet, only the removed sandbox's rockets were; slice 1.7)
-#[allow(dead_code)]
 pub mod fireworks;
 pub mod fx;
 pub mod kinds;
@@ -43,6 +41,8 @@ mod event_tests;
 mod export_tests;
 #[cfg(test)]
 mod sound_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod void_tests;
 
@@ -164,7 +164,7 @@ pub struct ParticleManager {
     /// `GameRenderer.random` (reseeded each tick by `tickRain`) and `GameRenderer.weatherSoundAttempts`.
     rain_random: JavaRandom,
     weather_sound_attempts: i32,
-    /// The `FireworksParticles.Starter`s alive (their sounds only: see [`fireworks`]).
+    /// The `FireworksParticles.Starter`s alive (see [`fireworks`]).
     starters: Vec<fireworks::Starter>,
     /// The boxes of the entities an `EmitterParticle` may follow, by network id: (x, min y, z, width, height). The game fills it
     /// before the particles tick (the server's entities are not in the world).
@@ -320,7 +320,12 @@ impl ParticleManager {
                 }
                 kinds::tick(&mut self.layers[l][i], world, &self.math, &mut spawns, player);
                 for s in spawns {
-                    self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+                    match &s.spark {
+                        Some(child) => self.add_spark_child(&s, child),
+                        None => {
+                            self.try_add(world, s.name, s.x, s.y, s.z, s.vx, s.vy, s.vz);
+                        }
+                    }
                 }
                 if self.layers[l][i].removed {
                     self.layers[l].remove(i);
@@ -380,9 +385,12 @@ impl ParticleManager {
                 p.rand = own;
                 return self.keep_add(name, (x, y, z), p);
             }
+            // `FireworksParticles.Spark` (a rocket's trail): made whatever the option and the distance
             "fireworksSpark" => {
-                report_once(&mut self.reported, name);
-                return Made::Gone;
+                let own = self.next_own();
+                let mut p = kinds::firework_spark(Rnd { own: &own, math: &self.math }, x, y, z, vx, vy, vz);
+                p.rand = own;
+                return self.keep_add(name, (x, y, z), p);
             }
             _ => {}
         }
@@ -653,24 +661,15 @@ pub fn collect_layer(
     culled
 }
 
-/// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`Item.getSprite(meta)`): the names of the
-/// items this port makes particles for. None: not a known item (the particle is not made).
+/// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`ItemParticle`: `Item.getSprite(meta)`, and the particle is
+/// drawn from the items atlas): the potion's by its splash bit (`PotionItem.getSprite`), every other item's by the GUI table (what a
+/// bitten apple, a worn-out tool or a thrown egg shows). None: not an item of the items atlas (the particle is not made).
 pub fn item_sprite(id: i32, meta: i32) -> Option<&'static str> {
-    Some(match id {
-        373 => {
-            if meta & 16384 != 0 {
-                "potion_bottle_splash"
-            } else {
-                "potion_bottle_drinkable"
-            }
-        }
-        332 => "snowball",
-        344 => "egg",
-        368 => "ender_pearl",
-        381 => "ender_eye",
-        341 => "slimeball",
-        _ => return None,
-    })
+    if id == 373 {
+        return Some(if meta & 16384 != 0 { "potion_bottle_splash" } else { "potion_bottle_drinkable" });
+    }
+    let stack = mc_core::item::ItemStack::new(id, 1, meta);
+    crate::item_render::gui(&stack).filter(|g| g.atlas == 1).and_then(|g| g.sprite[0])
 }
 
 impl ParticleManager {

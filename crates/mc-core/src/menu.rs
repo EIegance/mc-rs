@@ -123,7 +123,7 @@ impl PlayerMenu {
             MenuKind::Player => 4,
             MenuKind::CraftingTable(..) => 9,
             MenuKind::Trade(_) => 3,
-            MenuKind::Chest(inv) => 27 * inv.parts.len(),
+            MenuKind::Chest(inv) => inv.size / 9 * 9,
             MenuKind::Furnace(..) => 3,
             MenuKind::Dispenser(..) => 9,
             MenuKind::Hopper(..) => 5,

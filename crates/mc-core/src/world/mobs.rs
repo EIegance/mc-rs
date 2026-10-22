@@ -329,6 +329,48 @@ impl World {
         self.check_water_collisions(e, &mut l.in_water, &l.random, sends_sounds);
     }
 
+    /// A `world.addParticle` of one tick of an entity of a client's world: a client mob's, a projectile's or an orb's tick (`remote_mob_move`)
+    /// hands it to [`World::remote_particles`], the client's own body (a world a game shows: `is_multiplayer`, or `log_client_particles`)
+    /// to [`World::client_particles`]; a server's world has no listener that shows it (the draws that made it were still taken).
+    pub(super) fn client_particle(&mut self, p: super::client_ticks::ClientParticle) {
+        if self.remote_mob_move {
+            self.remote_particles.push(p);
+        } else if self.log_client_particles || self.is_multiplayer {
+            self.client_particles.push(p);
+        }
+    }
+
+    /// The bubbles and the spray of `Entity.checkWaterCollisions` after the splash sound (an entity that enters the water, not on its first tick):
+    /// `1 + width * 20` of each, a bubble's three floats (x, z, and the fall taken off its y velocity) and a spray's two, at the surface over the
+    /// box's floor. The draws are made in every world; a client's (`remote_mob_move`, `is_multiplayer`) shows the particles ([`World::client_particle`]).
+    pub(super) fn water_entry_particles(&mut self, e: &EntityBase, random: &mc_jvm::JavaRandom) {
+        let n = 1.0f32 + e.width * 20.0f32;
+        let surface = floor_d(e.shape.min_y) as f32 + 1.0f32;
+        let mut k = 0;
+        while (k as f32) < n {
+            let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+            let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+            let dvy = random.next_float() * 0.2f32;
+            self.client_particle(super::client_ticks::ClientParticle {
+                name: "bubble".into(),
+                pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
+                vel: (e.velocity_x, e.velocity_y - dvy as f64, e.velocity_z),
+            });
+            k += 1;
+        }
+        let mut k = 0;
+        while (k as f32) < n {
+            let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+            let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
+            self.client_particle(super::client_ticks::ClientParticle {
+                name: "splash".into(),
+                pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
+                vel: (e.velocity_x, e.velocity_y, e.velocity_z),
+            });
+            k += 1;
+        }
+    }
+
     /// `Entity.checkWaterCollisions` of any entity: `in_water` is its `inWater`, `random` its own Random, `sends_sounds` whether the
     /// splash sound is sent (a living entity's `sends_sounds`; a plain entity always plays it).
     pub(super) fn check_water_collisions(&mut self, e: &mut EntityBase, in_water: &mut bool, random: &mc_jvm::JavaRandom, sends_sounds: bool) {
@@ -344,36 +386,7 @@ impl World {
                 if sends_sounds {
                     self.living_sound(e, "liquid.splash", volume, pitch);
                 }
-                let n = 1.0f32 + e.width * 20.0f32;
-                // (the bubbles and the splash of `Entity.checkWaterCollisions`: a client shows them, a server only draws)
-                let surface = floor_d(e.shape.min_y) as f32 + 1.0f32;
-                let mut k = 0;
-                while (k as f32) < n {
-                    let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dvy = random.next_float() * 0.2f32;
-                    if self.remote_mob_move {
-                        self.remote_particles.push(super::client_ticks::ClientParticle {
-                            name: "bubble".into(),
-                            pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
-                            vel: (e.velocity_x, e.velocity_y - dvy as f64, e.velocity_z),
-                        });
-                    }
-                    k += 1;
-                }
-                let mut k = 0;
-                while (k as f32) < n {
-                    let dx = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    let dz = (random.next_float() * 2.0f32 - 1.0f32) * e.width;
-                    if self.remote_mob_move {
-                        self.remote_particles.push(super::client_ticks::ClientParticle {
-                            name: "splash".into(),
-                            pos: (e.x + dx as f64, surface as f64, e.z + dz as f64),
-                            vel: (e.velocity_x, e.velocity_y, e.velocity_z),
-                        });
-                    }
-                    k += 1;
-                }
+                self.water_entry_particles(e, random);
             }
             e.fall_distance = 0.0;
             *in_water = true;
@@ -403,10 +416,15 @@ impl World {
             if !l.water_mob && !l.has_effect(super::effects::WATER_BREATHING) && l.breath == -20 {
                 l.breath = 0;
                 for _ in 0..8 {
-                    for _ in 0..3 {
-                        l.random.next_float();
-                        l.random.next_float();
-                    }
+                    // addParticle("bubble", x + (r - r), y + (r - r), z + (r - r), vx, vy, vz): a client shows it
+                    let dx = l.random.next_float() - l.random.next_float();
+                    let dy = l.random.next_float() - l.random.next_float();
+                    let dz = l.random.next_float() - l.random.next_float();
+                    self.client_particle(super::client_ticks::ClientParticle {
+                        name: "bubble".into(),
+                        pos: (e.x + dx as f64, e.y + dy as f64, e.z + dz as f64),
+                        vel: (e.velocity_x, e.velocity_y, e.velocity_z),
+                    });
                 }
                 Self::living_take_damage(self, e, l, 2.0, true, true, roosting.as_deref_mut());
             }

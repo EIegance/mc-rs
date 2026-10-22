@@ -248,9 +248,9 @@ fn a_client_body_presses_no_plate_and_touches_no_portal() {
 }
 
 #[test]
-fn a_bucket_that_does_not_fit_leaves_an_item_the_client_ticks() {
-    // `BucketItem.startUsing`: `if (!inventory.addItem(..)) player.dropItem(..)`; `dropItem` has no `isMultiplayer` guard, so the client's
-    // world holds the item and ticks it like any entity (`World.updateEntities`): it falls to the floor, never despawns or merges
+fn a_bucket_that_does_not_fit_leaves_no_item_in_the_clients_world() {
+    // `BucketItem.startUsing`: `if (!inventory.addItem(..)) player.dropItem(..)`; the client's player overrides `spawnItem` with an empty body,
+    // so the client makes the item (and draws its Random) but its world holds nothing: the server's item comes by packet
     let mut w = client();
     let mut p = body(&mut w);
     p.base.set_position(8.5, 65.5, 8.5);
@@ -267,21 +267,7 @@ fn a_bucket_that_does_not_fit_leaves_an_item_the_client_ticks() {
     p.inventory.items[sel] = Some(mc_core::item::ItemStack::new(325, 2, 0));
     w.player_use_bucket(&mut p);
     assert_eq!(w.get_block(8, 64, 8), 0, "the water is taken");
-    let ys = |w: &World| -> Vec<(f64, bool)> {
-        w.entities().filter_map(|e| if let mc_core::entity::Entity::Item(i) = e { Some((i.base.y, i.base.on_ground)) } else { None }).collect()
-    };
-    let start = ys(&w);
-    assert_eq!(start.len(), 1, "the dropped water bucket");
-    for _ in 0..40 {
-        w.client_tick_own_items();
-    }
-    let end = ys(&w);
-    assert_eq!(end.len(), 1);
-    assert!(end[0].1 && end[0].0 < start[0].0 - 0.5, "it fell to the floor: {start:?} -> {end:?}");
-    for _ in 0..7000 {
-        w.client_tick_own_items();
-    }
-    assert_eq!(ys(&w).len(), 1, "no despawn at age 6000 on a client");
+    assert_eq!(w.entities().filter(|e| matches!(e, mc_core::entity::Entity::Item(_))).count(), 0, "no ghost item");
 }
 
 /// S3 (sound audit): the items a client ticks (the ones the server told about, and its own drops) make no sound: the lava bounce's

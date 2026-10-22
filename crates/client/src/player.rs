@@ -79,6 +79,13 @@ pub struct SandboxPlayer {
     pub drops: Vec<ItemStack>,
     /// How many times `player.dropItem(stack)` ran since the game last looked: each one counts the local "items dropped" statistic.
     pub stat_drops: i32,
+    /// `player.closeMenu()` ran (the Escape / inventory key of a menu screen): it cleared the cursor (`doCloseMenu`) before the screen's
+    /// `removed()`, so that one finds nothing to drop. A screen closed any other way (a portal, a new window) still has the cursor.
+    pub close_requested: bool,
+    /// A menu screen (container, survival or creative inventory) is open: the screens say so on `init` and `removed`.
+    pub menu_screen: bool,
+    /// `replaced_by_window` already ran the `removed()` of the screen a window replaced: that screen's own `removed` does nothing.
+    pub skip_removed: bool,
     /// Failures of the ported menu logic (shown by the game).
     pub errors: Vec<String>,
     /// `GameGui.ticks`.
@@ -128,6 +135,9 @@ impl SandboxPlayer {
             creative: true,
             drops: Vec::new(),
             stat_drops: 0,
+            close_requested: false,
+            menu_screen: false,
+            skip_removed: false,
             errors: Vec::new(),
             gui_ticks: 0,
             item_selected_timer: 0,
@@ -296,8 +306,9 @@ impl SandboxPlayer {
     }
 
     /// `LocalClientPlayerEntity.closeMenu` in a server game: the close packet of the window the player has open (the menu
-    /// itself is closed by the screen's `removed`).
+    /// itself is closed by the screen's `removed`). `doCloseMenu` clears the cursor first: `removed` then has none to drop.
     pub fn net_close(&mut self) {
+        self.close_requested = true;
         if self.net {
             let window = self.open.as_ref().map_or(0, |o| o.network_id);
             self.net_out.push(NetOut::Close(window));
@@ -307,8 +318,16 @@ impl SandboxPlayer {
     /// `player.closeMenu()` from a menu screen: the client clears its cursor (`setCursorItem(null)`) and the server
     /// closes the player's menu (`PlayerMenu.close`: its cursor and the crafting grid are dropped). In the survival
     /// screen the server's cursor is the client's, so it is dropped; the creative screen's cursor exists only on the
-    /// client and is lost.
+    /// client and is lost. The screen's own `removed()` is this method: the client's `PlayerMenu.close` drops the grid again
+    /// (counting the statistic once per stack, the survival screen only: the creative screen's menu has no grid), and a cursor
+    /// that `closeMenu` did not clear (a portal, another window) counts one.
     pub fn close_menu(&mut self) {
+        let requested = std::mem::take(&mut self.close_requested);
+        self.menu_screen = false;
+        if std::mem::take(&mut self.skip_removed) {
+            return;
+        }
+        let had_cursor = self.inv.cursor.as_ref().is_some_and(|c| c.size > 0);
         if self.creative {
             self.inv.cursor = None;
         }
@@ -316,10 +335,40 @@ impl SandboxPlayer {
         let mut m = Menu { inv: &mut self.inv, menu: &mut self.menu, creative, events: Vec::new(), world: None };
         m.close();
         let events = m.events;
-        // (the client's `closeMenu` does not run `Menu.close`: what the close drops is the server's, and no drop statistic is counted here)
-        let counted = self.stat_drops;
+        // (the client's `closeMenu` does not run `Menu.close`: what the close drops is the server's)
+        let grid = if creative { 0 } else { events.iter().filter(|e| matches!(e, MenuEvent::Drop(_))).count() as i32 - i32::from(had_cursor) };
+        let counted = self.stat_drops + i32::from(had_cursor && !requested) + grid.max(0);
         self.take_events(events);
         self.stat_drops = counted;
+    }
+
+    /// `handleInventoryMenuSlotContent` (packet 103): window -1 is the cursor; a hotbar slot of window 0 pops when the stack grew; else the
+    /// slot of the menu the player has open (`menuId == player.menu.networkId`). With the creative screen on an item tab `player.menu` is
+    /// the screen's own menu, so a window 0 slot outside the hotbar is not set.
+    pub fn slot_content(&mut self, window: i32, slot: i32, item: Option<ItemStack>) {
+        if window == -1 {
+            self.inv.cursor = item;
+        } else if window == 0 && (36..45).contains(&slot) {
+            // a bigger stack in the hotbar pops
+            let old = self.menu_slot(slot as usize).map(|s| s.size);
+            if item.as_ref().is_some_and(|n| old.is_none_or(|o| o < n.size)) {
+                self.inv.pop[(slot - 36) as usize] = 5;
+            }
+            *self.menu_slot_mut(slot as usize) = item;
+        } else {
+            // (`menuId == player.menu.networkId`: the open container's, else the player's own)
+            let hidden = self.creative_listening && crate::creative::tab_hides_player_menu();
+            match self.open.as_mut() {
+                Some(o) if o.network_id == window && slot >= 0 => {
+                    if let Some(dst) = mc_core::menu::slot_of_mut(&mut self.inv, &mut o.menu, slot as usize) {
+                        *dst = item;
+                    }
+                }
+                Some(_) => {}
+                None if window == 0 && (0..45).contains(&slot) && !hidden => *self.menu_slot_mut(slot as usize) = item,
+                None => {}
+            }
+        }
     }
 
     /// `openMenu.onClickSlot(id, clickData, action, player)` of the open container menu (a no-op without one).
@@ -349,20 +398,41 @@ impl SandboxPlayer {
         }
     }
 
-    /// `closeMenu()` from a container screen: the menu's close (the cursor and a crafting table's grid are dropped);
-    /// the game releases the container on its next tick.
+    /// `removed()` of a container screen: the menu's close (the cursor and a crafting table's grid are dropped); the game releases
+    /// the container on its next tick. A client counts the cursor's drop only when `closeMenu` did not clear it first, and the
+    /// grids of the container menus not at all (`!world.isMultiplayer`).
     pub fn close_open_menu(&mut self) {
+        let requested = std::mem::take(&mut self.close_requested);
+        self.menu_screen = false;
+        if std::mem::take(&mut self.skip_removed) {
+            return;
+        }
         let creative = self.creative;
+        let had_cursor = self.inv.cursor.as_ref().is_some_and(|c| c.size > 0);
         let Some(open) = self.open.as_mut() else { return };
         let mut m = Menu { inv: &mut self.inv, menu: &mut open.menu, creative, events: Vec::new(), world: None };
         m.close();
         let events = m.events;
         open.closing = true;
         open.dirty = true;
-        // (see `close_menu`: no drop statistic)
-        let counted = self.stat_drops;
+        let counted = self.stat_drops + i32::from(had_cursor && !requested);
         self.take_events(events);
         self.stat_drops = counted;
+    }
+
+    /// `handleOpenInventoryMenu` while a menu screen is open: `Minecraft.openScreen` runs the old screen's `removed()` (its menu's close,
+    /// which drops the cursor stack on the client: a statistic, no item) before the new one shows. The old screen's own `removed` is
+    /// then skipped, so the window the packet opened is not closed with it.
+    pub fn replaced_by_window(&mut self) {
+        if !self.menu_screen {
+            return;
+        }
+        if self.open.as_ref().is_some_and(|o| !o.closing) {
+            self.close_open_menu();
+        } else {
+            self.close_menu();
+        }
+        self.skip_removed = true;
     }
 
     /// The stack in slot `slot` of the open container menu.
@@ -652,7 +722,7 @@ mod tests {
         assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);
     }
 
-    /// The player's own menu closed with a stack on the cursor: nothing is counted (the client's `closeMenu` runs no `Menu.close`).
+    /// The player's own menu closed with a stack on the cursor: nothing is counted (`closeMenu` cleared the cursor before `removed()`).
     #[test]
     fn closing_the_inventory_with_a_cursor_stack_counts_no_drop() {
         let mut p = SandboxPlayer::new();
@@ -661,9 +731,84 @@ mod tests {
         // the first hotbar slot of the player's menu is slot 36: pick the stack up
         p.click_player_menu(36, 0, 0);
         assert!(p.inv.cursor.is_some());
+        p.net_close();
         p.close_menu();
         assert_eq!(p.stat_drops, 0);
         assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4, "the close still drops it for the sandbox's own accounting");
+    }
+
+    /// Packet 103 for window 0 while the creative screen shows an item tab: the hotbar slots are set, the others are not (`var3`).
+    #[test]
+    fn creative_item_tabs_ignore_window_zero_slots_outside_the_hotbar() {
+        let mut p = SandboxPlayer::new();
+        p.creative = true;
+        p.creative_listening = true;
+        crate::creative::set_selected_tab(0);
+        p.slot_content(0, 10, Some(ItemStack::new(5, 3, 0)));
+        assert!(p.menu_slot(10).is_none(), "an item tab ignores it");
+        p.slot_content(0, 40, Some(ItemStack::new(5, 3, 0)));
+        assert_eq!(p.menu_slot(40).map(|s| s.size), Some(3), "the hotbar is set");
+        crate::creative::set_selected_tab(11);
+        p.slot_content(0, 10, Some(ItemStack::new(5, 3, 0)));
+        assert_eq!(p.menu_slot(10).map(|s| s.size), Some(3), "the inventory tab takes it");
+        crate::creative::set_selected_tab(0);
+        p.creative_listening = false;
+        p.slot_content(0, 11, Some(ItemStack::new(5, 2, 0)));
+        assert_eq!(p.menu_slot(11).map(|s| s.size), Some(2), "without the creative screen it is set");
+    }
+
+    /// A screen that closes without `closeMenu` (a portal, a new window) still has the cursor: `Container.onContainerClosed` ->
+    /// `dropItem` counts the statistic once (the client player's `spawnItem` does nothing: no item, `drops` is only the sandbox's own).
+    /// The survival inventory's `PlayerMenu.close` counts each crafting grid stack as well; the creative screen's menu has no grid.
+    #[test]
+    fn a_screen_closed_without_close_menu_counts_the_cursor_drop() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.inv.items[0] = Some(ItemStack::new(5, 4, 0));
+        p.inv.items[1] = Some(ItemStack::new(4, 2, 0));
+        p.click_player_menu(36, 0, 0);
+        p.click_player_menu(1, 1, 0); // one plank into the grid
+        p.click_player_menu(37, 0, 0); // swap: the cobblestone is on the cursor, the planks stay
+        assert!(p.inv.cursor.is_some());
+        p.close_menu();
+        assert_eq!(p.stat_drops, 2, "the cursor and the one grid stack");
+        assert!(p.inv.cursor.is_none());
+        // Escape on the same state counts the grid stack only
+        let mut q = SandboxPlayer::new();
+        q.creative = false;
+        q.inv.items[0] = Some(ItemStack::new(5, 4, 0));
+        q.click_player_menu(36, 0, 0);
+        q.click_player_menu(1, 1, 0);
+        q.net_close();
+        q.close_menu();
+        assert_eq!(q.stat_drops, 1, "the grid stack only");
+        // a creative screen: the cursor only
+        let mut c = SandboxPlayer::new();
+        c.inv.cursor = Some(ItemStack::new(5, 4, 0));
+        c.close_menu();
+        assert_eq!(c.stat_drops, 1);
+    }
+
+    /// `handleOpenInventoryMenu` over an open menu screen: the old screen's `removed()` runs first (the statistic), its own call is skipped.
+    #[test]
+    fn a_window_over_a_menu_screen_closes_the_old_one_once() {
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.open = Some(OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting"));
+        p.menu_screen = true;
+        p.inv.cursor = Some(ItemStack::new(5, 4, 0));
+        p.replaced_by_window();
+        assert_eq!(p.stat_drops, 1);
+        assert!(p.inv.cursor.is_none());
+        p.open = Some(OpenContainer::new(MenuKind::CraftingTable(0, 0, 0), "container.crafting"));
+        p.close_open_menu(); // the old screen's removed(): nothing
+        assert_eq!(p.stat_drops, 1);
+        assert!(!p.open.as_ref().unwrap().closing, "the new window stays open");
+        // without a menu screen nothing happens
+        let mut q = SandboxPlayer::new();
+        q.inv.cursor = Some(ItemStack::new(5, 4, 0));
+        q.replaced_by_window();
+        assert_eq!((q.stat_drops, q.inv.cursor.is_some()), (0, true));
     }
 
     /// A crafting table menu: clicks move stacks between the hotbar and the 3x3 grid (the table menu's slot ids), the
@@ -684,6 +829,7 @@ mod tests {
         assert_eq!(p.open_slot(4).map(|s| (s.id, s.size)), Some((5, 1)));
         // planks over planks: 4 sticks
         assert_eq!(p.open_slot(0).map(|s| (s.id, s.size)), Some((280, 4)));
+        p.net_close();
         p.close_open_menu();
         // the cursor's 2 planks and the grid's 2 are dropped
         assert_eq!(p.drops.iter().map(|s| s.size).sum::<i32>(), 4);

@@ -454,9 +454,18 @@ impl World {
     pub(super) fn slime_landing(&mut self, e: &mut EntityBase, l: &mut LivingBase, s: &mut SlimeState, was_on_ground: bool) {
         if e.on_ground && !was_on_ground {
             let size = s.size;
+            // `addParticle(getParticleType(), x + sin(a) * size * 0.5F * r, minY, z + cos(a) * size * 0.5F * r, 0, 0, 0)`, size * 8 times: a
+            // slime's own "slime", a magma cube's "flame" (a client shows them)
             for _ in 0..size * 8 {
-                let _ = l.random.next_float();
-                let _ = l.random.next_float();
+                let a = l.random.next_float() * std::f32::consts::PI * 2.0f32;
+                let r = l.random.next_float() * 0.5f32 + 0.5f32;
+                let dx = crate::math_helper::sin(a) * size as f32 * 0.5f32 * r;
+                let dz = crate::math_helper::cos(a) * size as f32 * 0.5f32 * r;
+                self.client_particle(super::client_ticks::ClientParticle {
+                    name: if s.magma { "flame" } else { "slime" }.into(),
+                    pos: (e.x + dx as f64, e.shape.min_y, e.z + dz as f64),
+                    vel: (0.0, 0.0, 0.0),
+                });
             }
             // makesLandSound(): size above 2; a magma cube always
             if size > 2 || s.magma {

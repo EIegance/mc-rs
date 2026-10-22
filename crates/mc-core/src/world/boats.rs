@@ -40,20 +40,7 @@ impl World {
                 let pitch = 1.0f32 + (b.random.next_float() - b.random.next_float()) * 0.4f32;
                 let (x, y, z) = (b.base.x, b.base.y - b.base.eye_height as f64, b.base.z);
                 self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x, y, z, volume: vol, pitch, except: None });
-                let n = 1.0f32 + b.base.width * 20.0f32;
-                let mut k = 0;
-                while (k as f32) < n {
-                    b.random.next_float();
-                    b.random.next_float();
-                    b.random.next_float();
-                    k += 1;
-                }
-                let mut k = 0;
-                while (k as f32) < n {
-                    b.random.next_float();
-                    b.random.next_float();
-                    k += 1;
-                }
+                self.water_entry_particles(&b.base, &b.random);
             }
             b.base.fall_distance = 0.0;
             b.in_water = true;
@@ -317,20 +304,7 @@ impl World {
             if !b.in_water && !b.base.first_tick {
                 b.random.next_float();
                 b.random.next_float();
-                let n = 1.0f32 + b.base.width * 20.0f32;
-                let mut k = 0;
-                while (k as f32) < n {
-                    b.random.next_float();
-                    b.random.next_float();
-                    b.random.next_float();
-                    k += 1;
-                }
-                let mut k = 0;
-                while (k as f32) < n {
-                    b.random.next_float();
-                    b.random.next_float();
-                    k += 1;
-                }
+                self.water_entry_particles(&b.base, &b.random);
             }
             b.base.fall_distance = 0.0;
             b.in_water = true;
