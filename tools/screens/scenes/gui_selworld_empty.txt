@@ -1,0 +1,2 @@
+# GUI-AUDIT: the world list with no world
+menu=select_world

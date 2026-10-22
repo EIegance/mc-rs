@@ -1,0 +1,5 @@
+# GUI-AUDIT: Options in a 400x300 window
+menu=options
+width=400
+height=300
+vanilla_menus=1

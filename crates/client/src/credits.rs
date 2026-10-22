@@ -87,10 +87,10 @@ impl CreditsScreen {
         tess.begin();
         tess.color_f3(var9, var9, var9);
         let (w, h) = (width as f64, height as f64);
-        tess.vertex_uv(0.0, h, 0.0, 0.0, (var7 * var8) as f64);
-        tess.vertex_uv(w, h, 0.0, (width as f32 * var8) as f64, (var7 * var8) as f64);
-        tess.vertex_uv(w, 0.0, 0.0, (width as f32 * var8) as f64, (var6 * var8) as f64);
-        tess.vertex_uv(0.0, 0.0, 0.0, 0.0, (var6 * var8) as f64);
+        tess.vertex_uv(0.0, h, 0.0, 0.0, (var6 * var8) as f64);
+        tess.vertex_uv(w, h, 0.0, (width as f32 * var8) as f64, (var6 * var8) as f64);
+        tess.vertex_uv(w, 0.0, 0.0, (width as f32 * var8) as f64, (var7 * var8) as f64);
+        tess.vertex_uv(0.0, 0.0, 0.0, 0.0, (var7 * var8) as f64);
         tess.end();
     }
 }

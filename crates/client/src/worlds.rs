@@ -268,6 +268,9 @@ pub struct SceneExtra {
     /// `optgui=options|controls|video|ext[:<page>]:<mouseX>:<mouseY>`: Options, Controls, Video Settings or an Extensions screen open over the world, the
     /// mouse pinned there (the oracle's SceneShot opens vanilla's three the same way; the `ext` pages are Rust-only scenes).
     pub optgui: Option<Box<(String, i32, i32)>>,
+    /// `ingui=gamemenu|death|chat|sleep|lan|book` (GUI-AUDIT) with `mouse=`, `do=`, `text=`, `chatlines=`, `score=`, `hardcore=`, `book=`, `pages=`,
+    /// `title=`: a screen of the game open over the world, held still (SceneShot's `InGui.java` opens the original's).
+    pub ingui: Option<Box<crate::menu_scene::MenuSpec>>,
     /// `zoomheld=1` (Rust-only scenes): the zoom key counts as held in the frame (EXT-ZOOM).
     pub zoom_held: bool,
     /// `flatgui=customize|presets:<mouseX>:<mouseY>:<selected or -1>:<generator options>` (F1-FLAT2) and `flatscroll=<amount>`: the superflat
@@ -347,6 +350,18 @@ pub struct SceneHand {
     pub sleep: Option<(i32, i32, i32)>,
     /// A scene entity is a fishing bobber thrown by the camera's player (`thrower=me`): `fishingBobber` is set (the cast rod sprite).
     pub cast: bool,
+}
+
+/// `SelectWorldScreen.createDeleteWorldConfirmationScreen(parent, worldName, index)`.
+pub fn delete_confirm_screen(ctx: &Ctx, world_name: &str, index: i32) -> ConfirmScreen {
+    let t = |k: &str| ctx.lang.translate(k);
+    ConfirmScreen::new(
+        t("selectWorld.deleteQuestion"),
+        format!("'{world_name}' {}", t("selectWorld.deleteWarning")),
+        t("selectWorld.deleteButton"),
+        t("gui.cancel"),
+        index,
+    )
 }
 
 pub struct SelectWorldScreen {
@@ -464,14 +479,7 @@ impl Screen for SelectWorldScreen {
                 2 => {
                     let name = self.world_name(ctx, sel as usize);
                     self.deleting = true;
-                    let t = |k: &str| ctx.lang.translate(k);
-                    return Action::Open(Box::new(ConfirmScreen::new(
-                        t("selectWorld.deleteQuestion"),
-                        format!("'{name}' {}", t("selectWorld.deleteWarning")),
-                        t("selectWorld.deleteButton"),
-                        t("gui.cancel"),
-                        sel,
-                    )));
+                    return Action::Open(Box::new(delete_confirm_screen(ctx, &name, sel)));
                 }
                 1 => return self.select(sel as usize),
                 3 => return Action::Open(Box::new(CreateWorldScreen::new(ctx))),

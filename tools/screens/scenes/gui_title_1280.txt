@@ -1,0 +1,7 @@
+# GUI-AUDIT: the title screen in a 1280x720 window (GUI scale 3)
+menu=title
+seed=7
+mouse=-1:-1
+width=1280
+height=720
+mask=700,100,1280,420

@@ -1,0 +1,5 @@
+# GUI-AUDIT: the title screen in Hebrew
+menu=title
+opt.lang=he_IL
+seed=4
+mask=430,60,854,260

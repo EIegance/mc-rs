@@ -1,0 +1,3 @@
+# GUI-AUDIT: Edit Server Info (add)
+menu=add_server
+mouse=150:150

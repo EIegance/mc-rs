@@ -1,0 +1,3 @@
+# GUI-AUDIT: Create New World: the game mode button clicked once (Hardcore), the more options page
+menu=create_world
+do=click:213:125;click:213:197

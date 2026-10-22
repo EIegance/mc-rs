@@ -71,6 +71,7 @@ import testpar  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "screens"))
 import scene_packs  # noqa: E402
+import menu_saves  # noqa: E402
 
 SRC = s.ROOT / "tools" / "screens"
 SCENES = SRC / "scenes"
@@ -141,6 +142,8 @@ def capture(cp, name):
     if game.exists():
         shutil.rmtree(game)
     write_options(game, opts)
+    if "menu" in keys:
+        return capture_menu(cp, name, path, keys, game)
     if "packs" in keys:
         scene_packs.build(game, keys["packs"].split(","))
     if "world" in keys:
@@ -175,6 +178,55 @@ def capture(cp, name):
     print(f"{name}: vanilla capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
 
 
+def prepare_menu_game(keys, game):
+    """GUI-AUDIT: the game dir of a menu scene: its packs and saves (`saves=`, tools/screens/menu_saves.py), the same for both clients."""
+    if "packs" in keys:
+        scene_packs.build(game, keys["packs"].split(","))
+    if "saves" in keys:
+        menu_saves.build(game, keys["saves"])
+
+
+def capture_menu(cp, name, path, keys, game):
+    """GUI-AUDIT: a `menu=<screen>` scene with the original client and no world (tools/screens/MenuShot.java)."""
+    prepare_menu_game(keys, game)
+    out = GOLD / name
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    cmd = [str(s.JDK8 / "bin" / "java"), "-Xmx1G", f"-Djava.library.path={s.NATIVES}", f"-Doracle.mappings={o.NESTED_TINY}",
+           "-cp", cp, "screens.MenuShot", str(path), str(game), str(s.ASSETS / "virtual" / "legacy"), str(out / "vanilla.png")]
+    t = time.time()
+    r = bgproc.run_background(cmd, cwd=game, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    (out / "client.log").write_text(r.stdout, encoding="utf-8")
+    if not (out / "vanilla.png").exists():
+        print(r.stdout[-3000:])
+        raise SystemExit(f"{name}: no capture (exit {r.returncode})")
+    shutil.copy(game / "options.txt", out / "options.txt")
+    print(f"{name}: vanilla menu capture in {time.time() - t:.0f} s -> {out / 'vanilla.png'}")
+
+
+def render_rust_menu(name, path, keys, opts, exe):
+    """GUI-AUDIT: the Rust client on a `menu=` scene (`--menu`, crates/client/src/menu_scene.rs), in a game dir of its own."""
+    game = RUN / name / "game"
+    if game.exists():
+        shutil.rmtree(game)
+    write_options(game, opts)
+    prepare_menu_game(keys, game)
+    out = RUN / name / "rust.png"
+    if out.exists():
+        out.unlink()
+    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--menu", str(path),
+           "--screenshot", str(out), "--frames", "6", "--width", keys.get("width", "854"), "--height", keys.get("height", "480"),
+           "--username", keys.get("username", "Oracle")]
+    env = {**os.environ, "MC_NO_FOCUS": "1"}
+    env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
+    r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
+    if not out.exists():
+        print(r.stdout[-3000:])
+        raise SystemExit(f"{name}: no Rust render (exit {r.returncode})")
+
+
 def gold_dir(name):
     """The scene's golden dir: the own (overlay) copy when there is one, else the shared one. A `golden=<scene>` scene reads that
     scene's capture."""
@@ -185,6 +237,9 @@ def gold_dir(name):
 
 def render_rust(name, exe):
     path, keys, opts = load_scene(name)
+    if "menu" in keys:
+        (RUN / name).mkdir(parents=True, exist_ok=True)
+        return render_rust_menu(name, path, keys, opts, exe)
     gold = gold_dir(name)
     if not (gold / "world").exists():
         raise SystemExit(f"{name}: no oracle capture yet (run: screens.py oracle {name})")

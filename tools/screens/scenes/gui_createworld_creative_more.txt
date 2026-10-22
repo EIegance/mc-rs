@@ -1,0 +1,4 @@
+# GUI-AUDIT: Create New World: Creative, the more options page with the cheats line
+menu=create_world
+do=click:213:125;click:213:125;click:213:197
+mouse=213:130

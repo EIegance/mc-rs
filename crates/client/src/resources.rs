@@ -68,13 +68,30 @@ pub struct Resources {
     /// The pack chosen in the game (`ResourcePacks.getSelectedPacks()`).
     selected: Option<Pack>,
     overrides: HashMap<String, Vec<u8>>,
+    /// The launcher's assets (`assets/virtual/legacy`: `lang/*.lang`, the sounds, the icons): `BuiltInResourcePack(assetsDir)` serves a path the jar
+    /// does not have from there (`getResource`: `openResource`, else the `assets` map of the directory's files).
+    assets: Option<PathBuf>,
 }
 
 impl Resources {
     pub fn open(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let jar = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self { jar, extra: None, selected: None, overrides: HashMap::new() })
+        Ok(Self { jar, extra: None, selected: None, overrides: HashMap::new(), assets: None })
+    }
+
+    /// The assets directory of the default pack (`Minecraft.assetsDir`): a resource the jar lacks is read from `<dir>/<path>`.
+    pub fn set_assets_dir(&mut self, dir: Option<PathBuf>) {
+        self.assets = dir;
+    }
+
+    /// The default pack's copy of `path`: the jar's, else the assets directory's.
+    fn default_pack_copy(&mut self, path: &str) -> Option<Vec<u8>> {
+        if let Ok(b) = read_zip(&mut self.jar, &format!("assets/minecraft/{path}")) {
+            return Some(b);
+        }
+        let file = self.assets.as_ref()?.join(path);
+        std::fs::read(file).ok()
     }
 
     /// The launcher's pack (`--resourcepack`): a 1.6.4 resource pack, a zip or a folder that has a `pack.mcmeta`. Old
@@ -160,7 +177,10 @@ impl Resources {
         if meta.is_none() && self.jar.by_name(&meta_asset).is_ok() {
             meta = Some(read_zip(&mut self.jar, &meta_asset).ok());
         }
-        let bytes = read_zip(&mut self.jar, &asset)?;
+        let bytes = match read_zip(&mut self.jar, &asset) {
+            Ok(b) => b,
+            Err(e) => self.default_pack_copy(path).ok_or(e)?,
+        };
         Ok((bytes, meta.flatten()))
     }
 
@@ -168,7 +188,7 @@ impl Resources {
     pub fn get_all(&mut self, path: &str) -> Vec<Vec<u8>> {
         let asset = format!("assets/minecraft/{path}");
         let mut out = Vec::new();
-        if let Ok(b) = read_zip(&mut self.jar, &asset) {
+        if let Some(b) = self.default_pack_copy(path) {
             out.push(b);
         }
         for p in self.extra.iter_mut().chain(self.selected.iter_mut()) {

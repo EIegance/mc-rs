@@ -1,0 +1,3 @@
+# GUI-AUDIT: Direct Connect
+menu=direct_connect
+mouse=150:100

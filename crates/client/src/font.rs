@@ -24,6 +24,8 @@ pub struct TextRenderer {
     path: String,
     pages: HashMap<u32, Texture>,
     unicode: bool,
+    /// `bidirectional` (`setBidirectional`): the text is reordered right to left before it is drawn ([`crate::font_bidi`]).
+    bidirectional: bool,
     x: f32,
     y: f32,
     r: f32,
@@ -100,6 +102,7 @@ impl TextRenderer {
             path: path.to_string(),
             pages: HashMap::new(),
             unicode: false,
+            bidirectional: false,
             x: 0.0,
             y: 0.0,
             r: 0.0,
@@ -234,6 +237,21 @@ impl TextRenderer {
         self.random.set_seed(seed);
     }
 
+    /// `setUnicode(unicode)`: every character is drawn from the unicode glyph pages (a language with characters above 255 asks for it).
+    pub fn set_unicode(&mut self, unicode: bool) {
+        self.unicode = unicode;
+    }
+
+    /// `setBidirectional(bidirectional)`.
+    pub fn set_bidirectional(&mut self, bidirectional: bool) {
+        self.bidirectional = bidirectional;
+    }
+
+    /// `isBidirectional()`.
+    pub fn is_bidirectional(&self) -> bool {
+        self.bidirectional
+    }
+
     /// `drawWithShadow(text, x, y, color)`.
     pub fn draw_with_shadow(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, color: i32) -> i32 {
         self.draw(res, tess, text, x, y, color, true)
@@ -244,6 +262,13 @@ impl TextRenderer {
         // (MC_EMU_PROFILE: the glyph quads are the "text" share of the Vulkan emulator)
         let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Text);
         self.reset();
+        let shaped;
+        let text = if self.bidirectional {
+            shaped = crate::font_bidi::shape(text);
+            shaped.as_str()
+        } else {
+            text
+        };
         if shadow {
             let w = self.draw_layer_at(res, tess, text, x + 1, y + 1, color, true);
             w.max(self.draw_layer_at(res, tess, text, x, y, color, false))
@@ -397,15 +422,25 @@ impl TextRenderer {
         let mut y = y;
         if text.contains('\u{a7}') {
             for line in self.split(text, width) {
-                self.draw_layer_at(res, tess, &line, x, y, color, false);
+                self.draw_layer_aligned(res, tess, &line, x, y, width, color);
                 y += self.font_height;
             }
             return;
         }
         for line in self.insert_line_breaks(text, width).split('\n') {
-            self.draw_layer_at(res, tess, line, x, y, color, false);
+            self.draw_layer_aligned(res, tess, line, x, y, width, color);
             y += self.font_height;
         }
+    }
+
+    /// `drawLayerAligned(text, x, y, width, color, false)`: a right-to-left text is reordered and ends at the right edge of `width`.
+    fn draw_layer_aligned(&mut self, res: &mut Resources, tess: &mut Tesselator, text: &str, x: i32, y: i32, width: i32, color: i32) -> i32 {
+        if self.bidirectional {
+            let shaped = crate::font_bidi::shape(text);
+            let x = x + width - self.width(&shaped);
+            return self.draw_layer_at(res, tess, &shaped, x, y, color, false);
+        }
+        self.draw_layer_at(res, tess, text, x, y, color, false)
     }
 
     /// `splitAndGetHeight(text, width)`: `fontHeight` per wrapped line.

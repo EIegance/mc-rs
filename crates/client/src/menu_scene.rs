@@ -1,0 +1,187 @@
+//! GUI-AUDIT: `--menu FILE`, the Rust side of the visual oracle's menu scenes (tools/screens/MenuShot.java + GuiPin.java for the original).
+//!
+//! The scene file is the same key=value file both clients read: `menu=<screen>`, `mouse=<x>:<y>` (GUI units; the cursor stays there),
+//! `do=<steps>` (`click:x:y[:button]`, `type:text`, `key:code[:char]`, `tick:n`, separated by `;`), `seed=<n>` (the title screen's splash
+//! `Random`), `name=` (a world folder, a server name), `ip=`, `text=a|b|c` (the strings of fatal / disconnected / confirm screens). The
+//! screen is held still afterwards: its own ticks do not run (the steps' `tick:n` are the only ones) and the partial tick is 0.
+
+use crate::screen::{Action, Screen};
+use crate::Ctx;
+use std::collections::HashMap;
+
+/// One step of the `do=` script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Click(i32, i32, i32),
+    Type(String),
+    Key(i32, char),
+    Tick(u32),
+}
+
+/// A menu scene.
+#[derive(Clone, Debug)]
+pub struct MenuSpec {
+    pub menu: String,
+    pub mouse: (i32, i32),
+    pub steps: Vec<Step>,
+    pub seed: i64,
+    pub keys: HashMap<String, String>,
+}
+
+impl MenuSpec {
+    /// The `text=a|b|c` strings (empty ones are "not given").
+    pub fn text(&self, i: usize) -> Option<String> {
+        self.keys.get("text").and_then(|t| t.split('|').nth(i)).filter(|s| !s.is_empty()).map(String::from)
+    }
+}
+
+/// `Properties`-style: `key=value` lines, `#` comments.
+pub fn parse(text: &str) -> Result<MenuSpec, String> {
+    let mut keys = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            keys.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    from_keys(keys, "menu")
+}
+
+/// The spec of a scene's keys: the screen is named by `name_key` (`menu` for a world-less scene, `ingui` for a world scene).
+pub fn from_keys(keys: HashMap<String, String>, name_key: &str) -> Result<MenuSpec, String> {
+    let menu = keys.get(name_key).cloned().ok_or_else(|| format!("the scene has no {name_key}="))?;
+    let num = |s: &str| s.trim().parse::<i32>().map_err(|_| format!("bad number {s}"));
+    let mouse = match keys.get("mouse") {
+        Some(m) => {
+            let (a, b) = m.split_once(':').ok_or("mouse=<x>:<y>")?;
+            (num(a)?, num(b)?)
+        }
+        None => (-1, -1),
+    };
+    let mut steps = Vec::new();
+    for op in keys.get("do").map(String::as_str).unwrap_or("").split(';') {
+        let op = op.trim();
+        if op.is_empty() {
+            continue;
+        }
+        let (name, arg) = op.split_once(':').unwrap_or((op, ""));
+        match name {
+            "click" => {
+                let a: Vec<&str> = arg.split(':').collect();
+                if a.len() < 2 {
+                    return Err(format!("click:x:y[:button], got {op}"));
+                }
+                steps.push(Step::Click(num(a[0])?, num(a[1])?, if a.len() > 2 { num(a[2])? } else { 0 }));
+            }
+            "type" => steps.push(Step::Type(arg.to_string())),
+            "key" => {
+                let a: Vec<&str> = arg.split(':').collect();
+                let ch = if a.len() > 1 { char::from_u32(num(a[1])? as u32).unwrap_or('\0') } else { '\0' };
+                steps.push(Step::Key(num(a[0])?, ch));
+            }
+            "tick" => steps.push(Step::Tick(num(arg)?.max(0) as u32)),
+            _ => return Err(format!("unknown step {op}")),
+        }
+    }
+    let seed = keys.get("seed").and_then(|s| s.trim().parse().ok()).unwrap_or(1);
+    Ok(MenuSpec { menu, mouse, steps, seed, keys })
+}
+
+/// The screen named by the scene (`MenuShot.make`). The title screen is the caller's (it is the boot screen with a seeded splash).
+pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
+    use crate::{connect, multiplayer, options_screens as o, worlds};
+    let name = spec.keys.get("name").cloned();
+    match spec.menu.as_str() {
+        "select_world" => Box::new(worlds::SelectWorldScreen::new()),
+        "create_world" => Box::new(worlds::CreateWorldScreen::new(ctx)),
+        "edit_world" => Box::new(worlds::EditWorldScreen::new(name.unwrap_or_else(|| "World1".into()))),
+        "delete_confirm" => Box::new(worlds::delete_confirm_screen(ctx, &name.unwrap_or_else(|| "New World".into()), 0)),
+        "multiplayer" => Box::new(multiplayer::MultiplayerScreen::new()),
+        "add_server" => {
+            let mut e = multiplayer::ServerEntry::default();
+            e.name = name.unwrap_or_else(|| "Minecraft Server".into());
+            e.ip = spec.keys.get("ip").cloned().unwrap_or_default();
+            Box::new(multiplayer::AddServerScreen::new(std::rc::Rc::new(std::cell::RefCell::new(e))))
+        }
+        "direct_connect" => {
+            let e = multiplayer::ServerEntry { name: "Minecraft Server".into(), ..Default::default() };
+            Box::new(multiplayer::DirectConnectScreen::new(std::rc::Rc::new(std::cell::RefCell::new(e))))
+        }
+        "disconnected" => {
+            let title = spec.text(0).unwrap_or_else(|| "disconnect.lost".into());
+            let reason = spec.text(1).unwrap_or_else(|| "disconnect.genericReason".into());
+            let arg = spec.text(2).unwrap_or_else(|| "Connection reset".into());
+            Box::new(connect::DisconnectedScreen::new(&title, reason, Some(vec![arg])))
+        }
+        "options" => Box::new(o::OptionsScreen::new()),
+        "video" => Box::new(o::VideoOptionsScreen::new()),
+        "controls" => Box::new(o::ControlsScreen::new()),
+        "language" => Box::new(o::LanguageScreen::new()),
+        "chat_options" => Box::new(o::ChatOptionsScreen::new()),
+        "snooper" => Box::new(o::SnooperScreen::new()),
+        "respacks" => Box::new(crate::resource_pack_screen::ResourcePacksScreen::new()),
+        "credits" => Box::new(crate::credits::CreditsScreen::new()),
+        "confirm" => Box::new(crate::screen::ConfirmScreen::new(
+            spec.text(0).unwrap_or_else(|| "Title".into()),
+            spec.text(1).unwrap_or_else(|| "Description".into()),
+            ctx.lang.translate("gui.yes"),
+            ctx.lang.translate("gui.no"),
+            0,
+        )),
+        other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
+    }
+}
+
+/// Runs the scene's steps on the top screen: `tick:n` its ticks, `click` / `type` / `key` its events. Returns the actions the events asked
+/// for (the caller handles them; the scenes only toggle things).
+pub fn run_steps(ctx: &mut Ctx, screen: &mut dyn Screen, steps: &[Step]) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for step in steps {
+        match step {
+            Step::Tick(n) => {
+                for _ in 0..*n {
+                    screen.tick(ctx);
+                }
+            }
+            Step::Click(x, y, b) => actions.push(screen.mouse_clicked(ctx, *x, *y, *b)),
+            Step::Type(text) => {
+                for c in text.chars() {
+                    actions.push(screen.key_pressed(ctx, c, 0));
+                }
+            }
+            Step::Key(k, c) => actions.push(screen.key_pressed(ctx, *c, *k)),
+        }
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_steps_and_the_mouse_are_read_as_the_oracle_reads_them() {
+        let s = parse("menu=create_world\nmouse=12:34\ndo=click:100:50;type:abc;key:200;key:28:10;tick:3\nseed=7\n# x\n").unwrap();
+        assert_eq!(s.menu, "create_world");
+        assert_eq!(s.mouse, (12, 34));
+        assert_eq!(s.seed, 7);
+        assert_eq!(
+            s.steps,
+            vec![Step::Click(100, 50, 0), Step::Type("abc".into()), Step::Key(200, '\0'), Step::Key(28, '\n'), Step::Tick(3)]
+        );
+        assert_eq!(parse("menu=title\n").unwrap().mouse, (-1, -1));
+        assert!(parse("width=1\n").is_err());
+        assert!(parse("menu=a\ndo=jump:1\n").is_err());
+    }
+
+    #[test]
+    fn the_text_strings_are_split_by_a_bar() {
+        let s = parse("menu=disconnected\ntext=|b|c\n").unwrap();
+        assert_eq!(s.text(0), None);
+        assert_eq!(s.text(1).as_deref(), Some("b"));
+        assert_eq!(s.text(2).as_deref(), Some("c"));
+    }
+}

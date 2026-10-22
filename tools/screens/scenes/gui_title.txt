@@ -1,0 +1,5 @@
+# GUI-AUDIT: the title screen (splash seeded, the panorama at time 0), the mouse on Singleplayer
+menu=title
+seed=1
+mouse=200:118
+mask=430,60,854,260

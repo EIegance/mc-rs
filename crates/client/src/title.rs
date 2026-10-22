@@ -31,19 +31,7 @@ fn java_hash(s: &str) -> i32 {
 
 /// The local calendar date (month 1..12, day), from the system clock (`Calendar.getInstance()`).
 fn local_date() -> (u32, u32) {
-    // days since 1970-01-01 in local time: the offset is not available without a time-zone database, so UTC is
-    // used (differs from vanilla only around midnight on the special dates)
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let days = (secs / 86400) as i64;
-    // civil-from-days (Howard Hinnant)
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let (_, m, d, _, _) = crate::time::local_civil(crate::time::now_ms());
     (m, d)
 }
 

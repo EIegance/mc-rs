@@ -1,0 +1,16 @@
+# GUI-AUDIT: a book and quill being written (page 1 of 2)
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=book
+book=unsigned
+pages=Hello world, this is the first page of the book.|Second page.
+mouse=100:60

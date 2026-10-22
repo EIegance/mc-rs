@@ -59,6 +59,7 @@ mod gui_sink;
 mod equipment_render;
 mod entity_render;
 mod font;
+mod font_bidi;
 mod fill_gate;
 mod frame_log;
 mod phase_log;
@@ -83,6 +84,7 @@ mod map_render;
 mod mesh_ahead;
 mod mesh_order_log;
 mod mesh_queue;
+mod menu_scene;
 mod mob_models;
 mod name_target;
 mod occlusion;
@@ -431,6 +433,12 @@ impl Ctx {
     pub fn set_language(&mut self, code: &str) {
         self.options.language = code.to_string();
         self.lang = self.read_lang(code);
+        // `textRenderer.setUnicode(languageManager.isUnicode())` and `setBidirectional(languageManager.isBidirectional())` (the start of the game and the
+        // Language screen's click; a resource reload leaves both as they are)
+        self.font.set_unicode(self.lang.is_unicode());
+        let languages = options_screens::languages(self);
+        let bidirectional = options_screens::is_bidirectional(&languages, code);
+        self.font.set_bidirectional(bidirectional);
     }
 
     /// `Locale.reload(resourceManager, [en_US, code])`: `lang/en_US.lang`, then `lang/<code>.lang`, of every pack in turn (the default
@@ -627,6 +635,13 @@ struct App {
     fixed_mouse: bool,
     /// A scene's `inventory=` mouse position, in GUI units (D214).
     pinned_mouse: Option<(i32, i32)>,
+    /// `--menu FILE` (GUI-AUDIT, `menu_scene.rs`): the visual oracle's menu scene; opened by `open_initial`.
+    menu: Option<menu_scene::MenuSpec>,
+    /// A menu scene is held still: the top screen's own ticks do not run and the partial tick is 0.
+    menu_freeze: bool,
+    /// The scene's `do=` steps, run on the second frame (after the window's first resize has initialised the screen for good: a screen that
+    /// is initialised again forgets what was typed, in both clients).
+    menu_steps: Option<Vec<menu_scene::Step>>,
     frames: u32,
     /// `Display.sync`: when the last frame ended.
     last_sync: Option<std::time::Instant>,
@@ -1218,6 +1233,10 @@ impl App {
                     };
                     self.handle(Action::Open(screen), event_loop);
                 }
+                // a scene's `ingui=<name>` (GUI-AUDIT): a screen of the game over the world, held still, the mouse pinned
+                if let Some(spec) = self.scene.as_ref().and_then(|s| s.extra.ingui.clone()) {
+                    self.open_ingui(&spec, event_loop);
+                }
                 // a scene's `flatgui=`: the superflat Customize screen over the world (and the Presets screen on top of it), the mouse pinned
                 if let Some(f) = self.scene.as_ref().and_then(|s| s.extra.flatgui.clone()) {
                     self.pinned_mouse = Some(f.mouse);
@@ -1545,7 +1564,7 @@ impl App {
             }
         }
         ctx.wheel.clear();
-        if let Some(s) = self.stack.last_mut() {
+        if let Some(s) = self.stack.last_mut().filter(|_| !self.menu_freeze) {
             s.tick(ctx);
         }
         let playing = self.stack.is_empty();
@@ -2265,6 +2284,7 @@ impl App {
         }
         // a scene is a still frame: its partial tick is 0 (SceneShot pins the timer's)
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
+        let partial = if self.menu_freeze { 0.0 } else { partial };
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
             // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
@@ -2315,6 +2335,7 @@ impl App {
         }
         self.apply_resource_reload();
         self.frames += 1;
+        self.run_menu_steps(event_loop);
         self.ctx.as_mut().unwrap().perf.frame(frame_start.elapsed());
         flight::frame_end(frame_start.elapsed().as_micros() as u64);
         if let Some((path, after)) = self.screenshot.clone() {
@@ -2566,8 +2587,96 @@ impl App {
         self.last_sync = Some(now);
     }
 
+    /// `--menu FILE` (GUI-AUDIT): the scene's screen over the boot title, held still with the mouse pinned, then its `do=` steps.
+    fn open_menu_scene(&mut self, spec: menu_scene::MenuSpec, event_loop: &ActiveEventLoop) {
+        self.pinned_mouse = Some(spec.mouse);
+        if spec.menu == "title" {
+            // MenuShot seeds the screen class's Random and makes a new TitleScreen: the same here
+            self.random = mc_jvm::JavaRandom::new(spec.seed);
+            self.open_title();
+        } else {
+            let ctx = self.ctx.as_mut().unwrap();
+            let screen = menu_scene::build(ctx, &spec);
+            self.handle(Action::Open(screen), event_loop);
+        }
+        self.menu_steps = Some(spec.steps);
+        self.menu_freeze = true;
+    }
+
+    /// `ingui=<name>` of a world scene (GUI-AUDIT; SceneShot's `InGui.open`): the game's screen over the world, held still.
+    fn open_ingui(&mut self, spec: &menu_scene::MenuSpec, event_loop: &ActiveEventLoop) {
+        self.pinned_mouse = Some(spec.mouse);
+        let num = |k: &str| spec.keys.get(k).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
+        if let Some(lines) = spec.keys.get("chatlines") {
+            let ctx = self.ctx.as_ref().unwrap();
+            let mut chat = ctx.chat.borrow_mut();
+            chat.clear();
+            for l in lines.split('|') {
+                chat.add_message(&ctx.font, &ctx.options, l);
+            }
+        }
+        let ctx = self.ctx.as_mut().unwrap();
+        let screen: Box<dyn Screen> = match spec.menu.as_str() {
+            "gamemenu" => Box::new(game::GameMenuScreen::new()),
+            "death" => Box::new(death::DeathScreen::new(num("score"), spec.keys.contains_key("hardcore"))),
+            "chat" => Box::new(chat::ChatScreen::new(ctx, spec.keys.get("text").map_or("", |s| s.as_str()))),
+            "sleep" => Box::new(sleep_screen::SleepScreen::new(ctx)),
+            "lan" => Box::new(lan_screen::OpenToLanScreen::new()),
+            "book" => {
+                let kind = spec.keys.get("book").map_or("unsigned", |s| s.as_str());
+                let Some(g) = self.game.as_ref() else { fatal("ingui=book: no game") };
+                let mut stack = mc_core::item::ItemStack::new(if kind == "unsigned" { 386 } else { 387 }, 1, 0);
+                let mut tag = mc_core::nbt::NbtCompound::new();
+                let mut pages = mc_core::nbt::NbtList::default();
+                for p in spec.keys.get("pages").map_or("", |s| s.as_str()).split('|') {
+                    pages.elements.push(mc_core::nbt::Nbt::String(mc_jvm::JString::from(p)));
+                }
+                tag.put("pages", mc_core::nbt::Nbt::List(pages));
+                if kind != "unsigned" {
+                    tag.put("author", mc_core::nbt::Nbt::String(mc_jvm::JString::from("Oracle")));
+                    tag.put("title", mc_core::nbt::Nbt::String(mc_jvm::JString::from(spec.keys.get("title").map_or("A Book", |s| s.as_str()))));
+                }
+                stack.nbt = Some(tag);
+                {
+                    let mut p = g.player.borrow_mut();
+                    let slot = p.selected;
+                    p.inv.items[slot] = Some(stack);
+                }
+                match book_screen::BookScreen::open(g.player.clone(), "Oracle") {
+                    Some(s) => Box::new(s),
+                    None => fatal("ingui=book: no book"),
+                }
+            }
+            other => fatal(&format!("ingui={other}: not known to the Rust client")),
+        };
+        self.handle(Action::Open(screen), event_loop);
+        self.menu_steps = Some(spec.steps.clone());
+        self.menu_freeze = true;
+    }
+
+    /// The `do=` steps of a menu scene, once (see [`App::menu_steps`]).
+    fn run_menu_steps(&mut self, event_loop: &ActiveEventLoop) {
+        if self.frames < 2 {
+            return;
+        }
+        let Some(steps) = self.menu_steps.take() else { return };
+        let mut top = self.stack.pop();
+        let mut actions = Vec::new();
+        if let (Some(s), Some(ctx)) = (top.as_mut(), self.ctx.as_mut()) {
+            actions = menu_scene::run_steps(ctx, s.as_mut(), &steps);
+        }
+        self.stack.extend(top);
+        for a in actions {
+            self.handle(a, event_loop);
+        }
+    }
+
     /// `--open NAME`: opens a menu screen at start (for screenshots and quick checks); `play:<folder>` opens a save.
     fn open_initial(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(spec) = self.menu.take() {
+            self.open_menu_scene(spec, event_loop);
+            return;
+        }
         if let Some(s) = self.scene.clone() {
             self.handle(Action::StartWorld(worlds::WorldStart::Scene(s)), event_loop);
             return;
@@ -2782,6 +2891,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 scroll: keys.get("flatscroll").map_or(0.0, |s| s.trim().parse().unwrap_or_else(|_| fatal("flatscroll=<amount>"))),
             })
         }),
+        ingui: keys
+            .contains_key("ingui")
+            .then(|| menu_scene::from_keys(keys.clone(), "ingui").unwrap_or_else(|e| fatal(&format!("ingui: {e}"))))
+            .map(Box::new),
         optgui: keys.get("optgui").and_then(|v| {
             // (the page may hold a colon itself: `ext:gameplay:300:120`)
             let mut it = v.rsplitn(3, ':');
@@ -3229,6 +3342,8 @@ impl ApplicationHandler for App {
             (None, None) => fatal("no renderer"),
         };
         let mut res = resources::Resources::open(&self.jar).unwrap_or_else(|e| fatal(&e));
+        // (`new BuiltInResourcePack(assetsDir)`: the language files and the rest of the launcher's assets are the default pack's too)
+        res.set_assets_dir(sound::find_assets(&self.jar, &self.game_dir));
         let local = self.setup.install(&mut res).unwrap_or_else(|e| fatal(&e));
         let _ = std::fs::create_dir_all(&self.game_dir);
         let options = options::GameOptions::new(&self.game_dir);
@@ -3626,6 +3741,17 @@ fn main() {
         walk: arg("--walk").and_then(|n| n.parse().ok()),
         fixed_mouse: false,
         pinned_mouse: None,
+        menu: arg("--menu").map(|f| {
+            let text = std::fs::read_to_string(&f).unwrap_or_else(|e| fatal(&format!("{f}: {e}")));
+            let spec = menu_scene::parse(&text).unwrap_or_else(|e| fatal(&format!("{f}: {e}")));
+            // `vanilla_menus=1`: Options, Video Settings and Controls without the Rust client's own entries (as the world scenes' key)
+            if spec.keys.get("vanilla_menus").is_some_and(|v| v != "0") {
+                options::set_vanilla_menus(true);
+            }
+            spec
+        }),
+        menu_freeze: false,
+        menu_steps: None,
         frames: 0,
         last_sync: None,
         bg,

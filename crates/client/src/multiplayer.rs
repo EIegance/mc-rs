@@ -474,7 +474,7 @@ pub struct AddServerScreen {
 }
 
 impl AddServerScreen {
-    fn new(server: Rc<RefCell<ServerEntry>>) -> Self {
+    pub(crate) fn new(server: Rc<RefCell<ServerEntry>>) -> Self {
         Self { base: Base::default(), server, name_field: TextField::new(0, 0, 0, 0), address_field: TextField::new(0, 0, 0, 0) }
     }
 
@@ -587,7 +587,7 @@ pub struct DirectConnectScreen {
 }
 
 impl DirectConnectScreen {
-    fn new(server: Rc<RefCell<ServerEntry>>) -> Self {
+    pub(crate) fn new(server: Rc<RefCell<ServerEntry>>) -> Self {
         Self { base: Base::default(), server, field: TextField::new(0, 0, 0, 0) }
     }
 

@@ -1,0 +1,5 @@
+# GUI-AUDIT: Edit World (rename)
+menu=edit_world
+saves=World1|My World|1700000000000|0|0|0;Creative1|Creative Test|1699990000000|1|0|1;Hard1|Hardcore Run|1699980000000|0|1|0;Old1|Old McRegion|1699970000000|0|0|0|19132;Empty1||1699960000000|2|0|0
+name=World1
+mouse=150:150

@@ -6,6 +6,8 @@ pub struct Lang {
     map: HashMap<String, String>,
     /// Names this set of translations: a new one for every load and every overlay (a text built from it can be kept while the id is the same).
     id: u64,
+    /// `Locale.unicode` (`checkUnicodeUsage`): some translation has a character above 255.
+    unicode: bool,
 }
 
 fn next_id() -> u64 {
@@ -24,7 +26,18 @@ impl Lang {
                 map.insert(k.to_string(), mc_server::commands::text::replace_illegal_format(v));
             }
         }
-        Self { map, id: next_id() }
+        let unicode = Self::uses_unicode(&map);
+        Self { map, id: next_id(), unicode }
+    }
+
+    /// `Locale.checkUnicodeUsage()`.
+    fn uses_unicode(map: &HashMap<String, String>) -> bool {
+        map.values().any(|v| v.chars().any(|c| c as u32 >= 256))
+    }
+
+    /// `Locale.isUnicode()`: the language asks for the unicode glyph pages.
+    pub fn is_unicode(&self) -> bool {
+        self.unicode
     }
 
     /// The id of the current translations (it changes when they do).
@@ -35,7 +48,7 @@ impl Lang {
     /// `Locale.loadFromResources(resourceManager.getResources(...))`: the copies of one language file, the default pack's first; a
     /// later copy's line replaces an earlier one's (`translations.put`).
     pub fn load_many(files: &[Vec<u8>]) -> Self {
-        let mut lang = Self { map: HashMap::new(), id: next_id() };
+        let mut lang = Self { map: HashMap::new(), id: next_id(), unicode: false };
         for f in files {
             lang.overlay(f);
         }
@@ -96,6 +109,7 @@ impl Lang {
     pub fn overlay(&mut self, bytes: &[u8]) {
         let other = Self::load(bytes);
         self.map.extend(other.map);
+        self.unicode = Self::uses_unicode(&self.map);
         self.id = next_id();
     }
 }

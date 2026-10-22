@@ -105,6 +105,8 @@ public final class SceneShot extends Minecraft {
     private boolean inventoryOpened;
     /** screen=achievements | screen=stats:general|blocks|items (A2b): the statistics screens open at tick 100, the mouse pinned off the lists. */
     private boolean screenOpened;
+    /** ingui=<name> (GUI-AUDIT): the game screen has been opened. */
+    private boolean inGuiOpened;
     /** toast=<index>:<age>[:hint] (A2b): the achievement toast drawn on the captured frame with the clock pinned to TOAST_NOW. */
     private int toastIndex = -1;
     private long toastAge;
@@ -495,7 +497,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null || scene.getProperty("optgui") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null || scene.getProperty("optgui") != null || scene.getProperty("ingui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -866,6 +868,19 @@ public final class SceneShot extends Minecraft {
                 this.openScreen(new PinnedControls(this.options, ox, oy));
             } else {
                 this.openScreen(new PinnedVideo(this.options, ox, oy));
+            }
+            allowScreen = false;
+        }
+        String ingui = scene.getProperty("ingui");
+        if (ingui != null && ticksInWorld >= 100 && !inGuiOpened) {
+            // ingui=gamemenu|death|chat|sleep|lan|book (GUI-AUDIT, InGui.java): a screen of the game over the world, held still
+            inGuiOpened = true;
+            System.out.println("SceneShot: opening the " + ingui + " screen at tick " + ticksInWorld);
+            allowScreen = true;
+            try {
+                this.openScreen(InGui.open(this, scene));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
             }
             allowScreen = false;
         }

@@ -1,0 +1,5 @@
+# GUI-AUDIT: Options in Russian (a language of characters above 255: the unicode glyph pages for every text)
+menu=options
+opt.lang=ru_RU
+mouse=150:100
+vanilla_menus=1

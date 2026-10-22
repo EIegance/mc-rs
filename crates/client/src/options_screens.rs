@@ -564,6 +564,8 @@ impl Screen for ChatOptionsScreen {
 pub struct Language {
     pub code: String,
     pub label: String,
+    /// `Language.isBidirectional()`: the text of the language is drawn right to left.
+    pub bidirectional: bool,
 }
 
 /// `LanguageManager.getLanguages()`: the `language` section of the `pack.mcmeta` of the default pack and of every pack on the
@@ -577,7 +579,7 @@ pub fn languages(ctx: &mut Ctx) -> Vec<Language> {
             Ok(defs) => {
                 for d in defs {
                     if !out.iter().any(|l| l.code == d.code) {
-                        out.push(Language { code: d.code, label: format!("{} ({})", d.name, d.region) });
+                        out.push(Language { code: d.code, label: format!("{} ({})", d.name, d.region), bidirectional: d.bidirectional });
                     }
                 }
             }
@@ -586,6 +588,15 @@ pub fn languages(ctx: &mut Ctx) -> Vec<Language> {
     }
     out.sort_by(|a, b| a.code.cmp(&b.code));
     out
+}
+
+/// `languageManager.getLanguage().isBidirectional()`: the selected language (en_US when the code is unknown) is a right-to-left one.
+pub fn is_bidirectional(languages: &[Language], code: &str) -> bool {
+    languages
+        .iter()
+        .find(|l| l.code == code)
+        .or_else(|| languages.iter().find(|l| l.code == "en_US"))
+        .is_some_and(|l| l.bidirectional)
 }
 
 pub struct LanguageScreen {
@@ -615,6 +626,7 @@ impl Screen for LanguageScreen {
             // entryClicked: the language, a resource reload (only en_US ships in the jar), save
             let code = self.languages[i].code.clone();
             ctx.set_language(&code);
+            // (`textRenderer.setUnicode(languageManager.isUnicode())` and `setBidirectional(languageManager.isBidirectional())`: `set_language`)
             self.base.button(6).message = ctx.lang.translate("gui.done");
             ctx.options.save();
         }
@@ -626,8 +638,12 @@ impl Screen for LanguageScreen {
             .or_else(|| self.languages.iter().position(|l| l.code == "en_US"));
         let langs = self.languages.clone();
         let w = self.base.width;
+        let current_bidi = is_bidirectional(&langs, &ctx.options.language);
         self.list.draw(ctx, n, n as i32 * 18, selected, &mut |ctx, i, _x, y, _h| {
+            // (`renderEntry`: the names are shaped right to left whatever the language is, then the language's own setting comes back)
+            ctx.font.set_bidirectional(true);
             gui::draw_centered_string(ctx, &langs[i].label, w / 2, y + 1, 16777215);
+            ctx.font.set_bidirectional(current_bidi);
         });
         gui::draw_centered_string(ctx, &ctx.lang.translate("options.language"), w / 2, 16, 16777215);
         let warn = format!("({})", ctx.lang.translate("options.languageWarning"));

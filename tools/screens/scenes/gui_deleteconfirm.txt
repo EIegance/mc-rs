@@ -1,0 +1,4 @@
+# GUI-AUDIT: Are you sure you want to delete this world?
+menu=delete_confirm
+name=My World
+mouse=170:130
