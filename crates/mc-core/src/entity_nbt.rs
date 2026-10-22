@@ -106,6 +106,19 @@ fn save_id(e: &Entity) -> &'static str {
     }
 }
 
+/// `SimpleInventory.setItem`: a stack above the inventory's 64 is cut to it.
+fn capped(s: Option<crate::item::ItemStack>) -> Option<crate::item::ItemStack> {
+    s.map(|mut s| {
+        s.size = s.size.min(64);
+        s
+    })
+}
+
+/// `(short) d` for a double: `d2i` (saturating, NaN 0), then the int narrowed.
+fn java_short(d: f64) -> i16 {
+    (d as i32) as i16
+}
+
 fn pitch_of(e: &Entity) -> f32 {
     match e {
         Entity::PathMob(c) => c.living.pitch,
@@ -118,6 +131,7 @@ fn pitch_of(e: &Entity) -> f32 {
         Entity::Minecart(m) => m.pitch,
         Entity::Boat(b) => b.pitch,
         Entity::Firework(f) => f.pitch,
+        Entity::Item(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::XpOrb(_) | Entity::Crystal(_) | Entity::Hanging(_) => e.base().pitch,
         _ => 0.0,
     }
 }
@@ -221,7 +235,7 @@ pub fn save_entity(world: &mut World, id: u64, if_not_mount: bool) -> Option<Nbt
 /// order they were registered in): name, base, modifiers.
 fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, ModList)> {
     let mut all: Vec<(&'static str, f64, ModList)> = vec![
-        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).or(l.health_base).unwrap_or(l.max_health as f64), l.health_mods.clone()),
+        ("generic.maxHealth", l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or_else(|| l.max_health_base()), l.health_mods.clone()),
         ("generic.knockbackResistance", l.kb_base, l.kb_mods.clone()),
         ("generic.movementSpeed", l.movement_speed, l.speed_mods.clone()),
         ("generic.followRange", l.follow_base, l.follow_mods.clone()),
@@ -233,7 +247,7 @@ fn attributes(l: &LivingBase, kind: Option<MobKind>) -> Vec<(&'static str, f64, 
         all.push(("zombie.spawnReinforcements", l.reinforcements, l.reinforce_mods.clone()));
     }
     if let Some(h) = &l.horse {
-        all.push(("horse.jumpStrength", h.jump_base, ModList::new()));
+        all.push(("horse.jumpStrength", h.jump_base, h.jump_mods.clone()));
     }
     all
 }
@@ -283,7 +297,7 @@ fn put_active_effects(n: &mut NbtCompound, l: &LivingBase) {
 /// `LivingEntity.writeCustomNbt` and `MobEntity.writeCustomNbt`.
 fn write_living(n: &mut NbtCompound, l: &LivingBase, kind: Option<MobKind>) {
     n.put("HealF", Nbt::Float(l.health));
-    n.put("Health", Nbt::Short((l.health as f64).ceil() as i16));
+    n.put("Health", Nbt::Short(java_short((l.health as f64).ceil())));
     n.put("HurtTime", Nbt::Short(l.damaged_timer as i16));
     n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
     n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
@@ -428,7 +442,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
     let breath = match e {
         Entity::PathMob(c) => c.living.breath,
         Entity::Bat(bat) => bat.living.breath,
-        _ => 300,
+        _ => b.air,
     };
     n.put("Air", Nbt::Short(breath as i16));
     put_bool(&mut n, "OnGround", b.on_ground);
@@ -512,7 +526,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
             if t.kind == ThrownKind::Potion {
                 // PotionEntity.writeCustomNbt: the potion's stack
                 let mut st = NbtCompound::new();
-                let mut stack = crate::item::ItemStack::new(373, t.potion_count, t.potion);
+                let mut stack = crate::item::ItemStack::new(t.potion_item, t.potion_count, t.potion);
                 stack.nbt = t.potion_nbt.clone();
                 stack.write_nbt(&mut st);
                 n.put("Potion", Nbt::Compound(st));
@@ -520,7 +534,7 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
         }
         Entity::Bat(bat) => {
             write_living(&mut n, &bat.living, None);
-            n.put("BatFlags", Nbt::Byte(bat.roosting as i8));
+            n.put("BatFlags", Nbt::Byte(bat.roosting as i8 | bat.extra_flags));
         }
         Entity::PathMob(c) => {
             write_living(&mut n, &c.living, Some(c.kind));
@@ -749,12 +763,19 @@ fn read_base(b: &mut EntityBase, last: &mut [f64; 3], n: &NbtCompound) -> Option
     }
     b.set_position(x, y, z);
     b.yaw = yaw % 360.0f32;
+    // (`setBreath(getShort("Air"))` and `setRotation(yaw, pitch)`: a living entity keeps these in its LivingBase)
+    b.air = get_short(n, "Air").ok()? as i32;
+    b.pitch = pitch % 360.0f32;
     Some((yaw, pitch))
 }
 
 /// `LivingEntity.readCustomNbt` and `MobEntity.readCustomNbt`.
 fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
+    // LivingEntity.setAbsorption: below 0 is 0 (-0.0 is not below 0)
     l.absorption = get_float(n, "AbsorptionAmount").ok()?;
+    if l.absorption < 0.0 {
+        l.absorption = 0.0;
+    }
     if n.contains("Attributes") {
         for a in &get_list(n, "Attributes").ok()?.elements {
             let Nbt::Compound(c) = a else { return None };
@@ -775,13 +796,26 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                     mods.push(m);
                 }
             }
+            // (`EntityAttributeInstance.setBase`: a base that equals the current one - 0.0 and -0.0 do - changes nothing; the
+            // modifiers of the tag are added to the ones the attribute already has)
+            let keep = |cur: f64| if base != cur { base } else { cur };
+            let with = |old: &ModList, mods: ModList| {
+                let mut all = old.clone();
+                for m in mods.iter() {
+                    all.retain(|x: &AttrMod| x.id != m.id);
+                    all.push(m.clone());
+                }
+                all
+            };
             match name.as_str() {
                 "generic.maxHealth" => {
-                    l.max_health = crate::entity::attribute_value(base.clamp(0.0, f64::MAX), &mods) as f32;
-                    if !mods.is_empty() {
-                        l.health_base = Some(base);
-                        l.health_mods = mods;
-                    }
+                    // (`RangedAttribute` clamps the computed value, not the base: -1 is saved as -1)
+                    let cur = l.horse.as_ref().and_then(|h| h.max_health_base).unwrap_or_else(|| l.max_health_base());
+                    let base = keep(cur);
+                    let mods = with(&l.health_mods, mods);
+                    l.max_health = crate::entity::attribute_value(base, &mods) as f32;
+                    l.health_base = Some(base);
+                    l.health_mods = mods;
                     if let Some(h) = l.horse.as_mut() {
                         // (a horse keeps the double: a foal's base is a third of a sum)
                         h.max_health_base = Some(base);
@@ -789,30 +823,36 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                 }
                 "generic.knockbackResistance" => {
                     // RangedAttribute(0.0, 0.0, 1.0): the value is clamped to 0 .. 1 (the base is kept as it is)
+                    let base = keep(l.kb_base);
+                    let mods = with(&l.kb_mods, mods);
                     l.kb_base = base;
                     l.kb_resist = crate::entity::attribute_value(base, &mods).min(1.0);
                     l.kb_mods = mods;
                 }
                 "generic.movementSpeed" => {
-                    l.movement_speed = base;
-                    l.speed_mods = mods;
+                    l.movement_speed = keep(l.movement_speed);
+                    l.speed_mods = with(&l.speed_mods, mods);
                     l.speed_dirty = true;
                 }
                 "generic.followRange" => {
-                    l.follow_base = base;
-                    l.follow_mods = mods;
+                    l.follow_base = keep(l.follow_base);
+                    l.follow_mods = with(&l.follow_mods, mods);
                 }
+                // (only the entities that register an attack damage attribute have one: the others "ignore the unknown attribute")
                 "generic.attackDamage" => {
-                    l.attack_damage = Some(base);
-                    l.attack_mods = mods;
+                    if let Some(cur) = l.attack_damage {
+                        l.attack_damage = Some(keep(cur));
+                        l.attack_mods = with(&l.attack_mods, mods);
+                    }
                 }
                 "zombie.spawnReinforcements" => {
-                    l.reinforcements = base;
-                    l.reinforce_mods = mods;
+                    l.reinforcements = keep(l.reinforcements);
+                    l.reinforce_mods = with(&l.reinforce_mods, mods);
                 }
                 "horse.jumpStrength" => {
                     if let Some(h) = l.horse.as_mut() {
-                        h.jump_base = base;
+                        h.jump_base = if base != h.jump_base { base } else { h.jump_base };
+                        h.jump_mods = with(&h.jump_mods, mods);
                     }
                 }
                 _ => {}
@@ -831,12 +871,12 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
         }
     }
     if n.contains("HealF") {
-        l.health = get_float(n, "HealF").ok()?.clamp(0.0, l.max_health);
+        l.health = crate::math_helper::clamp_f(get_float(n, "HealF").ok()?, 0.0, l.max_health);
     } else {
         match n.get("Health") {
             None => l.health = l.max_health,
-            Some(Nbt::Float(v)) => l.health = v.clamp(0.0, l.max_health),
-            Some(Nbt::Short(v)) => l.health = (*v as f32).clamp(0.0, l.max_health),
+            Some(Nbt::Float(v)) => l.health = crate::math_helper::clamp_f(*v, 0.0, l.max_health),
+            Some(Nbt::Short(v)) => l.health = crate::math_helper::clamp_f(*v as f32, 0.0, l.max_health),
             _ => {}
         }
     }
@@ -986,6 +1026,9 @@ impl World {
                 }
                 if n.contains("pickup") {
                     a.pickup = get_byte(n, "pickup").ok()? as i32;
+                } else if n.contains("player") {
+                    // (a 1.5 arrow: `player` told whether the shooter was a player)
+                    a.pickup = get_boolean(n, "player").ok()? as i32;
                 }
                 (Entity::Arrow(a), py)
             }
@@ -1043,6 +1086,7 @@ impl World {
                         match read_item_stack_pub(&c).ok()? {
                             Some(st) => {
                                 t.potion = st.metadata;
+                                t.potion_item = st.id;
                                 t.potion_count = st.size;
                                 t.potion_nbt = st.nbt.clone();
                             }
@@ -1070,7 +1114,9 @@ impl World {
                 let py = read_base(&mut b.base, &mut last, n)?;
                 read_living(&mut b.living, n)?;
                 b.living.breath = get_short(n, "Air").ok()? as i32;
-                b.roosting = get_byte(n, "BatFlags").ok()? & 1 != 0;
+                let flags = get_byte(n, "BatFlags").ok()?;
+                b.roosting = flags & 1 != 0;
+                b.extra_flags = flags & !1;
                 (Entity::Bat(b), py)
             }
             "Chicken" | "Pig" | "Cow" | "MushroomCow" | "Wolf" | "Ozelot" | "CaveSpider" | "Silverfish" | "Witch" | "EntityHorse" | "Sheep" | "Zombie" | "PigZombie" | "Skeleton" | "Creeper" | "Spider" | "Squid" | "Villager" | "VillagerGolem" | "SnowMan" | "Slime" | "LavaSlime" | "Ghast" | "Blaze" | "EnderDragon" | "Enderman" | "WitherBoss" => {
@@ -1143,7 +1189,7 @@ impl World {
                 }
                 match kind {
                     MobKind::Sheep => {
-                        m.living.loot = Loot::Sheep { sheared: get_boolean(n, "Sheared").ok()?, color: get_byte(n, "Color").ok()? as i32 };
+                        m.living.loot = Loot::Sheep { sheared: get_boolean(n, "Sheared").ok()?, color: get_byte(n, "Color").ok()? as i32 & 15 };
                     }
                     MobKind::Pig => m.living.loot = Loot::Pig { saddled: get_boolean(n, "Saddle").ok()? },
                     MobKind::Horse => {
@@ -1153,7 +1199,8 @@ impl World {
                         h.set_flag(16, get_boolean(n, "Bred").ok()?);
                         h.set_flag(8, get_boolean(n, "ChestedHorse").ok()?);
                         h.has_bred = get_boolean(n, "HasReproduced").ok()?;
-                        h.htype = get_int(n, "Type").ok()?;
+                        // (setType: `(byte)type` in the synced data, read back as a signed byte)
+                        h.htype = get_int(n, "Type").ok()? as i8 as i32;
                         h.variant = get_int(n, "Variant").ok()?;
                         h.temper = get_int(n, "Temper").ok()?;
                         h.set_flag(2, get_boolean(n, "Tame").ok()?);
@@ -1169,7 +1216,7 @@ impl World {
                                 let Nbt::Compound(c) = e else { return None };
                                 let slot = get_byte(c, "Slot").ok()? as i32 & 255;
                                 if slot >= 2 && (slot as usize) < h.inventory.len() {
-                                    h.inventory[slot as usize] = read_item_stack_pub(c).ok()?;
+                                    h.inventory[slot as usize] = capped(read_item_stack_pub(c).ok()?);
                                 }
                             }
                         }
@@ -1178,7 +1225,7 @@ impl World {
                             let c = get_compound(n, "ArmorItem").ok()?;
                             if let Some(st) = read_item_stack_pub(&c).ok()? {
                                 if crate::world::is_horse_armor(st.id) {
-                                    h.inventory[1] = Some(st);
+                                    h.inventory[1] = capped(Some(st));
                                 }
                             }
                         }
@@ -1186,7 +1233,7 @@ impl World {
                             let c = get_compound(n, "SaddleItem").ok()?;
                             if let Some(st) = read_item_stack_pub(&c).ok()? {
                                 if st.id == 329 {
-                                    h.inventory[0] = Some(st);
+                                    h.inventory[0] = capped(Some(st));
                                 }
                             }
                         } else if get_boolean(n, "Saddle").unwrap_or(false) {
@@ -1225,7 +1272,8 @@ impl World {
                         let sitting = get_boolean(n, "Sitting").ok()?;
                         m.living.sit_enabled = sitting;
                         m.tame.sitting = sitting;
-                        m.tame.variant = get_int(n, "CatType").ok()?;
+                        // (setCatVariant: `(byte)variant` in the synced data, read back as a signed byte)
+                        m.tame.variant = get_int(n, "CatType").ok()? as i8 as i32;
                     }
                     MobKind::IronGolem => m.living.golem_player_created = get_boolean(n, "PlayerCreated").ok()?,
                     MobKind::Ghast => {
@@ -1267,8 +1315,9 @@ impl World {
                         m.living.wither.as_mut().expect("a wither").invulnerability = get_int(n, "Invul").unwrap_or(0);
                     }
                     MobKind::Enderman => {
-                        m.ender.carried_block = get_short(n, "carried").ok()? as i32;
-                        m.ender.carried_meta = get_short(n, "carriedData").ok()? as i32;
+                        // (setCarriedBlock / setCarriedBlockMetadata: `(byte)(v & 0xFF)` in the synced data, read back as a signed byte)
+                        m.ender.carried_block = (get_short(n, "carried").ok()? as i32 & 0xFF) as u8 as i8 as i32;
+                        m.ender.carried_meta = (get_short(n, "carriedData").ok()? as i32 & 0xFF) as u8 as i8 as i32;
                     }
                     MobKind::Creeper => {
                         m.creeper_powered = get_boolean(n, "powered").ok()?;
@@ -1502,7 +1551,7 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     n.put("UUIDLeast", Nbt::Long(b.uuid.1));
     // LivingEntity.writeCustomNbt
     n.put("HealF", Nbt::Float(l.health));
-    n.put("Health", Nbt::Short((l.health as f64).ceil() as i16));
+    n.put("Health", Nbt::Short(java_short((l.health as f64).ceil())));
     n.put("HurtTime", Nbt::Short(l.damaged_timer as i16));
     n.put("DeathTime", Nbt::Short(l.death_ticks as i16));
     n.put("AttackTime", Nbt::Short(l.attack_timer as i16));
@@ -1516,11 +1565,11 @@ pub fn write_player(p: &crate::entity::PlayerEntity) -> NbtCompound {
     }
     let attrs = vec![
         // (a Health Boost effect is a modifier of the maximum health: the base stays what it was)
-        ("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64), without.health_mods.clone()),
+        ("generic.maxHealth", l.max_health_base(), without.health_mods.clone()),
         ("generic.knockbackResistance", l.kb_base, without.kb_mods.clone()),
         // (the sprinting boost is not serialized (`setSerialize(false)`): a Modifiers list is written, without it)
         ("generic.movementSpeed", l.movement_speed, without.speed_mods.clone()),
-        ("generic.attackDamage", 1.0, attack),
+        ("generic.attackDamage", p.attack_base, attack),
     ];
     let list = attribute_list(&attrs);
     n.put("Attributes", list);
@@ -1599,8 +1648,14 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.living.last_pitch = pitch;
     p.living.pitch = pitch % 360.0f32;
     p.living.breath = get_short(n, "Air").ok()? as i32;
+    p.living.attack_damage = Some(p.attack_base);
+    p.living.attack_mods = std::mem::take(&mut p.attack_mods);
     read_living(&mut p.living, n)?;
-    p.living.attack_damage = None;
+    // (the player keeps its attack damage attribute apart from the LivingBase: `read_living` put it where a mob's goes)
+    if let Some(base) = p.living.attack_damage.take() {
+        p.attack_base = base;
+    }
+    p.attack_mods = std::mem::take(&mut p.living.attack_mods);
     // PlayerEntity.readCustomNbt
     let mut inv = crate::inventory::PlayerInventory::default();
     for e in &get_list(n, "Inventory").ok()?.elements {
@@ -1667,8 +1722,10 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
         }
     }
     // ServerPlayerEntity: the saved game type (the server does not force its own)
+    // (`setGameMode(GameMode.byId(id))`: the mode's `apply(abilities)` follows what the abilities compound said)
     if n.contains("playerGameType") {
-        p.game_mode = get_int(n, "playerGameType").ok()?;
+        p.game_mode = crate::entity::PlayerEntity::game_mode_by_id(get_int(n, "playerGameType").ok()?);
+        p.apply_game_mode();
     }
     Some(())
 }
