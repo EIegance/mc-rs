@@ -1166,6 +1166,16 @@ impl Menu<'_> {
         self.menu.drag_slots.clear();
     }
 
+    /// `this.slots.get(id)`: an index outside the menu's slots throws in Java (`IndexOutOfBoundsException`; a packet handler's
+    /// exception kicks the player with "Internal server error", a client's closes the game).
+    fn slot_at(&self, id: i32) -> usize {
+        let n = self.menu.slots();
+        if id < 0 || id as usize >= n {
+            panic!("Index {id} out of bounds for length {n}");
+        }
+        id as usize
+    }
+
     /// `InventoryMenu.onClickSlot(id, clickData, action, player)`: what the click picked (compared with the client's).
     pub fn click(&mut self, id: i32, click_data: i32, action: i32) -> Option<ItemStack> {
         let mut picked: Option<ItemStack> = None;
@@ -1183,10 +1193,9 @@ impl Menu<'_> {
                     self.drop_dragging();
                 }
             } else if self.menu.drag_stage == 1 {
-                let slot = id as usize;
+                let slot = self.slot_at(id);
                 let cur = self.inv.cursor.clone().unwrap();
-                if (0..self.menu.slots() as i32).contains(&id)
-                    && self.can_drag_into(Some(slot), Some(&cur), true)
+                if self.can_drag_into(Some(slot), Some(&cur), true)
                     && self.allowed(slot, &cur)
                     && cur.size > self.menu.drag_slots.len() as i32
                     && !self.menu.drag_slots.contains(&slot)
@@ -1251,8 +1260,8 @@ impl Menu<'_> {
                 if id < 0 {
                     return None;
                 }
-                let slot = id as usize;
-                if slot < self.menu.slots() && self.can_pick_up(slot) {
+                let slot = self.slot_at(id);
+                if self.can_pick_up(slot) {
                     if let Some(moved) = self.quick_move(slot) {
                         let mid = moved.id;
                         picked = Some(copy(&moved));
@@ -1266,10 +1275,7 @@ impl Menu<'_> {
                 if id < 0 {
                     return None;
                 }
-                let slot = id as usize;
-                if slot >= self.menu.slots() {
-                    return None;
-                }
+                let slot = self.slot_at(id);
                 let have = self.get(slot).cloned();
                 let cursor = self.inv.cursor.clone();
                 if let Some(h) = &have {
@@ -1355,17 +1361,15 @@ impl Menu<'_> {
                 self.mark_dirty_slot(slot);
             }
         } else if action == 2 && (0..9).contains(&click_data) {
-            let slot = id as usize;
-            if slot >= self.menu.slots() {
-                return None;
-            }
+            let slot = self.slot_at(id);
             if !self.can_pick_up(slot) {
                 return picked;
             }
             let hot = click_data as usize;
             let hot_item = self.inv.items[hot].clone();
-            // the slot is in the player inventory unless it is the result, the grid or the chest
-            let in_inv = slot >= self.menu.main_start();
+            // `slot.inventory == playerInventory`: the main slots and the hotbar, and the armour slots of the player's menu (they are
+            // slots of the player's inventory); not the result, the grid or a container's
+            let in_inv = slot >= self.menu.main_start() || (self.menu.kind == MenuKind::Player && (5..9).contains(&slot));
             let mut fits = hot_item.is_none() || in_inv && hot_item.as_ref().is_some_and(|h| self.allowed(slot, h));
             let mut empty = -1;
             if !fits {
@@ -1393,13 +1397,14 @@ impl Menu<'_> {
                 self.set(slot, hot_item);
             }
         } else if action == 3 && self.creative && self.inv.cursor.is_none() && id >= 0 {
-            if let Some(s) = self.get(id as usize) {
+            let slot = self.slot_at(id);
+            if let Some(s) = self.get(slot) {
                 let mut c = copy(s);
                 c.size = c.max_size();
                 self.inv.cursor = Some(c);
             }
         } else if action == 4 && self.inv.cursor.is_none() && id >= 0 {
-            let slot = id as usize;
+            let slot = self.slot_at(id);
             if let Some(s) = self.get(slot).cloned().filter(|_| self.can_pick_up(slot)) {
                 let n = if click_data == 0 { 1 } else { s.size };
                 let mut taken = self.remove(slot, n);
@@ -1412,9 +1417,9 @@ impl Menu<'_> {
                 }
             }
         } else if action == 6 && id >= 0 {
-            let slot = id as usize;
+            let slot = self.slot_at(id);
             let has_cursor = self.inv.cursor.is_some();
-            if has_cursor && (slot >= self.menu.slots() || self.get(slot).is_none() || !self.can_pick_up(slot)) {
+            if has_cursor && (self.get(slot).is_none() || !self.can_pick_up(slot)) {
                 let (start, step) = if click_data == 0 { (0isize, 1isize) } else { (self.menu.slots() as isize - 1, -1) };
                 for pass in 0..2 {
                     let mut i = start;
