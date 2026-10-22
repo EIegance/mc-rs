@@ -105,3 +105,41 @@ fn memo_search_equals_plain_search() {
     assert!(memo_cells > 10_000, "the memo was used: {memo_cells} bands");
     assert!(found > 50 && none > 20, "the scenarios should mix paths and failures: {found} paths, {none} without");
 }
+
+/// Time of the searches without / with the memo, alternating, equal results asserted. With `SP12_BENCH` set (testpar `--env
+/// SP12_BENCH=1`, release profile) it runs 5 rounds and fails with the table as its message; without, one quick round.
+#[test]
+fn sp12_bench() {
+    let bench = std::env::var_os("SP12_BENCH").is_some();
+    let mut report = String::new();
+    let mut rng = Lcg(0xbeef);
+    let mut w = world(&mut rng);
+    let mut cases = Vec::new();
+    for _ in 0..if bench { 600 } else { 40 } {
+        let mut e = EntityBase::default();
+        e.set_size(0.6, 1.8);
+        e.set_position(rng.next(30) as f64 + 0.5, 62.0, rng.next(30) as f64 + 0.5);
+        e.on_ground = true;
+        let target = (rng.next(40) as f64 + 0.5, 62.0, rng.next(40) as f64 + 0.5);
+        let range = [10.0f32, 16.0, 16.0, 24.0][rng.next(4) as usize];
+        cases.push((e, target, range));
+    }
+    let nav = Navigation::new();
+    for round in 0..if bench { 5 } else { 1 } {
+        let mut ms = [0.0f64; 2];
+        let mut results = [0usize; 2];
+        for (i, memo) in [false, true].into_iter().enumerate() {
+            let mut s = w.path_search.take().unwrap_or_default();
+            s.use_memo = memo;
+            w.path_search = Some(s);
+            let t = std::time::Instant::now();
+            for (e, target, range) in &cases {
+                results[i] += w.find_path_to_entity(e, false, &nav, *target, *range, 3).map_or(0, |p| p.nodes.len());
+            }
+            ms[i] = t.elapsed().as_secs_f64() * 1000.0;
+        }
+        assert_eq!(results[0], results[1]);
+        report += &format!("round {round}: plain {:.1} ms, memo {:.1} ms ({:+.1} %)\n", ms[0], ms[1], (ms[0] / ms[1] - 1.0) * 100.0);
+    }
+    assert!(!bench, "bench result:\n{report}");
+}

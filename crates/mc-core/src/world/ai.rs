@@ -324,13 +324,13 @@ impl Default for Search {
 impl Search {
     /// Empty it for the next search (a map or vector that grew large is dropped: clearing costs its capacity).
     fn reset(&mut self, can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) {
-        if self.nodes.capacity() > 8192 {
+        if self.nodes.capacity() > 16384 {
             self.nodes = Vec::new();
         }
-        if self.heap.capacity() > 8192 {
+        if self.heap.capacity() > 16384 {
             self.heap = Vec::new();
         }
-        if self.by_hash.capacity() > 2048 {
+        if self.by_hash.capacity() > 16384 {
             self.by_hash = Default::default();
         }
         self.nodes.clear();
