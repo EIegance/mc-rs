@@ -232,6 +232,15 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
             let mut p = w.new_server_player(&s.kv.get("name").cloned().unwrap_or_else(|| "oracle_nobody_01".into()), (x as i32, y as i32, z as i32), 10, 0);
             p.base.eye_height = 0.0;
             p.base.step_height = 0.0;
+            if let Some(bed) = s.kv.get("sleep") {
+                // `trySleep` on the client (P7-9): 0.2 x 0.2, eyes 0.2 up, asleep at the bed's head block; drawn where the line says
+                let n: Vec<i32> = bed.split(':').map(|v| v.parse().expect("sleep=<x>:<y>:<z>")).collect();
+                p.base.set_size(0.2, 0.2);
+                p.base.eye_height = 0.2;
+                p.base.set_position(x, y, z);
+                p.living.sleeping = true;
+                p.sleeping_pos = Some((n[0], n[1], n[2]));
+            }
             Entity::Player(Box::new(p))
         }
         k => panic!("scene entity kind {k} is not ported"),

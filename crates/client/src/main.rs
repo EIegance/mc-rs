@@ -1986,6 +1986,12 @@ impl App {
                     eprintln!("[client] state {}", g.script_state());
                 }
             }
+            // peers: every other player the client has (P7-9): place, size, eye height, the sleeping state
+            "peers" => {
+                if let Some(g) = self.game.as_ref() {
+                    eprintln!("[client] peers {}", g.script_peers());
+                }
+            }
             // block:x,y,z: what the client's world holds there
             "block" => {
                 let n = nums(arg);

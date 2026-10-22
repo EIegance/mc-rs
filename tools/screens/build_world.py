@@ -830,6 +830,17 @@ def world_bed():
     return w
 
 
+def world_bed4():
+    """P7-9: four beds, one of each facing, on open flat grass (foot, head): facing 0 (10,8)-(10,9), 1 (17,8)-(16,8), 2 (22,8)-(22,7),
+    3 (28,8)-(29,8); a stone block in the far corner so the chunks exist."""
+    w = World()
+    w.set(28, 4, 28, 1)
+    for foot, head, facing in (((10, 8), (10, 9), 0), ((17, 8), (16, 8), 1), ((22, 8), (22, 7), 2), ((28, 8), (29, 8), 3)):
+        w.set(foot[0], 4, foot[1], 26, facing)
+        w.set(head[0], 4, head[1], 26, 8 | facing)
+    return w
+
+
 def world_particles():
     """D178 particles: open flat grass; a row of blocks to hit (stone, dirt, grass, sand, planks, log, leaves, wool) at z 6."""
     w = World()
@@ -1172,7 +1183,7 @@ def world_packs():
     return w
 
 
-WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "chestgrid": (world_chestgrid, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
+WORLDS = {"d210": (world_d210, (264, 4, 250)), "d210portal": (world_d210_portal, (264, 70, 250)), "anim": (world_anim, (16, 4, 4)), "anim_mp": (world_anim_mp, (264, 4, 250)), "mp_net_ents": (world_mp_ents, (264, 4, 250)), "bed": (world_bed, (16, 4, 8)), "bed4": (world_bed4, (16, 4, 8)), "blocks1": (world_blocks1, (20, 4, 8)), "chest0": (world_chest0, (16, 4, 8)), "chestgrid": (world_chestgrid, (16, 4, 8)), "ents": (world_ents, (16, 4, 8)), "crack": (world_crack, (16, 4, 8)), "ents_survival": (world_ents_survival, (16, 4, 8)), "pond": (world_pond, (16, 4, 8)), "ents_end": (world_ents_end, (16, 4, 8)), "ents_lead": (world_ents_lead, (16, 4, 8)), "ents_torch": (world_ents_torch, (16, 4, 8)), "mp_net": (world_mp, (264, 4, 250)), "outline": (world_outline, (16, 4, 8)), "particles": (world_particles, (16, 4, 8)), "pistons": (world_pistons, (16, 4, 8)), "water_pool": (world_water, (16, 4, 8)), "tnt": (world_tnt, (24, 4, 18)), "mp_render": (world_mp_render, (264, 4, 250)), "mp_remote": (world_mp_remote, (264, 4, 250)), "mp_mobs": (world_mp_mobs, (264, 4, 250)), "mp_dragon": (world_mp_dragon, (264, 4, 250)), "mp_end": (world_mp_end, (264, 4, 250))}
 
 
 WORLDS["packs"] = (world_packs, (16, 4, 4))
