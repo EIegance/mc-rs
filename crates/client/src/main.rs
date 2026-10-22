@@ -94,6 +94,7 @@ mod pickup_fx;
 mod player;
 mod rd_state;
 mod render_world;
+mod zoom;
 mod terrain_sink;
 mod vk_backend;
 #[cfg(feature = "vulkan")]
@@ -2198,6 +2199,8 @@ impl App {
         let partial = self.scene.as_ref().map_or(partial, |s| s.partial);
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
+            // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
+            g.set_zoom(self.stack.is_empty() && crate::zoom::held(ctx));
             frame_log::span("world", || g.render_world(ctx, partial));
         }
         unsafe {

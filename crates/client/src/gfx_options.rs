@@ -37,6 +37,10 @@
 //!   the end of this file): detail toggles, all vanilla by default except the Rust-only `fps_overlay` (off).
 //! - `fog_mode=vanilla|preset|curve`, `fog_start=off|0.8|0.6|0.4|0.2`, `fog_curve=x:y,...` (VK-FOG, `fog_options.rs`): OptiFine-style fog presets and a
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
+//! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
+//!   splashes are not changed. Applies at once when set in game.
+//! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
+//!   (`zoom.rs`); off: the key does nothing.
 //!
 //! The boolean keys can also be switched while the client runs ([`set_bool`]): `MC_GFX_DIFF` / `MC_GFX_BENCH` draw a frame with a key
 //! off and on and compare them.
@@ -113,6 +117,10 @@ pub struct GfxOptions {
     pub frame_limiter: LimiterKind,
     /// `limiter_point` (VK-F).
     pub limiter_point: LimiterPoint,
+    /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
+    pub weather_opacity: u8,
+    /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
+    pub zoom_key: bool,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
     pub particles: ParticleOptions,
     /// The "Details" toggles (VK-D).
@@ -145,6 +153,8 @@ impl Default for GfxOptions {
             rod_fix: default_rod_fix("gl"),
             client_relight: false,
             slab_shading_fix: false,
+            weather_opacity: 100,
+            zoom_key: true,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
             limiter_point: LimiterPoint::BeforePresent,
@@ -201,7 +211,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -261,6 +271,18 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.details = resolve_details(&value, warnings);
     o.render_distance = resolve_render_distance(&value, "render_distance", RENDER_DISTANCE_RANGE, warnings);
     o.render_distance_gl = resolve_render_distance(&value, "render_distance_gl", GL_RENDER_DISTANCE_RANGE, warnings);
+    if let Some(v) = value("weather_opacity") {
+        match parse_percent(&v) {
+            Some(p) => o.weather_opacity = p,
+            None => warnings.push(format!("weather_opacity '{v}' is not 0 to 100, using 100")),
+        }
+    }
+    if let Some(v) = value("zoom_key") {
+        match parse_bool(&v) {
+            Some(b) => o.zoom_key = b,
+            None => warnings.push(format!("zoom_key '{v}' is not on or off, using on")),
+        }
+    }
     o.fog = crate::fog_options::resolve(&value, warnings);
     o.mip = crate::mip_options::resolve(&value, warnings);
     o
@@ -719,6 +741,15 @@ pub fn fog() -> Arc<crate::fog_options::FogOptions> {
     Arc::clone(&g.fog)
 }
 
+/// `weather_opacity` now: the rain and snow's alpha in per cent (what the in-game screens set).
+pub fn weather_opacity() -> u8 {
+    current().weather_opacity
+}
+/// `zoom_key` now: holding the zoom key zooms.
+pub fn zoom_key() -> bool {
+    current().zoom_key
+}
+
 /// The sky planes, the horizon's dark disc and the sunrise glow are drawn.
 pub fn sky() -> bool {
     detail(0)
@@ -872,7 +903,7 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles".to_string(), "far_block_particles".to_string(), "fog_scale".to_string()]);
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "fog_scale"].iter().map(|k| k.to_string()));
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
@@ -956,6 +987,8 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     }
     v.push(("potion_particles".into(), onoff(o.particles.potion_particles)));
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
+    v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
+    v.push(("zoom_key".into(), onoff(o.zoom_key)));
     v.push(("fog_scale".into(), fog_scale_text(o.details.fog_scale)));
     for ((k, _), on) in DETAIL_BOOL_KEYS.iter().zip(o.details.flags) {
         v.push((k.to_string(), onoff(on)));
@@ -1231,6 +1264,29 @@ mod tests {
         assert!(!o.client_relight && w.len() == 1, "{w:?}");
         // (the file's other keys do not touch it)
         assert!(!options("particle_culling=off", &[]).0.client_relight);
+    }
+
+    #[test]
+    fn weather_opacity_is_a_percent_that_starts_at_100() {
+        let (o, w) = options("", &[]);
+        assert_eq!((o.weather_opacity, o.zoom_key, w.len()), (100, true, 0));
+        assert_eq!(options("weather_opacity=40", &[]).0.weather_opacity, 40);
+        assert_eq!(options("weather_opacity=25%", &[]).0.weather_opacity, 25);
+        assert_eq!(options("", &[("MC_GFX_WEATHER_OPACITY", "0")]).0.weather_opacity, 0);
+        assert_eq!(options("weather_opacity=40", &[("MC_GFX_WEATHER_OPACITY", "70")]).0.weather_opacity, 70);
+        for bad in ["101", "-1", "half"] {
+            let (o, w) = options(&format!("weather_opacity={bad}"), &[]);
+            assert_eq!((o.weather_opacity, w.len()), (100, 1), "{bad}");
+            assert!(w[0].contains("weather_opacity"), "{w:?}");
+        }
+        assert!(!options("zoom_key=off", &[]).0.zoom_key);
+        assert!(options("zoom_key=off", &[("MC_GFX_ZOOM_KEY", "on")]).0.zoom_key);
+        let (o, w) = options("zoom_key=sometimes", &[]);
+        assert!(o.zoom_key && w.len() == 1 && w[0].contains("zoom_key"), "{w:?}");
+        // the file text of the defaults holds both, and the key list knows them
+        let text = entries(&GfxOptions::default());
+        assert!(text.contains(&("weather_opacity".to_string(), "100".to_string())) && text.contains(&("zoom_key".to_string(), "on".to_string())));
+        assert!(file_order().contains(&"weather_opacity".to_string()) && file_order().contains(&"zoom_key".to_string()));
     }
 
     #[test]

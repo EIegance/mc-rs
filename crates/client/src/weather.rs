@@ -96,9 +96,20 @@ pub struct Weather<'a> {
     pub fancy: bool,
 }
 
+/// The alpha of the rain and snow streaks (`var2`, `World.getRain` times the EXT-RAIN option): `rain` itself at 100 %, the same bits;
+/// `rain` times the share otherwise (0 draws nothing).
+pub fn rain_alpha(rain: f32, percent: u8) -> f32 {
+    if percent == 100 {
+        rain
+    } else {
+        rain * (percent as f32 / 100.0)
+    }
+}
+
 pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weather) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::Sky);
-    let var2 = w.rain;
+    // (EXT-RAIN: the alpha of the streaks times the weather_opacity option; 100 % is `w.rain` itself)
+    let var2 = rain_alpha(w.rain, crate::gfx_options::weather_opacity());
     if var2 <= 0.0 {
         return;
     }
@@ -229,4 +240,24 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
         gl::AlphaFunc(gl::GREATER, 0.1);
     }
     LightMapTexture::disable();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rain_alpha;
+
+    #[test]
+    fn the_default_keeps_the_rain_alpha_bit_for_bit() {
+        for r in [0.2f32, 0.5, 0.75, 1.0, 0.3333] {
+            assert_eq!(rain_alpha(r, 100).to_bits(), r.to_bits());
+        }
+    }
+
+    #[test]
+    fn the_option_scales_the_alpha_and_zero_removes_it() {
+        assert!((rain_alpha(0.8, 50) - 0.4).abs() < 1e-6);
+        assert_eq!(rain_alpha(0.8, 0), 0.0);
+        assert!((rain_alpha(1.0, 25) - 0.25).abs() < 1e-6);
+        assert!((rain_alpha(0.6, 70) - 0.42).abs() < 1e-6);
+    }
 }

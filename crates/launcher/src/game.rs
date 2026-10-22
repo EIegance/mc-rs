@@ -269,7 +269,7 @@ impl Layout {
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
-                .chain(["potion_particles", "far_block_particles", "render_distance_gl"])
+                .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "render_distance_gl"])
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
                 .chain(MipSettings::default().entries().iter().map(|(key, _)| *key))
@@ -589,6 +589,10 @@ pub struct GraphicsSettings {
     pub potion_particles: bool,
     /// `far_block_particles` (VK-P, not vanilla): off drops the block-break chips farther than 8 blocks from the camera.
     pub far_block_particles: bool,
+    /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
+    pub weather_opacity: u8,
+    /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key (C, rebindable in the game's Controls) zooms; on by default.
+    pub zoom_key: bool,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
     pub details: DetailSettings,
     /// The fog presets and the custom fog curve (VK-FOG, not vanilla; vanilla fog by default).
@@ -929,6 +933,8 @@ impl Default for GraphicsSettings {
             particle_amounts: [100; PARTICLE_AMOUNTS.len()],
             potion_particles: true,
             far_block_particles: true,
+            weather_opacity: 100,
+            zoom_key: true,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
             mip: MipSettings::default(),
@@ -968,6 +974,8 @@ impl GraphicsSettings {
         v.extend(PARTICLE_AMOUNTS.iter().zip(self.particle_amounts).map(|((key, _), pct)| (*key, pct.to_string())));
         v.push(("potion_particles", if self.potion_particles { "on" } else { "off" }.to_string()));
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
+        v.push(("weather_opacity", self.weather_opacity.to_string()));
+        v.push(("zoom_key", if self.zoom_key { "on" } else { "off" }.to_string()));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v.extend(self.mip.entries());
@@ -1040,6 +1048,10 @@ impl GraphicsSettings {
         }
         g.potion_particles = flag("potion_particles").unwrap_or(g.potion_particles);
         g.far_block_particles = flag("far_block_particles").unwrap_or(g.far_block_particles);
+        if let Some(p) = get("weather_opacity").and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
+            g.weather_opacity = p;
+        }
+        g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
         if let Some(x) = get("fog_scale").and_then(|v| v.parse::<f32>().ok()).filter(|x| x.is_finite()) {
             g.details.fog_scale_percent = ((x * 100.0).round() as i64).clamp(i64::from(*FOG_SCALE_PERCENT_RANGE.start()), i64::from(*FOG_SCALE_PERCENT_RANGE.end())) as u32;
         }
@@ -1489,7 +1501,7 @@ mod tests {
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
         // (the particle keys are followed by the Details keys)
-        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nfog_scale=1\n"), "{text}");
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
@@ -1511,7 +1523,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1669,7 +1681,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 2 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
     }
 
     #[test]

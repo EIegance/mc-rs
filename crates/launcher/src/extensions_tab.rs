@@ -101,6 +101,15 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         ui.checkbox(&mut s.graphics.far_block_particles, "Block-break particles beyond 8 blocks")
             .on_hover_text("Not vanilla: off draws no block-break or mining chips farther than 8 blocks from the camera (far_block_particles=on|off). On is vanilla. Takes effect at the next start.");
     });
+    theme::collapsing(ui, "Weather and zoom", "ext_weather", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Rain and snow");
+            ui.add(egui::Slider::new(&mut s.graphics.weather_opacity, 0..=100).suffix(" %"))
+                .on_hover_text("Not vanilla: the alpha of the falling rain and snow, as a share of vanilla's (100 % is vanilla, 0 % draws none). The splashes are not changed. Both renderers. Written to rust-graphics.txt (weather_opacity=0..100). Takes effect at the next start.");
+        });
+        ui.checkbox(&mut s.graphics.zoom_key, "Zoom key (hold C)")
+            .on_hover_text("Not vanilla: while the zoom key is held (C by default; rebind it under Controls in the game) the view zooms: the field of view is a quarter and the mouse turns a quarter as fast. Off: the key does nothing. Written to rust-graphics.txt (zoom_key=on|off). Takes effect at the next start.");
+    });
     theme::collapsing(ui, "Fog", "ext_fog", |ui| {
         let f = &mut s.graphics.fog;
         ui.horizontal(|ui| {
