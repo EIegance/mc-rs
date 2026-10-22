@@ -226,6 +226,10 @@ pub struct Game {
     pub scene_vignette_pin: bool,
     /// `hudstate=` of a scene (GUI-AUDIT): what the HUD shows of the survival player.
     scene_hud_state: Option<crate::hud_scene::SceneHud>,
+    /// `scoreboard=` of a scene (GUI-AUDIT): the scoreboard of the viewed world.
+    scene_scoreboard: Option<std::cell::RefCell<mc_core::scoreboard::Scoreboard>>,
+    /// `plist=<max>;<name>:<ping>;...` of a scene (GUI-AUDIT): the player list with its key held.
+    scene_list: Option<(i32, Vec<(String, i32)>)>,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
     /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
     lightmap_dirty: bool,
@@ -508,6 +512,8 @@ impl Game {
             scene_hud: false,
             scene_vignette_pin: false,
             scene_hud_state: None,
+            scene_scoreboard: None,
+            scene_list: None,
             lightmap_dirty: true,
             lightmap_pixels: [0; 256],
             lightmap_key: (0, 0),
@@ -3628,6 +3634,7 @@ impl Game {
             }
         }
         self.render_overlay_message(ctx, width, height, partial);
+        self.render_sidebar(ctx, width, height);
         self.render_chat(ctx, height);
         self.render_player_list(ctx, width);
         if self.debug {

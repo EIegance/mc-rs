@@ -25,7 +25,66 @@ final class HudState {
     private HudState() {
     }
 
+    private static boolean scoreboardDone;
+
+    /** scoreboard=<objective>/<display name>/<slot>/<owner>:<score>/...;team=<name>/<prefix>/<suffix>/<member>...: the client world's scoreboard, once. */
+    private static void scoreboard(Minecraft mc, String spec) {
+        net.minecraft.scoreboard.Scoreboard sb = mc.world.getScoreboard();
+        for (String item : spec.split(";")) {
+            item = item.trim();
+            if (item.isEmpty()) {
+                continue;
+            }
+            if (item.startsWith("team=")) {
+                String[] f = item.substring(5).split("/");
+                net.minecraft.scoreboard.team.Team t = sb.addTeam(f[0]);
+                t.setDisplayName(f[0]);
+                t.setPrefix(f[1]);
+                t.setSuffix(f[2]);
+                for (int i = 3; i < f.length; i++) {
+                    sb.addMemberToTeam(f[i], t);
+                }
+                continue;
+            }
+            String[] f = item.split("/");
+            net.minecraft.scoreboard.ScoreboardObjective o = sb.createObjective(f[0], net.minecraft.scoreboard.criterion.ScoreboardCriterion.DUMMY);
+            o.setDisplayName(f[1]);
+            sb.setDisplayObjective(Integer.parseInt(f[2]), o);
+            for (int i = 3; i < f.length; i++) {
+                String[] kv = f[i].split(":");
+                sb.getScore(kv[0], o).set(Integer.parseInt(kv[1]));
+            }
+        }
+    }
+
+    private static boolean listDone;
+
+    /** plist=<max>;<name>:<ping>;...: the player list with its key held (the first name is the player itself, which the network handler has). */
+    private static void playerList(Minecraft mc, String spec) {
+        String[] f = spec.split(";");
+        net.minecraft.client.network.handler.ClientNetworkHandler h = mc.player.networkHandler;
+        h.maxPlayerCount = Integer.parseInt(f[0].trim());
+        if (!listDone) {
+            listDone = true;
+            for (int i = 2; i < f.length; i++) {
+                net.minecraft.client.network.PlayerInfo info = new net.minecraft.client.network.PlayerInfo(f[i].split(":")[0].trim());
+                h.onlinePlayers.add(info);
+            }
+        }
+        for (int i = 1; i < f.length; i++) {
+            ((net.minecraft.client.network.PlayerInfo) h.onlinePlayers.get(i - 1)).ping = Integer.parseInt(f[i].split(":")[1].trim());
+        }
+        mc.options.playerListKey.pressed = true;
+    }
+
     static void apply(Minecraft mc, Properties scene) throws Exception {
+        if (scene.getProperty("plist") != null && mc.player != null) {
+            playerList(mc, scene.getProperty("plist"));
+        }
+        if (!scoreboardDone && scene.getProperty("scoreboard") != null && mc.world != null) {
+            scoreboardDone = true;
+            scoreboard(mc, scene.getProperty("scoreboard"));
+        }
         String spec = scene.getProperty("hudstate");
         if (spec == null || mc.player == null) {
             return;

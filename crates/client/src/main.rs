@@ -1138,6 +1138,12 @@ impl App {
                     if let Some(h) = s.extra.hudstate.as_deref() {
                         g.set_scene_hud(h);
                     }
+                    if let Some(sb) = s.extra.scoreboard.as_deref() {
+                        g.set_scene_scoreboard(sb);
+                    }
+                    if let Some(l) = s.extra.plist.as_deref() {
+                        g.set_scene_player_list(l);
+                    }
                 }
                 sound::world_changed();
                 self.game = Some(g);
@@ -2869,6 +2875,8 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         view: num("view", 0.0) as i32,
         vignette_pin: keys.contains_key("vignette"),
         hudstate: keys.get("hudstate").cloned(),
+        scoreboard: keys.get("scoreboard").cloned(),
+        plist: keys.get("plist").cloned(),
         screen: keys.get("screen").map(|v| {
             let v = v.trim();
             if v.starts_with("achievements") {

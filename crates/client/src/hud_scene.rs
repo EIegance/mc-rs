@@ -84,6 +84,47 @@ impl SceneHud {
     }
 }
 
+/// `scoreboard=<objective>/<display name>/<slot>/<owner>:<score>/...;...` of a scene (SceneShot's `SceneScoreboard`): objectives with scores, shown in
+/// the slots (0 list, 1 sidebar, 2 below the name), and `team=<name>/<prefix>/<suffix>/<member>/...` teams.
+pub fn build_scoreboard(spec: &str) -> Result<mc_core::scoreboard::Scoreboard, String> {
+    use mc_core::scoreboard::{Criterion, Scoreboard};
+    use mc_jvm::JString;
+    let mut sb = Scoreboard::new();
+    for item in spec.split(';') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if let Some(rest) = item.strip_prefix("team=") {
+            let f: Vec<&str> = rest.split('/').collect();
+            if f.len() < 3 {
+                return Err(format!("{item}: team=<name>/<prefix>/<suffix>/<member>..."));
+            }
+            let t = sb.add_team(&JString::from(f[0]));
+            sb.set_team_display_name(t, &JString::from(f[0]));
+            sb.set_team_prefix(t, &JString::from(f[1]));
+            sb.set_team_suffix(t, &JString::from(f[2]));
+            for m in &f[3..] {
+                sb.add_member_to_team(&JString::from(*m), t);
+            }
+            continue;
+        }
+        let f: Vec<&str> = item.split('/').collect();
+        if f.len() < 3 {
+            return Err(format!("{item}: <objective>/<display name>/<slot>/<owner>:<score>..."));
+        }
+        let id = sb.create_objective(&JString::from(f[0]), Criterion::Dummy);
+        sb.set_objective_display_name(id, &JString::from(f[1]));
+        sb.set_display_objective(f[2].parse::<usize>().map_err(|e| format!("{item}: {e}"))?, Some(id));
+        for s in &f[3..] {
+            let (owner, value) = s.split_once(':').ok_or_else(|| format!("{item}: {s}"))?;
+            sb.set_score(&JString::from(owner), id, value.parse::<i32>().map_err(|e| format!("{item}: {e}"))?);
+        }
+    }
+    sb.out.clear();
+    Ok(sb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

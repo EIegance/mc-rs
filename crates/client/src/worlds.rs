@@ -217,6 +217,10 @@ pub struct SceneExtra {
     pub vignette_pin: bool,
     /// `hudstate=` (GUI-AUDIT, `hud_scene.rs`): the survival player's status bars, experience, item name and overlay message.
     pub hudstate: Option<String>,
+    /// `scoreboard=` (GUI-AUDIT): objectives, scores and teams of the viewed world's scoreboard (see `hud_scene::build_scoreboard`).
+    pub scoreboard: Option<String>,
+    /// `plist=<max>;<name>:<ping>;...` (GUI-AUDIT): the player list with its key held.
+    pub plist: Option<String>,
     pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,
