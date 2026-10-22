@@ -2019,20 +2019,21 @@ impl World {
                 e.velocity_z *= 0.4;
             }
             // (plates, tripwire, wooden buttons and detector rails: `!world.isMultiplayer` - a client's copy of a mob presses nothing)
-            id @ (70 | 72 | 147 | 148) if !self.remote_mob_move => self.plate_entity_collision(id, x, y, z),
-            132 if !self.remote_mob_move => self.tripwire_entity_collision(x, y, z),
-            143 if !self.remote_mob_move => self.button_entity_collision(143, x, y, z),
+            // (the client's own body too: `isMultiplayer` is what the original tests)
+            id @ (70 | 72 | 147 | 148) if !self.remote_mob_move && !self.is_multiplayer => self.plate_entity_collision(id, x, y, z),
+            132 if !self.remote_mob_move && !self.is_multiplayer => self.tripwire_entity_collision(x, y, z),
+            143 if !self.remote_mob_move && !self.is_multiplayer => self.button_entity_collision(143, x, y, z),
             // PortalBlock.onEntityCollision: onPortalCollision (nothing rides it, it rides nothing)
             90 => damage.push(crate::entity::HazardOp::Portal),
             // DetectorRailBlock.onEntityCollision
-            28 if !self.remote_mob_move => {
+            28 if !self.remote_mob_move && !self.is_multiplayer => {
                 let m = self.get_block_metadata(x, y, z);
                 if m & 8 == 0 {
                     self.detector_update_output_state(x, y, z, m);
                 }
             }
-            // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider
-            119 => {
+            // EndPortalBlock.onEntityCollision: changeDimension(1) for an entity with no vehicle or rider, `!world.isMultiplayer`
+            119 if !self.is_multiplayer => {
                 if e.vehicle.is_none() && e.rider.is_none() {
                     if e.portal_player {
                         self.end_portal_hit = true;

@@ -58,15 +58,19 @@ impl World {
             // `random.fizz` (0.5, 2.6 + (r - r) * 0.8) at the cell's centre, then 8 "largesmoke" particles at
             // `x + Math.random()`, `y + Math.random()`, `z + Math.random()` (24 draws; no particle server side)
             let pitch = 2.6f32 + (self.random.next_float() - self.random.next_float()) * 0.8f32;
-            self.entity_notify(EntityEvent::Sound {
-                name: "random.fizz",
-                x: (x as f32 + 0.5f32) as f64,
-                y: (y as f32 + 0.5f32) as f64,
-                z: (z as f32 + 0.5f32) as f64,
-                volume: 0.5f32,
-                pitch,
-                except: None,
-            });
+            // (the 6-argument `World.playSound`: a client's listener of it, `WorldRenderer.playSound`, is empty - the server's packet 62 is
+            // what is heard; the pitch is drawn all the same)
+            if !self.is_multiplayer {
+                self.entity_notify(EntityEvent::Sound {
+                    name: "random.fizz",
+                    x: (x as f32 + 0.5f32) as f64,
+                    y: (y as f32 + 0.5f32) as f64,
+                    z: (z as f32 + 0.5f32) as f64,
+                    volume: 0.5f32,
+                    pitch,
+                    except: None,
+                });
+            }
             for _ in 0..8 {
                 let px = x as f64 + self.math_random.next_double();
                 let py = y as f64 + self.math_random.next_double();

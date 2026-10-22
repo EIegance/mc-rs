@@ -2029,6 +2029,11 @@ impl World {
         // incrementStat(DAMAGE_TAKEN, Math.round(amount * 10)), before LivingEntity.takeDamage
         let id = p.base.id;
         self.entity_notify(EntityEvent::Stat { player: id, stat: 2021, amount: (amount * 10.0f32 + 0.5f32).floor() as i32 });
+        // `LivingEntity.takeDamage`: `if (this.world.isMultiplayer) return false` - a client's body takes no damage (the void, a wall, the
+        // water, a cactus, fire): its health is what the server's packet 8 says, and it does not die or drop its inventory by itself
+        if self.is_multiplayer {
+            return false;
+        }
         p.living.far_from_player_ticks = 0;
         // LivingEntity.takeDamage: fire resistance
         if source.is_fire() && p.living.has_effect(super::effects::FIRE_RESISTANCE) {

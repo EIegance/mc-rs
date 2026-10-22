@@ -49,7 +49,8 @@ impl World {
 
     /// `World.neighborChanged(x, y, z, neighborBlock)` -> `Block.BY_ID[getBlock(x, y, z)].neighborChanged`.
     pub fn neighbor_changed(&mut self, x: i32, y: i32, z: i32, _neighbor: i32) {
-        if self.quiet_neighbors {
+        // (`World.neighborChanged`: `if (!this.isMultiplayer)` - a client's world never runs a block's neighbour update)
+        if self.quiet_neighbors || self.is_multiplayer {
             return;
         }
         let id = self.get_block(x, y, z);

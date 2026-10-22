@@ -307,7 +307,8 @@ impl World {
             }
             p.base.on_fire_timer = 0;
             // a rider of a living entity is thrown off when its head is under water
-            if let Some(v) = p.base.vehicle {
+            // (`!this.world.isMultiplayer &&`: the server throws the rider off)
+            if let Some(v) = p.base.vehicle.filter(|_| !self.is_multiplayer) {
                 if matches!(self.entity_map.get(&v), Some(Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_))) {
                     self.player_start_riding(p, None);
                 }
@@ -328,7 +329,10 @@ impl World {
         }
         if l.health <= 0.0 {
             let level = p.xp_level;
-            self.player_death_xp(e, l, level);
+            // (`LivingEntity.tickPostDeath`: `!world.isMultiplayer && ...` - the orbs of a dead client body are the server's)
+            if !self.is_multiplayer {
+                self.player_death_xp(e, l, level);
+            }
             self.living_tick_post_death_xp(e, l, false);
         }
         if l.player_hit_timer > 0 {
