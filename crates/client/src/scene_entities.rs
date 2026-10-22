@@ -469,6 +469,9 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
         if s.has("stuck") {
             l.stuck_arrows = s.i("stuck", 0);
         }
+        if s.has("breath") {
+            l.breath = s.i("breath", 300);
+        }
         if let Some(n) = s.kv.get("cname") {
             l.custom_name = mc_jvm::JString::from(n.as_str());
         }

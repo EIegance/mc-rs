@@ -186,6 +186,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(a) = byte(d, 9) {
         put("stuck", a.to_string());
     }
+    // LivingEntity.getBreath: the air (data 1, a short), which the client counts down under water between the server's packets
+    if let Some(a) = int(d, 1) {
+        put("breath", a.to_string());
+    }
     // MobEntity: the custom name (10) and `getCustomNameVisibility` (11, true only for 1)
     if let Some(SyncedValue::Str(n)) = d.get(&10) {
         let n = n.to_string();
@@ -2644,6 +2648,81 @@ mod tests {
         let surface: Vec<f64> = bubbles.iter().map(|p| p.pos.1).collect();
         assert!(surface.iter().all(|y| *y == 8.0), "the bubbles of the entry sit one block above the floor of minY: {surface:?}");
         assert!(bubbles.iter().any(|b| b.vel.1 < spray[0].vel.1), "the bubbles' velocity is the bobber's less a jitter");
+    }
+
+    /// `LivingEntity.baseTick` on a client for a remote mob: under water the air (synced data 1) counts down by one a tick from the
+    /// server's value; at -20 it is 0 again and 8 `bubble`s rise from the body (the drowning hurts nothing on a client). A data packet sets
+    /// the count, and the rebuilt entity reads it back.
+    #[test]
+    fn a_remote_mob_drowns_on_its_own_count_and_blows_eight_bubbles_at_minus_twenty() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 0..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &None));
+        e.data(5, &entry(1, SyncedValue::Short(-18)));
+        let breath = |e: &Entities| match &e.map[&5].entity {
+            Entity::PathMob(m) => m.living.breath,
+            _ => unreachable!(),
+        };
+        assert_eq!(breath(&e), -18, "the server's count is the client's");
+        e.tick(&mut w);
+        assert_eq!(breath(&e), -19);
+        let bubbles = |ps: &[ClientParticle]| ps.iter().filter(|p| p.name == "bubble").count();
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), bubbles(&ps)), (0, 8), "the -20 tick: the air resets and eight bubbles");
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        for p in ps.iter().filter(|p| p.name == "bubble") {
+            assert!((p.pos.0 - m.base.x).abs() <= 1.0 && (p.pos.1 - m.base.y).abs() <= 1.0 && (p.pos.2 - m.base.z).abs() <= 1.0, "{:?}", p.pos);
+        }
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), bubbles(&ps)), (-1, 0), "the count starts again");
+        // the server's next count replaces the client's
+        e.data(5, &entry(1, SyncedValue::Short(250)));
+        assert_eq!(breath(&e), 250);
+    }
+
+    /// A mob out of the water has its air back at 300, whatever the packet said, and draws no bubbles.
+    #[test]
+    fn a_remote_mob_out_of_the_water_has_its_air_back_at_300() {
+        let mut w = world();
+        floor(&mut w);
+        let mut e = Entities::new();
+        assert!(e.add_mob(5, 54, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+        e.data(5, &entry(1, SyncedValue::Short(-19)));
+        let ps = e.tick(&mut w);
+        assert!(ps.iter().all(|p| p.name != "bubble"), "no bubbles on land");
+        let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+        assert_eq!(m.living.breath, 300);
+    }
+
+    /// A remote player's air is its own too (eyes at 1.82, `RemoteClientPlayerEntity`): counted down under water, eight bubbles at -20.
+    #[test]
+    fn a_remote_player_drowns_on_its_own_count_and_blows_eight_bubbles_at_minus_twenty() {
+        let mut w = world();
+        floor(&mut w);
+        for x in 0..40 {
+            for z in 0..40 {
+                for y in 4..12 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut e = Entities::new();
+        e.add_player(9, "Diver", (8 * 32, 6 * 32, 8 * 32), 0, 0, 0, &entry(1, SyncedValue::Short(-19)));
+        let breath = |e: &Entities| match &e.map[&9].entity {
+            Entity::Player(p) => p.living.breath,
+            _ => unreachable!(),
+        };
+        assert_eq!(breath(&e), -19);
+        let ps = e.tick(&mut w);
+        assert_eq!((breath(&e), ps.iter().filter(|p| p.name == "bubble").count()), (0, 8));
     }
 
     /// `EnderEyeEntity.tick` on a client (the server's velocity carries it): one portal particle a tick (the not-in-water branch
