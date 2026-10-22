@@ -2342,9 +2342,9 @@ impl World {
             return 15;
         }
         let id = self.get_block(x, y, z);
-        let mut light = if t == LightType::Sky { 0 } else { block::light(id) };
-        let mut opacity = block::opacity(id);
-        if opacity >= 15 && block::light(id) > 0 {
+        let (mut opacity, emit) = block::light_info(id);
+        let mut light = if t == LightType::Sky { 0 } else { emit };
+        if opacity >= 15 && emit > 0 {
             opacity = 1;
         }
         if opacity < 1 {
@@ -2374,9 +2374,9 @@ impl World {
             return 15;
         }
         let id = if (0..256).contains(&y) { c.get_block(lx, y, lz) } else { 0 };
-        let mut light = if t == LightType::Sky { 0 } else { block::light(id) };
-        let mut opacity = block::opacity(id);
-        if opacity >= 15 && block::light(id) > 0 {
+        let (mut opacity, emit) = block::light_info(id);
+        let mut light = if t == LightType::Sky { 0 } else { emit };
+        if opacity >= 15 && emit > 0 {
             opacity = 1;
         }
         if opacity < 1 {
@@ -2404,6 +2404,27 @@ impl World {
     /// (`x - ox + 32 | (y - oy + 32) << 6 | (z - oz + 32) << 12 | level << 18`), the `< 17` Manhattan cut-off and the
     /// queue-capacity checks exactly as in the original.
     pub fn update_light(&mut self, t: LightType, x: i32, y: i32, z: i32) {
+        self.update_light_run::<true>(t, x, y, z);
+    }
+
+    /// `updateLight` through the world's accessors only (every read is a world lookup): the equivalence test's reference.
+    #[doc(hidden)]
+    pub fn update_light_generic(&mut self, t: LightType, x: i32, y: i32, z: i32) {
+        self.update_light_run::<false>(t, x, y, z);
+    }
+
+    /// A cell whose six neighbours are in its own chunk's x / z range and inside the world's y range: local x / z in 1..14
+    /// and y in 1..254.
+    #[inline(always)]
+    fn light_interior(x: i32, y: i32, z: i32) -> bool {
+        let (lx, lz) = (x & 15, z & 15);
+        (1..15).contains(&lx) && (1..15).contains(&lz) && (1..255).contains(&y) && in_world(x, z)
+    }
+
+    /// SP6: with `FAST` the BFS reads a cell and its six neighbours from one chunk lookup (`light_interior` cells whose chunk
+    /// is loaded: the same reads in the same order as the accessors, so the same queue and the same results); the other cells,
+    /// and `FAST == false`, go through the accessors.
+    fn update_light_run<const FAST: bool>(&mut self, t: LightType, x: i32, y: i32, z: i32) {
         if self.server_relight {
             // (the extension's engine owns the light: `light_block_changed`)
             return;
@@ -2411,6 +2432,7 @@ impl World {
         if !self.is_area_loaded(x, y, z, 17) {
             return;
         }
+        let has_sky = self.has_sky_light;
         let mut head = 0usize;
         let mut tail = 0usize;
         let current = self.get_light(t, x, y, z);
@@ -2434,15 +2456,29 @@ impl World {
                     if level > 0 {
                         let d = (ex - x).abs() + (ey - y).abs() + (ez - z).abs();
                         if d < 17 {
-                            for k in 0..6 {
-                                let nx = ex + DX[k];
-                                let ny = ey + DY[k];
-                                let nz = ez + DZ[k];
-                                let op = 1.max(block::opacity(self.get_block(nx, ny, nz)));
-                                let nl = self.get_light(t, nx, ny, nz);
-                                if nl == level - op && tail < self.queue.len() {
-                                    self.queue[tail] = (nx - x + 32) | (ny - y + 32) << 6 | (nz - z + 32) << 12 | (level - op) << 18;
-                                    tail += 1;
+                            let fast = if FAST && Self::light_interior(ex, ey, ez) { self.chunks.get(&(ex >> 4, ez >> 4)) } else { None };
+                            if let Some(c) = fast {
+                                let (lx, lz) = (ex & 15, ez & 15);
+                                for k in 0..6 {
+                                    let (nlx, ny, nlz) = (lx + DX[k], ey + DY[k], lz + DZ[k]);
+                                    let op = 1.max(block::light_info(c.get_block(nlx, ny, nlz)).0);
+                                    let nl = Self::light_in(c, has_sky, t, nlx, ny, nlz);
+                                    if nl == level - op && tail < self.queue.len() {
+                                        self.queue[tail] = (ex + DX[k] - x + 32) | (ny - y + 32) << 6 | (ez + DZ[k] - z + 32) << 12 | (level - op) << 18;
+                                        tail += 1;
+                                    }
+                                }
+                            } else {
+                                for k in 0..6 {
+                                    let nx = ex + DX[k];
+                                    let ny = ey + DY[k];
+                                    let nz = ez + DZ[k];
+                                    let op = 1.max(block::light_info(self.get_block(nx, ny, nz)).0);
+                                    let nl = self.get_light(t, nx, ny, nz);
+                                    if nl == level - op && tail < self.queue.len() {
+                                        self.queue[tail] = (nx - x + 32) | (ny - y + 32) << 6 | (nz - z + 32) << 12 | (level - op) << 18;
+                                        tail += 1;
+                                    }
                                 }
                             }
                         }
@@ -2451,14 +2487,20 @@ impl World {
             }
             head = 0;
         }
+        // the neighbours the raising pass looks at, in the original's order: -x, +x, -y, +y, -z, +z
+        const ORDER: [(i32, i32, i32); 6] = [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
         while head < tail {
             let e = self.queue[head];
             head += 1;
             let ex = (e & 63) - 32 + x;
             let ey = (e >> 6 & 63) - 32 + y;
             let ez = (e >> 12 & 63) - 32 + z;
-            let l = self.get_light(t, ex, ey, ez);
-            let f = self.find_light(ex, ey, ez, t);
+            let interior = FAST && Self::light_interior(ex, ey, ez);
+            let fast = if interior { self.chunks.get(&(ex >> 4, ez >> 4)) } else { None };
+            let (l, f) = match fast {
+                Some(c) => (Self::light_in(c, has_sky, t, ex & 15, ey, ez & 15), Self::find_light_in(c, has_sky, t, ex & 15, ey, ez & 15)),
+                None => (self.get_light(t, ex, ey, ez), self.find_light(ex, ey, ez, t)),
+            };
             if f != l {
                 self.set_light(t, ex, ey, ez, f);
                 if f > l {
@@ -2466,29 +2508,25 @@ impl World {
                     let room = tail < self.queue.len() - 6;
                     if d < 17 && room {
                         let enc = |px: i32, py: i32, pz: i32| (px - x + 32) + ((py - y + 32) << 6) + ((pz - z + 32) << 12);
-                        if self.get_light(t, ex - 1, ey, ez) < f {
-                            self.queue[tail] = enc(ex - 1, ey, ez);
-                            tail += 1;
-                        }
-                        if self.get_light(t, ex + 1, ey, ez) < f {
-                            self.queue[tail] = enc(ex + 1, ey, ez);
-                            tail += 1;
-                        }
-                        if self.get_light(t, ex, ey - 1, ez) < f {
-                            self.queue[tail] = enc(ex, ey - 1, ez);
-                            tail += 1;
-                        }
-                        if self.get_light(t, ex, ey + 1, ez) < f {
-                            self.queue[tail] = enc(ex, ey + 1, ez);
-                            tail += 1;
-                        }
-                        if self.get_light(t, ex, ey, ez - 1) < f {
-                            self.queue[tail] = enc(ex, ey, ez - 1);
-                            tail += 1;
-                        }
-                        if self.get_light(t, ex, ey, ez + 1) < f {
-                            self.queue[tail] = enc(ex, ey, ez + 1);
-                            tail += 1;
+                        let fast = if interior { self.chunks.get(&(ex >> 4, ez >> 4)) } else { None };
+                        match fast {
+                            Some(c) => {
+                                let (lx, lz) = (ex & 15, ez & 15);
+                                for (dx, dy, dz) in ORDER {
+                                    if Self::light_in(c, has_sky, t, lx + dx, ey + dy, lz + dz) < f {
+                                        self.queue[tail] = enc(ex + dx, ey + dy, ez + dz);
+                                        tail += 1;
+                                    }
+                                }
+                            }
+                            None => {
+                                for (dx, dy, dz) in ORDER {
+                                    if self.get_light(t, ex + dx, ey + dy, ez + dz) < f {
+                                        self.queue[tail] = enc(ex + dx, ey + dy, ez + dz);
+                                        tail += 1;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

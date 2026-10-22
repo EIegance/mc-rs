@@ -326,7 +326,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -487,6 +487,46 @@ fn run() {
                     p.ticks += 1;
                 }
                 p.notes.push(format!("TNT left {}, entities {}", (-4..=4).flat_map(|dx| (0..9).flat_map(move |dy| (-4..=4).map(move |dz| (dx, dy, dz)))).filter(|&(dx, dy, dz)| server.world.get_block(sx + dx, sy + dy, sz + dz) == 46).count(), server.world.entity_map.len()));
+            }
+            "edit" => {
+                // light stress (SERVER_PERF SP6): 8 block changes a tick around the spawn for 400 ticks, dug out,
+                // filled with stone or glass, or glowstone (an emitter): the vanilla light engine on every change
+                let mut rng = 0x2545_F491_4F6C_DD1Du64;
+                let mut next = move |m: u64| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    (rng % m) as i32
+                };
+                for _ in 0..400 {
+                    let c = cpu(); // the edits are part of the measured tick: the light engine runs inside them
+                    let tk = server.net().ticks + 1;
+                    let cells: Vec<(i32, i32, i32)> = (0..8).map(|_| (spawn.0 + next(49) - 24, spawn.2 + next(49) - 24, next(4))).collect();
+                    server.world_edit_at(tk, |w| {
+                        for &(x, z, what) in &cells {
+                            let h = w.get_height(x, z);
+                            match what {
+                                0 => {
+                                    w.set_block_with_metadata(x, h - 1, z, 0, 0, 3);
+                                }
+                                1 => {
+                                    w.set_block_with_metadata(x, h, z, 1, 0, 3);
+                                }
+                                2 => {
+                                    w.set_block_with_metadata(x, h, z, 20, 0, 3);
+                                }
+                                _ => {
+                                    w.set_block_with_metadata(x, h, z, 89, 0, 3);
+                                }
+                            }
+                        }
+                    });
+                    server.tick();
+                    net.drain(&mut server);
+                    p.tick_cpu.push(cpu() - c);
+                    p.ticks += 1;
+                }
+                p.notes.push(format!("loaded chunks {}", server.world.loaded_chunk_count()));
             }
             "save" | "savebusy" => {
                 let n = server.world.loaded_chunk_count();

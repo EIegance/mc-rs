@@ -115,6 +115,38 @@ pub fn light(id: i32) -> i32 {
     by_id(id).map_or(0, |b| b.light)
 }
 
+/// `Block.OPACITIES[id] << 8 | Block.LIGHT[id]` for the ids 0..255 (SP6: Phosphor's `BlockStateLightInfo`, one flat table
+/// read instead of the `INDEX` + `BLOCKS` double lookup into the large property records, twice per cell).
+static LIGHT_INFO: [u16; 256] = build_light_info();
+
+const fn build_light_info() -> [u16; 256] {
+    let mut t = [0u16; 256];
+    let mut id = 0;
+    while id < 256 {
+        let k = INDEX[id];
+        if k >= 0 {
+            let b = &BLOCKS[k as usize];
+            assert!(b.opacity >= 0 && b.opacity < 256 && b.light >= 0 && b.light < 256);
+            t[id] = (b.opacity as u16) << 8 | b.light as u16;
+        }
+        id += 1;
+    }
+    t
+}
+
+/// `(Block.OPACITIES[id], Block.LIGHT[id])` in one read: equal to `(opacity(id), light(id))` for every id (and it panics
+/// for ids outside 0..4095 like them).
+#[inline(always)]
+pub fn light_info(id: i32) -> (i32, i32) {
+    match LIGHT_INFO.get(id as u32 as usize) {
+        Some(&v) => ((v >> 8) as i32, (v & 255) as i32),
+        None => {
+            check(id);
+            (0, 0) // ids 256..4095: never registered in 1.6.4
+        }
+    }
+}
+
 /// `Block.IS_SOLID_RENDER[id]`.
 pub fn is_solid_render(id: i32) -> bool {
     by_id(id).is_some_and(|b| b.solid_render)
