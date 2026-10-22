@@ -615,7 +615,9 @@ impl Remote {
             }
             24 => {
                 let p: AddMob = raw.parse();
-                if !self.entities.add_mob(p.id, p.type_, (p.x, p.y, p.z), p.yaw, p.pitch, p.headYaw, &p.dataEntries) && self.ignored.insert(p.type_ as u8) {
+                if self.entities.add_mob(p.id, p.type_, (p.x, p.y, p.z), p.yaw, p.pitch, p.headYaw, &p.dataEntries) {
+                    self.entities.spawn_velocity(p.id, (p.velocityX, p.velocityY, p.velocityZ));
+                } else if self.ignored.insert(p.type_ as u8) {
                     self.note(format!("mob type {} is not drawn yet", p.type_));
                 }
             }

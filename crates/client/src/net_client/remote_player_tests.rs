@@ -152,6 +152,23 @@ fn a_player_that_moves_less_than_five_hundredths_of_a_block_a_tick_does_not_turn
     }
 }
 
+/// Packet-coverage audit: `handleAddMob` gives the mob the packet's velocity (`velocityX / 8000.0F`: a mob that comes into range in the
+/// middle of a jump or a fall); a data packet afterwards keeps it.
+#[test]
+fn a_mob_spawns_with_the_velocity_of_its_packet() {
+    let mut e = Entities::new();
+    const SQUID: i32 = 94;
+    assert!(e.add_mob(5, SQUID, (8 * 32, 64 * 32, 8 * 32), 0, 0, 0, &None));
+    e.spawn_velocity(5, (8000, -4000, 1));
+    let v = |e: &Entities| match &e.map[&5].entity {
+        Entity::PathMob(m) => (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z),
+        _ => panic!("a mob"),
+    };
+    assert_eq!(v(&e), (1.0, -0.5, (1.0f32 / 8000.0f32) as f64));
+    e.data(5, &Some(vec![Some(SyncedEntry { type_: 0, id: 0, value: Some(SyncedValue::Byte(0)), dirty: true })]));
+    assert_eq!(v(&e), (1.0, -0.5, (1.0f32 / 8000.0f32) as f64), "a rebuild keeps the velocity");
+}
+
 /// Packet-coverage audit: `handleAddPlayer` / `handleAddMob` read the angle bytes as `packet.yaw * 360 / 256.0F` (an int product, a float
 /// division): 100 is 140.625 degrees, not the 140 of an integer division. The mob's head and pitch the same.
 #[test]

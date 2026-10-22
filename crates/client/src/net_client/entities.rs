@@ -849,6 +849,17 @@ impl Entities {
         true
     }
 
+    /// `handleAddMob`: `velocityX = packet.velocityX / 8000.0F` (a float division, then widened; `lerpVelocity` of the other packets divides
+    /// in double), set before the synced data comes in (a rebuild keeps it).
+    pub fn spawn_velocity(&mut self, id: i32, v: (i32, i32, i32)) {
+        if let Some(r) = self.map.get_mut(&id) {
+            let b = r.entity.base_mut();
+            b.velocity_x = (v.0 as f32 / 8000.0f32) as f64;
+            b.velocity_y = (v.1 as f32 / 8000.0f32) as f64;
+            b.velocity_z = (v.2 as f32 / 8000.0f32) as f64;
+        }
+    }
+
     /// `handleAddPlayer`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_player(&mut self, id: i32, name: &str, pos: (i32, i32, i32), yaw: i8, pitch: i8, held: i32, data: &Option<Vec<Option<SyncedEntry>>>) {
