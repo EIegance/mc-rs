@@ -144,10 +144,23 @@ pub const FOG: &[Row] = &[
     row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
 ];
 
+/// Music & Sounds (EXT-SND): the volume level of each sound category. All at 100% is vanilla.
+pub const SOUNDS: &[Row] = &[
+    row("sound_master", "Master Volume", Control::Percent, false, false, "Not vanilla unless 100%: scales every sound and the music, on top of the Music and Sound sliders of Options."),
+    row("sound_music", "Music", Control::Percent, false, false, "The background music, on top of the Music slider of Options."),
+    row("sound_jukebox", "Jukebox/Note Blocks", Control::Percent, false, false, "Records played by jukeboxes and the notes of note blocks."),
+    row("sound_weather", "Weather", Control::Percent, false, false, "Rain and thunder."),
+    row("sound_blocks", "Blocks", Control::Percent, false, false, "Footsteps, digging and placing, doors, chests, pistons, fire, water and lava, explosions, buttons and dispensers."),
+    row("sound_hostile", "Hostile Creatures", Control::Percent, false, false, "Zombies, skeletons, creepers, spiders, endermen, ghasts, blazes, slimes, witches, withers and the ender dragon."),
+    row("sound_friendly", "Friendly Creatures", Control::Percent, false, false, "Animals, villagers, iron golems, bats and minecarts."),
+    row("sound_players", "Players", Control::Percent, false, false, "Damage and falls, eating and drinking, experience, bows, tool breaks and splashes."),
+    row("sound_ambient", "Ambient/Environment", Control::Percent, false, false, "Cave noises, fireworks and the nether portal."),
+];
+
 /// Every row of every screen.
 #[cfg(test)]
 pub fn all_rows() -> impl Iterator<Item = &'static Row> {
-    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG].into_iter().flatten()
+    [RENDERER, PERFORMANCE, PARTICLES, DETAILS, LIGHTING, FOG, SOUNDS].into_iter().flatten()
 }
 
 fn choice_label(choices: &[(&str, &'static str)], value: &str) -> Option<&'static str> {
@@ -302,6 +315,17 @@ mod tests {
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
         // (zoom_key has its button in the Controls screen, not on a page)
         assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "zoom_key", "fog_curve"], "keys without a button");
+    }
+
+    #[test]
+    fn the_sound_rows_are_the_categories_in_order() {
+        use crate::sound_category::{ALL, KEYS};
+        assert_eq!(SOUNDS.len(), ALL.len());
+        for ((r, c), key) in SOUNDS.iter().zip(ALL).zip(KEYS) {
+            assert_eq!((r.key, r.label), (key, c.label()));
+            assert_eq!(r.control, Control::Percent);
+            assert_eq!(r.text(&GfxOptions::default()), format!("{}: 100%", c.label()));
+        }
     }
 
     #[test]

@@ -115,6 +115,10 @@ impl World {
 
     /// `TntBlock.onExploded`: a primed TNT at the block centre (float) with a fuse of `nextInt(20) + 10`.
     fn tnt_on_exploded(&mut self, x: i32, y: i32, z: i32) {
+        // (`if (!world.isMultiplayer)`: a client world does not make the entity, nor draw from its Random)
+        if self.is_multiplayer {
+            return;
+        }
         let mut t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
         t.fuse = self.random.next_int_bounded(t.fuse / 4) + t.fuse / 8;
         self.add_entity(Entity::PrimedTnt(t));
@@ -138,6 +142,11 @@ impl World {
 
     /// `TntBlock.ignite(world, x, y, z, 1, igniter)`.
     pub(super) fn tnt_ignite_by(&mut self, x: i32, y: i32, z: i32, igniter: Option<u64>) {
+        // (`if (!world.isMultiplayer)`: the client's own world - a predicted placement or a block change next to a TNT block - makes no
+        // primed TNT; the server's entity comes in its spawn packet. The one made here was never ticked or removed and was drawn for good)
+        if self.is_multiplayer {
+            return;
+        }
         let mut t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
         t.igniter = igniter;
         // world.playSound(entity, "random.fuse", 1, 1) after addEntity: at the entity, its yOffset (eye height here)

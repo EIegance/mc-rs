@@ -1568,11 +1568,11 @@ impl Game {
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD);
     }
 
-    /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast`.
+    /// The performance layer: the vanilla-like fill order (the fill gate) is on unless `MC_FILL_ORDER=fast` (or the game's Extensions option
+    /// "Chunk Fill: Fastest", read when the world is opened).
     #[cfg(feature = "perf-layer")]
     pub(crate) fn start_fill_gate(&mut self) {
-        static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if client_layer_on() && !*FAST.get_or_init(|| std::env::var("MC_FILL_ORDER").is_ok_and(|v| v == "fast")) {
+        if client_layer_on() && !crate::ext_options::current().fast_fill {
             self.mesh.set_gate(true);
         }
     }

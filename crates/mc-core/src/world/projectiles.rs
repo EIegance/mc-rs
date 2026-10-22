@@ -737,7 +737,7 @@ impl World {
                     return;
                 }
                 // TntBlock.onEntityCollision: a burning arrow primes it (the shooter, a living entity, is the igniter) and the block goes
-                if a.block == 46 && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
+                if a.block == 46 && !self.is_multiplayer && (a.base.on_fire_timer > 0 || a.base.fire_flag) {
                     let igniter = a.shooter.filter(|s| matches!(self.entity_map.get(s), Some(Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_))));
                     self.light_tnt_block_by(a.block_x, a.block_y, a.block_z, igniter);
                 }

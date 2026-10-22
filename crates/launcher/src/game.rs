@@ -265,11 +265,16 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
+            // the extensions file (EXT-UI): the same values as the flags and variables above, for the game's Options > Extensions... screens
+            // (the launcher takes their edits back, `adopt_game_extensions`)
+            let extensions = game_dir.join(crate::ext_file::EXTENSIONS_FILE);
+            std::fs::write(&extensions, settings.extensions_file_text()).map_err(|e| format!("{}: {e}", extensions.display()))?;
             let details = DetailSettings::default().entries();
             for key in GRAPHICS_KEYS
                 .into_iter()
                 .chain(PARTICLE_AMOUNTS.iter().map(|(key, _)| *key))
                 .chain(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "render_distance_gl"])
+                .chain(SOUND_LEVELS.iter().map(|(key, _)| *key))
                 .chain(details.iter().map(|(key, _)| *key))
                 .chain(FogSettings::default().entries().iter().map(|(key, _)| *key))
                 .chain(MipSettings::default().entries().iter().map(|(key, _)| *key))
@@ -591,6 +596,9 @@ pub struct GraphicsSettings {
     pub far_block_particles: bool,
     /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
     pub weather_opacity: u8,
+    /// `sound_<category>` (EXT-SND, not vanilla): the volume level of each sound category in per cent (100 = vanilla), in the order of
+    /// [`SOUND_LEVELS`]. The game's Options > "Music & Sounds..." edits them too and applies them at once.
+    pub sound_levels: [u8; SOUND_LEVELS.len()],
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key (C, rebindable in the game's Controls) zooms; on by default.
     pub zoom_key: bool,
     /// The "Details" toggles (VK-D, not vanilla; all vanilla by default).
@@ -895,6 +903,20 @@ pub const PARTICLE_AMOUNTS: [(&str, &str); 10] = [
     ("particle_amount_other", "Other"),
 ];
 
+/// The sound categories of the volume levels (EXT-SND): the file's key of each and the label the launcher shows. The client's
+/// `sound_category::KEYS` has the same keys in the same order.
+pub const SOUND_LEVELS: [(&str, &str); 9] = [
+    ("sound_master", "Master volume"),
+    ("sound_music", "Music"),
+    ("sound_jukebox", "Jukebox / note blocks"),
+    ("sound_weather", "Weather"),
+    ("sound_blocks", "Blocks"),
+    ("sound_hostile", "Hostile creatures"),
+    ("sound_friendly", "Friendly creatures"),
+    ("sound_players", "Players"),
+    ("sound_ambient", "Ambient / environment"),
+];
+
 /// The renderers the Rust client knows (`renderer` in the file); the first is the default.
 pub const GRAPHICS_RENDERERS: [&str; 2] = ["gl", "vulkan"];
 
@@ -934,6 +956,7 @@ impl Default for GraphicsSettings {
             potion_particles: true,
             far_block_particles: true,
             weather_opacity: 100,
+            sound_levels: [100; SOUND_LEVELS.len()],
             zoom_key: true,
             details: DetailSettings::default(),
             fog: FogSettings::default(),
@@ -976,6 +999,7 @@ impl GraphicsSettings {
         v.push(("far_block_particles", if self.far_block_particles { "on" } else { "off" }.to_string()));
         v.push(("weather_opacity", self.weather_opacity.to_string()));
         v.push(("zoom_key", if self.zoom_key { "on" } else { "off" }.to_string()));
+        v.extend(SOUND_LEVELS.iter().zip(self.sound_levels).map(|((key, _), pct)| (*key, pct.to_string())));
         v.extend(self.details.entries());
         v.extend(self.fog.entries());
         v.extend(self.mip.entries());
@@ -1052,6 +1076,11 @@ impl GraphicsSettings {
             g.weather_opacity = p;
         }
         g.zoom_key = flag("zoom_key").unwrap_or(g.zoom_key);
+        for ((key, _), slot) in SOUND_LEVELS.iter().zip(g.sound_levels.iter_mut()) {
+            if let Some(p) = get(key).and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
+                *slot = p;
+            }
+        }
         if let Some(x) = get("fog_scale").and_then(|v| v.parse::<f32>().ok()).filter(|x| x.is_finite()) {
             g.details.fog_scale_percent = ((x * 100.0).round() as i64).clamp(i64::from(*FOG_SCALE_PERCENT_RANGE.start()), i64::from(*FOG_SCALE_PERCENT_RANGE.end())) as u32;
         }
@@ -1212,7 +1241,7 @@ impl Running {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1267,7 +1296,7 @@ mod tests {
 
     /// A throwaway project folder holding the few files the command lines look for: the jars, the version JSON and a
     /// stand-in `mc-client.exe` (the command is only built, never run). Lets the tests run without the game files.
-    pub(super) fn scratch_layout(tag: &str) -> Layout {
+    pub(crate) fn scratch_layout(tag: &str) -> Layout {
         let root = std::env::temp_dir().join(format!("mc-launcher-{tag}-{}", std::process::id()));
         let game = root.join("vendor-private").join("1.6.4");
         std::fs::create_dir_all(&game).unwrap();
@@ -1501,7 +1530,7 @@ mod tests {
         let text = g.file_text();
         assert!(text.contains("particle_amount_block_break=0\n") && text.contains("particle_amount_smoke=50\n"), "{text}");
         // (the particle keys are followed by the Details keys)
-        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nfog_scale=1\n"), "{text}");
+        assert!(text.contains("particle_amount_other=100\npotion_particles=on\nfar_block_particles=off\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\n"), "{text}");
         assert_eq!(PARTICLE_AMOUNTS.len(), 10);
     }
 
@@ -1523,7 +1552,7 @@ mod tests {
     fn the_graphics_file_lists_every_key() {
         let text = GraphicsSettings::default().file_text();
         assert!(text.starts_with("# written by the launcher before each start; edit the options in the launcher\nrenderer=gl\nparticle_culling=on\nclient_relight=off\nrod_fix=off\n"), "{text}");
-        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
+        assert!(text.ends_with("particle_amount_other=100\npotion_particles=on\nfar_block_particles=on\nweather_opacity=100\nzoom_key=on\nsound_master=100\nsound_music=100\nsound_jukebox=100\nsound_weather=100\nsound_blocks=100\nsound_hostile=100\nsound_friendly=100\nsound_players=100\nsound_ambient=100\nfog_scale=1\nsky=on\nstars=on\nsun_moon=on\nclouds=on\nanimated_textures=on\nname_tags=on\nbeacon_beam=on\nfps_overlay=off\nfog_mode=vanilla\nfog_start=0.8\nfog_curve=0.25:0,1:1\nmipmap_levels=0\nanisotropic=off\n"), "{text}");
         assert!(GraphicsSettings { particle_culling: false, ..GraphicsSettings::default() }.file_text().contains("particle_culling=off\nclient_relight=off\nrod_fix=off\n"));
         assert!(GraphicsSettings { client_relight: true, ..GraphicsSettings::default() }.file_text().contains("client_relight=on\n"));
     }
@@ -1681,7 +1710,7 @@ mod tests {
         let keys: Vec<&str> = GraphicsSettings { fps_limit: Some(60), ..GraphicsSettings::default() }.entries().iter().map(|(k, _)| *k).collect();
         // the base keys first, then the particle keys (VK-P)
         assert_eq!(&keys[..GRAPHICS_KEYS.len()], &GRAPHICS_KEYS[..]);
-        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
+        assert_eq!(keys.len(), GRAPHICS_KEYS.len() + PARTICLE_AMOUNTS.len() + 4 + SOUND_LEVELS.len() + DetailSettings::default().entries().len() + FogSettings::default().entries().len() + MipSettings::default().entries().len());
     }
 
     #[test]

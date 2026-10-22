@@ -1,0 +1,16 @@
+# written by the launcher (sample: every key, none at its default)
+ctrl_sprint=on
+instant_travel=off
+stats_per_world=off
+share_skin=off
+entity_distance=250
+perf_layer=off
+fill_order=fast
+occlusion_culling=off
+background_fps=20
+uncapped_fps=on
+simulation_distance=12
+server_view_distance=5
+flight_recorder=off
+flight_seconds=60
+flight_key=M
