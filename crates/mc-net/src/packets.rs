@@ -202,8 +202,8 @@ pub fn synced_deserialize(r: &mut In) -> Result<Option<Vec<Option<SyncedEntry>>>
     Ok(list)
 }
 
-fn synced_write_entry(w: &mut Out, e: &Option<SyncedEntry>) -> Result<(), NetError> {
-    let e = e.as_ref().ok_or(NetError::NullPointer)?;
+fn synced_write_entry(w: &mut Out, e: Option<&SyncedEntry>) -> Result<(), NetError> {
+    let e = e.ok_or(NetError::NullPointer)?;
     w.byte(((e.type_ << 5 | e.id & 31) & 0xFF) as i8);
     match (e.type_, &e.value) {
         (0, Some(SyncedValue::Byte(v))) => w.byte(*v),
@@ -230,7 +230,7 @@ fn synced_write_entry(w: &mut Out, e: &Option<SyncedEntry>) -> Result<(), NetErr
 pub fn synced_serialize_list(w: &mut Out, list: &Option<Vec<Option<SyncedEntry>>>) -> Result<(), NetError> {
     if let Some(l) = list {
         for e in l {
-            synced_write_entry(w, e)?;
+            synced_write_entry(w, e.as_ref())?;
         }
     }
     w.byte(127);
@@ -238,17 +238,61 @@ pub fn synced_serialize_list(w: &mut Out, list: &Option<Vec<Option<SyncedEntry>>
 }
 
 /// `SyncedData`: the entity's metadata, entries keyed by id in a `HashMap<Integer, Entry>` (its iteration order is
-/// the serialization order).
-#[derive(Clone, Debug, Default)]
+/// the serialization order). The entries live in `vals`, kept in that iteration order; `slot` maps an id to its
+/// position, and `order` (a key-only `JavaHashMap`) is the oracle for the order, consulted only when an id is added.
+#[derive(Clone, Debug)]
 pub struct SyncedData {
-    entries: JavaHashMap<SyncedEntry, i32>,
+    order: JavaHashMap<(), i32>,
+    slot: [u8; 32],
+    vals: Vec<SyncedEntry>,
     pub empty: bool,
     pub dirty: bool,
 }
 
+const NO_SLOT: u8 = 0xFF;
+
+impl Default for SyncedData {
+    fn default() -> Self {
+        Self { order: JavaHashMap::new(), slot: [NO_SLOT; 32], vals: Vec::new(), empty: false, dirty: false }
+    }
+}
+
 impl SyncedData {
     pub fn new() -> Self {
-        Self { entries: JavaHashMap::new(), empty: true, dirty: false }
+        Self { empty: true, ..Self::default() }
+    }
+    /// The position of a registered id.
+    #[inline]
+    fn pos(&self, id: i32) -> Option<usize> {
+        if (0..32).contains(&id) {
+            let s = self.slot[id as usize];
+            if s != NO_SLOT {
+                return Some(s as usize);
+            }
+        }
+        None
+    }
+    /// `entries.put(id, entry)`: replaces in place, or adds the id and re-sorts the entries into the map's order.
+    fn put(&mut self, id: i32, entry: SyncedEntry) {
+        if let Some(i) = self.pos(id) {
+            self.vals[i] = entry;
+            return;
+        }
+        assert!((0..32).contains(&id), "a synced id outside 0..31 is not ported");
+        self.order.insert(id, ());
+        self.slot[id as usize] = self.vals.len() as u8;
+        self.vals.push(entry);
+        let mut old: Vec<Option<SyncedEntry>> = std::mem::take(&mut self.vals).into_iter().map(Some).collect();
+        for (i, k) in self.order.key_list().into_iter().enumerate() {
+            let at = self.slot[k as usize] as usize;
+            self.vals.push(old[at].take().expect("one entry per id"));
+            self.slot[k as usize] = i as u8;
+        }
+    }
+    #[inline]
+    fn entry_mut(&mut self, id: i32) -> &mut SyncedEntry {
+        let i = self.pos(id).expect("a registered entry");
+        &mut self.vals[i]
     }
     /// `register(id, value)`: the type from the value's class; ids above 31 and duplicates are errors.
     pub fn register(&mut self, id: i32, value: SyncedValue) -> Result<(), NetError> {
@@ -261,22 +305,22 @@ impl SyncedData {
             SyncedValue::Item(_) => 5,
             SyncedValue::Vec3i(..) => 6,
         };
-        if id > 31 || self.entries.contains_key(&id) {
+        if id > 31 || self.pos(id).is_some() {
             return Err(NetError::Other("IllegalArgumentException"));
         }
-        self.entries.insert(id, SyncedEntry { type_: t, id, value: Some(value), dirty: true });
+        self.put(id, SyncedEntry { type_: t, id, value: Some(value), dirty: true });
         self.empty = false;
         Ok(())
     }
     /// `add(type, id)`: an entry without a value yet (`new Entry(id, type, null)`: the arguments are swapped, so `type` is
     /// the entry's id and `id` its type).
     pub fn add(&mut self, id: i32, type_: i32) {
-        self.entries.insert(id, SyncedEntry { type_, id, value: None, dirty: true });
+        self.put(id, SyncedEntry { type_, id, value: None, dirty: true });
         self.empty = false;
     }
     /// Whether `id` is registered.
     pub fn has(&self, id: i32) -> bool {
-        self.entries.contains_key(&id)
+        self.pos(id).is_some()
     }
     pub fn is_empty(&self) -> bool {
         self.empty
@@ -287,7 +331,8 @@ impl SyncedData {
     /// `update(id, value)`: stored (entry and data dirty) unless equal to the current value (`Object.equals`: floats by
     /// bits, items by identity - pass `item_changed` for an item value that is a different object).
     pub fn update(&mut self, id: i32, value: SyncedValue, item_changed: bool) {
-        let e = self.entries.get_mut(&id).expect("a registered entry");
+        let i = self.pos(id).expect("a registered entry");
+        let e = &mut self.vals[i];
         let same = match (&e.value, &value) {
             (Some(SyncedValue::Byte(a)), SyncedValue::Byte(b)) => a == b,
             (Some(SyncedValue::Short(a)), SyncedValue::Short(b)) => a == b,
@@ -306,24 +351,22 @@ impl SyncedData {
     /// The entry holds `value` without becoming dirty (Java's entry is the live object: an item stack that changes in
     /// place is what the next send shows).
     pub fn set_silent(&mut self, id: i32, value: SyncedValue) {
-        self.entries.get_mut(&id).expect("a registered entry").value = Some(value);
+        self.entry_mut(id).value = Some(value);
     }
     /// `markDirty(id)`.
     pub fn mark_dirty(&mut self, id: i32) {
-        self.entries.get_mut(&id).expect("a registered entry").dirty = true;
+        self.entry_mut(id).dirty = true;
         self.dirty = true;
     }
     /// The current value of an entry.
     pub fn value(&self, id: i32) -> Option<&SyncedValue> {
-        self.entries.get(&id).and_then(|e| e.value.as_ref())
+        self.pos(id).and_then(|i| self.vals[i].value.as_ref())
     }
     /// `collectDirty()`: the dirty entries in map order (if the data is dirty), clearing both flags.
     pub fn collect_dirty(&mut self) -> Option<Vec<Option<SyncedEntry>>> {
         let mut out: Option<Vec<Option<SyncedEntry>>> = None;
         if self.dirty {
-            let keys = self.entries.key_list();
-            for k in keys {
-                let e = self.entries.get_mut(&k).unwrap();
+            for e in &mut self.vals {
                 if e.dirty {
                     e.dirty = false;
                     out.get_or_insert_with(Vec::new).push(Some(e.clone()));
@@ -335,17 +378,16 @@ impl SyncedData {
     }
     /// `getAll()`: every entry in map order (None when empty).
     pub fn get_all(&self) -> Option<Vec<Option<SyncedEntry>>> {
-        let v: Vec<_> = self.entries.values().cloned().map(Some).collect();
-        if v.is_empty() {
+        if self.vals.is_empty() {
             None
         } else {
-            Some(v)
+            Some(self.vals.iter().cloned().map(Some).collect())
         }
     }
     /// `serialize(DataOutput)`: the entries in map order, then 127.
     pub fn serialize(&self, w: &mut Out) -> Result<(), NetError> {
-        for e in self.entries.values() {
-            synced_write_entry(w, &Some(e.clone()))?;
+        for e in &self.vals {
+            synced_write_entry(w, Some(e))?;
         }
         w.byte(127);
         Ok(())

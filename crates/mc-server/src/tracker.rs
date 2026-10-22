@@ -1508,13 +1508,18 @@ impl Net {
         let tick = self.ticks;
         // the entity's synced data follows its state (see `current`); a flag that changed and changed back since the last
         // look was an `update` each time: the entry is dirty
-        let flag_history = std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().fire_flag_history);
-        let sneak_changed = !std::mem::take(&mut world.entity_map.get_mut(&eid).expect("the tracked entity").base_mut().sneak_history).is_empty();
-        // a boat's or minecart's swing / damage entries (17 to 19) that were updated since the last look
-        let touched = match world.entity_map.get_mut(&eid) {
-            Some(Entity::Boat(m)) => std::mem::take(&mut m.synced_touched),
-            Some(Entity::Minecart(m)) => std::mem::take(&mut m.synced_touched),
-            _ => 0,
+        let (flag_history, sneak_changed, touched) = {
+            let e = world.entity_map.get_mut(&eid).expect("the tracked entity");
+            let b = e.base_mut();
+            let flag_history = std::mem::take(&mut b.fire_flag_history);
+            let sneak_changed = !std::mem::take(&mut b.sneak_history).is_empty();
+            // a boat's or minecart's swing / damage entries (17 to 19) that were updated since the last look
+            let touched = match e {
+                Entity::Boat(m) => std::mem::take(&mut m.synced_touched),
+                Entity::Minecart(m) => std::mem::take(&mut m.synced_touched),
+                _ => 0,
+            };
+            (flag_history, sneak_changed, touched)
         };
         // the buffer of `current` is the map's, taken out while this tick uses it (no early return below)
         let mut cur = std::mem::take(&mut self.entity_map.current_buf);
@@ -1607,9 +1612,10 @@ impl Net {
             }
         }
         self.entity_map.current_buf = cur;
-        let b = world.entity_map[&eid].base().clone();
-        let e_pitch = pitch_of(&world.entity_map[&eid]);
-        let head = head_yaw_of(&world.entity_map[&eid]);
+        let (b, e_pitch, head) = {
+            let e = &world.entity_map[&eid];
+            (e.base().clone(), pitch_of(e), head_yaw_of(e))
+        };
         let size = size_of(b.width);
         self.tracked_mut(nid).moved = false;
         let far = {
