@@ -45,6 +45,8 @@ M.CENTRES.update({
     "ender": (269.5, 4.5, 261.5),
     "beacon": (269.5, 4.5, 264.5),
     "dropper": (273.5, 4.5, 265.5),
+    "cartchest": (272.5, 4.35, 264.2),
+    "carthopper": (271.3, 4.35, 262.3),
 })
 
 STAND_ITEMS = [(4, 64), (5, 16), (265, 10), (280, 40), (276, 1), (260, 5), (35, 20), (35, 10, 14), (332, 16)]
@@ -158,6 +160,24 @@ def workbench_groups(drops):
     return g
 
 
+def trader_groups():
+    # menu: 0, 1 payments, 2 result, 3-29 main, 30-38 hotbar: cobble x64, sticks x40, coal x16, planks x16, sword, apples, white wool, snowballs, iron.
+    # The villager's offers: 8 cobblestone -> 1 emerald (7 uses), 2 sticks + 1 coal -> 1 diamond (7 uses); `page:N` selects (MC|TrSel).
+    return [
+        ("cobble", [C(30), C(0), C(2)]),
+        ("shifttrade", [C(2, 0, 1)]),
+        ("rules", [C(31), C(1), C(0), C(0), C(31), C(33), C(2), C(0), C(33)]),
+        ("offer2", ["page:1", "wait:6", C(31), C(0, 1), C(0, 1), C(31), C(32), C(1, 1), C(32), C(2), C(3)]),
+        ("numkeys", [C(0, 3, 2), C(1, 4, 2), C(2, 5, 2), C(0, 3, 2), C(1, 4, 2)]),
+        ("shiftin", [C(30, 0, 1), C(31, 0, 1), C(32, 0, 1), C(33, 0, 1), C(37, 0, 1), C(38, 0, 1)]),
+        ("shiftout", [C(0, 0, 1), C(1, 0, 1), C(2, 0, 1)]),
+        ("dragpay", [C(30), *drag([0, 1]), C(31), *drag([0, 1], right=True), C(30)]),
+        ("double", [C(30), C(30, 0, 6), C(30)]),
+        ("middle", [C(0, 2, 3), C(31, 2, 3)]),
+        ("drop", [C(0, 0, 4), C(30, 0, 4), C(31, 1, 4)]),
+    ]
+
+
 def player_groups():
     # menu: 0 result, 1-4 grid, 5-8 armour, 9-35 main, 36-44 hotbar: leather helmet, leather tunic, iron boots, pumpkin, diamond helmet, planks, sword, sticks, cobble
     return [
@@ -196,6 +216,7 @@ def scenarios(drops):
     gives_anvil = [(267, 1), (267, 1, 100), (265, 6), (276, 1), (340, 1), (260, 5), (4, 32), (280, 10), (35, 10)]
     gives_beacon = [(265, 5), (264, 2), (388, 2), (266, 3), (4, 32), (260, 5), (276, 1), (280, 10), (35, 10)]
     gives_bench = [(5, 64), (17, 8), (280, 40), (4, 64), (35, 20), (35, 10, 14), (267, 1, 100), (267, 1, 200), (264, 2)]
+    gives_trader = [(4, 64), (280, 40), (263, 16), (5, 16), (276, 1), (260, 5), (35, 20), (332, 16), (265, 10)]
     gives_player = [(298, 1), (299, 1), (309, 1), (86, 1), (310, 1), (5, 16), (276, 1), (280, 40), (4, 64)]
     return {
         "chest": (open_("chest"), STAND_ITEMS, [], plain_groups(27, drops), "Chest", not drops),
@@ -210,6 +231,9 @@ def scenarios(drops):
         "anvil": (open_("anvil"), gives_anvil, ["xp 40L {name}"], anvil_groups(), "Anvil", True),
         "beacon": (open_("beacon"), gives_beacon, [], beacon_groups(), "Beacon", True),
         "workbench": (open_("table"), gives_bench, [], workbench_groups(drops), "CraftingTable", not drops),
+        "cartchest": (open_("cartchest"), STAND_ITEMS, [], plain_groups(27, False), "Chest", True),
+        "carthopper": (open_("carthopper"), STAND_ITEMS, [], plain_groups(5, False), "Hopper", True),
+        "trader": (["goto:villager", "wait:10", "use", "untilopen", "wait:15"], gives_trader, [], trader_groups(), "Trade", False),
         "player": (["inv", "wait:5"], gives_player, [], player_groups(), None, True),
         "armor": (["inv", "wait:5"], [(307, 1), (299, 1), (310, 1), (306, 1), (309, 1), (301, 1), (86, 1), (260, 5), (1, 8)], [], armor_groups(), None, True),
     }

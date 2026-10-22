@@ -161,6 +161,7 @@ impl Screen for InventoryScreen {
 
     fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);
+        self.player.borrow_mut().menu_screen = true;
         // PlayerInventoryScreen.init: with status effects the panel moves right
         self.has_effects = shift_for_effects(&mut self.st, &self.player.borrow().effects);
     }

@@ -94,8 +94,8 @@ fn a_bucket_on_a_cow_is_milked_and_the_click_is_taken() {
 }
 
 #[test]
-fn milk_that_does_not_fit_is_dropped_into_the_clients_world() {
-    // CowEntity.interactMob: `if (!inventory.addItem(milk)) player.dropItem(milk)` - no isMultiplayer guard
+fn milk_that_does_not_fit_makes_no_item_in_the_clients_world() {
+    // CowEntity.interactMob: `if (!inventory.addItem(milk)) player.dropItem(milk)`; the client player's `spawnItem` is empty
     let mut w = world();
     let mut e = table();
     assert!(e.add_mob(7, 92, AT, 0, 0, 0, &None));
@@ -106,7 +106,7 @@ fn milk_that_does_not_fit_is_dropped_into_the_clients_world() {
     put(&mut b, BUCKET, 2, 0);
     assert!(e.predict_interact(&mut w, &mut b, 7));
     assert_eq!(held(&b), Some((BUCKET, 1, 0)));
-    assert_eq!(w.entities().filter(|x| matches!(x, Entity::Item(i) if i.stack.id == MILK_BUCKET)).count(), 1);
+    assert_eq!(w.entities().filter(|x| matches!(x, Entity::Item(i) if i.stack.id == MILK_BUCKET)).count(), 0);
 }
 
 #[test]

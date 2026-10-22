@@ -1409,8 +1409,6 @@ impl Game {
                 }
             }
         }
-        // (and the items the client's own world holds: its own drops, `PlayerEntity.dropItem` has no `isMultiplayer` guard)
-        world.client_tick_own_items();
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);
@@ -1762,33 +1760,7 @@ impl Game {
                 st.creative = creative;
                 st.increment_remote(id, value, ctx.time_ms());
             }
-            Event::Slot { window, slot, item } => {
-                let mut guard = self.player.borrow_mut();
-                let p = &mut *guard;
-                if window == -1 {
-                    // handleInventoryMenuSlotContent: menu -1 is the cursor
-                    p.inv.cursor = item;
-                } else if window == 0 && (36..45).contains(&slot) {
-                    // a bigger stack in the hotbar pops
-                    let old = p.menu_slot(slot as usize).map(|s| s.size);
-                    if item.as_ref().is_some_and(|n| old.is_none_or(|o| o < n.size)) {
-                        p.inv.pop[(slot - 36) as usize] = 5;
-                    }
-                    *p.menu_slot_mut(slot as usize) = item;
-                } else {
-                    // (`menuId == player.menu.networkId`: the open container's, else the player's own)
-                    match p.open.as_mut() {
-                        Some(o) if o.network_id == window && slot >= 0 => {
-                            if let Some(dst) = mc_core::menu::slot_of_mut(&mut p.inv, &mut o.menu, slot as usize) {
-                                *dst = item;
-                            }
-                        }
-                        Some(_) => {}
-                        None if window == 0 && (0..45).contains(&slot) => *p.menu_slot_mut(slot as usize) = item,
-                        None => {}
-                    }
-                }
-            }
+            Event::Slot { window, slot, item } => self.player.borrow_mut().slot_content(window, slot, item),
             Event::Items { window, items } => {
                 let mut guard = self.player.borrow_mut();
                 let p = &mut *guard;
@@ -1838,10 +1810,12 @@ impl Game {
             }
             Event::OpenWindow { id, kind, title, slots, custom_name, owner } => {
                 // `handleOpenInventoryMenu`: the screen of that kind over an inventory that is empty until the contents arrive
-                let chest = |n: usize| {
+                // (`openChestMenu(new SimpleInventory(name, custom, size))`: `ChestMenu` shows `size / 9` rows, whatever the size)
+                let chest = |size: usize| {
                     MenuKind::Chest(mc_core::world::chests::ChestInventory {
-                        parts: vec![(0, 0, 0); n],
-                        name: if n == 1 { "container.chest" } else { "container.chestDouble" },
+                        parts: vec![(0, 0, 0); size.div_ceil(27)],
+                        name: if size == 27 { "container.chest" } else { "container.chestDouble" },
+                        size,
                     })
                 };
                 // (a horse: the animal the packet names, `getEntity(ownerId)`; its type tells whether it has the armour slot)
@@ -1855,8 +1829,7 @@ impl Game {
                 let kind_of = match kind {
                     6 => Some(MenuKind::Trade(mc_core::menu::TradeCtx { villager: 0, offers: Vec::new(), offer_index: 0, current: None })),
                     11 => horse.as_ref().map(|(_, htype)| MenuKind::Horse(mc_core::menu::HorseCtx { horse: owner as u64, armor: *htype == 0, size: slots as usize, chest: slots > 2 })),
-                    0 if slots == 27 => Some(chest(1)),
-                    0 if slots == 54 => Some(chest(2)),
+                    0 => Some(chest(slots as usize)),
                     1 => Some(MenuKind::CraftingTable(0, 0, 0)),
                     2 => Some(MenuKind::Furnace(0, 0, 0)),
                     3 | 10 => Some(MenuKind::Dispenser(0, 0, 0)),
@@ -1871,6 +1844,8 @@ impl Game {
                     Some(k) => {
                         // (a trader's own name is the title only when the server says it has one)
                         let title = if kind == 6 && !custom_name { String::new() } else { title };
+                        // (`openScreen` runs the `removed()` of the screen this one replaces)
+                        self.player.borrow_mut().replaced_by_window();
                         let mut o = crate::player::OpenContainer::new(k, &title);
                         o.network_id = id;
                         o.menu.client = true;

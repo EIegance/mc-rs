@@ -1323,6 +1323,8 @@ impl App {
         }
         let screen = Box::new(container_screens::ContainerScreen::new(g.player.clone()));
         self.set_grab(false);
+        // `Minecraft.openScreen` replaces the screen that is open (its `removed()` runs first)
+        self.clear_stack();
         self.handle(Action::Open(screen), event_loop);
     }
 

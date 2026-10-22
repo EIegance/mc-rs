@@ -12,6 +12,8 @@ use crate::entity::Entity;
 pub struct ChestInventory {
     pub parts: Vec<(i32, i32, i32)>,
     pub name: &'static str,
+    /// `getSize()`: 27 per chest; a client is told any size by a server (`ChestMenu` shows `size / 9` rows).
+    pub size: usize,
 }
 
 fn is_chest(id: i32) -> bool {
@@ -264,7 +266,8 @@ impl World {
         // (a chest with chests on several sides is nested `DoubleInventory`s: the slots are the chests' in `chest_halves`' order,
         // the name is the first custom one of them, else "container.chestDouble")
         let name = if parts.len() >= 2 { "container.chestDouble" } else { "container.chest" };
-        Some(ChestInventory { parts, name })
+        let size = 27 * parts.len();
+        Some(ChestInventory { parts, name, size })
     }
 
     /// The chests' contents as one list (27 slots each, in menu order).

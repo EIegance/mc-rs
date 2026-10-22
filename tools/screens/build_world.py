@@ -1349,6 +1349,10 @@ def world_mp_containers():
     offers = comp(Recipes=lst(COMPOUND, [comp(buy=stack(4, 8), sell=stack(388, 1), uses=i(0), maxUses=i(7)),
                                          comp(buy=stack(280, 2), buyB=stack(263, 1), sell=stack(264, 1), uses=i(0), maxUses=i(7))]))
     w.entity("Villager", 270.5, 4.0, 256.5, Profession=i(0), Riches=i(0), Offers=offers, **mob)
+    # the carts (Pos is the centre: 0.35 above the floor) stand on the ground within reach of the standing spot, no rails (a still cart; the harness looks at their centres).
+    # The hopper cart is on a huge TransferCooldown: it must not suck up the items the harness gives next to it
+    w.entity("MinecartChest", 272.5, 4.4, 264.2, Items=lst(COMPOUND, []))
+    w.entity("MinecartHopper", 271.3, 4.4, 262.3, Items=lst(COMPOUND, []), TransferCooldown=i(2000000000))
     return w
 
 
