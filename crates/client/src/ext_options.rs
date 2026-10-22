@@ -1,0 +1,670 @@
+//! The extension options that are not graphics (slice EXT-UI; **not vanilla**, Rust-only): the launcher's Extensions page, in the game.
+//! Options > Extensions... (`ext_screens.rs`) edits them. The values live in one place, here, and are read by the modules they belong to
+//! (`ctrl_sprint`, `instant_travel`, `entity_cull`, `occlusion`, `flight`, `bg_fps`, `integrated_start`, the stats store, the skin upload ...).
+//!
+//! Where a value comes from at start, highest first: the command line flag, the environment variable (the launcher always sets both from
+//! its own settings, so a game it starts begins with the launcher's values), the file `rust-extensions.txt` in the game folder (the game's
+//! own edits; a game started by hand), the default. An edit in the game is written to the file at once, under the header [`GAME_MARKER`]: the
+//! launcher takes such a file over (`launcher::ext_file`), so the next launch starts with it. Graphics options have their own file
+//! (`gfx_options.rs`) and stay on the Rust Graphics screens.
+//!
+//! What a change does: most apply at once (`apply_live`); the stats scope, the chunk fill order, the single-player server's distances and
+//! the skin upload are read when the next world or server is opened; the performance layer needs a new start.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, occlusion, uncapped};
+
+/// The file in the game folder.
+pub const FILE_NAME: &str = "rust-extensions.txt";
+
+/// The first line of a file the game wrote. The launcher takes the values of such a file over and writes its own header back; it is the
+/// same text as `gfx_options::GAME_MARKER` and `launcher::game::GAME_MARKER`.
+pub const GAME_MARKER: &str = "# written by the game";
+
+/// The entity render distance in per cent of vanilla's (`--entity-distance` is a factor).
+pub const ENTITY_DISTANCE_RANGE: (u32, u32) = (100, 400);
+/// The background frame cap in frames per second (0 is off).
+pub const BACKGROUND_FPS_MAX: u32 = 60;
+/// The single-player server's simulation distance in chunks, and vanilla's.
+pub const SIMULATION_DISTANCE_RANGE: (u32, u32) = (1, 15);
+pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
+/// The single-player server's view distance in chunks, and vanilla's.
+pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
+pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
+/// The seconds the flight recorder keeps.
+pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
+/// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`): not offered as the capture key.
+pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
+
+/// The keys of the file, in the order it lists them (the launcher's order).
+pub const KEYS: [&str; 15] = [
+    "ctrl_sprint",
+    "instant_travel",
+    "stats_per_world",
+    "share_skin",
+    "entity_distance",
+    "perf_layer",
+    "fill_order",
+    "occlusion_culling",
+    "background_fps",
+    "uncapped_fps",
+    "simulation_distance",
+    "server_view_distance",
+    "flight_recorder",
+    "flight_seconds",
+    "flight_key",
+];
+
+/// The options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtOptions {
+    /// Holding Left Ctrl while moving forward sprints (`--ctrl-sprint`, `MC_CTRL_SPRINT`).
+    pub ctrl_sprint: bool,
+    /// No "Downloading terrain" screen on a dimension change (`--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` turn it off).
+    pub instant_travel: bool,
+    /// Each world and server has its own achievements and statistics (`--stats-per-world`, `MC_STATS_PER_WORLD`).
+    pub stats_per_world: bool,
+    /// The skin goes to the server for the other Rust players (`--no-share-skin` turns it off).
+    pub share_skin: bool,
+    /// Every entity render distance in per cent of vanilla's, 100 to 400 (`--entity-distance`, `MC_ENTITY_DISTANCE`).
+    pub entity_distance: u32,
+    /// The performance layer (`MC_PERF_LAYER=0` turns it off). Read once by the core: a change waits for the next start.
+    pub perf_layer: bool,
+    /// The chunk fill order of the performance layer: true is "fastest" (`MC_FILL_ORDER=fast`).
+    pub fast_fill: bool,
+    /// Entities and block entities wholly behind terrain are not drawn (`--occlusion-culling`, `MC_OCCLUSION_CULLING`).
+    pub occlusion_culling: bool,
+    /// The frame cap while the window is unfocused, 1 to 60; 0 is off (`--bg-fps`, `MC_BG_FPS`).
+    pub background_fps: u32,
+    /// No vsync and no frame limit (`--uncapped-fps`, `MC_UNCAPPED_FPS=1`).
+    pub uncapped_fps: bool,
+    /// The single-player server's chunk radius of random ticks, 1 to 15 (`MC_SIMULATION_DISTANCE`).
+    pub simulation_distance: u32,
+    /// The single-player server's view distance, 3 to 15 (`MC_INTEGRATED_VIEW`).
+    pub server_view_distance: u32,
+    /// The flight recorder (`MC_FLIGHT_RECORDER`), the seconds it keeps (`MC_FLIGHT_SECONDS`) and the letter of F3 + letter (`MC_FLIGHT_KEY`).
+    pub flight_recorder: bool,
+    pub flight_seconds: u32,
+    pub flight_key: char,
+}
+
+impl Default for ExtOptions {
+    /// The values of a client started with no flags, no variables and no file.
+    fn default() -> Self {
+        Self {
+            ctrl_sprint: false,
+            instant_travel: true,
+            stats_per_world: false,
+            share_skin: true,
+            entity_distance: 100,
+            perf_layer: true,
+            fast_fill: false,
+            occlusion_culling: cfg!(feature = "perf-layer"),
+            background_fps: 0,
+            uncapped_fps: false,
+            simulation_distance: VANILLA_SIMULATION_DISTANCE,
+            server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            flight_recorder: true,
+            flight_seconds: 30,
+            flight_key: 'R',
+        }
+    }
+}
+
+fn on_off(on: bool) -> String {
+    if on { "on" } else { "off" }.to_string()
+}
+
+fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" | "yes" => Some(true),
+        "off" | "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_number(text: &str, (lo, hi): (u32, u32)) -> Option<u32> {
+    text.trim().trim_end_matches('%').trim().parse::<u32>().ok().map(|n| n.clamp(lo, hi))
+}
+
+impl ExtOptions {
+    /// The value of a key in the file's words.
+    pub fn get(&self, key: &str) -> Option<String> {
+        Some(match key {
+            "ctrl_sprint" => on_off(self.ctrl_sprint),
+            "instant_travel" => on_off(self.instant_travel),
+            "stats_per_world" => on_off(self.stats_per_world),
+            "share_skin" => on_off(self.share_skin),
+            "entity_distance" => self.entity_distance.to_string(),
+            "perf_layer" => on_off(self.perf_layer),
+            "fill_order" => if self.fast_fill { "fast" } else { "vanilla" }.to_string(),
+            "occlusion_culling" => on_off(self.occlusion_culling),
+            "background_fps" => self.background_fps.to_string(),
+            "uncapped_fps" => on_off(self.uncapped_fps),
+            "simulation_distance" => self.simulation_distance.to_string(),
+            "server_view_distance" => self.server_view_distance.to_string(),
+            "flight_recorder" => on_off(self.flight_recorder),
+            "flight_seconds" => self.flight_seconds.to_string(),
+            "flight_key" => self.flight_key.to_string(),
+            _ => return None,
+        })
+    }
+
+    /// Sets a key from the file's words. A number out of range is limited. False (nothing changed) for a key or a value that is not known.
+    pub fn set(&mut self, key: &str, value: &str) -> bool {
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "ctrl_sprint" => parse_bool(value).map(|v| self.ctrl_sprint = v).is_some(),
+            "instant_travel" => parse_bool(value).map(|v| self.instant_travel = v).is_some(),
+            "stats_per_world" => parse_bool(value).map(|v| self.stats_per_world = v).is_some(),
+            "share_skin" => parse_bool(value).map(|v| self.share_skin = v).is_some(),
+            "entity_distance" => parse_number(value, ENTITY_DISTANCE_RANGE).map(|v| self.entity_distance = v).is_some(),
+            "perf_layer" => parse_bool(value).map(|v| self.perf_layer = v).is_some(),
+            "fill_order" => match value.to_ascii_lowercase().as_str() {
+                "fast" => {
+                    self.fast_fill = true;
+                    true
+                }
+                "vanilla" => {
+                    self.fast_fill = false;
+                    true
+                }
+                _ => false,
+            },
+            "occlusion_culling" => parse_bool(value).map(|v| self.occlusion_culling = v).is_some(),
+            "background_fps" => parse_number(value, (0, BACKGROUND_FPS_MAX)).map(|v| self.background_fps = v).is_some(),
+            "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
+            "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
+            "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
+            "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
+            "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
+            "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
+                Some(c) if value.chars().count() == 1 && flight::letter_code(c).is_some() => {
+                    self.flight_key = c;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The text of the file: the game's header, then the keys in [`KEYS`] order.
+    pub fn file_text(&self) -> String {
+        let mut out = format!("{GAME_MARKER} (Options > Extensions...); the launcher takes these values over the next time it starts the game\n");
+        for k in KEYS {
+            out.push_str(&format!("{k}={}\n", self.get(k).unwrap_or_default()));
+        }
+        out
+    }
+
+    /// The keys whose change only a restart applies, that differ between `self` (the start) and `now`.
+    pub fn restart_keys(&self, now: &ExtOptions) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.perf_layer != now.perf_layer {
+            v.push("perf_layer");
+        }
+        v
+    }
+}
+
+/// The key=value lines of a file's text (keys in lower case; comment lines and lines without `=` are skipped).
+pub fn parse_file(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect()
+}
+
+/// The options a start gets: the defaults, then the file, then the environment and the command line (see the module docs). Each module's own
+/// parser reads its flag and variable, so a start reads them exactly as it did before the file existed.
+pub fn resolve(args: &[String], env: &dyn Fn(&str) -> Option<String>, file: &HashMap<String, String>) -> ExtOptions {
+    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let mut o = ExtOptions::default();
+    for (k, v) in file {
+        o.set(k, v);
+    }
+    if flag("--ctrl-sprint") {
+        o.ctrl_sprint = true;
+    } else if let Some(e) = env("MC_CTRL_SPRINT") {
+        o.ctrl_sprint = ctrl_sprint::parse(false, Some(&e));
+    }
+    if flag("--vanilla-dimension-screen") {
+        o.instant_travel = false;
+    } else if let Some(e) = env("MC_INSTANT_TRAVEL") {
+        o.instant_travel = instant_travel::parse(false, Some(&e));
+    }
+    match arg("--stats-per-world").as_deref() {
+        Some("on") => o.stats_per_world = true,
+        Some(_) => o.stats_per_world = false,
+        None => {
+            if let Some(e) = env("MC_STATS_PER_WORLD") {
+                o.stats_per_world = e == "1";
+            }
+        }
+    }
+    if flag("--no-share-skin") {
+        o.share_skin = false;
+    }
+    let distance = arg("--entity-distance");
+    let distance_env = env("MC_ENTITY_DISTANCE");
+    if distance.is_some() || distance_env.is_some() {
+        let factor = entity_cull::parse(distance.as_deref(), distance_env.as_deref());
+        o.entity_distance = ((factor * 100.0).round() as u32).clamp(ENTITY_DISTANCE_RANGE.0, ENTITY_DISTANCE_RANGE.1);
+    }
+    if let Some(e) = env("MC_PERF_LAYER") {
+        o.perf_layer = e != "0";
+    }
+    if let Some(e) = env("MC_FILL_ORDER") {
+        o.fast_fill = e == "fast";
+    }
+    let occlusion_arg = arg("--occlusion-culling");
+    let occlusion_env = env("MC_OCCLUSION_CULLING");
+    if occlusion_arg.is_some() || occlusion_env.is_some() {
+        o.occlusion_culling = occlusion::parse(occlusion_arg.as_deref(), occlusion_env.as_deref());
+    }
+    let bg_arg = arg("--bg-fps");
+    let bg_env = env("MC_BG_FPS");
+    if bg_arg.is_some() || bg_env.is_some() {
+        o.background_fps = bg_fps::parse_cap(bg_arg.as_deref()).or_else(|| if bg_arg.is_some() { None } else { bg_fps::parse_cap(bg_env.as_deref()) }).unwrap_or(0);
+    }
+    if flag("--uncapped-fps") {
+        o.uncapped_fps = true;
+    } else if let Some(e) = env("MC_UNCAPPED_FPS") {
+        o.uncapped_fps = uncapped::parse(false, Some(&e));
+    }
+    if let Some(n) = env("MC_SIMULATION_DISTANCE").and_then(|v| v.trim().parse::<i64>().ok()) {
+        o.simulation_distance = n.clamp(SIMULATION_DISTANCE_RANGE.0 as i64, SIMULATION_DISTANCE_RANGE.1 as i64) as u32;
+    }
+    if let Some(n) = env("MC_INTEGRATED_VIEW").and_then(|v| v.trim().parse::<i64>().ok()) {
+        o.server_view_distance = n.clamp(SERVER_VIEW_DISTANCE_RANGE.0 as i64, SERVER_VIEW_DISTANCE_RANGE.1 as i64) as u32;
+    }
+    // (the flight recorder reads three variables, each one on its own: a start that sets one keeps the file's other values)
+    if let Some(e) = env("MC_FLIGHT_RECORDER") {
+        o.flight_recorder = !matches!(e.as_str(), "0" | "off" | "false");
+    }
+    if let Some(n) = env("MC_FLIGHT_SECONDS").and_then(|s| s.trim().parse::<u32>().ok()) {
+        o.flight_seconds = n.clamp(FLIGHT_SECONDS_RANGE.0, FLIGHT_SECONDS_RANGE.1);
+    }
+    if let Some(c) = env("MC_FLIGHT_KEY").and_then(|s| s.trim().chars().next()) {
+        if flight::letter_code(c).is_some() {
+            o.flight_key = c.to_ascii_uppercase();
+        }
+    }
+    o
+}
+
+// ---- the store ---------------------------------------------------------------------------------------------------------------------
+
+/// The options of a run: what it started with (for what waits for a restart), what they are now, and the file the edits go to.
+pub struct Store {
+    start: ExtOptions,
+    cur: ExtOptions,
+    path: Option<PathBuf>,
+}
+
+impl Store {
+    pub fn new(start: ExtOptions, path: Option<PathBuf>) -> Self {
+        Self { start, cur: start, path }
+    }
+
+    pub fn current(&self) -> ExtOptions {
+        self.cur
+    }
+
+    /// Sets a key; true when the options changed.
+    pub fn edit(&mut self, key: &str, value: &str) -> bool {
+        let old = self.cur;
+        self.cur.set(key, value) && self.cur != old
+    }
+
+    /// The keys changed in this run that only a restart applies.
+    pub fn pending_restart(&self) -> Vec<&'static str> {
+        self.start.restart_keys(&self.cur)
+    }
+
+    /// Writes the file (a temporary file, then a rename, so the launcher never reads half a file). Nothing without a path.
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let tmp = path.with_extension("txt.tmp");
+        std::fs::write(&tmp, self.cur.file_text())?;
+        std::fs::rename(&tmp, path)
+    }
+}
+
+static STATE: Mutex<Option<Store>> = Mutex::new(None);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn env_lookup(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    // (a run that never called `init`, a test: the environment only, nothing written)
+    let store = g.get_or_insert_with(|| Store::new(resolve(&[], &env_lookup, &HashMap::new()), None));
+    f(store)
+}
+
+/// Reads the file in `game_dir` and resolves the options of this start with the command line and the environment. Once, at start.
+pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
+    let path = game_dir.join(FILE_NAME);
+    let file = std::fs::read_to_string(&path).map(|t| parse_file(&t)).unwrap_or_default();
+    let start = resolve(args, &env_lookup, &file);
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Store::new(start, Some(path)));
+    start
+}
+
+/// The options now.
+pub fn current() -> ExtOptions {
+    with_store(|s| s.current())
+}
+
+/// How many edits have changed the options (a consumer that keeps a copy looks again when it moved).
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
+/// The keys changed in this run that only a restart applies.
+pub fn pending_restart() -> Vec<&'static str> {
+    with_store(|s| s.pending_restart())
+}
+
+/// Sets a key as the Extensions screens do: the change applies where it can at once (`apply_live`) and is written to the file.
+pub fn edit(key: &str, value: &str) {
+    let (old, new) = with_store(|s| {
+        let old = s.current();
+        if s.edit(key, value) {
+            if let Err(e) = s.save() {
+                eprintln!("[client] extension options: cannot write {FILE_NAME}: {e}");
+            }
+        }
+        (old, s.current())
+    });
+    if old != new {
+        EPOCH.fetch_add(1, Ordering::Relaxed);
+        eprintln!("[client] extension option {key} = {}", new.get(key).unwrap_or_default());
+        apply_live(Some(&old), &new);
+    }
+}
+
+/// Puts the options into the modules that hold them: all of them at start (`old` none), the ones that changed later. What the game reads
+/// when the next world opens (`current()`) and what the frame loop looks at (`epoch()`) is not here.
+pub fn apply_live(old: Option<&ExtOptions>, new: &ExtOptions) {
+    for change in live_changes(old, new) {
+        match change {
+            Live::CtrlSprint(on) => ctrl_sprint::set(on),
+            Live::InstantTravel(on) => instant_travel::set(on),
+            Live::EntityDistance(percent) => entity_cull::set_factor(f64::from(percent) / 100.0),
+            Live::Occlusion(on) => occlusion::set_enabled(on),
+            Live::Flight { on, seconds, key } => flight::configure(on, seconds, key),
+        }
+    }
+}
+
+/// A value put into the module that holds it (the flight recorder is started by `flight::init_with` at start, so it is not in the first list).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Live {
+    CtrlSprint(bool),
+    InstantTravel(bool),
+    EntityDistance(u32),
+    Occlusion(bool),
+    Flight { on: bool, seconds: u32, key: char },
+}
+
+/// What `apply_live` sets: everything but the flight recorder at start (`old` none), what differs later.
+pub fn live_changes(old: Option<&ExtOptions>, new: &ExtOptions) -> Vec<Live> {
+    let mut v = Vec::new();
+    if old.is_none_or(|o| o.ctrl_sprint != new.ctrl_sprint) {
+        v.push(Live::CtrlSprint(new.ctrl_sprint));
+    }
+    if old.is_none_or(|o| o.instant_travel != new.instant_travel) {
+        v.push(Live::InstantTravel(new.instant_travel));
+    }
+    if old.is_none_or(|o| o.entity_distance != new.entity_distance) {
+        v.push(Live::EntityDistance(new.entity_distance));
+    }
+    if old.is_none_or(|o| o.occlusion_culling != new.occlusion_culling) {
+        v.push(Live::Occlusion(new.occlusion_culling));
+    }
+    if old.is_some_and(|o| (o.flight_recorder, o.flight_seconds, o.flight_key) != (new.flight_recorder, new.flight_seconds, new.flight_key)) {
+        v.push(Live::Flight { on: new.flight_recorder, seconds: new.flight_seconds, key: new.flight_key });
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("../testdata/rust-extensions-sample.txt");
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    fn sample() -> ExtOptions {
+        ExtOptions {
+            ctrl_sprint: true,
+            instant_travel: false,
+            stats_per_world: false,
+            share_skin: false,
+            entity_distance: 250,
+            perf_layer: false,
+            fast_fill: true,
+            occlusion_culling: false,
+            background_fps: 20,
+            uncapped_fps: true,
+            simulation_distance: 12,
+            server_view_distance: 5,
+            flight_recorder: false,
+            flight_seconds: 60,
+            flight_key: 'M',
+        }
+    }
+
+    fn body(text: &str) -> Vec<&str> {
+        text.lines().skip(1).collect()
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mc-ext-options-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_game_writes_the_sample_file_line_for_line_and_reads_it_back() {
+        let text = sample().file_text();
+        assert!(text.starts_with(GAME_MARKER));
+        assert_eq!(body(&text), body(SAMPLE), "the launcher's tests pin the same lines");
+        assert_eq!(resolve(&[], &no_env, &parse_file(SAMPLE)), sample());
+        assert_eq!(resolve(&[], &no_env, &parse_file(&text)), sample());
+    }
+
+    #[test]
+    fn every_key_has_a_value_and_sets_back_to_it() {
+        let o = sample();
+        for k in KEYS {
+            let v = o.get(k).unwrap_or_else(|| panic!("{k}"));
+            let mut d = ExtOptions::default();
+            assert!(d.set(k, &v), "{k}={v}");
+        }
+        assert_eq!(o.get("nope"), None);
+        let mut d = ExtOptions::default();
+        for k in KEYS {
+            d.set(k, &o.get(k).unwrap());
+        }
+        assert_eq!(d, o);
+    }
+
+    #[test]
+    fn a_value_out_of_range_is_limited_and_an_unknown_one_changes_nothing() {
+        let mut o = ExtOptions::default();
+        for (k, v, want) in [
+            ("entity_distance", "900", "400"),
+            ("entity_distance", "50", "100"),
+            ("entity_distance", "150 %", "150"),
+            ("simulation_distance", "0", "1"),
+            ("simulation_distance", "40", "15"),
+            ("server_view_distance", "1", "3"),
+            ("background_fps", "500", "60"),
+            ("flight_seconds", "1", "5"),
+            ("flight_seconds", "999", "120"),
+            ("flight_key", "m", "M"),
+        ] {
+            assert!(o.set(k, v), "{k}={v}");
+            assert_eq!(o.get(k).as_deref(), Some(want), "{k}={v}");
+        }
+        let before = o;
+        for (k, v) in [("ctrl_sprint", "maybe"), ("entity_distance", "lots"), ("fill_order", "sideways"), ("flight_key", "7"), ("flight_key", "RR"), ("flight_key", ""), ("future_key", "1")] {
+            assert!(!o.set(k, v), "{k}={v}");
+        }
+        assert_eq!(o, before);
+        assert!(o.set(" Ctrl_Sprint ", " YES "));
+        assert!(o.ctrl_sprint);
+    }
+
+    #[test]
+    fn a_start_with_nothing_gets_the_defaults_a_client_always_had() {
+        let o = resolve(&[], &no_env, &HashMap::new());
+        assert_eq!(o, ExtOptions::default());
+        assert!(!o.ctrl_sprint && o.instant_travel && !o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
+        assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (100, 0, 7, 10));
+        assert_eq!((o.flight_recorder, o.flight_seconds, o.flight_key), (true, 30, 'R'));
+    }
+
+    #[test]
+    fn the_command_line_beats_the_environment_beats_the_file() {
+        let file = parse_file(SAMPLE);
+        let strs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // the environment over the file, a key the environment does not set keeps the file's
+        let env = |n: &str| match n {
+            "MC_CTRL_SPRINT" => Some("0".to_string()),
+            "MC_INSTANT_TRAVEL" => Some("1".to_string()),
+            "MC_ENTITY_DISTANCE" => Some("1.5".to_string()),
+            "MC_PERF_LAYER" => Some("1".to_string()),
+            "MC_FILL_ORDER" => Some("vanilla".to_string()),
+            "MC_BG_FPS" => Some("0".to_string()),
+            "MC_SIMULATION_DISTANCE" => Some("99".to_string()),
+            "MC_INTEGRATED_VIEW" => Some("12".to_string()),
+            "MC_FLIGHT_RECORDER" => Some("1".to_string()),
+            "MC_FLIGHT_KEY" => Some("k".to_string()),
+            _ => None,
+        };
+        let o = resolve(&[], &env, &file);
+        assert!(!o.ctrl_sprint && o.instant_travel && o.perf_layer && !o.fast_fill);
+        assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (150, 0, 15, 12));
+        assert_eq!((o.flight_recorder, o.flight_seconds, o.flight_key), (true, 60, 'K'));
+        assert!(!o.share_skin && !o.stats_per_world && o.uncapped_fps && !o.occlusion_culling, "from the file");
+        // a flag over an environment that says the other
+        let o = resolve(&strs(&["--ctrl-sprint", "--vanilla-dimension-screen", "--no-share-skin", "--uncapped-fps", "--bg-fps", "30", "--entity-distance", "2", "--occlusion-culling", "on", "--stats-per-world", "on"]), &env, &parse_file("share_skin=on"));
+        assert!(o.ctrl_sprint && !o.instant_travel && !o.share_skin && o.uncapped_fps && o.stats_per_world && o.occlusion_culling);
+        assert_eq!((o.background_fps, o.entity_distance), (30, 200));
+        // the launcher sets the flag --stats-per-world off and the variable 0: off wins over a file that says on
+        assert!(!resolve(&strs(&["--stats-per-world", "off"]), &no_env, &parse_file("stats_per_world=on")).stats_per_world);
+    }
+
+    #[test]
+    fn the_launchers_flags_and_variables_give_its_settings() {
+        // what `launcher::game::client_command` passes for the sample settings (the values it always sets)
+        let args: Vec<String> = ["--ctrl-sprint", "--vanilla-dimension-screen", "--no-share-skin", "--entity-distance", "2.5", "--occlusion-culling", "off", "--stats-per-world", "off"].iter().map(|s| s.to_string()).collect();
+        let env = |n: &str| {
+            Some(match n {
+                "MC_BG_FPS" => "20",
+                "MC_UNCAPPED_FPS" => "1",
+                "MC_CTRL_SPRINT" => "1",
+                "MC_INSTANT_TRAVEL" => "0",
+                "MC_ENTITY_DISTANCE" => "2.5",
+                "MC_OCCLUSION_CULLING" => "0",
+                "MC_FLIGHT_RECORDER" => "0",
+                "MC_FLIGHT_SECONDS" => "60",
+                "MC_FLIGHT_KEY" => "M",
+                "MC_STATS_PER_WORLD" => "0",
+                "MC_SIMULATION_DISTANCE" => "12",
+                "MC_INTEGRATED_VIEW" => "5",
+                "MC_FILL_ORDER" => "fast",
+                "MC_PERF_LAYER" => "0",
+                _ => return None,
+            }
+            .to_string())
+        };
+        // (an old file with other values is not looked at: the launcher's say wins)
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on")), sample());
+    }
+
+    #[test]
+    fn a_perf_layer_switched_in_the_game_waits_for_a_restart_and_nothing_else_does() {
+        let mut s = Store::new(ExtOptions::default(), None);
+        assert!(s.pending_restart().is_empty());
+        assert!(s.edit("ctrl_sprint", "on") && s.edit("flight_seconds", "90") && s.edit("simulation_distance", "9"));
+        assert!(s.pending_restart().is_empty());
+        assert!(s.edit("perf_layer", "off"));
+        assert_eq!(s.pending_restart(), ["perf_layer"]);
+        assert!(s.edit("perf_layer", "on"));
+        assert!(s.pending_restart().is_empty(), "back to what the run started with");
+        assert!(!s.edit("perf_layer", "on"), "no change");
+        assert!(!s.edit("perf_layer", "later"), "not a value");
+    }
+
+    #[test]
+    fn an_edit_is_written_atomically_and_the_next_start_reads_it() {
+        let dir = temp("save");
+        let path = dir.join(FILE_NAME);
+        let mut s = Store::new(ExtOptions::default(), Some(path.clone()));
+        assert!(s.edit("entity_distance", "300"));
+        assert!(s.edit("flight_key", "m"));
+        s.save().unwrap();
+        assert!(!dir.join("rust-extensions.txt.tmp").exists(), "the temporary file is renamed away");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(GAME_MARKER), "{text}");
+        let again = resolve(&[], &no_env, &parse_file(&text));
+        assert_eq!((again.entity_distance, again.flight_key), (300, 'M'));
+        assert_eq!(again, s.current());
+        // no file path, nothing written
+        assert!(Store::new(ExtOptions::default(), None).save().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_modules_get_the_values_that_changed() {
+        // (the modules' switches are process-wide, so this looks at the list, not at them)
+        let o = ExtOptions::default();
+        // at start all but the flight recorder, which `flight::init_with` starts
+        assert_eq!(
+            live_changes(None, &o),
+            [Live::CtrlSprint(false), Live::InstantTravel(true), Live::EntityDistance(100), Live::Occlusion(o.occlusion_culling)]
+        );
+        assert!(live_changes(Some(&o), &o).is_empty());
+        let mut n = o;
+        n.ctrl_sprint = true;
+        n.entity_distance = 175;
+        assert_eq!(live_changes(Some(&o), &n), [Live::CtrlSprint(true), Live::EntityDistance(175)]);
+        // the options that are read later change nothing now
+        let mut later = o;
+        later.stats_per_world = true;
+        later.share_skin = false;
+        later.fast_fill = true;
+        later.simulation_distance = 3;
+        later.server_view_distance = 4;
+        later.perf_layer = false;
+        later.background_fps = 15;
+        later.uncapped_fps = true;
+        assert!(live_changes(Some(&o), &later).is_empty());
+        // any of the flight recorder's three values restarts it with all three
+        let mut f = o;
+        f.flight_seconds = 90;
+        assert_eq!(live_changes(Some(&o), &f), [Live::Flight { on: true, seconds: 90, key: 'R' }]);
+        f.flight_recorder = false;
+        f.flight_key = 'K';
+        assert_eq!(live_changes(Some(&o), &f), [Live::Flight { on: false, seconds: 90, key: 'K' }]);
+    }
+}

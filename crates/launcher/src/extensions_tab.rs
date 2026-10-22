@@ -8,6 +8,7 @@ use crate::theme::{self, note, Palette};
 
 pub fn show(ui: &mut Ui, p: Palette, settings: &mut Settings, rust_game_dir: Option<&std::path::Path>) {
     ui.label("Options the original 1.6.4 does not have. They apply to the Rust port only and take effect at its next start.");
+    note(ui, "The game edits these too (Options > Extensions... in the game); its changes appear here.", false);
     if settings.build != Build::Rust {
         ui.colored_label(theme::warn(ui), format!("Selected build: {}. The Java builds ignore these options.", settings.build.label()));
     }

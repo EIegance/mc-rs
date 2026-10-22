@@ -30,6 +30,8 @@ pub struct BgFps {
     cap: Option<u32>,
     /// When the last hidden wake-up happened (the hidden loop wakes at the tick rate).
     last_hidden: Option<Instant>,
+    /// A screenshot or scene run: always renders every frame, whatever the options say.
+    pinned: bool,
 }
 
 /// Parses `MC_BG_FPS` / `--bg-fps`: 0, empty or garbage turn it off; other values are clamped to 1..=60.
@@ -42,11 +44,24 @@ impl BgFps {
     /// From the command line (`--bg-fps`, first) or the environment (`MC_BG_FPS`). `oracle`: a screenshot or scene
     /// run, which always renders every frame.
     pub fn new(arg: Option<&str>, env: Option<&str>, oracle: bool) -> Self {
-        let cap = if oracle { None } else { parse_cap(arg).or_else(|| if arg.is_some() { None } else { parse_cap(env) }) };
+        Self::from_cap(parse_cap(arg).or_else(|| if arg.is_some() { None } else { parse_cap(env) }), oracle)
+    }
+
+    /// From the cap the options resolved (`ext_options`; 0 is off). `oracle`: a screenshot or scene run, which always renders every frame.
+    pub fn from_cap(cap: Option<u32>, oracle: bool) -> Self {
+        let cap = if oracle { None } else { cap.filter(|n| *n > 0).map(|n| n.min(60)) };
         if let Some(n) = cap {
             eprintln!("[client] background frame cap: {n} fps unfocused, no frames minimized (not vanilla; MC_BG_FPS)");
         }
-        Self { cap, last_hidden: None }
+        Self { cap, last_hidden: None, pinned: oracle }
+    }
+
+    /// EXT-UI: the cap as the in-game Extensions screen set it (0 / none: off). A screenshot or scene run keeps rendering every frame.
+    pub fn set_cap(&mut self, cap: Option<u32>) {
+        if !self.pinned {
+            self.cap = cap.filter(|n| *n > 0).map(|n| n.min(60));
+            self.last_hidden = None;
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -122,6 +137,20 @@ mod tests {
         assert_eq!(BgFps::new(Some("20"), Some("15"), false).cap, Some(20));
         assert_eq!(BgFps::new(Some("0"), Some("15"), false).cap, None);
         assert_eq!(BgFps::new(None, Some("15"), false).cap, Some(15));
+    }
+
+    #[test]
+    fn the_cap_can_be_set_while_the_game_runs_except_in_an_oracle_run() {
+        let mut b = BgFps::new(None, None, false);
+        b.set_cap(Some(20));
+        assert_eq!(b.pace(false, false), Pace::Cap(20));
+        b.set_cap(Some(500));
+        assert_eq!(b.pace(false, false), Pace::Cap(60));
+        b.set_cap(Some(0));
+        assert!(!b.enabled());
+        let mut o = BgFps::new(None, None, true);
+        o.set_cap(Some(20));
+        assert!(!o.enabled());
     }
 
     #[test]

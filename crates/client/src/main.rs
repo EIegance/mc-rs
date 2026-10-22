@@ -33,6 +33,9 @@ mod ctrl_sprint;
 mod instant_travel;
 mod entity_cull;
 mod uncapped;
+mod ext_options;
+mod ext_rows;
+mod ext_screens;
 mod frame_limiter;
 mod debug_info;
 mod block_render_table;
@@ -569,6 +572,10 @@ struct App {
     /// record there (`--stats-per-world on`, `MC_STATS_PER_WORLD=1`; an extension, off = vanilla's one record per user).
     stats_dir: Option<PathBuf>,
     stats_per_scope: bool,
+    /// EXT-UI: the `ext_options::epoch()` this app last put into its own fields (`sync_ext_options`).
+    ext_epoch: u64,
+    /// EXT-UI: the frame cap or the uncapped switch changed: the swap interval is set again (`sync_options`).
+    present_dirty: bool,
     size: (u32, u32),
     gl: Option<Gl>,
     /// `renderer=vulkan` (the options file, VK5): the window and the Vulkan renderer; `gl` is `None` then.
@@ -1362,7 +1369,8 @@ impl App {
         if fs != self.fullscreen {
             self.toggle_fullscreen();
         }
-        if vs != self.vsync {
+        if vs != self.vsync || self.present_dirty {
+            self.present_dirty = false;
             self.vsync = vs;
             if let Some(g) = self.gl.as_ref() {
                 let interval = if vs { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
@@ -1569,7 +1577,29 @@ impl App {
         self.poll_publish();
         self.run_menu_script(event_loop);
         self.poll_loading(event_loop);
+        self.sync_ext_options();
         self.sync_options();
+    }
+
+    /// EXT-UI: the extension options the Extensions screens changed since the last frame, put into the fields of the app that hold them (the
+    /// background frame cap, the uncapped switch, the stats scope). The others are read where they are used.
+    fn sync_ext_options(&mut self) {
+        let epoch = ext_options::epoch();
+        if epoch == self.ext_epoch {
+            return;
+        }
+        self.ext_epoch = epoch;
+        let o = ext_options::current();
+        self.bg.set_cap((o.background_fps > 0).then_some(o.background_fps));
+        if self.uncapped != o.uncapped_fps {
+            self.uncapped = o.uncapped_fps;
+            self.present_dirty = true;
+        }
+        // (the record kind changes when no world is open, else when it is left: `StatsStore::set_per_scope`)
+        self.stats_per_scope = o.stats_per_world;
+        if let Some(ctx) = self.ctx.as_ref() {
+            ctx.stats.borrow_mut().store.set_per_scope(o.stats_per_world && self.stats_dir.is_some());
+        }
     }
 
     /// What a server game asks of the screens: the downloading screen closes on the first position packet (`openScreen(null)`),
@@ -2533,6 +2563,14 @@ impl App {
             "multiplayer" => Action::Open(Box::new(multiplayer::MultiplayerScreen::new())),
             "options" => Action::Open(Box::new(options_screens::OptionsScreen::new())),
             "video" => Action::Open(Box::new(options_screens::VideoOptionsScreen::new())),
+            // ext[:hub|gameplay|graphics|performance|world|flight] (EXT-UI): the Extensions screens
+            o if o == "ext" || o.starts_with("ext:") => {
+                let page = o.strip_prefix("ext").unwrap_or("").trim_start_matches(':');
+                match ext_screens::Page::parse(page) {
+                    Some(p) => Action::Open(Box::new(ext_screens::ExtScreen::new(p))),
+                    None => fatal(&format!("--open {o}: unknown page")),
+                }
+            }
             // rustgfx[:hub|renderer|performance|particles|details|lighting|fog|distance|curve] (VK-UI)
             o if o.starts_with("rustgfx") => {
                 let page = o.strip_prefix("rustgfx").unwrap_or("").trim_start_matches(':');
@@ -3400,9 +3438,7 @@ fn client_panicked(game_dir: &std::path::Path, payload: &(dyn std::any::Any + Se
 /// Chains the flight recorder onto the panic hook (after the crash report's own): every panic, also one a path catches and goes on from,
 /// is an event of the recording and (rate limited) saves it.
 fn install_flight_panic_hook() {
-    if !flight::enabled() {
-        return;
-    }
+    // (also with the recorder off: the Extensions screen can turn it on, and `on_panic` does nothing while it is off)
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
@@ -3453,35 +3489,37 @@ fn main() {
         Some("0") => false,
         _ => !args.iter().any(|a| a == "--user"),
     };
-    let bg = bg_fps::BgFps::new(arg("--bg-fps").as_deref(), std::env::var("MC_BG_FPS").ok().as_deref(), oracle);
+    // EXT-UI: the extension options that are not graphics. A flag beats the environment (the launcher sets both), which beats the game's own
+    // `rust-extensions.txt` (the Options > Extensions... screens), which beats the defaults; see `ext_options.rs`. The module that reads each
+    // option keeps its own parser, so a start with no file reads flags and variables exactly as before.
+    let ext = ext_options::init(&game_dir, &args);
+    // (the performance layer reads `MC_PERF_LAYER` once, in the core: the game's own file says it by the variable)
+    if !ext.perf_layer && std::env::var_os("MC_PERF_LAYER").is_none() {
+        std::env::set_var("MC_PERF_LAYER", "0");
+    }
+    let bg = bg_fps::BgFps::from_cap((ext.background_fps > 0).then_some(ext.background_fps), oracle);
     // `--entity-distance <factor>` / `MC_ENTITY_DISTANCE` (not vanilla; 1 = vanilla, the default): every entity render distance times it
-    let entity_distance = entity_cull::parse(arg("--entity-distance").as_deref(), std::env::var("MC_ENTITY_DISTANCE").ok().as_deref());
-    entity_cull::set_factor(entity_distance);
-    if entity_distance > 1.0 {
-        eprintln!("[client] entity render distance x{entity_distance} (not vanilla; --entity-distance / MC_ENTITY_DISTANCE)");
+    if ext.entity_distance > 100 {
+        eprintln!("[client] entity render distance x{} (not vanilla; Options > Extensions, --entity-distance / MC_ENTITY_DISTANCE)", f64::from(ext.entity_distance) / 100.0);
     }
     // `--occlusion-culling on|off` / `MC_OCCLUSION_CULLING` (not vanilla, no visible effect; on in a performance-layer build): entities and block
     // entities wholly behind drawn terrain are not drawn
-    let occlusion = occlusion::parse(arg("--occlusion-culling").as_deref(), std::env::var("MC_OCCLUSION_CULLING").ok().as_deref());
-    occlusion::set_enabled(occlusion);
-    if occlusion {
+    if ext.occlusion_culling {
         eprintln!("[client] occlusion culling on (invisible; --occlusion-culling off / MC_OCCLUSION_CULLING=0 turns it off)");
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
-    let instant = instant_travel::parse(args.iter().any(|a| a == "--vanilla-dimension-screen"), std::env::var("MC_INSTANT_TRAVEL").ok().as_deref());
-    instant_travel::set(instant);
-    if !instant {
+    if !ext.instant_travel {
         eprintln!("[client] dimension changes show the downloading screen (vanilla; --vanilla-dimension-screen / MC_INSTANT_TRAVEL=0)");
     }
     // `--ctrl-sprint` / `MC_CTRL_SPRINT=1` (not vanilla; off by default): holding Left Ctrl while moving forward sprints
-    let ctrl_sprint = ctrl_sprint::parse(args.iter().any(|a| a == "--ctrl-sprint"), std::env::var("MC_CTRL_SPRINT").ok().as_deref());
-    ctrl_sprint::set(ctrl_sprint);
-    if ctrl_sprint {
+    if ext.ctrl_sprint {
         eprintln!("[client] Ctrl to sprint (not vanilla; --ctrl-sprint / MC_CTRL_SPRINT=1)");
     }
+    // (the modules that hold ctrl_sprint, instant_travel, entity_distance and occlusion_culling get their values; the flight recorder starts below)
+    ext_options::apply_live(None, &ext);
     // the graphics options file (`--graphics <path>` / `MC_GRAPHICS`, the launcher's `rust-graphics.txt`) and its `MC_GFX_<KEY>` overrides
     gfx_options::init_from_args(&args);
-    let uncapped = uncapped::parse(args.iter().any(|a| a == "--uncapped-fps"), std::env::var("MC_UNCAPPED_FPS").ok().as_deref());
+    let uncapped = ext.uncapped_fps;
     if uncapped {
         eprintln!("[client] uncapped frame rate: no vsync, no frame sync (not vanilla; --uncapped-fps / MC_UNCAPPED_FPS)");
     }
@@ -3504,19 +3542,15 @@ fn main() {
         skin: arg("--skin").map(PathBuf::from),
         cape: arg("--cape").map(PathBuf::from),
         pack: arg("--resourcepack").map(PathBuf::from),
-        // the launcher's "Share my skin with other Rust players" (default on)
-        share_skin: !args.iter().any(|a| a == "--no-share-skin"),
     };
     let mut app = App {
         jar: jar.into(),
         setup,
         game_dir,
         stats_dir: arg("--stats-dir").map(PathBuf::from),
-        stats_per_scope: match arg("--stats-per-world").as_deref() {
-            Some("on") => true,
-            Some(_) => false,
-            None => std::env::var("MC_STATS_PER_WORLD").is_ok_and(|v| v == "1"),
-        },
+        stats_per_scope: ext.stats_per_world,
+        ext_epoch: ext_options::epoch(),
+        present_dirty: false,
         size: (width, height),
         gl: None,
         vk: None,
@@ -3589,7 +3623,7 @@ fn main() {
     // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
     mc_server::crash::install_panic_hook();
     // the flight recorder (not vanilla, on unless MC_FLIGHT_RECORDER=0): a panic anywhere saves it (see flight.rs)
-    flight::init(&game_dir_for_scene);
+    flight::init_with(&game_dir_for_scene, ext.flight_recorder, ext.flight_seconds, ext.flight_key);
     install_flight_panic_hook();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop.run_app(&mut app)));
     match ran {

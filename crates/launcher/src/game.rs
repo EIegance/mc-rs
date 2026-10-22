@@ -265,6 +265,10 @@ impl Layout {
             let graphics = game_dir.join(GRAPHICS_FILE);
             std::fs::write(&graphics, settings.graphics.file_text()).map_err(|e| format!("{}: {e}", graphics.display()))?;
             cmd.arg("--graphics").arg(&graphics).env_remove("MC_GRAPHICS");
+            // the extensions file (EXT-UI): the same values as the flags and variables above, for the game's Options > Extensions... screens
+            // (the launcher takes their edits back, `adopt_game_extensions`)
+            let extensions = game_dir.join(crate::ext_file::EXTENSIONS_FILE);
+            std::fs::write(&extensions, settings.extensions_file_text()).map_err(|e| format!("{}: {e}", extensions.display()))?;
             let details = DetailSettings::default().entries();
             for key in GRAPHICS_KEYS
                 .into_iter()
@@ -1212,7 +1216,7 @@ impl Running {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1267,7 +1271,7 @@ mod tests {
 
     /// A throwaway project folder holding the few files the command lines look for: the jars, the version JSON and a
     /// stand-in `mc-client.exe` (the command is only built, never run). Lets the tests run without the game files.
-    pub(super) fn scratch_layout(tag: &str) -> Layout {
+    pub(crate) fn scratch_layout(tag: &str) -> Layout {
         let root = std::env::temp_dir().join(format!("mc-launcher-{tag}-{}", std::process::id()));
         let game = root.join("vendor-private").join("1.6.4");
         std::fs::create_dir_all(&game).unwrap();
