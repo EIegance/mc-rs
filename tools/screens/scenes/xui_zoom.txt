@@ -1,0 +1,13 @@
+# EXT-ZOOM: a Rust-only scene: the zoom key held (the world's FOV is a quarter); the same view without the key is the scene `plains`.
+golden=plains
+rustonly=1
+zoomheld=1
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=8
+time=6000
+weather=clear
+wait=200

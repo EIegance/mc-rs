@@ -1,0 +1,13 @@
+# EXT-RAIN: a Rust-only scene: the weather opacity at 50 per cent.
+golden=rain
+rustonly=1
+env.MC_GFX_WEATHER_OPACITY=50
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=8
+time=6000
+weather=rain
+wait=200

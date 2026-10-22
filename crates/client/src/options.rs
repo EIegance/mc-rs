@@ -3,6 +3,20 @@
 
 use crate::lang::Lang;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Parity mode of the visual oracle (`vanilla_menus=1` in a scene, or the environment variable `MC_VANILLA_MENUS=1`): Options, Video Settings and
+/// Controls are drawn exactly as the original draws them, without the entries of the Rust client (Music & Sounds..., Extensions..., the
+/// frame rate slider and Rust Graphics..., the render distance slider, the zoom key row).
+static VANILLA_MENUS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_vanilla_menus(on: bool) {
+    VANILLA_MENUS.store(on, Ordering::Relaxed);
+}
+
+pub fn vanilla_menus() -> bool {
+    VANILLA_MENUS.load(Ordering::Relaxed) || std::env::var_os("MC_VANILLA_MENUS").is_some_and(|v| v == "1")
+}
 
 /// `GameOptions.Option` (the ordinal is the option button's id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,9 +139,9 @@ impl Opt {
         }
     }
 
-    /// A slider: the float options, and the render distance (VK-UI: any number of chunks, 2 to 16 with OpenGL and 2 to 32 with Vulkan, not the four presets).
+    /// A slider: the float options, and the render distance (not in the parity mode, `vanilla_menus`; VK-UI: any number of chunks, 2 to 16 with OpenGL and 2 to 32 with Vulkan, not the four presets).
     pub fn is_float(self) -> bool {
-        self.info().1 || self == Opt::RenderDistance
+        self.info().1 || (self == Opt::RenderDistance && !vanilla_menus())
     }
 }
 

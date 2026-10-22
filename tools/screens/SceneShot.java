@@ -495,7 +495,7 @@ public final class SceneShot extends Minecraft {
         boolean hand = scene.getProperty("hand") != null;
         // debug=1: the F3 lines (`options.debugEnabled`) on the HUD, which is drawn as in vanilla (the real GameGui and the hand)
         // inventory=...: a screen is open: the GUI is drawn around it (hearts, hotbar, chat) unless replaced by the HUD that draws nothing
-        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null;
+        boolean screenScene = scene.getProperty("inventory") != null || scene.getProperty("enchgui") != null || scene.getProperty("signgui") != null || scene.getProperty("cmdgui") != null || scene.getProperty("respacks") != null || scene.getProperty("flatgui") != null || scene.getProperty("optgui") != null;
         boolean debug = scene.getProperty("debug") != null && !scene.getProperty("debug").equals("0");
         this.options.debugEnabled = debug;
         if (debug) {
@@ -853,6 +853,22 @@ public final class SceneShot extends Minecraft {
             this.openScreen(new PinnedPacks(this.options, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim())));
             allowScreen = false;
         }
+        String ogui = scene.getProperty("optgui");
+        if (ogui != null && ticksInWorld >= 100 && !(this.screen instanceof PinnedOptions) && !(this.screen instanceof PinnedControls) && !(this.screen instanceof PinnedVideo)) {
+            // optgui=options|controls|video:<mouseX>:<mouseY> (EXT-UI parity): vanilla's Options / Controls / Video Settings over the world, the mouse pinned
+            String[] m = ogui.split(":");
+            int ox = Integer.parseInt(m[1].trim()), oy = Integer.parseInt(m[2].trim());
+            System.out.println("SceneShot: opening the " + m[0] + " screen at tick " + ticksInWorld);
+            allowScreen = true;
+            if (m[0].trim().equals("options")) {
+                this.openScreen(new PinnedOptions(this.options, ox, oy));
+            } else if (m[0].trim().equals("controls")) {
+                this.openScreen(new PinnedControls(this.options, ox, oy));
+            } else {
+                this.openScreen(new PinnedVideo(this.options, ox, oy));
+            }
+            allowScreen = false;
+        }
         String sgui = scene.getProperty("signgui");
         if (sgui != null && ticksInWorld >= 100) {
             // signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY> (Q6): the sign editor on the client world's sign block entity there, its row and
@@ -1171,6 +1187,54 @@ public final class SceneShot extends Minecraft {
 
         PinnedEnchant(net.minecraft.entity.living.player.PlayerEntity p, net.minecraft.world.World w, int x, int y) {
             super(p.inventory, w, 0, 0, 0, null);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** Vanilla's Options screen with the mouse where the scene says. */
+    private static final class PinnedOptions extends net.minecraft.client.gui.screen.menu.options.OptionsScreen {
+        private final int pinX, pinY;
+
+        PinnedOptions(net.minecraft.client.options.GameOptions options, int x, int y) {
+            super(null, options);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** Vanilla's Controls screen with the mouse where the scene says. */
+    private static final class PinnedControls extends net.minecraft.client.gui.screen.menu.options.ControlsOptionsScreen {
+        private final int pinX, pinY;
+
+        PinnedControls(net.minecraft.client.options.GameOptions options, int x, int y) {
+            super(null, options);
+            this.pinX = x;
+            this.pinY = y;
+        }
+
+        @Override
+        public void render(int mouseX, int mouseY, float delta) {
+            super.render(pinX, pinY, delta);
+        }
+    }
+
+    /** Vanilla's Video Settings screen with the mouse where the scene says. */
+    private static final class PinnedVideo extends net.minecraft.client.gui.screen.menu.options.VideoOptionsScreen {
+        private final int pinX, pinY;
+
+        PinnedVideo(net.minecraft.client.options.GameOptions options, int x, int y) {
+            super(null, options);
             this.pinX = x;
             this.pinY = y;
         }

@@ -1,0 +1,15 @@
+# EXT-UI: a Rust-only scene (no oracle capture): Options with the extensions: Music & Sounds... and the split last row Extensions... / Done. The mouse is pinned.
+golden=menu_options
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+optgui=options:100:138
