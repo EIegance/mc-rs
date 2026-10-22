@@ -279,6 +279,22 @@ impl SandboxPlayer {
         }
     }
 
+    /// Scripted runs (`resync`): see `Game::script_resync`; the transaction id used.
+    pub fn script_resync(&mut self) -> i16 {
+        let (window, id) = match self.open.as_mut() {
+            Some(o) => {
+                o.counter = o.counter.wrapping_add(1);
+                (o.network_id, o.counter)
+            }
+            None => {
+                self.window0_counter = self.window0_counter.wrapping_add(1);
+                (0, self.window0_counter)
+            }
+        };
+        self.net_out.push(NetOut::Click { window, slot: -1, click_data: 0, action: 0, item: Some(ItemStack::new(1, 1, 0)), id });
+        id
+    }
+
     /// `LocalClientPlayerEntity.closeMenu` in a server game: the close packet of the window the player has open (the menu
     /// itself is closed by the screen's `removed`).
     pub fn net_close(&mut self) {
@@ -401,7 +417,8 @@ impl SandboxPlayer {
         // (a server game: the raw text goes to the menu and the server, which cuts it itself: `sendRenameUpdates`)
         let name: String = if self.net { name.to_string() } else { name.chars().filter(|&c| c != '\u{a7}' && c >= ' ').collect() };
         if self.net {
-            self.net_out.push(NetOut::Payload { channel: "MC|ItemName", data: name.as_bytes().to_vec() });
+            // (`var1.getBytes()`: the JVM's default charset, which the server's `new String(data)` reads back)
+            self.net_out.push(NetOut::Payload { channel: "MC|ItemName", data: mc_jvm::JString::to_default_charset(&name) });
         } else if name.encode_utf16().count() > 30 {
             return;
         }
@@ -578,6 +595,22 @@ mod tests {
         p.click_open_menu_button(1);
         let buttons: Vec<i32> = p.net_out.iter().filter_map(|o| if let NetOut::Button { button, .. } = o { Some(*button) } else { None }).collect();
         assert_eq!(buttons, [0]);
+    }
+
+    /// `AnvilScreen.sendRenameUpdates`: `MC|ItemName` carries `text.getBytes()`, the JVM's default charset (windows-1252 on Windows),
+    /// which the server's `new String(data)` reads back; UTF-8 bytes for "Cafe" with an accent came out as two characters.
+    #[test]
+    fn the_rename_payload_is_the_default_charset_of_the_text() {
+        let mut p = SandboxPlayer::new();
+        p.net = true;
+        p.open = Some(OpenContainer::new(MenuKind::Anvil(0, 0, 0), "container.repair"));
+        p.anvil_item_name("Caf\u{e9}");
+        let data = match p.net_out.last() {
+            Some(NetOut::Payload { channel: "MC|ItemName", data }) => data.clone(),
+            other => panic!("{other:?}"),
+        };
+        let back = mc_jvm::JString::from_default_charset(&data);
+        assert_eq!(back.to_string_lossy(), "Caf\u{e9}");
     }
 
     /// An enchanting table menu: a sword shift-clicked into the slot gets costs, a button click enchants it and takes the
