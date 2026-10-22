@@ -1,6 +1,7 @@
 ## D-pending: EXT-UI - the launcher's Extensions page, in the game
 
-**What.** Options > "Extensions..." (the free place beside Touchscreen) opens a hub with five sub-screens, the groups of the launcher's Extensions page:
+**What.** Options > "Extensions..." (the Options screen had one free place, beside Touchscreen, which EXT-SND's "Music & Sounds..." took; the last row is
+split instead: Extensions... on the left, Done 150 wide on the right) opens a hub with five sub-screens, the groups of the launcher's Extensions page:
 Gameplay (Ctrl to Sprint, Instant Travel, Stats per World, Share My Skin), Graphics (Entity Distance, and a button to the Rust Graphics screens, where
 every other graphics extension already lives), Performance (Performance Layer, Chunk Fill, Occlusion Culling, Background FPS, Uncapped FPS),
 Single-Player World (Simulation, Server View), Flight Recorder (on/off, Seconds Kept, Capture Key). 15 options, one row each (`ext_rows.rs`; test:

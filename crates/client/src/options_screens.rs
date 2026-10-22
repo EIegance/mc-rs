@@ -35,9 +35,11 @@ pub struct OptionsScreen {
 impl OptionsScreen {
     const OPTIONS: [Opt; 7] =
         [Opt::Music, Opt::Sound, Opt::InvertMouse, Opt::Sensitivity, Opt::Fov, Opt::Difficulty, Opt::Touchscreen];
-    /// EXT-UI: the id of the "Extensions..." button (not vanilla; the Rust client's options that are not graphics, `ext_screens.rs`). It sits in
-    /// the free place beside Touchscreen, clear of the ids of the options (`Opt::by_id`).
-    const EXTENSIONS: i32 = 106;
+    /// The id of the "Music & Sounds..." button (EXT-SND; clear of the ids of the options, `Opt::by_id`).
+    const MUSIC_AND_SOUNDS: i32 = 106;
+    /// EXT-UI: the id of the "Extensions..." button (not vanilla; the Rust client's options that are not graphics, `ext_screens.rs`). The last row
+    /// is split: Extensions... on the left, Done on the right (no other place is free on this screen).
+    const EXTENSIONS: i32 = 107;
 
     pub fn new() -> Self {
         Self { base: Base::default(), title: "Options".into() }
@@ -64,14 +66,16 @@ impl Screen for OptionsScreen {
         let t = |k: &str| ctx.lang.translate(k);
         let h6 = height / 6;
         let w2 = width / 2;
+        // EXT-SND: the empty place after Touchscreen
+        self.base.buttons.push(Button::option(Self::MUSIC_AND_SOUNDS, w2 + 5, h6 - 12 + 24 * 3, "Music & Sounds..."));
         self.base.buttons.push(Button::sized(101, w2 - 152, h6 + 96 - 6, 150, 20, &t("options.video")));
         self.base.buttons.push(Button::sized(100, w2 + 2, h6 + 96 - 6, 150, 20, &t("options.controls")));
         self.base.buttons.push(Button::sized(102, w2 - 152, h6 + 120 - 6, 150, 20, &t("options.language")));
         self.base.buttons.push(Button::sized(103, w2 + 2, h6 + 120 - 6, 150, 20, &t("options.multiplayer.title")));
         self.base.buttons.push(Button::sized(105, w2 - 152, h6 + 144 - 6, 150, 20, &t("options.resourcepack")));
         self.base.buttons.push(Button::sized(104, w2 + 2, h6 + 144 - 6, 150, 20, &t("options.snooper.view")));
-        self.base.buttons.push(Button::option(Self::EXTENSIONS, w2 - 155 + 160, h6 - 12 + 24 * (Self::OPTIONS.len() as i32 >> 1), "Extensions..."));
-        self.base.buttons.push(Button::new(200, w2 - 100, h6 + 168, &t("gui.done")));
+        self.base.buttons.push(Button::sized(Self::EXTENSIONS, w2 - 152, h6 + 168, 150, 20, "Extensions..."));
+        self.base.buttons.push(Button::sized(200, w2 + 2, h6 + 168, 150, 20, &t("gui.done")));
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
@@ -91,6 +95,7 @@ impl Screen for OptionsScreen {
                 104 => Some(Box::new(SnooperScreen::new())),
                 105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
                 Self::EXTENSIONS => Some(Box::new(crate::ext_screens::ExtScreen::new(crate::ext_screens::Page::Hub))),
+                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::gfx_screens::RustGraphicsScreen::new(crate::gfx_screens::Page::Sounds))),
                 200 => {
                     ctx.options.save();
                     return Action::Back;

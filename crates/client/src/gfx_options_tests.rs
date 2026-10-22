@@ -31,6 +31,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.particles.amounts, [50, 0, 10, 20, 30, 40, 60, 70, 80, 90]);
     assert!(!o.particles.potion_particles && !o.particles.far_block_particles);
     assert_eq!(o.details.fog_scale, 1.5);
+    assert_eq!(o.sound_levels, [90, 80, 70, 60, 50, 40, 30, 20, 10]);
     assert_eq!(o.details.flags, [false, false, false, false, false, false, false, true]);
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
@@ -315,4 +316,20 @@ fn options_of(file: &str) -> (GfxOptions, Vec<String>) {
 fn the_games_header_is_the_one_the_launcher_looks_for() {
     // (the launcher's own tests pin its copy of the text to the same file: a change of one without the other cannot pass)
     assert_eq!(GAME_MARKER, include_str!("../testdata/game-marker.txt").trim_end());
+}
+
+#[test]
+fn the_sound_levels_default_to_100_and_a_bad_value_warns() {
+    let o = resolve(&HashMap::new(), &no_env, &mut Vec::new());
+    assert_eq!(o.sound_levels, crate::sound_category::VANILLA);
+    let mut warnings = Vec::new();
+    let file = parse_file("sound_weather=30\nsound_blocks=loud\nsound_hostile=101\nsound_master=0", &mut Vec::new());
+    let o = resolve(&file, &no_env, &mut warnings);
+    assert_eq!(o.sound_levels[0], 0);
+    assert_eq!(o.sound_levels[3], 30);
+    assert_eq!((o.sound_levels[4], o.sound_levels[5]), (100, 100), "a bad value keeps 100");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    // the environment wins over the file
+    let o = resolve(&file, &|k| (k == "MC_GFX_SOUND_WEATHER").then(|| "5".to_string()), &mut Vec::new());
+    assert_eq!(o.sound_levels[3], 5);
 }

@@ -11,6 +11,7 @@
 //! Not the same: the engine mixes in software (linear distance gain and a stereo pan instead of OpenAL's source model), a
 //! background music track is chosen by a plain random draw, and looping entity sources (minecarts) are not ported.
 
+use crate::sound_category::{category_of, Category, Mix};
 use mc_jvm::JavaRandom;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -216,6 +217,8 @@ pub struct SoundEngine {
     delayed: Vec<Delayed>,
     pub sound_volume: f32,
     pub music_volume: f32,
+    /// EXT-SND: the levels of the sound categories (all 100 % = vanilla).
+    pub mix: Mix,
     pub log: Vec<Played>,
     pub print_log: bool,
     /// The "Now playing: C418 - <disc>" text of a jukebox (`WorldRenderer.playRecordMusic` -> `GameGui.setRecordPlayingOverlay`), for
@@ -227,6 +230,8 @@ pub struct SoundEngine {
     /// false until the next tick (see `entity_playing`).
     ticks: u64,
     loop_started: BTreeMap<i32, u64>,
+    /// EXT-SND: the category of each looping source, for the volume it is given later.
+    loop_cat: BTreeMap<i32, Category>,
     /// The `MinecartSoundInstance` of each minecart the client has, by network id.
     pub carts: BTreeMap<i32, MinecartSound>,
 }
@@ -270,12 +275,14 @@ impl SoundEngine {
             delayed: Vec::new(),
             sound_volume: 1.0,
             music_volume: 1.0,
+            mix: Mix::default(),
             log: Vec::new(),
             print_log: false,
             overlay: None,
             moving: Default::default(),
             ticks: 0,
             loop_started: BTreeMap::new(),
+            loop_cat: BTreeMap::new(),
             carts: BTreeMap::new(),
         }
     }
@@ -293,26 +300,51 @@ impl SoundEngine {
         }
     }
 
-    /// `volumeChanged()`: the music slider moved.
+    /// The gain of the background music: the Music slider times the Music and Master levels (EXT-SND; the slider alone at 100 %).
+    fn music_gain(&self) -> f32 {
+        self.music_volume * self.mix.gain(Category::Music)
+    }
+
+    /// `volumeChanged()`: the music slider moved. The records get the slider's value too (paulscode's `streaming` source, a quirk of the
+    /// original), times the Jukebox and Master levels.
     pub fn volume_changed(&mut self) {
+        let record = self.music_volume * self.mix.gain(Category::Jukebox);
         if self.music_volume == 0.0 {
             self.out.stop(Kind::Music);
             self.out.stop(Kind::Record);
         } else {
-            self.out.set_gain(Kind::Music, self.music_volume);
-            self.out.set_gain(Kind::Record, self.music_volume);
+            self.set_stream_gains(self.music_gain(), record);
+        }
+    }
+
+    /// EXT-SND: a category level moved. The music follows its slider and levels, a playing record its own gain (half the Sound slider)
+    /// times the Jukebox and Master levels; a stream whose level is 0 stops.
+    pub fn mix_changed(&mut self) {
+        let music = self.music_gain();
+        let record = 0.5 * self.sound_volume * self.mix.gain(Category::Jukebox);
+        self.set_stream_gains(music, record);
+    }
+
+    fn set_stream_gains(&mut self, music: f32, record: f32) {
+        for (kind, gain) in [(Kind::Music, music), (Kind::Record, record)] {
+            if gain == 0.0 {
+                self.out.stop(kind);
+            } else {
+                self.out.set_gain(kind, gain);
+            }
         }
     }
 
     /// `tickMusic()`.
     pub fn tick_music(&mut self) {
-        if self.music_volume != 0.0 && !self.out.playing(Kind::Music) && !self.out.playing(Kind::Record) {
+        let gain = self.music_gain();
+        if gain != 0.0 && !self.out.playing(Kind::Music) && !self.out.playing(Kind::Record) {
             if self.music_cooldown > 0 {
                 self.music_cooldown -= 1;
             } else if let Some(file) = self.music.get_any().map(str::to_string) {
                 self.music_cooldown = self.random.next_int_bounded(12000) + 12000;
                 self.record("music", &file, self.music_volume, 1.0, None);
-                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain: self.music_volume, spatial: None });
+                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain, spatial: None });
             }
         }
     }
@@ -339,6 +371,11 @@ impl SoundEngine {
         if volume <= 0.0 {
             return;
         }
+        // (EXT-SND: a category at 0 plays nothing, and does not take a channel)
+        let cat = self.mix.gain(category_of(id));
+        if cat == 0.0 {
+            return;
+        }
         self.next_event_index = (self.next_event_index + 1) % 256;
         let mut range = 16.0f32;
         if volume > 1.0 {
@@ -351,7 +388,7 @@ impl SoundEngine {
         let v = volume.min(1.0);
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, Some([x, y, z]));
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume, spatial: Some(([x, y, z], range)) });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: Some(([x, y, z], range)) });
     }
 
     /// `play(id, volume, pitch)`: a GUI sound, without a place, a quarter as loud.
@@ -363,11 +400,16 @@ impl SoundEngine {
         if volume <= 0.0 {
             return;
         }
+        // (EXT-SND: the click of a button has no category but Master; the other sounds played without a place keep theirs)
+        let cat = if id == "random.click" { self.mix.gain(Category::Master) } else { self.mix.gain(category_of(id)) };
+        if cat == 0.0 {
+            return;
+        }
         self.next_event_index = (self.next_event_index + 1) % 256;
         let v = volume.min(1.0) * 0.25;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, None);
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume, spatial: None });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: None });
     }
 
     /// One game tick passes (the sound thread of paulscode starts a queued source before the next one).
@@ -400,6 +442,11 @@ impl SoundEngine {
         if volume <= 0.0 {
             return;
         }
+        let category = category_of(id);
+        let cat = self.mix.gain(category);
+        if cat == 0.0 {
+            return;
+        }
         let mut range = 16.0f32;
         if volume > 1.0 {
             range *= volume;
@@ -408,7 +455,8 @@ impl SoundEngine {
         let _ = priority;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, volume, pitch, Some(pos));
-        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume, spatial: Some((pos, range)) });
+        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume * cat, spatial: Some((pos, range)) });
+        self.loop_cat.insert(key, category);
         self.loop_started.insert(key, self.ticks);
         self.moving.insert(key);
     }
@@ -430,12 +478,14 @@ impl SoundEngine {
         if self.moving.remove(&key) && self.entity_playing(key) {
             self.out.stop_loop(key);
         }
+        self.loop_cat.remove(&key);
     }
 
     /// `setVolume(entity, volume)`: scaled by the sound slider; nothing while the slider is 0 or the source does not play.
     pub fn set_entity_volume(&mut self, key: i32, volume: f32) {
         if self.sound_volume != 0.0 && self.entity_playing(key) {
-            self.out.set_loop_gain(key, volume * self.sound_volume);
+            let cat = self.loop_cat.get(&key).map_or(1.0, |c| self.mix.gain(*c));
+            self.out.set_loop_gain(key, volume * self.sound_volume * cat);
         }
     }
 
@@ -458,6 +508,7 @@ impl SoundEngine {
             self.out.stop_loop(key);
         }
         self.loop_started.clear();
+        self.loop_cat.clear();
         self.carts.clear();
     }
 
@@ -519,10 +570,14 @@ impl SoundEngine {
         }
         if let Some(id) = id {
             if let Some(file) = self.records.get_random(id).map(str::to_string) {
+                let cat = self.mix.gain(Category::Jukebox);
+                if cat == 0.0 {
+                    return;
+                }
                 if self.out.playing(Kind::Music) {
                     self.out.stop(Kind::Music);
                 }
-                let gain = 0.5 * self.sound_volume;
+                let gain = 0.5 * self.sound_volume * cat;
                 self.record(id, &file, gain, 1.0, Some([x, y, z]));
                 self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)) });
             }
@@ -731,6 +786,7 @@ pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) 
     e.print_log = std::env::var("MC_SOUND_LOG").is_ok();
     e.sound_volume = options.sound;
     e.music_volume = options.music;
+    e.mix = Mix::from_levels(&crate::gfx_options::sound_levels());
     set_engine(e);
 }
 
@@ -778,13 +834,18 @@ pub fn world_changed() {
     });
 }
 
-/// The sliders of the options (read each tick, as `GameOptions.set` calls `volumeChanged`).
-pub fn set_volumes(sound: f32, music: f32) {
+/// The sliders of the options (read each tick, as `GameOptions.set` calls `volumeChanged`) and the category levels (EXT-SND).
+pub fn set_volumes(sound: f32, music: f32, mix: Mix) {
     with(|e| {
         e.sound_volume = sound;
-        if e.music_volume != music {
-            e.music_volume = music;
+        let music_changed = e.music_volume != music;
+        let mix_changed = e.mix != mix;
+        e.music_volume = music;
+        e.mix = mix;
+        if music_changed {
             e.volume_changed();
+        } else if mix_changed {
+            e.mix_changed();
         }
     });
 }
@@ -995,5 +1056,198 @@ mod tests {
         e.stop_loops();
         assert!(!e.entity_playing(5) && e.carts.is_empty());
     }
-}
 
+    // ---- EXT-SND: the category levels ----
+
+    /// What the engine handed to its output.
+    #[derive(Default)]
+    struct Spied {
+        voices: Vec<NewVoice>,
+        gains: Vec<(Kind, f32)>,
+        stopped: Vec<Kind>,
+        loop_gains: Vec<(i32, f32)>,
+    }
+
+    struct Spy {
+        inner: NullOutput,
+        seen: std::sync::Arc<std::sync::Mutex<Spied>>,
+    }
+
+    impl Output for Spy {
+        fn play(&mut self, v: NewVoice) {
+            self.seen.lock().unwrap().voices.push(v.clone());
+            self.inner.play(v);
+        }
+        fn playing(&self, kind: Kind) -> bool {
+            self.inner.playing(kind)
+        }
+        fn stop(&mut self, kind: Kind) {
+            self.seen.lock().unwrap().stopped.push(kind);
+            self.inner.stop(kind);
+        }
+        fn set_gain(&mut self, kind: Kind, gain: f32) {
+            self.seen.lock().unwrap().gains.push((kind, gain));
+        }
+        fn set_listener(&mut self, l: Listener) {
+            self.inner.set_listener(l);
+        }
+        fn sfx_voices(&self) -> usize {
+            0
+        }
+        fn play_loop(&mut self, key: i32, v: NewVoice) {
+            self.seen.lock().unwrap().voices.push(v.clone());
+            self.inner.play_loop(key, v);
+        }
+        fn loop_playing(&self, key: i32) -> bool {
+            self.inner.loop_playing(key)
+        }
+        fn stop_loop(&mut self, key: i32) {
+            self.inner.stop_loop(key);
+        }
+        fn set_loop_gain(&mut self, key: i32, gain: f32) {
+            self.seen.lock().unwrap().loop_gains.push((key, gain));
+            self.inner.set_loop_gain(key, gain);
+        }
+        fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
+            self.inner.set_loop_pitch(key, pitch);
+        }
+        fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
+            self.inner.set_loop_position(key, pos);
+        }
+        fn pause_loops(&mut self, paused: bool) {
+            self.inner.pause_loops(paused);
+        }
+    }
+
+    fn spy_engine(files: &[&str]) -> (SoundEngine, std::sync::Arc<std::sync::Mutex<Spied>>) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Spied::default()));
+        let out = Spy { inner: NullOutput::default(), seen: seen.clone() };
+        (SoundEngine::scan(&tree(files), Box::new(out), 7), seen)
+    }
+
+    fn mix(levels: &[(crate::sound_category::Category, u8)]) -> Mix {
+        let mut l = crate::sound_category::VANILLA;
+        for (c, p) in levels {
+            l[c.index()] = *p;
+        }
+        Mix::from_levels(&l)
+    }
+
+    const SFX: &[&str] = &["sound/mob/zombie/say1.ogg", "sound/mob/cow/say1.ogg", "sound/dig/stone1.ogg", "sound/random/click.ogg", "sound/ambient/weather/rain1.ogg", "sound/damage/hit1.ogg", "sound/note/harp.ogg", "sound/ambient/cave/cave1.ogg"];
+
+    #[test]
+    fn at_100_percent_every_gain_is_the_vanilla_gain_bit_for_bit() {
+        let (mut e, seen) = spy_engine(SFX);
+        e.sound_volume = 0.37;
+        for name in ["mob.zombie.say", "mob.cow.say", "dig.stone", "random.click", "ambient.weather.rain", "damage.hit", "note.harp", "ambient.cave.cave"] {
+            e.play(name, 1.0, 2.0, 3.0, 0.7, 1.0);
+            e.play_gui(name, 0.9, 1.0);
+        }
+        let voices = seen.lock().unwrap().voices.clone();
+        assert_eq!(voices.len(), 16);
+        for (i, v) in voices.iter().enumerate() {
+            let want = if i % 2 == 0 { 0.7f32 * 0.37 } else { 0.9f32 * 0.25 * 0.37 };
+            assert_eq!(v.gain.to_bits(), want.to_bits(), "voice {i}");
+        }
+    }
+
+    #[test]
+    fn a_category_level_scales_only_its_sounds_and_master_scales_all() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(SFX);
+        e.mix = mix(&[(Hostile, 50), (Master, 80)]);
+        e.play("mob.zombie.say", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play("mob.cow.say", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play("dig.stone", 0.0, 0.0, 0.0, 0.5, 1.0);
+        let g: Vec<f32> = seen.lock().unwrap().voices.iter().map(|v| v.gain).collect();
+        assert_eq!(g, [1.0 * 1.0 * (0.5f32 * 0.8), 1.0 * 1.0 * 0.8, 0.5 * 1.0 * 0.8]);
+        // the log (what the original would have played) is not touched by the levels
+        assert_eq!(e.log.iter().map(|p| p.volume).collect::<Vec<_>>(), [1.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_category_at_0_plays_nothing_but_the_others_do() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(SFX);
+        e.mix = mix(&[(Weather, 0)]);
+        e.play("ambient.weather.rain", 0.0, 0.0, 0.0, 1.0, 1.0);
+        assert!(seen.lock().unwrap().voices.is_empty() && e.log.is_empty());
+        e.play("dig.stone", 0.0, 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(seen.lock().unwrap().voices.len(), 1);
+        e.mix = mix(&[(Master, 0)]);
+        e.play("dig.stone", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play_gui("random.click", 1.0, 1.0);
+        assert_eq!(seen.lock().unwrap().voices.len(), 1, "Master 0 silences even the click of a button");
+    }
+
+    #[test]
+    fn the_click_of_a_button_has_no_category_but_master() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(SFX);
+        e.mix = mix(&[(Blocks, 0), (Master, 50)]);
+        e.play_gui("random.click", 1.0, 1.0);
+        assert_eq!(seen.lock().unwrap().voices[0].gain, 0.25 * 0.5);
+    }
+
+    #[test]
+    fn the_music_gain_is_the_slider_times_the_music_and_master_levels() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(&["music/calm1.ogg"]);
+        e.music_volume = 0.6;
+        e.music_cooldown = 0;
+        e.tick_music();
+        assert_eq!(seen.lock().unwrap().voices[0].gain.to_bits(), 0.6f32.to_bits(), "100 %: the slider alone");
+        // a level moved while it plays: the gain follows
+        e.mix = mix(&[(Music, 50), (Master, 50)]);
+        e.mix_changed();
+        assert_eq!(seen.lock().unwrap().gains.iter().rev().find(|g| g.0 == Kind::Music).copied(), Some((Kind::Music, 0.6 * (0.5 * 0.5))));
+        // 0 stops it, and the timer starts none while the level is 0
+        e.mix = mix(&[(Music, 0)]);
+        e.mix_changed();
+        assert!(seen.lock().unwrap().stopped.contains(&Kind::Music));
+        e.music_cooldown = 0;
+        let before = seen.lock().unwrap().voices.len();
+        e.tick_music();
+        assert_eq!(seen.lock().unwrap().voices.len(), before);
+    }
+
+    #[test]
+    fn the_jukebox_level_scales_a_record_and_stops_it_at_0() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(&["records/cat.ogg"]);
+        e.sound_volume = 0.8;
+        e.mix = mix(&[(Jukebox, 50)]);
+        e.play_record(Some("cat"), 1.0, 2.0, 3.0);
+        assert_eq!(seen.lock().unwrap().voices[0].gain, 0.5 * 0.8 * 0.5);
+        e.mix = mix(&[(Jukebox, 25)]);
+        e.mix_changed();
+        assert_eq!(seen.lock().unwrap().gains.last().copied(), Some((Kind::Record, 0.5 * 0.8 * 0.25)));
+        e.mix = mix(&[(Jukebox, 0)]);
+        e.mix_changed();
+        assert!(seen.lock().unwrap().stopped.contains(&Kind::Record));
+        e.play_record(Some("cat"), 1.0, 2.0, 3.0);
+        assert_eq!(seen.lock().unwrap().voices.len(), 1, "a muted jukebox starts nothing");
+        // (vanilla's volumeChanged keeps its quirk at 100 %: the records get the Music slider's value)
+        e.mix = Mix::default();
+        e.music_volume = 0.4;
+        e.volume_changed();
+        assert_eq!(seen.lock().unwrap().gains.last().copied(), Some((Kind::Record, 0.4)));
+    }
+
+    #[test]
+    fn a_looping_source_keeps_its_category_when_its_volume_changes() {
+        use crate::sound_category::Category::*;
+        let (mut e, seen) = spy_engine(&["sound/minecart/base1.ogg"]);
+        e.sound_volume = 0.5;
+        e.mix = mix(&[(Friendly, 50)]);
+        e.play_entity(Some("minecart.base"), 7, [0.0; 3], 0.8, 1.0, false);
+        assert_eq!(seen.lock().unwrap().voices[0].gain, 0.8 * 0.5 * 0.5);
+        e.advance_tick();
+        e.advance_tick();
+        e.set_entity_volume(7, 0.4);
+        assert_eq!(seen.lock().unwrap().loop_gains.last().copied(), Some((7, 0.4 * 0.5 * 0.5)));
+        e.mix = mix(&[(Friendly, 100)]);
+        e.set_entity_volume(7, 0.4);
+        assert_eq!(seen.lock().unwrap().loop_gains.last().copied(), Some((7, 0.4 * 0.5)));
+    }
+}

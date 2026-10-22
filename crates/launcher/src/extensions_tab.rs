@@ -111,6 +111,17 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         ui.checkbox(&mut s.graphics.zoom_key, "Zoom key (hold C)")
             .on_hover_text("Not vanilla: while the zoom key is held (C by default; rebind it under Controls in the game) the view zooms: the field of view is a quarter and the mouse turns a quarter as fast. Off: the key does nothing. Written to rust-graphics.txt (zoom_key=on|off). Takes effect at the next start.");
     });
+    theme::collapsing(ui, "Sound volumes", "ext_sound", |ui| {
+        note(ui, "Volume per kind of sound, like the modern game's Music & Sounds screen (in the game: Options > Music & Sounds...). 100 % everywhere is vanilla; each level multiplies the game's Music and Sound sliders.", false);
+        egui::Grid::new("sound_levels").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+            for (i, (key, label)) in game::SOUND_LEVELS.iter().enumerate() {
+                ui.label(*label);
+                ui.add(egui::Slider::new(&mut s.graphics.sound_levels[i], 0..=100).suffix(" %"))
+                    .on_hover_text(format!("Not vanilla unless 100 %: the volume of this category of sounds, as a share of the game's own. The original game's options.txt has no such setting; this is written to rust-graphics.txt ({key}=0..100). The game applies a change made in its own screen at once; this page applies at the next start."));
+                ui.end_row();
+            }
+        });
+    });
     theme::collapsing(ui, "Fog", "ext_fog", |ui| {
         let f = &mut s.graphics.fog;
         ui.horizontal(|ui| {
