@@ -4,7 +4,7 @@
 Runs on the VM, in a checkout of the repo (`remote.py perf` starts it in the job's snapshot; by hand on any Linux box):
 
   python3 -I tools/scripts/perfbench.py [--rev A [--rev B]] [--rounds 3] [--phases crowd busy] [--out DIR]
-                                        [--top 10] [--no-profile] [--report FILE]
+                                        [--top 10] [--no-profile] [--report FILE] [--callgraph]
 
 With two --rev (A = before, B = after) it checks out A, builds perf_probe, checks out B and builds it, then runs the
 probe A B A B ... for --rounds rounds (interleaved, so both sides meet the same machine load). Each side then runs once
@@ -129,6 +129,60 @@ def hotspots(samples, windows, tid, top=10):
     return out
 
 
+CHAIN_HEAD_RE = re.compile(r"^\s*(\d+)\s+(\d+)\.(\d{9}):\s*$")
+CHAIN_LINE_RE = re.compile(r"^\s+([0-9a-f]+)\s*(.*?)\s*$")
+
+
+def parse_perf_chains(text):
+    r"""`perf script --ns -F tid,time,ip,sym,dso` of a `perf record -g` run -> [(tid, time_ns, [symbols, leaf first])].
+
+    >>> t = ("42 100.000000200:  \n\t   a1 leaf (/x/probe)\n\t   a2 caller (/x/probe)\n\n"
+    ...      "42 100.000001200:  \n\t   a1 leaf (/x/probe)\n\n")
+    >>> parse_perf_chains(t)
+    [(42, 100000000200, ['leaf', 'caller']), (42, 100000001200, ['leaf'])]
+    """
+    out, cur = [], None
+    for line in text.splitlines():
+        m = CHAIN_HEAD_RE.match(line)
+        if m:
+            cur = (int(m.group(1)), int(m.group(2)) * 10 ** 9 + int(m.group(3)), [])
+            out.append(cur)
+            continue
+        m = CHAIN_LINE_RE.match(line)
+        if m and cur is not None:
+            cur[2].append(perf_symbol(m.group(2)))
+    return [c for c in out if c[2]]
+
+
+def inclusive(chains, windows, tid, top=40):
+    """Per phase window: the tick thread's samples, the `top` symbols by inclusive share (a symbol counts once per sample
+    however often it recurs in the chain), the `top` by self share, and every collapsed stack (root first) with its count.
+
+    >>> c = [(1, 150, ["b", "a"]), (1, 160, ["b", "a"]), (1, 170, ["c", "a"]), (2, 150, ["z"]), (1, 250, ["q"])]
+    >>> r = inclusive(c, {"busy": (100, 200)}, 1, top=5)["busy"]
+    >>> r["samples"], r["incl"], r["self"], r["stacks"][0]
+    (3, [['a', 100.0], ['b', 66.67], ['c', 33.33]], [['b', 66.67], ['c', 33.33]], ['a;b', 2])
+    """
+    out = {}
+    for name, (t0, t1) in windows.items():
+        inc, own, st = Counter(), Counter(), Counter()
+        n = 0
+        for tt, t, chain in chains:
+            if tt != tid or not (t0 <= t <= t1):
+                continue
+            n += 1
+            own[chain[0]] += 1
+            for sym in set(chain):
+                inc[sym] += 1
+            st[";".join(reversed(chain))] += 1
+
+        def pct(c):
+            return [[sym, round(100.0 * k / n, 2)] for sym, k in c.most_common(top)]
+        out[name] = {"samples": n, "incl": pct(inc) if n else [], "self": pct(own) if n else [],
+                     "stacks": [list(x) for x in st.most_common()]}
+    return out
+
+
 def summarise(runs):
     """runs: label -> phase -> [parse_probe phase stats, one per round]. Returns label -> phase -> the median of each
     statistic over the rounds (plus `rounds`, `ticks`, `entities` and the `mean` range, to see the noise)."""
@@ -169,9 +223,14 @@ def table(summary, labels, phases, shares=None, top=8):
     for label, per in (shares or {}).items():
         for name in phases:
             h = per.get(name)
-            if h and h["samples"]:
+            if h and h["samples"] and "top" in h:
                 parts = ", ".join(f"{sym[:72]} {pct:.1f}" for sym, pct in h["top"][:top])
                 lines.append(f"hot {label} {name} ({h['samples']} samples): {parts}")
+            elif h and h["samples"]:
+                lines.append(f"hot {label} {name} ({h['samples']} samples), inclusive %:")
+                lines.extend(f"    {pct:6.2f}  {sym[:110]}" for sym, pct in h["incl"][:top * 3])
+                lines.append(f"hot {label} {name}, self %:")
+                lines.extend(f"    {pct:6.2f}  {sym[:110]}" for sym, pct in h["self"][:top * 2])
     return "\n".join(lines)
 
 
@@ -182,8 +241,11 @@ def load_line():
         return None
 
 
-def build(cargo, env, target, repo):
-    """The release perf_probe of the checkout at `repo`, into `target`; returns the binary's path."""
+def build(cargo, env, target, repo, frame_pointers=False):
+    """The release perf_probe of the checkout at `repo`, into `target`; returns the binary's path. frame_pointers: for the
+    call-graph profile (perf record -g walks the frame pointers; the code is the same otherwise)."""
+    if frame_pointers:
+        env = dict(env, RUSTFLAGS=(env.get("RUSTFLAGS", "") + " -C force-frame-pointers=yes").strip())
     cmd = [cargo, "build", "--release", "-p", "mc-server", "--features", "perf-probe,perf-layer", "--example",
            "perf_probe", "--target-dir", str(target)]
     p = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True)
@@ -199,11 +261,11 @@ def checkout(repo, sha, tool):
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", tool, "--", PROBE_DIR], check=True)
 
 
-def run_probe(binary, out, phases, log, perf_data=None):
+def run_probe(binary, out, phases, log, perf_data=None, callgraph=False):
     cmd = [str(binary), "--out", str(out), *phases]
     if perf_data is not None:
-        cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", "-o",
-               str(perf_data), "--", *cmd]
+        cmd = ["sudo", "-n", "perf", "record", "-F", "999", "-e", "cpu-clock", "-k", "CLOCK_MONOTONIC", *(["-g"] if callgraph else []),
+               "-o", str(perf_data), "--", *cmd]
     before = load_line()
     p = subprocess.run(cmd, capture_output=True, text=True)
     log.write_text(p.stdout + "\n--- stderr ---\n" + p.stderr, encoding="utf-8")
@@ -212,12 +274,13 @@ def run_probe(binary, out, phases, log, perf_data=None):
     return before
 
 
-def profile(binary, bench, label, phases, top):
-    """One `perf record` run of the probe: the tick thread's self shares inside each phase window."""
+def profile(binary, bench, label, phases, top, callgraph=False):
+    """One `perf record` run of the probe: the tick thread's self shares inside each phase window (callgraph: the
+    inclusive and self shares; the collapsed stacks go to stacks-<label>-<phase>.txt, one `a;b;c COUNT` line each)."""
     data = bench / f"prof-{label}.data"
     out = bench / f"prof-{label}"
     log = bench / f"prof-{label}.txt"
-    run_probe(binary, out, phases, log, perf_data=data)
+    run_probe(binary, out, phases, log, perf_data=data, callgraph=callgraph)
     uid, gid = os.getuid(), os.getgid()
     subprocess.run(["sudo", "-n", "chown", f"{uid}:{gid}", str(data)], check=False)
     subprocess.run(["sudo", "-n", "chown", "-R", f"{uid}:{gid}", str(out)], check=False)
@@ -226,6 +289,11 @@ def profile(binary, bench, label, phases, top):
     parsed = parse_probe(log.read_text(encoding="utf-8"))
     if parsed["thread"] is None or not parsed["windows"]:
         raise SystemExit(f"[perfbench] {log} has no thread or windows: the probe needs the Linux build")
+    if callgraph:
+        res = inclusive(parse_perf_chains(script.stdout), parsed["windows"], int(parsed["thread"]), top=max(top, 60))
+        for name, h in res.items():
+            (bench / f"stacks-{label}-{name}.txt").write_text("".join(f"{s} {k}\n" for s, k in h.pop("stacks")), encoding="utf-8")
+        return res
     return hotspots(parse_perf_script(script.stdout), parsed["windows"], int(parsed["thread"]), top)
 
 
@@ -247,6 +315,9 @@ def cmd_run(a):
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
         print(f"[perfbench] {label}: building {head} (release, perf-probe + perf-layer)", flush=True)
         exe = build(cargo, env, target, ROOT)
+        if a.callgraph and not a.no_profile:
+            bins[label + "-fp"] = bench / f"perf_probe-{label}-fp"
+            shutil.copy2(build(cargo, env, Path(str(target) + "-fp"), ROOT, frame_pointers=True), bins[label + "-fp"])
         bins[label] = bench / f"perf_probe-{label}"
         shutil.copy2(exe, bins[label])
         meta[label] = head
@@ -261,16 +332,18 @@ def cmd_run(a):
             for name in a.phases:
                 if name not in parsed["phases"]:
                     raise SystemExit(f"[perfbench] phase {name} missing from {log}")
-                runs[label].setdefault(name, []).append(parsed["phases"][name])
-            line = "  ".join(f"{n} mean {parsed['phases'][n]['mean']:.3f} p95 {parsed['phases'][n]['p95']:.3f}" for n in a.phases)
+                if parsed["phases"][name]["ticks"] > 0:  # gen / save have no per-tick timing: nothing to take medians of
+                    runs[label].setdefault(name, []).append(parsed["phases"][name])
+            line = "  ".join(f"{n} mean {parsed['phases'][n]['mean']:.3f} p95 {parsed['phases'][n]['p95']:.3f}" for n in a.phases if parsed["phases"][n]["ticks"] > 0)
             print(f"[perfbench] round {r} {label}: {line}", flush=True)
     shares = {}
     if not a.no_profile:
         for label in labels:
             print(f"[perfbench] profiling {label} (perf record)", flush=True)
-            shares[label] = profile(bins[label], bench, label, a.phases, a.top)
+            shares[label] = profile(bins.get(label + "-fp", bins[label]), bench, label, a.phases, a.top, callgraph=a.callgraph)
     summary = summarise(runs)
-    text = table(summary, labels, a.phases, shares, top=8)
+    timed = [n for n in a.phases if any(n in summary[label] for label in labels)]
+    text = table(summary, labels, timed, shares, top=8 if not a.callgraph else 20)
     print(text, flush=True)
     if a.report:
         Path(a.report).parent.mkdir(parents=True, exist_ok=True)
@@ -289,6 +362,7 @@ def main(argv):
     ap.add_argument("--target", help="the cargo target dir (default: inside --out)")
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--no-profile", action="store_true")
+    ap.add_argument("--callgraph", action="store_true", help="the profile run uses frame pointers + perf record -g: inclusive shares, stacks-*.txt files")
     ap.add_argument("--report")
     a = ap.parse_args(argv)
     if len(a.rev) > 2:

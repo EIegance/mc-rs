@@ -731,6 +731,21 @@ impl Game {
         )
     }
 
+    /// The `peers` step: `name x y z last_y h eye sleeping pos` of every other player in the client's entity table.
+    pub fn script_peers(&self) -> String {
+        let Some(r) = self.remote.as_ref() else { return String::new() };
+        let mut out = Vec::new();
+        for e in r.net.entities.map.values() {
+            if let Entity::Player(p) = &e.entity {
+                out.push(format!(
+                    "{} {:.4} {:.4} {:.4} lasty {:.4} h {:.2} eye {:.2} sleeping {} bed {:?}",
+                    p.name, p.base.x, p.base.y, p.base.z, p.living.last_y, p.base.height, p.base.eye_height, p.living.sleeping, p.sleeping_pos
+                ));
+            }
+        }
+        out.join(" | ")
+    }
+
     /// `MC_PHASE_LOG` (P7-1): `dim chunks dirty compiled total portal started age x y z` of this frame - the client world's dimension and
     /// loaded columns, the sections still to mesh, the sections drawn (F3 `C:` numerator) and in the window, the portal time, whether the
     /// first position packet came, the game's age in ticks and the player's feet.
