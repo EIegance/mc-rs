@@ -189,10 +189,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     let mut now = start.clone();
     now.renderer = "vulkan".into();
     now.vk_tier = VkTier::Modern;
-    now.terrain_path = DrawPath::Emulated;
-    now.particle_path = DrawPath::Emulated;
-    now.entity_path = DrawPath::Emulated;
-    now.gpu_culling = !start.gpu_culling;
+    now.emu_thread = !start.emu_thread;
     now.client_relight = true;
     now.slab_shading_fix = true;
     now.frame_limiter = LimiterKind::Vanilla;
@@ -201,11 +198,24 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     now.mip.anisotropic = 16;
     assert_eq!(
         restart_keys(&start, &now),
-        ["renderer", "vk_tier", "terrain_path", "particle_path", "entity_path", "gpu_culling", "client_relight", "slab_shading_fix", "frame_limiter", "limiter_point", "mipmap_levels", "anisotropic"]
+        ["renderer", "vk_tier", "emu_thread"]
     );
     // what applies at once asks for nothing
     let mut live = start.clone();
     live.particle_culling = false;
+    live.terrain_path = DrawPath::Emulated;
+    live.particle_path = DrawPath::Emulated;
+    live.entity_path = DrawPath::Emulated;
+    live.gui_path = DrawPath::Emulated;
+    live.sky_path = DrawPath::Emulated;
+    live.item_path = DrawPath::Emulated;
+    live.gpu_culling = !start.gpu_culling;
+    live.client_relight = true;
+    live.slab_shading_fix = true;
+    live.frame_limiter = LimiterKind::Vanilla;
+    live.limiter_point = LimiterPoint::BeforeInput;
+    live.mip.levels = 2;
+    live.mip.anisotropic = 16;
     live.rod_fix = true;
     live.fps_limit = Some(FpsLimit::Fps(60));
     live.render_distance = Some(20);

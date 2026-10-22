@@ -6,6 +6,7 @@
 //! device buffer, an instance per draw; `entity_path=native`). What the model code does around the draw - the matrices, the textures, the colour,
 //! the lightmap coordinate, the layers, the hurt flash - stays GL calls in both.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use render_gl::gl;
@@ -145,19 +146,41 @@ pub fn part_quads(part: &Part, scale: f32) -> Vec<PartQuad> {
 
 static GL_SINK: GlEntitySink = GlEntitySink;
 static SINK: OnceLock<Box<dyn EntitySink>> = OnceLock::new();
+/// The installed sink is the one in use (`entity_path=native`; LIVE-GFX: the in-game screen changes it between frames).
+static NATIVE: AtomicBool = AtomicBool::new(false);
 
-/// The sink the parts draw through: the one installed, else the GL display lists.
+/// The sink the parts draw through: the one installed while it is in use, else the GL display lists.
 pub fn sink() -> &'static dyn EntitySink {
     match SINK.get() {
-        Some(s) => &**s,
-        None => &GL_SINK,
+        Some(s) if NATIVE.load(Ordering::Relaxed) => &**s,
+        _ => &GL_SINK,
     }
 }
 
-/// Installs the sink of the Vulkan renderer (once, before the first part is compiled; false when one is installed already).
+/// Whether the installed sink (the Vulkan renderer's) is the one in use.
+#[inline]
+pub fn native() -> bool {
+    NATIVE.load(Ordering::Relaxed) && SINK.get().is_some()
+}
+
+/// Which sink [`sink`] gives: 0 the GL display lists, 1 the installed one. The handles of the two are not the same kind of thing: whoever caches
+/// one keeps it under this number.
+#[inline]
+pub fn kind() -> u32 {
+    u32::from(native())
+}
+
+/// Installs the sink of the Vulkan renderer (once; false when one is installed already). It is used once [`set_native`] says so.
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn install(s: Box<dyn EntitySink>) -> bool {
     SINK.set(s).is_ok()
+}
+
+/// Uses the installed sink (`entity_path=native`) or the GL display lists. Between frames: a part's handle is drawn by the sink it was
+/// compiled by, but the matrix regions of a frame must not change half way.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn set_native(on: bool) {
+    NATIVE.store(on, Ordering::Relaxed);
 }
 
 #[cfg(test)]

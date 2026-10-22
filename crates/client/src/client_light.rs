@@ -400,6 +400,13 @@ fn mark(world: &mut World, dirty: Vec<(i32, i32, i32)>) {
     }
 }
 
+/// LIVE-GFX: the option was switched while the game runs. The overlay starts empty and, with the option on, takes every chunk of `chunks`
+/// (as at the start of a scene); with the option off it stays empty, so the hooks and the readers find nothing.
+pub fn restart(chunks: &ChunkMap<Chunk>, has_sky: bool) {
+    *global().write().unwrap_or_else(|e| e.into_inner()) = LightMap::new(has_sky);
+    ensure_loaded(chunks, has_sky);
+}
+
 /// The overlay holds every chunk of `chunks` (a world that was not built from packets: a scene's, a saved world viewed): the ones it
 /// lacks are loaded, in position order. Nothing with the option off.
 pub fn ensure_loaded(chunks: &ChunkMap<Chunk>, has_sky: bool) {

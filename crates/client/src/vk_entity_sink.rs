@@ -67,6 +67,10 @@ fn with<R>(f: impl FnOnce(&mut PartMatrices) -> R) -> R {
 /// Opens a matrix region (true: the caller must call [`region_end`]); false when the model code's matrix calls stay GL calls.
 #[inline]
 pub fn region_begin() -> bool {
+    // (`entity_path=emulated`, or switched to it while the game runs: the model code's matrix calls stay GL calls)
+    if !crate::entity_sink::native() {
+        return false;
+    }
     if THREADED.load(Ordering::Relaxed) {
         let Some(emu) = EMU.get() else { return false };
         DEPTH.fetch_add(1, Ordering::Relaxed);

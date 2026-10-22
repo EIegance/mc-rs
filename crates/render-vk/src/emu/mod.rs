@@ -489,6 +489,28 @@ impl Emu {
         Emu { thread, inner, profiling: false, pipe: None, unpack: unpack_default() }
     }
 
+    /// LIVE-GFX: another `gui_path` (`draws`) / `sky_path` (`lists`) while the game runs. It takes its place in the command stream like any
+    /// call, so it holds from the next draw on; display lists compiled before keep their draws as they were made (the same picture:
+    /// merging never changes it). `MC_EMU_MERGE_DRAWS` / `MC_EMU_MERGE_LISTS` still win.
+    pub fn set_merge(&self, draws: bool, lists: bool) {
+        let draws = env_flag("MC_EMU_MERGE_DRAWS").unwrap_or(draws);
+        let lists = env_flag("MC_EMU_MERGE_LISTS").unwrap_or(lists);
+        self.push_or_run(move |i| {
+            i.merge.draws = draws;
+            i.merge.lists = lists;
+        });
+    }
+
+    /// LIVE-GFX: installs `pass` as the renderer's world pass (the native terrain made while the game runs) at this point of the command stream,
+    /// so a frame of the render thread never sees it begin half way.
+    pub fn set_world_pass(&self, pass: Arc<dyn crate::frame::WorldPass>) {
+        self.push_or_run(move |i| {
+            if let Some(r) = i.renderer.upgrade() {
+                r.lock().unwrap_or_else(|e| e.into_inner()).set_world_pass(pass);
+            }
+        });
+    }
+
     /// Whether the commands are queued for a worker (`emu_thread`).
     pub fn threaded(&self) -> bool {
         self.thread.is_some()

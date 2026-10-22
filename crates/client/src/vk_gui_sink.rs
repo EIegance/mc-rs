@@ -12,6 +12,8 @@ use crate::gui_sink::GuiSink;
 
 /// The emulator the tesselator hook draws through (set when the sink is installed).
 static EMU: OnceLock<Arc<Emu>> = OnceLock::new();
+/// `gui_path=native` is in use: the tesselator hook takes the batches (LIVE-GFX: the in-game screen changes it between frames).
+static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub struct NativeGuiSink {
     emu: Arc<Emu>,
@@ -29,6 +31,9 @@ impl GuiSink for NativeGuiSink {
 
 /// `TessBuffer::draw` through the emulator in one call.
 fn tess_draw(b: &TessBuffer) -> bool {
+    if !ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     let Some(emu) = EMU.get() else { return false };
     let f = TessFlags { textured: b.textured, colored: b.colored, has_brightness: b.has_brightness, has_normals: b.has_normals };
     let count = b.vertex_count.min((b.data.len() / 8) as i32);
@@ -37,7 +42,13 @@ fn tess_draw(b: &TessBuffer) -> bool {
     true
 }
 
-/// Installs the glyph sink and the tesselator hook for `emu` (once).
+/// Uses the sink (`gui_path=native`) or the GL calls.
+pub fn set_enabled(on: bool) {
+    ON.store(on, std::sync::atomic::Ordering::Relaxed);
+    crate::gui_sink::set_native(on);
+}
+
+/// Installs the glyph sink and the tesselator hook for `emu` (once); [`set_enabled`] puts them to use.
 pub fn install(emu: Arc<Emu>) {
     let _ = EMU.set(Arc::clone(&emu));
     crate::gui_sink::install(Box::new(NativeGuiSink { emu }));

@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use render_gl::TessBuffer;
@@ -24,17 +25,30 @@ pub trait ItemSink: Send + Sync {
 }
 
 static SINK: OnceLock<Box<dyn ItemSink>> = OnceLock::new();
+/// The installed sink is the one in use (`item_path=native`; LIVE-GFX: the in-game screen changes it between frames).
+static NATIVE: AtomicBool = AtomicBool::new(false);
 
-/// The sink installed, if any (none with the GL renderer, with `item_path=emulated` and in a build without the `vulkan` feature).
+/// The sink in use, if any (none with the GL renderer, with `item_path=emulated` and in a build without the `vulkan` feature). The meshes it
+/// made stay valid while it is not in use.
 #[inline]
 pub fn sink() -> Option<&'static dyn ItemSink> {
-    SINK.get().map(|s| &**s)
+    if NATIVE.load(Ordering::Relaxed) {
+        SINK.get().map(|s| &**s)
+    } else {
+        None
+    }
 }
 
-/// Installs the sink of the Vulkan renderer (once, before the first item is drawn; false when one is installed already).
+/// Installs the sink of the Vulkan renderer (once; false when one is installed already). It is used once [`set_native`] says so.
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn install(s: Box<dyn ItemSink>) -> bool {
     SINK.set(s).is_ok()
+}
+
+/// Uses the installed sink (`item_path=native`) or the tesselator batches.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn set_native(on: bool) {
+    NATIVE.store(on, Ordering::Relaxed);
 }
 
 /// The parameters of `draw_extruded`: its texture rectangle `u0 v0 u1 v1`, the resolution and the depth, as the bits of the floats (the key

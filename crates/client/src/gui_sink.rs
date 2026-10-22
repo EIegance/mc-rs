@@ -6,6 +6,7 @@
 //! joins the batch of merged draws. The tesselator's batches (the GUI's blits, fills, gradients) go the same way through render-gl's
 //! `set_tess_hook`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use render_gl::{gl, Texture};
@@ -51,19 +52,27 @@ impl GuiSink for GlGuiSink {
 
 static GL_SINK: GlGuiSink = GlGuiSink;
 static SINK: OnceLock<Box<dyn GuiSink>> = OnceLock::new();
+/// The installed sink is the one in use (`gui_path=native`; LIVE-GFX: the in-game screen changes it between frames).
+static NATIVE: AtomicBool = AtomicBool::new(false);
 
-/// The sink the glyphs draw through: the one installed, else the GL calls.
+/// The sink the glyphs draw through: the one installed while it is in use, else the GL calls.
 pub fn sink() -> &'static dyn GuiSink {
     match SINK.get() {
-        Some(s) => &**s,
-        None => &GL_SINK,
+        Some(s) if NATIVE.load(Ordering::Relaxed) => &**s,
+        _ => &GL_SINK,
     }
 }
 
-/// Installs the sink of the Vulkan renderer (once, before the first glyph; false when one is installed already).
+/// Installs the sink of the Vulkan renderer (once; false when one is installed already). It is used once [`set_native`] says so.
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn install(s: Box<dyn GuiSink>) -> bool {
     SINK.set(s).is_ok()
+}
+
+/// Uses the installed sink (`gui_path=native`) or the GL calls.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn set_native(on: bool) {
+    NATIVE.store(on, Ordering::Relaxed);
 }
 
 #[cfg(test)]

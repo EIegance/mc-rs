@@ -73,13 +73,13 @@ const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"),
 pub const RENDERER: &[Row] = &[
     row("renderer", "Renderer", Control::Choice(RENDERERS), false, true, "OpenGL is the original-exact renderer. Vulkan is the performance renderer; it needs a graphics card with Vulkan 1.2, otherwise the game says why in its log and starts OpenGL."),
     row("vk_tier", "Vulkan Tier", Control::Choice(AUTO_BASELINE_MODERN), true, true, "Auto uses the modern paths (bindless entity textures) where the card has descriptor indexing. Baseline never does (for comparison). Modern insists and says so when the card cannot. The picture is the same."),
-    row("terrain_path", "Terrain", Control::Choice(NATIVE_EMULATED), true, true, "Native: the Vulkan renderer's own terrain pass. Emulated: the game's display lists through the GL emulator (debugging, comparison). The picture is the same."),
-    row("particle_path", "Particles", Control::Choice(NATIVE_EMULATED), true, true, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same."),
-    row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, true, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
-    row("gui_path", "GUI and Text", Control::Choice(NATIVE_EMULATED), true, true, "Native: glyphs and the GUI's batches go to the Vulkan renderer whole, and draws in a row under the same state become one. Emulated: every GL call through the GL emulator (debugging, comparison). The picture is the same."),
-    row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, true, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
-    row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, true, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
-    row("gpu_culling", "GPU Culling", Control::Toggle, true, true, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
+    row("terrain_path", "Terrain", Control::Choice(NATIVE_EMULATED), true, false, "Native: the Vulkan renderer's own terrain pass. Emulated: the game's display lists through the GL emulator (debugging, comparison). The picture is the same."),
+    row("particle_path", "Particles", Control::Choice(NATIVE_EMULATED), true, false, "Native: instanced billboards drawn by the Vulkan renderer. Emulated: the game's immediate mode through the GL emulator (debugging, comparison). The picture is the same."),
+    row("entity_path", "Entities", Control::Choice(NATIVE_EMULATED), true, false, "Native: the model parts of mobs, players and block entities as instances of device meshes. Emulated: one display list per part through the GL emulator (debugging, comparison). The picture is the same."),
+    row("gui_path", "GUI and Text", Control::Choice(NATIVE_EMULATED), true, false, "Native: glyphs and the GUI's batches go to the Vulkan renderer whole, and draws in a row under the same state become one. Emulated: every GL call through the GL emulator (debugging, comparison). The picture is the same."),
+    row("sky_path", "Sky", Control::Choice(NATIVE_EMULATED), true, false, "Native: the sky's display lists (sky, stars, void) are a few draws instead of hundreds. Emulated: one draw per tile through the GL emulator (debugging, comparison). The picture is the same."),
+    row("item_path", "Items", Control::Choice(NATIVE_EMULATED), true, false, "Native: the extruded sprites of dropped, held and framed items are meshes made once and drawn as instances. Emulated: the vanilla tesselator batches through the GL emulator (debugging, comparison). The picture is the same."),
+    row("gpu_culling", "GPU Culling", Control::Toggle, true, false, "The native terrain's frustum and facing tests run in a compute shader that writes the draw commands (needs drawIndirectCount, otherwise the CPU lists are used). The picture is the same."),
     row("emu_thread", "Emulator Thread", Control::Toggle, true, true, "The GL emulator's work (state, batching, recording the Vulkan commands) runs on a worker thread, which also submits and presents the frames; the main thread only queues the GL calls and goes on to the next frame. The picture is the same."),
 ];
 
@@ -87,8 +87,8 @@ pub const RENDERER: &[Row] = &[
 pub const PERFORMANCE: &[Row] = &[
     row("particle_culling", "Particle Culling", Control::Toggle, false, false, "Particles whose picture lies wholly outside the view are not built. Every frame is pixel-identical to drawing them all; it saves frame time with many particles."),
     row("fps_limit", "Max FPS", Control::Fps, false, false, "10 to 260, then Unlimited. Game Setting follows the Max Framerate option of Video Settings (none, Balanced 120, Power saver 35)."),
-    row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, true, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
-    row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, true, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
+    row("frame_limiter", "Frame Limiter", Control::Choice(FRAME_LIMITERS), false, false, "Smooth: absolute-deadline pacing on a high-resolution timer with a short spin at the end, like NVIDIA's or RTSS's limiter (flat frame times, no pixel changes). Vanilla: the original's sleep sync."),
+    row("limiter_point", "Limiter Point", Control::Choice(LIMITER_POINTS), false, false, "Where the smooth limiter waits. Before Present: right before the buffer swap, the swaps are evenly spaced (flattest frame times). Before Input: at the start of the frame, the freshest input. After Present: right after the swap."),
 ];
 
 /// The particle amounts: ten groups and two switches.
@@ -121,8 +121,8 @@ pub const DETAILS: &[Row] = &[
     row("fps_overlay", "FPS Counter", Control::Toggle, false, false, "A small frame-rate counter at the top left (not in vanilla)."),
     row("fog_scale", "Fog Scale", Control::FogScale, false, false, "Where the fog over the render distance starts and ends, as a share of the game's own (100% is vanilla). Below 100% the world fades out nearer. The fog in water, lava and under Blindness is not changed."),
     row("rod_fix", "Fishing Line Fix", Control::Toggle, false, false, "The fishing line leaves the tip of the rod as it is drawn (first and third person, any FOV, sneaking, riding) instead of vanilla's approximate place. Off is exactly the original."),
-    row("mipmap_levels", "Mipmaps", Control::Choice(MIPMAP_LEVELS), true, true, "The terrain's textures get smaller copies that distant blocks use, so far ground and leaves shimmer less (the original has none, and so is sharper and noisier in the distance). 1 to 4 levels; close up the pixels stay sharp. Cut-out leaves and grass keep their coverage and do not bleed into the next texture."),
-    row("anisotropic", "Anisotropic Filter", Control::Choice(ANISOTROPIC), true, true, "Keeps ground and walls seen at a shallow angle sharp instead of blurred. It works on mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it."),
+    row("mipmap_levels", "Mipmaps", Control::Choice(MIPMAP_LEVELS), true, false, "The terrain's textures get smaller copies that distant blocks use, so far ground and leaves shimmer less (the original has none, and so is sharper and noisier in the distance). 1 to 4 levels; close up the pixels stay sharp. Cut-out leaves and grass keep their coverage and do not bleed into the next texture."),
+    row("anisotropic", "Anisotropic Filter", Control::Choice(ANISOTROPIC), true, false, "Keeps ground and walls seen at a shallow angle sharp instead of blurred. It works on mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it."),
 ];
 
 /// Lighting.
@@ -132,7 +132,7 @@ pub const LIGHTING: &[Row] = &[
         "Slab Shading Fix",
         Control::Toggle,
         false,
-        true,
+        false,
         "A top slab or an upside-down stair also takes the light of the open half under it, so the walls and the ceiling beside it lose the black band vanilla draws there. Off is exactly the original.",
     ),
 ];
