@@ -715,12 +715,16 @@ def cmd_perf(a):
     name = snapname_for_cwd()
     revs = " ".join(f"--rev {s}" for s in shas)
     body = (f"mkdir -p \"$HOME/mcwt/reports\" && python3 -I tools/scripts/perfbench.py {revs} --rounds {int(a.rounds)} "
-            f"--phases {' '.join(shlex.quote(x) for x in a.phases)} {'--no-profile ' if a.no_profile else ''}"
+            f"--phases {' '.join(shlex.quote(x) for x in a.phases)} {'--no-profile ' if a.no_profile else ''}{'--callgraph ' if a.callgraph else ''}"
             f"--out \"$HOME/mcwt/perfbench/{name}\" --target \"$HOME/mcwt/target-{name}-perf\" "
             f"--report \"$HOME/mcwt/reports/perf-{name}.json\"")
     job, rc = run(a.vm, "perf", name, tool, body)
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(a.vm, f"mcwt/reports/perf-{name}.json", REPORTS / f"perf-{name}-{a.vm}.json")
+    if a.callgraph:  # the collapsed stacks (tools/scripts/perf_stacks.py reads them)
+        dest = REPORTS / f"perf-{name}-{a.vm}-stacks"
+        dest.mkdir(parents=True, exist_ok=True)
+        scp_from(a.vm, f"mcwt/perfbench/{name}/stacks-*.txt", dest)
     print(f"PERF {'OK' if rc == 0 else 'FAILED'} {'/'.join(s[:8] for s in shas) or tool[:8]} (remote {a.vm}, report {REPORTS / f'perf-{name}-{a.vm}.json'})", flush=True)
     return rc
 
@@ -873,6 +877,7 @@ def main(argv):
     p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")
     p.add_argument("--phases", nargs="+", default=["crowd", "busy"], help="probe phases (perf_probe's names)")
     p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
+    p.add_argument("--callgraph", action="store_true", help="profile with frame pointers and perf record -g: inclusive shares + stacks files (perf_stacks.py)")
     p.set_defaults(f=cmd_perf)
     p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")
     p.add_argument("-j", type=int, default=8); p.set_defaults(f=cmd_capture)
