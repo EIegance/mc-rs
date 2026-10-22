@@ -272,6 +272,9 @@ pub struct EntityBase {
     /// The cells of `Entity.checkBlockCollisions` that come after the end portal block the entity touched: the loop goes on in the
     /// destination (`changeDimension(1)` switched `Entity.world`), see [`crate::world::World::end_portal_tail`].
     pub portal_rest: Vec<(i32, i32, i32)>,
+    /// The entity touched an end portal block while a piston moved it (`MovingBlockEntity.moveEntities` -> `Entity.move`): in the destination only
+    /// the rest of that move is run, not the rest of the tick of its own ([`crate::world::World::end_portal_tail`]).
+    pub move_only_tail: bool,
     /// `isInLava()` is false (a magma cube's override): no lava damage, no lava movement.
     pub lava_blind: bool,
     pub removed: bool,
@@ -353,6 +356,7 @@ impl Clone for EntityBase {
             immune_to_fire: self.immune_to_fire.clone(),
             pending_dimension: self.pending_dimension.clone(),
             portal_rest: self.portal_rest.clone(),
+            move_only_tail: self.move_only_tail.clone(),
             lava_blind: self.lava_blind.clone(),
             removed: self.removed.clone(),
             ticks: self.ticks.clone(),
@@ -428,6 +432,7 @@ impl Clone for EntityBase {
             immune_to_fire: _,
             pending_dimension: _,
             portal_rest: _,
+            move_only_tail: _,
             lava_blind: _,
             removed: _,
             ticks: _,
@@ -497,6 +502,7 @@ impl Clone for EntityBase {
         self.immune_to_fire.clone_from(&source.immune_to_fire);
         self.pending_dimension.clone_from(&source.pending_dimension);
         self.portal_rest.clone_from(&source.portal_rest);
+        self.move_only_tail.clone_from(&source.move_only_tail);
         self.lava_blind.clone_from(&source.lava_blind);
         self.removed.clone_from(&source.removed);
         self.ticks.clone_from(&source.ticks);
@@ -580,6 +586,7 @@ impl EntityBase {
             immune_to_fire: false,
             pending_dimension: None,
             portal_rest: Vec::new(),
+            move_only_tail: false,
             lava_blind: false,
             removed: false,
             ticks: 0,

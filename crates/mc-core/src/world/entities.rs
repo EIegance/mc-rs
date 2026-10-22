@@ -11,7 +11,7 @@ use crate::entity::PlayerEntity;
 use super::*;
 use crate::entity::{Aabb, Entity, EntityBase, FallingBlockEntity, ItemEntity};
 use crate::item::ItemStack;
-use crate::math_helper::floor_d;
+use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaRandom;
 
 /// One entry of a chunk section's entity list (`WorldChunk.entities[y]`): the entity's id and its class group.
@@ -365,6 +365,11 @@ impl World {
                     it.base.velocity_x = vx;
                     it.base.velocity_z = vz;
                 }
+            }
+            Entity::FallingBlock(f) => {
+                // (the constructor's `new Random()` took the seed `add_entity_id` has counted already: the fizz of a burning block put out and
+                // an anvil's wear draw from it)
+                f.random = mc_jvm::JavaRandom::new(self.entity_randoms - 1);
             }
             Entity::XpOrb(o) => {
                 o.base.yaw = (self.math_random.next_double() * 360.0) as f32;
@@ -946,6 +951,15 @@ impl World {
     /// first tick's `removeBlock`, the landing. It also runs on the removed old block in the destination of an end portal
     /// ([`World::end_portal_tail`]), where the block it removes and places is the destination's.
     pub(super) fn falling_tick_rest(&mut self, f: &mut FallingBlockEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) {
+        if self.falling_move_after(f, damage, fizz, lx, lz) {
+            return;
+        }
+        self.falling_tick_after_move(f);
+    }
+
+    /// What `Entity.move` did to a falling block on the way (the same when a piston moves it): the blocks it touched, the fizz of a burning block
+    /// put out. True when it touched an end portal block (the transfer is queued, the block is removed and goes no further).
+    pub(super) fn falling_move_after(&mut self, f: &mut FallingBlockEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
         // (a falling block has no base tick: touching a nether portal sets `inPortal` and nothing follows)
         let mut hurt = false;
         let mut crossed = false;
@@ -967,7 +981,7 @@ impl World {
         if crossed {
             self.queue_end_portal_change(Entity::FallingBlock(f.clone()));
             f.base.removed = true;
-            return;
+            return true;
         }
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
@@ -976,6 +990,11 @@ impl World {
             let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
+        false
+    }
+
+    /// `FallingBlockEntity.tick` after its `move`: the drag, the first tick's `removeBlock`, the landing.
+    fn falling_tick_after_move(&mut self, f: &mut FallingBlockEntity) {
         f.base.velocity_x *= 0.98f32 as f64;
         f.base.velocity_y *= 0.98f32 as f64;
         f.base.velocity_z *= 0.98f32 as f64;
@@ -1055,11 +1074,8 @@ impl World {
     /// components that collided, block collisions, and fire.
     /// Returns the damage the entity took on the way, in order (cactus 1, fire 1) - `takeDamage` is the caller's - and
     /// whether a burning entity was put out by water / rain (its fizz sound draws two `nextFloat` from its own Random).
-    pub(super) fn move_entity(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool) -> (Vec<crate::entity::HazardOp>, bool) {
-        self.move_entity_ex(e, dx, dy, dz, makes_steps, false)
-    }
-
-    /// [`World::move_entity`]; with `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`).
+    ///
+    /// With `portal_ok` a touch of a nether portal is returned (the caller calls `onPortalCollision`); without, it is refused.
     pub(super) fn move_entity_ex(&mut self, e: &mut EntityBase, dx: f64, dy: f64, dz: f64, makes_steps: bool, portal_ok: bool) -> (Vec<crate::entity::HazardOp>, bool) {
         if e.no_clip {
             Self::move_no_clip(e, dx, dy, dz);
@@ -1072,6 +1088,63 @@ impl World {
         let r = self.move_tail(e, e.in_water, 0);
         assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported");
         r
+    }
+
+    /// `Entity.move(dx, dy, dz)` of an entity with `makesSteps()` true that has no move of its own to call (a thrown item, an eye of ender, a
+    /// fireball: a piston's moving block moves it): the walk steps (see [`World::entity_steps`]) between the clipping and the block collisions.
+    /// `in_water` is the kind's own flag (the swim sound, the fire step), `random` its own Random.
+    pub(super) fn move_entity_with_steps(&mut self, e: &mut EntityBase, in_water: bool, random: &mut JavaRandom, dx: f64, dy: f64, dz: f64) -> (Vec<crate::entity::HazardOp>, bool) {
+        if e.no_clip {
+            Self::move_no_clip(e, dx, dy, dz);
+            return (Vec::new(), false);
+        }
+        let (x0, y0, z0) = (e.x, e.y, e.z);
+        let m = self.move_collide(e, dx, dy, dz);
+        Self::entity_check_fall(e, m.dy);
+        Self::move_zero_velocity(e, &m);
+        self.entity_steps(e, in_water, random, x0, y0, z0);
+        let r = self.move_tail(e, in_water, 0);
+        assert!(!r.0.contains(&crate::entity::HazardOp::Fizz), "unreachable: only a mob's move makes a Fizz op");
+        r
+    }
+
+    /// The walk part of `Entity.move` for an entity that is not sneaking (`(x0, y0, z0)`: where it was before the move): `walkDistance` and
+    /// `distanceMoved` grow, and once `distanceMoved` passes `blocksWalkedOn` over a block (not air) the swim sound in water, the block's step
+    /// sound (`playStepSound`: snow on top, none for a liquid) and `onSteppedOn` (redstone ore lights up). Nothing for an entity in a vehicle.
+    pub(super) fn entity_steps(&mut self, e: &mut EntityBase, in_water: bool, random: &mut JavaRandom, x0: f64, y0: f64, z0: f64) {
+        if e.vehicle.is_some() {
+            return;
+        }
+        let (ddx, mut ddy, ddz) = (e.x - x0, e.y - y0, e.z - z0);
+        let id = self.block_under_feet(e);
+        if id != 65 {
+            ddy = 0.0;
+        }
+        e.walk_distance = (e.walk_distance as f64 + sqrt_d(ddx * ddx + ddz * ddz) as f64 * 0.6) as f32;
+        e.distance_moved = (e.distance_moved as f64 + sqrt_d(ddx * ddx + ddy * ddy + ddz * ddz) as f64 * 0.6) as f32;
+        if e.distance_moved > e.blocks_walked_on as f32 && id > 0 {
+            e.blocks_walked_on = e.distance_moved as i32 + 1;
+            if in_water {
+                let mut v = sqrt_d(e.velocity_x * e.velocity_x * 0.2f32 as f64 + e.velocity_y * e.velocity_y + e.velocity_z * e.velocity_z * 0.2f32 as f64) * 0.35f32;
+                if v > 1.0f32 {
+                    v = 1.0f32;
+                }
+                let pitch = 1.0f32 + (random.next_float() - random.next_float()) * 0.4f32;
+                self.living_sound(e, "liquid.swim", v, pitch);
+            }
+            // playStepSound: the block's step sound (snow on top; not for liquids); onSteppedOn
+            let (x, y, z) = (floor_d(e.x), floor_d(e.y - 0.2f32 as f64 - e.eye_height as f64), floor_d(e.z));
+            let b = crate::block::by_id(id).expect("registered");
+            let snow = self.get_block(x, y + 1, z) == 78;
+            let s = if snow { &crate::block::by_id(78).expect("registered").sounds } else { &b.sounds };
+            if snow || !b.material.props().liquid {
+                self.living_sound(e, s.step_sound, s.volume * 0.15f32, s.pitch);
+            }
+            // RedstoneOreBlock.onSteppedOn: interact; the other blocks' is a no-op
+            if id == 73 || id == 74 {
+                self.redstone_ore_interact(x, y, z);
+            }
+        }
     }
 
     /// `Entity.move` with `noClip`: the box moved, the position from it.

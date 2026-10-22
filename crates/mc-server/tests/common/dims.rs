@@ -276,6 +276,8 @@ pub fn run_dims(golden: &str, ticks_expected: usize, before: TickHook, after: Ti
                 });
             }
         }
+        // (the piston scenarios of the moved entities' `Entity.move` tail: `pse`, entities of the overworld)
+        apply_pse(&mut run, t);
         before(&mut run, t);
         set_identities(&mut run, k);
         // the identity hashes of the Nether's and the End's ticking chunks, as the original had them

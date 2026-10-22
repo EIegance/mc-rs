@@ -110,6 +110,15 @@ impl World {
     /// What `Entity.move` did to a rocket on the way (as `item_move_after`), then the rest of its tick. The rest also runs on the removed
     /// old rocket in the destination of an end portal ([`World::end_portal_tail`]).
     pub(super) fn firework_move_after(&mut self, f: &mut FireworkEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) {
+        if self.firework_move_ops(f, damage, fizz, lx, lz) {
+            return;
+        }
+        self.firework_tail(f);
+    }
+
+    /// What `Entity.move` did to a rocket on the way (the same when a piston moves it): true when it touched an end portal block (the transfer is
+    /// queued, the rocket is removed and goes no further).
+    pub(super) fn firework_move_ops(&mut self, f: &mut FireworkEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
         // takeDamage of a rocket (fire, lava): Entity.takeDamage marks it damaged and nothing else
         let mut hurt = false;
         let mut crossed = false;
@@ -131,7 +140,7 @@ impl World {
         if crossed {
             self.queue_end_portal_change(Entity::Firework(f.clone()));
             f.base.removed = true;
-            return;
+            return true;
         }
         if fizz {
             // Entity.move: an entity on fire put out by water or rain plays `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from
@@ -140,7 +149,7 @@ impl World {
             let (sx, sy, sz) = (f.base.x, f.base.y - f.base.eye_height as f64, f.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
-        self.firework_tail(f);
+        false
     }
 
     /// What `FireworksEntity.tick` does after its move: the angles from the velocity, the launch sound at age 0, the age. It also

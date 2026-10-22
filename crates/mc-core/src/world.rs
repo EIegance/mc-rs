@@ -695,6 +695,9 @@ pub struct World {
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
+    /// A piston's moving block is moving entities (`MovingBlockEntity.moveEntities`): an entity that touches an end portal block then is only
+    /// moved on in the destination, its own tick is not run there (`EntityBase::move_only_tail`).
+    pub piston_moving_entity: bool,
     /// Set while the rest of a transferred entity's tick runs (see [`World::resume_after_portal`]): its tick goes on after
     /// the portal step, without repeating what came before it.
     pub portal_resume: bool,
@@ -1004,6 +1007,7 @@ impl World {
             explosion_depth: 0,
             carts_in_flight: Vec::new(),
             pending_transfers: Vec::new(),
+            piston_moving_entity: false,
             portal_resume: false,
             end_portal_snapshot: None,
             move_fire_before: None,
