@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
-from check_world_export import nbt  # noqa: E402
+from check_world_export import free_ports, nbt  # noqa: E402
 
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -75,12 +75,13 @@ def main():
         "scoreboard teams option red friendlyfire false",
         "save-all",
     ]
-    out = run_with_commands([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", "25593"], "Done.", setup, gap=0.4)
+    ours_port, orig_port = free_ports(2)
+    out = run_with_commands([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", str(ours_port)], "Done.", setup, gap=0.4)
     assert "Stopping the server" in out, out
     ours = work / "ours" / "data" / "scoreboard.dat"
     assert ours.exists(), "mc_serve wrote no data/scoreboard.dat:\n" + out
     shutil.copytree(work / "ours", work / "orig" / "world")
-    (work / "orig" / "server.properties").write_text("online-mode=false\nserver-port=25594\nlevel-name=world\n")
+    (work / "orig" / "server.properties").write_text(f"online-mode=false\nserver-port={orig_port}\nlevel-name=world\n")
     java = ROOT / "tools" / "jdk" / "zulu8" / "bin" / ("java" + EXE)
     jar = ROOT / "vendor-private" / "1.6.4" / "server.jar"
     check = [

@@ -610,6 +610,27 @@ impl World {
         out
     }
 
+    /// `World.updateEntities` of the client's OWN entity list: what the client itself added to its world (`PlayerEntity.dropItem` has no
+    /// `isMultiplayer` guard: a bucket or bottle that does not fit the full inventory, a creative-menu drop) is ticked like any entity -
+    /// an item falls, slides and bounces, and never despawns or merges (`ItemEntity.tick`: `!isMultiplayer`); the server's own item of
+    /// the same drop is another entity (it comes by packet). Items only: the client's world holds nothing else (the server's entities
+    /// are the net handler's). One killed (cactus, fire, lava) leaves the list.
+    pub fn client_tick_own_items(&mut self) {
+        let ids: Vec<u64> = self.entity_order.iter().copied().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Item(_)))).collect();
+        for id in ids {
+            if self.entity_map.get(&id).is_some_and(|e| e.base().removed) {
+                self.remove_entity_now(id);
+                continue;
+            }
+            self.tick_entity(id);
+            // (a portal the item touched: the server moves it, not the client)
+            self.pending_transfers.clear();
+            if self.entity_map.get(&id).is_some_and(|e| e.base().removed) {
+                self.remove_entity_now(id);
+            }
+        }
+    }
+
     /// `ServerWorld.tickEntities`: with no players, entities stop ticking after 1200 idle calls; else
     /// `World.tickEntities` - the entities in list order (one removed is taken out where the loop reaches it), then
     /// the block entities' ticks (checked to change nothing, see [`World::check_block_entity_ticks`]).

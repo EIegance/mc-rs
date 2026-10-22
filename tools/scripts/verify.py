@@ -31,6 +31,13 @@ import worktree  # noqa: E402
 
 PERF_FEATURES = ("mc-server/perf-layer", "client/perf-layer", "client/vulkan")  # = the player builds (package_personal.py)
 OWN_FLAGS = ("--no-clippy", "--perf-layer", "--export")
+# The two clippy passes: (label, cargo args, target dir under ~/mcwt). The first runs always, the second with --perf-layer.
+# remote.py clippy runs exactly these (a lint that only shows with client/vulkan once failed a land that the agent's own
+# clippy had passed), so the agents' clippy and the land's are one definition.
+CLIPPY_PASSES = (
+    ("clippy", ("--workspace", "--release", "--all-targets"), "target-clippy"),
+    ("clippy perf-layer", ("--workspace", "--all-targets", "--features", ",".join(PERF_FEATURES)), "target-clippy-perf"),
+)
 
 
 def run_clippy(d, args, target, label):
@@ -98,15 +105,16 @@ def main(argv):
         if np_check(d) else 1
     ok = rc == 0
     if clippy and ok:
-        ok = run_clippy(d, ["--workspace", "--release", "--tests"], worktree.WT / "target-clippy", "clippy")
+        label, cargs, tdir = CLIPPY_PASSES[0]
+        ok = run_clippy(d, list(cargs), worktree.WT / tdir, label)
     if perf and ok:
         feats = [x for f in PERF_FEATURES for x in ("--features", f)]
         rc = testpar.main(["--root", str(d), "--target-dir", str(worktree.WT / "target-verify-perf"), "--profile", "release",
                            "--report", str(reports / f"verify-perf-{short}.json"), *feats, *rest])
         ok = rc == 0
         if clippy and ok:
-            ok = run_clippy(d, ["--workspace", "--all-targets", "--features", ",".join(PERF_FEATURES)],
-                            worktree.WT / "target-clippy-perf", "clippy perf-layer")
+            label, cargs, tdir = CLIPPY_PASSES[1]
+            ok = run_clippy(d, list(cargs), worktree.WT / tdir, label)
     if export and ok:
         ok = export_check(d, target)
     line = f"VERIFY {'OK' if ok else 'FAILED'} {short} in {time.time() - t0:.0f}s"

@@ -16,6 +16,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     at A (before) and B (after), N interleaved A B rounds of crowd + busy,
                                                     one perf record per side (tick-thread hotspots); no --rev = the current
                                                     work alone. Prints the medians table; the JSON comes back to reports/
+  remote.py sccache [--vm aws] [--zero]               the VM's shared compile cache (sccache): hits, misses, size. test / clippy take
+                                                    --no-sccache (cold timing; MCR_NO_SCCACHE=1 for the job)
   remote.py clippy [--vm aws]                        verify's two clippy passes (default + perf layer) on the current
                                                     work, own target dirs; for agents (never run `verify` from a worktree)
   remote.py capture SUITE... [--vm aws] [-j N]      sync + oracle.py on the VM. Run from the main checkout the goldens land in
@@ -54,6 +56,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify  # noqa: E402  (CLIPPY_PASSES: one definition for the land's clippy and the agents')
 import worktree  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -664,6 +667,12 @@ def cmd_verify(a):
     return 0 if ok else 1
 
 
+def job_env(a):
+    """Extra exports for a job: --no-sccache sets MCR_NO_SCCACHE=1 (tools/env.sh and testpar.cargo_env then skip the shared
+    compile cache; for timing a cold build or ruling the cache out)."""
+    return {"MCR_NO_SCCACHE": "1"} if getattr(a, "no_sccache", False) else {}
+
+
 def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm aws] -- <testpar args>")
@@ -674,7 +683,7 @@ def cmd_test(a):
     args = " ".join(shlex.quote(x) for x in a.args)
     job, rc = run(a.vm, "test", name, sha,
                   f"python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
-                  f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}")
+                  f"--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(a.vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{a.vm}.json")
     return rc
@@ -688,15 +697,26 @@ def cmd_clippy(a):
     sha = snapshot_commit()
     sync(a.vm, [sha])
     name = snapname_for_cwd()
-    perf = " ".join(f"--features {f}" for f in ("mc-server/perf-layer", "client/perf-layer"))
     lint = ("grep -E '^(error|warning)' -A6 | grep -v 'could not compile' | head -120")
-    cmd = (f"C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); "
-           f"rc=0; $C clippy --workspace --release --tests --target-dir \"$HOME/mcwt/target-{name}-clippy\" -- -D warnings 2>&1 | {lint}; "
-           f"[ ${{PIPESTATUS[0]}} -eq 0 ] || rc=1; "
-           f"$C clippy --workspace --all-targets {perf} --target-dir \"$HOME/mcwt/target-{name}-clippy-perf\" -- -D warnings 2>&1 | {lint}; "
-           f"[ ${{PIPESTATUS[0]}} -eq 0 ] || rc=1; exit $rc")
-    job, rc = run(a.vm, "test", name, sha, cmd)
+    cmd = ("C=$(python3 -I -c 'import sys; sys.path.insert(0, \"tools/scripts\"); import testpar; print(testpar.cargo_exe(testpar.cargo_env()))'); rc=0; ")
+    for (label, cargs, _tdir), suffix in zip(verify.CLIPPY_PASSES, ("clippy", "clippy-perf")):
+        cmd += (f"$C clippy {' '.join(cargs)} --target-dir \"$HOME/mcwt/target-{name}-{suffix}\" -- -D warnings 2>&1 | {lint}; "
+                f"[ ${{PIPESTATUS[0]}} -eq 0 ] || {{ rc=1; echo '[clippy] {label} FAILED'; }}; ")
+    cmd += "exit $rc"
+    # its own snapshot dir (a `remote.py test` of the same checkout may run at the same time, e.g. under preland.py)
+    job, rc = run(a.vm, "test", name + "-lint", sha, cmd, job_env(a))
     print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {a.vm})", flush=True)
+    return rc
+
+
+def cmd_sccache(a):
+    """The shared compile cache on a VM: its statistics (hit rate, size of the cache directory)."""
+    z = "$SC --zero-stats >/dev/null; " if a.zero else ""
+    cmd = ('SC=$HOME/mc-rs/tools/rust/sccache/sccache; [ -x "$SC" ] || { echo "no sccache on this VM (tools/scripts/cloud_setup.sh installs it)"; exit 1; }; '
+           'export SCCACHE_DIR=/tmp/mcwt-sccache SCCACHE_CACHE_SIZE=40G; ' + z + '$SC --show-stats | grep -E "Compile requests|Cache hits|Cache misses|Non-cacheable|Cache size|Max cache"; '
+           'du -sh /tmp/mcwt-sccache 2>/dev/null')
+    rc, out, err = ssh(a.vm, cmd, check=False)
+    sys.stdout.write(out.decode(errors="replace") + err.decode(errors="replace"))
     return rc
 
 
@@ -876,8 +896,13 @@ def main(argv):
     p.add_argument("--perf-layer", action="store_true", help="verify.py's performance-layer passes (testpar + clippy)")
     p.add_argument("--export", action="store_true", help="verify.py's vanilla-export check (check_world_export.py)")
     p.set_defaults(f=cmd_verify)
-    p = sub.add_parser("test"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_test)
-    p = sub.add_parser("clippy"); vm_arg(p); force_arg(p); p.set_defaults(f=cmd_clippy)
+    def sccache_arg(p):
+        p.add_argument("--no-sccache", action="store_true", help="build without the shared compile cache (MCR_NO_SCCACHE=1)")
+
+    p = sub.add_parser("test"); vm_arg(p); force_arg(p); sccache_arg(p); p.set_defaults(f=cmd_test)
+    p = sub.add_parser("clippy"); vm_arg(p); force_arg(p); sccache_arg(p); p.set_defaults(f=cmd_clippy)
+    p = sub.add_parser("sccache"); vm_arg(p); p.add_argument("--zero", action="store_true", help="reset the hit counters first")
+    p.set_defaults(f=cmd_sccache)
     p = sub.add_parser("perf"); vm_arg(p); force_arg(p)
     p.add_argument("--rev", action="append", default=[], help="a commit: give two for an A (before) / B (after) bench")
     p.add_argument("--rounds", type=int, default=3, help="interleaved rounds per side")

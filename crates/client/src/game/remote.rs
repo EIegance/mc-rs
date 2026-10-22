@@ -549,6 +549,21 @@ fn player_hurt_status(b: &mut PlayerEntity) {
     }
 }
 
+/// The synced data of the own player's entity that `PlayerEntity` and `Entity` read on the client (`handleEntityData` 40 writes the
+/// `DataWatcher`, the getters read it): the air (1) the bubbles show, the cape bit (16), the absorption (17) the hearts show and the
+/// score (18) of the death screen.
+pub fn own_synced_event(b: &mut PlayerEntity, ev: &Event) {
+    match *ev {
+        // (the server's count replaces the client's own: Respiration rolls differ between the two)
+        Event::SelfAir(v) => b.living.breath = v,
+        Event::SelfPlayerFlags(v) => b.player_flags = v,
+        // (damage the server's absorption took shows in the hearts)
+        Event::SelfAbsorption(v) => b.living.absorption = v,
+        Event::SelfScore(v) => b.score = v,
+        _ => {}
+    }
+}
+
 /// The own player's health events as the client applies them, in the order they arrive: packet 8 (`handlePlayerHealth`: `damageTo`,
 /// the food and the saturation), the synced health of packet 40 (silent) and the status 2 of packet 38 (the hurt state). One function
 /// so a test replays a server's packet sequence through exactly what the game does.
@@ -1375,6 +1390,8 @@ impl Game {
                 }
             }
         }
+        // (and the items the client's own world holds: its own drops, `PlayerEntity.dropItem` has no `isMultiplayer` guard)
+        world.client_tick_own_items();
         self.world = Some(world);
         for e in events {
             self.remote_event(ctx, &mut r, e);
@@ -2040,6 +2057,11 @@ impl Game {
                     b.living.stuck_arrows = n;
                 }
             }
+            Event::SelfAir(_) | Event::SelfPlayerFlags(_) | Event::SelfAbsorption(_) | Event::SelfScore(_) => {
+                if let Some(b) = self.body.as_mut() {
+                    own_synced_event(b, &ev);
+                }
+            }
             Event::SelfFire(v) => {
                 // `getFlag(0)` of the synced data: what `isOnFire` of the client's own body reads (its timer is 0 on a client)
                 if let Some(b) = self.body.as_mut() {
@@ -2169,7 +2191,37 @@ impl Game {
         }
     }
 
-    /// Left click in a server game: an entity is not ported; a block starts to be mined (`startMiningBlock`).
+    /// `PlayerEntity.interact(target)` (`attack` with `attack`) on the client's own copy of the entity, after the packet went out
+    /// (`ClientPlayerInteractionManager.interactEntity` / `attackEntity`). True when `interact` took the click. The camera's angles are
+    /// the body's at once (a blow's knockback follows where the mouse looks); the hand keeps its stack when it only changed in size or damage
+    /// (Java holds the same object).
+    fn predict_entity_click(&mut self, id: i32, attack: bool) -> bool {
+        let (yaw, pitch) = (self.yaw, self.pitch);
+        if let Some(b) = self.body.as_mut() {
+            b.base.yaw = yaw;
+            b.living.pitch = pitch;
+        }
+        let taken = self
+            .remote_parts(|r, w, b| {
+                if attack {
+                    r.net.entities.predict_attack(w, b, id);
+                    false
+                } else {
+                    r.net.entities.predict_interact(w, b, id)
+                }
+            })
+            .unwrap_or(false);
+        let (sel, stack) = {
+            let p = self.player.borrow();
+            (p.selected, p.selected_stack().cloned())
+        };
+        if let Some(s) = stack {
+            self.hand.adopt_in_place(sel, &s);
+        }
+        taken
+    }
+
+    /// Left click in a server game: an entity is attacked (`attackEntity`); a block starts to be mined (`startMiningBlock`).
     pub(super) fn remote_break_block(&mut self) {
         // `handleMouseClick(0)`: `player.swingArm()` whatever the crosshair is on
         self.swing_arm();
@@ -2179,6 +2231,7 @@ impl Game {
             if let Some(r) = self.remote.as_mut() {
                 r.inter.attack_entity(&mut r.net, slot, id);
             }
+            self.predict_entity_click(id, true);
             return;
         }
         let Some(h) = self.target else { return };
@@ -2199,21 +2252,25 @@ impl Game {
         let held = self.player.borrow().selected_stack().cloned();
         let slot = self.player.borrow().selected as i32;
         let sneaking = self.sneaking;
-        // `interactEntity` first: the entity under the crosshair gets the click; a vehicle takes it (`interact` is true), and then
-        // the held item is not used as well
+        // `interactEntity` first: the entity under the crosshair gets the click (the crosshair is on the entity, so the block behind
+        // it is not used); when `player.interact` answers true on the client's copy of it (a lead, a feeding, a milking, a cart, a villager ...)
+        // the held item is not used in the air as well
+        let mut entity_hit = false;
         if let Some(id) = self.pick_remote_entity() {
-            let kind = self.remote.as_ref().and_then(|r| r.net.entities.map.get(&id)).map(|e| e.kind.clone()).unwrap_or_default();
             if let Some(r) = self.remote.as_mut() {
                 r.inter.interact_entity(&mut r.net, slot, id);
             }
-            if matches!(kind.as_str(), "minecart" | "boat") {
+            if self.predict_entity_click(id, false) {
                 return;
             }
+            entity_hit = true;
         }
+        // (the hand may be another stack now: the shears wore, the lead was used up)
+        let held = if entity_hit { self.player.borrow().selected_stack().cloned() } else { held };
         let mut in_air = true;
         // (the in-air use went out inside `right_click_block`, after the block click)
         let mut air_sent = false;
-        if let Some(h) = self.target {
+        if let Some(h) = self.target.filter(|_| !entity_hit) {
             let id = self.world.as_ref().and_then(|w| w.chunk(h.x >> 4, h.z >> 4)).map_or(0, |c| c.get_block(h.x & 15, h.y, h.z & 15));
             if id != 0 {
                 eprintln!("[client] use on block {id} at {},{},{} face {} with {:?}", h.x, h.y, h.z, h.face, held.as_ref().map(|s| s.id));
@@ -2998,6 +3055,25 @@ mod tests {
         own_health_event(&mut c, &mut init, &Event::SelfStatus(9));
         own_health_event(&mut c, &mut init, &Event::SelfStatus(3));
         assert_eq!((c.living.damaged_timer, c.living.invulnerable_timer), (0, 0));
+    }
+
+    /// The synced data of the own entity: `getAir`, `hidesCape`, `getAbsorption` and `getScore` read the `DataWatcher` the server's packet
+    /// 40 wrote, so the body shows what the server has (damage the absorption took, the score of the death screen, a count of air its
+    /// own Respiration rolls would not have made).
+    #[test]
+    fn the_synced_data_of_the_own_entity_reaches_the_body() {
+        let mut b = make_remote_body("Self", false);
+        assert_eq!((b.living.breath, b.living.absorption, b.score, b.player_flags), (300, 0.0, 0, 0));
+        own_synced_event(&mut b, &Event::SelfAir(217));
+        own_synced_event(&mut b, &Event::SelfAbsorption(2.5));
+        own_synced_event(&mut b, &Event::SelfScore(1234));
+        own_synced_event(&mut b, &Event::SelfPlayerFlags(2));
+        assert_eq!((b.living.breath, b.living.absorption, b.score, b.player_flags), (217, 2.5, 1234, 2));
+        assert_eq!(crate::survival::Bars::of(&b).breath, 217);
+        assert_eq!(crate::survival::Bars::of(&b).absorption, 2.5);
+        // (and the health events are not this function's)
+        own_synced_event(&mut b, &Event::SelfHealthData(1.0));
+        assert_eq!(b.living.health, 20.0);
     }
 
     /// P7-7 (reopened): the client body neither heals nor starves. `PlayerEntity.tick` ticks the `HungerManager` only when

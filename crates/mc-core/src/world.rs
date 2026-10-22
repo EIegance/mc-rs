@@ -55,6 +55,7 @@ mod explosion;
 mod vec3_pool;
 mod ray_shapes;
 mod leash;
+pub mod client_predict;
 mod mob_items;
 mod tools;
 mod hoppers;

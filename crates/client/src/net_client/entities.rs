@@ -108,6 +108,8 @@ pub struct RemoteEntity {
     creeper_state: i32,
     /// `RemoteClientPlayerEntity.usingItem`: the item in use has been taken from the synced flag.
     using_item: bool,
+    /// `PlayerEntity.itemUseTimer` of that item: counts down while it is in use, below 0 too (the body's `item_use_timer` stops at 0).
+    use_count: i32,
     /// Where the entity stands in `World.entities` (`ClientWorld.forceEntity` appends it when its spawn packet comes): the order
     /// `WorldRenderer.renderEntities` draws in. A respawned id (the old one removed) goes to the end.
     pub seq: u64,
@@ -136,14 +138,14 @@ fn lerp_position_and_angles(world: &mut World, r: &mut RemoteEntity, x: f64, y: 
     }
 }
 
-fn byte(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
+pub(super) fn byte(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     match d.get(&i) {
         Some(SyncedValue::Byte(b)) => Some(*b as i32),
         _ => None,
     }
 }
 
-fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
+pub(super) fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     match d.get(&i) {
         Some(SyncedValue::Int(b)) => Some(*b),
         Some(SyncedValue::Byte(b)) => Some(*b as i32),
@@ -152,7 +154,7 @@ fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     }
 }
 
-fn float(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<f32> {
+pub(super) fn float(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<f32> {
     match d.get(&i) {
         Some(SyncedValue::Float(b)) => Some(*b),
         _ => None,
@@ -254,6 +256,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
             put("profession", int(d, 16).unwrap_or(0).to_string());
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
+        // PlayerEntity: synced byte 16, bit 1 hides the cape (`hidesCape`)
+        "player" => put("pflags", byte(d, 16).unwrap_or(0).to_string()),
         "horse" => {
             put("age", age.to_string());
             put("flags", int(d, 16).unwrap_or(0).to_string());
@@ -451,7 +455,7 @@ pub struct Entities {
     pub own_hook: Option<u64>,
     pub own_box: Option<mc_core::entity::Aabb>,
     /// What the local player's own click made (`world.addParticle` in `interact`): shown by the next tick.
-    pending_particles: Vec<ClientParticle>,
+    pub(super) pending_particles: Vec<ClientParticle>,
     /// The place of the next entity added to `World.entities` ([`RemoteEntity::seq`]).
     next_seq: u64,
     /// The local player's place in `World.entities`: `Minecraft.setWorld` adds it to the new world before any entity comes (0),
@@ -532,7 +536,7 @@ impl Entities {
     }
 
     /// Makes (or remakes, with the animation state it had) the entity from its kind and data.
-    fn rebuild(&mut self, id: i32) {
+    pub(super) fn rebuild(&mut self, id: i32) {
         let Some(r) = self.map.get(&id) else { return };
         let kv = kv_of(&r.kind, &r.data);
         let mut extra: Vec<(&str, String)> = Vec::new();
@@ -590,7 +594,21 @@ impl Entities {
                     (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
                     (n.fuse_ticks, n.custom_display, n.display_data, n.display_offset) = (o.fuse_ticks, o.custom_display, o.display_data, o.display_offset);
                 }
-                (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
+                (Entity::Player(n), Entity::Player(o)) => {
+                    n.item_use_timer = o.item_use_timer;
+                    // `fishingBobber`: the line of an angler, which the bobber's spawn packet set
+                    n.fish_hook = o.fish_hook;
+                    // `trySleep`'s state only animation 3 changes: the bed, the 0.2 box and the eyes 0.2 up
+                    n.sleeping_time = o.sleeping_time;
+                    if o.living.sleeping {
+                        n.living.sleeping = true;
+                        n.sleeping_pos = o.sleeping_pos;
+                        n.base.set_size(o.base.width, o.base.height);
+                        n.base.eye_height = o.base.eye_height;
+                        let (x, y, z) = (o.base.x, o.base.y, o.base.z);
+                        n.base.set_position(x, y, z);
+                    }
+                }
                 _ => {}
             }
             // (the animation state of a mob that only the client's tick knows, and its leash, which a packet of its own sets)
@@ -609,6 +627,9 @@ impl Entities {
                 (t.wet, t.shaking, t.shake_progress, t.last_shake_progress, t.head_roll, t.last_head_roll) =
                     (o.wet, o.shaking, o.shake_progress, o.last_shake_progress, o.head_roll, o.last_head_roll);
                 new.eat_grass_timer = old.eat_grass_timer;
+                // (`inLoveTimer` and `persistent` are not synced data: the client's own click set them)
+                new.in_love = old.in_love;
+                new.living.persistent = old.living.persistent;
                 // (the ambient sound's timer, and a horse's rearing counter and animation progresses: only its own tick knows them)
                 new.mob.ambient_sound_delay = old.mob.ambient_sound_delay;
                 if let (Some(n), Some(o)) = (new.living.horse.as_mut(), old.living.horse.as_ref()) {
@@ -673,12 +694,13 @@ impl Entities {
                 swing_ticks: 0,
                 creeper_state: -1,
                 using_item: false,
+                use_count: 0,
                 seq,
             },
         );
     }
 
-    fn merge(&mut self, id: i32, entries: &Option<Vec<Option<SyncedEntry>>>) {
+    pub(super) fn merge(&mut self, id: i32, entries: &Option<Vec<Option<SyncedEntry>>>) {
         let Some(r) = self.map.get_mut(&id) else { return };
         let Some(list) = entries else { return };
         for e in list.iter().flatten() {
@@ -768,10 +790,13 @@ impl Entities {
                 // the custom display block: 22 the flag, 20 `block & 65535 | metadata << 16`, 21 the offset (`MinecartRenderer` reads them)
                 m.custom_display = byte(&r.data, 22).map_or(m.custom_display, |f| f == 1);
                 (m.display_data, m.display_offset) = (int(&r.data, 20).unwrap_or(m.display_data), int(&r.data, 21).unwrap_or(m.display_offset));
+                // `Entity.isOnFire` on a client reads flag 0 (a cart in lava burns)
+                m.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             (Entity::Boat(b), _) => {
                 (b.damaged_timer, b.swing_direction, b.damage) = (int(&r.data, 17).unwrap_or(b.damaged_timer), int(&r.data, 18).unwrap_or(b.swing_direction), float(&r.data, 19).unwrap_or(b.damage));
+                b.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             _ => false,
@@ -800,35 +825,6 @@ impl Entities {
             m.living.leash_holder = known.then_some(holder as u64);
             m.living.leash_holder_nid = if known { holder } else { -1 };
         }
-    }
-
-    /// `PlayerEntity.interact(target)` on the client of the player who clicks (`ClientPlayerInteractionManager.interactEntity` sends the
-    /// packet and then runs it here too): of what `MobEntity.interact` / `interactMob` do, the one thing a client shows is the shears
-    /// on a mooshroom that is not a calf (`MooshroomEntity.interactMob`): the body is removed and a `largeexplode` goes up from its
-    /// middle. The cow and the mushrooms are the server's (`!isMultiplayer`), and the server's `addParticle` shows nothing, so nobody
-    /// else sees the puff. A mob led by this player lets go of the lead instead (`MobEntity.interact`; the server's packet does the same).
-    pub fn client_interact(&mut self, target: i32, held: Option<&ItemStack>) {
-        const SHEARS: i32 = 359;
-        const COAL: i32 = 263;
-        // FurnaceMinecartEntity.interact on the client: coal (charcoal too) in hand adds 3600 ticks of fuel to the client's copy (the
-        // stack is the server's to take away). Its push (`pushX = x - player.x`) is only read by the physics that a client skips.
-        if let Some(Entity::Minecart(m)) = self.map.get_mut(&target).map(|r| &mut r.entity) {
-            if m.variant == 2 && held.is_some_and(|s| s.id == COAL) {
-                m.fuel += 3600;
-            }
-            return;
-        }
-        let Some(r) = self.map.get(&target) else { return };
-        let Entity::PathMob(m) = &r.entity else { return };
-        if m.living.leashed && Some(m.living.leash_holder_nid) == self.own_id {
-            return;
-        }
-        if r.kind != "mooshroom" || !held.is_some_and(|s| s.id == SHEARS) || int(&r.data, 12).unwrap_or(0) < 0 {
-            return;
-        }
-        let b = m.base.clone();
-        self.pending_particles.push(ClientParticle { name: "largeexplode".into(), pos: (b.x, b.y + (b.height / 2.0f32) as f64, b.z), vel: (0.0, 0.0, 0.0) });
-        self.remove(target);
     }
 
     /// `handleAddMob`.
@@ -1649,17 +1645,25 @@ impl Entities {
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
             if let Entity::Player(p) = &mut *e {
-                // PlayerEntity.tick: the use timer of an item in use counts down (`itemInUseCount`)
-                if p.item_use_timer > 0 {
-                    p.item_use_timer -= 1;
+                // PlayerEntity.tick: the item in use - food shows its bits in the last 25 ticks, every fourth - and the use timer counts down
+                if r.using_item {
+                    if r.use_count <= 25 && r.use_count % 4 == 0 {
+                        if let Some(held) = r.equipment[0].as_ref() {
+                            world.client_remote_player_consume(p, held.id, particles);
+                        }
+                    }
+                    r.use_count -= 1;
+                    p.item_use_timer = r.use_count.max(0);
                 }
                 // RemoteClientPlayerEntity.tick: the synced flag 4 (`isUsingItem`) starts and ends the use of the item in hand
                 let flag = r.data.get(&0).is_some_and(|v| matches!(v, SyncedValue::Byte(b) if *b as i32 & 16 != 0));
                 if !r.using_item && flag && r.equipment[0].is_some() {
-                    p.item_use_timer = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    r.use_count = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    p.item_use_timer = r.use_count;
                     r.using_item = true;
                 } else if r.using_item && !flag {
                     p.item_use_timer = 0;
+                    r.use_count = 0;
                     r.using_item = false;
                 }
             }
@@ -2697,11 +2701,11 @@ mod tests {
         }
         assert_eq!(smoke, 0, "no fuel, no smoke");
         // a stick is not fuel (the coal test below is the one that would take any item)
-        e.client_interact(8, Some(&ItemStack::new(280, 1, 0)));
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(280, 1, 0).clone()), 8);
         let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
         assert_eq!(m.fuel, 0, "only coal fuels a cart");
         // coal in hand: 3600 ticks of fuel, and each lit tick draws once
-        e.client_interact(8, Some(&ItemStack::new(263, 1, 0)));
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(263, 1, 0).clone()), 8);
         let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
         assert_eq!(m.fuel, 3600);
         // the whole burn: after tick k the fuel is 3600 - k, lit (one draw) until it is 0 at tick 3600
@@ -3432,9 +3436,9 @@ mod tests {
         let mut e = Entities::new();
         e.own_id = Some(1);
         assert!(e.add_mob(7, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
-        e.client_interact(7, None);
-        e.client_interact(7, Some(&ItemStack::new(281, 1, 0)));
-        e.client_interact(8, Some(&shears));
+        crate::net_client::predict::click(&mut e, &mut w, None, 7);
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(281, 1, 0).clone()), 7);
+        crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), 8);
         assert!(e.map.contains_key(&7), "no shears, a bowl, no such entity");
         // a cow with shears, a calf, and a mooshroom on this player's lead
         assert!(e.add_mob(8, 92, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
@@ -3442,7 +3446,7 @@ mod tests {
         assert!(e.add_mob(10, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
         e.leash(10, 1);
         for id in [8, 9, 10] {
-            e.client_interact(id, Some(&shears));
+            crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), id);
             assert!(e.map.contains_key(&id), "{id} stays");
         }
         assert!(e.tick(&mut w).iter().all(|p| p.name != "largeexplode"));
@@ -3451,7 +3455,7 @@ mod tests {
             let b = e.map[&7].entity.base();
             (b.x, b.y, b.z, b.height)
         };
-        e.client_interact(7, Some(&shears));
+        crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), 7);
         assert!(!e.map.contains_key(&7), "removed at once");
         let ps = poofs(&mut e, &mut w, "largeexplode");
         assert_eq!(ps.len(), 1);

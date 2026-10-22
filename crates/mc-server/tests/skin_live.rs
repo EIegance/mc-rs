@@ -205,8 +205,8 @@ fn skins_cross_real_sockets_to_the_registered_clients_only() {
     let mut server = Server::new(world, 3, 20, 16);
     server.net().arbitrary_attr_hashes = true;
     server.net().net_mode = true;
-    let port = free_port();
-    let mut listener = Listener::bind("127.0.0.1", port, "test").expect("the port is free");
+    let mut listener = Listener::bind("127.0.0.1", 0, "test").expect("a loopback port");
+    let port = listener.local_port();
     let round = |server: &mut Server, listener: &mut Listener, clients: &mut [&mut Client]| {
         listener.poll(server);
         server.tick();

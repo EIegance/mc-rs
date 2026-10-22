@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""
+preland.py - the check an agent runs before it reports, so the land (land.py + verify.py) does not fail on trivia.
+
+Six land failures in one day were all things this catches: a clippy lint that only shows with `--features client/vulkan`,
+a test sample file that changed without the launcher test that also reads it, a real-clock test that was flaky on the
+loaded VM, a fixed port that clashed. It runs, on the work in this checkout (committed and uncommitted):
+
+  clippy   on the AWS VM, the passes verify.py runs (verify.CLIPPY_PASSES: default features and the perf-layer feature set
+           mc-server/perf-layer + client/perf-layer + client/vulkan, both --all-targets), via `remote.py clippy`;
+  tests    on the AWS VM (`remote.py test`, profiles checked + release like the land) of the crates the branch touched
+           (`git diff --name-only <merge-base with main>` plus untracked files, mapped to crates) AND of every crate that
+           depends on them, and of every crate whose sources mention a changed non-source file (a changed
+           crates/client/testdata/x.txt pulls in the launcher test that include_str!s it). Cargo.toml / Cargo.lock /
+           rust-toolchain / .cargo changes select the whole workspace;
+  python   the tools/scripts/test_*.py of every changed script (or of a module it imports / a file it reads), locally;
+  np       np_triage.py --check against the freshly generated NOT_PORTED table (the coordinator regenerates the committed
+           one at the land, so a stale table is only a note), which still catches a stale tools/scripts/np_kept.txt line.
+
+Nothing runs for a part the branch does not touch (a tools-only branch skips clippy and the Rust tests). The clippy and the
+test job run on the VM at the same time. The last line is `PRELAND OK ...` or `PRELAND FAILED: <reasons>`; exit status 0/1.
+
+Usage:
+  python -I tools/scripts/preland.py [--vm aws] [--base main] [--quick] [--dry-run] [--no-remote]
+                                      [--crate NAME ...] [--profiles checked,release]
+  --quick        release profile only (a faster, weaker test pass; the land runs both)
+  --dry-run      print the plan (changed files -> crates, tests to run) and exit
+  --no-remote    only the local parts (np, python tests)
+  --crate NAME   treat the crate as touched (repeatable; to time or re-run a pass without editing)
+Logs of the VM jobs: U:/mcwt/reports/preland-<checkout>-{clippy,tests}.log.
+"""
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import worktree  # noqa: E402
+
+ROOT = worktree.ROOT
+REPORTS = worktree.WT / "reports"
+# a change to one of these affects every crate
+WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+WORKSPACE_DIRS = (".cargo/",)
+# changed files that are not data a test could read (so they never pull crates in by name)
+NOT_DATA_PREFIXES = ("docs/", "oracle/", "tools/", ".claude/", ".github/")
+NOT_DATA_SUFFIXES = (".rs", ".md", ".lock", ".toml", ".py", ".java", ".gitignore")
+RUST_SUFFIXES = (".rs", ".toml", ".lock")
+
+
+# ---------------------------------------------------------------- pure parts
+def git(root, *args):
+    p = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode, p.stdout.strip()
+
+
+def changed_files(root, base):
+    """Repo-relative paths (slash-separated) changed since the merge base with `base`: commits, uncommitted edits and
+    untracked files (minus .gitignore'd ones)."""
+    rc, mb = git(root, "merge-base", base, "HEAD")
+    ref = mb if rc == 0 and mb else base
+    _, tracked = git(root, "diff", "--name-only", ref)
+    _, untracked = git(root, "ls-files", "-o", "--exclude-standard")
+    return sorted({f.strip().replace("\\", "/") for f in (tracked + "\n" + untracked).splitlines() if f.strip()})
+
+
+def load_workspace(root):
+    """{package name: {"dir": "crates/x", "deps": {workspace package names it depends on}}} from crates/*/Cargo.toml."""
+    ws = {}
+    for toml in sorted(Path(root, "crates").glob("*/Cargo.toml")):
+        t = tomllib.loads(toml.read_text(encoding="utf-8"))
+        ws[t["package"]["name"]] = {"dir": f"crates/{toml.parent.name}", "deps": set(), "raw": t}
+    for name, info in ws.items():
+        for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for dep, spec in info["raw"].get(kind, {}).items():
+                real = spec.get("package", dep) if isinstance(spec, dict) else dep
+                if real in ws and real != name:
+                    info["deps"].add(real)
+        del info["raw"]
+    return ws
+
+
+def crate_of(path, ws):
+    for name, info in ws.items():
+        if path.startswith(info["dir"] + "/"):
+            return name
+    return None
+
+
+def reverse_closure(names, ws):
+    """The crates in `names` plus every workspace crate that (transitively) depends on one of them."""
+    out = set(names)
+    grew = True
+    while grew:
+        grew = False
+        for name, info in ws.items():
+            if name not in out and info["deps"] & out:
+                out.add(name)
+                grew = True
+    return out
+
+
+def is_data_file(path):
+    return not path.startswith(NOT_DATA_PREFIXES) and not path.endswith(NOT_DATA_SUFFIXES) and "/" in path
+
+
+def data_readers(files, root, ws):
+    """{crate: [changed data files whose base name a source file of that crate mentions]}: a crate whose tests read a
+    changed file (include_str!, a path in a test) is touched too, whatever crate the file sits in."""
+    data = [f for f in files if is_data_file(f)]
+    out = {}
+    if not data:
+        return out
+    for name, info in ws.items():
+        texts = [p.read_text(encoding="utf-8", errors="replace") for p in Path(root, info["dir"]).rglob("*.rs")]
+        for f in data:
+            base = f.rsplit("/", 1)[-1]
+            if any(base in t for t in texts):
+                out.setdefault(name, []).append(f)
+    return out
+
+
+def python_tests(files, scripts_dir):
+    """The tools/scripts/test_*.py to run for the changed files: the test of a changed script (X.py -> test_X.py), a changed
+    test itself, a test whose imports include a changed script, or a test whose text names a changed non-Python file."""
+    scripts_dir = Path(scripts_dir)
+    tests = sorted(p.name for p in scripts_dir.glob("test_*.py"))
+    changed = set(files)
+    changed_mods = {Path(f).stem for f in files if f.startswith("tools/scripts/") and f.endswith(".py") and "/" not in f[len("tools/scripts/"):]}
+    others = [f.rsplit("/", 1)[-1] for f in files if is_data_file(f)]
+    picked = set()
+    for t in tests:
+        stem = t[:-3]
+        text = (scripts_dir / t).read_text(encoding="utf-8", errors="replace")
+        imports = set(re.findall(r"^\s*(?:import|from)\s+([A-Za-z_]\w*)", text, re.M))
+        if f"tools/scripts/{t}" in changed or stem[len("test_"):] in changed_mods or imports & changed_mods \
+                or any(len(b) >= 5 and b in text for b in others):
+            picked.add(t)
+    return sorted(picked)
+
+
+def plan(files, root, ws, scripts_dir, forced=()):
+    """What to run for the changed files: {"touched", "test_crates" (sorted, [] = none, None = whole workspace), "rust" (any
+    Rust work to check), "readers", "python"}."""
+    all_ws = any(f in WORKSPACE_FILES or f.startswith(WORKSPACE_DIRS) for f in files)
+    touched = {c for c in (crate_of(f, ws) for f in files) if c}
+    readers = data_readers(files, root, ws)
+    touched |= set(readers) | set(forced)
+    rust = all_ws or bool(touched) or any(f.endswith(".rs") for f in files)
+    tests = None if all_ws else sorted(reverse_closure(touched, ws))
+    return {"touched": sorted(touched), "test_crates": tests, "rust": rust, "all": all_ws, "readers": readers,
+            "python": python_tests(files, scripts_dir)}
+
+
+def test_args(p, profiles):
+    """The testpar arguments (after `--`) for a plan: the profiles and one -p per crate (none = the workspace)."""
+    a = [x for prof in profiles for x in ("--profile", prof)]
+    for c in p["test_crates"] or []:
+        a += ["-p", c]
+    return a
+
+
+def failed_lines(text, limit=8):
+    """The `FAIL ...` lines of a testpar log (names of the failed tests), for the reasons."""
+    out = [ln.strip() for ln in text.splitlines() if re.match(r"\s*(FAIL|\[FAIL\])", ln)]
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- the steps
+def np_check(root):
+    """np_triage's check against the NOT_PORTED table generated from the current sources. (ok, text). A committed table
+    that differs only costs a note: the coordinator regenerates it at the land."""
+    import np_triage as nt
+    root = str(root)
+    try:
+        kept = nt.load_kept(str(Path(root, *nt.KEPT_LIST.split("/"))))
+    except ValueError as e:
+        return False, f"np_kept.txt: {e}"
+    sites, matched = nt.scan(root, kept)
+    nt.add_overrides(root, sites)
+    fresh = nt.write_not_ported(sites, root)
+    with tempfile.TemporaryDirectory() as td:
+        dest = Path(td, *nt.NOT_PORTED_MD.split("/"))
+        dest.parent.mkdir(parents=True)
+        dest.write_text(fresh, encoding="utf-8", newline="\n")
+        problems = nt.check(td, sites, kept, matched)
+    if problems:
+        return False, "; ".join(problems[:3]) + (f" (+{len(problems) - 3} more)" if len(problems) > 3 else "")
+    cur = Path(root, *nt.NOT_PORTED_MD.split("/"))
+    stale = not cur.exists() or cur.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") != fresh
+    return True, "ok" + (" (docs/NOT_PORTED.md is stale: the coordinator regenerates it at the land)" if stale else "")
+
+
+def run_python_tests(names, scripts_dir):
+    """Runs each tools/scripts test locally; [(name, ok, tail)]."""
+    out = []
+    for n in names:
+        p = subprocess.run([sys.executable, "-I", str(Path(scripts_dir, n))], cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        out.append((n, p.returncode == 0, (p.stdout + p.stderr)[-1500:]))
+    return out
+
+
+def start_remote(args, log):
+    """Starts `remote.py <args>` with stdout / stderr in `log`; returns the Popen."""
+    fh = open(log, "w", encoding="utf-8")
+    return subprocess.Popen([sys.executable, "-I", str(SCRIPTS / "remote.py"), *args], cwd=ROOT, stdout=fh,
+                            stderr=subprocess.STDOUT)
+
+
+def wait_for(log, needle, timeout):
+    """True once `needle` shows in the log file (the clippy job has synced and started on the VM)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            if needle in Path(log).read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            pass
+        time.sleep(2)
+    return False
+
+
+def tail(path, n=25):
+    try:
+        return "\n".join(Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    except OSError:
+        return ""
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--vm", default="aws")
+    ap.add_argument("--base", default="main")
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--profiles", default="checked,release")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-remote", action="store_true")
+    ap.add_argument("--crate", action="append", default=[])
+    a = ap.parse_args(argv)
+    t0 = time.time()
+    ws = load_workspace(ROOT)
+    for c in a.crate:
+        if c not in ws:
+            raise SystemExit(f"preland: no workspace crate {c!r} (have {', '.join(sorted(ws))})")
+    files = changed_files(ROOT, a.base)
+    p = plan(files, ROOT, ws, SCRIPTS, a.crate)
+    profiles = ["release"] if a.quick else [x for x in a.profiles.split(",") if x]
+    print(f"[preland] {len(files)} changed file(s) since {a.base}; touched crates: {', '.join(p['touched']) or 'none'}")
+    for c, fs in sorted(p["readers"].items()):
+        print(f"[preland]   {c} reads changed {', '.join(fs)}")
+    print(f"[preland] tests: {'the whole workspace' if p['test_crates'] is None else (', '.join(p['test_crates']) or 'none')}"
+          f" ({'+'.join(profiles)}); python: {', '.join(p['python']) or 'none'}; clippy: {'yes' if p['rust'] else 'no (no Rust change)'}")
+    if a.dry_run:
+        return 0
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    tag = re.sub(r"[^A-Za-z0-9_.-]", "_", ROOT.name)[-40:]
+    clippy_log, test_log = REPORTS / f"preland-{tag}-clippy.log", REPORTS / f"preland-{tag}-tests.log"
+    procs = {}
+    if p["rust"] and not a.no_remote:
+        procs["clippy"] = start_remote(["clippy", "--vm", a.vm], clippy_log)
+        # the second job starts once the first has synced: two syncs of one checkout at once would race on the bundle
+        wait_for(clippy_log, " job ", 180)
+        if p["test_crates"] != []:
+            procs["tests"] = start_remote(["test", "--vm", a.vm, "--", *test_args(p, profiles)], test_log)
+    results = {}  # step -> (ok, detail)
+    results["np"] = np_check(ROOT)
+    print(f"[preland] np-triage: {results['np'][1]}", flush=True)
+    py = run_python_tests(p["python"], SCRIPTS)
+    results["python"] = (all(ok for _, ok, _ in py), f"{sum(ok for _, ok, _ in py)}/{len(py)} ok")
+    for n, ok, out in py:
+        print(f"[preland] python {n}: {'ok' if ok else 'FAILED'}")
+        if not ok:
+            print(out)
+    for name, pr in procs.items():
+        rc = pr.wait()
+        log = clippy_log if name == "clippy" else test_log
+        text = Path(log).read_text(encoding="utf-8", errors="replace") if Path(log).exists() else ""
+        if name == "clippy":
+            ok = rc == 0
+            passes = re.findall(r"\[clippy\] (.+?) FAILED", text)
+            results["clippy"] = (ok, "ok" if ok else ("failed: " + ", ".join(passes) if passes else f"exit {rc}"))
+        else:
+            ok = rc == 0
+            names = failed_lines(text)
+            results["tests"] = (ok, "ok" if ok else (f"{len(names)}+ failed: " + "; ".join(names[:3]) if names else f"exit {rc}"))
+        print(f"[preland] {name}: {results[name][1]} ({log})", flush=True)
+        if not ok:
+            print(tail(log, 40))
+    bad = [f"{k} {v[1]}" for k, v in results.items() if not v[0]]
+    elapsed = time.time() - t0
+    if bad:
+        print(f"PRELAND FAILED: {'; '.join(bad)} ({elapsed:.0f}s)")
+        return 1
+    done = ", ".join(f"{k} {v[1].split(' (')[0]}" for k, v in results.items())
+    print(f"PRELAND OK ({done}) in {elapsed:.0f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
