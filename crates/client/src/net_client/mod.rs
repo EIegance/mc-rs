@@ -773,6 +773,14 @@ impl Remote {
                 let p: BlockUpdate = raw.parse();
                 chunks::apply_block(world, &p);
             }
+            // `handleAddGlobalEntity`: type 1 is a lightning bolt (anything else makes nothing); the client's bolt starts no fire and strikes
+            // nothing, it flashes the sky and is drawn
+            71 => {
+                let p: mc_net::packets_gen::AddGlobalEntity = raw.parse();
+                if p.r#type == 1 {
+                    world.client_add_lightning_bolt(p.id, p.x as f64 / 32.0, p.y as f64 / 32.0, p.z as f64 / 32.0);
+                }
+            }
             130 => {
                 let p: mc_net::packets::SignUpdate = raw.parse();
                 ev.extend(block_entities::apply_sign(world, &p).map(Event::Chat));

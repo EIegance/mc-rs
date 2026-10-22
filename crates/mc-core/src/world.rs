@@ -659,6 +659,9 @@ pub struct World {
     pub lightning_strikes: Vec<(i32, i32, i32)>,
     /// `World.globalEntities`: the lightning bolts, ticked before the other entities.
     pub global_entities: Vec<crate::entity::LightningBolt>,
+    /// `World.lightningCooldown`: set to 2 by a bolt of a client world while it strikes (`LightningBoltEntity.tick`), counted down by
+    /// `Minecraft.tick`; the sky and the light map flash while it is above 0.
+    pub lightning_cooldown: i32,
     /// Witches placed by witch huts (x, y, z). Entities are not ported.
     pub spawned_witches: Vec<(i32, i32, i32)>,
     /// `RedstoneWireBlock.shouldSignal` (a field of the block object, cleared while a wire measures its input).
@@ -992,6 +995,7 @@ impl World {
             be_pending_notify: Vec::new(),
             lightning_strikes: Vec::new(),
             global_entities: Vec::new(),
+            lightning_cooldown: 0,
             wire_should_signal: true,
             wire_neighbors: mc_jvm::JavaHashMap::new(),
             dropped_items: Vec::new(),

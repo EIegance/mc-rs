@@ -1314,6 +1314,12 @@ impl Game {
             self.remote = Some(r);
             return;
         };
+        // `Minecraft.tick` before `World.tickEntities`: `lightningCooldown--`, then the global entities tick first (a lightning bolt sets the
+        // cooldown to 2 while it strikes, which flashes the sky)
+        if world.lightning_cooldown > 0 {
+            world.lightning_cooldown -= 1;
+        }
+        world.tick_global_entities();
         if world.has_sky_light {
             let wt = &mut world.weather;
             wt.prev_rain = wt.rain;

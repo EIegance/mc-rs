@@ -3009,6 +3009,10 @@ impl Game {
             }
         };
         crate::entity_render::begin();
+        // `WorldRenderer.renderEntities`: the global entities first (a lightning bolt, while it strikes: `shouldRender` is `stage >= 0`)
+        for bolt in w.global_entities.iter().filter(|b| b.stage >= 0) {
+            crate::entity_render::render_lightning_bolt(bolt, &view);
+        }
         // a server game: the entities the server told about (interpolated between its packets), in `World.entities` order: the
         // order of their spawn packets, the local player where `setWorld` / `respawnPlayer` put it (first, unless it respawned).
         // The order is seen: a renderer's GL state reaches the entities after it (`renderStuckArrows` sets the lights again in its
@@ -3120,7 +3124,7 @@ impl Game {
                 rain: w.weather.prev_rain + (w.weather.rain - w.weather.prev_rain) * partial,
                 thunder: (w.weather.prev_thunder + (w.weather.thunder - w.weather.prev_thunder) * partial)
                     * (w.weather.prev_rain + (w.weather.rain - w.weather.prev_rain) * partial),
-                lightning_cooldown: 0,
+                lightning_cooldown: w.lightning_cooldown,
                 ambient_darkness: w.ambient_darkness,
                 dimension: w.dimension,
                 flat: w.generator_flat,

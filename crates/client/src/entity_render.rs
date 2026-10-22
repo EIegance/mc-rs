@@ -3254,6 +3254,102 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
     draw_bobber_line(d, (var37, var39, var41));
 }
 
+/// `EntityRenderDispatcher.render(bolt, tickDelta)` with `LightningBoltRenderer.render`: the bolt of a thunderstorm, four widths of a
+/// zigzag of three layers (the main strand and two branches), drawn without texture or lighting in additive blending. The shape comes from
+/// the bolt's `seed`, so every strike has its own. A global entity never moves: its place is its position (`prevX` equals it from the
+/// second tick, and the first frame sets it so).
+pub fn render_lightning_bolt(bolt: &mc_core::entity::LightningBolt, v: &View) {
+    let b = &bolt.base;
+    let (dx, dy, dz) = (b.x - v.cam.0, b.y - v.cam.1, b.z - v.cam.2);
+    // (the light level of its cell is the lightmap coordinate; the lightmap unit still modulates the untextured colours)
+    let level = (v.light)(b);
+    render_gl::set_lightmap_coords((level % 65536) as f32, (level / 65536) as f32);
+    unsafe {
+        gl::Color4f(1.0, 1.0, 1.0, 1.0);
+        gl::Disable(gl::TEXTURE_2D);
+        gl::Disable(gl::LIGHTING);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE);
+    }
+    let mut var11 = [0.0f64; 8];
+    let mut var12 = [0.0f64; 8];
+    let mut var13 = 0.0f64;
+    let mut var15 = 0.0f64;
+    let var17 = mc_jvm::JavaRandom::new(bolt.seed);
+    for var18 in (0..8).rev() {
+        var11[var18] = var13;
+        var12[var18] = var15;
+        var13 += (var17.next_int_bounded(11) - 5) as f64;
+        var15 += (var17.next_int_bounded(11) - 5) as f64;
+    }
+    for var45 in 0..4 {
+        let var46 = mc_jvm::JavaRandom::new(bolt.seed);
+        for var19 in 0..3usize {
+            let mut var20 = 7usize;
+            let mut var21 = 0usize;
+            if var19 > 0 {
+                var20 = 7 - var19;
+            }
+            if var19 > 0 {
+                var21 = var20 - 2;
+            }
+            let mut var22 = var11[var20] - var13;
+            let mut var24 = var12[var20] - var15;
+            for var26 in (var21..=var20).rev() {
+                let var27 = var22;
+                let var29 = var24;
+                if var19 == 0 {
+                    var22 += (var46.next_int_bounded(11) - 5) as f64;
+                    var24 += (var46.next_int_bounded(11) - 5) as f64;
+                } else {
+                    var22 += (var46.next_int_bounded(31) - 15) as f64;
+                    var24 += (var46.next_int_bounded(31) - 15) as f64;
+                }
+                TB.with(|tb| {
+                    let mut tb = tb.borrow_mut();
+                    tb.begin_mode(gl::TRIANGLE_STRIP);
+                    let var31 = 0.5f32;
+                    tb.color_f(0.9f32 * var31, 0.9f32 * var31, 1.0f32 * var31, 0.3f32);
+                    let mut var32 = 0.1 + var45 as f64 * 0.2;
+                    if var19 == 0 {
+                        var32 *= var26 as f64 * 0.1 + 1.0;
+                    }
+                    let mut var34 = 0.1 + var45 as f64 * 0.2;
+                    if var19 == 0 {
+                        var34 *= (var26 as i32 - 1) as f64 * 0.1 + 1.0;
+                    }
+                    for var36 in 0..5 {
+                        let mut var37 = dx + 0.5 - var32;
+                        let mut var39 = dz + 0.5 - var32;
+                        if var36 == 1 || var36 == 2 {
+                            var37 += var32 * 2.0;
+                        }
+                        if var36 == 2 || var36 == 3 {
+                            var39 += var32 * 2.0;
+                        }
+                        let mut var41 = dx + 0.5 - var34;
+                        let mut var43 = dz + 0.5 - var34;
+                        if var36 == 1 || var36 == 2 {
+                            var41 += var34 * 2.0;
+                        }
+                        if var36 == 2 || var36 == 3 {
+                            var43 += var34 * 2.0;
+                        }
+                        tb.vertex(var41 + var22, dy + (var26 * 16) as f64, var43 + var24);
+                        tb.vertex(var37 + var27, dy + ((var26 + 1) * 16) as f64, var39 + var29);
+                    }
+                    tb.end();
+                });
+            }
+        }
+    }
+    unsafe {
+        gl::Disable(gl::BLEND);
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::TEXTURE_2D);
+    }
+}
+
 /// The 16 segments of a bobber's line: `d` is the bobber's place relative to the camera, `offset` the line's origin relative to the bobber.
 fn draw_bobber_line(d: (f64, f64, f64), offset: (f64, f64, f64)) {
     let (var37, var39, var41) = offset;
