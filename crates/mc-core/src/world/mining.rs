@@ -1776,7 +1776,7 @@ impl World {
     }
 
     /// `PlayerEntity.dropItem(stack, false)`: an item entity at `y - 0.3F + getEyeHeight()`, thrown where the player looks at 0.3 with the player's Random scattering it, picked up after 40
-    /// ticks; added to the world (the `stat.drop` statistic is local). (The server player's eye height is 1.62F.)
+    /// ticks; added to the world of a server (a client's player has an empty `spawnItem`: nothing is added there). (The server player's eye height is 1.62F.)
     pub fn player_drop_item(&mut self, p: &mut PlayerEntity, stack: crate::item::ItemStack) -> Option<u64> {
         if stack.size == 0 {
             return None;
@@ -1800,6 +1800,11 @@ impl World {
         it.base.velocity_x += mc_jvm::java_math::cos(angle as f64) * g as f64;
         it.base.velocity_y += ((r.next_float() - r.next_float()) * 0.1f32) as f64;
         it.base.velocity_z += mc_jvm::java_math::sin(angle as f64) * g as f64;
+        // `LocalClientPlayerEntity.spawnItem` is empty: a client's `dropItem` makes the item (and draws the Random) but adds nothing to its world;
+        // the server's item comes by packet
+        if self.is_multiplayer {
+            return None;
+        }
         self.add_entity_id(Entity::Item(it))
     }
 }

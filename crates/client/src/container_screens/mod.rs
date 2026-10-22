@@ -49,7 +49,7 @@ impl Kind {
         match menu {
             MenuKind::Player => panic!("the player's own menu has its own screen"),
             MenuKind::CraftingTable(..) => Kind::CraftingTable,
-            MenuKind::Chest(inv) => Kind::Chest { rows: 3 * inv.parts.len() },
+            MenuKind::Chest(inv) => Kind::Chest { rows: inv.size / 9 },
             MenuKind::Furnace(..) => Kind::Furnace,
             MenuKind::Dispenser(..) => Kind::Dispenser,
             MenuKind::Hopper(..) => Kind::Hopper,
@@ -673,11 +673,16 @@ mod tests {
     #[test]
     fn slot_counts_match_mc_core() {
         use mc_core::menu::PlayerMenu;
-        let chest = |n: usize| MenuKind::Chest(mc_core::world::chests::ChestInventory { parts: vec![(0, 0, 0); n], name: "container.chest" });
+        let chest = |n: usize| MenuKind::Chest(mc_core::world::chests::ChestInventory { parts: vec![(0, 0, 0); n], name: "container.chest", size: 27 * n });
+        let odd_chest = |size: usize| MenuKind::Chest(mc_core::world::chests::ChestInventory { parts: vec![(0, 0, 0); size.div_ceil(27)], name: "container.chestDouble", size });
         let cases = [
             (MenuKind::CraftingTable(0, 0, 0), Kind::CraftingTable),
             (chest(1), Kind::Chest { rows: 3 }),
             (chest(2), Kind::Chest { rows: 6 }),
+            // (a server that opens a chest window of another size: `ChestMenu` has `size / 9` rows)
+            (odd_chest(9), Kind::Chest { rows: 1 }),
+            (odd_chest(36), Kind::Chest { rows: 4 }),
+            (odd_chest(45), Kind::Chest { rows: 5 }),
             (MenuKind::Furnace(0, 0, 0), Kind::Furnace),
             (MenuKind::Dispenser(0, 0, 0), Kind::Dispenser),
             (MenuKind::Hopper(0, 0, 0), Kind::Hopper),
