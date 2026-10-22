@@ -70,10 +70,12 @@ impl Integrated {
 /// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
 /// the spawn; see [`HostConfig::integrated`]). `MC_INTEGRATED_VIEW` (test runs and the launcher's "Server view distance"; not vanilla
 /// below or above 10) sets the view distance (3..=15); `MC_SIMULATION_DISTANCE` (the launcher's "Simulation distance"; D1, an
-/// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more).
+/// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more). Both are options of the
+/// Extensions screens too (`ext_options`: the variable, else the game's file, else vanilla's number), read here when a world is opened.
 fn host_config(ctx: &Ctx, dir: PathBuf, name: &str, level: &LevelData) -> HostConfig {
-    let view: i32 = std::env::var("MC_INTEGRATED_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
-    let simulation: i32 = std::env::var("MC_SIMULATION_DISTANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
+    let ext = crate::ext_options::current();
+    let view = ext.server_view_distance as i32;
+    let simulation = ext.simulation_distance as i32;
     // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated
     // server stays at 10, and `MC_INTEGRATED_VIEW` at 15 at most)
     let (view, max_view) = match ctx.options.render_distance_chunks() {

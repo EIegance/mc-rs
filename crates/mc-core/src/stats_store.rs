@@ -261,6 +261,10 @@ pub struct StatsStore {
     uuids: Arc<UuidMap>,
     global: Record,
     scoped: Option<Record>,
+    /// A world or server is open ([`StatsStore::enter`] ran, [`StatsStore::leave`] did not).
+    in_world: bool,
+    /// EXT-UI: the option "per world / server" was switched in the game; it applies when no world is open (see [`StatsStore::set_per_scope`]).
+    pending_per_scope: Option<bool>,
 }
 
 /// A scope id safe as a file name (`world-<folder>`, `server-<host>_<port>`).
@@ -281,7 +285,26 @@ pub fn server_scope(host: &str, port: u16) -> String {
 impl StatsStore {
     pub fn new(cfg: StatsConfig, uuids: Arc<UuidMap>) -> Self {
         let global = Self::open_global(&cfg, &uuids);
-        Self { cfg, uuids, global, scoped: None }
+        Self { cfg, uuids, global, scoped: None, in_world: false, pending_per_scope: None }
+    }
+
+    /// EXT-UI: the option "Stats and achievements per world / server" was switched in the game. The record that is open stays until the world
+    /// or server is left (or the next one entered); then the global record is the other kind (the profile's, or vanilla's one per user) and
+    /// the scopes follow the option.
+    pub fn set_per_scope(&mut self, on: bool) {
+        self.pending_per_scope = (on != self.cfg.per_scope).then_some(on);
+        if !self.in_world {
+            self.apply_pending();
+        }
+    }
+
+    /// Switches to the pending kind of records: the open one is saved, the global one opened again.
+    fn apply_pending(&mut self) {
+        let Some(on) = self.pending_per_scope.take() else { return };
+        self.save();
+        self.scoped = None;
+        self.cfg.per_scope = on;
+        self.global = Self::open_global(&self.cfg, &self.uuids);
     }
 
     fn open_global(cfg: &StatsConfig, uuids: &Arc<UuidMap>) -> Record {
@@ -329,6 +352,8 @@ impl StatsStore {
 
     /// A world or server is entered: with the option on, its own record is opened (the one before is saved).
     pub fn enter(&mut self, scope: &str) {
+        self.apply_pending();
+        self.in_world = true;
         if !self.cfg.per_scope || self.cfg.profile_dir.is_none() {
             return;
         }
@@ -348,6 +373,8 @@ impl StatsStore {
     pub fn leave(&mut self) {
         self.save();
         self.scoped = None;
+        self.in_world = false;
+        self.apply_pending();
     }
 
     /// `PlayerStats.increment(stat, amount)`; `creative`: the player is in creative mode (not counted in the aggregate).
@@ -595,6 +622,38 @@ mod tests {
         assert_eq!(s.stats().get(JUMPS), 1, "one record for every world");
         s.leave();
         assert_eq!(s.stats().get(JUMPS), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// EXT-UI: the option switched in the game applies when no world is open: at once at the title screen, else when the world is left.
+    #[test]
+    fn the_option_switched_in_the_game_waits_for_the_world_to_be_left() {
+        let d = temp("switch");
+        std::fs::create_dir_all(d.join("game")).unwrap();
+        let mut s = StatsStore::new(cfg(&d, false), uuids());
+        s.increment(JUMPS, 5, false);
+        // at the title screen: the profile's own global record is open at once (vanilla's record stays in the game folder)
+        s.set_per_scope(true);
+        assert_eq!(s.stats().get(JUMPS), 0);
+        assert!(s.config().per_scope);
+        s.enter(&world_scope("A"));
+        s.increment(JUMPS, 2, false);
+        // in a world: the switch back waits
+        s.set_per_scope(false);
+        assert!(s.config().per_scope, "still the scoped record");
+        assert_eq!((s.scope(), s.stats().get(JUMPS)), ("world-A", 2));
+        s.leave();
+        assert!(!s.config().per_scope);
+        assert_eq!(s.stats().get(JUMPS), 5, "vanilla's one record is back");
+        // switching to what it already is changes nothing
+        s.set_per_scope(false);
+        assert_eq!(s.stats().get(JUMPS), 5);
+        // a switch made in a world and undone in it changes nothing either
+        s.enter(&world_scope("B"));
+        s.set_per_scope(true);
+        s.set_per_scope(false);
+        s.leave();
+        assert!(!s.config().per_scope);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

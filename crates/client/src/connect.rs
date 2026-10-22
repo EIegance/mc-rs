@@ -45,7 +45,7 @@ pub fn client_settings(ctx: &Ctx) -> Settings {
         chat_colors: o.chat_colors,
         difficulty: o.difficulty,
         show_cape: o.show_cape,
-        skin: ctx.local.shared.clone(),
+        skin: ctx.local.upload(crate::ext_options::current().share_skin),
     }
 }
 

@@ -25,8 +25,6 @@ pub struct Setup {
     pub skin: Option<PathBuf>,
     pub cape: Option<PathBuf>,
     pub pack: Option<PathBuf>,
-    /// Share the skin with the other Rust players (`--no-share-skin` turns it off; the launcher's toggle).
-    pub share_skin: bool,
 }
 
 /// What the game needs to know about the local profile.
@@ -35,21 +33,23 @@ pub struct LocalProfile {
     pub name: String,
     pub skin: bool,
     pub cape: bool,
-    /// The 64x32 RGBA sheet of the skin to upload to the server (`MCRS|Skin`): set when there is a skin, sharing is on, and the file
-    /// decodes.
+    /// The 64x32 RGBA sheet of the skin that can be uploaded to the server (`MCRS|Skin`): set when there is a skin and the file decodes.
+    /// Whether it is sent is the option "Share My Skin" at the time of the login ([`LocalProfile::upload`]).
     pub shared: Option<Vec<u8>>,
 }
 
-impl Setup {
-    /// The sheet to upload for the skin file's `bytes`: none when sharing is off (`--no-share-skin`) or the file cannot be shared.
-    pub fn sheet_to_share(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        if self.share_skin {
-            shared_sheet(bytes)
+impl LocalProfile {
+    /// The sheet the login sends: the skin's, when sharing is on (`--no-share-skin` / Options > Extensions > Share My Skin turn it off).
+    pub fn upload(&self, share: bool) -> Option<Vec<u8>> {
+        if share {
+            self.shared.clone()
         } else {
             None
         }
     }
+}
 
+impl Setup {
     /// Reads the skin, cape and pack into the resources. Errors name the file; a skin or cape that cannot be read is
     /// an error (the launcher checked it, so this is a broken install), not a silent default.
     pub fn install(&self, res: &mut Resources) -> Result<LocalProfile, String> {
@@ -59,7 +59,7 @@ impl Setup {
         }
         if let Some(path) = &self.skin {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            local.shared = self.sheet_to_share(&bytes);
+            local.shared = shared_sheet(&bytes);
             res.set_override(SKIN_KEY, bytes);
             local.skin = true;
         }
@@ -232,10 +232,12 @@ mod tests {
         assert_eq!(&sheet[(20 * 64 + 20) * 4..(20 * 64 + 20) * 4 + 4], &[10, 20, 30, 255]);
         assert!(shared_sheet(&encode_test_png(64, 32, &vec![5; 64 * 32 * 4])).is_some());
         assert!(shared_sheet(&encode_test_png(32, 32, &vec![5; 32 * 32 * 4])).is_none(), "other sizes are not shared");
-        // the launcher's toggle: off (`--no-share-skin`) shares nothing
+        // the toggle (the launcher's, the game's Extensions screen): off shares nothing, and it can be switched on after the start
         let png = encode_test_png(64, 32, &vec![5; 64 * 32 * 4]);
-        assert!(Setup { share_skin: true, ..Setup::default() }.sheet_to_share(&png).is_some());
-        assert!(Setup { share_skin: false, ..Setup::default() }.sheet_to_share(&png).is_none());
+        let local = LocalProfile { shared: shared_sheet(&png), ..LocalProfile::default() };
+        assert!(local.upload(true).is_some());
+        assert!(local.upload(false).is_none());
+        assert!(LocalProfile::default().upload(true).is_none(), "no skin, nothing to send");
         assert!(shared_sheet(b"not a png").is_none());
         assert!(shared_sheet(&[]).is_none());
     }
