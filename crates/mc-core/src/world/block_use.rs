@@ -25,7 +25,7 @@ impl World {
     }
 
     /// `FlowerPotBlock.getMetadata(stack)`: the pot's metadata for a plant item, 0 for anything else.
-    fn flower_pot_metadata(stack: &ItemStack) -> i32 {
+    pub fn flower_pot_metadata(stack: &ItemStack) -> i32 {
         match stack.id {
             38 => 1,
             37 => 2,
