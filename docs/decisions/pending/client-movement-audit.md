@@ -27,5 +27,14 @@ logs these in `SIM` (`simMove`), the port in `[p86]` (`MC_TRACE_P86`). Goldens: 
 `spr` after a quick sprint start/stop; the original's own server log `ssp=`/`sspd=` showed the echo's timing). Regression tests: `remote.rs`
 `the_fall_distance_grows_by_the_moves_own_dy_not_by_the_eye_offset`, `a_cobweb_resets_the_fall_distance_after_the_accrual_of_the_same_move`.
 
+**Evidence (final harness state).** Creative `movecourse`: 48 cases x 300 ticks (seeds 0-5), 64 x 400 (seeds 6-13) and the cacti arena 8 x 400: every tick identical (a few
+cases stop early at a "raced" tick, see the table, and are identical up to it; with the live sprint flag 8 of 9 earlier-raced cases ran the full 300 ticks, the 9th too after
+a recapture). Survival `movecourse_survival` (the server checks every move; arenas without lava): 24 x 300, all identical (one case differed against a stale golden whose
+vanilla run had an extra server velocity packet; its recapture was identical: the original is not deterministic there either). Left, not fuzzed: flowing water
+(`handleMaterialAcceleration` is shared, oracle-verified code), riding (needs vehicle scenarios), anvil/chest collision boxes (stale renderer-set singleton bounds), the Rust-only Ctrl
+sprint (accepted deviation). Regression check of the tick-order change: 13 of 14 P8-6 inside-block cases identical (the 14th was a failed capture), tests of client / mc-core /
+mc-server (preland). Phase note: the original's integrated server ticks at its own phase against the client, so the sprint echo reaches the client at a tick that varies between
+runs; the harness compares up to the first tick where the sprint state (flag, speed attribute, sent sprint flag) differs.
+
 **Alternatives.** Keep the post-tick fall check and subtract the eye offset (no: the web order and step-down remain wrong). Apply the packet's flag value instead of the live one
 (no: it showed as a stale sprint in the port that the original does not have).
