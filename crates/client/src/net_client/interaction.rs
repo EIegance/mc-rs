@@ -329,6 +329,30 @@ mod tests {
         (w, b)
     }
 
+    /// `ClientPlayerInteractionManager.startMiningBlock` (survival, no progress yet) calls `Block.startMining` on the client's world: redstone ore
+    /// sparks (five `reddust` of its six faces) and lights; hitting it on goes on without it, and a creative click does not call it at all.
+    #[test]
+    fn hitting_redstone_ore_sparks_and_lights_it_once() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = setup();
+        w.is_multiplayer = true;
+        w.set_block_with_metadata(8, 65, 8, 73, 0, 3);
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 65, 8, 4);
+        assert_eq!(w.get_block(8, 65, 8), 74, "the ore lights on the click");
+        assert_eq!(w.client_particles.iter().filter(|p| p.name == "reddust").count(), 5, "{:?}", w.client_particles);
+        w.client_particles.clear();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 65, 8, 4);
+        assert!(w.client_particles.is_empty(), "the same block still being dug: no new start");
+        // a creative click breaks it without `startMining`
+        let mut w2 = setup().0;
+        w2.is_multiplayer = true;
+        w2.set_block_with_metadata(8, 65, 8, 73, 0, 3);
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w2, &mut b, true, 8, 65, 8, 4);
+        assert!(w2.client_particles.is_empty());
+    }
+
     #[test]
     fn a_creative_click_sends_the_dig_and_removes_the_block_here() {
         let (mut net, mut peer) = remote();

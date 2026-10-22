@@ -94,6 +94,24 @@ fn a_projectile_that_enters_water_splashes_in_the_tick_it_does() {
     }
 }
 
+/// A boat and another player, put into the water by the server's position packets (neither falls by itself on a client), splash like any entity that
+/// enters it: `1 + width * 20` of each, 31 for the boat (1.5 wide) and 13 for the player (0.6).
+#[test]
+fn a_boat_and_a_remote_player_moved_into_water_splash() {
+    let mut w = world();
+    let mut e = Entities::new();
+    assert!(e.add_object(5, 1, (8 * 32, 8 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+    e.add_player(7, "other", (2 * 32, 8 * 32, 2 * 32), 0, 0, 0, &None);
+    let _ = run(&mut w, &mut e, 3);
+    e.teleport(&mut w, 5, (8 * 32, 5 * 32 + 16, 8 * 32), 0, 0);
+    e.teleport(&mut w, 7, (8 * 32, 5 * 32, 8 * 32), 0, 0);
+    let (ps, left) = run(&mut w, &mut e, 12);
+    assert_eq!(left, 0);
+    let splash = named(&ps, "splash");
+    assert_eq!(splash.len(), 31 + 13, "{:?}", count(&ps));
+    assert_eq!(named(&ps, "bubble").len(), 31 + 13);
+}
+
 /// A mob that falls into the pool: 13 bubbles and 13 splashes for a zombie (width 0.6), none while it is dry; the slime of size 2 (width 1.2)
 /// lands first (size * 8 `slime` particles at its feet), the magma cube's are `flame`.
 #[test]
