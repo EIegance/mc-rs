@@ -327,6 +327,13 @@ final class SceneKinds {
         } else if (e instanceof PlayerEntity) {
             PlayerEntity p = (PlayerEntity) e;
             p.setSneaking(s.b("sneak"));
+            if (s.has("sleep") && !p.isSleeping()) {
+                // sleep=<x>:<y>:<z> (P7-9): the player lies in the bed whose head block is there (the client's trySleep: size 0.2, eyeHeight
+                // 0.2, the camera offset, sleepingPos); the scene's x y z is where it is drawn
+                String[] b = s.s("sleep", "0:0:0").split(":");
+                p.trySleep(Integer.parseInt(b[0]), Integer.parseInt(b[1]), Integer.parseInt(b[2]));
+                p.setPosition(s.x, s.y, s.z);
+            }
             SceneEntities.set(p, "bob", s.f("bob", 0.0F));
             SceneEntities.set(p, "lastBob", s.f("lbob", s.f("bob", 0.0F)));
         }
