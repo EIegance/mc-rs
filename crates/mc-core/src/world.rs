@@ -603,6 +603,8 @@ pub struct World {
     /// (`setComponents`: a -0.0 component stays) while the tick has used fewer vectors than the pool's largest tick so far, and a
     /// new one (the constructor turns -0.0 into 0.0) beyond that; the player velocities of an explosion packet show which.
     pub vec3_pool: Vec3Pool,
+    /// The path search's buffers and memo, kept between searches (SERVER_PERF SP12; taken out around `find_path`).
+    path_search: Option<Box<ai::Search>>,
     /// Each mob's `MobVisibilityCache` (entity id -> (target id, seen)), cleared at the start of the mob's `serverTickAi`.
     pub mob_visibility: std::collections::HashMap<u64, Vec<(u64, bool)>>,
     /// `getGameRules()` (D208: `/gamerule`; the rules the port acts on are mirrored into `do_mob_spawning`, `mob_griefing`, ...).
@@ -963,6 +965,7 @@ impl World {
             mob_griefing: true,
             explosion_charged_skull: false,
             vec3_pool: Vec3Pool::default(),
+            path_search: None,
             mob_visibility: std::collections::HashMap::new(),
             game_rules: crate::game_rules::GameRules::new(),
             explosions: std::collections::VecDeque::new(),

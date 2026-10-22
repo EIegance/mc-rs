@@ -205,8 +205,95 @@ fn sq_dist(a: &Node, b: &Node) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap.
-struct Search {
+/// `getBlockingType` answers of one search (SERVER_PERF SP12). The result depends on (x, y, z), the bounds, the three flags,
+/// the blocks and metadata around (constant during a search) and, for rails, the entity's own cell (constant too), and it
+/// draws nothing (no `vec3_pool`, no `Random`; `is_in_lava` only reads blocks), so a repeat can be answered from the first
+/// evaluation. A column of the window holds 16-high bands made on demand; a chunk load (the one side effect `get_block`
+/// can have, and populating a chunk can change blocks of loaded ones) drops the memo.
+struct BlockMemo {
+    active: bool,
+    cx: i32,
+    cz: i32,
+    half: i32,
+    width: i32,
+    /// column -> index + 1 into `bands` (0: none)
+    cols: Vec<u32>,
+    touched: Vec<u32>,
+    bands: Vec<Band>,
+    chunks: usize,
+}
+
+struct Band {
+    yb: i32,
+    next: u32,
+    cells: [i8; 16],
+}
+
+const UNSET: i8 = i8::MIN;
+
+impl BlockMemo {
+    const fn new() -> Self {
+        Self { active: false, cx: 0, cz: 0, half: 0, width: 0, cols: Vec::new(), touched: Vec::new(), bands: Vec::new(), chunks: 0 }
+    }
+
+    /// Drop every answer (cheap: only the columns that were used are cleared).
+    fn clear(&mut self) {
+        for &t in &self.touched {
+            self.cols[t as usize] = 0;
+        }
+        self.touched.clear();
+        self.bands.clear();
+    }
+
+    /// A window of `half` blocks around (cx, cz); beyond 96 the search runs without the memo.
+    fn begin(&mut self, cx: i32, cz: i32, half: i32, chunks: usize) {
+        self.clear();
+        self.active = (0..=96).contains(&half);
+        if !self.active {
+            return;
+        }
+        let width = 2 * half + 1;
+        self.cx = cx;
+        self.cz = cz;
+        self.half = half;
+        self.width = width;
+        self.chunks = chunks;
+        let need = (width * width) as usize;
+        if self.cols.len() < need {
+            self.cols.resize(need, 0);
+        }
+    }
+
+    /// The band cell of (x, y, z), made on demand; `None` outside the window or the world's height.
+    #[inline]
+    fn slot(&mut self, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
+        let (dx, dz) = (x - self.cx + self.half, z - self.cz + self.half);
+        if (dx | dz) < 0 || dx >= self.width || dz >= self.width || !(0..256).contains(&y) {
+            return None;
+        }
+        let col = (dz * self.width + dx) as usize;
+        let yb = y >> 4;
+        let mut at = self.cols[col];
+        while at != 0 {
+            let b = &self.bands[at as usize - 1];
+            if b.yb == yb {
+                return Some((at as usize - 1, (y & 15) as usize));
+            }
+            at = b.next;
+        }
+        let head = self.cols[col];
+        if head == 0 {
+            self.touched.push(col as u32);
+        }
+        self.bands.push(Band { yb, next: head, cells: [UNSET; 16] });
+        self.cols[col] = self.bands.len() as u32;
+        Some((self.bands.len() - 1, (y & 15) as usize))
+    }
+}
+
+/// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap. Kept in `World::path_search` and reused
+/// (SP12: the buffers keep their capacity).
+pub(super) struct Search {
     nodes: Vec<Node>,
     // (lookups only: the order is the heap's; the fast deterministic hasher, PERF.md 10.3)
     by_hash: crate::pos_hash::PosMap<i32, usize>,
@@ -214,9 +301,47 @@ struct Search {
     can_float: bool,
     can_open_doors: bool,
     can_walk_through_doors: bool,
+    memo: BlockMemo,
+    /// tests: run without the memo
+    use_memo: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            by_hash: Default::default(),
+            heap: Vec::new(),
+            can_float: false,
+            can_open_doors: false,
+            can_walk_through_doors: false,
+            memo: BlockMemo::new(),
+            use_memo: true,
+        }
+    }
 }
 
 impl Search {
+    /// Empty it for the next search (a map or vector that grew large is dropped: clearing costs its capacity).
+    fn reset(&mut self, can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) {
+        if self.nodes.capacity() > 16384 {
+            self.nodes = Vec::new();
+        }
+        if self.heap.capacity() > 16384 {
+            self.heap = Vec::new();
+        }
+        if self.by_hash.capacity() > 16384 {
+            self.by_hash = Default::default();
+        }
+        self.nodes.clear();
+        self.by_hash.clear();
+        self.heap.clear();
+        self.can_float = can_float;
+        self.can_open_doors = can_open_doors;
+        self.can_walk_through_doors = can_walk_through_doors;
+        self.memo.active = false;
+    }
+
     fn node(&mut self, x: i32, y: i32, z: i32) -> usize {
         let h = node_hash(x, y, z);
         if let Some(&i) = self.by_hash.get(&h) {
@@ -332,13 +457,44 @@ impl World {
     /// search makes it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pathfinder_blocking_type(&mut self, e: &EntityBase, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) -> i32 {
-        let s = Search { nodes: Vec::new(), by_hash: Default::default(), heap: Vec::new(), can_float, can_open_doors, can_walk_through_doors };
-        self.blocking_type(e, &s, x, y, z, bounds)
+        self.blocking_type_raw(e, (can_float, can_open_doors, can_walk_through_doors), x, y, z, bounds)
+    }
+
+    /// `getBlockingType` inside a search: answered from the search's memo when it has the cell.
+    #[inline]
+    fn blocking_type(&mut self, e: &EntityBase, s: &mut Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+        let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors);
+        if !s.memo.active {
+            return self.blocking_type_raw(e, flags, x, y, z, bounds);
+        }
+        let chunks = self.chunks.map().len();
+        if chunks != s.memo.chunks {
+            s.memo.clear();
+            s.memo.chunks = chunks;
+        }
+        let Some((b, o)) = s.memo.slot(x, y, z) else {
+            return self.blocking_type_raw(e, flags, x, y, z, bounds);
+        };
+        let m = s.memo.bands[b].cells[o];
+        if m != UNSET {
+            debug_assert_eq!(m as i32, self.blocking_type_raw(e, flags, x, y, z, bounds), "memoised blocking type at {x} {y} {z}");
+            return m as i32;
+        }
+        let t = self.blocking_type_raw(e, flags, x, y, z, bounds);
+        // (the evaluation can load a chunk, which drops the memo; the cell is then re-made)
+        if self.chunks.map().len() != s.memo.chunks {
+            s.memo.clear();
+            s.memo.chunks = self.chunks.map().len();
+        } else {
+            s.memo.bands[b].cells[o] = t as i8;
+        }
+        t
     }
 
     /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
     /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
-    fn blocking_type(&mut self, e: &EntityBase, s: &Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+        let (can_float, can_open_doors, can_walk_through_doors) = flags;
         let mut wet = false;
         for bx in x..x + bounds.0 {
             for by in y..y + bounds.1 {
@@ -350,11 +506,11 @@ impl World {
                     if id == 96 {
                         wet = true;
                     } else if id != 8 && id != 9 {
-                        if !s.can_walk_through_doors && id == 64 {
+                        if !can_walk_through_doors && id == 64 {
                             return 0;
                         }
                     } else {
-                        if s.can_float {
+                        if can_float {
                             return -1;
                         }
                         wet = true;
@@ -370,7 +526,7 @@ impl World {
                         if rt0 != 9 && rt1 != 9 {
                             return -3;
                         }
-                    } else if !can_walk_through(self, id, bx, by, bz) && (!s.can_open_doors || id != 64) {
+                    } else if !can_walk_through(self, id, bx, by, bz) && (!can_open_doors || id != 64) {
                         if rt == 11 || id == 107 || rt == 32 {
                             return -3;
                         }
@@ -463,14 +619,8 @@ impl World {
             }
         }
         let (tx, ty, tz) = target;
-        let mut s = Search {
-            nodes: Vec::new(),
-            by_hash: Default::default(),
-            heap: Vec::new(),
-            can_float: nav.can_float,
-            can_open_doors: nav.can_open_doors,
-            can_walk_through_doors: nav.can_walk_through_doors,
-        };
+        let mut s = self.path_search.take().unwrap_or_default();
+        s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors);
         let saved_float = s.can_float;
         let start_y = if nav.can_swim && in_water {
             let mut y = e.shape.min_y as i32;
@@ -492,8 +642,16 @@ impl World {
             crate::math_helper::floor_f(e.height + 1.0f32),
             crate::math_helper::floor_f(e.width + 1.0f32),
         );
+        if s.use_memo {
+            // every node but the start is within `range` of the target; the window reaches one more block each way
+            // (the neighbour cells) and the bounds' reads are inside the evaluation, not memoised
+            let (t_x, t_z) = (s.nodes[target].x, s.nodes[target].z);
+            let half = if range.is_finite() && range < 96.0 { range.ceil() as i32 + 3 } else { 1000 };
+            s.memo.begin(t_x, t_z, half, self.chunks.map().len());
+        }
         let path = self.build_path(e, &mut s, start, target, bounds, range, safe_fall);
         s.can_float = saved_float;
+        self.path_search = Some(s);
         path
     }
 
@@ -519,8 +677,8 @@ impl World {
                 closest = cur;
             }
             s.nodes[cur].visited = true;
-            let neighbors = self.neighbors(e, s, cur, bounds, target, range, safe_fall);
-            for n in neighbors {
+            let (neighbors, count) = self.neighbors(e, s, cur, bounds, target, range, safe_fall);
+            for &n in &neighbors[..count] {
                 let g = s.nodes[cur].from_start + sq_dist(&s.nodes[cur], &s.nodes[n]);
                 if !(s.nodes[n].heap_index >= 0) || g < s.nodes[n].from_start {
                     s.nodes[n].prev = Some(cur);
@@ -546,21 +704,23 @@ impl World {
 
     /// `PathFinder.getNeighbors`: +z, -x, +x, -z, each within range of the target and not visited.
     #[allow(clippy::too_many_arguments)]
-    fn neighbors(&mut self, e: &EntityBase, s: &mut Search, n: usize, bounds: (i32, i32, i32), target: usize, range: f32, safe_fall: i32) -> Vec<usize> {
+    fn neighbors(&mut self, e: &EntityBase, s: &mut Search, n: usize, bounds: (i32, i32, i32), target: usize, range: f32, safe_fall: i32) -> ([usize; 4], usize) {
         let (x, y, z) = (s.nodes[n].x, s.nodes[n].y, s.nodes[n].z);
         let up = if self.blocking_type(e, s, x, y + 1, z, bounds) == 1 { 1 } else { 0 };
         let a = self.valid_node(e, s, x, y, z + 1, bounds, up, safe_fall);
         let b = self.valid_node(e, s, x - 1, y, z, bounds, up, safe_fall);
         let c = self.valid_node(e, s, x + 1, y, z, bounds, up, safe_fall);
         let d = self.valid_node(e, s, x, y, z - 1, bounds, up, safe_fall);
-        let mut out = Vec::new();
+        let mut out = [0usize; 4];
+        let mut count = 0;
         for m in [a, b, c, d].into_iter().flatten() {
             let (mn, tn) = (&s.nodes[m], &s.nodes[target]);
             if !mn.visited && sqrt_f(sq_dist(mn, tn)) < range {
-                out.push(m);
+                out[count] = m;
+                count += 1;
             }
         }
-        out
+        (out, count)
     }
 
     fn path_from(s: &Search, end: usize) -> Path {
@@ -978,3 +1138,6 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+mod sp12_tests;
