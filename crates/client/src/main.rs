@@ -180,6 +180,8 @@ pub struct Ctx {
     atlases: [Option<(atlas::Atlas, Texture)>; 2],
     pub timer: timer::TickTimer,
     pub display_width: i32,
+    /// `Mouse.getX()` / `getY()` at the last press, in window pixels with the origin at the bottom left (the chat's links read them raw).
+    pub mouse_px: (i32, i32),
     pub display_height: i32,
     pub options: options::GameOptions,
     /// `Minecraft.resourcePacks`: the `<game dir>/resourcepacks` repository and the pack selected from it (`options.skin`).
@@ -546,13 +548,19 @@ fn missing_image() -> Image {
     Image { width: 16, height: 16, rgba }
 }
 
-/// `Window` (the GUI scale): the largest scale up to the option (0 = auto) keeping at least 320x240.
-fn scaled(width: i32, height: i32, gui_scale: i32) -> (i32, i32, f64, f64) {
+/// `Window.getScale()`: the largest scale up to the option (0 = auto) keeping at least 320x240.
+pub(crate) fn gui_scale_factor(width: i32, height: i32, gui_scale: i32) -> i32 {
     let gui_scale = if gui_scale == 0 { 1000 } else { gui_scale };
     let mut scale = 1;
     while scale < gui_scale && width / (scale + 1) >= 320 && height / (scale + 1) >= 240 {
         scale += 1;
     }
+    scale
+}
+
+/// `Window` (the GUI scale and the size in GUI units).
+fn scaled(width: i32, height: i32, gui_scale: i32) -> (i32, i32, f64, f64) {
+    let scale = gui_scale_factor(width, height, gui_scale);
     let sw = width as f64 / scale as f64;
     let sh = height as f64 / scale as f64;
     (sw.ceil() as i32, sh.ceil() as i32, sw, sh)
@@ -1477,6 +1485,7 @@ impl App {
                             let my = sh - y * sh / dh - 1;
                             if pressed {
                                 self.held_button = button;
+                                ctx.mouse_px = (x, y);
                                 s.mouse_clicked(ctx, mx, my, button)
                             } else {
                                 self.held_button = -1;
@@ -2589,6 +2598,9 @@ impl App {
 
     /// `--menu FILE` (GUI-AUDIT): the scene's screen over the boot title, held still with the mouse pinned, then its `do=` steps.
     fn open_menu_scene(&mut self, spec: menu_scene::MenuSpec, event_loop: &ActiveEventLoop) {
+        if spec.menu == "chatlinks" {
+            self.chat_link_probe(&spec, event_loop);
+        }
         self.pinned_mouse = Some(spec.mouse);
         if spec.menu == "title" {
             // MenuShot seeds the screen class's Random and makes a new TitleScreen: the same here
@@ -2652,6 +2664,36 @@ impl App {
         self.handle(Action::Open(screen), event_loop);
         self.menu_steps = Some(spec.steps.clone());
         self.menu_freeze = true;
+    }
+
+    /// `menu=chatlinks` (GUI-AUDIT, MenuShot's `probeLinks`): the chat screen is open over the scene's `chatlines=a|b|c`, and what `getUriAt` says of every
+    /// third pixel of the window is printed as `LINKPROBE x y [rawUri] uri`; the original's lines are compared with these. Ends the program.
+    fn chat_link_probe(&mut self, spec: &menu_scene::MenuSpec, event_loop: &ActiveEventLoop) -> ! {
+        {
+            let ctx = self.ctx.as_ref().unwrap();
+            let mut chat = ctx.chat.borrow_mut();
+            chat.clear();
+            for l in spec.keys.get("chatlines").map_or("", |s| s.as_str()).split('|') {
+                chat.add_message(&ctx.font, &ctx.options, l);
+            }
+        }
+        let ctx = self.ctx.as_mut().unwrap();
+        let screen = chat::ChatScreen::new(ctx, "");
+        self.handle(Action::Open(Box::new(screen)), event_loop);
+        let ctx = self.ctx.as_ref().unwrap();
+        let (w, h) = (ctx.display_width, ctx.display_height);
+        let scale = gui_scale_factor(w, h, ctx.options.gui_scale);
+        let chat = ctx.chat.borrow();
+        for y in (0..h).step_by(3) {
+            for x in (0..w).step_by(3) {
+                if let Some(raw) = chat.raw_uri_at(&ctx.font, &ctx.options, scale, x, y) {
+                    let uri = chat::link_of(&raw).unwrap_or_else(|| "null".into());
+                    println!("LINKPROBE {x} {y} [{raw}] {uri}");
+                }
+            }
+        }
+        println!("LINKPROBE done");
+        std::process::exit(0)
     }
 
     /// The `do=` steps of a menu scene, once (see [`App::menu_steps`]).
@@ -3391,6 +3433,7 @@ impl ApplicationHandler for App {
             lang,
             textures: HashMap::new(),
             timer: timer::TickTimer::new(20.0),
+            mouse_px: (0, 0),
             display_width: size.width.max(1) as i32,
             display_height: size.height.max(1) as i32,
             options,

@@ -236,6 +236,65 @@ impl Screen for ConfirmScreen {
 
 }
 
+/// `ConfirmChatLinkScreen(listener, link, id, trusted)`: the link under a "Yes / Copy / No" row and a warning line. Copy puts the link on the
+/// clipboard and answers "no" (`confirmResult(false, id)`).
+pub struct ConfirmChatLinkScreen {
+    base: Base,
+    title: String,
+    link: String,
+    confirm: String,
+    abort: String,
+    copy: String,
+    warning: String,
+    id: i32,
+}
+
+impl ConfirmChatLinkScreen {
+    pub fn new(ctx: &Ctx, link: &str, id: i32, trusted: bool) -> Self {
+        let t = |k: &str| ctx.lang.translate(k);
+        Self {
+            base: Base::default(),
+            title: t(if trusted { "chat.link.confirmTrusted" } else { "chat.link.confirm" }),
+            link: link.to_string(),
+            confirm: t(if trusted { "chat.link.open" } else { "gui.yes" }),
+            abort: t(if trusted { "gui.cancel" } else { "gui.no" }),
+            copy: t("chat.copy"),
+            warning: t("chat.link.warning"),
+            id,
+        }
+    }
+}
+
+impl Screen for ConfirmChatLinkScreen {
+    fn init(&mut self, _ctx: &mut Ctx, width: i32, height: i32) {
+        self.base.set_size(width, height);
+        self.base.buttons.push(Button::sized(0, width / 3 - 83, height / 6 + 96, 100, 20, &self.confirm));
+        self.base.buttons.push(Button::sized(2, width / 3 - 83 + 105, height / 6 + 96, 100, 20, &self.copy));
+        self.base.buttons.push(Button::sized(1, width / 3 - 83 + 210, height / 6 + 96, 100, 20, &self.abort));
+    }
+
+    fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
+        render_background(ctx, self.base.width, self.base.height);
+        gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 70, 16777215);
+        gui::draw_centered_string(ctx, &self.link.clone(), self.base.width / 2, 90, 16777215);
+        self.base.render_buttons(ctx, mouse_x, mouse_y);
+        // (`noWarning()` is only the title screen's PowerPC / Java 1.5 notice, which Java 8 never shows)
+        gui::draw_centered_string(ctx, &self.warning.clone(), self.base.width / 2, 110, 16764108);
+    }
+
+    fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
+        match self.base.clicked(ctx, mouse_x, mouse_y, button).first() {
+            Some(&id) => {
+                if id == 2 {
+                    crate::clipboard::set(&self.link);
+                }
+                Action::Confirm(id == 0, self.id)
+            }
+            None => Action::None,
+        }
+    }
+}
+
 /// A screen with a title, a few lines of text and a "Done" button: used where vanilla opens something that is not
 /// ported yet (so the menu can be explored without dead buttons).
 pub struct MessageScreen {

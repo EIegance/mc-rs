@@ -198,6 +198,15 @@ def capture_menu(cp, name, path, keys, game):
     t = time.time()
     r = bgproc.run_background(cmd, cwd=game, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (out / "client.log").write_text(r.stdout, encoding="utf-8")
+    if "probe" in keys:
+        # a probe scene prints `LINKPROBE...` lines instead of a picture (the Rust client prints the same): they are the golden
+        lines = [l for l in r.stdout.splitlines() if l.startswith("LINKPROBE")]
+        if not lines or lines[-1] != "LINKPROBE done":
+            print(r.stdout[-3000:])
+            raise SystemExit(f"{name}: the probe did not finish (exit {r.returncode})")
+        (out / "vanilla.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"{name}: vanilla probe, {len(lines) - 1} answers -> {out / 'vanilla.txt'}")
+        return
     if not (out / "vanilla.png").exists():
         print(r.stdout[-3000:])
         raise SystemExit(f"{name}: no capture (exit {r.returncode})")
@@ -222,6 +231,10 @@ def render_rust_menu(name, path, keys, opts, exe):
     env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     r = bgproc.run_background(cmd, cwd=game, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     (RUN / name / "rust.log").write_text(r.stdout, encoding="utf-8")
+    if "probe" in keys:
+        lines = [l for l in r.stdout.splitlines() if l.startswith("LINKPROBE")]
+        (RUN / name / "rust.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return
     if not out.exists():
         print(r.stdout[-3000:])
         raise SystemExit(f"{name}: no Rust render (exit {r.returncode})")
@@ -325,6 +338,18 @@ def diff_scene(name, tol):
     if "rustonly" in load_scene(name)[1]:
         print(f"{name:14} rust-only scene, nothing to compare ({RUN / name / 'rust.png'})")
         return True
+    if "probe" in load_scene(name)[1]:
+        a, b = gold_dir(name) / "vanilla.txt", RUN / name / "rust.txt"
+        if not (a.exists() and b.exists()):
+            print(f"{name:14} MISSING {a if not a.exists() else b}")
+            return False
+        la, lb = a.read_text(encoding="utf-8").splitlines(), b.read_text(encoding="utf-8").splitlines()
+        if la == lb:
+            print(f"{name:14} probe: {len(la) - 1} answers identical")
+            return True
+        bad = [(x, y) for x, y in zip(la, lb) if x != y]
+        print(f"{name:14} probe FAILED: {len(la)} lines against {len(lb)}, {len(bad)} differ; first: {bad[0] if bad else '-'}")
+        return False
     a, b = gold_dir(name) / "vanilla.png", RUN / name / "rust.png"
     missing = [str(p) for p in (a, b) if not p.exists()]
     if missing:

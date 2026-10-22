@@ -131,6 +131,10 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             ctx.lang.translate("gui.no"),
             0,
         )),
+        "confirm_link" => {
+            let s = crate::screen::ConfirmChatLinkScreen::new(ctx, &spec.text(0).unwrap_or_else(|| "http://example.com/a".into()), 0, spec.keys.contains_key("trusted"));
+            Box::new(s)
+        }
         other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
     }
 }

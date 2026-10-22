@@ -19,6 +19,8 @@ import net.minecraft.client.gui.screen.CreditsScreen;
 import net.minecraft.client.gui.screen.FatalErrorScreen;
 import net.minecraft.client.gui.screen.OutOfMemoryScreen;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.ChatMessageUri;
+import net.minecraft.client.gui.screen.game.ChatScreen;
 import net.minecraft.client.gui.screen.game.ConfirmChatLinkScreen;
 import net.minecraft.client.gui.screen.menu.TitleScreen;
 import net.minecraft.client.gui.screen.menu.multiplayer.AddServerScreen;
@@ -109,7 +111,17 @@ public final class MenuShot extends Minecraft {
                 String mouse = spec.getProperty("mouse", "-1:-1");
                 String[] m = mouse.split(":");
                 Screen target = make();
-                this.openScreen(new GuiPin(target, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim()), spec.getProperty("do")));
+                if (target instanceof ChatScreen) {
+                    // (the chat screen is not wrapped: ChatGui.isChatFocused asks `screen instanceof ChatScreen`)
+                    this.openScreen(target);
+                } else {
+                    this.openScreen(new GuiPin(target, Integer.parseInt(m[0].trim()), Integer.parseInt(m[1].trim()), spec.getProperty("do")));
+                }
+            }
+            if (this.screen instanceof ChatScreen && "chatlinks".equals(spec.getProperty("menu"))) {
+                probeLinks();
+                this.stop();
+                return;
             }
             Field tf = Names.field(Minecraft.class, "timer");
             Object timer = tf.get(this);
@@ -123,6 +135,24 @@ public final class MenuShot extends Minecraft {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** LINKPROBE lines: what {@code getUriAt} answers for every third pixel of the window (the rawUri and the URI, or the exception). */
+    private void probeLinks() {
+        for (int y = 0; y < this.height; y += 3) {
+            for (int x = 0; x < this.width; x += 3) {
+                try {
+                    ChatMessageUri u = this.gui.getChat().getUriAt(x, y);
+                    if (u != null) {
+                        java.net.URI uri = u.getUri();
+                        System.out.println("LINKPROBE " + x + " " + y + " [" + u.getRawUri() + "] " + uri);
+                    }
+                } catch (RuntimeException e) {
+                    System.out.println("LINKPROBE " + x + " " + y + " EXC " + e.getClass().getSimpleName());
+                }
+            }
+        }
+        System.out.println("LINKPROBE done");
     }
 
     private Screen make() throws Exception {
@@ -178,6 +208,19 @@ public final class MenuShot extends Minecraft {
                 return new OutOfMemoryScreen();
             case "confirm":
                 return new ConfirmScreen(parent, text.length > 0 ? text[0] : "Title", text.length > 1 ? text[1] : "Description", 0);
+            case "chatlinks": {
+                // the links of the chat (ChatGui.getUriAt / ChatMessageUri): chatlines=a|b|c are added, probed with probe= (GUI-AUDIT)
+                this.gui.getChat().clear();
+                for (String l : spec.getProperty("chatlines", "").split("\\|", -1)) {
+                    this.gui.getChat().addMessage(l);
+                }
+                return new ChatScreen("") {
+                    @Override
+                    public void tick() {
+                        // held still
+                    }
+                };
+            }
             case "confirm_link":
                 return new ConfirmChatLinkScreen(parent, text.length > 0 && !text[0].isEmpty() ? text[0] : "http://example.com/a", 0, spec.getProperty("trusted") != null);
             default:
