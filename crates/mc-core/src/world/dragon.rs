@@ -633,7 +633,7 @@ impl World {
     /// part is true. Sprint knockback, the overkill stat, `setLastAttackedMob` follow; the weapon wears (the dragon is the
     /// living entity `var10`), the damage-dealt stat is not counted (the part is no `LivingEntity`); the fatigue.
     pub fn player_attack_dragon_part(&mut self, p: &mut PlayerEntity, id: u64, part: usize) {
-        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
+        let dmg = crate::entity::attribute_value(p.attack_base, &p.attack_mods) as f32;
         // (Fire Aspect does nothing here: its three steps are all gated by `target instanceof LivingEntity`)
         // (the target is no LivingEntity: no enchantment damage, no knockback enchantment, no critical hit)
         let mut knockback = 0;

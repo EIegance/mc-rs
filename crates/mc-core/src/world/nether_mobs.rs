@@ -790,7 +790,7 @@ impl World {
     /// player's knockback (`addVelocity`), the last attacked mob, the fatigue. (The held item is not worn: `ItemStack.attack` is for
     /// living targets.)
     pub(super) fn player_attack_fireball(&mut self, p: &mut PlayerEntity, target: u64, f: &mut FireballEntity) {
-        let dmg = crate::entity::attribute_value(1.0, &p.attack_mods) as f32;
+        let dmg = crate::entity::attribute_value(p.attack_base, &p.attack_mods) as f32;
         // (Fire Aspect does nothing here: its three steps are all gated by `target instanceof LivingEntity`)
         let mut knockback = 0;
         if p.base.sprinting {

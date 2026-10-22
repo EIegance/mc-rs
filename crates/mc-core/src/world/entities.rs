@@ -506,10 +506,16 @@ impl World {
 
     /// `World.loadEntities` for one entity read from a chunk's NBT: it is already in its chunk's lists (`WorldChunk.addEntity`
     /// ran when it was read); joins the world's list and is announced to the listeners.
-    pub fn add_loaded_entity(&mut self, mut e: Entity) {
+    pub fn add_loaded_entity(&mut self, e: Entity) {
+        self.add_loaded_entity_in(e, None);
+    }
+
+    /// [`World::add_loaded_entity`] into the chunk it was read from (`WorldChunk.addEntity` puts an entity in the chunk that
+    /// loads it, whatever its position says: the original only logs "Wrong location!"); `None`: the chunk of its position.
+    pub fn add_loaded_entity_in(&mut self, mut e: Entity, chunk: Option<(i32, i32)>) {
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
-        let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
+        let (cx, cz) = chunk.unwrap_or_else(|| (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0)));
         let class = section_class::of(&e);
         self.section_add(e.base_mut(), class, cx, cz);
         let id = e.base().id;

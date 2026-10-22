@@ -165,6 +165,7 @@ impl World {
             player_flags: 0,
             last_equipment: Default::default(),
             attack_mods: crate::entity::ModList::new(),
+            attack_base: 1.0,
             item_in_use: None,
             fish_hook: None,
             item_use_timer: 0,

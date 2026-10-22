@@ -114,7 +114,9 @@ impl World {
         }
         let (js, in_air, jump_base) = {
             let h = l.horse.as_ref().expect("a horse");
-            (h.jump_strength, h.in_air, h.jump_base)
+            // (`RangedEntityAttribute(0.7, 0, 2)`)
+            let value = crate::entity::compute_value(h.jump_base, &h.jump_mods);
+            (h.jump_strength, h.in_air, value.clamp(0.0, 2.0))
         };
         if js > 0.0f32 && !in_air && e.on_ground {
             e.velocity_y = jump_base * js as f64;

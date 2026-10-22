@@ -250,13 +250,20 @@ impl World {
     /// `SlimeEntity.setSize(size)`: synced data 16, the box, the maximum health (size squared) and full health, the
     /// experience.
     pub fn slime_set_size(m: &mut PathMob, size: i32) {
+        // (`syncedData.update(16, (byte)size)`: `getSize()` is the signed byte; the shape, the health and the experience use
+        // the int)
+        let param = size;
+        let size = size as i8 as i32;
         m.slime.size = size;
-        m.base.set_size(0.6f32 * size as f32, 0.6f32 * size as f32);
+        m.base.set_size(0.6f32 * param as f32, 0.6f32 * param as f32);
         let (x, y, z) = (m.base.x, m.base.y, m.base.z);
         m.base.set_position(x, y, z);
-        m.living.max_health = (size * size) as f32;
+        // `getAttribute(MAX_HEALTH).setBase(size * size)` (an int product), then `setHealth(getMaxHealth())`
+        let base = param.wrapping_mul(param) as f64;
+        m.living.health_base = Some(base);
+        m.living.max_health = crate::entity::attribute_value(base, &m.living.health_mods) as f32;
         m.living.health = m.living.max_health;
-        m.living.xp_drop = size;
+        m.living.xp_drop = param;
         m.living.loot = crate::entity::Loot::Slime { size };
         if m.slime.magma {
             m.living.loot = crate::entity::Loot::MagmaCube { size };

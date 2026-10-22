@@ -1,0 +1,2 @@
+{"worldnbtfuzz": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 3 nbtfuzz", "boot": true,
+                  "spawn-animals": "false", "spawn-monsters": "false"}}
