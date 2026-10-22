@@ -120,7 +120,6 @@ pub const DETAILS: &[Row] = &[
     row("beacon_beam", "Beacon Beams", Control::Toggle, false, false, "Off: the beam above a beacon is not drawn."),
     row("fps_overlay", "FPS Counter", Control::Toggle, false, false, "A small frame-rate counter at the top left (not in vanilla)."),
     row("fog_scale", "Fog Scale", Control::FogScale, false, false, "Where the fog over the render distance starts and ends, as a share of the game's own (100% is vanilla). Below 100% the world fades out nearer. The fog in water, lava and under Blindness is not changed."),
-    row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
     row("rod_fix", "Fishing Line Fix", Control::Toggle, false, false, "The fishing line leaves the tip of the rod as it is drawn (first and third person, any FOV, sneaking, riding) instead of vanilla's approximate place. Off is exactly the original."),
     row("mipmap_levels", "Mipmaps", Control::Choice(MIPMAP_LEVELS), true, true, "The terrain's textures get smaller copies that distant blocks use, so far ground and leaves shimmer less (the original has none, and so is sharper and noisier in the distance). 1 to 4 levels; close up the pixels stay sharp. Cut-out leaves and grass keep their coverage and do not bleed into the next texture."),
     row("anisotropic", "Anisotropic Filter", Control::Choice(ANISOTROPIC), true, true, "Keeps ground and walls seen at a shallow angle sharp instead of blurred. It works on mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it."),
@@ -142,6 +141,7 @@ pub const LIGHTING: &[Row] = &[
 pub const FOG: &[Row] = &[
     row("fog_mode", "Fog Mode", Control::Choice(FOG_MODES), false, false, "Vanilla: the original's fog. Preset: OptiFine's Fog Start. Custom Curve: your own curve (Edit Fog Curve), drawn by the Vulkan renderer only; the OpenGL renderer draws vanilla fog in this mode."),
     row("fog_start", "Fog Start", Control::Choice(FOG_STARTS), false, false, "Preset mode: where the fog begins as a share of where it ends (the render distance). 0.8 starts late (thin fog), 0.2 starts early (the thickest). Off draws no fog over the render distance."),
+    row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
 ];
 
 /// Every row of every screen.
@@ -300,7 +300,8 @@ mod tests {
         // (the keys without a row: client_relight is a fallback for vanilla servers, left in the file by hand since the server's
         // `server-relight` (P7-14) replaced its checkbox; fog_curve has the editor, the render distances the sliders of Video Settings)
         let missing: Vec<&String> = order.iter().filter(|k| !seen.contains(k.as_str())).collect();
-        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "fog_curve"], "keys without a button");
+        // (zoom_key has its button in the Controls screen, not on a page)
+        assert_eq!(missing, ["client_relight", "render_distance", "render_distance_gl", "zoom_key", "fog_curve"], "keys without a button");
     }
 
     #[test]
@@ -421,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_rain_slider_is_a_percent_that_starts_at_100() {
-        let r = row(DETAILS, "weather_opacity");
+        let r = row(FOG, "weather_opacity");
         assert_eq!(r.text(&opts("")), "Rain and Snow: 100%");
         assert_eq!(r.slider_pos(&opts("")), 1.0);
         assert_eq!(r.slider_edit(0.4), Some(Edit::Set("40".into())));

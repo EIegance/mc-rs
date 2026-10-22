@@ -4,7 +4,7 @@
 - `weather_opacity=0..100` (default 100): scales the alpha of the rain and snow quads (`EntityRenderer.renderRainSnow`, `weather.rs`).
   The splash particles (`particles/rain.rs`) are not touched. 100 % passes `w.rain` through unchanged (same bits), so the default
   picture is the vanilla one. Both renderers: the Vulkan renderer draws weather through the GL emulator, the same function.
-  In-game: Rust Graphics > Details > Rain and Snow slider. Launcher: Extensions > Weather and zoom. Live in-game (`current()` is read per frame).
+  In-game: Rust Graphics > Fog > Rain and Snow slider (on the Fog page: the Details page is full, a seventh row would reach Done). Launcher: Extensions > Weather and zoom. Live in-game (`current()` is read per frame).
 - `zoom_key=on|off` (default on) and a zoom key `key.zoom` (default C, LWJGL 46, the last of the controls): while held and no screen is
   open, the world's FOV (`camera_fov`, `fov_changed` only) is divided by 4 and the mouse look is multiplied by 1/4 (`zoom.rs`).
   In-game: Options > Controls, a `Zoom: ON/OFF` button after the keys, live. Launcher: Extensions > Weather and zoom.
@@ -27,4 +27,4 @@
 by one row (`height / 6 + 24 * ((keys + 1) / 2)`, which is 168 for vanilla's 14 keys, so the vanilla layout is unchanged in its place).
 The zoom key's label is "Zoom" (the game's own lang files have no `key.zoom` entry, and a missing key translates to itself).
 
-**Evidence.** aws `remote.py test`: `-k zoom` 3 passed; `-k rain` 139 passed (rain alpha, the slider, the weather option); `-k sample` 9 passed (launcher and client sample file, both lines); the launcher's `-k graphics` run failed only on the sample file, fixed and re-run. The default scene is identical by construction (`rain_alpha(r, 100)` returns `r` bit for bit; the FOV and the mouse multiply by exactly 1 when not zoomed); the PC scene check is left to the coordinator's land. Not oracle-tested: these are client extensions, not vanilla behaviour.
+**Evidence.** Client and launcher `-p` run on aws: 985 passed, 0 failed. aws `remote.py test`: `-k zoom` 3 passed; `-k rain` 139 passed (rain alpha, the slider, the weather option); `-k sample` 9 passed (launcher and client sample file, both lines); the launcher's `-k graphics` run failed only on the sample file, fixed and re-run. The default scene is identical by construction (`rain_alpha(r, 100)` returns `r` bit for bit; the FOV and the mouse multiply by exactly 1 when not zoomed); the PC scene check is left to the coordinator's land. Not oracle-tested: these are client extensions, not vanilla behaviour.
