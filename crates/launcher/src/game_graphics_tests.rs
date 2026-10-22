@@ -35,6 +35,7 @@ fn sample_settings() -> GraphicsSettings {
         particle_amounts: [50, 0, 10, 20, 30, 40, 60, 70, 80, 90],
         potion_particles: false,
         far_block_particles: false,
+        weather_opacity: 40,
         details: DetailSettings {
             fog_scale_percent: 150,
             sky: false,

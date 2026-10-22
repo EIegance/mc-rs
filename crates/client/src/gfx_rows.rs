@@ -120,6 +120,7 @@ pub const DETAILS: &[Row] = &[
     row("beacon_beam", "Beacon Beams", Control::Toggle, false, false, "Off: the beam above a beacon is not drawn."),
     row("fps_overlay", "FPS Counter", Control::Toggle, false, false, "A small frame-rate counter at the top left (not in vanilla)."),
     row("fog_scale", "Fog Scale", Control::FogScale, false, false, "Where the fog over the render distance starts and ends, as a share of the game's own (100% is vanilla). Below 100% the world fades out nearer. The fog in water, lava and under Blindness is not changed."),
+    row("weather_opacity", "Rain and Snow", Control::Percent, false, false, "Not vanilla unless 100%: the alpha of the rain and snow falling around you, as a share of vanilla's (0% draws none). The splashes are not changed. Applies at once."),
     row("rod_fix", "Fishing Line Fix", Control::Toggle, false, false, "The fishing line leaves the tip of the rod as it is drawn (first and third person, any FOV, sneaking, riding) instead of vanilla's approximate place. Off is exactly the original."),
     row("mipmap_levels", "Mipmaps", Control::Choice(MIPMAP_LEVELS), true, true, "The terrain's textures get smaller copies that distant blocks use, so far ground and leaves shimmer less (the original has none, and so is sharper and noisier in the distance). 1 to 4 levels; close up the pixels stay sharp. Cut-out leaves and grass keep their coverage and do not bleed into the next texture."),
     row("anisotropic", "Anisotropic Filter", Control::Choice(ANISOTROPIC), true, true, "Keeps ground and walls seen at a shallow angle sharp instead of blurred. It works on mipmaps, so it does nothing while Mipmaps is Off. The graphics card's limit caps it."),
@@ -416,6 +417,15 @@ mod tests {
         assert_eq!(r.text(&opts("fps_limit=144")), "Max FPS: 140", "a value off the notches shows the nearest");
         assert_eq!(r.text(&opts("fps_limit=unlimited")), "Max FPS: Unlimited");
         assert_eq!(r.text(&opts("fps_limit=60")), "Max FPS: 60");
+    }
+
+    #[test]
+    fn the_rain_slider_is_a_percent_that_starts_at_100() {
+        let r = row(DETAILS, "weather_opacity");
+        assert_eq!(r.text(&opts("")), "Rain and Snow: 100%");
+        assert_eq!(r.slider_pos(&opts("")), 1.0);
+        assert_eq!(r.slider_edit(0.4), Some(Edit::Set("40".into())));
+        assert_eq!(r.text(&opts("weather_opacity=40")), "Rain and Snow: 40%");
     }
 
     #[test]

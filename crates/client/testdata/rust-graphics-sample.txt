@@ -30,6 +30,7 @@ particle_amount_flame=80
 particle_amount_other=90
 potion_particles=off
 far_block_particles=off
+weather_opacity=40
 fog_scale=1.5
 sky=off
 stars=off
