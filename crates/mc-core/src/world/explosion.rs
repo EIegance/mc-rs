@@ -54,6 +54,15 @@ impl World {
     /// `PrimedTntEntity.tick` after the start of its `move`: what the block collisions did, the fizz, the drag, the fuse. It also runs on
     /// the removed old TNT in the destination of an end portal ([`World::end_portal_tail`]), where its explosion is the destination's.
     pub(super) fn tnt_tick_rest(&mut self, t: &mut PrimedTntEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) {
+        if self.tnt_move_after(t, damage, fizz, lx, lz) {
+            return;
+        }
+        self.tnt_tick_after_move(t);
+    }
+
+    /// What `Entity.move` did to a primed TNT on the way (the same when a piston moves it): the blocks it touched, the fizz of a burning TNT put
+    /// out. True when it touched an end portal block (the transfer is queued, the TNT is removed and goes no further).
+    pub(super) fn tnt_move_after(&mut self, t: &mut PrimedTntEntity, damage: Vec<crate::entity::HazardOp>, fizz: bool, lx: f64, lz: f64) -> bool {
         // (primed TNT has no base tick: a nether portal only sets `inPortal`)
         let mut hurt = false;
         let mut crossed = false;
@@ -74,7 +83,7 @@ impl World {
         if crossed {
             self.queue_end_portal_change(Entity::PrimedTnt(t.clone()));
             t.base.removed = true;
-            return;
+            return true;
         }
         if fizz {
             // Entity.move: `random.fizz` (0.7, 1.6 + (r - r) * 0.4) from its own Random, at its position less yOffset
@@ -82,6 +91,11 @@ impl World {
             let (sx, sy, sz) = (t.base.x, t.base.y - t.base.eye_height as f64, t.base.z);
             self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
         }
+        false
+    }
+
+    /// `PrimedTntEntity.tick` after its `move`: the drag, the fuse (and the blast).
+    fn tnt_tick_after_move(&mut self, t: &mut PrimedTntEntity) {
         t.base.velocity_x *= 0.98f32 as f64;
         t.base.velocity_y *= 0.98f32 as f64;
         t.base.velocity_z *= 0.98f32 as f64;
@@ -304,7 +318,7 @@ impl World {
             if let Some((did, k)) = super::dragon::dragon_part_of(id) {
                 let Some((shape, (px, py, pz))) = super::dragon::part_shape(self, id) else { continue };
                 let dist = sqrt_d((px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z)) as f64 / p as f64;
-                if dist > 1.0 {
+                if dist.is_nan() || dist > 1.0 {
                     continue;
                 }
                 // (getEyeHeight() is 0: the direction is from the part's position)
@@ -325,7 +339,7 @@ impl World {
                 if let Some(k) = self.carts_in_flight.iter().rposition(|c| c.0 == id) {
                     let eb = self.carts_in_flight[k].1.clone();
                     let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
-                    if dist > 1.0 {
+                    if dist.is_nan() || dist > 1.0 {
                         continue;
                     }
                     // (getEyeHeight() of a minecart is 0)
@@ -350,7 +364,8 @@ impl World {
                 _ => 0.0f32,
             };
             let dist = sqrt_d((eb.x - x) * (eb.x - x) + (eb.y - y) * (eb.y - y) + (eb.z - z) * (eb.z - z)) as f64 / p as f64;
-            if dist > 1.0 {
+            // (Java: `if (dist <= 1.0) { .. }`: an entity at a NaN position - an arrow a piston pushed - takes nothing)
+            if dist.is_nan() || dist > 1.0 {
                 continue;
             }
             let (ex, ey, ez) = (eb.x - x, eb.y + eye as f64 - y, eb.z - z);

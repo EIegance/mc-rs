@@ -411,6 +411,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
         npfall::apply(&mut run, t);
         npride::apply(&mut run, t);
         np8::apply(&mut run, t);
+        apply_pse(&mut run, t);
         np11::apply(&mut run, t);
         cov3::apply(&mut run, t);
         npmob::apply(&mut run, t);

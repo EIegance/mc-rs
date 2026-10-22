@@ -396,7 +396,7 @@ def format_refusal(vm, what, need_gb, free, deletable, overlays=()):
     if deletable:
         lines.append(f"[remote] deletable in ~/{REMOTE_WT} (idle, not used by a running process; {sum(d['bytes'] for d in deletable) / GB:.1f} GB in all):")
         lines += [f"           {d['bytes'] / GB:6.1f} GB  {d['name']}  (idle {d['idle']} min)" for d in deletable]
-        lines.append(f"[remote] delete with: cd ~/{REMOTE_WT} && rm -rf {' '.join(d['name'] for d in deletable[:3])}  (on {vm}; remote.py clean --vm {vm} --days 0 sweeps more)")
+        lines.append(f"[remote] delete with: cd ~/{REMOTE_WT} && rm -rf {' '.join(d['name'] for d in deletable[:3])}  (on {vm}; remote.py clean-merged --vm {vm} sweeps merged agents' dirs)")
     else:
         lines.append(f"[remote] no idle target / agent snapshot dir to delete in ~/{REMOTE_WT}; look at `remote.py status --vm {vm}`.")
     if overlays:
@@ -805,6 +805,12 @@ df -h "$HOME" | tail -1
 
 
 def cmd_clean(a):
+    # --days 0/1 also sweeps the shared verify / clippy targets and other agents' dirs (dir mtime does not move while a job writes inside):
+    # agents ran it by mistake twice on 2026-10-21; clean-merged is the safe sweep
+    if a.days < 2 and not a.force:
+        print(f"[remote] refused: clean --days {a.days} also deletes the shared verify targets and other agents' work dirs; "
+              f"use `remote.py clean-merged --vm {a.vm}` (or delete only your own dirs), or add --force if the coordinator asked for it")
+        return 2
     _, out, _ = ssh(a.vm, f"FULL={1 if a.full else 0} bash -s", stdin=(CLEAN % a.days).encode())
     sys.stdout.write(out.decode())
     print(disk_line(a.vm))
@@ -884,7 +890,7 @@ def main(argv):
     p = sub.add_parser("mutate"); vm_arg(p); force_arg(p); p.add_argument("file"); p.add_argument("--test", action="append", required=True)
     p.add_argument("-n", type=int, default=4); p.add_argument("extra", nargs="*"); p.set_defaults(f=cmd_mutate)
     p = sub.add_parser("status"); vm_arg(p); p.set_defaults(f=cmd_status)
-    p = sub.add_parser("clean"); vm_arg(p); p.add_argument("--days", type=int, default=3)
+    p = sub.add_parser("clean"); vm_arg(p); p.add_argument("--days", type=int, default=3); p.add_argument("--force", action="store_true", help="allow --days 0/1")
     p.add_argument("--full", action="store_true", help="also remove the verify / clippy target dirs"); p.set_defaults(f=cmd_clean)
     p = sub.add_parser("disk"); vm_arg(p); p.add_argument("job", choices=sorted(DISK_NEED_GB))
     p.add_argument("count", nargs="?", help="mutate: workers (-n); capture: suites, or all"); p.set_defaults(f=cmd_disk)

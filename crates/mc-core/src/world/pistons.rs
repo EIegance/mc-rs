@@ -7,7 +7,10 @@
 //! Only moving blocks are kept in the world's ticking lists: the other block entities do nothing when ticked (see
 //! `World::check_block_entity_ticks`) and nothing sets or removes them while block entities tick (refused).
 //!
-//! Not ported (panics): entities hurt or put out on the way when a piston pushes them (`Entity.move`'s damage), stairs,
+//! Entities a moving block pushes run `Entity.move` as their own tick does, with what it meets on the way (cactus, fire, nether and end portal
+//! blocks, the fizz of a burning one put out).
+//!
+//! Not ported (panics): an ender crystal put out or in an end portal block while pushed, stairs,
 //! panes and fences being moved (their collision boxes are several), `Block.dropItems` of a moving block whose
 //! block has no drop rule.
 
@@ -27,6 +30,37 @@ const STICKY_PISTON: i32 = 29;
 const PISTON: i32 = 33;
 const PISTON_HEAD: i32 = 34;
 const MOVING_BLOCK: i32 = 36;
+
+/// What a piston's `Entity.move` meant for a thrown item, an arrow, a fireball or an eye of ender: a nether portal block marks it, the end
+/// portal block changes its dimension (the transfer is queued, the old object is removed), a cactus or fire is `Entity.takeDamage` (marks it
+/// damaged, if `hurts`), a burning one put out plays `random.fizz` from its own Random.
+macro_rules! piston_plain_after {
+    ($world:ident, $variant:ident, $e:ident, $ops:expr, $fizz:expr, $hurts:expr, $lx:expr, $lz:expr) => {{
+        let mut hurt = false;
+        let mut crossed = false;
+        for op in $ops {
+            match op {
+                crate::entity::HazardOp::Portal => $e.base.on_portal_block_collision($lx, $lz),
+                crate::entity::HazardOp::EndPortal => {
+                    crossed = true;
+                    break;
+                }
+                _ => hurt = true,
+            }
+        }
+        if hurt && $hurts {
+            $e.base.damaged |= !$e.base.invulnerable;
+        }
+        if crossed {
+            $world.queue_end_portal_change(crate::entity::Entity::$variant($e.clone()));
+            $e.base.removed = true;
+        } else if $fizz {
+            let pitch = 1.6f32 + ($e.random.next_float() - $e.random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = ($e.base.x, $e.base.y - $e.base.eye_height as f64, $e.base.z);
+            $world.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
+    }};
+}
 
 /// `BlockEvent` (equal when every field is).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,17 +507,48 @@ impl World {
                 self.entity_map.insert(id, e);
                 continue;
             }
-            // Entity.move(dx, dy, dz): a mob's is the living one (fall check, step and swim sounds from its own Random, the hazards)
+            // Entity.move(dx, dy, dz): a mob's is the living one (fall check, step and swim sounds from its own Random, the hazards); every
+            // other kind runs the same `Entity.move` as its own tick does and then what its tick does with what the move met (`lastX` /
+            // `lastZ` are where its last tick began: `prev_x` / `prev_z`). An end portal block it touches changes its dimension at once; there
+            // only the rest of this move is run (`piston_moving_entity`).
+            self.piston_moving_entity = true;
             match &mut e {
-                crate::entity::Entity::PathMob(m) => self.living_move_by(&mut m.base, &mut m.living, dx, dy, dz),
-                crate::entity::Entity::Bat(b) => self.living_move_by(&mut b.base, &mut b.living, dx, dy, dz),
+                crate::entity::Entity::PathMob(m) => {
+                    self.living_move_by(&mut m.base, &mut m.living, dx, dy, dz);
+                    if let Some(to) = m.base.pending_dimension.take() {
+                        // Entity.changeDimension(1) from the end portal block it touched: the mob as it was then goes over
+                        let mut old = m.clone();
+                        if let Some((b, l)) = self.end_portal_snapshot.take() {
+                            (old.base, old.living) = (b, l);
+                        }
+                        old.base.dimension = to;
+                        old.base.pending_dimension = None;
+                        old.base.move_only_tail = true;
+                        self.pending_transfers.push((crate::entity::Entity::PathMob(old), to));
+                        m.base.removed = true;
+                    }
+                }
+                crate::entity::Entity::Bat(b) => {
+                    self.living_move_by(&mut b.base, &mut b.living, dx, dy, dz);
+                    if let Some(to) = b.base.pending_dimension.take() {
+                        let mut old = b.clone();
+                        if let Some((base, living)) = self.end_portal_snapshot.take() {
+                            (old.base, old.living) = (base, living);
+                        }
+                        old.base.dimension = to;
+                        old.base.pending_dimension = None;
+                        old.base.move_only_tail = true;
+                        self.pending_transfers.push((crate::entity::Entity::Bat(old), to));
+                        b.base.removed = true;
+                    }
+                }
                 crate::entity::Entity::Item(it) => {
-                    let (lx, lz) = (it.base.x, it.base.z);
+                    let (lx, lz) = (it.base.prev_x, it.base.prev_z);
                     let (damage, fizz) = self.move_entity_ex(&mut it.base, dx, dy, dz, false, true);
                     self.item_move_after(it, damage, fizz, lx, lz);
                 }
                 crate::entity::Entity::XpOrb(o) => {
-                    let (lx, lz) = (o.base.x, o.base.z);
+                    let (lx, lz) = (o.base.prev_x, o.base.prev_z);
                     let (damage, fizz) = self.move_entity_ex(&mut o.base, dx, dy, dz, false, true);
                     self.orb_move_after(o, damage, fizz, lx, lz);
                 }
@@ -502,28 +567,83 @@ impl World {
                     self.player_move(p, dx, dy, dz);
                 }
                 crate::entity::Entity::PrimedTnt(t) => {
+                    let (lx, lz) = (t.base.prev_x, t.base.prev_z);
                     let (ops, fizz) = self.move_entity_ex(&mut t.base, dx, dy, dz, false, true);
-                    Self::piston_tnt_ops(&mut t.base, &ops, fizz);
+                    self.tnt_move_after(t, ops, fizz, lx, lz);
                 }
-                other => {
-                    let (damage, fizz) = self.move_entity(other.base_mut(), dx, dy, dz, false);
-                    assert!(damage.is_empty() && !fizz, "an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported");
+                crate::entity::Entity::FallingBlock(f) => {
+                    let (lx, lz) = (f.last_x, f.last_z);
+                    let (damage, fizz) = self.move_entity_ex(&mut f.base, dx, dy, dz, false, true);
+                    // takeFallDamage (run by checkFallDamage inside move, before the block collisions): an anvil hurts what it lands on
+                    if f.base.landed_fall > 0.0 {
+                        let d = f.base.landed_fall;
+                        self.falling_block_fall(f, d);
+                    }
+                    self.falling_move_after(f, damage, fizz, lx, lz);
                 }
+                crate::entity::Entity::Firework(f) => {
+                    let (lx, lz) = (f.base.prev_x, f.base.prev_z);
+                    f.base.in_water = f.in_water;
+                    let (damage, fizz) = self.move_entity_ex(&mut f.base, dx, dy, dz, false, true);
+                    self.firework_move_ops(f, damage, fizz, lx, lz);
+                }
+                crate::entity::Entity::Arrow(a) => {
+                    // (`makesSteps()` is false)
+                    let (lx, lz) = (a.base.prev_x, a.base.prev_z);
+                    a.base.in_water = a.in_water;
+                    let (ops, fizz) = self.move_entity_ex(&mut a.base, dx, dy, dz, false, true);
+                    piston_plain_after!(self, Arrow, a, ops, fizz, true, lx, lz);
+                }
+                crate::entity::Entity::Thrown(t) => {
+                    let (lx, lz) = (t.base.prev_x, t.base.prev_z);
+                    t.base.in_water = t.in_water;
+                    let (ops, fizz) = self.move_entity_with_steps(&mut t.base, t.in_water, &mut t.random, dx, dy, dz);
+                    piston_plain_after!(self, Thrown, t, ops, fizz, true, lx, lz);
+                }
+                crate::entity::Entity::EnderEye(t) => {
+                    let (lx, lz) = (t.base.prev_x, t.base.prev_z);
+                    t.base.in_water = t.in_water;
+                    let (ops, fizz) = self.move_entity_with_steps(&mut t.base, t.in_water, &mut t.random, dx, dy, dz);
+                    piston_plain_after!(self, EnderEye, t, ops, fizz, true, lx, lz);
+                }
+                crate::entity::Entity::Fireball(t) => {
+                    let (lx, lz) = (t.base.prev_x, t.base.prev_z);
+                    t.base.in_water = t.in_water;
+                    let (ops, fizz) = self.move_entity_with_steps(&mut t.base, t.in_water, &mut t.random, dx, dy, dz);
+                    // (`SmallFireballEntity.takeDamage` and `WitherSkullEntity.takeDamage` are false and nothing else; `ProjectileEntity`'s marks it damaged)
+                    let hurts = !(t.small || t.wither);
+                    piston_plain_after!(self, Fireball, t, ops, fizz, hurts, lx, lz);
+                }
+                crate::entity::Entity::Bobber(t) => {
+                    let (lx, lz) = (t.base.prev_x, t.base.prev_z);
+                    // (it queues the transfer itself when it touches an end portal block)
+                    self.bobber_move(t, dx, dy, dz, lx, lz);
+                }
+                crate::entity::Entity::Crystal(c) => {
+                    let (lx, lz) = (c.base.prev_x, c.base.prev_z);
+                    let (ops, fizz) = self.move_entity_ex(&mut c.base, dx, dy, dz, false, true);
+                    assert!(!fizz, "a burning ender crystal put out while a piston moves it is not ported (its Random is not kept)");
+                    let mut hurt = false;
+                    for op in ops {
+                        match op {
+                            crate::entity::HazardOp::Portal => c.base.on_portal_block_collision(lx, lz),
+                            crate::entity::HazardOp::EndPortal => panic!("an ender crystal in an end portal block while a piston moves it is not ported"),
+                            _ => hurt = true,
+                        }
+                    }
+                    if hurt {
+                        // EnderCrystalEntity.takeDamage (cactus, fire): any damage makes it explode; the moved crystal is where the blast finds it
+                        self.entity_map.insert(id, crate::entity::Entity::Crystal(c.clone()));
+                        self.crystal_take_damage(id);
+                        if let Some(crate::entity::Entity::Crystal(done)) = self.entity_map.get(&id) {
+                            *c = done.clone();
+                        }
+                    }
+                }
+                crate::entity::Entity::Hanging(_) => unreachable!("handled above"),
             }
+            self.piston_moving_entity = false;
             self.entity_map.insert(id, e);
-        }
-    }
-
-    /// What `Entity.move` met on the way for primed TNT when a piston moved it: a cactus is `takeDamage`, which for TNT is `markDamaged` and
-    /// nothing more (TNT is immune to fire: no fire contact is reported). A nether portal (`onPortalCollision`), the end portal and a burning
-    /// TNT put out are not ported: no oracle case got TNT into such a cell (see the decision note).
-    fn piston_tnt_ops(base: &mut crate::entity::EntityBase, ops: &[crate::entity::HazardOp], fizz: bool) {
-        assert!(!fizz, "a burning primed TNT put out while a piston moves it is not ported");
-        for op in ops {
-            match op {
-                crate::entity::HazardOp::Cactus => base.damaged = true,
-                other => panic!("a primed TNT meeting {other:?} while a piston moves it is not ported"),
-            }
         }
     }
 
@@ -776,5 +896,118 @@ impl World {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{BobberEntity, CrystalEntity, EnderEyeEntity, Entity, FireballEntity, ThrownEntity, ThrownKind};
+
+    /// An empty world; a stone moving block at (0, 64, 0) heading east, half way (`moveEntities(0.5, 0.5625)`), pushing what stands in its cell
+    /// into the cell east of it, which holds `block`.
+    fn push(block: i32, add: impl FnOnce(&mut World) -> u64) -> (World, u64) {
+        let mut w = World::new(false);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        w.set_block_with_metadata(1, 64, 0, block, 0, 0);
+        let id = add(&mut w);
+        let m = MovingBlockEntity::create(1, 0, 5, true, false);
+        {
+            let mut mb = m.lock().unwrap();
+            (mb.x, mb.y, mb.z) = (0, 64, 0);
+        }
+        w.moving_move_entities(&m, 0.5, 0.5625);
+        (w, id)
+    }
+
+    fn added(w: &mut World, e: Entity) -> u64 {
+        assert!(w.add_entity(e));
+        *w.entity_order.last().expect("the entity just added")
+    }
+
+    fn thrown(w: &mut World) -> u64 {
+        let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.5, 64.0, 0.5, 5);
+        (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z) = (0.0, 0.0, 0.0);
+        added(w, Entity::Thrown(t))
+    }
+
+    /// A thrown item pushed into a cactus is `Entity.takeDamage` (marked damaged), into a nether portal block it is in a portal; it moved on.
+    #[test]
+    fn a_pushed_snowball_meets_a_cactus_and_a_nether_portal() {
+        let (w, id) = push(81, thrown);
+        let e = &w.entity_map[&id];
+        assert!(e.base().damaged && e.base().x > 0.9, "x {}", e.base().x);
+        let (w, id) = push(90, thrown);
+        assert!(w.entity_map[&id].base().in_portal);
+    }
+
+    /// An end portal block changes the dimension at once and only the rest of that move runs in the destination.
+    #[test]
+    fn a_pushed_snowball_in_an_end_portal_block_is_queued_for_the_end() {
+        let (w, id) = push(119, thrown);
+        assert!(w.entity_map[&id].base().removed);
+        assert_eq!(w.pending_transfers.len(), 1);
+        let (e, to) = &w.pending_transfers[0];
+        assert!(matches!(e, Entity::Thrown(_)) && !e.base().removed && e.base().move_only_tail);
+        assert_eq!((*to, e.base().dimension), (1, 1));
+        assert!(!w.piston_moving_entity);
+    }
+
+    /// A pushed arrow (makes no steps) is marked damaged by a cactus and in a portal by a nether portal block.
+    #[test]
+    fn a_pushed_arrow_meets_a_cactus_and_a_nether_portal() {
+        let arrow = |w: &mut World| {
+            let mut a = crate::entity::ArrowEntity::new(0.5, 64.0, 0.5, 3);
+            (a.base.velocity_x, a.base.velocity_y, a.base.velocity_z) = (0.0, 0.0, 0.0);
+            added(w, Entity::Arrow(a))
+        };
+        let (w, id) = push(81, arrow);
+        assert!(w.entity_map[&id].base().damaged);
+        let (w, id) = push(90, arrow);
+        assert!(w.entity_map[&id].base().in_portal);
+    }
+
+    /// A pushed eye of ender and a bobber are marked in a nether portal block; a large fireball is damaged by a cactus, a small one and a wither
+    /// skull take nothing (`SmallFireballEntity.takeDamage` is false and no more).
+    #[test]
+    fn a_pushed_eye_bobber_and_fireballs() {
+        let (w, id) = push(90, |w| {
+            let mut t = EnderEyeEntity::new(0.5, 64.0, 0.5, 6);
+            t.base.set_position(0.5, 64.0, 0.5);
+            added(w, Entity::EnderEye(t))
+        });
+        assert!(w.entity_map[&id].base().in_portal);
+        let (w, id) = push(90, |w| {
+            let mut t = BobberEntity::new(0, 0, 7);
+            t.base.set_position(0.5, 64.0, 0.5);
+            (t.base.velocity_x, t.base.velocity_y, t.base.velocity_z) = (0.0, 0.0, 0.0);
+            added(w, Entity::Bobber(t))
+        });
+        assert!(w.entity_map[&id].base().in_portal);
+        for (small, wither, damaged) in [(false, false, true), (true, false, false), (false, true, false)] {
+            let (w, id) = push(81, |w| {
+                let mut f = FireballEntity::new(small, 8);
+                f.wither = wither;
+                f.base.set_size(0.3125, 0.3125);
+                f.base.set_position(0.5, 64.0, 0.5);
+                added(w, Entity::Fireball(f))
+            });
+            assert_eq!(w.entity_map[&id].base().damaged, damaged, "small {small}, wither {wither}");
+        }
+    }
+
+    /// An ender crystal pushed into a cactus is damaged: it explodes and is gone.
+    #[test]
+    fn a_pushed_crystal_in_a_cactus_explodes() {
+        let (w, id) = push(81, |w| {
+            let mut c = CrystalEntity::new(9);
+            c.place(-0.5, 64.0, 0.5, 0.0);
+            added(w, Entity::Crystal(c))
+        });
+        assert!(w.entity_map[&id].base().removed);
     }
 }

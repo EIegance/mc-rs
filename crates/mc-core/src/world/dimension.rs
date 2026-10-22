@@ -358,6 +358,7 @@ impl World {
             // (the copy is made in the middle of `Entity.move`, before its fire step)
             e.base_mut().on_fire_timer = fire;
         }
+        e.base_mut().move_only_tail = self.piston_moving_entity;
         e.base_mut().dimension = to;
         self.pending_transfers.push((e, to));
     }
@@ -368,7 +369,10 @@ impl World {
     /// the read) and collided with; then the rest of the move (`isInWaterOrRain`, the fire source check) and, for a mob, its
     /// `collideWithNearbyEntities` act on the destination too. The old object (flagged removed, at the position `PlayerManager.changeDimension`
     /// gave it) is thrown away afterwards; the copy is there already.
+    ///
+    /// An entity a piston was moving (`move_only_tail`) has no tick of its own going on: only the rest of that `Entity.move` runs.
     pub fn end_portal_tail(&mut self, e: &mut Entity) {
+        let move_only = e.base().move_only_tail;
         let rest = std::mem::take(&mut e.base_mut().portal_rest);
         let mut damage = Vec::new();
         for (x, y, z) in rest {
@@ -376,13 +380,16 @@ impl World {
         }
         // (the old object is removed: a second end portal block does nothing)
         damage.retain(|d| *d != crate::entity::HazardOp::EndPortal);
-        if self.end_portal_tail_plain(e, &mut damage) {
+        if self.end_portal_tail_plain(e, &mut damage, move_only) {
             return;
         }
         if let Entity::Bobber(b) = e {
             // FishingBobberEntity.tick after the move: the rest of Entity.move in the destination (what the cells did, the fire step,
             // the fizz), then the angles, the water slices, the bite
             self.end_portal_bobber_move_tail(b, damage);
+            if move_only {
+                return;
+            }
             return self.bobber_after_move(b, None);
         }
         let (base, living) = match e {
@@ -392,18 +399,24 @@ impl World {
                 // (`setPositionAndAngles` sets the previous position and angles too: nothing moved since the placing)
                 (m.last_x, m.last_y, m.last_z) = (m.base.x, m.base.y, m.base.z);
                 (m.last_yaw, m.last_pitch) = (m.base.yaw, m.pitch);
+                if move_only {
+                    return;
+                }
                 return self.minecart_tick_rest(m);
             }
             Entity::Boat(b) => {
                 (b.last_x, b.last_y, b.last_z) = (b.base.x, b.base.y, b.base.z);
                 (b.last_yaw, b.last_pitch) = (b.base.yaw, b.pitch);
+                if move_only {
+                    return;
+                }
                 let speed = b.pre_move_speed;
                 return self.boat_tick_rest(b, speed);
             }
             _ => return,
         };
         self.end_portal_mob_tail(base, living, damage);
-        if living.pushes {
+        if living.pushes && !move_only {
             self.push_away_colliding(base, living);
         }
     }
@@ -412,9 +425,14 @@ impl World {
     /// move (the fire step, the fizz) with what the cells did (`damage`), then the rest of the tick, all in this world, the destination; true
     /// when `e` is one of them. What the old object does to itself is lost with it; what it does to the world (a sound, an explosion, a block
     /// set or removed, a chunk read) is the destination's.
-    fn end_portal_tail_plain(&mut self, e: &mut Entity, damage: &mut Vec<crate::entity::HazardOp>) -> bool {
+    fn end_portal_tail_plain(&mut self, e: &mut Entity, damage: &mut Vec<crate::entity::HazardOp>, move_only: bool) -> bool {
         match e {
             Entity::Item(_) | Entity::XpOrb(_) | Entity::FallingBlock(_) | Entity::PrimedTnt(_) | Entity::Firework(_) => {}
+            // a piston's move of the others: the rest of the move is all there is (they have no tick going on here)
+            Entity::Arrow(_) | Entity::Thrown(_) | Entity::Fireball(_) | Entity::EnderEye(_) if move_only => {
+                self.piston_rest_of_move(e, std::mem::take(damage));
+                return true;
+            }
             // (an arrow's `checkBlockCollisions` is the last thing it does, and damage does nothing to it; one that stuck in the end portal
             // block - `in_ground`, which a flying arrow is not - still has its flight step and its block collisions to do, in the End)
             Entity::Arrow(a) => {
@@ -433,21 +451,52 @@ impl World {
         match e {
             Entity::Item(it) => {
                 // (`setPositionAndAngles` set `lastX` too: the item has not moved from the block it was in)
-                if !self.item_move_after(it, damage, fizz, x, z) {
+                if !self.item_move_after(it, damage, fizz, x, z) && !move_only {
                     self.item_tick_rest(it, x, y, z);
                 }
             }
             Entity::XpOrb(o) => {
-                if !self.orb_move_after(o, damage, fizz, x, z) {
+                if !self.orb_move_after(o, damage, fizz, x, z) && !move_only {
                     self.orb_tick_rest(o);
                 }
             }
+            Entity::FallingBlock(f) if move_only => drop(self.falling_move_after(f, damage, fizz, x, z)),
+            Entity::PrimedTnt(t) if move_only => drop(self.tnt_move_after(t, damage, fizz, x, z)),
+            Entity::Firework(f) if move_only => drop(self.firework_move_ops(f, damage, fizz, x, z)),
             Entity::FallingBlock(f) => self.falling_tick_rest(f, damage, fizz, x, z),
             Entity::PrimedTnt(t) => self.tnt_tick_rest(t, damage, fizz, x, z),
             Entity::Firework(f) => self.firework_move_after(f, damage, fizz, x, z),
             _ => unreachable!(),
         }
         true
+    }
+
+    /// The rest of the `Entity.move` a piston gave an arrow, a thrown item, a fireball or an eye of ender that touched an end portal block, run in
+    /// the destination (`damage`: what the cells after the portal block did): the nether portal block marks it, a cactus or fire is
+    /// `Entity.takeDamage` (a small fireball and a wither skull take none), the fire source check and the fizz of a burning one put out.
+    fn piston_rest_of_move(&mut self, e: &mut Entity, mut damage: Vec<crate::entity::HazardOp>) {
+        let (base, random, hurts) = match e {
+            Entity::Arrow(a) => (&mut a.base, &mut a.random, true),
+            Entity::Thrown(a) => (&mut a.base, &mut a.random, true),
+            Entity::Fireball(a) => (&mut a.base, &mut a.random, !(a.small || a.wither)),
+            Entity::EnderEye(a) => (&mut a.base, &mut a.random, true),
+            _ => unreachable!("a piston-moved kind"),
+        };
+        let fizz = self.end_portal_move_fire(base, &mut damage);
+        // (`setPositionAndAngles` set `lastX` too: the entity has not moved from the block it was in)
+        let (x, z) = (base.x, base.z);
+        for op in damage {
+            match op {
+                crate::entity::HazardOp::Portal => base.on_portal_block_collision(x, z),
+                crate::entity::HazardOp::EndPortal => {}
+                _ => base.damaged |= hurts && !base.invulnerable,
+            }
+        }
+        if fizz {
+            let pitch = 1.6f32 + (random.next_float() - random.next_float()) * 0.4f32;
+            let (sx, sy, sz) = (base.x, base.y - base.eye_height as f64, base.z);
+            self.entity_notify(EntityEvent::Sound { name: "random.fizz", x: sx, y: sy, z: sz, volume: 0.7f32, pitch, except: None });
+        }
     }
 
     /// The fire step of `Entity.move`, run in the destination of an end portal for an entity that has no fire resistance logic of its own:

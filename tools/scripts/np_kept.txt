@@ -109,6 +109,10 @@ crates/mc-core/src/world/wither.rs:a wither hurt by {other:?} | the attacker of 
 crates/mc-core/src/world/explosion.rs:ray tracing through block | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites
 crates/mc-core/src/world/projectiles.rs:thorns damage to an arrow's shooter that is neither a player nor a mob | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites
 
+# --- piston-entity-move-tail: entities a piston moves (2 sites) ---
+crates/mc-core/src/world/pistons.rs:a burning ender crystal put out | an ender crystal is removed by any damage (cactus, fire, lightning, a flame arrow), so a burning one is never in the world to be pushed; its Random is not kept | piston-entity-move-tail
+crates/mc-core/src/world/pistons.rs:an ender crystal in an end portal block | the crystals stand on the obsidian pillars of the End island and the exit portal is far from them; no oracle case got one there | piston-entity-move-tail
+
 # --- np0-rule: NP0 triage rules D1 / D2 (54 sites, by message) ---
 crates/mc-core/src/world/mining.rs:an enchanting table over | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/anvil.rs:a StoredEnchantments tag that is not a list | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule

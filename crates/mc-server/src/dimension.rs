@@ -281,6 +281,7 @@ impl Net {
         assert!(!old.base().removed, "a dead entity changing dimension is not ported: {}", format!("{old:?}").chars().take(60).collect::<String>());
         // (a mob dying is not `isAlive()`: it is neither added to the End nor placed by its forcer, only copied)
         let alive = Self::entity_alive(&old);
+        let (orig_id, move_only) = (old.base().id, old.base().move_only_tail);
         let from = world.dimension;
         let (ox, oy, oz, oyaw) = (old.base().x, old.base().y, old.base().z, old.base().yaw);
         old.base_mut().y = 50.0;
@@ -322,11 +323,20 @@ impl Net {
             old.base_mut().id = u64::MAX;
         }
         world.end_portal_tail(&mut old);
+        // (a piston moved it: this was no tick of its own, so the old object is still in the list of the world it left, flagged removed, until that
+        // world's next pass - at the place and in the state the End left it in, as the same Java object)
+        let lingering = move_only.then(|| old.clone());
         if let Some(id) = added {
             world.entity_map.insert(id, old);
         }
         self.drain_entity_events(world);
         self.swap_to(world, from);
+        if let Some(mut gone) = lingering {
+            if let Some(slot) = world.entity_map.get_mut(&orig_id) {
+                gone.base_mut().id = orig_id;
+                *slot = gone;
+            }
+        }
     }
 
     fn transfer_entity(&mut self, world: &mut World, mut old: Entity, to: i32) {
