@@ -4,6 +4,11 @@
 //! and draws each pass with the camera, fog and lightmap the game set up: inside the GL emulator's frame, at the place where the game draws
 //! the pass (VK7b), between the emulated passes of the sky, the entities and the rest.
 //!
+//! EMU-RT2: every call that changes what a pass draws (an upload, a removal, the atlas) and every pass goes into the GL emulator's command
+//! stream (`Emu::in_stream`): with `emu_thread` the worker runs them in the order the game made them, between the GL calls made before and
+//! after, so the game thread never waits for the worker here. The handles the game keeps are client ids (`Terrain::new_id`), not table
+//! slots: the slot is picked when the upload runs. The camera's matrices are the emulator's at `Emu::snapshot_camera` (`set_terrain_view`).
+//!
 //! Only built with the cargo feature `vulkan`.
 
 use std::sync::Arc;
@@ -35,14 +40,24 @@ impl SectionPreparer for Preparer {
 
 pub struct VkTerrainSink {
     terrain: Arc<Terrain>,
-    /// The handles of the pass being queued (kept between frames to spare the allocation).
-    handles: Vec<u32>,
+    /// The ids of the pass being queued, as bytes (kept between frames to spare the allocation).
+    handles: Vec<u8>,
     warned: bool,
 }
 
 impl VkTerrainSink {
     pub fn new(terrain: Arc<Terrain>) -> VkTerrainSink {
         VkTerrainSink { terrain, handles: Vec::new(), warned: false }
+    }
+
+    /// Runs `f` on the terrain at this point of the GL command stream (queued for the emulator's worker with `emu_thread`), or now when there is
+    /// no emulator (nothing else draws then).
+    fn in_stream(&self, f: impl FnOnce(&Terrain) + Send + 'static) {
+        let t = Arc::clone(&self.terrain);
+        match render_vk::emu::active() {
+            Some(emu) => emu.in_stream(move |_| f(&t)),
+            None => f(&t),
+        }
     }
 }
 
@@ -76,11 +91,21 @@ impl TerrainSink for VkTerrainSink {
                 (None, None) => None,
             };
         }
-        SectionHandle(self.terrain.upload_section(up.key, up.lod, layers))
+        let draws = layers.each_ref().map(Terrain::layer_draws);
+        let id = if draws.contains(&true) { self.terrain.new_id() } else { 0 };
+        let (key, lod) = (up.key, up.lod);
+        self.in_stream(move |t| t.upload_section_id(id, key, lod, layers));
+        SectionHandle(draws.map(|d| if d { id } else { 0 }))
     }
 
     fn remove_section(&mut self, key: crate::terrain_sink::SectionKey, handle: SectionHandle) {
-        self.terrain.remove_section(key, handle.0);
+        // (both layers of a section have the same id; [0, 0] is a section that draws nothing: there is nothing to remove)
+        let id = handle.0[0].max(handle.0[1]);
+        if id == 0 {
+            return;
+        }
+        self.in_stream(move |t| t.remove_section_id(key, id));
+        self.terrain.free_id(id);
     }
 
     fn draw_pass(&mut self, pass: &PassDraw) {
@@ -92,8 +117,8 @@ impl TerrainSink for VkTerrainSink {
             return;
         };
         self.handles.clear();
-        self.handles.extend(pass.sections.iter().map(|s| s.handle));
-        let params = PassParams {
+        self.handles.extend(pass.sections.iter().flat_map(|s| s.handle.to_le_bytes()));
+        let mut params = PassParams {
             layer: pass.layer,
             depth_only: pass.depth_only,
             cam: pass.cam,
@@ -104,9 +129,15 @@ impl TerrainSink for VkTerrainSink {
             alpha_ref: 0.1,
             lightmap: view.lightmap,
         };
-        // (no frame in progress, a minimised window: the pass is not drawn, and nothing is queued for a later frame)
-        let (terrain, handles) = (&self.terrain, &self.handles);
-        render_vk::emu::native_pass(|nf| terrain.draw_pass_in_frame(nf, params, handles));
+        let Some(emu) = render_vk::emu::active() else { return };
+        let terrain = Arc::clone(&self.terrain);
+        // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
+        emu.in_stream_with(&self.handles, move |i, bytes| {
+            // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
+            (params.proj, params.model_view) = i.camera;
+            let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
+            i.native_pass(|nf| terrain.draw_pass_ids_in_frame(nf, params, ids));
+        });
     }
 
     fn wants_view(&self) -> bool {
@@ -114,11 +145,13 @@ impl TerrainSink for VkTerrainSink {
     }
 
     fn atlas_image(&mut self, width: u32, height: u32, rgba: &[u8]) {
-        self.terrain.set_atlas(width, height, rgba.to_vec());
+        let rgba = rgba.to_vec();
+        self.in_stream(move |t| t.set_atlas(width, height, rgba));
     }
 
     fn atlas_region(&mut self, x: u32, y: u32, width: u32, height: u32, rgba: &[u8]) {
-        self.terrain.atlas_region(x, y, width, height, rgba.to_vec());
+        let rgba = rgba.to_vec();
+        self.in_stream(move |t| t.atlas_region(x, y, width, height, rgba));
     }
 
     fn mip_levels(&self) -> u32 {
@@ -127,11 +160,13 @@ impl TerrainSink for VkTerrainSink {
 
     fn atlas_mipped(&mut self, width: u32, height: u32, mips: &crate::atlas_mip::AtlasMips) {
         let tiles = terrain::AtlasTiles { tile: mips.tile, big: mips.big.clone() };
-        self.terrain.set_atlas_mipped(width, height, mips.base.clone(), tiles, mips.levels.clone());
+        let (base, levels) = (mips.base.clone(), mips.levels.clone());
+        self.in_stream(move |t| t.set_atlas_mipped(width, height, base, tiles, levels));
     }
 
     fn atlas_mip_region(&mut self, r: &crate::atlas_mip::MipRegion) {
-        self.terrain.atlas_mip_region(r.level, r.x, r.y, r.w, r.h, r.rgba.clone());
+        let (level, x, y, w, h, rgba) = (r.level, r.x, r.y, r.w, r.h, r.rgba.clone());
+        self.in_stream(move |t| t.atlas_mip_region(level, x, y, w, h, rgba));
     }
 
     fn preparer(&self) -> Option<Arc<dyn SectionPreparer>> {
