@@ -2,8 +2,8 @@
 //! their constructors (the field values, the random draws in vanilla's order), their `tick`, `getLightLevel` and
 //! `render` overrides. A kind's fields that vanilla keeps on the subclass are in [`Kind`]'s variants.
 //!
-//! Not ported: the fireworks particles (`FireworksParticles`) and `EntityPickupParticle` (the
-//! last draws an entity). Their factory names are reported by the manager, not drawn.
+//! `FireworksParticles.Spark` and `.Overlay` are here ([`Kind::FireworkSpark`], [`Kind::FireworkOverlay`]); the `Starter` that makes them is
+//! [`super::fireworks`]. Not ported: `EntityPickupParticle` (it draws an entity).
 
 #![allow(clippy::too_many_arguments)] // the constructors take vanilla's argument lists
 
@@ -49,6 +49,11 @@ pub enum Kind {
     /// `EmitterParticle` (a critical hit's sparks around its target): the target's network id, the particle name it emits
     /// (`magicCrit`) and the target's box as the manager last saw it (x, min y, z, width, height).
     Emitter { target: i32, magic: bool, bx: (f64, f64, f64, f32, f32) },
+    /// `FireworksParticles.Spark` (atlas 0, the sheet's row of sparks at 160): `trail` (leaves a faded spark behind it while it is young),
+    /// `flicker` (blinks in its last two thirds) and the colour it fades to (`setFade`).
+    FireworkSpark { trail: bool, flicker: bool, fade: Option<(f32, f32, f32)> },
+    /// `FireworksParticles.Overlay` (atlas 0): the flash of a star going off, 4 ticks, a quad that swells and fades.
+    FireworkOverlay,
 }
 
 /// A particle the tick created (`World.addParticle` from inside a particle's tick): the factory name and arguments.
@@ -61,6 +66,25 @@ pub struct Spawn {
     pub vx: f64,
     pub vy: f64,
     pub vz: f64,
+    /// A firework spark that leaves a faded copy of itself behind (`Spark.tick`): the copy's state; the factory is not asked.
+    pub spark: Option<SparkChild>,
+}
+
+/// What `Spark.tick`'s trail gives the spark it leaves: its colour (the parent's current one), the colour it fades to, its flicker, and the seed
+/// of its own `Random` (`new Random()`; the parent's stream stands in for the clock).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparkChild {
+    pub color: (f32, f32, f32),
+    pub fade: Option<(f32, f32, f32)>,
+    pub flicker: bool,
+    pub seed: i64,
+}
+
+impl Spawn {
+    /// A particle the factory makes (`World.addParticle(name, x, y, z, vx, vy, vz)`).
+    pub fn named(name: &'static str, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Self {
+        Spawn { name, x, y, z, vx, vy, vz, spark: None }
+    }
 }
 
 /// The nearest player to a cloud (`World.getNearestPlayer(entity, 2.0)`): its position, its box's bottom and its
@@ -297,6 +321,31 @@ pub fn huge_explosion(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
     Particle::new_moving(Kind::HugeExplosion { max_age: 8 }, x, y, z, 0.0, 0.0, 0.0, rnd)
 }
 
+/// `FireworksParticles.Spark(world, x, y, z, vx, vy, vz, manager)`: the velocity as given (no scatter), 3/4 of the size, a lifetime of 48 to 59 ticks,
+/// white; the starter sets its colour, fade, trail and flicker.
+pub fn firework_spark(rnd: Rnd, x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> Particle {
+    let mut p = Particle::new(Kind::FireworkSpark { trail: false, flicker: false, fade: None }, x, y, z, rnd);
+    p.velocity_x = vx;
+    p.velocity_y = vy;
+    p.velocity_z = vz;
+    p.size *= 0.75;
+    p.lifetime = 48 + rnd.next_int_bounded(12);
+    p.no_clip = false;
+    p
+}
+
+/// `Spark.setColor(int)`: the 0xRRGGBB colour as three floats.
+pub fn rgb_of(color: i32) -> (f32, f32, f32) {
+    (((color & 0xFF0000) >> 16) as f32 / 255.0, ((color & 0xFF00) >> 8) as f32 / 255.0, (color & 0xFF) as f32 / 255.0)
+}
+
+/// `FireworksParticles.Overlay(world, x, y, z)`: four ticks.
+pub fn firework_overlay(rnd: Rnd, x: f64, y: f64, z: f64) -> Particle {
+    let mut p = Particle::new(Kind::FireworkOverlay, x, y, z, rnd);
+    p.lifetime = 4;
+    p
+}
+
 /// `EmitterParticle(world, target, type)`: a particle at the target's middle with the target's velocity (the base constructor's draws),
 /// lifetime 3. The constructor's own `tick()` is the caller's.
 pub fn emitter(rnd: Rnd, target: i32, magic: bool, bx: (f64, f64, f64, f32, f32), velocity: (f64, f64, f64)) -> Particle {
@@ -320,7 +369,7 @@ fn emitter_tick(p: &mut Particle, rnd: Rnd, spawns: &mut Vec<Spawn>) {
             let x = tx + var2 * f(width) / 4.0;
             let y = tmin_y + (height / 2.0f32) as f64 + var4 * f(height) / 4.0;
             let z = tz + var6 * f(width) / 4.0;
-            spawns.push(Spawn { name: if magic { "magicCrit" } else { "crit" }, x, y, z, vx: var2, vy: var4 + 0.2, vz: var6 });
+            spawns.push(Spawn::named(if magic { "magicCrit" } else { "crit" }, x, y, z, var2, var4 + 0.2, var6));
         }
     }
     p.age += 1;
@@ -609,8 +658,38 @@ pub fn tick(p: &mut Particle, world: &mut World, math: &JavaRandom, spawns: &mut
 
 fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spawn>, player: Option<PlayerView>) {
     match p.kind.clone() {
-        Kind::Block | Kind::Item => base(p, world),
+        Kind::Block | Kind::Item | Kind::FireworkOverlay => base(p, world),
         Kind::Emitter { .. } => emitter_tick(p, rnd, spawns),
+        Kind::FireworkSpark { trail, flicker, fade } => {
+            // `FireworksParticles.Spark.tick`
+            p.last_x = p.x;
+            p.last_y = p.y;
+            p.last_z = p.z;
+            if p.age >= p.lifetime {
+                p.removed = true;
+            }
+            p.age += 1;
+            if p.age > p.lifetime / 2 {
+                p.set_alpha(1.0 - (p.age as f32 - (p.lifetime / 2) as f32) / p.lifetime as f32);
+                if let Some((fr, fg, fb)) = fade {
+                    p.red += (fr - p.red) * 0.2;
+                    p.green += (fg - p.green) * 0.2;
+                    p.blue += (fb - p.blue) * 0.2;
+                }
+            }
+            p.set_texture_coordinates(160 + (7 - p.age * 8 / p.lifetime));
+            p.velocity_y -= 0.004;
+            p.move_by(world, p.velocity_x, p.velocity_y, p.velocity_z);
+            p.velocity_x *= f(0.91);
+            p.velocity_y *= f(0.91);
+            p.velocity_z *= f(0.91);
+            ground_friction(p);
+            if trail && p.age < p.lifetime / 2 && (p.age + p.lifetime) % 2 == 0 {
+                let mut s = Spawn::named("fireworksSpark", p.x, p.y, p.z, 0.0, 0.0, 0.0);
+                s.spark = Some(SparkChild { color: (p.red, p.green, p.blue), fade, flicker, seed: rnd.own.next_long() });
+                spawns.push(s);
+            }
+        }
         Kind::Cloud { .. } => {
             p.last_x = p.x;
             p.last_y = p.y;
@@ -728,7 +807,7 @@ fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spa
                 let x = p.x + (rnd.own_double() - rnd.own_double()) * 4.0;
                 let y = p.y + (rnd.own_double() - rnd.own_double()) * 4.0;
                 let z = p.z + (rnd.own_double() - rnd.own_double()) * 4.0;
-                spawns.push(Spawn { name: "largeexplode", x, y, z, vx: (p.age as f32 / max_age as f32) as f64, vy: 0.0, vz: 0.0 });
+                spawns.push(Spawn::named("largeexplode", x, y, z, (p.age as f32 / max_age as f32) as f64, 0.0, 0.0));
             }
             p.age += 1;
             if p.age == max_age {
@@ -754,7 +833,7 @@ fn tick_with(p: &mut Particle, world: &mut World, rnd: Rnd, spawns: &mut Vec<Spa
             p.age += 1;
             let var1 = p.age as f32 / p.lifetime as f32;
             if rnd.next_float() > var1 {
-                spawns.push(Spawn { name: "smoke", x: p.x, y: p.y, z: p.z, vx: p.velocity_x, vy: p.velocity_y, vz: p.velocity_z });
+                spawns.push(Spawn::named("smoke", p.x, p.y, p.z, p.velocity_x, p.velocity_y, p.velocity_z));
             }
             p.velocity_y -= 0.03;
             p.move_by(world, p.velocity_x, p.velocity_y, p.velocity_z);
@@ -992,7 +1071,7 @@ fn liquid_drip_tick(p: &mut Particle, world: &mut World, water: bool, leak_time:
     if p.on_ground {
         if water {
             p.removed = true;
-            spawns.push(Spawn { name: "splash", x: p.x, y: p.y, z: p.z, vx: 0.0, vy: 0.0, vz: 0.0 });
+            spawns.push(Spawn::named("splash", p.x, p.y, p.z, 0.0, 0.0, 0.0));
         } else {
             p.set_texture_coordinates(114);
         }
@@ -1014,7 +1093,7 @@ pub fn light_level(p: &Particle, tick: f32, light: &LightFn) -> i32 {
 pub fn light_level_cached(p: &mut Particle, tick: f32, light: &LightFn, epoch: u32) -> i32 {
     let mut base = 0;
     // (the kinds that never read the default do not look it up, as `light_level`)
-    if !matches!(p.kind, Kind::LiquidDrip { water: false, .. } | Kind::LargeExplosion { .. }) {
+    if !matches!(p.kind, Kind::LiquidDrip { water: false, .. } | Kind::LargeExplosion { .. } | Kind::FireworkSpark { .. }) {
         base = match p.light_cache {
             Some((e, v)) if e == epoch => v,
             _ => {
@@ -1067,6 +1146,7 @@ fn light_level_with(p: &Particle, tick: f32, default: impl FnOnce() -> i32) -> i
             }
         }
         Kind::LargeExplosion { .. } => 61680,
+        Kind::FireworkSpark { .. } => 15_728_880,
         _ => default(),
     }
 }
@@ -1129,6 +1209,15 @@ pub fn instance(p: &Particle, atlas: &crate::atlas::Atlas, tick: f32, cam: (f64,
         | Kind::SnowShovel { .. }
         | Kind::Portal { .. }
         | Kind::LiquidDrip { .. } => Some(p.base_instance(atlas, tick, cam, packed)),
+        // `Spark.render`: blinks in its last two thirds when it flickers
+        Kind::FireworkSpark { flicker, .. } => {
+            if !*flicker || p.age < p.lifetime / 3 || (p.age + p.lifetime) / 3 % 2 == 0 {
+                Some(p.base_instance(atlas, tick, cam, packed))
+            } else {
+                None
+            }
+        }
+        Kind::FireworkOverlay => Some(overlay_instance(p, tick, cam, packed)),
         Kind::Footstep { max_age } => Some(footstep_instance(p, tick, cam, light, *max_age)),
         Kind::HugeExplosion { .. } | Kind::Emitter { .. } => None,
         Kind::LargeExplosion { max_age, scale_factor } => large_explosion_instance(p, tick, cam, *max_age, *scale_factor),
@@ -1139,7 +1228,7 @@ pub fn instance(p: &Particle, atlas: &crate::atlas::Atlas, tick: f32, cam: (f64,
 /// so that a particle wholly outside the view can be skipped. The footprint, the large explosion and the emitters (the lit pass, own
 /// textures, several or no vertices) are not.
 pub fn is_billboard(kind: &Kind) -> bool {
-    !matches!(kind, Kind::Footstep { .. } | Kind::HugeExplosion { .. } | Kind::LargeExplosion { .. } | Kind::Emitter { .. })
+    !matches!(kind, Kind::Footstep { .. } | Kind::HugeExplosion { .. } | Kind::LargeExplosion { .. } | Kind::Emitter { .. } | Kind::FireworkOverlay)
 }
 
 /// The margin round a billboard's bounds, in blocks.
@@ -1180,6 +1269,25 @@ pub fn outside_view(p: &Particle, tick: f32, view: ViewVectors, cam: (f64, f64, 
     match billboard_bounds(p, tick, view, cam) {
         Some((min, max)) => !frustum.contains(min, max),
         None => false,
+    }
+}
+
+/// `FireworksParticles.Overlay.render`: a camera-facing quad of the sheet's cell (0.25 to 0.5, 0.125 to 0.375) whose half-size swells and shrinks
+/// as `7.1 * sin((age + tickDelta - 1) * 0.25 * PI)` (negative before its first tick: the quad is turned over) and whose alpha is
+/// `0.6 - (age + tickDelta - 1) * 0.125`.
+fn overlay_instance(p: &Particle, tick: f32, cam: (f64, f64, f64), packed: i32) -> ParticleInstance {
+    let half = 7.1f32 * mc_core::math_helper::sin((p.age as f32 + tick - 1.0) * 0.25 * std::f32::consts::PI);
+    let alpha = 0.6 - (p.age as f32 + tick - 1.0) * 0.25 * 0.5;
+    let (x, y, z) = p.view_pos(tick, cam);
+    ParticleInstance {
+        pos: [x, y, z],
+        half,
+        // (0.5, 0.375) (0.5, 0.125) (0.25, 0.125) (0.25, 0.375)
+        uv: [0.5, 0.25, 0.125, 0.375],
+        color: rgba_bytes(p.red, p.green, p.blue, alpha),
+        light: Some(packed),
+        shape: Shape::Billboard,
+        normal_up: false,
     }
 }
 

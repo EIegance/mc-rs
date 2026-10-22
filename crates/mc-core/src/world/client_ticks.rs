@@ -48,6 +48,7 @@ impl World {
         let muted = matches!(e, Entity::Thrown(_) | Entity::Arrow(_) | Entity::Firework(_) | Entity::Bobber(_) | Entity::Fireball(_) | Entity::EnderEye(_));
         let remote = self.remote_mob_move;
         self.remote_mob_move = remote || muted;
+        let before = self.remote_particles.len();
         match e {
             Entity::Thrown(t) => self.thrown_client_tick(t, &mut out),
             Entity::Arrow(a) => self.arrow_client_tick(a, others, &mut out),
@@ -62,7 +63,10 @@ impl World {
         if muted {
             self.remote_sounds.clear();
         }
-        out
+        // what the base tick asked for (the splash of entering the water) comes before the entity's own trail
+        let mut made: Vec<ClientParticle> = self.remote_particles.drain(before..).collect();
+        made.append(&mut out);
+        made
     }
 
     /// `PrimedTntEntity.tick` on a client (the server's TNT is told by the add packet and moves on the client's own tick between its

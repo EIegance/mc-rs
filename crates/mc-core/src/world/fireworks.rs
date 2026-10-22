@@ -33,20 +33,7 @@ impl World {
                 }
                 let pitch = 1.0f32 + (t.random.next_float() - t.random.next_float()) * 0.4f32;
                 self.living_sound(&t.base, "liquid.splash", vol, pitch);
-                let n = 1.0f32 + t.base.width * 20.0f32;
-                let mut k = 0;
-                while (k as f32) < n {
-                    t.random.next_float();
-                    t.random.next_float();
-                    t.random.next_float();
-                    k += 1;
-                }
-                let mut k = 0;
-                while (k as f32) < n {
-                    t.random.next_float();
-                    t.random.next_float();
-                    k += 1;
-                }
+                self.water_entry_particles(&t.base, &t.random);
             }
             t.base.fall_distance = 0.0;
             t.in_water = true;

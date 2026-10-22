@@ -313,6 +313,72 @@ mod tests {
         }
     }
 
+    /// `Entity.checkWaterCollisions` of the client's own body (particle source audit): falling into water makes `1 + width * 20` = 13 `bubble`s and
+    /// 13 `splash`es at the surface over its box's floor, spread by its width around it, the spray with its velocity and the bubbles with the fall
+    /// taken off the y velocity (the original asks the entity's Random for each: x, z and the 0.2F of the bubble). A server's world draws and shows nothing.
+    #[test]
+    fn the_client_body_splashes_and_bubbles_when_it_falls_into_water() {
+        for (client, want) in [(true, 13usize), (false, 0)] {
+            let mut w = plateau();
+            w.is_multiplayer = client;
+            for x in 0..16 {
+                for z in 0..16 {
+                    w.set_block_with_metadata(x, 64, z, 9, 0, 0);
+                    w.set_block_with_metadata(x, 65, z, 9, 0, 0);
+                }
+            }
+            let mut b = body(&mut w, 70.0);
+            let mut walk = WalkClient::default();
+            let mut entry = Vec::new();
+            for _ in 0..30 {
+                tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+                if b.living.in_water && entry.is_empty() {
+                    entry = std::mem::take(&mut w.client_particles);
+                }
+            }
+            assert!(b.living.in_water);
+            let splash: Vec<_> = entry.iter().filter(|p| p.name == "splash").collect();
+            let bubbles: Vec<_> = entry.iter().filter(|p| p.name == "bubble").collect();
+            assert_eq!((splash.len(), bubbles.len()), (want, want), "client {client}: {entry:?}");
+            for p in splash.iter().chain(&bubbles) {
+                assert!(p.pos.1.fract() == 0.0 && p.pos.1 >= 65.0, "{:?}", p.pos);
+                assert!((p.pos.0 - 8.5).abs() <= 0.6 && (p.pos.2 - 8.5).abs() <= 0.6, "{:?}", p.pos);
+            }
+            assert!(splash.iter().all(|p| p.vel.1 < 0.0 && p.vel.0 == 0.0));
+            assert!(bubbles.iter().all(|p| p.vel.1 < splash[0].vel.1 + 1e-12 || want == 0));
+        }
+    }
+
+    /// `LivingEntity.baseTick` under water: the air runs down by one a tick and at -20 it is 0 again, with 8 `bubble`s within a block of the body
+    /// (`x + (r - r)` on each axis, the body's velocity) and the 2 points of drowning.
+    #[test]
+    fn a_drowning_client_body_blows_eight_bubbles_when_the_air_runs_out() {
+        let mut w = plateau();
+        w.is_multiplayer = true;
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 64..80 {
+                    w.set_block_with_metadata(x, y, z, 9, 0, 0);
+                }
+            }
+        }
+        let mut b = body(&mut w, 66.0);
+        let mut walk = WalkClient::default();
+        settle(&mut w, &mut b, &mut walk, 4);
+        w.client_particles.clear();
+        b.living.breath = -18;
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert_eq!(b.living.breath, -19);
+        assert!(w.client_particles.is_empty(), "no bubbles before the air is out: {:?}", w.client_particles);
+        tick_body(&mut w, &mut b, &mut walk, &WalkKeys::default());
+        assert_eq!(b.living.breath, 0, "the air is back to 0 after the -20 tick");
+        let bubbles: Vec<_> = w.client_particles.iter().filter(|p| p.name == "bubble").collect();
+        assert_eq!(bubbles.len(), 8, "{:?}", w.client_particles);
+        for p in &bubbles {
+            assert!((p.pos.0 - b.base.x).abs() <= 1.0 && (p.pos.1 - b.base.y).abs() <= 1.0 && (p.pos.2 - b.base.z).abs() <= 1.0, "{:?} around {} {} {}", p.pos, b.base.x, b.base.y, b.base.z);
+        }
+    }
+
     /// `Entity.baseTick` of the client's own body: a sprinting player out of the water kicks up `tilecrack_<id>_<meta>` of the block under its
     /// feet every tick (x and z within the width, y 0.1 over the box's floor, thrown up at 1.5 and back against its velocity). A server's
     /// world draws the same floats and shows nothing.

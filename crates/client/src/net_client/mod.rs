@@ -211,7 +211,7 @@ pub enum Event {
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
     /// `FireworksEntity.doEvent(17)` (`isMultiplayer`): `addFireworksParticle(x, y, z, .., the item's "Fireworks" tag)` - the explosions'
     /// `(Type, Flicker)` of the rocket's synced item (data 8) where the rocket is.
-    Firework { x: f64, y: f64, z: f64, explosions: Vec<(i8, bool)> },
+    Firework { x: f64, y: f64, z: f64, velocity: (f64, f64, f64), explosions: Vec<crate::particles::fireworks::FireworkExplosion> },
     /// `handleEntityVelocity` (28) of the local player's own entity: its velocity is set (`lerpVelocity`), what the server's body
     /// has after a blow or a blast - not added to the client's own motion.
     OwnVelocity(f64, f64, f64),
@@ -704,7 +704,7 @@ impl Remote {
                             }),
                             _ => None,
                         };
-                        ev.push(Event::Firework { x: b.x, y: b.y, z: b.z, explosions: crate::particles::fireworks::explosions_of(tag) });
+                        ev.push(Event::Firework { x: b.x, y: b.y, z: b.z, velocity: (b.velocity_x, b.velocity_y, b.velocity_z), explosions: crate::particles::fireworks::explosions_of(tag) });
                     }
                 }
             }
@@ -1208,6 +1208,8 @@ mod data_audit_tests;
 #[cfg(test)]
 mod client_sound_tests;
 #[cfg(test)]
+mod client_particle_tests;
+#[cfg(test)]
 mod predict_tests;
 
 #[cfg(test)]
@@ -1327,7 +1329,7 @@ mod tests {
             events.extend(remote.tick(&mut world));
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let fw: Vec<_> = events.iter().filter_map(|e| if let Event::Firework { explosions, .. } = e { Some(explosions.clone()) } else { None }).collect();
+        let fw: Vec<_> = events.iter().filter_map(|e| if let Event::Firework { explosions, .. } = e { Some(explosions.iter().map(|x| (x.ty, x.flicker)).collect::<Vec<_>>()) } else { None }).collect();
         assert_eq!(fw, vec![vec![(1, true)], vec![]], "{events:?}");
     }
 

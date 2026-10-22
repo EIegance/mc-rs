@@ -162,6 +162,10 @@ impl Interaction {
             }
             net.send_dig(0, x, y, z, face as i32);
             let id = world.chunk(x >> 4, z >> 4).map_or(0, |c| c.get_block(x & 15, y, z & 15));
+            if id > 0 && self.progress == 0.0 {
+                // `Block.BY_ID[id].startMining(world, x, y, z, player)` on the client's own world: redstone ore sparks, a dragon egg's trail
+                world.client_block_touched(x, y, z);
+            }
             if id > 0 && world.client_player_mining_speed(b, x, y, z) >= 1.0 {
                 self.finish(world, b, creative, x, y, z);
             } else {
@@ -323,6 +327,30 @@ mod tests {
         b.base.y = 64.0 + 1.62;
         b.base.z = 8.5;
         (w, b)
+    }
+
+    /// `ClientPlayerInteractionManager.startMiningBlock` (survival, no progress yet) calls `Block.startMining` on the client's world: redstone ore
+    /// sparks (five `reddust` of its six faces) and lights; hitting it on goes on without it, and a creative click does not call it at all.
+    #[test]
+    fn hitting_redstone_ore_sparks_and_lights_it_once() {
+        let (mut net, _peer) = remote();
+        let (mut w, mut b) = setup();
+        w.is_multiplayer = true;
+        w.set_block_with_metadata(8, 65, 8, 73, 0, 3);
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 65, 8, 4);
+        assert_eq!(w.get_block(8, 65, 8), 74, "the ore lights on the click");
+        assert_eq!(w.client_particles.iter().filter(|p| p.name == "reddust").count(), 5, "{:?}", w.client_particles);
+        w.client_particles.clear();
+        inter.start(&mut net, &mut w, &mut b, false, 8, 65, 8, 4);
+        assert!(w.client_particles.is_empty(), "the same block still being dug: no new start");
+        // a creative click breaks it without `startMining`
+        let mut w2 = setup().0;
+        w2.is_multiplayer = true;
+        w2.set_block_with_metadata(8, 65, 8, 73, 0, 3);
+        let mut inter = Interaction::default();
+        inter.start(&mut net, &mut w2, &mut b, true, 8, 65, 8, 4);
+        assert!(w2.client_particles.is_empty());
     }
 
     #[test]

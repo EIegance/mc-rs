@@ -336,7 +336,7 @@ impl Particle {
     }
 
     /// `Particle.render`'s corner colours and position: the interpolated position relative to the camera (`cam`).
-    fn view_pos(&self, tick_delta: f32, cam: (f64, f64, f64)) -> (f32, f32, f32) {
+    pub(super) fn view_pos(&self, tick_delta: f32, cam: (f64, f64, f64)) -> (f32, f32, f32) {
         let x = (self.last_x + (self.x - self.last_x) * tick_delta as f64 - cam.0) as f32;
         let y = (self.last_y + (self.y - self.last_y) * tick_delta as f64 - cam.1) as f32;
         let z = (self.last_z + (self.z - self.last_z) * tick_delta as f64 - cam.2) as f32;
