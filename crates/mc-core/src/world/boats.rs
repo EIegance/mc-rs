@@ -456,8 +456,16 @@ impl World {
             b.base.velocity_z *= 0.5;
         }
         let (vx, vy, vz) = (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z);
-        // (the hazards a move meets - a cactus, fire - hurt a client's boat not at all: `takeDamage` is the server's)
-        let _ = self.move_entity(&mut b.base, vx, vy, vz, false);
+        // (the hazards a move meets - a cactus, fire - hurt a client's boat not at all: `takeDamage` is the server's, and the end
+        // portal's `changeDimension` needs `!isMultiplayer`; a nether portal's `onPortalCollision` does run: with a cooldown it only
+        // renews it, otherwise `inPortal` is set - and `facing` is not (`!isMultiplayer`); nothing on a client reads them back, its
+        // `baseTick` has no portal step)
+        let (ops, _) = self.move_entity_ex(&mut b.base, vx, vy, vz, false, true);
+        if ops.contains(&crate::entity::HazardOp::Portal) {
+            let facing = b.base.facing;
+            b.base.on_portal_block_collision(b.last_x, b.last_z);
+            b.base.facing = facing;
+        }
         if !b.base.colliding_horizontally || var23 <= 0.2 {
             b.base.velocity_x *= 0.99f32 as f64;
             b.base.velocity_y *= 0.95f32 as f64;

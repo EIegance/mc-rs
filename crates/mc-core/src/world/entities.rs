@@ -1070,7 +1070,7 @@ impl World {
         Self::move_zero_velocity(e, &m);
         assert!(!makes_steps, "step sounds / onSteppedOn not ported");
         let r = self.move_tail(e, e.in_water, 0);
-        assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a non-living entity but an item touching a nether portal is not ported");
+        assert!(portal_ok || !r.0.contains(&crate::entity::HazardOp::Portal), "a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported");
         r
     }
 
