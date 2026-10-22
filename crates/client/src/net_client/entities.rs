@@ -138,14 +138,14 @@ fn lerp_position_and_angles(world: &mut World, r: &mut RemoteEntity, x: f64, y: 
     }
 }
 
-fn byte(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
+pub(super) fn byte(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     match d.get(&i) {
         Some(SyncedValue::Byte(b)) => Some(*b as i32),
         _ => None,
     }
 }
 
-fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
+pub(super) fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     match d.get(&i) {
         Some(SyncedValue::Int(b)) => Some(*b),
         Some(SyncedValue::Byte(b)) => Some(*b as i32),
@@ -154,7 +154,7 @@ fn int(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<i32> {
     }
 }
 
-fn float(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<f32> {
+pub(super) fn float(d: &BTreeMap<i32, SyncedValue>, i: i32) -> Option<f32> {
     match d.get(&i) {
         Some(SyncedValue::Float(b)) => Some(*b),
         _ => None,
@@ -455,7 +455,7 @@ pub struct Entities {
     pub own_hook: Option<u64>,
     pub own_box: Option<mc_core::entity::Aabb>,
     /// What the local player's own click made (`world.addParticle` in `interact`): shown by the next tick.
-    pending_particles: Vec<ClientParticle>,
+    pub(super) pending_particles: Vec<ClientParticle>,
     /// The place of the next entity added to `World.entities` ([`RemoteEntity::seq`]).
     next_seq: u64,
     /// The local player's place in `World.entities`: `Minecraft.setWorld` adds it to the new world before any entity comes (0),
@@ -536,7 +536,7 @@ impl Entities {
     }
 
     /// Makes (or remakes, with the animation state it had) the entity from its kind and data.
-    fn rebuild(&mut self, id: i32) {
+    pub(super) fn rebuild(&mut self, id: i32) {
         let Some(r) = self.map.get(&id) else { return };
         let kv = kv_of(&r.kind, &r.data);
         let mut extra: Vec<(&str, String)> = Vec::new();
@@ -627,6 +627,9 @@ impl Entities {
                 (t.wet, t.shaking, t.shake_progress, t.last_shake_progress, t.head_roll, t.last_head_roll) =
                     (o.wet, o.shaking, o.shake_progress, o.last_shake_progress, o.head_roll, o.last_head_roll);
                 new.eat_grass_timer = old.eat_grass_timer;
+                // (`inLoveTimer` and `persistent` are not synced data: the client's own click set them)
+                new.in_love = old.in_love;
+                new.living.persistent = old.living.persistent;
                 // (the ambient sound's timer, and a horse's rearing counter and animation progresses: only its own tick knows them)
                 new.mob.ambient_sound_delay = old.mob.ambient_sound_delay;
                 if let (Some(n), Some(o)) = (new.living.horse.as_mut(), old.living.horse.as_ref()) {
@@ -697,7 +700,7 @@ impl Entities {
         );
     }
 
-    fn merge(&mut self, id: i32, entries: &Option<Vec<Option<SyncedEntry>>>) {
+    pub(super) fn merge(&mut self, id: i32, entries: &Option<Vec<Option<SyncedEntry>>>) {
         let Some(r) = self.map.get_mut(&id) else { return };
         let Some(list) = entries else { return };
         for e in list.iter().flatten() {
@@ -822,35 +825,6 @@ impl Entities {
             m.living.leash_holder = known.then_some(holder as u64);
             m.living.leash_holder_nid = if known { holder } else { -1 };
         }
-    }
-
-    /// `PlayerEntity.interact(target)` on the client of the player who clicks (`ClientPlayerInteractionManager.interactEntity` sends the
-    /// packet and then runs it here too): of what `MobEntity.interact` / `interactMob` do, the one thing a client shows is the shears
-    /// on a mooshroom that is not a calf (`MooshroomEntity.interactMob`): the body is removed and a `largeexplode` goes up from its
-    /// middle. The cow and the mushrooms are the server's (`!isMultiplayer`), and the server's `addParticle` shows nothing, so nobody
-    /// else sees the puff. A mob led by this player lets go of the lead instead (`MobEntity.interact`; the server's packet does the same).
-    pub fn client_interact(&mut self, target: i32, held: Option<&ItemStack>) {
-        const SHEARS: i32 = 359;
-        const COAL: i32 = 263;
-        // FurnaceMinecartEntity.interact on the client: coal (charcoal too) in hand adds 3600 ticks of fuel to the client's copy (the
-        // stack is the server's to take away). Its push (`pushX = x - player.x`) is only read by the physics that a client skips.
-        if let Some(Entity::Minecart(m)) = self.map.get_mut(&target).map(|r| &mut r.entity) {
-            if m.variant == 2 && held.is_some_and(|s| s.id == COAL) {
-                m.fuel += 3600;
-            }
-            return;
-        }
-        let Some(r) = self.map.get(&target) else { return };
-        let Entity::PathMob(m) = &r.entity else { return };
-        if m.living.leashed && Some(m.living.leash_holder_nid) == self.own_id {
-            return;
-        }
-        if r.kind != "mooshroom" || !held.is_some_and(|s| s.id == SHEARS) || int(&r.data, 12).unwrap_or(0) < 0 {
-            return;
-        }
-        let b = m.base.clone();
-        self.pending_particles.push(ClientParticle { name: "largeexplode".into(), pos: (b.x, b.y + (b.height / 2.0f32) as f64, b.z), vel: (0.0, 0.0, 0.0) });
-        self.remove(target);
     }
 
     /// `handleAddMob`.
@@ -2727,11 +2701,11 @@ mod tests {
         }
         assert_eq!(smoke, 0, "no fuel, no smoke");
         // a stick is not fuel (the coal test below is the one that would take any item)
-        e.client_interact(8, Some(&ItemStack::new(280, 1, 0)));
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(280, 1, 0).clone()), 8);
         let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
         assert_eq!(m.fuel, 0, "only coal fuels a cart");
         // coal in hand: 3600 ticks of fuel, and each lit tick draws once
-        e.client_interact(8, Some(&ItemStack::new(263, 1, 0)));
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(263, 1, 0).clone()), 8);
         let Entity::Minecart(m) = &e.map[&8].entity else { unreachable!() };
         assert_eq!(m.fuel, 3600);
         // the whole burn: after tick k the fuel is 3600 - k, lit (one draw) until it is 0 at tick 3600
@@ -3462,9 +3436,9 @@ mod tests {
         let mut e = Entities::new();
         e.own_id = Some(1);
         assert!(e.add_mob(7, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
-        e.client_interact(7, None);
-        e.client_interact(7, Some(&ItemStack::new(281, 1, 0)));
-        e.client_interact(8, Some(&shears));
+        crate::net_client::predict::click(&mut e, &mut w, None, 7);
+        crate::net_client::predict::click(&mut e, &mut w, Some(ItemStack::new(281, 1, 0).clone()), 7);
+        crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), 8);
         assert!(e.map.contains_key(&7), "no shears, a bowl, no such entity");
         // a cow with shears, a calf, and a mooshroom on this player's lead
         assert!(e.add_mob(8, 92, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
@@ -3472,7 +3446,7 @@ mod tests {
         assert!(e.add_mob(10, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
         e.leash(10, 1);
         for id in [8, 9, 10] {
-            e.client_interact(id, Some(&shears));
+            crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), id);
             assert!(e.map.contains_key(&id), "{id} stays");
         }
         assert!(e.tick(&mut w).iter().all(|p| p.name != "largeexplode"));
@@ -3481,7 +3455,7 @@ mod tests {
             let b = e.map[&7].entity.base();
             (b.x, b.y, b.z, b.height)
         };
-        e.client_interact(7, Some(&shears));
+        crate::net_client::predict::click(&mut e, &mut w, Some(shears.clone()), 7);
         assert!(!e.map.contains_key(&7), "removed at once");
         let ps = poofs(&mut e, &mut w, "largeexplode");
         assert_eq!(ps.len(), 1);

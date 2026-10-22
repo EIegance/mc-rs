@@ -144,6 +144,9 @@ impl World {
                         if stack.size <= 0 {
                             replaced = Some(ItemStack::new(filled, 1, 0));
                         } else {
+                            // (the rest of the buckets stays in its slot while the filled one is added: `--stack.size` is in place, so a
+                            // full inventory drops it - the slot is not free)
+                            p.inventory.items[sel] = Some(stack.clone());
                             let mut b = ItemStack::new(filled, 1, 0);
                             if !p.inventory.add_item(&mut b, p.abilities.creative_mode) {
                                 self.player_drop_item(p, ItemStack::new(filled, 1, 0));

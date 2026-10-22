@@ -8,6 +8,7 @@ pub mod conn;
 pub mod entities;
 pub mod interaction;
 pub mod mining_progress;
+pub mod predict;
 pub mod text;
 
 use conn::{Connection, OpenError, Raw};
@@ -1206,6 +1207,8 @@ mod data_audit_tests;
 
 #[cfg(test)]
 mod client_sound_tests;
+#[cfg(test)]
+mod predict_tests;
 
 #[cfg(test)]
 mod tests {
