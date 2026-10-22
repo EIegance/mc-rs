@@ -447,7 +447,8 @@ impl TradeOffer {
         };
         let primary = stack("buy")?;
         let result = stack("sell")?;
-        let secondary = if n.contains("buyB") { Some(stack("buyB")?) } else { None };
+        // (`buyB` of an item that does not exist reads as no second payment)
+        let secondary = if n.contains("buyB") { stack("buyB") } else { None };
         let uses = if n.contains("uses") { n.get_int("uses").unwrap_or(0) } else { 0 };
         let max_uses = if n.contains("maxUses") { n.get_int("maxUses").unwrap_or(0) } else { 7 };
         Some(Self { primary, secondary, result, uses, max_uses })
@@ -468,7 +469,9 @@ pub fn offers_to_nbt(offers: &[TradeOffer]) -> crate::nbt::NbtCompound {
 
 /// `new TradeOffers(nbt)`; None when an item of it is not registered.
 pub fn offers_from_nbt(n: &crate::nbt::NbtCompound) -> Option<Vec<TradeOffer>> {
-    let list = n.get_list("Recipes")?;
+    // (`getList` of a missing key is an empty list: no offers)
+    let empty = crate::nbt::NbtList::new();
+    let list = n.get_list("Recipes").unwrap_or(&empty);
     let mut out = Vec::new();
     for e in &list.elements {
         match e {

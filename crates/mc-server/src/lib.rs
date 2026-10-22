@@ -409,18 +409,7 @@ fn abilities_packet(a: &Abilities) -> PlayerAbilities {
 
 /// `GameMode.apply(abilities)`.
 fn apply_game_mode(p: &mut PlayerEntity) {
-    let a = &mut p.abilities;
-    if p.game_mode == 1 {
-        a.allow_flying = true;
-        a.creative_mode = true;
-        a.invulnerable = true;
-    } else {
-        a.allow_flying = false;
-        a.creative_mode = false;
-        a.invulnerable = false;
-        a.flying = false;
-    }
-    a.may_build = p.game_mode != 2;
+    p.apply_game_mode();
 }
 
 impl Net {

@@ -272,6 +272,12 @@ pub struct EntityBase {
     /// The cells of `Entity.checkBlockCollisions` that come after the end portal block the entity touched: the loop goes on in the
     /// destination (`changeDimension(1)` switched `Entity.world`), see [`crate::world::World::end_portal_tail`].
     pub portal_rest: Vec<(i32, i32, i32)>,
+    /// `Entity.getBreath()` (synced data 1) of an entity that is not a `LivingEntity`: only a saved file changes it from 300
+    /// (nothing in the game does), but it is written back and sent. A living entity's is `LivingBase::breath`.
+    pub air: i32,
+    /// `Entity.pitch` of an item, a falling block, primed TNT, an experience orb, an end crystal or a hanging entity: as read.
+    /// (The other entities have a pitch of their own.)
+    pub pitch: f32,
     /// The entity touched an end portal block while a piston moved it (`MovingBlockEntity.moveEntities` -> `Entity.move`): in the destination only
     /// the rest of that move is run, not the rest of the tick of its own ([`crate::world::World::end_portal_tail`]).
     pub move_only_tail: bool,
@@ -356,6 +362,8 @@ impl Clone for EntityBase {
             immune_to_fire: self.immune_to_fire.clone(),
             pending_dimension: self.pending_dimension.clone(),
             portal_rest: self.portal_rest.clone(),
+            air: self.air,
+            pitch: self.pitch,
             move_only_tail: self.move_only_tail.clone(),
             lava_blind: self.lava_blind.clone(),
             removed: self.removed.clone(),
@@ -432,6 +440,8 @@ impl Clone for EntityBase {
             immune_to_fire: _,
             pending_dimension: _,
             portal_rest: _,
+            air: _,
+            pitch: _,
             move_only_tail: _,
             lava_blind: _,
             removed: _,
@@ -502,6 +512,8 @@ impl Clone for EntityBase {
         self.immune_to_fire.clone_from(&source.immune_to_fire);
         self.pending_dimension.clone_from(&source.pending_dimension);
         self.portal_rest.clone_from(&source.portal_rest);
+        self.air = source.air;
+        self.pitch = source.pitch;
         self.move_only_tail.clone_from(&source.move_only_tail);
         self.lava_blind.clone_from(&source.lava_blind);
         self.removed.clone_from(&source.removed);
@@ -586,6 +598,8 @@ impl EntityBase {
             immune_to_fire: false,
             pending_dimension: None,
             portal_rest: Vec::new(),
+            air: 300,
+            pitch: 0.0,
             move_only_tail: false,
             lava_blind: false,
             removed: false,
@@ -1919,6 +1933,8 @@ pub struct HorseState {
     pub temper: i32,
     pub has_bred: bool,
     pub jump_base: f64,
+    /// The modifiers of the `horse.jumpStrength` attribute (nothing in the game adds one; a saved file can).
+    pub jump_mods: ModList,
     /// The attribute instances `changed` (insertion order) since the tracker last sent them.
     pub changed: Vec<&'static str>,
     /// Somebody rides it (set at the start of its tick: `isDead()` reads it).
@@ -1964,6 +1980,7 @@ impl Default for HorseState {
             temper: 0,
             has_bred: false,
             jump_base: 0.7,
+            jump_mods: ModList::new(),
             changed: vec!["generic.maxHealth", "generic.movementSpeed"],
             ridden: false,
             sound_ticks: 0,
@@ -2363,6 +2380,8 @@ pub struct PlayerEntity {
     /// modifiers the held tool or weapon gave.
     pub last_equipment: [Option<crate::item::ItemStack>; 5],
     pub attack_mods: ModList,
+    /// The base of the `generic.attackDamage` attribute (1.0; a player file can say another).
+    pub attack_base: f64,
     /// `itemInUse` (as the inventory slot it is in) and `itemUseTimer`.
     pub item_in_use: Option<usize>,
     pub item_use_timer: i32,
@@ -2384,6 +2403,28 @@ pub struct PlayerEntity {
 }
 
 impl PlayerEntity {
+    /// `GameMode.byId(id)`: the ids -1 (NOT_SET), 0, 1 and 2; any other id is SURVIVAL.
+    pub fn game_mode_by_id(id: i32) -> i32 {
+        if (-1..=2).contains(&id) { id } else { 0 }
+    }
+
+    /// `GameMode.apply(abilities)` for this player's game mode: creative may fly, builds instantly and is invulnerable; any other
+    /// mode takes those away (and stops the flight); adventure may not modify the world.
+    pub fn apply_game_mode(&mut self) {
+        let a = &mut self.abilities;
+        if self.game_mode == 1 {
+            a.allow_flying = true;
+            a.creative_mode = true;
+            a.invulnerable = true;
+        } else {
+            a.allow_flying = false;
+            a.creative_mode = false;
+            a.invulnerable = false;
+            a.flying = false;
+        }
+        a.may_build = self.game_mode != 2;
+    }
+
     /// `incrementStat(stat, amount)` of a local statistic: counted by the client's body only.
     pub fn local_stat(&mut self, stat: i32, amount: i32) {
         if let Some(list) = &mut self.local_stats {
@@ -2638,7 +2679,9 @@ pub fn java_modifier_order(mods: &ModList) -> Vec<AttrMod> {
 /// the order of their set): the base plus the modifiers of operation 0, then operation 1 (times that base) and operation 2
 /// (multiplying the total).
 pub fn attribute_value(base: f64, mods: &ModList) -> f64 {
-    compute_value(base, mods).max(0.0)
+    // (`RangedEntityAttribute.clamp`: `if (value < min) value = min`: -0.0 and NaN stay)
+    let v = compute_value(base, mods);
+    if v < 0.0 { 0.0 } else { v }
 }
 
 /// `computeValue()` before the attribute's clamp.
@@ -3414,6 +3457,16 @@ impl Clone for LivingBase {
 }
 
 impl LivingBase {
+    /// The `generic.maxHealth` base to save and to send: the stored base while it still gives the maximum health the entity
+    /// has (`health_base` is set when the attributes are read or a modifier is first put on; a mob that sets its maximum health
+    /// directly - a slime's size, a foal - leaves it stale), else the maximum health itself.
+    pub fn max_health_base(&self) -> f64 {
+        match self.health_base {
+            Some(b) if attribute_value(b, &self.health_mods) as f32 == self.max_health => b,
+            _ => self.max_health as f64,
+        }
+    }
+
     /// `followRange.getAttributeValue()` (a `RangedEntityAttribute` 0 .. 2048): the navigation's search range and the target
     /// tasks' range, from the attribute's modifiers as they are now.
     pub fn follow_range(&self) -> f64 {
@@ -3748,6 +3801,8 @@ pub struct BatEntity {
     pub mob: MobBase,
     /// Bit 1 of synced data 16.
     pub roosting: bool,
+    /// The other bits of synced data 16 (`BatFlags`): the game only uses bit 0, a file can say more.
+    pub extra_flags: i8,
     pub hang_pos: Option<(i32, i32, i32)>,
     /// Counts the changes of `roosting`: roosting and woken in one tick leaves the entry dirty, so the tracker sends it
     /// although it is back at its value.
@@ -4012,6 +4067,8 @@ pub struct ThrownEntity {
     /// decrement, none in creative), a dispensed one a copy of the dispenser's (before its decrement), a witch's a new one.
     /// (The stack's later size changes through the player's slot are not followed.)
     pub potion_count: i32,
+    /// The id of that `ItemStack` (373 unless a file said another).
+    pub potion_item: i32,
     /// The tag of that `ItemStack` (`CustomPotionEffects`, ...): `getPotionEffects(stack)` and the saved `Potion` compound read it.
     pub potion_nbt: Option<crate::nbt::NbtCompound>,
 }
@@ -4043,6 +4100,7 @@ impl ThrownEntity {
             thrower_name: String::new(),
             potion: 0,
             potion_count: 1,
+            potion_item: 373,
             potion_nbt: None,
         }
     }

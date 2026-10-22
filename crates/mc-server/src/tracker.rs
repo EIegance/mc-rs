@@ -256,6 +256,8 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
     use mc_core::entity::{Loot, MobKind as K};
     use SyncedValue::*;
     let b = e.base();
+    // synced data 1 of an entity that is not a LivingEntity: its `Air` (300 unless a file said another)
+    let air = b.air as i16;
     // the flags byte: on fire (0), sneaking (1), sprinting (3), using an item (4)
     v.clear();
     v.push((0, Byte((b.fire_flag as i8) | (b.sneaking as i8) << 1 | (b.sprinting as i8) << 3 | (b.using_item as i8) << 4 | (b.invisible as i8) << 5)));
@@ -267,15 +269,15 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
             v.extend([(16, Byte(p.player_flags)), (17, Float(p.living.absorption)), (18, Int(p.score))]);
         }
         Entity::Arrow(a) => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             v.push((16, Byte(a.critical as i8)));
         }
         Entity::Fireball(f) if f.wither => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             v.push((10, Byte(f.charged as i8)));
         }
         Entity::Minecart(m) => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
             v.extend([(20, Int(m.display_data)), (21, Int(m.display_offset)), (22, Byte(m.custom_display as i8))]);
             if m.variant == 2 {
@@ -283,11 +285,11 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
             }
         }
         Entity::Boat(m) => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             v.extend([(17, Int(m.damaged_timer)), (18, Int(m.swing_direction)), (19, Float(m.damage))]);
         }
         Entity::Hanging(h) => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             if let mc_core::entity::HangingKind::ItemFrame { rotation, .. } = &h.kind {
                 v.push((3, Byte(*rotation as i8)));
             }
@@ -363,10 +365,10 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
             }
         }
         Entity::Crystal(c) => {
-            v.push((1, Short(300)));
+            v.push((1, Short(air)));
             v.push((8, Int(c.data_countdown)));
         }
-        _ => v.push((1, Short(300))),
+        _ => v.push((1, Short(air))),
     }
 }
 
@@ -457,7 +459,7 @@ impl Net {
         }
         let mut v: Vec<(&'static str, f64)> = Vec::new();
         let speed = l.movement_speed;
-        let health = l.health_base.unwrap_or(l.max_health as f64);
+        let health = l.max_health_base();
         if !l.ai_enabled {
             v.push(("generic.movementSpeed", 0.1f32 as f64));
         }
@@ -512,7 +514,7 @@ impl Net {
         }
         // byName is a LinkedHashMap: the trackable attributes in the order they were registered
         let speed = if l.ai_enabled || l.movement_speed != 0.7f32 as f64 { l.movement_speed } else { 0.1f32 as f64 };
-        let v = vec![("generic.maxHealth", l.health_base.unwrap_or(l.max_health as f64)), ("generic.movementSpeed", speed)];
+        let v = vec![("generic.maxHealth", l.max_health_base()), ("generic.movementSpeed", speed)];
         self.identity_order(nid, v)
     }
 }
@@ -1822,12 +1824,12 @@ impl Net {
             let hp_changed = match world.entity_map.get_mut(&eid) {
                 Some(Entity::PathMob(m)) if m.living.max_health_dirty => {
                     m.living.max_health_dirty = false;
-                    Some((m.living.health_base.unwrap_or(m.living.max_health as f64), mc_core::entity::java_modifier_order(&m.living.health_mods)))
+                    Some((m.living.max_health_base(), mc_core::entity::java_modifier_order(&m.living.health_mods)))
                 }
                 // a player's Health Boost
                 Some(Entity::Player(p)) if p.living.max_health_dirty => {
                     p.living.max_health_dirty = false;
-                    Some((p.living.health_base.unwrap_or(p.living.max_health as f64), mc_core::entity::java_modifier_order(&p.living.health_mods)))
+                    Some((p.living.max_health_base(), mc_core::entity::java_modifier_order(&p.living.health_mods)))
                 }
                 _ => None,
             };

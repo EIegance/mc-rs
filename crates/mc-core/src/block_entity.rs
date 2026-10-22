@@ -64,7 +64,8 @@ impl SpawnEntry {
     /// `MobSpawner.Entry(nbt)`: from a `SpawnPotentials` element.
     pub fn from_potential(n: &NbtCompound) -> Self {
         let weight = n.get_int("Weight").unwrap_or(0);
-        let properties = n.get_compound("Properties").cloned();
+        // (`getCompound` of a missing key is an empty compound: `Properties` is always written back)
+        let properties = Some(n.get_compound("Properties").cloned().unwrap_or_default());
         let mut kind = n.get_string("Type").map_or(String::new(), |s| s.to_string());
         if kind == "Minecart" {
             kind = Self::minecart_kind(properties.as_ref());
