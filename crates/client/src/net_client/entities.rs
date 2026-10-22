@@ -1482,6 +1482,17 @@ impl Entities {
                     }
                 }
             }
+            // SpawnerMinecartEntity.tick (after MinecartEntity.tick): `spawner.tick()` runs on a client too - the smoke and flame of a player
+            // within its range, at the cart's floored place, and the display mob's spin. The cart's spawner is its defaults (no packet
+            // carries its state to a client).
+            if let Entity::Minecart(m) = &mut r.entity {
+                if m.variant == 4 {
+                    let (x, y, z) = (m.base.x.floor() as i32, m.base.y.floor() as i32, m.base.z.floor() as i32);
+                    if let Some(s) = m.spawner.as_mut() {
+                        particles.extend(world.client_spawner_step(s, x, y, z));
+                    }
+                }
+            }
             // TntMinecartEntity.tick (after MinecartEntity.tick): the fuse burns down with a puff of smoke; at 0 `explode` is the
             // server's (`!isMultiplayer`)
             if let Entity::Minecart(m) = &mut r.entity {
@@ -2732,6 +2743,53 @@ mod tests {
         assert_eq!(m.fuel, 0);
         let tail: usize = (0..20).map(|_| e.tick(&mut w).iter().filter(|p| p.name == "largesmoke").count()).sum();
         assert_eq!(tail, 0, "the fuel is gone: no smoke");
+    }
+
+    /// `SpawnerMinecartEntity.tick` on a client: `MobSpawner.tick` with `isMultiplayer` runs for the cart after its own tick - with a
+    /// player within 16 of the cart's floored place it makes a `smoke` and a `flame` at one random place of the block (three draws of the
+    /// world's Random, per tick), counts the delay (20 by default) down to 0 and turns the display mob. Nobody near: nothing.
+    #[test]
+    fn a_spawner_minecart_smokes_and_flames_near_a_player_on_a_client() {
+        let mut w = world();
+        floor(&mut w);
+        w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+        let mut e = Entities::new();
+        assert!(e.add_object(8, 10, (16 * 32, 4 * 32, 16 * 32), 0, 0, (0, 0, 0), 4));
+        let spawner = |e: &Entities| match &e.map[&8].entity {
+            Entity::Minecart(m) => m.spawner.clone().expect("a spawner cart has its spawner"),
+            _ => unreachable!(),
+        };
+        assert_eq!(spawner(&e).delay, 20, "the defaults: nothing read from a packet");
+        // nobody near: no draw, no particle, no change
+        w.client_players = vec![(16.5, 4.5 + 30.0, 16.5)];
+        let made: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "smoke" || p.name == "flame").collect();
+        assert!(made.is_empty());
+        assert_eq!((spawner(&e).delay, spawner(&e).rotation), (20, 0.0));
+        let untouched = mc_jvm::JavaRandom::new(99);
+        assert_eq!(w.random.next_float().to_bits(), untouched.next_float().to_bits(), "no draw while nobody is near");
+        // a player at 15 blocks: smoke and flame each tick, three draws each, the delay 20 -> 0 over 20 ticks
+        w.random = std::rc::Rc::new(mc_jvm::JavaRandom::new(99));
+        let reference = mc_jvm::JavaRandom::new(99);
+        w.client_players = vec![(16.5, 4.5 + 15.0, 16.5)];
+        let (mut delay, mut rotation) = (20i32, 0.0f64);
+        for tick in 1..=25 {
+            let made: Vec<_> = e.tick(&mut w).into_iter().filter(|p| p.name == "smoke" || p.name == "flame").collect();
+            if delay > 0 {
+                delay -= 1;
+            }
+            rotation = (rotation + (1000.0f32 / (delay as f32 + 200.0f32)) as f64) % 360.0;
+            let (fx, fy, fz) = ((16.0f32 + reference.next_float()) as f64, (4.0f32 + reference.next_float()) as f64, (16.0f32 + reference.next_float()) as f64);
+            assert_eq!(made.len(), 2, "tick {tick}");
+            assert_eq!((made[0].name.as_ref(), made[1].name.as_ref()), ("smoke", "flame"));
+            for p in &made {
+                assert_eq!((p.pos.0.to_bits(), p.pos.1.to_bits(), p.pos.2.to_bits()), (fx.to_bits(), fy.to_bits(), fz.to_bits()), "tick {tick}");
+                assert_eq!(p.vel, (0.0, 0.0, 0.0));
+            }
+            let s = spawner(&e);
+            assert_eq!((s.delay, s.rotation.to_bits()), (delay, rotation.to_bits()), "tick {tick}");
+        }
+        assert_eq!(spawner(&e).delay, 0, "the delay stops at 0");
+        assert_eq!(w.random.next_float().to_bits(), reference.next_float().to_bits(), "three draws per tick, no more");
     }
 
     /// `WolfEntity.doEvent(8)` and `tick`: the shake starts at the status, plays its sound, sprays after 0.4, ends at 2.0; a begging wolf
