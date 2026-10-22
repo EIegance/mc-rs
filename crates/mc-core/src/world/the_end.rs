@@ -187,20 +187,7 @@ impl World {
                 if !self.remote_mob_move {
                     self.entity_notify(EntityEvent::Sound { name: "liquid.splash", x: e.base.x, y: e.base.y - e.base.eye_height as f64, z: e.base.z, volume, pitch, except: None });
                 }
-                let n = 1.0f32 + e.base.width * 20.0f32;
-                let mut k = 0;
-                while (k as f32) < n {
-                    e.random.next_float();
-                    e.random.next_float();
-                    e.random.next_float();
-                    k += 1;
-                }
-                let mut k = 0;
-                while (k as f32) < n {
-                    e.random.next_float();
-                    e.random.next_float();
-                    k += 1;
-                }
+                self.water_entry_particles(&e.base, &e.random);
             }
             e.base.fall_distance = 0.0;
             e.in_water = true;

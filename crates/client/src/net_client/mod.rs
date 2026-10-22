@@ -1208,6 +1208,8 @@ mod data_audit_tests;
 #[cfg(test)]
 mod client_sound_tests;
 #[cfg(test)]
+mod client_particle_tests;
+#[cfg(test)]
 mod predict_tests;
 
 #[cfg(test)]

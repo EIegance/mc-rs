@@ -310,18 +310,17 @@ impl World {
             MobKind::Squid => {
                 self.squid_client_tick(&mut c.base, &mut c.living, &mut c.squid);
             }
-            MobKind::Wither => self.wither_client_heads(c, ctx),
+            MobKind::Wither => {
+                self.wither_client_heads(c, ctx);
+                // WitherEntity.mobTick's particles
+                self.wither_particles(&c.base, &mut c.living);
+            }
             MobKind::Slime | MobKind::MagmaCube => {
-                // the landing of `SlimeEntity.tick` after `super.tick()` (the particles and the sound are the caller's)
-                let s = &mut c.slime;
-                if c.base.on_ground && !was_on_ground {
-                    s.target_stretch = -0.5f32;
-                } else if !c.base.on_ground && was_on_ground {
-                    s.target_stretch = 1.0f32;
-                }
-                s.target_stretch *= 0.6f32;
+                // the landing of `SlimeEntity.tick` after `super.tick()`: the particles, the sound's draws (it is silent on a client) and
+                // the stretch
+                self.slime_landing(&mut c.base, &mut c.living, &mut c.slime, was_on_ground);
                 // (`isMultiplayer`: setSize(0.6F * size, 0.6F * size) every tick)
-                let size = s.size as f32;
+                let size = c.slime.size as f32;
                 let (x, y, z) = (c.base.x, c.base.y, c.base.z);
                 c.base.set_size(0.6f32 * size, 0.6f32 * size);
                 c.base.set_position(x, y, z);
@@ -545,15 +544,25 @@ impl World {
         }
         d.last_wing_position = d.wing_position;
         if c.living.health <= 0.0 {
-            // the death: tickPostDeath's part (the dragon rises and turns; the explosion particles are the caller's)
-            let r = &c.living.random;
-            r.next_float();
-            r.next_float();
-            r.next_float();
+            // the death. `tickPostDeath` (the base tick, first): from the 180th to the 200th tick since the death a `hugeexplosion` over the
+            // body (the experience, the portal and the end of it are the server's), then it rises and turns; `mobTick` after: a `largeexplode`
+            // over the body each tick
             d.ticks_since_death += 1;
+            if (180..=200).contains(&d.ticks_since_death) {
+                let r = &c.living.random;
+                let dx = (r.next_float() - 0.5f32) * 8.0f32;
+                let dy = (r.next_float() - 0.5f32) * 4.0f32;
+                let dz = (r.next_float() - 0.5f32) * 8.0f32;
+                self.client_particle(ClientParticle { name: "hugeexplosion".into(), pos: (c.base.x + dx as f64, c.base.y + 2.0 + dy as f64, c.base.z + dz as f64), vel: (0.0, 0.0, 0.0) });
+            }
             Self::move_no_clip(&mut c.base, 0.0, 0.1f32 as f64, 0.0);
             c.base.yaw += 20.0f32;
             c.living.body_yaw = c.base.yaw;
+            let r = &c.living.random;
+            let dx = (r.next_float() - 0.5f32) * 8.0f32;
+            let dy = (r.next_float() - 0.5f32) * 4.0f32;
+            let dz = (r.next_float() - 0.5f32) * 8.0f32;
+            self.client_particle(ClientParticle { name: "largeexplode".into(), pos: (c.base.x + dx as f64, c.base.y + 2.0 + dy as f64, c.base.z + dz as f64), vel: (0.0, 0.0, 0.0) });
             c.living.dragon = Some(d);
             self.remote_sounds.extend(sound);
             return;

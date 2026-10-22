@@ -297,10 +297,16 @@ impl World {
                 if p.living.breath == -20 {
                     p.living.breath = 0;
                     for _ in 0..8 {
-                        for _ in 0..3 {
-                            p.living.random.next_float();
-                            p.living.random.next_float();
-                        }
+                        // addParticle("bubble", x + (r - r), y + (r - r), z + (r - r), vx, vy, vz): a client shows it
+                        let r = &p.living.random;
+                        let dx = r.next_float() - r.next_float();
+                        let dy = r.next_float() - r.next_float();
+                        let dz = r.next_float() - r.next_float();
+                        self.client_particle(super::client_ticks::ClientParticle {
+                            name: "bubble".into(),
+                            pos: (p.base.x + dx as f64, p.base.y + dy as f64, p.base.z + dz as f64),
+                            vel: (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z),
+                        });
                     }
                     self.player_take_damage(p, PlayerDamage::Drown, 2.0);
                 }

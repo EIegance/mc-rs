@@ -231,24 +231,34 @@ impl World {
                 w.side_head_yaws[i] = Self::wither_next_angle(w.side_head_yaws[i], body_yaw, 10.0f32);
             }
         }
+        self.wither_particles(e, l);
+    }
+
+    /// The particles of `WitherEntity.mobTick()`: at each of the three heads a `smoke` puff (a gaussian * 0.3F off the head on each axis), at
+    /// half health or less a `mobSpell` there as well one tick in four (`world.random.nextInt(4)`, the colour 0.7 / 0.7 / 0.5), and while it is
+    /// summoned (invulnerable) three `mobSpell` (0.7 / 0.7 / 0.9) around the body (a gaussian, `nextFloat() * 3.3F` up, a gaussian). The server
+    /// draws them and a world no listener shows them in forgets them; a client's ([`World::client_particle`]) shows them.
+    pub(super) fn wither_particles(&mut self, e: &EntityBase, l: &mut LivingBase) {
         let half = Self::wither_half_health(l);
-        for _ in 0..3 {
-            // smoke at the head: three gaussians * 0.3F
-            for _ in 0..3 {
-                l.random.next_gaussian();
-            }
+        let k = 0.3f32 as f64;
+        for head in 0..3 {
+            let (hx, hy, hz) = (Self::wither_head_xz(e, l, head, false), Self::wither_head_y(e, head), Self::wither_head_xz(e, l, head, true));
+            let r = &l.random;
+            let pos = (hx + r.next_gaussian() * k, hy + r.next_gaussian() * k, hz + r.next_gaussian() * k);
+            self.client_particle(super::client_ticks::ClientParticle { name: "smoke".into(), pos, vel: (0.0, 0.0, 0.0) });
             if half && self.random.next_int_bounded(4) == 0 {
-                for _ in 0..3 {
-                    l.random.next_gaussian();
-                }
+                let r = &l.random;
+                let pos = (hx + r.next_gaussian() * k, hy + r.next_gaussian() * k, hz + r.next_gaussian() * k);
+                self.client_particle(super::client_ticks::ClientParticle { name: "mobSpell".into(), pos, vel: (0.7f32 as f64, 0.7f32 as f64, 0.5) });
             }
         }
         if l.wither.as_ref().expect("a wither").invulnerability > 0 {
             for _ in 0..3 {
-                // mobSpell: x + gaussian, y + nextFloat * 3.3F, z + gaussian
-                l.random.next_gaussian();
-                l.random.next_float();
-                l.random.next_gaussian();
+                let r = &l.random;
+                let x = e.x + r.next_gaussian() * 1.0;
+                let y = e.y + (r.next_float() * 3.3f32) as f64;
+                let z = e.z + r.next_gaussian() * 1.0;
+                self.client_particle(super::client_ticks::ClientParticle { name: "mobSpell".into(), pos: (x, y, z), vel: (0.7f32 as f64, 0.7f32 as f64, 0.9f32 as f64) });
             }
         }
     }
