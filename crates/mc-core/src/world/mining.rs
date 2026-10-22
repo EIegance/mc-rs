@@ -2315,7 +2315,7 @@ impl World {
     pub(super) fn player_on_consume(&mut self, p: &mut PlayerEntity, slot: usize, particles: i32) {
         let Some(id) = p.inventory.items[slot].as_ref().map(|s| s.id) else { return };
         if food(id).is_some() {
-            self.player_consume(p, particles);
+            self.player_consume(p, particles, id);
         } else if id == 335 || id == 373 {
             self.player_drink_sound(p);
         }
@@ -2329,18 +2329,49 @@ impl World {
         self.entity_notify(EntityEvent::Sound { name: "random.drink", x, y, z, volume: 0.5f32, pitch, except: Some(nid) });
     }
 
-    /// `PlayerEntity.onConsumeItem(stack, particles)` for food: each particle's draws (the player's Random, Math.random),
-    /// then the eating sound (to the others).
-    pub(super) fn player_consume(&mut self, p: &mut PlayerEntity, particles: i32) {
+    /// `PlayerEntity.onConsumeItem(stack, particles)` for EAT, as the entity's own `Random` and `Math.random()` give it: for each
+    /// particle `iconcrack_<item id>` from a point in front of the mouth (`(random - 0.5) * 0.3`, `-random * 0.6 - 0.3`, 0.6 ahead,
+    /// turned by the pitch then the yaw, on the eyes: `y + getEyeHeight()` = `y + eye`) with a small upward velocity, then the
+    /// arguments of the eating sound (volume, pitch). The particles go to `out`; the sound's values are returned.
+    pub(crate) fn player_consume_draws(&mut self, p: &mut PlayerEntity, particles: i32, item: i32, eye: f32, out: &mut Vec<super::client_ticks::ClientParticle>) -> (f32, f32) {
+        use crate::math_helper::{cos, sin};
+        let pitch_rad = -p.living.pitch * std::f32::consts::PI / 180.0f32;
+        let yaw_rad = -p.base.yaw * std::f32::consts::PI / 180.0f32;
+        // Vec3d.rotateX / rotateY
+        let rot_x = |v: (f64, f64, f64), a: f32| {
+            let (c, s) = (cos(a) as f64, sin(a) as f64);
+            (v.0, v.1 * c + v.2 * s, v.2 * c - v.1 * s)
+        };
+        let rot_y = |v: (f64, f64, f64), a: f32| {
+            let (c, s) = (cos(a) as f64, sin(a) as f64);
+            (v.0 * c + v.2 * s, v.1, v.2 * c - v.0 * s)
+        };
         for _ in 0..particles {
-            p.living.random.next_float();
-            self.math_random.next_double();
-            p.living.random.next_float();
-            p.living.random.next_float();
+            let vx = (p.living.random.next_float() as f64 - 0.5) * 0.1;
+            let vy = self.math_random.next_double() * 0.1 + 0.1;
+            let v = rot_y(rot_x((vx, vy, 0.0), pitch_rad), yaw_rad);
+            let px = (p.living.random.next_float() as f64 - 0.5) * 0.3;
+            let py = -(p.living.random.next_float() as f64) * 0.6 - 0.3;
+            let a = rot_y(rot_x((px, py, 0.6), pitch_rad), yaw_rad);
+            let pos = (a.0 + p.base.x, a.1 + (p.base.y + eye as f64), a.2 + p.base.z);
+            out.push(super::client_ticks::ClientParticle { name: format!("iconcrack_{item}").into(), pos, vel: (v.0, v.1 + 0.05, v.2) });
         }
         let r = &p.living.random;
         let volume = 0.5f32 + 0.5f32 * r.next_int_bounded(2) as f32;
         let pitch = (r.next_float() - r.next_float()) * 0.2f32 + 1.0f32;
+        (volume, pitch)
+    }
+
+    /// `PlayerEntity.onConsumeItem(stack, particles)` for food: each particle's draws (the player's Random, Math.random),
+    /// then the eating sound (to the others).
+    pub(super) fn player_consume(&mut self, p: &mut PlayerEntity, particles: i32, item: i32) {
+        // (a client's body: `ClientPlayerEntity.getEyeHeight()` is 0.12 over its `y`, which is at the eyes; the server's addParticle is
+        // an empty method, so only a client world shows the bits)
+        let mut bits = Vec::new();
+        let (volume, pitch) = self.player_consume_draws(p, particles, item, 0.12f32, &mut bits);
+        if self.is_multiplayer {
+            self.client_particles.extend(bits);
+        }
         let (x, y, z, nid) = (p.base.x, p.base.y - p.base.eye_height as f64, p.base.z, p.base.network_id);
         self.entity_notify(EntityEvent::Sound { name: "random.eat", x, y, z, volume, pitch, except: Some(nid) });
     }
@@ -2381,7 +2412,8 @@ impl World {
             Self::player_clear_item_in_use(p);
             return;
         }
-        self.player_consume(p, 16);
+        let eaten_id = p.inventory.items[sel].as_ref().map_or(0, |s| s.id);
+        self.player_consume(p, 16, eaten_id);
         let st = p.inventory.items[sel].as_mut().expect("the stack in use");
         let eaten = st.id;
         let (hunger, modifier, effect, chance, _) = food(st.id).expect("food");

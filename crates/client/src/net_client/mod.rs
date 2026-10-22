@@ -190,6 +190,14 @@ pub enum Event {
     SelfFire(bool),
     /// Synced data 9 of the local player (`LivingEntity.getStuckArrows`): the arrows its body shows in the third person views.
     SelfArrows(i32),
+    /// Synced data 1 of the local player (`Entity.getAir`, a short): the server's breath, which `GameGui` draws the bubbles from.
+    SelfAir(i32),
+    /// Synced data 16 of the local player (`PlayerEntity.hidesCape`: bit 1 hides the cape).
+    SelfPlayerFlags(i8),
+    /// Synced data 17 of the local player (`PlayerEntity.getAbsorption`, a float): the absorption hearts `GameGui` draws.
+    SelfAbsorption(f32),
+    /// Synced data 18 of the local player (`PlayerEntity.getScore`, an int): the "Score" of the death screen.
+    SelfScore(i32),
     /// `handleGameEvent` 6: the player's arrow hit another player (`random.successful_hit`).
     ArrowHit,
     /// `handlePlayerSleep` (17) with action 0: `((PlayerEntity) getEntity(id)).trySleep(x, y, z)` - the entity is the player's own or
@@ -717,12 +725,17 @@ impl Remote {
                 self.entities.data(p.id, &p.dataEntries);
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
                     let (mut color, mut ambient, mut invisible, mut burning, mut arrows) = (None, None, None, None, None);
+                    let (mut air, mut flags, mut absorption, mut score) = (None, None, None, None);
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
                             (6, Some(mc_net::packets::SyncedValue::Float(h))) => ev.push(Event::SelfHealthData(*h)),
                             (7, Some(mc_net::packets::SyncedValue::Int(c))) => color = Some(*c),
                             (8, Some(mc_net::packets::SyncedValue::Byte(b))) => ambient = Some(*b > 0),
                             (9, Some(mc_net::packets::SyncedValue::Byte(b))) => arrows = Some(*b as i32),
+                            (1, Some(mc_net::packets::SyncedValue::Short(a))) => air = Some(*a as i32),
+                            (16, Some(mc_net::packets::SyncedValue::Byte(b))) => flags = Some(*b),
+                            (17, Some(mc_net::packets::SyncedValue::Float(a))) => absorption = Some(*a),
+                            (18, Some(mc_net::packets::SyncedValue::Int(n))) => score = Some(*n),
                             // `Entity.isInvisible`: bit 5 of synced data 0
                             (0, Some(mc_net::packets::SyncedValue::Byte(b))) => {
                                 invisible = Some(*b & 0x20 != 0);
@@ -743,6 +756,18 @@ impl Remote {
                     }
                     if let Some(v) = burning {
                         ev.push(Event::SelfFire(v));
+                    }
+                    if let Some(v) = air {
+                        ev.push(Event::SelfAir(v));
+                    }
+                    if let Some(v) = flags {
+                        ev.push(Event::SelfPlayerFlags(v));
+                    }
+                    if let Some(v) = absorption {
+                        ev.push(Event::SelfAbsorption(v));
+                    }
+                    if let Some(v) = score {
+                        ev.push(Event::SelfScore(v));
                     }
                 }
             }
@@ -1177,6 +1202,8 @@ mod client_mob_tests;
 mod name_tag_tests;
 #[cfg(test)]
 mod remote_player_tests;
+#[cfg(test)]
+mod data_audit_tests;
 
 #[cfg(test)]
 mod client_sound_tests;
@@ -2166,6 +2193,80 @@ mod tests {
         });
         run(&mut remote, &mut server, 10, &mut arrows);
         assert_eq!(arrows.last(), Some(&3), "the count came to the own player: {arrows:?}");
+    }
+
+    /// The synced data of the own entity the client's `PlayerEntity` reads: the air (1, the bubbles), the cape bit (16), the absorption
+    /// (17, the hearts) and the score (18, the death screen). The server sends them to the player too (packet 40); the events carry them.
+    #[test]
+    fn the_own_player_gets_air_flags_absorption_and_score_by_the_synced_data() {
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut steps = 0;
+        loop {
+            server.step();
+            steps += 1;
+            match remote.pump_login() {
+                Ok(Some(_)) => break,
+                Ok(None) => assert!(steps < 20, "no login after {steps} ticks"),
+                Err(f) => panic!("the login failed: {f:?}"),
+            }
+        }
+        let mut world = live_client_world();
+        let mut at = None;
+        let mut seen: Vec<Event> = Vec::new();
+        let mut run = |remote: &mut Remote, server: &mut IntegratedServer, n: usize, seen: &mut Vec<Event>| {
+            for _ in 0..n {
+                if let Some((x, eye_y, feet_y, z, yaw, pitch)) = at {
+                    remote.send_movement(x, feet_y, eye_y, z, yaw, pitch, true, false, false);
+                }
+                server.step();
+                for e in remote.tick(&mut world) {
+                    match e {
+                        Event::Teleport { x, eye_y, feet_y, z, yaw, pitch } => at = Some((x, eye_y, feet_y, z, yaw, pitch)),
+                        e @ (Event::SelfAir(_) | Event::SelfPlayerFlags(_) | Event::SelfAbsorption(_) | Event::SelfScore(_)) => seen.push(e),
+                        _ => {}
+                    }
+                }
+            }
+        };
+        run(&mut remote, &mut server, 10, &mut seen);
+        let eid = server.host.server.net().players[0].eid;
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| match w.entity_map.get_mut(&eid) {
+            Some(mc_core::entity::Entity::Player(p)) => {
+                p.living.absorption = 6.0;
+                p.score = 41;
+                p.player_flags = 2;
+            }
+            _ => panic!("the player is in the overworld"),
+        });
+        run(&mut remote, &mut server, 10, &mut seen);
+        assert!(seen.iter().any(|e| matches!(e, Event::SelfAbsorption(a) if *a == 6.0)), "absorption: {seen:?}");
+        assert!(seen.iter().any(|e| matches!(e, Event::SelfScore(41))), "score: {seen:?}");
+        assert!(seen.iter().any(|e| matches!(e, Event::SelfPlayerFlags(2))), "flags: {seen:?}");
+        // under water the server's breath runs down, and each count reaches the client
+        seen.clear();
+        let t = server.host.server.net().ticks + 1;
+        server.host.server.world_edit_at(t, |w| {
+            let (x, y, z) = match w.entity_map.get(&eid) {
+                Some(mc_core::entity::Entity::Player(p)) => (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32),
+                _ => panic!("the player is in the overworld"),
+            };
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    for dy in -1..=2 {
+                        w.set_block_with_metadata(x + dx, y + dy, z + dz, 9, 0, 2);
+                    }
+                }
+            }
+        });
+        run(&mut remote, &mut server, 20, &mut seen);
+        let air: Vec<i32> = seen.iter().filter_map(|e| if let Event::SelfAir(a) = e { Some(*a) } else { None }).collect();
+        assert!(air.len() >= 10 && air.windows(2).all(|w| w[1] <= w[0]) && *air.last().unwrap() < 300, "the breath runs down: {air:?}");
     }
 
     /// A server that ends under the client (here: the owner's `stop`) is the kick "Server closed" the client reads, then the end of the
