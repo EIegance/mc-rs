@@ -200,6 +200,9 @@ pub enum Event {
     Emitter { id: i32, magic: bool },
     /// `handleEntityEvent` (38) of an entity the client has: the status and where the entity's box is.
     Status { status: i8, x: f64, y: f64, z: f64, width: f32, height: f32 },
+    /// `FireworksEntity.doEvent(17)` (`isMultiplayer`): `addFireworksParticle(x, y, z, .., the item's "Fireworks" tag)` - the explosions'
+    /// `(Type, Flicker)` of the rocket's synced item (data 8) where the rocket is.
+    Firework { x: f64, y: f64, z: f64, explosions: Vec<(i8, bool)> },
     /// `handleEntityVelocity` (28) of the local player's own entity: its velocity is set (`lerpVelocity`), what the server's body
     /// has after a blow or a blast - not added to the client's own motion.
     OwnVelocity(f64, f64, f64),
@@ -681,6 +684,17 @@ impl Remote {
                 if let Some(r) = self.entities.map.get(&p.id) {
                     let b = r.entity.base();
                     ev.push(Event::Status { status: p.event, x: b.x, y: b.y, z: b.z, width: b.width, height: b.height });
+                    // `FireworksEntity.doEvent(17)`: `syncedData.getItem(8)`, `hasNbt()` -> `getNbt().getCompound("Fireworks")`
+                    if p.event == 17 && matches!(r.entity, mc_core::entity::Entity::Firework(_)) {
+                        let tag = match r.data.get(&8) {
+                            Some(mc_net::packets::SyncedValue::Item(Some(item))) => item.nbt.as_ref().and_then(|n| match n.compound.get("Fireworks") {
+                                Some(mc_core::nbt::Nbt::Compound(c)) => Some(c),
+                                _ => None,
+                            }),
+                            _ => None,
+                        };
+                        ev.push(Event::Firework { x: b.x, y: b.y, z: b.z, explosions: crate::particles::fireworks::explosions_of(tag) });
+                    }
                 }
             }
             39 => {
@@ -1175,6 +1189,50 @@ mod tests {
         assert_eq!(actions, 3, "{events:?}");
         assert_eq!(notes.len(), 1, "one note: the bass drum's, {events:?}");
         assert!(matches!(notes[0], Event::Particle { name, x, vx, .. } if name == "note" && *x == 4.5 && *vx == 0.5), "{:?}", notes[0]);
+    }
+
+    /// Packet coverage audit: the status 17 of a rocket (packet 38) reaches the game with the explosions of the item's "Fireworks" tag; a
+    /// rocket without a tag (or any other entity with status 17) has none.
+    #[test]
+    fn status_17_of_a_rocket_carries_the_explosions_of_its_item() {
+        use mc_core::nbt::{Nbt, NbtCompound, NbtList, NamedCompound};
+        use mc_net::packets::{SyncedEntry, SyncedValue};
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        let mut explosion = NbtCompound::new();
+        explosion.put("Type", Nbt::Byte(1));
+        explosion.put("Flicker", Nbt::Byte(1));
+        let mut list = NbtList::default();
+        list.elements = vec![Nbt::Compound(explosion)];
+        let mut fireworks = NbtCompound::new();
+        fireworks.put("Explosions", Nbt::List(list));
+        let mut tag = NbtCompound::new();
+        tag.put("Fireworks", Nbt::Compound(fireworks));
+        let item = mc_net::NetItem { id: 401, size: 1, metadata: 0, nbt: Some(NamedCompound { name: mc_net::JString::from("tag"), compound: tag }) };
+        assert!(remote.entities.add_object(5, 76, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        remote.entities.data(5, &Some(vec![Some(SyncedEntry { type_: 5, id: 8, value: Some(SyncedValue::Item(Some(item))), dirty: true })]));
+        assert!(remote.entities.add_object(6, 76, (8 * 32, 64 * 32, 8 * 32), 0, 0, (0, 0, 0), 0));
+        for id in [5, 6] {
+            let mut out = mc_net::Out::new();
+            mc_net::packets_gen::EntityEvent { id, event: 17 }.write(&mut out).unwrap();
+            peer.write_all(&[38]).unwrap();
+            peer.write_all(&out.buf).unwrap();
+        }
+        let mut world = World::new(true);
+        let mut events = Vec::new();
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while events.iter().filter(|e| matches!(e, Event::Firework { .. })).count() < 2 && std::time::Instant::now() < give_up {
+            events.extend(remote.tick(&mut world));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let fw: Vec<_> = events.iter().filter_map(|e| if let Event::Firework { explosions, .. } = e { Some(explosions.clone()) } else { None }).collect();
+        assert_eq!(fw, vec![vec![(1, true)], vec![]], "{events:?}");
     }
 
     /// Packet coverage audit: `handlePlayerAbilities` takes the fly and the walk speed too (`setFlySpeed`, `setWalkSpeed`), not only the four flags.
