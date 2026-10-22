@@ -113,6 +113,36 @@ impl MapData {
         Self { center_x: 0, center_z: 0, dimension: 0, scale: 0, colors: vec![0; 16384], holders: Vec::new(), decorations: Vec::new(), dirty: false }
     }
 
+    /// `SavedMapData.update(byte[])`: what the client does with the map packet 131. Byte 0 is the kind: 0 = a run of colours down the
+    /// column `data[1]` from row `data[2]`, 1 = the decorations (replaced; the names are `icon-<index>`), 2 = the scale. Any other kind
+    /// changes nothing. A run that leaves the 128 x 128 array, or an empty array, is an `ArrayIndexOutOfBoundsException` in Java.
+    pub fn update(&mut self, data: &[u8]) {
+        assert!(!data.is_empty(), "ArrayIndexOutOfBoundsException: an empty map packet (SavedMapData.update) is not ported");
+        if data[0] == 0 {
+            assert!(data.len() >= 3, "ArrayIndexOutOfBoundsException: a map colour run without its column and row (SavedMapData.update) is not ported");
+            let x = data[1] as usize;
+            let y = data[2] as usize;
+            for i in 0..data.len() - 3 {
+                let at = (i + y) * 128 + x;
+                assert!(at < self.colors.len(), "ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported");
+                self.colors[at] = data[i + 3];
+            }
+            self.dirty = true;
+        } else if data[0] == 1 {
+            self.decorations.clear();
+            for i in 0..(data.len() - 1) / 3 {
+                let kind = (data[i * 3 + 1] as i8) >> 4;
+                let x = data[i * 3 + 2] as i8;
+                let z = data[i * 3 + 3] as i8;
+                let rotation = (data[i * 3 + 1] & 15) as i8;
+                self.decorations.push((format!("icon-{i}"), MapDecoration { kind, x, z, rotation }));
+            }
+        } else if data[0] == 2 {
+            assert!(data.len() >= 2, "ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported");
+            self.scale = data[1] as i8;
+        }
+    }
+
     fn holder_index(&self, nid: i32) -> Option<usize> {
         self.holders.iter().position(|h| h.nid == nid)
     }
@@ -296,6 +326,12 @@ impl World {
         v as i32
     }
 
+    /// `FilledMapItem.getMapData(id, world)` (the client's `handleMapData`): the data of `map_<id>`, an empty one made (and kept) when
+    /// the client has none yet.
+    pub fn client_map_data(&mut self, id: i16) -> &mut MapData {
+        self.maps.entry(id as i32).or_insert_with(MapData::new)
+    }
+
     /// `FilledMapItem.getSavedMapData(stack, world)`: the id of the data of `map_<damage>`; one that does not exist is
     /// made (a map of scale 3 around the spawn) and takes a new id, which the stack's damage becomes.
     fn map_saved_data(&mut self, stack: &mut ItemStack) -> i32 {
@@ -322,6 +358,8 @@ impl World {
     /// (`stack.setDamage`). Returns the stack's new damage.
     pub fn map_on_result(&mut self, stack: &ItemStack) -> i32 {
         let mut st = stack.clone();
+        // (`getSavedMapData` makes no data on a client - `!world.isMultiplayer` - and `onResult` then reads `scale` of null)
+        assert!(!self.is_multiplayer || self.maps.contains_key(&st.metadata), "FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported");
         let key = self.map_saved_data(&mut st);
         let (scale, center_x, center_z, dimension) = {
             let d = &self.maps[&key];
@@ -380,6 +418,10 @@ impl World {
 
     /// `PlayerInventory.tick()` for one slot: `FilledMapItem.tick(stack, world, player, slot, selected)`.
     pub fn map_item_tick(&mut self, p: &mut PlayerEntity, slot: usize, selected: bool) {
+        // FilledMapItem.tick: `if (!world.isMultiplayer)` - a client's maps are what packet 131 says
+        if self.is_multiplayer {
+            return;
+        }
         let Some(mut stack) = p.inventory.items[slot].clone() else { return };
         if stack.id != FILLED_MAP {
             return;
@@ -691,6 +733,10 @@ impl World {
 
 impl crate::crafting::MapAccess for World {
     fn saved_map_scale(&mut self, stack: &mut ItemStack) -> Option<i8> {
+        // (`getSavedMapData` of a client world: the data it has, none made - `UpscaleMapRecipe.matches` then says no)
+        if self.is_multiplayer {
+            return self.maps.get(&stack.metadata).map(|d| d.scale);
+        }
         let key = self.map_saved_data(stack);
         Some(self.maps[&key].scale)
     }

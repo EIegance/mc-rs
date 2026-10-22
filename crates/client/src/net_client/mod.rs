@@ -797,6 +797,16 @@ impl Remote {
                     world.client_add_lightning_bolt(p.id, p.x as f64 / 32.0, p.y as f64 / 32.0, p.z as f64 / 32.0);
                 }
             }
+            // `handleMapData`: the filled map's data (item 358) takes the update, made when the client has none; any other item id is only
+            // a log line ("Unknown itemid")
+            131 => {
+                let p: mc_net::packets::MapData = raw.parse();
+                if p.type_ as i32 == mc_core::world::maps::FILLED_MAP {
+                    world.client_map_data(p.id).update(p.data.as_deref().unwrap_or(&[]));
+                } else {
+                    self.note(format!("Unknown itemid: {}", p.id));
+                }
+            }
             130 => {
                 let p: mc_net::packets::SignUpdate = raw.parse();
                 ev.extend(block_entities::apply_sign(world, &p).map(Event::Chat));
@@ -3037,6 +3047,133 @@ mod tests {
         assert!(moved > 60, "and its pose moves ({moved} ticks)");
         let (_, moved) = squid_draws_between_its_ticks(&mut server, &mut c, pond, 160);
         assert!(moved > 100, "the pond's squid swims ({moved} ticks)");
+    }
+
+    /// Packet 131 (`handleMapData`) decoded on the wire into the client's map: a colour run (column, first row, colours), the decorations
+    /// (type and rotation in one byte, x, z; the old ones go), the scale; an unknown item id is only logged; a map the client had none of
+    /// is made by the first packet.
+    #[test]
+    fn packet_131_fills_the_clients_map_with_colours_icons_and_scale() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = conn::Connection::open("127.0.0.1", port).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut remote = Remote::new(conn, "127.0.0.1", port as i32, "tester", settings());
+        remote.phase = Phase::Play;
+        let packets: [(i16, i16, Vec<u8>); 6] = [
+            (358, 5, vec![2, 3]),
+            // column 7 from row 10: 3 colours (one negative byte)
+            (358, 5, vec![0, 7, 10, 8, 0xFC, 21]),
+            // two icons: (type 1, rotation 15) at (-3, 100) and (type 7, rotation 2) at (127, -128)
+            (358, 5, vec![1, 0x1F, 0xFD, 100, 0x72, 127, 0x80]),
+            // the next icon packet replaces them: none
+            (358, 5, vec![1]),
+            // another map, made by its first packet
+            (358, 6, vec![0, 127, 127, 9]),
+            // not a filled map: logged only
+            (359, 9, vec![2, 1]),
+        ];
+        let send = |peer: &mut std::net::TcpStream, (t, id, data): &(i16, i16, Vec<u8>)| {
+            let mut out = mc_net::Out::new();
+            mc_net::packets::MapData { type_: *t, id: *id, data: Some(data.clone()) }.write(&mut out).unwrap();
+            peer.write_all(&[131]).unwrap();
+            peer.write_all(&out.buf).unwrap();
+        };
+        let mut world = World::new(true);
+        world.is_multiplayer = true;
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for p in &packets[..3] {
+            send(&mut peer, p);
+        }
+        while world.maps.get(&5).is_none_or(|m| m.decorations.is_empty()) && std::time::Instant::now() < give_up {
+            remote.tick(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let m = &world.maps[&5];
+        assert_eq!(m.decorations.len(), 2);
+        assert_eq!(m.decorations[0].0, "icon-0");
+        assert_eq!(m.decorations[0].1, mc_core::world::MapDecoration { kind: 1, x: -3, z: 100, rotation: 15 });
+        assert_eq!(m.decorations[1].0, "icon-1");
+        assert_eq!(m.decorations[1].1, mc_core::world::MapDecoration { kind: 7, x: 127, z: -128, rotation: 2 });
+        for p in &packets[3..] {
+            send(&mut peer, p);
+        }
+        while !world.maps.contains_key(&6) && std::time::Instant::now() < give_up {
+            remote.tick(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for _ in 0..20 {
+            remote.tick(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let m = &world.maps[&5];
+        assert_eq!(m.scale, 3);
+        assert!(m.decorations.is_empty(), "the next icon packet replaced them");
+        for (row, want) in [(10, 8u8), (11, 0xFC), (12, 21)] {
+            assert_eq!(m.colors[row * 128 + 7], want, "row {row}");
+        }
+        assert_eq!(m.colors[13 * 128 + 7], 0, "the run was 3 colours long");
+        assert_eq!(m.colors.iter().filter(|&&c| c != 0).count(), 3);
+        assert!(m.dirty);
+        assert_eq!(world.maps[&6].colors[127 * 128 + 127], 9);
+        assert_eq!(world.maps.len(), 2, "map 9 is not a filled map: nothing made");
+    }
+
+    /// `FilledMapItem.tick` is `!world.isMultiplayer`: the client's inventory tick makes no map and paints nothing; its stack keeps its damage.
+    #[test]
+    fn a_clients_filled_map_is_not_computed_locally() {
+        let mut w = live_client_world();
+        w.is_multiplayer = true;
+        let mut body = crate::game::remote::make_remote_body("McLocal", false);
+        body.inventory.items[0] = Some(mc_core::item::ItemStack::new(mc_core::world::maps::FILLED_MAP, 1, 4));
+        body.selected_slot = 0;
+        for _ in 0..5 {
+            w.map_item_tick(&mut body, 0, true);
+        }
+        assert!(w.maps.is_empty(), "no data was made on the client");
+        assert_eq!(body.inventory.items[0].as_ref().map(|s| s.metadata), Some(4));
+    }
+
+    /// The server's held map reaches the client through packet 131 alone (the integrated server, stepped): the scale first, the decorations,
+    /// then the columns; once the player no longer holds it selected (nothing is painted any more) the client's colours, decorations and
+    /// scale are the server's.
+    #[test]
+    fn a_held_map_reaches_the_client_through_the_server_packets() {
+        use mc_core::entity::Entity;
+        use mc_core::world::maps::FILLED_MAP;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut server, mut c) = live_game(tmp.path());
+        let eid = server.host.server.net().players[0].eid;
+        let set = |server: &mut mc_server::integrated::IntegratedServer, slot: i32, give: bool| {
+            let t = server.host.server.net().ticks + 1;
+            server.host.server.world_edit_at(t, |w| {
+                if let Some(Entity::Player(p)) = w.entity_map.get_mut(&eid) {
+                    if give {
+                        p.inventory.items[0] = Some(mc_core::item::ItemStack::new(FILLED_MAP, 1, 0));
+                    }
+                    p.selected_slot = slot;
+                }
+            });
+        };
+        set(&mut server, 0, true);
+        run(&mut server, &mut c, 60);
+        assert!(c.world.maps.contains_key(&0), "the client got map_0");
+        assert_eq!(c.world.maps[&0].scale, 3, "the scale packet");
+        assert!(c.world.maps[&0].colors.iter().any(|&b| b != 0), "and colours");
+        // (stop painting; the holder keeps its dirty columns and drains one a tick, the icons every 5th)
+        set(&mut server, 1, false);
+        run(&mut server, &mut c, 400);
+        let ours = &c.world.maps[&0];
+        let theirs = &server.host.server.world.maps[&0];
+        assert_eq!(ours.scale, theirs.scale);
+        assert_eq!(ours.colors, theirs.colors, "every column the server painted arrived");
+        assert_eq!(ours.decorations.len(), theirs.decorations.len());
+        for (a, b) in ours.decorations.iter().zip(theirs.decorations.iter()) {
+            assert_eq!(a.1, b.1);
+        }
+        assert!(c.world.maps.len() == 1);
     }
 
     /// The bytes of a packet as the connection hands them on (the id, then the fields).
