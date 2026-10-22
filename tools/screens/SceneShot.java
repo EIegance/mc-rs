@@ -562,7 +562,11 @@ public final class SceneShot extends Minecraft {
         }
         // (debug=1 keeps the real GameGui: the F3 lines are its own)
         if ((nameTags || hand || outline || screenScene) && !debug && !(this.gui instanceof NoHud)) {
-            this.gui = new NoHud(this);
+            // (ingui=chat|sleep: the real GameGui stays, the chat lines and the scroll bar are its)
+            String ig0 = scene.getProperty("ingui");
+            if (ig0 == null || !(ig0.equals("chat") || ig0.equals("sleep"))) {
+                this.gui = new NoHud(this);
+            }
             if (!hand) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
             }

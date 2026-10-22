@@ -131,6 +131,11 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             ctx.lang.translate("gui.no"),
             0,
         )),
+        "fatal" => Box::new(crate::screen::FatalErrorScreen::new(
+            &spec.text(0).unwrap_or_else(|| "Unable to load words".into()),
+            &spec.text(1).unwrap_or_else(|| "boom".into()),
+        )),
+        "oom" => Box::new(crate::screen::OutOfMemoryScreen::new()),
         "confirm_link" => {
             let s = crate::screen::ConfirmChatLinkScreen::new(ctx, &spec.text(0).unwrap_or_else(|| "http://example.com/a".into()), 0, spec.keys.contains_key("trusted"));
             Box::new(s)

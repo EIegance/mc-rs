@@ -1103,7 +1103,9 @@ impl App {
                 let mut g = game::Game::new(ctx, w);
                 if let Some(s) = self.scene.as_ref() {
                     // `debug=1`: the GUI is displayed with the F3 lines (SceneShot's `options.hideGui` is off then)
-                    g.hide_gui = !s.debug;
+                    // (`ingui=chat|sleep` keeps the real HUD: the chat lines and the scroll bar are drawn by it)
+                    let chat_hud = s.extra.ingui.as_ref().is_some_and(|i| matches!(i.menu.as_str(), "chat" | "sleep"));
+                    g.hide_gui = !(s.debug || chat_hud);
                     g.debug |= s.debug;
                     g.fov_pin = Some(1.1);
                     g.pin_camera(s.camera, s.last_camera);

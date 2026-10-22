@@ -11,5 +11,6 @@ weather=clear
 wait=200
 anim=0
 ingui=chat
+vignette=1
 text=/give Oracle 1 64
 chatlines=<Oracle> hi

@@ -11,4 +11,5 @@ weather=clear
 wait=200
 anim=0
 ingui=chat
+vignette=1
 chatlines=<Oracle> hello|<Oracle> second line|Set the time to 6000|§eYellow line|<Notch> a long line of chat that has to wrap around the box because it is longer than the chat is wide on screen

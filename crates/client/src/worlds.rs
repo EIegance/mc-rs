@@ -414,6 +414,13 @@ impl Screen for SelectWorldScreen {
         self.title = ctx.lang.translate("selectWorld.title");
         let saves = saves_dir(ctx);
         let _ = std::fs::create_dir_all(&saves);
+        // (`getAll()` throws when the saves folder is no readable directory: `openScreen(new FatalErrorScreen("Unable to load words", message))`)
+        if std::fs::read_dir(&saves).is_err() {
+            ctx.pending = Some(Action::Replace(Box::new(crate::screen::FatalErrorScreen::new(
+                "Unable to load words",
+                "Unable to read or access folder where game worlds are saved!",
+            ))));
+        }
         self.saves = list_saves(&saves);
         self.selected = -1;
         self.list = ListWidget::new(width, height, 32, height - 64, 36);

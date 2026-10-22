@@ -1,0 +1,3 @@
+# GUI-AUDIT: OutOfMemoryScreen
+menu=oom
+mouse=100:190

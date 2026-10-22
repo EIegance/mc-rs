@@ -57,6 +57,17 @@ final class InGui {
             }
             case "chat":
                 return new ChatScreen(spec.getProperty("text", "")) {
+                    private boolean ran;
+
+                    @Override
+                    public void init() {
+                        super.init();
+                        if (!this.ran) {
+                            this.ran = true;
+                            Script.run(this, script);
+                        }
+                    }
+
                     @Override
                     public void tick() {
                         // held still
@@ -64,6 +75,17 @@ final class InGui {
                 };
             case "sleep":
                 return new SleepingChatScreen() {
+                    private boolean ran;
+
+                    @Override
+                    public void init() {
+                        super.init();
+                        if (!this.ran) {
+                            this.ran = true;
+                            Script.run(this, script);
+                        }
+                    }
+
                     @Override
                     public void tick() {
                         // held still

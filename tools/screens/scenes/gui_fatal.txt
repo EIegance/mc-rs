@@ -1,0 +1,4 @@
+# GUI-AUDIT: FatalErrorScreen (the world list could not be read)
+menu=fatal
+text=Unable to load words|Unable to read or access folder where game worlds are saved!
+mouse=150:145
