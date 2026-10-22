@@ -15,8 +15,9 @@ portal stay panics (kept D: it is removed by any damage, so it never burns; it s
   kind). The old object is not removed by a tick of its own: it stays in the list of the world it left, flagged removed, at the End's place and in
   the End's state until that world's next pass (`transfer_to_end` writes it back), as the same Java object does.
 - Found on the way: a falling block's `Entity.random` was never seeded (always seed 0): now `entity_randoms - 1` like TNT (its fizz is oracle-checked
-  now; an anvil's wear draws from it too). `Explosion.damageEntities` is `if (dist <= 1.0)`: an entity at a NaN position (an arrow a piston pushed
-  gets one in vanilla and stays frozen there) takes nothing; the port had `dist > 1.0 -> skip`.
+  now; an anvil's wear draws from it too). `Explosion.damageEntities` is `if (dist <= 1.0)`: an entity at a NaN position takes nothing; the port had
+  `dist > 1.0 -> skip`. (Found with a first draft of the scenario: an arrow made at rest exactly on the floor hits it at distance 0 and
+  `x -= vx / |v| * 0.05` makes its position NaN in vanilla; it stays frozen there and a later blast met it. The scenarios now drop it from 0.3 above.)
 - Vanilla facts the old comments had wrong: primed TNT is NOT fire-immune (`PrimedTntEntity` never sets `immuneToFire`): fire contact is
   `takeFireDamage` -> `markDamaged` and the fire timer; TNT has no base tick, so `inWater` stays false and only rain puts it out; a burning entity in
   water is put out by `baseTick`, so the fizz of a push needs rain (or a stale `inWater`) and an entity that did not fizz in its own move (the push comes in
@@ -30,7 +31,7 @@ eye, bobber, fireballs, crystal) in a cactus, a nether portal block, an end port
 
 **Not covered by an oracle.** A thrown entity next to a moving block reaches `World.rayTrace` through it in its own tick (not ported), so the
 `Thrown` / `EnderEye` / `Fireball` / `Bobber` arms rest on the unit tests and on sharing the macro and `entity_steps` with the covered kinds;
-mobs / bats into an end portal block (queued at once like the others); the damaged mark of a pushed arrow (the golden's arrow goes NaN first).
+mobs / bats into an end portal block (queued at once like the others).
 
 **Alternatives.** A copy of the tail per kind in the piston code (rejected: the tick code and the piston must not drift); keeping the panics for
 the kinds that need a dropper or a bow to get there (rejected: reachable).
