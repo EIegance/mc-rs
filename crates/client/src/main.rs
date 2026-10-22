@@ -2003,6 +2003,12 @@ impl App {
                     self.script.push_front(step.clone());
                 }
             }
+            // resync: the server's own window contents and cursor (a click that it refuses answers with them; the container audit's harness)
+            "resync" => {
+                if let Some(g) = self.game.as_mut() {
+                    g.script_resync();
+                }
+            }
             "dump" => {
                 if let Some(g) = self.game.as_ref() {
                     eprintln!("[client] dump {arg}: {}", g.remote_dump());

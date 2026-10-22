@@ -730,6 +730,14 @@ impl Game {
         self.block_at(x, y, z).0
     }
 
+    /// Scripted runs (`resync`, the container audit's harness; not vanilla): a click on no slot that carries a stack the server will not
+    /// agree with, so that it answers with the whole window and the cursor (`onMenuChanged`): what the client then shows is the server's
+    /// own state. The client's confirmation of the refusal follows by itself.
+    pub fn script_resync(&mut self) {
+        let id = self.player.borrow_mut().script_resync();
+        eprintln!("[client] resync: transaction {id}");
+    }
+
     /// Scripted runs (`untilxp`): the experience total the body has.
     pub fn script_xp(&self) -> i32 {
         self.body.as_ref().map_or(0, |b| b.xp)
@@ -1870,6 +1878,9 @@ impl Game {
                         self.player.borrow_mut().open = Some(o);
                         self.screen_request = true;
                     }
+                    // `handleOpenInventoryMenu`: a type the switch does not know, or a horse window whose animal the client does not know
+                    // (`getEntity(ownerId) instanceof HorseBaseEntity` fails), does nothing - no screen, no `networkId`, no close packet
+                    None if kind == 11 || !(0..=11).contains(&kind) => {}
                     None => {
                         // (a window of a kind this client cannot show is closed again so the server does not wait on it)
                         r.net.send(&CloseInventoryMenu { id });
