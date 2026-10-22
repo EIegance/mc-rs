@@ -188,6 +188,9 @@ pub enum Event {
     /// `handleEntityData` (40) of the player's own entity: bit 0 of its synced flags (0), `Entity.getFlag(0)`, which `isOnFire()` reads
     /// on a client (the timer is 0 there: `Entity.baseTick`) - the first person fire overlay and the F5 flames.
     SelfFire(bool),
+    /// Bit 3 of the same flags (0), `Entity.isSprinting()`: the server's sprint flag, which it echoes a tick or two after a movement action (4 / 5) and
+    /// which overwrites the client's own flag (the raw `DataWatcher` value: no speed modifier, no sprint timer).
+    SelfSprint(bool),
     /// Synced data 9 of the local player (`LivingEntity.getStuckArrows`): the arrows its body shows in the third person views.
     SelfArrows(i32),
     /// Synced data 1 of the local player (`Entity.getAir`, a short): the server's breath, which `GameGui` draws the bubbles from.
@@ -326,6 +329,11 @@ impl Remote {
     /// The block bounds this game's world shares with the integrated server's worlds, if there is one.
     pub fn shared_block_bounds(&self) -> Option<mc_core::world::BlockBounds> {
         self.conn.shared_block_bounds()
+    }
+
+    /// See [`Connection::live_owner_flags`].
+    pub fn live_owner_flags(&self) -> Option<i32> {
+        self.conn.live_owner_flags()
     }
 
     /// The handshake of `ConnectScreen` (`HandshakePacket(78, username, address, port)`) over the opened socket.
@@ -726,6 +734,7 @@ impl Remote {
                 if self.login.as_ref().is_some_and(|l| l.entity_id == p.id) {
                     let (mut color, mut ambient, mut invisible, mut burning, mut arrows) = (None, None, None, None, None);
                     let (mut air, mut flags, mut absorption, mut score) = (None, None, None, None);
+                    let mut sprint = None;
                     for e in p.dataEntries.iter().flatten().flatten() {
                         match (e.id, &e.value) {
                             (6, Some(mc_net::packets::SyncedValue::Float(h))) => ev.push(Event::SelfHealthData(*h)),
@@ -741,6 +750,7 @@ impl Remote {
                                 invisible = Some(*b & 0x20 != 0);
                                 // `Entity.isOnFire`: bit 0 of the same byte
                                 burning = Some(*b & 1 != 0);
+                                sprint = Some(*b & 8 != 0);
                             }
                             _ => {}
                         }
@@ -756,6 +766,9 @@ impl Remote {
                     }
                     if let Some(v) = burning {
                         ev.push(Event::SelfFire(v));
+                    }
+                    if let Some(v) = sprint {
+                        ev.push(Event::SelfSprint(v));
                     }
                     if let Some(v) = air {
                         ev.push(Event::SelfAir(v));

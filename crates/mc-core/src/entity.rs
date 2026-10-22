@@ -301,9 +301,6 @@ pub struct EntityBase {
     /// The `fallDistance` `checkFallDamage` handed to `takeFallDamage` on the last move (0: none), for the entities that
     /// override it (a falling anvil).
     pub landed_fall: f32,
-    /// The `dy` the last `Entity.move` handed to `checkFallDamage` (NaN: the move made no check, e.g. a noclip one); the client's own player
-    /// runs the check after its tick with it (the original runs it inside the move).
-    pub move_dy: f64,
 }
 
 #[allow(clippy::clone_on_copy)]
@@ -381,7 +378,6 @@ impl Clone for EntityBase {
             riding_pitch_delta: self.riding_pitch_delta.clone(),
             blocks_building: self.blocks_building.clone(),
             landed_fall: self.landed_fall.clone(),
-            move_dy: self.move_dy.clone(),
         }
     }
 
@@ -460,7 +456,6 @@ impl Clone for EntityBase {
             riding_pitch_delta: _,
             blocks_building: _,
             landed_fall: _,
-            move_dy: _,
         } = source;
         self.id.clone_from(&source.id);
         self.network_id.clone_from(&source.network_id);
@@ -533,7 +528,6 @@ impl Clone for EntityBase {
         self.riding_pitch_delta.clone_from(&source.riding_pitch_delta);
         self.blocks_building.clone_from(&source.blocks_building);
         self.landed_fall.clone_from(&source.landed_fall);
-        self.move_dy.clone_from(&source.move_dy);
     }
 }
 
@@ -620,7 +614,6 @@ impl EntityBase {
             riding_pitch_delta: 0.0,
             blocks_building: false,
             landed_fall: 0.0,
-            move_dy: f64::NAN,
         };
         e.set_position(0.0, 0.0, 0.0);
         e
@@ -2982,6 +2975,9 @@ pub struct LivingBase {
     pub step_volume: f32,
     pub sends_sounds: bool,
     pub checks_fall: bool,
+    /// The client's own player: `Entity.move` runs `LivingEntity.checkFallDamage`'s accounting (the water check, the fall distance) as the original does,
+    /// before the block collisions (a cobweb resets the distance after it); the landing's sounds are played by the game afterwards (`landed_fall`).
+    pub client_fall: bool,
     /// `PlayerEntity.sleeping` (players only): `isDead()` for the movement input, and no suffocation.
     pub sleeping: bool,
     pub pushes: bool,
@@ -3144,6 +3140,7 @@ impl Clone for LivingBase {
             step_volume: self.step_volume.clone(),
             sends_sounds: self.sends_sounds.clone(),
             checks_fall: self.checks_fall.clone(),
+            client_fall: self.client_fall.clone(),
             sleeping: self.sleeping.clone(),
             pushes: self.pushes.clone(),
             movement_speed: self.movement_speed.clone(),
@@ -3301,6 +3298,7 @@ impl Clone for LivingBase {
             step_volume: _,
             sends_sounds: _,
             checks_fall: _,
+            client_fall: _,
             sleeping: _,
             pushes: _,
             movement_speed: _,
@@ -3452,6 +3450,7 @@ impl Clone for LivingBase {
         self.step_volume.clone_from(&source.step_volume);
         self.sends_sounds.clone_from(&source.sends_sounds);
         self.checks_fall.clone_from(&source.checks_fall);
+        self.client_fall.clone_from(&source.client_fall);
         self.sleeping.clone_from(&source.sleeping);
         self.pushes.clone_from(&source.pushes);
         self.movement_speed.clone_from(&source.movement_speed);
@@ -3748,6 +3747,7 @@ impl LivingBase {
             step_volume: 0.15f32,
             sends_sounds: false,
             checks_fall: true,
+            client_fall: false,
             sleeping: false,
             pushes: true,
             movement_speed: 0.7f32 as f64,

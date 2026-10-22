@@ -1313,7 +1313,9 @@ impl World {
 
     /// `Entity.move(dx, dy, dz)` of a living entity.
     pub(super) fn living_move_by(&mut self, e: &mut EntityBase, l: &mut LivingBase, vx: f64, vy: f64, vz: f64) {
-        e.move_dy = f64::NAN;
+        if l.client_fall {
+            e.landed_fall = 0.0;
+        }
         if e.no_clip {
             Self::move_no_clip(e, vx, vy, vz);
             return;
@@ -1321,11 +1323,16 @@ impl World {
         assert!(l.armor >= 0);
         let (x0, y0, z0) = (e.x, e.y, e.z);
         let m = self.move_collide(e, vx, vy, vz);
-        e.move_dy = m.dy;
         // (a client's copy of a mob the server runs - `remote_mob_move` - goes on as the original's does: `takeDamage` is false there, the
         // sounds and particles are the client's own, and the block changes are the server's)
         if l.checks_fall {
             self.living_check_fall_damage(e, l, m.dy);
+        } else if l.client_fall {
+            // the client's own player: `LivingEntity.checkFallDamage` up to the sounds (the game plays them from `landed_fall`; the damage is the server's)
+            if !l.in_water {
+                self.living_check_water(e, l);
+            }
+            Self::entity_check_fall(e, m.dy);
         }
         Self::move_zero_velocity(e, &m);
         // (`this.makesSteps() && !var20 && this.vehicle == null`: a sneaking player on the ground makes no walk distance - the view

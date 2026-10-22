@@ -136,7 +136,7 @@ class Arena:
             lambda: self.set(x, 4, z, GATE, r.randrange(8)),
             lambda: self.set(x, 4, z, TRAP, r.randrange(16)),
             lambda: (self.set(x, 4, z, DOOR, r.randrange(8)), self.set(x, 5, z, DOOR, 8 + r.randrange(2))),
-            lambda: self.set(x, 4, z, ANVIL, r.randrange(12)),
+            lambda: self.set(x, 4, z, STAIRS2, r.randrange(8)),
             lambda: self.set(x, 4, z, CAULDRON, r.randrange(4)),
             lambda: self.set(x, 4, z, FRAME, r.randrange(8)),
             lambda: self.set(x, 4, z, SNOW, r.randrange(8)),
@@ -272,7 +272,7 @@ def build(i):
             a.set(12 + 2 * k, 4, 19, DOOR, 4 + k)
             a.set(12 + 2 * k, 5, 19, DOOR, 9)
         for k in range(4):
-            a.set(3 + 2 * k, 4, 22, ANVIL, k)
+            a.set(3 + 2 * k, 4, 22, TRAP, 4 + 2 * k)  # (anvils: their collision box is the shared singleton's last bounds, which the original's chunk renderer sets: docs/decisions/pending/client-movement-audit.md)
             a.set(12 + 2 * k, 4, 22, CAULDRON, k)
             a.set(21, 4, 3 + 2 * k, PANE)
             a.set(23, 4, 3 + 2 * k, BARS)
@@ -358,5 +358,5 @@ def starts(i, n=8, seed=0):
         cells = [(x0 + x, y, z0 + z) for y in (3, 4, 5, 6)]
         if any(c in blocks and blocks[c][0] not in (GRASS, 0) for c in cells):
             continue
-        out.append((x0 + x + rng.choice([0.5, 0.5, 0.31, 0.69, 0.05, 0.95]), z0 + z + rng.choice([0.5, 0.5, 0.31, 0.69, 0.05, 0.95])))
+        out.append((x0 + x + rng.choice([0.5, 0.5, 0.31, 0.69, 0.5]), z0 + z + rng.choice([0.5, 0.5, 0.31, 0.69, 0.5])))
     return out

@@ -1,0 +1,20 @@
+# MVAUDIT (check_move_audit.py): mixed4, 300 live ticks of scripted input; generated, do not edit
+username=Mover
+world=movecourse
+seed=1
+x=356.5
+y=5.620001
+z=296.5
+yaw=123.0
+pitch=13.0
+tpfeet=1
+time=6000
+weather=clear
+wait=430
+partial=0.5
+sim=100
+simlive=1
+simkeys=1:f;31:l;47:f;49:;51:fj;60:f;62:;64:f;66:;69:f;71:;74:fj;90:fl;110:b;161:f;163:;165:fj;174:j;175:;177:j;178:;179:fs;205:bs;239:f;253:frs;267:j;268:;271:j;273:;276:j;277:;279:j;280:;282:f;285:;286:f;299:
+simlook=1:123.0,13.0;24:78.0,13.0;31:123.0,13.0;47:123.0,55.75;90:168.0,55.75;110:123.0,55.75;161:123.0,-8.0;239:123.0,24.0;267:123.0,4.5;282:123.0,-5.5
+simuse=1:0
+simfreeze=300

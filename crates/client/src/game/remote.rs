@@ -603,7 +603,9 @@ pub fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
             scratch.insert_chunk(Chunk::empty(cx, cz));
         }
     }
-    survival::make_body(&mut scratch, name, (8, 64, 8), creative)
+    let mut b = survival::make_body(&mut scratch, name, (8, 64, 8), creative);
+    b.living.client_fall = true;
+    b
 }
 
 /// `WorldSettings.GameMode.apply(abilities)`.
@@ -986,9 +988,9 @@ impl Game {
         // (MVAUDIT: the flags and counters the movement chain leaves, and the `sent*` memory of `sendMovement`; the original's `simMove`)
         let sent = self.remote.as_ref().map_or(String::new(), |r| r.net.sent_trace(b.base.on_ground));
         let mv = format!(
-            "fd={} chz={} cvt={} spr={} snk={} inw={} wd={} dm={} web={} dts={} spt={} pjt={} sent={sent}",
+            "fd={} chz={} cvt={} spr={} snk={} inw={} wd={} dm={} web={} dts={} spt={} pjt={} spd={} sent={sent}",
             b.base.fall_distance, b.base.colliding_horizontally, b.base.colliding_vertically, b.base.sprinting, b.base.sneaking, b.living.in_water, b.base.walk_distance,
-            b.base.distance_moved, b.base.in_cobweb, self.walk.double_tap_sprint_time, self.walk.sprint_timer, b.pressed_jump_twice_timer
+            b.base.distance_moved, b.base.in_cobweb, self.walk.double_tap_sprint_time, self.walk.sprint_timer, b.pressed_jump_twice_timer, World::walk_attribute(b)
         );
         eprintln!(
             "[p86] x={} y={} z={} minY={} ground={} vx={} vy={} vz={} yaw={} pitch={} col={col} held={held} heldd={heldd} watch={watch} handh={} swing={} {mv}{extra}",
@@ -1388,20 +1390,6 @@ impl Game {
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
         r.net.entities.own_look = Some((self.yaw, self.pitch));
-        let (mut world, events) = self.remote_net_tick(ctx, &mut r, world);
-        // ClientWorld.tick, after the connection: `tickChunks` - the light check near a random player and the border-light checks of
-        // up to 10 ticking chunks (the players in list order: the own player first, the others by entity id)
-        let mut players = vec![self.pos];
-        players.extend(r.net.entities.map.iter().filter(|(id, _)| Some(**id) != r.net.entities.own_id).filter_map(|(_, e)| match &e.entity {
-            Entity::Player(_) => {
-                let b = e.entity.base();
-                Some((b.x, b.y, b.z))
-            }
-            _ => None,
-        }));
-        world.client_tick_chunks(&players);
-        // (a spawner's `isNearPlayer` asks the same players)
-        world.client_players = players;
         // `PlayerEntity.fishingBobber` of the local player: the first person hand shows the cast rod and the third person body a stick
         if let Some(b) = self.body.as_mut() {
             b.fish_hook = r.net.entities.own_hook;
@@ -1417,9 +1405,6 @@ impl Game {
             }
         }
         self.world = Some(world);
-        for e in events {
-            self.remote_event(ctx, &mut r, e);
-        }
         // the player's update: the keys only while no screen is open (`Input.tick` after `unPressAllKeys`)
         let goto_keys = r.goto.clone().and_then(|name| {
             let target = r.net.entities.map.values().find(|e| e.name == name || e.kind == name).map(|e| {
@@ -1477,6 +1462,29 @@ impl Game {
         // `WorldRenderer.tick`: the old cracks expire
         r.inter.marks.tick();
         self.tick_client_stats(ctx);
+        // `Minecraft.tick` runs the player's tick (`world.tickEntities`) BEFORE `ClientWorld.tick`, whose last steps are `networkHandler.tick()` (the packets that
+        // came in while the client slept: a server correction, the echo of a sprint action, an attribute update) and `tickChunks`: what the server sent is seen by the
+        // NEXT tick's player, one tick later than at the start of a tick (MVAUDIT: the sprint echoes of the original's integrated server)
+        if let Some(world) = self.world.take() {
+        let (mut world, events) = self.remote_net_tick(ctx, &mut r, world);
+        // ClientWorld.tick, after the connection: `tickChunks` - the light check near a random player and the border-light checks of
+        // up to 10 ticking chunks (the players in list order: the own player first, the others by entity id)
+        let mut players = vec![self.pos];
+        players.extend(r.net.entities.map.iter().filter(|(id, _)| Some(**id) != r.net.entities.own_id).filter_map(|(_, e)| match &e.entity {
+            Entity::Player(_) => {
+                let b = e.entity.base();
+                Some((b.x, b.y, b.z))
+            }
+            _ => None,
+        }));
+        world.client_tick_chunks(&players);
+        // (a spawner's `isNearPlayer` asks the same players)
+        world.client_players = players;
+            self.world = Some(world);
+            for e in events {
+                self.remote_event(ctx, &mut r, e);
+            }
+        }
         // the target, and what the buttons do with it
         self.target = self.raycast();
         if self.use_key_cooldown > 0 {
@@ -1637,9 +1645,9 @@ impl Game {
                 r.use_state = b.item_in_use.map(|_| (slot, b.item_use_timer));
             }
             // the sounds of the client's own player (D213): a landing (`Entity.checkFallDamage`)
-            // (`Entity.move` hands its own `dy` - after the collisions and the step - to `checkFallDamage`; a noclip move makes no check)
-            if b.living.health > 0.0 && !b.base.move_dy.is_nan() {
-                w.player_client_check_fall(b, b.base.move_dy, b.base.on_ground);
+            // (`checkFallDamage` ran inside the move, on its own `dy` and before the block collisions; here the landing's sounds)
+            if b.living.health > 0.0 {
+                w.player_client_landed(b);
             }
         }));
         swap_inventory(&self.player, b);
@@ -2074,6 +2082,14 @@ impl Game {
             Event::SelfAir(_) | Event::SelfPlayerFlags(_) | Event::SelfAbsorption(_) | Event::SelfScore(_) => {
                 if let Some(b) = self.body.as_mut() {
                     own_synced_event(b, &ev);
+                }
+            }
+            Event::SelfSprint(v) => {
+                // `handleEntityData` -> `SyncedData.update`: the server's flag byte replaces the client's (`isSprinting` reads bit 3). Over the memory
+                // connection the packet holds the server's own entry object: what it says is the value now, not when the packet was sent
+                let v = r.net.live_owner_flags().map_or(v, |f| f & 8 != 0);
+                if let Some(b) = self.body.as_mut() {
+                    b.base.sprinting = v;
                 }
             }
             Event::SelfFire(v) => {
@@ -2819,6 +2835,66 @@ mod tests {
             w.player_client_check_fall(&mut b, dy, ground);
         }
         assert!(!totals(&b).contains_key(&CM_FALLEN));
+    }
+
+    /// A body made as the game makes it (`client_fall`): `Entity.checkFallDamage`'s accounting runs inside its move, on the move's own `dy` and before the
+    /// block collisions (MVAUDIT: the original client's fall distance was off by the sneak eye offset, and a cobweb's reset came before the accrual).
+    fn game_body() -> (World, Box<PlayerEntity>) {
+        let (w, mut b) = flat_client_world();
+        b.living.client_fall = true;
+        (w, b)
+    }
+
+    #[test]
+    fn the_fall_distance_grows_by_the_moves_own_dy_not_by_the_eye_offset() {
+        let (mut w, mut b) = game_body();
+        // sneaking on the ground: the eye offset eases back (y grows by the offset's decay) but the feet do not move
+        b.base.eye_height_sneak_offset = 0.2;
+        for _ in 0..4 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, true, false);
+            assert!(b.base.on_ground);
+            assert_eq!(b.base.fall_distance, 0.0, "a body standing on the ground has fallen nothing");
+        }
+        // a fall: every tick adds the move's -dy, the landing resets it and hands the sounds the distance
+        b.base.set_position(8.5, 70.0, 8.5);
+        let mut last = 0.0f32;
+        loop {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            if b.base.on_ground {
+                break;
+            }
+            assert!(b.base.fall_distance >= last, "{} after {}", b.base.fall_distance, last);
+            last = b.base.fall_distance;
+        }
+        assert_eq!(b.base.fall_distance, 0.0);
+        assert!(b.base.landed_fall > 3.0, "the landing's distance: {}", b.base.landed_fall);
+    }
+
+    #[test]
+    fn a_cobweb_resets_the_fall_distance_after_the_accrual_of_the_same_move() {
+        let (mut w, mut b) = game_body();
+        crate::net_client::chunks::set_block(&mut w, 8, 66, 8, 30, 0);
+        crate::net_client::chunks::set_block(&mut w, 8, 67, 8, 30, 0);
+        b.base.set_position(8.5, 69.0, 8.5);
+        let mut in_web = 0;
+        for _ in 0..30 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            if b.base.in_cobweb {
+                in_web += 1;
+                assert_eq!(b.base.fall_distance, 0.0, "the web's collision comes after the move's check");
+            }
+        }
+        assert!(in_web > 10, "the body sank into the web ({in_web} ticks)");
+        // a flying player is not held by it (`PlayerEntity.onCobwebCollision`)
+        let (mut w, mut b) = game_body();
+        crate::net_client::chunks::set_block(&mut w, 8, 66, 8, 30, 0);
+        b.abilities.allow_flying = true;
+        b.abilities.flying = true;
+        b.base.set_position(8.5, 67.0, 8.5);
+        for _ in 0..10 {
+            w.player_travel_input(&mut b, 0.0, 0.0, false, false, false);
+            assert!(!b.base.in_cobweb, "a flying body ignores the cobweb");
+        }
     }
 
     #[test]

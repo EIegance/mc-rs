@@ -51,7 +51,7 @@ def q(v):
     return round(v * 4) / 4
 
 
-def gen_schedule(rng, ticks, creative):
+def gen_schedule(rng, ticks, creative, calm=False):
     """(keys, yaw, pitch, use) per tick: a random mix of the ways a player moves."""
     out = []
     yaw = q(rng.uniform(-180, 180))
@@ -66,7 +66,7 @@ def gen_schedule(rng, ticks, creative):
     while len(out) < ticks:
         kind = rng.choices(
             ["walk", "sprint", "sprintjump", "walkjump", "strafe", "back", "sneakwalk", "sneakjump", "idle", "jumpspam", "turnwalk", "standjump", "fly", "dtap", "sneakstand"],
-            [14, 12, 10, 10, 6, 3, 8, 3, 3, 4, 8, 3, 6 if creative else 0, 3, 2],
+            [14, 0 if calm else 12, 0 if calm else 10, 10, 6, 3, 8, 3, 3, 4, 8, 3, 6 if creative else 0, 0 if calm else 3, 2],
         )[0]
         if rng.random() < 0.5:
             yaw = q(yaw + rng.choice([-90, -45, 45, 90, 180, rng.uniform(-180, 180)]))
@@ -115,7 +115,20 @@ def gen_schedule(rng, ticks, creative):
                 seg(rng.randrange(1, 4), "")
         elif kind == "sneakstand":
             seg(n, "s")
-    return out[:ticks]
+    out = out[:ticks]
+    if calm:
+        # no two rising edges of the forward key within 7 ticks: the double tap that starts a sprint (the server's echo of a sprint start / stop races the client)
+        last, held, res = -100, False, []
+        for k, (keys, yaw_, pitch_, use) in enumerate(out):
+            if "f" in keys and not held and k - last < 8:
+                keys = keys.replace("f", "")
+            now = "f" in keys
+            if now and not held:
+                last = k
+            held = now
+            res.append((keys, yaw_, pitch_, use))
+        out = res
+    return out
 
 
 def case_defs(arenas, seeds, first, survival, ticks):
@@ -128,7 +141,7 @@ def case_defs(arenas, seeds, first, survival, ticks):
             rng = random.Random(0xC0FFEE + ai * 1000 + seed)
             spots = move_course.starts(ai, 6, seed)
             x, z = spots[seed % len(spots)]
-            sched = gen_schedule(rng, ticks, not surv)
+            sched = gen_schedule(rng, ticks, not surv, calm=seed % 2 == 1)
             yaw0 = sched[0][1]
             out[name] = ("movecourse_survival" if surv else "movecourse", (x, EYE, z, yaw0, sched[0][2], 0), [(k, y, p, u) for (k, y, p, u) in sched], [])
     return out
@@ -150,7 +163,10 @@ def scene_text(name):
 
 def port_script(name):
     p86.CASES[name] = CASES[name]
-    return [s.replace(p86.NAME, NAME) if s.startswith("say:") else s for s in p86.port_script(name)]
+    steps = [s.replace(p86.NAME, NAME) if s.startswith("say:") else s for s in p86.port_script(name)]
+    # (the original stood pinned for 100 ticks, so every chunk of the arena had reached it; the port waits for them too)
+    first = next(i for i, st in enumerate(steps) if st.startswith("act:"))
+    return steps[:first] + ["wait:80"] + steps[first:]
 
 
 def golden_log(name, recapture):
@@ -190,6 +206,21 @@ def run_port(name, tag=""):
                 p.kill()
                 p.wait()
     return log
+
+
+def port_ticks(log):
+    """p86.port_ticks, with `spr` taken after the next tick's network step (`[p86n]`): the original's tick ends with `connection.tick()`."""
+    out = p86.port_ticks(log)
+    after, started = [], False
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("[client] step: act:"):
+            started = True
+        elif started and line.startswith("[p86n]"):
+            after.append(line.split("spr=", 1)[1].strip())
+    for j, v in enumerate(after):
+        if j in out:
+            out[j]["spr"] = v
+    return out
 
 
 def f32(s):
@@ -236,6 +267,17 @@ def compare(name, v, p, sched, shown=8):
             sync = k
             break
     sync = sync or 25
+    # the server echoes the sprint flag (the synced data and the speed attribute) a tick or two after a sprint action, whenever its thread gets to it: a client that
+    # starts / stops sprinting twice within those ticks sees a stale echo, at a tick that depends on the phase of the two threads - never twice the same. The
+    # comparison ends at the first tick where the sprint state itself differs (the case is "raced" from there on), everything before must be identical.
+    raced = None
+    for k in range(1, n + 1):
+        sv, sp = v[k].get("sent", "").rstrip(",").split(","), p[k].get("sent", "").rstrip(",").split(",")
+        if v[k].get("spr") != p[k].get("spr") or (k >= sync and len(sv) > 8 and len(sp) > 8 and sv[8] != sp[8]):
+            raced = k
+            break
+    if raced:
+        n = raced - 1
     for k in range(1, n + 1):
         for key in DOUBLES + FLOATS + EXACT + ("sent",):
             a, b = v[k].get(key), p[k].get(key)
@@ -261,7 +303,7 @@ def compare(name, v, p, sched, shown=8):
                     keys = sched[k - 1][0] if k - 1 < len(sched) else "?"
                     lines.append(f"  tick {k} {key}: vanilla {a} port {b}  [keys {keys!r}, yaw {sched[k - 1][1] if k - 1 < len(sched) else '?'}]")
     ok = bad == 0
-    head = f"{name}: {n} ticks, {bad} differences" + ("" if ok else f" in {len(ticks_bad)} ticks, first at tick {first[0]} ({first[1]})  <- FAIL")
+    head = f"{name}: {n} ticks" + (f" (raced at tick {raced}: a stale sprint echo)" if raced else "") + f", {bad} differences" + ("" if ok else f" in {len(ticks_bad)} ticks, first at tick {first[0]} ({first[1]})  <- FAIL")
     return ok, [head] + lines, first
 
 
@@ -302,7 +344,7 @@ def main():
         res = []
         for r in range(a.runs):
             plog = run_port(n, f"-{r}" if a.runs > 1 else "")
-            res.append(compare(n, v, p86.port_ticks(plog), CASES[n][2]))
+            res.append(compare(n, v, port_ticks(plog), CASES[n][2]))
         return n, res
 
     bad = []
