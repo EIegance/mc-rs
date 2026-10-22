@@ -1201,6 +1201,8 @@ mod client_mob_tests;
 mod name_tag_tests;
 #[cfg(test)]
 mod remote_player_tests;
+#[cfg(test)]
+mod data_audit_tests;
 
 #[cfg(test)]
 mod client_sound_tests;

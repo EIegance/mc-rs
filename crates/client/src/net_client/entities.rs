@@ -254,6 +254,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
             put("profession", int(d, 16).unwrap_or(0).to_string());
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
+        // PlayerEntity: synced byte 16, bit 1 hides the cape (`hidesCape`)
+        "player" => put("pflags", byte(d, 16).unwrap_or(0).to_string()),
         "horse" => {
             put("age", age.to_string());
             put("flags", int(d, 16).unwrap_or(0).to_string());
@@ -590,7 +592,19 @@ impl Entities {
                     (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
                     (n.fuse_ticks, n.custom_display, n.display_data, n.display_offset) = (o.fuse_ticks, o.custom_display, o.display_data, o.display_offset);
                 }
-                (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
+                (Entity::Player(n), Entity::Player(o)) => {
+                    n.item_use_timer = o.item_use_timer;
+                    // `trySleep`'s state only animation 3 changes: the bed, the 0.2 box and the eyes 0.2 up
+                    n.sleeping_time = o.sleeping_time;
+                    if o.living.sleeping {
+                        n.living.sleeping = true;
+                        n.sleeping_pos = o.sleeping_pos;
+                        n.base.set_size(o.base.width, o.base.height);
+                        n.base.eye_height = o.base.eye_height;
+                        let (x, y, z) = (o.base.x, o.base.y, o.base.z);
+                        n.base.set_position(x, y, z);
+                    }
+                }
                 _ => {}
             }
             // (the animation state of a mob that only the client's tick knows, and its leash, which a packet of its own sets)
@@ -768,10 +782,13 @@ impl Entities {
                 // the custom display block: 22 the flag, 20 `block & 65535 | metadata << 16`, 21 the offset (`MinecartRenderer` reads them)
                 m.custom_display = byte(&r.data, 22).map_or(m.custom_display, |f| f == 1);
                 (m.display_data, m.display_offset) = (int(&r.data, 20).unwrap_or(m.display_data), int(&r.data, 21).unwrap_or(m.display_offset));
+                // `Entity.isOnFire` on a client reads flag 0 (a cart in lava burns)
+                m.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             (Entity::Boat(b), _) => {
                 (b.damaged_timer, b.swing_direction, b.damage) = (int(&r.data, 17).unwrap_or(b.damaged_timer), int(&r.data, 18).unwrap_or(b.swing_direction), float(&r.data, 19).unwrap_or(b.damage));
+                b.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             _ => false,
