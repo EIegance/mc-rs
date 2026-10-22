@@ -3,8 +3,9 @@
 //! `ItemInHandRenderer.renderHand` (two arms holding the map over `map_background.png`), and the map in an item frame
 //! (`ItemFrameRenderer.renderDisplayItem`, drawn by `vehicle_render`).
 //!
-//! The map's data is the world's own (`World::maps`: the server side of the sandbox, painted by the player's inventory tick);
-//! a client keeps its copy through the map packets, which the sandbox does not need.
+//! The map's data is the client world's own (`World::maps`), filled only by the server's map packets 131 (`handleMapData` ->
+//! `SavedMapData.update`): `FilledMapItem.tick` is `!isMultiplayer`, so the client never paints it. A map the client has no data of
+//! (`getSavedMapData` is null on a client) draws only the background.
 
 use crate::Ctx;
 use mc_core::item::ItemStack;
