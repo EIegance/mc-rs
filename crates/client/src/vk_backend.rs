@@ -181,7 +181,8 @@ mod real {
             return None;
         }
         let shared = PARTICLES.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        let terrain = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // (the native terrain's atlas follows the animated sprites only while the terrain is the one in use)
+        let terrain = if terrain_active() { TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None };
         Some(Box::new(NativeParticleSink::new(shared, terrain)))
     }
 

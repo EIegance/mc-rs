@@ -647,6 +647,8 @@ struct App {
     /// `MC_SHOT_AGES=<tick>:<file>,...` (scripted local games): the screenshots to take when the game's tick count reaches each tick
     /// (like a `--do shot:` step, which only server games have), in order.
     shot_plan: std::collections::VecDeque<(i32, std::path::PathBuf)>,
+    /// `MC_SCENE_LIVE_GFX` (LIVE-GFX): the frame and the game age at which a scene run switched its graphics options (the capture waits for the change to settle).
+    live_gfx_at: Option<(u32, i32)>,
     /// Single-player goes through the integrated server (`Minecraft.startGame`). `--integrated DIR` opens the world of DIR at start
     /// (the single-player menu's worlds go through the server either way).
     integrated_open: Option<PathBuf>,
@@ -1685,6 +1687,11 @@ impl App {
                 }
             }
             "shot" => self.script_shot = Some(std::path::PathBuf::from(arg)),
+            // gfx:key=value;key=value (LIVE-GFX): the graphics options as the in-game screen would set them (a key with no value is removed)
+            "gfx" => {
+                let edits: Vec<(&str, Option<&str>)> = arg.split(';').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim(), Some(v.trim()).filter(|v| !v.is_empty()))).collect();
+                gfx_options::edit_many(&edits);
+            }
             "say" => {
                 if let Some(ctx) = self.ctx.as_ref() {
                     ctx.chat.borrow_mut().outgoing.push(arg.to_string());
@@ -2259,10 +2266,31 @@ impl App {
         flight::frame_end(frame_start.elapsed().as_micros() as u64);
         if let Some((path, after)) = self.screenshot.clone() {
             // with --open create: create the world once the screen is up, capture the world after loading
-            let ready = match self.game.as_ref() {
+            let mut ready = match self.game.as_ref() {
                 Some(g) => g.age() as u32 * 3 >= after,
                 None => self.frames >= after,
             };
+            // `MC_SCENE_LIVE_GFX=key=value,key=value` (LIVE-GFX): the picture is the one after these graphics options were switched while the scene
+            // was on screen, a dozen frames and a few ticks later (compare with a fresh start that had them: `live_gfx_check.py`)
+            if let (true, Some(spec), Some(g)) = (ready && self.loading.is_none(), std::env::var("MC_SCENE_LIVE_GFX").ok(), self.game.as_ref()) {
+                let age = g.age();
+                match self.live_gfx_at {
+                    None => {
+                        let edits: Vec<(String, Option<String>)> = spec
+                            .split(',')
+                            .filter_map(|kv| kv.split_once('='))
+                            .map(|(k, v)| (k.trim().to_string(), Some(v.trim().to_string()).filter(|v| !v.is_empty())))
+                            .collect();
+                        let refs: Vec<(&str, Option<&str>)> = edits.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+                        eprintln!("[client] live graphics change: {spec}");
+                        gfx_options::edit_many(&refs);
+                        self.live_gfx_at = Some((self.frames, age));
+                        ready = false;
+                    }
+                    Some((f, a)) if self.frames < f + 12 || age < a + 4 => ready = false,
+                    Some(_) => {}
+                }
+            }
             if ready && self.loading.is_none() {
                 if let Some(summary) = self.game.as_ref().and_then(|g| g.remote_summary()) {
                     eprintln!("[client] summary: {summary}");
@@ -3546,6 +3574,7 @@ fn main() {
         integrated_create: None,
         stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
         menu_script: std::env::var("MC_MENU_DO").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
+        live_gfx_at: None,
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
             .unwrap_or_default(),

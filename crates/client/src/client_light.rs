@@ -791,6 +791,37 @@ mod tests {
         gfx_options::set_bool("client_relight", before);
     }
 
+    /// LIVE-GFX: switching the option while the game runs: `restart` builds the overlay from the chunks that are there (the same light a fresh start with
+    /// the option on gives them) or leaves it empty with the option off.
+    #[test]
+    fn restart_builds_the_overlay_from_the_loaded_chunks_or_drops_it() {
+        let mut g = Lcg(33);
+        let mut blocks: ChunkMap<Chunk> = ChunkMap::default();
+        for cx in 0..2 {
+            blocks.insert((cx, 0), random_chunk(&mut g, cx, 0));
+        }
+        let _guard = OPTION.lock().unwrap_or_else(|e| e.into_inner());
+        let before = gfx_options::client_relight();
+        // the option off, then on: the overlay is built
+        gfx_options::set_bool("client_relight", false);
+        restart(&blocks, true);
+        assert!(read().is_none(), "off: nothing to read");
+        gfx_options::set_bool("client_relight", true);
+        restart(&blocks, true);
+        assert!(read().is_some_and(|o| o.has_chunk(0, 0) && o.has_chunk(1, 0)));
+        assert_matches(&read().unwrap(), &blocks, 0, 0, 2, "restart");
+        // a stale chunk is thrown away, not kept: a sentinel in the overlay is gone after the next restart
+        let sentinel = global().write().unwrap().chunks.get_mut(&(0, 0)).map(|c| c.set(Kind::Block, 3, 0, 3, 9));
+        assert_eq!(sentinel, Some(true));
+        restart(&blocks, true);
+        assert_ne!(read().unwrap().get(Kind::Block, 3, 0, 3), Some(9), "the overlay starts over");
+        // off again: empty
+        gfx_options::set_bool("client_relight", false);
+        restart(&blocks, true);
+        assert!(global().read().unwrap().is_empty());
+        gfx_options::set_bool("client_relight", before);
+    }
+
     static OPTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Runs `f` with the option on and a fresh overlay (the option and the overlay are process-wide: one such test at a time).

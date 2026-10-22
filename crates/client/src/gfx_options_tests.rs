@@ -227,6 +227,30 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
 }
 
 #[test]
+fn switching_relight_or_slab_moves_the_generations_the_game_follows() {
+    // (the options are process-wide; the test binary runs each test in its own process under testpar, and no other test here edits them)
+    let (r, s) = (relight_generation(), slab_generation());
+    edit_many(&[("slab_shading_fix", Some("on"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r, s + 1));
+    assert!(slab_shading_fix() && !client_relight());
+    // the same value again changes nothing
+    edit_many(&[("slab_shading_fix", Some("on"))]);
+    assert_eq!(slab_generation(), s + 1);
+    edit_many(&[("client_relight", Some("on")), ("slab_shading_fix", Some("off"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
+    assert!(client_relight() && !slab_shading_fix());
+    // an edit of something else moves neither
+    edit_many(&[("rod_fix", Some("off"))]);
+    assert_eq!((relight_generation(), slab_generation()), (r + 1, s + 2));
+    // neither of them, nor the mip options, nor the limiter, asks for a restart
+    edit_many(&[("mipmap_levels", Some("3")), ("anisotropic", Some("8")), ("frame_limiter", Some("vanilla")), ("terrain_path", Some("emulated")), ("emu_thread", Some("on"))]);
+    assert!(pending_restart().is_empty(), "{:?}", pending_restart());
+    assert_eq!(current().mip.levels, 3);
+    edit_many(&[("vk_tier", Some("modern"))]);
+    assert_eq!(pending_restart(), ["vk_tier"]);
+}
+
+#[test]
 fn the_fog_scale_text_has_at_most_two_places() {
     for (scale, text) in [(1.0, "1"), (0.25, "0.25"), (0.85, "0.85"), (2.5, "2.5"), (4.0, "4"), (1.05, "1.05"), (3.15, "3.15")] {
         assert_eq!(fog_scale_text(scale), text);

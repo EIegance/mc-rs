@@ -188,6 +188,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_native_switch_does_nothing_without_an_installed_sink() {
+        // (LIVE-GFX: the in-game screen can switch a sink that was never installed - the GL renderer, a build without Vulkan)
+        assert_eq!(kind(), 0);
+        set_native(true);
+        assert!(!native() && kind() == 0);
+        let a = sink() as *const dyn EntitySink as *const u8;
+        assert_eq!(a, &GL_SINK as *const GlEntitySink as *const u8);
+        set_native(false);
+    }
+
+    #[test]
     fn without_an_installed_sink_the_gl_one_is_used() {
         // (the test process installs none: the parts draw through display lists)
         assert!(SINK.get().is_none());

@@ -1009,11 +1009,33 @@ impl Game {
             self.terrain_native = terrain;
             let sink = crate::vk_backend::terrain_sink().unwrap_or_else(|| Box::<crate::terrain_sink::GlTerrainSink>::default());
             self.renderer.replace_sink(sink, &self.atlas);
-            self.atlas_anim = crate::atlas::AtlasAnimator::new(&self.atlas);
+            self.put_back_shown_frames();
             self.mip_applied = crate::vk_backend::terrain_filter_key();
             remesh = true;
         }
         remesh
+    }
+
+    /// LIVE-GFX: the atlas is uploaded again from its first frames (`replace_atlas`: the GL texture and the Vulkan terrain's image, with its mip chain
+    /// as the filter wants it) and the sprites the animation is showing another frame of get that frame back; the animation goes on where it was.
+    fn refeed_atlas(&mut self) {
+        self.renderer.replace_atlas(&self.atlas);
+        self.put_back_shown_frames();
+    }
+
+    /// The atlas holds the first frames (the world renderer just uploaded it): the frames the animator shows are uploaded over them, into the GL
+    /// texture and the terrain sink, as a tick that changed them would (`tick_block_atlas`; the context's copy for the GUI never lost them).
+    fn put_back_shown_frames(&mut self) {
+        let shown = self.atlas_anim.shown();
+        if shown.is_empty() {
+            return;
+        }
+        self.renderer.atlas_texture().bind();
+        for &(i, frame) in &shown {
+            let s = &self.atlas.sprites[i];
+            crate::atlas::upload_sub(&s.frames[frame], s.width, s.height, s.x, s.y);
+        }
+        self.renderer.atlas_sprites_changed(&self.atlas, &shown);
     }
 
     /// LIVE-GFX: `mipmap_levels` / `anisotropic` changed. The Vulkan terrain makes its atlas sampler again and the atlas is uploaded again with
@@ -1027,8 +1049,7 @@ impl Game {
         let was = std::mem::replace(&mut self.mip_applied, key);
         // (only another number of levels changes the atlas image; the anisotropy is the sampler's)
         if crate::vk_backend::set_terrain_filter(mip) && was.0 != key.0 {
-            self.renderer.replace_atlas(&self.atlas);
-            self.atlas_anim = crate::atlas::AtlasAnimator::new(&self.atlas);
+            self.refeed_atlas();
         }
     }
 

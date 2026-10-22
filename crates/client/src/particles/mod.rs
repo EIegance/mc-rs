@@ -177,8 +177,9 @@ pub struct ParticleManager {
     keep_rnd: JavaRandom,
     /// VK12: where the particles are drawn (the GL tesselator path unless the renderer installs another).
     pub sink: Box<dyn ParticleSink>,
-    /// LIVE-GFX: `sink` was chosen while the native particle pass was (not) in use (`particle_path` changes between frames).
-    sink_native: bool,
+    /// LIVE-GFX: `sink` was chosen while the native particle pass / the native terrain were (not) in use (`particle_path`, `terrain_path` change
+    /// between frames).
+    sink_native: (bool, bool),
     /// VK12: the ticks so far (the key of the sink's per-tick light cache).
     light_epoch: u32,
     /// VK12: the instances of the layer being drawn (kept between frames: no allocation per frame).
@@ -220,7 +221,7 @@ impl ParticleManager {
             opts_epoch: crate::gfx_options::epoch(),
             keep_rnd: JavaRandom::new(seed ^ 0x6B65_6570),
             sink: sink::default_sink(),
-            sink_native: crate::vk_backend::particles_native(),
+            sink_native: (crate::vk_backend::particles_native(), crate::vk_backend::terrain_active()),
             light_epoch: 0,
             scratch: Vec::new(),
         }
@@ -297,7 +298,7 @@ impl ParticleManager {
     /// from a tick) are ticked in the same pass when they land in the layer that is running, as the list grows.
     pub fn tick(&mut self, world: &mut World, player: Option<PlayerView>) {
         self.light_epoch = self.light_epoch.wrapping_add(1);
-        let native = crate::vk_backend::particles_native();
+        let native = (crate::vk_backend::particles_native(), crate::vk_backend::terrain_active());
         if native != self.sink_native {
             self.sink_native = native;
             self.sink = sink::default_sink();

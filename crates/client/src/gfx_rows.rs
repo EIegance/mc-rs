@@ -371,8 +371,15 @@ mod tests {
         );
         for r in [levels, aniso] {
             assert!(!r.enabled(false, true) && r.enabled(true, true), "{}", r.key);
-            assert!(r.tooltip(true, true).contains("next start"), "{}", r.key);
+            assert!(!r.tooltip(true, true).contains("next start"), "{}: applies at once", r.key);
         }
+    }
+
+    #[test]
+    fn only_the_rows_that_need_a_new_device_wait_for_a_restart() {
+        // (LIVE-GFX: everything else applies while the game runs; `docs/decisions/pending/live-gfx.md` says why these two cannot)
+        let waiting: Vec<&str> = all_rows().filter(|r| r.restart).map(|r| r.key).collect();
+        assert_eq!(waiting, ["renderer", "vk_tier"]);
     }
 
     #[test]
