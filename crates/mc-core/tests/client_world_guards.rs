@@ -140,3 +140,64 @@ fn a_client_world_updates_no_neighbours_by_flag_one() {
     w.set_block_metadata(12, 64, 12, 4, 3);
     assert_eq!(w.get_block(12, 65, 12), 64);
 }
+
+/// The client's body: a survival player at (8.5, 64, 8.5) of the client world, as the game drives it.
+fn body(w: &mut World) -> mc_core::entity::PlayerEntity {
+    let mut p = w.new_server_player("t", (8, 64, 8), 0, 0);
+    p.base.eye_height = 1.62;
+    p.base.set_position(8.5, 64.0, 8.5);
+    p.spawn_protection_ticks = 0;
+    p
+}
+
+fn tick(w: &mut World, p: &mut mc_core::entity::PlayerEntity) {
+    w.player_travel_input(p, 0.0, 0.0, false, false, false);
+}
+
+#[test]
+fn a_client_body_takes_no_damage_by_itself() {
+    use mc_core::world::mining::PlayerDamage;
+    let mut w = client();
+    let mut p = body(&mut w);
+    // `LivingEntity.takeDamage`: `if (this.world.isMultiplayer) return false` (the cactus, the wall, the water, the fire ... of the body's tick)
+    for source in [PlayerDamage::Cactus, PlayerDamage::Fire, PlayerDamage::InWall, PlayerDamage::Drown, PlayerDamage::OutOfWorld] {
+        assert!(!w.player_take_damage(&mut p, source, 4.0));
+    }
+    assert_eq!(p.living.health, 20.0);
+    assert_eq!(p.living.invulnerable_timer, 0, "no hurt state either");
+    // a killing blow leaves the body alive and its inventory alone
+    let mut p2 = body(&mut w);
+    p2.living.health = 1.0;
+    p2.inventory.items[0] = Some(mc_core::item::ItemStack::new(4, 5, 0));
+    assert!(!w.player_take_damage(&mut p2, PlayerDamage::Cactus, 6.0));
+    assert_eq!(p2.living.health, 1.0);
+    assert!(p2.inventory.items[0].is_some(), "no `die`: the items are not dropped");
+    assert_eq!(w.entities().count(), 0);
+    // the void under the body: its tick used to hurt it by 4 every tick
+    let mut p3 = body(&mut w);
+    p3.base.set_position(8.5, -70.0, 8.5);
+    for _ in 0..5 {
+        tick(&mut w, &mut p3);
+    }
+    assert_eq!(p3.living.health, 20.0);
+    // the same body in a server's world is hurt (the guard is the world's `isMultiplayer`)
+    let mut server = client();
+    server.is_multiplayer = false;
+    let mut s = body(&mut server);
+    assert!(server.player_take_damage(&mut s, PlayerDamage::Cactus, 4.0));
+    assert_eq!(s.living.health, 16.0);
+}
+
+#[test]
+fn a_dead_client_body_drops_no_experience_orbs() {
+    // `LivingEntity.tickPostDeath`: `!this.world.isMultiplayer && (...)` - the orbs are the server's (packet 26)
+    let mut w = client();
+    let mut p = body(&mut w);
+    p.xp_level = 10;
+    p.living.health = 0.0;
+    for _ in 0..25 {
+        tick(&mut w, &mut p);
+    }
+    assert_eq!(w.entities().count(), 0, "no orb in the client's world");
+}
+
