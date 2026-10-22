@@ -160,6 +160,29 @@ impl JString {
     }
 }
 
+impl JString {
+    /// `string.getBytes()`: the characters encoded with the JVM's default charset ([`DEFAULT_CHARSET`]); a character the charset
+    /// cannot encode becomes `?` (windows-1252: the C1 controls U+0080..U+009F and everything past U+FFFF's table; UTF-8 encodes
+    /// every character a `&str` can hold).
+    pub fn to_default_charset(s: &str) -> Vec<u8> {
+        if !cfg!(windows) {
+            return s.as_bytes().to_vec();
+        }
+        let mut out = Vec::with_capacity(s.len());
+        for c in s.chars() {
+            let u = c as u32;
+            out.push(match u {
+                0..=0x7F | 0xA0..=0xFF => u as u8,
+                _ => match CP1252_HIGH.iter().position(|&h| h != 0 && h as u32 == u) {
+                    Some(p) => 0x80 + p as u8,
+                    None => b'?',
+                },
+            });
+        }
+        out
+    }
+}
+
 impl From<&str> for JString {
     fn from(s: &str) -> Self {
         Self(s.encode_utf16().collect())
@@ -191,7 +214,10 @@ mod tests {
             assert_eq!(JString::from_default_charset(&[0x43, 0xE9, 0x80, 0xA7, 0x81, 0x8D]).units(), &[0x43, 0xE9, 0x20AC, 0xA7, 0xFFFD, 0xFFFD]);
             // two bytes are two characters
             assert_eq!(JString::from_default_charset(&[0xC3, 0xA9]).units(), &[0xC3, 0xA9]);
+            // getBytes(): e acute is one byte, the euro sign 0x80, a C1 control and a character outside the table are `?`
+            assert_eq!(JString::to_default_charset("Caf\u{e9}\u{20ac}\u{85}\u{4e2d}"), vec![0x43, 0x61, 0x66, 0xE9, 0x80, b'?', b'?']);
         } else {
+            assert_eq!(JString::to_default_charset("Caf\u{e9}"), vec![0x43, 0x61, 0x66, 0xC3, 0xA9]);
             assert_eq!(DEFAULT_CHARSET, "UTF-8");
             assert_eq!(JString::from_default_charset(&[0xC3, 0xA9]).units(), &[0xE9]);
             assert_eq!(JString::from_default_charset(&[0xE9]).units(), &[0xFFFD]);
