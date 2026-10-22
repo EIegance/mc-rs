@@ -350,6 +350,39 @@ mod tests {
         assert!(heard_names(&mut w).is_empty());
     }
 
+    /// `PlayerEntity.onConsumeItem` for EAT also throws the food's bits: 5 `iconcrack_<id>` with every bite of the use, 16 with the last
+    /// one (status 9), at the mouth - the eyes (`y + 0.12` of a client's own body) and a little ahead - with a small upward velocity.
+    #[test]
+    fn a_bite_throws_iconcrack_bits_from_the_mouth() {
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(297, 2, 0), 32);
+        b.base.yaw = 0.0;
+        b.living.pitch = 0.0;
+        let bits = |w: &mut mc_core::world::World| -> Vec<mc_core::world::client_ticks::ClientParticle> { std::mem::take(&mut w.client_particles).into_iter().filter(|p| p.name == "iconcrack_297").collect() };
+        let mut per_tick = Vec::new();
+        for _ in 0..40 {
+            walk.tick(&mut w, &mut b, &Default::default());
+            per_tick.push(bits(&mut w));
+        }
+        let counts: Vec<usize> = per_tick.iter().map(Vec::len).collect();
+        assert_eq!(counts.iter().sum::<usize>(), 8 * 5, "eight bites of five: {counts:?}");
+        assert!(counts.iter().enumerate().all(|(t, n)| *n == if [8, 12, 16, 20, 24, 28, 32, 36].contains(&t) { 5 } else { 0 }), "on the bites' ticks only: {counts:?}");
+        for p in per_tick.iter().flatten() {
+            // facing +z (yaw 0, pitch 0): `(random - 0.5) * 0.3` sideways, 0.6 ahead, `-random * 0.6 - 0.3` under the eyes (y + 0.12)
+            assert!((p.pos.0 - b.base.x).abs() <= 0.15 + 1e-9 && (p.pos.2 - b.base.z - 0.6).abs() < 0.2, "{:?}", p.pos);
+            assert!(p.pos.1 >= b.base.y + 0.12 - 0.9 - 1e-9 && p.pos.1 <= b.base.y + 0.12 - 0.3 + 1e-9, "{:?}", p.pos);
+            // (a velocity of `(random - 0.5) * 0.1`, `Math.random() * 0.1 + 0.1 + 0.05`)
+            assert!(p.vel.0.abs() <= 0.05 + 1e-9 && p.vel.1 >= 0.15 - 1e-9 && p.vel.1 <= 0.25 + 1e-9 && p.vel.2.abs() < 1e-9, "{:?}", p.vel);
+        }
+        w.player_client_finish_using(&mut b, 0);
+        assert_eq!(bits(&mut w).len(), 16, "the status' last bites");
+        // a drink has no bits
+        let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(335, 1, 0), 24);
+        for _ in 0..5 {
+            walk.tick(&mut w, &mut b, &Default::default());
+        }
+        assert!(w.client_particles.iter().all(|p| !p.name.starts_with("iconcrack")));
+    }
+
     #[test]
     fn a_drink_makes_its_sound_on_every_bite_tick_and_the_hurt_sound_is_damage_hit() {
         let (mut w, mut b, mut walk) = use_body(mc_core::item::ItemStack::new(335, 1, 0), 24);

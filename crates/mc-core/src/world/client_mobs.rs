@@ -128,6 +128,16 @@ impl World {
         ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
     }
 
+    /// `PlayerEntity.tick` of another player's body whose flag 4 (`isUsingItem`) is set, in the last 25 ticks of the use, every fourth:
+    /// `onConsumeItem(stack, 5)` - food gives 5 `iconcrack_<id>` bits at the mouth (`RemoteClientPlayerEntity.getEyeHeight()` is 1.82); the
+    /// sound is the server's (`Entity.playSound` of a client's world is silent). The entity's own `Random` and `Math.random()` are drawn
+    /// as the original does, the sound's arguments included. A drink or a sword has no bits.
+    pub fn client_remote_player_consume(&mut self, p: &mut crate::entity::PlayerEntity, item: i32, out: &mut Vec<ClientParticle>) {
+        if super::mining::food(item).is_some() {
+            self.player_consume_draws(p, 5, item, 1.82f32, out);
+        }
+    }
+
     /// `BatEntity.tick` on a client: the physics of any mob (the bat steers by the server's velocity packets), then a roosting bat is
     /// held under its ceiling and a flying one slows its fall.
     pub fn client_bat_tick(&mut self, b: &mut BatEntity, lerped: bool) -> ClientOut {

@@ -108,6 +108,8 @@ pub struct RemoteEntity {
     creeper_state: i32,
     /// `RemoteClientPlayerEntity.usingItem`: the item in use has been taken from the synced flag.
     using_item: bool,
+    /// `PlayerEntity.itemUseTimer` of that item: counts down while it is in use, below 0 too (the body's `item_use_timer` stops at 0).
+    use_count: i32,
     /// Where the entity stands in `World.entities` (`ClientWorld.forceEntity` appends it when its spawn packet comes): the order
     /// `WorldRenderer.renderEntities` draws in. A respawned id (the old one removed) goes to the end.
     pub seq: u64,
@@ -254,6 +256,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
             put("profession", int(d, 16).unwrap_or(0).to_string());
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
+        // PlayerEntity: synced byte 16, bit 1 hides the cape (`hidesCape`)
+        "player" => put("pflags", byte(d, 16).unwrap_or(0).to_string()),
         "horse" => {
             put("age", age.to_string());
             put("flags", int(d, 16).unwrap_or(0).to_string());
@@ -590,7 +594,21 @@ impl Entities {
                     (n.last_x, n.last_y, n.last_z, n.last_yaw, n.last_pitch) = (o.last_x, o.last_y, o.last_z, o.last_yaw, o.last_pitch);
                     (n.fuse_ticks, n.custom_display, n.display_data, n.display_offset) = (o.fuse_ticks, o.custom_display, o.display_data, o.display_offset);
                 }
-                (Entity::Player(n), Entity::Player(o)) => n.item_use_timer = o.item_use_timer,
+                (Entity::Player(n), Entity::Player(o)) => {
+                    n.item_use_timer = o.item_use_timer;
+                    // `fishingBobber`: the line of an angler, which the bobber's spawn packet set
+                    n.fish_hook = o.fish_hook;
+                    // `trySleep`'s state only animation 3 changes: the bed, the 0.2 box and the eyes 0.2 up
+                    n.sleeping_time = o.sleeping_time;
+                    if o.living.sleeping {
+                        n.living.sleeping = true;
+                        n.sleeping_pos = o.sleeping_pos;
+                        n.base.set_size(o.base.width, o.base.height);
+                        n.base.eye_height = o.base.eye_height;
+                        let (x, y, z) = (o.base.x, o.base.y, o.base.z);
+                        n.base.set_position(x, y, z);
+                    }
+                }
                 _ => {}
             }
             // (the animation state of a mob that only the client's tick knows, and its leash, which a packet of its own sets)
@@ -673,6 +691,7 @@ impl Entities {
                 swing_ticks: 0,
                 creeper_state: -1,
                 using_item: false,
+                use_count: 0,
                 seq,
             },
         );
@@ -768,10 +787,13 @@ impl Entities {
                 // the custom display block: 22 the flag, 20 `block & 65535 | metadata << 16`, 21 the offset (`MinecartRenderer` reads them)
                 m.custom_display = byte(&r.data, 22).map_or(m.custom_display, |f| f == 1);
                 (m.display_data, m.display_offset) = (int(&r.data, 20).unwrap_or(m.display_data), int(&r.data, 21).unwrap_or(m.display_offset));
+                // `Entity.isOnFire` on a client reads flag 0 (a cart in lava burns)
+                m.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             (Entity::Boat(b), _) => {
                 (b.damaged_timer, b.swing_direction, b.damage) = (int(&r.data, 17).unwrap_or(b.damaged_timer), int(&r.data, 18).unwrap_or(b.swing_direction), float(&r.data, 19).unwrap_or(b.damage));
+                b.base.fire_flag = byte(&r.data, 0).unwrap_or(0) & 1 != 0;
                 true
             }
             _ => false,
@@ -1649,17 +1671,25 @@ impl Entities {
                 m.living.creeper_fuse = (fuse > 0).then_some(fuse);
             }
             if let Entity::Player(p) = &mut *e {
-                // PlayerEntity.tick: the use timer of an item in use counts down (`itemInUseCount`)
-                if p.item_use_timer > 0 {
-                    p.item_use_timer -= 1;
+                // PlayerEntity.tick: the item in use - food shows its bits in the last 25 ticks, every fourth - and the use timer counts down
+                if r.using_item {
+                    if r.use_count <= 25 && r.use_count % 4 == 0 {
+                        if let Some(held) = r.equipment[0].as_ref() {
+                            world.client_remote_player_consume(p, held.id, particles);
+                        }
+                    }
+                    r.use_count -= 1;
+                    p.item_use_timer = r.use_count.max(0);
                 }
                 // RemoteClientPlayerEntity.tick: the synced flag 4 (`isUsingItem`) starts and ends the use of the item in hand
                 let flag = r.data.get(&0).is_some_and(|v| matches!(v, SyncedValue::Byte(b) if *b as i32 & 16 != 0));
                 if !r.using_item && flag && r.equipment[0].is_some() {
-                    p.item_use_timer = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    r.use_count = use_duration(r.equipment[0].as_ref().map_or(0, |h| h.id));
+                    p.item_use_timer = r.use_count;
                     r.using_item = true;
                 } else if r.using_item && !flag {
                     p.item_use_timer = 0;
+                    r.use_count = 0;
                     r.using_item = false;
                 }
             }
