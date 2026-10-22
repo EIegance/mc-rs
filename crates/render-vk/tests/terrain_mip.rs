@@ -401,9 +401,12 @@ fn anisotropic_filtering_reads_a_finer_level_along_a_floor_than_the_plain_chain(
     assert!(fine(&aniso) > fine(&plain), "finer levels (red, green, yellow) in {} pixels with anisotropy, {} without", fine(&aniso), fine(&plain));
 }
 
+/// The two frames after a switch (every pixel) and the sampler's anisotropy.
+type Switched = (Vec<[u8; 4]>, Vec<[u8; 4]>, f32);
+
 /// LIVE-GFX: the floor scene of `floor_pixels`, started with the filter `first`, then switched to `then` while the terrain runs (`Terrain::set_filter`,
 /// and the atlas fed again when the number of levels changed, as the client does). The picture of the frame after the switch, and of the one after that.
-fn floor_pixels_switched(first: TerrainFilter, then: TerrainFilter) -> Option<(Vec<[u8; 4]>, Vec<[u8; 4]>, f32)> {
+fn floor_pixels_switched(first: TerrainFilter, then: TerrainFilter) -> Option<Switched> {
     let mut r = renderer()?;
     let t = Arc::new(Terrain::with_filter(r.device().clone(), first).expect("terrain"));
     r.set_world_pass(t.clone());
