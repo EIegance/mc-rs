@@ -1323,6 +1323,38 @@ def world_spawners():
 WORLDS["spawners"] = (world_spawners, (16, 4, 4))
 
 
+def world_mp_containers():
+    """Container audit (tools/scripts/check_containers.py): `mp_net_ents` (a villager with two known offers) plus a double chest, an ender chest,
+    a beacon on a one-layer iron pyramid, a dropper, a chested tame donkey (instead of the plain horse), a chest minecart and a hopper minecart,
+    all within reach of the standing spot (272.5, 262.5)."""
+    w = world_mp()
+    cx, cz = 272, 262
+    mob = dict(Health=sh(20), HealF=f(20.0), AbsorptionAmount=f(0.0), DeathTime=sh(0), HurtTime=sh(0), AttackTime=sh(0), CanPickUpLoot=b_(0),
+               PersistenceRequired=b_(1), CustomNameVisible=b_(0), Leashed=b_(0), Age=i(0), InLove=i(0), ForcedAge=i(0))
+
+    def stack(item, n):
+        return comp(id=sh(item), Count=b_(n), Damage=sh(0))
+
+    chest(w, cx + 3, 4, cz + 1, 54, 5)
+    chest(w, cx + 3, 4, cz + 2, 54, 5)
+    w.set(cx - 3, 4, cz - 1, 130, 5)
+    w.tile(cx - 3, 4, cz - 1, "EnderChest")
+    w.fill(cx - 4, 3, cz + 1, cx - 2, 3, cz + 3, 42)
+    w.set(cx - 3, 4, cz + 2, 138)
+    w.tile(cx - 3, 4, cz + 2, "Beacon", Levels=i(0), Primary=i(0), Secondary=i(0))
+    w.set(cx + 1, 4, cz + 3, 158, 3)
+    w.tile(cx + 1, 4, cz + 3, "Dropper", Items=lst(COMPOUND, []))
+    w.entity("EntityHorse", 276.5, 4.0, 252.5, EatingHaystack=b_(0), Bred=b_(0), ChestedHorse=b_(1), HasReproduced=b_(0), Type=i(1), Variant=i(0),
+             Temper=i(0), Tame=b_(1), OwnerName=s("McConts"), SaddleItem=stack(329, 1), Items=lst(COMPOUND, []), **mob)
+    offers = comp(Recipes=lst(COMPOUND, [comp(buy=stack(4, 8), sell=stack(388, 1), uses=i(0), maxUses=i(7)),
+                                         comp(buy=stack(280, 2), buyB=stack(263, 1), sell=stack(264, 1), uses=i(0), maxUses=i(7))]))
+    w.entity("Villager", 270.5, 4.0, 256.5, Profession=i(0), Riches=i(0), Offers=offers, **mob)
+    return w
+
+
+WORLDS["mp_containers"] = (world_mp_containers, (264, 4, 250))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]
