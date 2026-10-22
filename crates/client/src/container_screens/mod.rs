@@ -361,6 +361,7 @@ impl Container for ContainerScreen {
 impl Screen for ContainerScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.st.init(width, height);
+        self.player.borrow_mut().menu_screen = true;
         if self.kind == Kind::Anvil {
             // (the field is made again, and the menu's `addListener` reports the first slot)
             self.anvil = Some(anvil::State::new(ctx, &self.st, &self.player));
