@@ -36,6 +36,9 @@ impl OptionsScreen {
     const OPTIONS: [Opt; 7] =
         [Opt::Music, Opt::Sound, Opt::InvertMouse, Opt::Sensitivity, Opt::Fov, Opt::Difficulty, Opt::Touchscreen];
 
+    /// The id of the "Music & Sounds..." button (EXT-SND; clear of the ids of the options, `Opt::by_id`).
+    const MUSIC_AND_SOUNDS: i32 = 106;
+
     pub fn new() -> Self {
         Self { base: Base::default(), title: "Options".into() }
     }
@@ -61,6 +64,8 @@ impl Screen for OptionsScreen {
         let t = |k: &str| ctx.lang.translate(k);
         let h6 = height / 6;
         let w2 = width / 2;
+        // EXT-SND: the empty place after Touchscreen
+        self.base.buttons.push(Button::option(Self::MUSIC_AND_SOUNDS, w2 + 5, h6 - 12 + 24 * 3, "Music & Sounds..."));
         self.base.buttons.push(Button::sized(101, w2 - 152, h6 + 96 - 6, 150, 20, &t("options.video")));
         self.base.buttons.push(Button::sized(100, w2 + 2, h6 + 96 - 6, 150, 20, &t("options.controls")));
         self.base.buttons.push(Button::sized(102, w2 - 152, h6 + 120 - 6, 150, 20, &t("options.language")));
@@ -86,6 +91,7 @@ impl Screen for OptionsScreen {
                 103 => Some(Box::new(ChatOptionsScreen::new())),
                 104 => Some(Box::new(SnooperScreen::new())),
                 105 => Some(Box::new(crate::resource_pack_screen::ResourcePacksScreen::new())),
+                Self::MUSIC_AND_SOUNDS => Some(Box::new(crate::gfx_screens::RustGraphicsScreen::new(crate::gfx_screens::Page::Sounds))),
                 200 => {
                     ctx.options.save();
                     return Action::Back;

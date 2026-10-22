@@ -118,6 +118,7 @@ mod sign_screen;
 mod command_block_screen;
 mod sleep_screen;
 mod sound;
+mod sound_category;
 mod sound_mixer;
 mod sky;
 mod sky_render;

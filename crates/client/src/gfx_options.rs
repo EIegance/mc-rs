@@ -39,6 +39,9 @@
 //!   custom fog curve (Vulkan only); vanilla's fog by default.
 //! - `weather_opacity=0..100` (EXT-RAIN, default 100 = vanilla): the alpha of the falling rain and snow (`weather.rs`, both renderers); the
 //!   splashes are not changed. Applies at once when set in game.
+//! - `sound_master`, `sound_music`, `sound_jukebox`, `sound_weather`, `sound_blocks`, `sound_hostile`, `sound_friendly`, `sound_players`,
+//!   `sound_ambient` = `0..100` (EXT-SND, default 100 = vanilla): the volume levels of the sound categories (`sound_category.rs`), on top of
+//!   the Music and Sound sliders of options.txt. Apply at once when set in game.
 //! - `zoom_key=on|off` (EXT-ZOOM, default on): holding the zoom key (`key.zoom` of the controls, C) divides the FOV by 4 and the mouse by 4
 //!   (`zoom.rs`); off: the key does nothing.
 //!
@@ -119,6 +122,8 @@ pub struct GfxOptions {
     pub limiter_point: LimiterPoint,
     /// `weather_opacity` (EXT-RAIN, not vanilla): the rain and snow's alpha in per cent (100 = vanilla).
     pub weather_opacity: u8,
+    /// The `sound_<category>` levels in per cent (EXT-SND, not vanilla; 100 = vanilla), in the order of `sound_category::ALL`.
+    pub sound_levels: crate::sound_category::Levels,
     /// `zoom_key` (EXT-ZOOM, not vanilla): holding the zoom key zooms (on by default).
     pub zoom_key: bool,
     /// The particle options (VK-P): `particle_amount_<group>`, `potion_particles`, `far_block_particles`.
@@ -154,6 +159,7 @@ impl Default for GfxOptions {
             client_relight: false,
             slab_shading_fix: false,
             weather_opacity: 100,
+            sound_levels: crate::sound_category::VANILLA,
             zoom_key: true,
             fps_limit: None,
             frame_limiter: LimiterKind::Smooth,
@@ -211,7 +217,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -275,6 +281,14 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
         match parse_percent(&v) {
             Some(p) => o.weather_opacity = p,
             None => warnings.push(format!("weather_opacity '{v}' is not 0 to 100, using 100")),
+        }
+    }
+    for (key, slot) in crate::sound_category::KEYS.iter().zip(o.sound_levels.iter_mut()) {
+        if let Some(v) = value(key) {
+            match parse_percent(&v) {
+                Some(p) => *slot = p,
+                None => warnings.push(format!("{key} '{v}' is not 0 to 100, using 100")),
+            }
         }
     }
     if let Some(v) = value("zoom_key") {
@@ -742,6 +756,11 @@ pub fn fog() -> Arc<crate::fog_options::FogOptions> {
     Arc::clone(&g.fog)
 }
 
+/// The sound category levels now, in per cent, in the order of `sound_category::ALL` (what the in-game screen sets; EXT-SND).
+pub fn sound_levels() -> crate::sound_category::Levels {
+    current().sound_levels
+}
+
 /// `weather_opacity` now: the rain and snow's alpha in per cent (what the in-game screens set).
 pub fn weather_opacity() -> u8 {
     current().weather_opacity
@@ -904,7 +923,9 @@ pub fn file_order() -> Vec<String> {
             .map(|k| k.to_string())
             .collect();
     v.extend(PARTICLE_GROUPS.iter().map(|g| format!("particle_amount_{g}")));
-    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key", "fog_scale"].iter().map(|k| k.to_string()));
+    v.extend(["potion_particles", "far_block_particles", "weather_opacity", "zoom_key"].iter().map(|k| k.to_string()));
+    v.extend(crate::sound_category::KEYS.iter().map(|k| k.to_string()));
+    v.push("fog_scale".to_string());
     v.extend(DETAIL_BOOL_KEYS.iter().map(|(k, _)| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
@@ -990,6 +1011,9 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("far_block_particles".into(), onoff(o.particles.far_block_particles)));
     v.push(("weather_opacity".into(), o.weather_opacity.to_string()));
     v.push(("zoom_key".into(), onoff(o.zoom_key)));
+    for (key, pct) in crate::sound_category::KEYS.iter().zip(o.sound_levels) {
+        v.push((key.to_string(), pct.to_string()));
+    }
     v.push(("fog_scale".into(), fog_scale_text(o.details.fog_scale)));
     for ((k, _), on) in DETAIL_BOOL_KEYS.iter().zip(o.details.flags) {
         v.push((k.to_string(), onoff(on)));
