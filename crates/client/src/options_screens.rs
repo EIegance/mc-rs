@@ -66,16 +66,23 @@ impl Screen for OptionsScreen {
         let t = |k: &str| ctx.lang.translate(k);
         let h6 = height / 6;
         let w2 = width / 2;
+        let vanilla = crate::options::vanilla_menus();
         // EXT-SND: the empty place after Touchscreen
-        self.base.buttons.push(Button::option(Self::MUSIC_AND_SOUNDS, w2 + 5, h6 - 12 + 24 * 3, "Music & Sounds..."));
+        if !vanilla {
+            self.base.buttons.push(Button::option(Self::MUSIC_AND_SOUNDS, w2 + 5, h6 - 12 + 24 * 3, "Music & Sounds..."));
+        }
         self.base.buttons.push(Button::sized(101, w2 - 152, h6 + 96 - 6, 150, 20, &t("options.video")));
         self.base.buttons.push(Button::sized(100, w2 + 2, h6 + 96 - 6, 150, 20, &t("options.controls")));
         self.base.buttons.push(Button::sized(102, w2 - 152, h6 + 120 - 6, 150, 20, &t("options.language")));
         self.base.buttons.push(Button::sized(103, w2 + 2, h6 + 120 - 6, 150, 20, &t("options.multiplayer.title")));
         self.base.buttons.push(Button::sized(105, w2 - 152, h6 + 144 - 6, 150, 20, &t("options.resourcepack")));
         self.base.buttons.push(Button::sized(104, w2 + 2, h6 + 144 - 6, 150, 20, &t("options.snooper.view")));
-        self.base.buttons.push(Button::sized(Self::EXTENSIONS, w2 - 152, h6 + 168, 150, 20, "Extensions..."));
-        self.base.buttons.push(Button::sized(200, w2 + 2, h6 + 168, 150, 20, &t("gui.done")));
+        if vanilla {
+            self.base.buttons.push(Button::new(200, w2 - 100, h6 + 168, &t("gui.done")));
+        } else {
+            self.base.buttons.push(Button::sized(Self::EXTENSIONS, w2 - 152, h6 + 168, 150, 20, "Extensions..."));
+            self.base.buttons.push(Button::sized(200, w2 + 2, h6 + 168, 150, 20, &t("gui.done")));
+        }
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
@@ -151,6 +158,24 @@ impl VideoOptionsScreen {
         Slot::Rust,
     ];
 
+    /// Vanilla's `VIDEO_OPTIONS` (the parity mode, `options::vanilla_menus`).
+    const VANILLA_SLOTS: [Slot; 14] = [
+        Slot::Opt(Opt::Graphics),
+        Slot::Opt(Opt::RenderDistance),
+        Slot::Opt(Opt::AmbientOcclusion),
+        Slot::Opt(Opt::FramerateLimit),
+        Slot::Opt(Opt::Anaglyph),
+        Slot::Opt(Opt::ViewBobbing),
+        Slot::Opt(Opt::GuiScale),
+        Slot::Opt(Opt::AdvancedOpengl),
+        Slot::Opt(Opt::Gamma),
+        Slot::Opt(Opt::RenderClouds),
+        Slot::Opt(Opt::Particles),
+        Slot::Opt(Opt::UseServerTextures),
+        Slot::Opt(Opt::UseFullscreen),
+        Slot::Opt(Opt::EnableVsync),
+    ];
+
     pub fn new() -> Self {
         Self { base: Base::default(), title: "Video Settings".into() }
     }
@@ -210,7 +235,8 @@ impl Screen for VideoOptionsScreen {
         self.base.buttons.push(Button::new(200, width / 2 - 100, height / 6 + 168, &ctx.lang.translate("gui.done")));
         // is64BitJava: the port is a 64-bit program, so the far-render-distance warning never shows
         let cur = crate::gfx_options::current();
-        for (i, slot) in Self::SLOTS.iter().enumerate() {
+        let slots = if crate::options::vanilla_menus() { &Self::VANILLA_SLOTS } else { &Self::SLOTS };
+        for (i, slot) in slots.iter().enumerate() {
             let i = i as i32;
             let (x, y) = (width / 2 - 155 + i % 2 * 160, height / 7 + 24 * (i >> 1));
             match *slot {
@@ -228,8 +254,7 @@ impl Screen for VideoOptionsScreen {
         render_background(ctx, self.base.width, self.base.height);
         gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
         // the frame rate slider follows the pointer while dragged (before it draws, so its text is the new value's)
-        let b = self.base.button(Self::FPS_SLIDER);
-        if b.dragging {
+        if let Some(b) = self.base.buttons.iter_mut().find(|b| b.id == Self::FPS_SLIDER).filter(|b| b.dragging) {
             b.slider = Some(((mouse_x - (b.x + 4)) as f32 / (b.width - 8) as f32).clamp(0.0, 1.0));
             self.fps_moved();
         }
@@ -368,6 +393,24 @@ impl ControlsScreen {
         Self { base: Base::default(), title: "Controls".into(), selected: -1 }
     }
 
+    /// The key bindings listed: all, or vanilla's fourteen in the parity mode (`options::vanilla_menus`; the zoom key is the fifteenth).
+    fn rows(ctx: &Ctx) -> usize {
+        if crate::options::vanilla_menus() { ctx.options.keys.len().min(14) } else { ctx.options.keys.len() }
+    }
+
+    /// The rows' vertical pitch: vanilla's 24 for its fourteen keys; 22 with the zoom key's eighth row, so Done still fits on a 240 high screen.
+    fn pitch(ctx: &Ctx) -> i32 {
+        if Self::rows(ctx) > 14 { 22 } else { 24 }
+    }
+
+    /// The label of key `i`: its name translated ("Zoom" for the Rust client's own key, which no language file knows).
+    fn label(ctx: &Ctx, i: usize) -> String {
+        match ctx.options.keys[i].name {
+            "key.zoom" => "Zoom".to_string(),
+            name => ctx.lang.translate(name),
+        }
+    }
+
     fn bound_name(ctx: &Ctx, i: usize) -> String {
         GameOptions::key_name(ctx.options.keys[i].code, &ctx.lang)
     }
@@ -385,13 +428,14 @@ impl Screen for ControlsScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
         let x = width / 2 - 155;
-        for i in 0..ctx.options.keys.len() {
+        let pitch = Self::pitch(ctx);
+        for i in 0..Self::rows(ctx) {
             let n = i as i32;
             let name = Self::bound_name(ctx, i);
-            self.base.buttons.push(Button::sized(n, x + n % 2 * 160, height / 6 + 24 * (n >> 1), 70, 20, &name));
+            self.base.buttons.push(Button::sized(n, x + n % 2 * 160, height / 6 + pitch * (n >> 1), 70, 20, &name));
         }
         // (the rows of the keys, two a row: Done is the row after the last one, 168 with vanilla's fourteen)
-        let done = height / 6 + 24 * ((ctx.options.keys.len() as i32 + 1) / 2);
+        let done = height / 6 + pitch * ((Self::rows(ctx) as i32 + 1) / 2);
         self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
         self.title = ctx.lang.translate("controls.title");
     }
@@ -400,7 +444,7 @@ impl Screen for ControlsScreen {
         render_background(ctx, self.base.width, self.base.height);
         gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
         let x = self.base.width / 2 - 155;
-        let n = ctx.options.keys.len();
+        let n = Self::rows(ctx);
         for i in 0..n {
             let code = ctx.options.keys[i].code;
             let clash = (0..n).any(|j| j != i && ctx.options.keys[j].code == code);
@@ -412,8 +456,8 @@ impl Screen for ControlsScreen {
                 Self::bound_name(ctx, i)
             };
             let k = i as i32;
-            let label = ctx.lang.translate(ctx.options.keys[i].name);
-            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, self.base.height / 6 + 24 * (k >> 1) + 7, -1);
+            let label = Self::label(ctx, i);
+            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, self.base.height / 6 + Self::pitch(ctx) * (k >> 1) + 7, -1);
         }
         self.base.render_buttons(ctx, mouse_x, mouse_y);
     }
@@ -424,7 +468,7 @@ impl Screen for ControlsScreen {
             return Action::None;
         }
         for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
-            for i in 0..ctx.options.keys.len() {
+            for i in 0..Self::rows(ctx) {
                 self.base.buttons[i].message = Self::bound_name(ctx, i);
             }
             if id == 200 {

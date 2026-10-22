@@ -1204,6 +1204,20 @@ impl App {
                     };
                     self.handle(Action::Open(screen), event_loop);
                 }
+                // a scene's `optgui=<page>:<mouseX>:<mouseY>`: Options / Controls / Video Settings / an Extensions screen over the world, the mouse pinned
+                if let Some((page, mx, my)) = self.scene.as_ref().and_then(|s| s.extra.optgui.as_deref().cloned()) {
+                    self.pinned_mouse = Some((mx, my));
+                    let screen: Box<dyn screen::Screen> = match page.as_str() {
+                        "options" => Box::new(options_screens::OptionsScreen::new()),
+                        "controls" => Box::new(options_screens::ControlsScreen::new()),
+                        "video" => Box::new(options_screens::VideoOptionsScreen::new()),
+                        p => match p.strip_prefix("ext").map(|n| ext_screens::Page::parse(n.trim_start_matches(':'))) {
+                            Some(Some(page)) => Box::new(ext_screens::ExtScreen::new(page)),
+                            _ => fatal(&format!("optgui={p}: unknown screen")),
+                        },
+                    };
+                    self.handle(Action::Open(screen), event_loop);
+                }
                 // a scene's `flatgui=`: the superflat Customize screen over the world (and the Presets screen on top of it), the mouse pinned
                 if let Some(f) = self.scene.as_ref().and_then(|s| s.extra.flatgui.clone()) {
                     self.pinned_mouse = Some(f.mouse);
@@ -2246,7 +2260,7 @@ impl App {
         if let Some(g) = self.game.as_mut() {
             g.audio_frame(partial);
             // (EXT-ZOOM: the zoom key zooms the world only while no screen is open)
-            g.set_zoom(self.stack.is_empty() && crate::zoom::held(ctx));
+            g.set_zoom(self.stack.is_empty() && (crate::zoom::held(ctx) || self.scene.as_ref().is_some_and(|s| s.extra.zoom_held)));
             frame_log::span("world", || g.render_world(ctx, partial));
         }
         unsafe {
@@ -2635,6 +2649,10 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
     if let Some(n) = keys.get("endseed").and_then(|v| v.parse::<i64>().ok()) {
         entity_render::pin_enderman_random(n);
     }
+    // `vanilla_menus=1`: Options, Video Settings and Controls without the Rust client's entries (the parity mode of the visual oracle)
+    if keys.get("vanilla_menus").is_some_and(|v| v != "0") {
+        options::set_vanilla_menus(true);
+    }
     let chunks_file = game_dir.join("chunks.txt");
     let chunks_text = std::fs::read_to_string(&chunks_file).unwrap_or_else(|e| fatal(&format!("{}: {e}", chunks_file.display())));
     let chunks = chunks_text
@@ -2754,6 +2772,14 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
                 scroll: keys.get("flatscroll").map_or(0.0, |s| s.trim().parse().unwrap_or_else(|_| fatal("flatscroll=<amount>"))),
             })
         }),
+        optgui: keys.get("optgui").and_then(|v| {
+            // (the page may hold a colon itself: `ext:gameplay:300:120`)
+            let mut it = v.rsplitn(3, ':');
+            let my = it.next()?.trim().parse().ok()?;
+            let mx = it.next()?.trim().parse().ok()?;
+            Some(Box::new((it.next()?.trim().to_string(), mx, my)))
+        }),
+        zoom_held: keys.get("zoomheld").is_some_and(|v| v != "0"),
         rustgfx: keys.get("rustgfx").and_then(|v| {
             let mut it = v.split(':');
             let page = it.next()?.trim().to_string();

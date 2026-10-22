@@ -19,6 +19,9 @@ for both clients (opt.skin=alpha.zip selects one at the start); respacks=<mouseX
 world, the mouse pinned; respackselect=<N> (Rust only) clicks entry N of that screen in the running game (0 = Default) instead of
 starting with the pack selected; golden=<scene> compares with another scene's capture (the scene is not captured itself);
 rustonly=1 (with golden=<scene> for the saved world): a Rust-only scene, left out of the default scene list and never compared.
+Menus (EXT-UI parity): optgui=options|controls|video:<mouseX>:<mouseY> opens vanilla's screen over the world (both clients; the Rust client also
+takes ext[:<page>]), vanilla_menus=1 makes the Rust client draw Options / Video / Controls without its own entries (the oracle scenes menu_*
+use it); env.<NAME>=<value> sets an environment variable for the Rust client only; zoomheld=1 (Rust only) counts the zoom key as held.
 Also: partial (the pinned partial tick, default 0), lastx lasty lastz lastyaw lastpitch (the camera at the last tick; the
 frame is drawn between it and x y z yaw pitch at `partial`, default = the camera: no interpolation), width / height (the window),nametags=1 (the GUI counts as displayed, so name tags are drawn; no HUD,
 no hand), world=<name> (a synthetic world of tools/screens/build_world.py), and entities (D170):
@@ -203,6 +206,8 @@ def render_rust(name, exe):
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path),
            "--screenshot", str(out), "--width", keys.get("width", "854"), "--height", keys.get("height", "480")]
     env = {**os.environ, "MC_NO_FOCUS": "1"}
+    # `env.<NAME>=<value>` lines: environment variables of the Rust client only (e.g. env.MC_GFX_WEATHER_OPACITY=50; the original ignores them)
+    env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})
     if "# offscreen" in (gold / "chunks.txt").read_text(encoding="utf-8"):
         env["MC_SCENE_FBO"] = "1"  # the original drew this scene into a framebuffer object (its window could not be that size)
     r = bgproc.run_background(cmd, cwd=game, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")

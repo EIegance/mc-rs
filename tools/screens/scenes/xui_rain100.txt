@@ -1,0 +1,12 @@
+# EXT-RAIN: the weather opacity set to 100 explicitly is vanilla's rain, pixel for pixel (compared with the capture of `rain`).
+golden=rain
+env.MC_GFX_WEATHER_OPACITY=100
+seed=13
+x=156.5
+y=71.0
+z=300.5
+yaw=180
+pitch=8
+time=6000
+weather=rain
+wait=200
