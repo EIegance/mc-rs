@@ -44,6 +44,8 @@ mod export_tests;
 #[cfg(test)]
 mod sound_tests;
 #[cfg(test)]
+mod source_tests;
+#[cfg(test)]
 mod void_tests;
 
 use crate::atlas::Atlas;
@@ -653,24 +655,15 @@ pub fn collect_layer(
     culled
 }
 
-/// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`Item.getSprite(meta)`): the names of the
-/// items this port makes particles for. None: not a known item (the particle is not made).
+/// The items' sprite names for the particles of `iconcrack_<id>[_<meta>]` (`ItemParticle`: `Item.getSprite(meta)`, and the particle is
+/// drawn from the items atlas): the potion's by its splash bit (`PotionItem.getSprite`), every other item's by the GUI table (what a
+/// bitten apple, a worn-out tool or a thrown egg shows). None: not an item of the items atlas (the particle is not made).
 pub fn item_sprite(id: i32, meta: i32) -> Option<&'static str> {
-    Some(match id {
-        373 => {
-            if meta & 16384 != 0 {
-                "potion_bottle_splash"
-            } else {
-                "potion_bottle_drinkable"
-            }
-        }
-        332 => "snowball",
-        344 => "egg",
-        368 => "ender_pearl",
-        381 => "ender_eye",
-        341 => "slimeball",
-        _ => return None,
-    })
+    if id == 373 {
+        return Some(if meta & 16384 != 0 { "potion_bottle_splash" } else { "potion_bottle_drinkable" });
+    }
+    let stack = mc_core::item::ItemStack::new(id, 1, meta);
+    crate::item_render::gui(&stack).filter(|g| g.atlas == 1).and_then(|g| g.sprite[0])
 }
 
 impl ParticleManager {
