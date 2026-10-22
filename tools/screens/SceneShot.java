@@ -328,6 +328,7 @@ public final class SceneShot extends Minecraft {
         try {
             pin();
             simStep();
+            HudState.apply(this, scene);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -515,15 +516,17 @@ public final class SceneShot extends Minecraft {
         // hotbar=<id>:<count>:<damage>:<pop>,... (D209): the real HUD is drawn (creative: the hotbar and the crosshair) with those stacks in
         // the hotbar slots, each with that `popAnimationTime`; no hand, no chat lines, no item name
         boolean hud = scene.getProperty("hotbar") != null;
-        this.options.hideGui = !(nameTags || hand || debug || outline || hud);
-        if (hud) {
+        // hudstate=... (GUI-AUDIT, HudState.java): the real HUD of a survival player (status bars, experience, item name, overlay message)
+        boolean hudState = scene.getProperty("hudstate") != null;
+        this.options.hideGui = !(nameTags || hand || debug || outline || hud || hudState);
+        if (hud || hudState) {
             if (!(this.gameRenderer.itemInHandRenderer instanceof NoHand)) {
                 this.gameRenderer.itemInHandRenderer = new NoHand(this);
             }
             this.gui.getChat().clear();
             Names.field(net.minecraft.client.gui.GameGui.class, "itemSelectedTimer").setInt(this.gui, 0);
-            String[] stacks = scene.getProperty("hotbar").split(",");
-            for (int i = 0; i < 9; i++) {
+            String[] stacks = hud ? scene.getProperty("hotbar").split(",") : new String[0];
+            for (int i = 0; i < (hud ? 9 : 0); i++) {
                 String[] f = i < stacks.length ? stacks[i].trim().split(":") : new String[] {"0"};
                 int id = Integer.parseInt(f[0]);
                 if (id == 0) {
@@ -534,7 +537,9 @@ public final class SceneShot extends Minecraft {
                     this.player.inventory.items[i] = st;
                 }
             }
-            this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+            if (hud) {
+                this.player.inventory.selectedSlot = Integer.parseInt(scene.getProperty("hotbarsel", "0"));
+            }
         }
         // invitems=<slot>:<id>:<count>:<damage>,... (D22x): stacks in the player's inventory slots (0-8 the hotbar, 9-35 the main part),
         // for the inventory screens

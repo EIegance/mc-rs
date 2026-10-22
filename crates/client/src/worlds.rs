@@ -215,6 +215,8 @@ pub struct SceneExtra {
     pub toast: Option<(usize, i64, bool)>,
     /// `vignette=<any>` (A2b): the vignette's brightness is 0 at the start of every frame (`GameGui.vignetteBrightness` eases per frame).
     pub vignette_pin: bool,
+    /// `hudstate=` (GUI-AUDIT, `hud_scene.rs`): the survival player's status bars, experience, item name and overlay message.
+    pub hudstate: Option<String>,
     pub hotbar: Option<Vec<(i32, i32, i32, i32)>>,
     pub hotbar_selected: usize,
     pub night_vision: Option<i32>,

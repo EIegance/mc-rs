@@ -224,6 +224,8 @@ pub struct Game {
     pub scene_hud: bool,
     /// `vignette=` (A2b): the vignette's brightness starts every frame at 0 (SceneShot pins `GameGui.vignetteBrightness` the same way).
     pub scene_vignette_pin: bool,
+    /// `hudstate=` of a scene (GUI-AUDIT): what the HUD shows of the survival player.
+    scene_hud_state: Option<crate::hud_scene::SceneHud>,
     /// `GameRenderer.lightMapDirty` (set by each tick), the pixels it last computed with the options' gamma and the dimension they
     /// were for, and the torch flicker (`lightMapFlicker`, `lightMapFlickerTotal`, and the second pair `updateLightMap` never reads).
     lightmap_dirty: bool,
@@ -505,6 +507,7 @@ impl Game {
             scene_crack: None,
             scene_hud: false,
             scene_vignette_pin: false,
+            scene_hud_state: None,
             lightmap_dirty: true,
             lightmap_pixels: [0; 256],
             lightmap_key: (0, 0),
@@ -914,6 +917,14 @@ impl Game {
     /// The duration left of the player's Blindness (id 15), when it has it.
     fn blindness_ticks(&self) -> Option<i32> {
         self.player.borrow().effects.iter().find(|e| e.0 == 15).map(|e| e.2)
+    }
+
+    /// `hudstate=...` of a viewed scene (GUI-AUDIT): the survival HUD with that state (see `hud_scene.rs`).
+    pub fn set_scene_hud(&mut self, spec: &str) {
+        let h = crate::hud_scene::parse(spec).unwrap_or_else(|e| crate::fatal(&format!("hudstate: {e}")));
+        h.apply_items(&mut self.player.borrow_mut());
+        self.scene_hud = true;
+        self.scene_hud_state = Some(h);
     }
 
     /// `hotbar=<id>:<count>:<damage>:<pop>,...` of a viewed scene (D209): the creative HUD with those stacks in the hotbar, each with its
@@ -3441,9 +3452,23 @@ impl Game {
         if self.scene_vignette_pin {
             self.vignette_brightness.set(0.0);
         }
+        if let Some(h) = self.scene_hud_state.as_ref() {
+            // (a `hudstate=` scene: the overlay message and the ticks the jitters seed from are pinned, as SceneShot's HudState does after every tick)
+            let mut p = self.player.borrow_mut();
+            p.gui_ticks = 100;
+            if let Some((text, tinted, cooldown)) = h.overlay.as_ref() {
+                p.overlay_message = text.clone();
+                p.overlay_tinted = *tinted;
+                p.overlay_cooldown = *cooldown;
+            }
+        }
         let p = self.player.borrow();
         let (selected, survival, ticks, armor) = (p.selected as i32, !p.creative, p.gui_ticks, p.armor_protection());
-        let bars = self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b));
+        let bars = self
+            .scene_hud_state
+            .as_ref()
+            .map(|h| h.bars)
+            .unwrap_or_else(|| self.body.as_ref().map_or(Bars::FULL, |b| Bars::of(b)));
         // a viewed scene's hotbar is the scene's: `hand=<id>` in the first slot (SceneShot), nothing else (its player
         // holds nothing; the sandbox's kit is not in a scene)
         // (a `hotbar=` scene, D209, draws its own stacks)
@@ -3460,7 +3485,13 @@ impl Game {
         let pops: [i32; 9] = std::array::from_fn(|i| p.inv.pop[i]);
         let pumpkin = p.inv.armor[3].as_ref().is_some_and(|s| s.id == 86);
         // (a viewed scene never changes its selection: no held item's name)
-        let tool = if p.item_selected_timer > 0 && self.world.is_some() && !self.scene_hud { p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer)) } else { None };
+        let tool = if let Some(h) = self.scene_hud_state.as_ref() {
+            (h.tool > 0).then(|| p.selected_name(&ctx.lang).map(|n| (n, h.tool))).flatten()
+        } else if p.item_selected_timer > 0 && self.world.is_some() && !self.scene_hud {
+            p.selected_name(&ctx.lang).map(|n| (n, p.item_selected_timer))
+        } else {
+            None
+        };
         drop(p);
         unsafe { gl::Enable(gl::BLEND) };
         if ctx.options.fancy_graphics {

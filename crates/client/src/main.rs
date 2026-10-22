@@ -70,6 +70,7 @@ mod game;
 mod integrated_start;
 mod gui;
 mod hotkeys;
+mod hud_scene;
 mod inventory_screen;
 mod item_atlas_table;
 mod item_gui_table;
@@ -1134,6 +1135,9 @@ impl App {
                     g.set_scene_ride(s.extra.ride_me, s.extra.horse_jump);
                     g.set_scene_particles(s.particles.clone());
                     g.scene_vignette_pin = s.extra.vignette_pin;
+                    if let Some(h) = s.extra.hudstate.as_deref() {
+                        g.set_scene_hud(h);
+                    }
                 }
                 sound::world_changed();
                 self.game = Some(g);
@@ -2864,6 +2868,7 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
         extra: Box::new(worlds::SceneExtra {
         view: num("view", 0.0) as i32,
         vignette_pin: keys.contains_key("vignette"),
+        hudstate: keys.get("hudstate").cloned(),
         screen: keys.get("screen").map(|v| {
             let v = v.trim();
             if v.starts_with("achievements") {
