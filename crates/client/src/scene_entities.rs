@@ -498,6 +498,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
             p.inventory.armor[i] = stack(key);
         }
         p.base.sneaking = s.b("sneak");
+        p.player_flags = s.i("pflags", 0) as i8;
         // (`Entity.isSprinting`: flag 3 of the synced byte, any entity's)
         p.base.sprinting = s.b("sprint");
     }
