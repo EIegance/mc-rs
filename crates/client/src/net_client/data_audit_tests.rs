@@ -84,7 +84,7 @@ fn another_player_eating_throws_bits_while_the_flag_is_set() {
     for id in [9, 10, 11] {
         e.data(id, &byte(0, 16));
     }
-    let mut bits = |e: &mut Entities, w: &mut World| e.tick(w).into_iter().filter(|p| p.name.starts_with("iconcrack")).collect::<Vec<_>>();
+    let bits = |e: &mut Entities, w: &mut World| e.tick(w).into_iter().filter(|p| p.name.starts_with("iconcrack")).collect::<Vec<_>>();
     // the tick that sees the flag starts the use (timer 32); the bites come when the timer reads 24, 20, ... 0
     assert!(bits(&mut e, &mut w).is_empty());
     let mut per_tick = Vec::new();
