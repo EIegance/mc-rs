@@ -231,7 +231,8 @@ static FLIGHT: Mutex<Option<Box<Flight>>> = Mutex::new(None);
 static HOME: std::sync::OnceLock<(PathBuf, Instant)> = std::sync::OnceLock::new();
 
 /// The settings from the environment: (on, seconds kept, key letter). `MC_FLIGHT_RECORDER` (0 / off / false: off), `MC_FLIGHT_SECONDS` (5 to
-/// 120, 30), `MC_FLIGHT_KEY` (a letter; R).
+/// 120, 30), `MC_FLIGHT_KEY` (a letter; R). (The game's start resolves them in `ext_options`; this is the tests'.)
+#[cfg(test)]
 pub fn env_settings() -> (bool, u32, char) {
     let enabled = !matches!(std::env::var("MC_FLIGHT_RECORDER").ok().as_deref(), Some("0") | Some("off") | Some("false"));
     let seconds = std::env::var("MC_FLIGHT_SECONDS").ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(30).clamp(5, 120);
@@ -239,7 +240,8 @@ pub fn env_settings() -> (bool, u32, char) {
     (enabled, seconds, key)
 }
 
-/// Starts the recorder (once, at program start) with the settings of the environment. `game_dir` is where `flight-recorder/` goes.
+/// Starts the recorder with the settings of the environment (the tests'). `game_dir` is where `flight-recorder/` goes.
+#[cfg(test)]
 pub fn init(game_dir: &Path) {
     let (enabled, seconds, key) = env_settings();
     init_with(game_dir, enabled, seconds, key);

@@ -90,11 +90,7 @@ impl Settings {
                 "server_view_distance" => self.server_view_distance = number.map_or(self.server_view_distance, |n| clamp(n, &SERVER_VIEW_DISTANCE_RANGE)),
                 "flight_recorder" => self.flight_recorder = on.unwrap_or(self.flight_recorder),
                 "flight_seconds" => self.flight_seconds = number.map_or(self.flight_seconds, |n| clamp(n, &FLIGHT_SECONDS_RANGE)),
-                "flight_key" => {
-                    if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
-                        self.flight_key = flight_key_letter(value).to_string();
-                    }
-                }
+                "flight_key" if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => self.flight_key = flight_key_letter(value).to_string(),
                 _ => {}
             }
         }

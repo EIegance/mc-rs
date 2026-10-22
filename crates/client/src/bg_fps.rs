@@ -42,7 +42,8 @@ pub fn parse_cap(s: Option<&str>) -> Option<u32> {
 
 impl BgFps {
     /// From the command line (`--bg-fps`, first) or the environment (`MC_BG_FPS`). `oracle`: a screenshot or scene
-    /// run, which always renders every frame.
+    /// run, which always renders every frame. (The game's start resolves them in `ext_options`; this is the tests'.)
+    #[cfg(test)]
     pub fn new(arg: Option<&str>, env: Option<&str>, oracle: bool) -> Self {
         Self::from_cap(parse_cap(arg).or_else(|| if arg.is_some() { None } else { parse_cap(env) }), oracle)
     }

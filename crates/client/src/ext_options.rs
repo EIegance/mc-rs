@@ -37,7 +37,8 @@ pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 /// The seconds the flight recorder keeps.
 pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
-/// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`): not offered as the capture key.
+/// The letters F3 + letter does something else with in 1.6.4 (`Minecraft.runTick`): not offered as the capture key (the rows list the others).
+#[cfg(test)]
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
