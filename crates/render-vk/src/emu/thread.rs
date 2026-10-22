@@ -166,12 +166,35 @@ fn thread_mark() -> usize {
     }
 }
 
-/// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`).
+/// The per-frame figures of the frame log (`#emu_worker_us`, `#emu_wait_us`, `#emu_syncs`, `emu_worker_cpu`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadStats {
     pub worker_ns: u64,
     pub wait_ns: u64,
     pub syncs: u64,
+    /// The CPU cycles the worker thread spent, its spins included (`QueryThreadCycleTime`; 0 off Windows).
+    pub worker_cycles: u64,
+}
+
+/// The CPU cycles `thread` has spent (Windows; 0 elsewhere).
+fn thread_cycles(thread: &std::thread::JoinHandle<()>) -> u64 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn QueryThreadCycleTime(h: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+        }
+        let mut c = 0u64;
+        // SAFETY: the handle is the live thread's (the join handle owns it); `c` is the one u64 written
+        unsafe { QueryThreadCycleTime(thread.as_raw_handle(), &mut c) };
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = thread;
+        0
+    }
 }
 
 /// The queue and the worker of a threaded emulator.
@@ -181,6 +204,8 @@ pub(super) struct Threaded {
     /// [`thread_mark`] of the thread that queues (the first that did); 0 before.
     owner: AtomicUsize,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// The worker's CPU cycles at the last [`Threaded::take_stats`].
+    worker_cycles: AtomicU64,
     /// `MC_EMU_SYNC_TRACE=1`: the sync points by the place that asked for them (printed at shutdown).
     trace: Option<Mutex<std::collections::HashMap<(&'static str, u32), u64>>>,
 }
@@ -209,7 +234,7 @@ impl Threaded {
         let s = Arc::clone(&shared);
         let worker = std::thread::Builder::new().name("emu-worker".into()).spawn(move || worker(&s, &inner)).expect("the emulator's worker thread");
         let trace = std::env::var("MC_EMU_SYNC_TRACE").is_ok_and(|v| v.trim() == "1").then(Default::default);
-        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None }), owner: AtomicUsize::new(0), worker: Some(worker), trace }
+        Threaded { shared, rec: UnsafeCell::new(Recorder { block: None }), owner: AtomicUsize::new(0), worker: Some(worker), worker_cycles: AtomicU64::new(0), trace }
     }
 
     /// Whether this thread is the one that queues (the first to ask becomes it).
@@ -374,7 +399,9 @@ impl Threaded {
 
     pub(super) fn take_stats(&self) -> ThreadStats {
         let s = &*self.shared;
-        ThreadStats { worker_ns: s.busy_ns.swap(0, Ordering::Relaxed), wait_ns: s.wait_ns.swap(0, Ordering::Relaxed), syncs: s.syncs.swap(0, Ordering::Relaxed) }
+        let cycles = self.worker.as_ref().map_or(0, thread_cycles);
+        let worker_cycles = cycles.saturating_sub(self.worker_cycles.swap(cycles, Ordering::Relaxed));
+        ThreadStats { worker_ns: s.busy_ns.swap(0, Ordering::Relaxed), wait_ns: s.wait_ns.swap(0, Ordering::Relaxed), syncs: s.syncs.swap(0, Ordering::Relaxed), worker_cycles }
     }
 }
 
