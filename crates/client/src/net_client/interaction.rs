@@ -80,20 +80,18 @@ impl Interaction {
         b.inventory.items.get(b.selected_slot as usize).and_then(|s| s.as_ref())
     }
 
-    /// `attackEntity(player, target)`: the slot the server must know, then the attack packet (the local `player.attack` has no
-    /// effect on an entity of a multiplayer world but the swing, which the caller does).
+    /// `attackEntity(player, target)`: the slot the server must know, then the attack packet (the local `player.attack` is
+    /// [`Entities::predict_attack`](super::entities::Entities::predict_attack), run by the game with the body; the swing is the caller's).
     pub fn attack_entity(&mut self, net: &mut Remote, slot: i32, target: i32) {
         self.update_slot(net, slot);
         net.send_interact_entity(target, 1);
     }
 
-    /// `interactEntity(player, target)`: the slot, then the interact packet.
+    /// `interactEntity(player, target)`: the slot, then the interact packet. (`player.interact(target)` on the client's own copy is
+    /// [`Entities::predict_interact`](super::entities::Entities::predict_interact), run by the game with the body that holds the inventory.)
     pub fn interact_entity(&mut self, net: &mut Remote, slot: i32, target: i32) {
         self.update_slot(net, slot);
         net.send_interact_entity(target, 0);
-        // `player.interact(target)` here as well: the hotbar slot of the player's window is what is in hand
-        let held = net.window0.get(36 + slot as usize).cloned().flatten();
-        net.entities.client_interact(target, held.as_ref());
     }
 
     /// `isMiningBlock(x, y, z)`: the same block with the same tool in hand.
@@ -612,32 +610,20 @@ mod tests {
         assert!(got.iter().any(|g| g == "14: x=0;y=0;z=0;face=255;action=5;"), "{got:?}");
     }
 
-    /// The click on a mooshroom with shears in hand (`interactEntity`): the slot and the interact packet go out, and the client runs the
-    /// interaction itself, the item being the player's hotbar slot (36 + slot of window 0).
+    /// The click on a mooshroom (`interactEntity`): the slot and the interact packet go out (the client's own run of `interact` is
+    /// `predict_interact`, tested in `predict.rs`).
     #[test]
-    fn interacting_with_a_mooshroom_sends_the_packet_and_shears_it_on_this_side() {
+    fn interacting_with_a_mooshroom_sends_the_slot_and_the_interact_packet() {
         let (mut net, mut peer) = remote();
         let mut inter = Interaction::default();
         assert!(net.entities.add_mob(7, 96, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
-        net.window0[36 + 3] = Some(ItemStack::new(359, 1, 0));
-        net.window0[36 + 4] = Some(ItemStack::new(281, 1, 0));
-        net.window0[4] = Some(ItemStack::new(359, 1, 0));
         inter.interact_entity(&mut net, 4, 7);
-        inter.interact_entity(&mut net, 2, 7);
-        assert!(net.entities.map.contains_key(&7), "a bowl, an empty hand (and shears in a slot of the window that is not the hotbar's)");
+        inter.interact_entity(&mut net, 4, 7);
         inter.interact_entity(&mut net, 3, 7);
-        assert!(!net.entities.map.contains_key(&7), "shears in hand");
         let got = received(&mut net, &mut peer);
         assert_eq!(got.iter().filter(|g| g.starts_with("7: ")).count(), 3, "{got:?}");
         assert!(got.iter().any(|g| g == "16: slot=3;"), "{got:?}");
-        let mut w = World::new(true);
-        for cx in 0..4 {
-            for cz in 0..4 {
-                w.insert_chunk(Chunk::empty(cx, cz));
-            }
-        }
-        let ps = net.entities.tick(&mut w);
-        assert_eq!(ps.iter().filter(|p| p.name == "largeexplode").count(), 1);
+        assert!(net.entities.map.contains_key(&7), "the packet alone removes nothing");
     }
     /// The plateau with still water (9) over it from y 64 to 69: the player's eyes (y + 0.12) are in the water.
     fn pool(floor: u8) -> (World, PlayerEntity) {
