@@ -42,7 +42,7 @@ Counts: 158 game-path sites, 13 open, 145 D (kept).
 | `crates/mc-core/src/structure/mod.rs:653` | guard | S1 | Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list) | from_nbt |
 | `crates/mc-core/src/structure/mod.rs:771` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
 | `crates/mc-core/src/structure/stronghold.rs:247` | arm | S1 | a RightTurn piece is not ported (the original never creates one: RightTurn.of is LeftTurn.of) | from_nbt |
-| `crates/mc-core/src/world/entities.rs:1073` | guard | M | a non-living entity but an item touching a nether portal is not ported | move_entity_ex |
+| `crates/mc-core/src/world/entities.rs:1073` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_ex |
 | `crates/mc-core/src/world/mob_spawner.rs:227` | guard | S1 | a spawner of a bat is not ported (SPWN2: its spawn draws two world-random steps fewer than the original) | spawner_tick |
 | `crates/mc-core/src/world/pistons.rs:510` | guard | S1 | an entity of this kind (falling block, arrow, ...) hurt, put out or in a portal while a piston moves it is not ported | moving_move_entities |
 | `crates/mc-core/src/world/pistons.rs:521` | guard | M | a burning primed TNT put out while a piston moves it is not ported | piston_tnt_ops |
@@ -84,7 +84,7 @@ Counts: 158 game-path sites, 13 open, 145 D (kept).
 | `crates/mc-core/src/world/beds.rs:247` | sleeping outside the overworld is not ported | trySleep is reached only from BedBlock.use with a spawn point (overworld) | np7-dimension-portals |
 | `crates/mc-core/src/world/block_entities.rs:112` | a command that removes its own command block is not ported ({other:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/boats.rs:114` | a boat meeting {other:?} is not ported | HazardOps come from check_block_collisions and move_tail_collide only | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/boats.rs:508` | the fall of a rider that is not a living entity is not ported | boats are mounted by players, `MinecartEntity.push` pushees and spawner / chunk `Riding` tags only (a crafted compound puts an item on one) | np9-open-sites |
+| `crates/mc-core/src/world/boats.rs:516` | the fall of a rider that is not a living entity is not ported | boats are mounted by players, `MinecartEntity.push` pushees and spawner / chunk `Riding` tags only (a crafted compound puts an item on one) | np9-open-sites |
 | `crates/mc-core/src/world/client_mobs.rs:221` | a jump of a ridden horse on a client is not ported | jumpStrength is set only by the server's packet handler | np6-mob-ai-states |
 | `crates/mc-core/src/world/combat.rs:527` | a {kind:?} attacking is not ported | callers are the melee goals and the old AI kinds that have melee | np3-damage-matrix |
 | `crates/mc-core/src/world/combat.rs:659` | a monster attacking {other:?} is not ported | a target is a goal's target (living) or the walk target = getAttacker() (alive) | np3-damage-matrix |
