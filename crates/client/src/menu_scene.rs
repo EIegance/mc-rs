@@ -101,9 +101,11 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
         "delete_confirm" => Box::new(worlds::delete_confirm_screen(ctx, &name.unwrap_or_else(|| "New World".into()), 0)),
         "multiplayer" => Box::new(multiplayer::MultiplayerScreen::new()),
         "add_server" => {
-            let mut e = multiplayer::ServerEntry::default();
-            e.name = name.unwrap_or_else(|| "Minecraft Server".into());
-            e.ip = spec.keys.get("ip").cloned().unwrap_or_default();
+            let e = multiplayer::ServerEntry {
+                name: name.unwrap_or_else(|| "Minecraft Server".into()),
+                ip: spec.keys.get("ip").cloned().unwrap_or_default(),
+                ..Default::default()
+            };
             Box::new(multiplayer::AddServerScreen::new(std::rc::Rc::new(std::cell::RefCell::new(e))))
         }
         "direct_connect" => {

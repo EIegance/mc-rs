@@ -20,7 +20,7 @@ enum Class {
     ET,
     AN,
     CS,
-    NSM,
+    Nsm,
     BN,
     B,
     S,
@@ -46,7 +46,7 @@ fn class_of(c: char) -> Class {
         // combining marks
         0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x5BF | 0x5C1 | 0x5C2 | 0x5C4 | 0x5C5 | 0x5C7 | 0x610..=0x61A | 0x64B..=0x65F | 0x670
         | 0x6D6..=0x6DC | 0x6DF..=0x6E4 | 0x6E7 | 0x6E8 | 0x6EA..=0x6ED | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F
-        | 0xFE20..=0xFE2F => Class::NSM,
+        | 0xFE20..=0xFE2F => Class::Nsm,
         // right-to-left scripts: Hebrew, NKo and Samaritan / Mandaic, the presentation forms of Hebrew
         0x5BE | 0x5C0 | 0x5C3 | 0x5C6 | 0x5D0..=0x5FF | 0x7C0..=0x85F | 0xFB1D..=0xFB4F | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF => Class::R,
         // Arabic and its supplements, the presentation forms
@@ -89,7 +89,7 @@ fn levels(text: &[char]) -> Vec<u8> {
     // W1
     let mut prev = sor;
     for c in ty.iter_mut() {
-        if *c == Class::NSM {
+        if *c == Class::Nsm {
             *c = prev;
         }
         prev = *c;
@@ -183,7 +183,7 @@ fn levels(text: &[char]) -> Vec<u8> {
     // I1 / I2
     let mut lv: Vec<u8> = ty
         .iter()
-        .map(|&c| match (para % 2 == 0, c) {
+        .map(|&c| match (para.is_multiple_of(2), c) {
             (true, Class::R) => para + 1,
             (true, Class::AN | Class::EN) => para + 2,
             (false, Class::L | Class::EN | Class::AN) => para + 1,

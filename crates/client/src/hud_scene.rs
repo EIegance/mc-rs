@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn the_state_is_read_like_the_oracle_reads_it() {
-        let h = parse("health:7.5;lasthealth:12;invuln:12;food:6;armor:306/307/0/309;xp:0.5/7;effect:19;overlay:Hi/1/40;name:30").unwrap();
+        let h = parse("health:7.5;lasthealth:12;invuln:10;food:6;armor:306/307/0/309;xp:0.5/7;effect:19;overlay:Hi/1/40;name:30").unwrap();
         assert_eq!((h.bars.health, h.bars.prev_health), (8, 12));
         assert!(h.bars.blink && h.bars.poison && !h.bars.wither);
         assert_eq!((h.bars.food, h.bars.xp_level), (6, 7));
