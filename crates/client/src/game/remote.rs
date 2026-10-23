@@ -1884,6 +1884,8 @@ impl Game {
                     }
                 }
             }
+            // the rework's Config (ENCH-4): the table and anvil screens that use it are ENCH-6; nothing reads it before
+            Event::EnchConfig { .. } => {}
             Event::Skin { name, rgba } => {
                 let mut inbox = ctx.skin_inbox.borrow_mut();
                 // (a server could send without end; the inbox is emptied by every texture bind)

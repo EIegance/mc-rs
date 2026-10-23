@@ -896,7 +896,7 @@ impl Net {
     /// `ServerPlayerEntity.openEnchantingTableMenu(x, y, z, name)`: `OpenInventoryMenu` (type 4, the custom name or "", 9
     /// slots), the menu, `addListener` (the slots and cursor, `updateListeners` with the three costs, then the three
     /// costs again).
-    pub(crate) fn open_enchant_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), name: Option<mc_net::JString>) {
+    pub fn open_enchant_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), name: Option<mc_net::JString>) {
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;

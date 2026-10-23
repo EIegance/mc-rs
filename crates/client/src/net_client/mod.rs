@@ -165,6 +165,8 @@ pub enum Event {
     Aux { event: i32, x: i32, y: i32, z: i32, data: i32, global: bool },
     /// The skin of another player, relayed by the server (`MCRS|Skin`, an extension): the name and the 64x32 RGBA sheet.
     Skin { name: String, rgba: Vec<u8> },
+    /// The server's `MCRS|Ench` Config (the canonical `EnchConfig` text of a version this client knows, already checked to parse).
+    EnchConfig { text: String },
     /// `handleCustomPayload` of `MC|TrList`: the trade offers of the window (`TradeOffers.deserialize`).
     Trades { window: i32, offers: Vec<mc_core::village::TradeOffer> },
     /// `handleSoundEvent` (62): `world.playSound(x, y, z, name, volume, pitch, false)` at the place the packet names.
@@ -289,6 +291,11 @@ pub struct Remote {
     /// The tests' vanilla client: it never announces the skin channel.
     #[cfg(test)]
     vanilla: bool,
+    /// `MCRS|Ench` (the enchanting rework, ENCH-4): acknowledge the server's Config, which makes this client "ext-capable" (the
+    /// table window with a lapis slot at menu slot 37, offer levels as window properties). The table screen of the Rust client does
+    /// not draw that layout yet (ENCH-6 switches this on), so by default the client stays a vanilla-like one at an extended table:
+    /// lapis from the inventory, the level cost as the green number.
+    pub ench_ack: bool,
 }
 
 /// `TradeOffers.deserialize` after the window id: a count, then per offer the payment, the result, an optional second payment
@@ -371,6 +378,7 @@ impl Remote {
             random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             #[cfg(test)]
             vanilla: false,
+            ench_ack: false,
         }
     }
 
@@ -506,11 +514,38 @@ impl Remote {
         #[cfg(not(test))]
         let announce = true;
         if announce {
-            let data = mc_net::skin_channel::register_payload();
+            // (one REGISTER lists both channels; a server with the rework off ignores the second, a vanilla one both)
+            let data = mc_net::ench_channel::register_list(&[mc_net::skin_channel::CHANNEL, mc_net::ench_channel::CHANNEL]);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
         }
         if let Some(Ok(data)) = skin.map(mc_net::skin_channel::encode_upload) {
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
+    /// A `MCRS|Ench` message of the server: its Config is acknowledged (when this client has the table layout, `ench_ack`), a Notice
+    /// is shown as a chat line; a Config of an unknown version is ignored (this client then behaves as a vanilla one).
+    fn ench_message(&mut self, data: Option<&[u8]>, ev: &mut Vec<Event>) {
+        use mc_net::ench_channel as ench;
+        match data.map(ench::decode) {
+            Some(Ok(ench::Message::Config { text })) => {
+                if mc_core::ench_ext::EnchConfig::parse(&text).is_err() {
+                    self.note("MCRS|Ench: a Config that does not parse is ignored".to_string());
+                    return;
+                }
+                if self.ench_ack {
+                    let ack = ench::encode_ack();
+                    self.conn.send(&CustomPayload { channel: JString::from(ench::CHANNEL), size: ack.len() as i32, data: Some(ack) });
+                }
+                self.note(format!("MCRS|Ench: the server's rework Config ({} bytes{})", text.len(), if self.ench_ack { ", acknowledged" } else { "" }));
+                ev.push(Event::EnchConfig { text });
+            }
+            Some(Ok(ench::Message::Notice { text, .. })) => {
+                let escaped: String = text.chars().flat_map(|c| if c == '"' || c == '\\' { vec!['\\', c] } else { vec![c] }).collect();
+                ev.push(Event::Chat(format!("{{\"text\":\"{escaped}\"}}")));
+            }
+            Some(Err(ench::EnchError::Version(_))) => {}
+            other => self.note(format!("{}: refused {:?}", ench::CHANNEL, other.map(|r| r.err()))),
         }
     }
 
@@ -1002,6 +1037,9 @@ impl Remote {
                         Some(Ok((name, rgba))) => ev.push(Event::Skin { name, rgba }),
                         other => self.note(format!("{}: refused {:?}", mc_net::skin_channel::CHANNEL, other.map(|r| r.err()))),
                     }
+                }
+                if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
+                    self.ench_message(p.data.as_deref(), ev);
                 }
                 if p.channel.to_string() == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
