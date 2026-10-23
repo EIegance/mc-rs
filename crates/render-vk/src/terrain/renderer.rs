@@ -321,6 +321,8 @@ struct Inner {
     /// The self-check (`check`), when on.
     check: Option<CheckState>,
     opts: DrawOptions,
+    /// `vk_watertight_seams` (not vanilla): the vertices are placed seam-exact, see `pass::uniform_bytes_mode`.
+    watertight: bool,
     scratch: Scratch,
     /// `MC_VK_TERRAIN_LOG=1`: the draw stats of every 100th frame go to stderr.
     log: bool,
@@ -624,6 +626,17 @@ impl Terrain {
         self.lock().opts = opts;
     }
 
+    /// Seam-exact vertices (`vk_watertight_seams`, not vanilla), from the next pass on: a vertex is placed from its absolute position alone, so the
+    /// shared corners of neighbouring sections are bit-identical and the rasteriser leaves no crack between them. Off: the original's chain of matrices.
+    pub fn set_watertight(&self, on: bool) {
+        self.lock().watertight = on;
+    }
+
+    /// Whether the seam-exact vertices are on.
+    pub fn watertight(&self) -> bool {
+        self.lock().watertight
+    }
+
     /// Turns the GPU culling (VK11) on or off, from the next pass on. It needs `drawIndirectCount`; without it the CPU path draws.
     pub fn set_gpu_culling(&self, on: bool) {
         self.lock().opts.gpu_cull = on;
@@ -759,6 +772,7 @@ impl Inner {
             in_frame: false,
             check: None,
             opts: DrawOptions::from_env(),
+            watertight: false,
             scratch: Scratch::default(),
             log: std::env::var_os("MC_VK_TERRAIN_LOG").is_some(),
             pipelines: HashMap::new(),
@@ -1786,7 +1800,7 @@ impl Inner {
             let (mip_tiles, mip_levels) = self.atlas.as_ref().filter(|a| a.mips > 0).map_or((&no_tiles, 0), |a| (&a.tiles, a.mips + 1));
             for (i, p) in self.passes.iter().enumerate().skip(from) {
                 let at = i * UNIFORM_STRIDE as usize;
-                let mut block = pass::uniform_bytes(&p.params);
+                let mut block = pass::uniform_bytes_for(&p.params, self.watertight);
                 pass::set_mip_lanes(&mut block, mip_tiles, mip_levels);
                 mapped[at..at + pass::UNIFORM_SIZE].copy_from_slice(&block);
             }

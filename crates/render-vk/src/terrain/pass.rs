@@ -187,12 +187,23 @@ pub struct AtlasTiles {
 
 /// The bytes of the pass uniform block; the fog curve's points are [`crate::fog_curve::current`] when the fog mode is the curve.
 pub fn uniform_bytes(p: &PassParams) -> [u8; UNIFORM_SIZE] {
+    uniform_bytes_for(p, false)
+}
+
+/// [`uniform_bytes`], for the seam-exact vertex path when `watertight` (see [`uniform_bytes_mode`]).
+pub fn uniform_bytes_for(p: &PassParams, watertight: bool) -> [u8; UNIFORM_SIZE] {
     let curve = if p.fog.mode == FogMode::Curve { crate::fog_curve::current() } else { crate::fog_curve::Curve::default() };
-    uniform_bytes_with(p, &curve)
+    uniform_bytes_mode(p, &curve, watertight)
 }
 
 /// [`uniform_bytes`] with the fog curve given (written only when the fog mode is the curve; the block is zero there otherwise).
 pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u8; UNIFORM_SIZE] {
+    uniform_bytes_mode(p, curve, false)
+}
+
+/// [`uniform_bytes_with`], and with `watertight` the block of the seam-exact vertex path (`vk_watertight_seams`, not vanilla): the combined
+/// projection * model-view, and the mode flag 2 (the shader then places a vertex from its absolute position alone, see `vs_main`).
+pub fn uniform_bytes_mode(p: &PassParams, curve: &crate::fog_curve::Curve, watertight: bool) -> [u8; UNIFORM_SIZE] {
     let mut out = [0u8; UNIFORM_SIZE];
     if p.fog.mode == FogMode::Curve {
         out[UNIFORM_OFF_CURVE..UNIFORM_OFF_BIG].copy_from_slice(&curve.pack_bytes());
@@ -203,7 +214,7 @@ pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u
         }
     };
     // the vanilla chain of matrices (see `chain_groups`) needs an affine model-view; the combined matrix below is the fallback
-    let groups = chain_groups(p);
+    let groups = if watertight { None } else { chain_groups(p) };
     match &groups {
         Some(_) => put(0, &p.proj),
         None => put(0, &clip_matrix(&p.proj, &p.model_view)),
@@ -224,6 +235,8 @@ pub fn uniform_bytes_with(p: &PassParams, curve: &crate::fog_curve::Curve) -> [u
     };
     if groups.is_some() {
         put(124, &[f32::from_bits(1)]);
+    } else if watertight {
+        put(124, &[f32::from_bits(2)]);
     }
     put(128, &[cf[0], cf[1], cf[2], 0.0]);
     // (the fourth lane is 1 / (end - start), the linear fog's scale as the fixed function takes it; 0 for an empty range)
@@ -490,6 +503,59 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(UNIFORM_OFF_BIG, 320);
         assert_eq!(UNIFORM_SIZE, 448 + 16 + 25 * 16);
+    }
+
+    #[test]
+    fn the_watertight_block_carries_the_combined_matrix_and_mode_two() {
+        let mut mv = IDENTITY;
+        mv[12] = 9.0;
+        let p = PassParams {
+            layer: 0,
+            depth_only: false,
+            cam: (156.5, 71.25, -300.5),
+            proj: perspective(70.0, 1.0, 0.05, 128.0),
+            model_view: mv,
+            fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+            alpha_ref: 0.1,
+            lightmap: [0; 256],
+        };
+        let b = uniform_bytes_for(&p, true);
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let i = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!(i(124), 2, "the watertight flag");
+        for (k, w) in clip_matrix(&p.proj, &p.model_view).iter().enumerate() {
+            assert_eq!(f(k * 4), *w, "mvp[{k}]");
+        }
+        assert_eq!([i(112), i(116), i(120)], [156, 71, -301], "the camera split is the same");
+        // (the render-origin table of the vanilla chain is not written)
+        assert!(b[UNIFORM_OFF_GRP..].iter().all(|&v| v == 0));
+        assert_eq!(uniform_bytes_for(&p, false), uniform_bytes(&p), "off is the original's block");
+    }
+
+    /// The shader's watertight placement (`rel = (origin - cam_floor + local) - cam_frac`) in `f32`: a corner shared by two sections is the same
+    /// bits whichever section it is reached through (what keeps the rasteriser from leaving a crack between their quads).
+    #[test]
+    fn a_corner_shared_by_two_sections_is_the_same_bits_in_the_watertight_placement() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2000 {
+            let cam = ((next() % 4_000_000) as f64 / 1000.0 - 2000.0, (next() % 256_000) as f64 / 1000.0, (next() % 4_000_000) as f64 / 1000.0 - 2000.0);
+            let (cf, frac) = split_camera(cam);
+            // a corner on the seam between the section at x0 and the one 16 blocks on (local x 16 and 0)
+            let o = [((next() % 40_000) as i32 - 20_000) & !15, (next() % 16) as i32 * 16, ((next() % 40_000) as i32 - 20_000) & !15];
+            let place = |origin: [i32; 3], local: [f32; 3]| -> [u32; 3] {
+                std::array::from_fn(|a| (((origin[a] - cf[a]) as f32 + local[a]) - frac[a]).to_bits())
+            };
+            let (ly, lz) = ((next() % 17) as f32, (next() % 17) as f32);
+            let a = place(o, [16.0, ly, lz]);
+            let b = place([o[0] + 16, o[1], o[2]], [0.0, ly, lz]);
+            assert_eq!(a, b, "cam {cam:?} origin {o:?}");
+        }
     }
 
     #[test]

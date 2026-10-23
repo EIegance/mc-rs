@@ -25,6 +25,7 @@ fn sample_settings() -> GraphicsSettings {
         gpu_culling: false,
         section_graph: !SECTION_GRAPH_DEFAULT,
         section_graph_gl: true,
+        vk_watertight_seams: !VK_WATERTIGHT_DEFAULT,
         emu_thread: false,
         render_distance: 24,
         render_distance_gl: Some(12),

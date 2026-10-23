@@ -111,6 +111,16 @@ fn vs_main(v: VertexIn) -> VertexOut {
         clip.z = (clip.w - clip.z) * 0.5;
         out.clip = clip;
         out.fog_dist = select(abs(eye4.z), length(eye4.xyz), pass_u.misc.y > 0.5);
+    } else if pass_u.cam_floor.w == 2 {
+        // Watertight seams (`vk_watertight_seams`, not vanilla): the position relative to the camera depends only on the vertex's absolute place.
+        // `origin - cam_floor` and the section-local integer corners are exact in f32 and so is their sum, so two sections' vertices at the same
+        // corner are bit-identical and the rasteriser leaves no crack between them (the original's per-section matrices, and the 1.000001 scale
+        // that overlaps neighbours, are left out). The combined projection * model-view is in `mvp`.
+        let rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
+        let p = vec4<f32>(rel, 1.0);
+        out.clip = pass_u.mvp * p;
+        let eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
+        out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
     } else {
         // the section's display list scaled by 1.000001 about its centre (RenderChunk.glTranslate)
         let scaled = (local - vec3<f32>(8.0)) * 1.000001 + vec3<f32>(8.0);

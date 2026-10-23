@@ -16,6 +16,10 @@
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
 //!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
+//! - `vk_watertight_seams=on|off` (SOD-6b, `renderer=vulkan` with the native terrain; NOT vanilla): the terrain's vertices are placed from their absolute
+//!   position alone, so neighbouring sections' shared corners are bit-identical and the 1-pixel cracks of the original's per-section matrices (and its
+//!   sparkle) are gone; the section graph then lets the faces on a section's box block (much more culling). Default [`VK_WATERTIGHT_DEFAULT`] (on); off is the
+//!   original's chain of matrices. Applies at once.
 //! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread,
 //!   which also submits and presents the frames (EMU-RT); the main thread only queues the GL calls and goes on to the next frame. The picture
 //!   is the same; default [`EMU_THREAD_DEFAULT`].
@@ -113,6 +117,8 @@ pub struct GfxOptions {
     /// `section_graph` (SOD-6; the Vulkan renderer's) and `section_graph_gl` (the OpenGL renderer's).
     pub section_graph: bool,
     pub section_graph_gl: bool,
+    /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
+    pub vk_watertight_seams: bool,
     /// `emu_thread` (EP2; only the Vulkan renderer reads it): the GL emulator's work on a worker thread.
     pub emu_thread: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
@@ -165,6 +171,7 @@ impl Default for GfxOptions {
             particle_culling: true,
             gpu_culling: GPU_CULLING_DEFAULT,
             section_graph: SECTION_GRAPH_DEFAULT,
+            vk_watertight_seams: VK_WATERTIGHT_DEFAULT,
             section_graph_gl: false,
             emu_thread: EMU_THREAD_DEFAULT,
             vk_tier: VkTier::Auto,
@@ -255,7 +262,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
     for k in keys {
-        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "section_graph" && k != "section_graph_gl" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
+        if !KNOWN_KEYS.contains(&k.as_str()) && !is_particle_key(k) && !is_detail_key(k) && !crate::fog_options::is_fog_key(k) && !crate::mip_options::is_mip_key(k) && !crate::sound_category::is_key(k) && k != "weather_opacity" && k != "zoom_key" && k != "gpu_culling" && k != "section_graph" && k != "section_graph_gl" && k != "vk_watertight_seams" && k != "entity_path" && k != "vk_tier" && k != "emu_thread" {
             warnings.push(format!("unknown key '{k}' in the options file"));
         }
     }
@@ -311,6 +318,7 @@ pub fn resolve(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.gpu_culling = resolve_gpu_culling(&value, warnings);
     o.section_graph = resolve_switch(&value, "section_graph", SECTION_GRAPH_DEFAULT, warnings);
     o.section_graph_gl = resolve_switch(&value, "section_graph_gl", false, warnings);
+    o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.emu_thread = resolve_emu_thread(&value, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
@@ -410,7 +418,10 @@ fn seed_live(o: &GfxOptions) {
 
 /// SOD-6: the section graph of the renderer that runs (`section_graph` with Vulkan, `section_graph_gl` with OpenGL) is switched as the options say.
 fn apply_section_graph(o: &GfxOptions) {
-    crate::section_graph::set_enabled(if RD_VULKAN.load(Ordering::Relaxed) { o.section_graph } else { o.section_graph_gl });
+    let vulkan = RD_VULKAN.load(Ordering::Relaxed);
+    crate::section_graph::set_enabled(if vulkan { o.section_graph } else { o.section_graph_gl });
+    // (SOD-6b: the faces on a section's box block only where the vertices are seam-exact: the Vulkan renderer's native terrain with the option on)
+    crate::section_graph::set_seams_block(vulkan && o.vk_watertight_seams && o.terrain_path == DrawPath::Native);
 }
 
 /// The live values that can change while the client runs take the options' (the in-game screens, [`edit`]). `client_relight` and
@@ -684,9 +695,13 @@ fn resolve_entity_path(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
 
 // ---- SOD-6: the section graph (a separate block; docs/decisions/pending/<branch>.md) ----
 
-/// The default of `section_graph` (the Vulkan renderer's): off. `MC_GFX_DIFF=section_graph` proves the picture the same, but the walk costs the
-/// main thread more than the terrain it leaves out saves where the frame is bound by the CPU (the bench of `docs/decisions/pending/sod6-section-graph.md`).
-pub const SECTION_GRAPH_DEFAULT: bool = false;
+/// The default of `section_graph` (the Vulkan renderer's): on, together with [`VK_WATERTIGHT_DEFAULT`]. `MC_GFX_DIFF=section_graph` proves the picture
+/// the same; with the seam-exact vertices the faces on a section's box block too, and caves and valleys leave most of their sections out (the bench of
+/// `docs/decisions/pending/sod6-section-graph.md`). The OpenGL renderer's `section_graph_gl` stays off.
+pub const SECTION_GRAPH_DEFAULT: bool = true;
+
+/// The default of `vk_watertight_seams` (SOD-6b): on. Not vanilla (the Vulkan renderer only): the 1-pixel seam cracks of the original are gone.
+pub const VK_WATERTIGHT_DEFAULT: bool = true;
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -984,7 +999,7 @@ pub const GAME_MARKER: &str = "# written by the game";
 /// The keys in the order the files list them (the launcher's order; the keys it does not know come after, sorted).
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "section_graph", "section_graph_gl", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "section_graph", "section_graph_gl", "vk_watertight_seams", "emu_thread", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1059,6 +1074,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
+    v.push(("vk_watertight_seams".into(), onoff(o.vk_watertight_seams)));
     v.push(("emu_thread".into(), onoff(o.emu_thread)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
@@ -1658,6 +1674,21 @@ lazy_animation=on", &none).lazy_animation);
         let e = entries(&GfxOptions::default());
         let word = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
         assert!(e.contains(&("section_graph".to_string(), word.to_string())) && e.contains(&("section_graph_gl".to_string(), "off".to_string())));
+    }
+
+    #[test]
+    fn vk_watertight_seams_takes_its_default_the_file_and_the_environment() {
+        // (SOD-6b: both Vulkan switches are on by default, the OpenGL graph stays off)
+        let o = GfxOptions::default();
+        assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (true, false, true));
+        let (o, w) = options("vk_watertight_seams=off", &[]);
+        assert_eq!((o.vk_watertight_seams, w.len()), (false, 0));
+        assert!(options("vk_watertight_seams=off", &[("MC_GFX_VK_WATERTIGHT_SEAMS", "on")]).0.vk_watertight_seams);
+        let (o, w) = options("vk_watertight_seams=maybe", &[]);
+        assert_eq!((o.vk_watertight_seams, w.len()), (VK_WATERTIGHT_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_watertight_seams: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_watertight_seams".to_string(), "off".to_string())));
+        assert!(file_order().contains(&"vk_watertight_seams".to_string()));
     }
 
     #[test]

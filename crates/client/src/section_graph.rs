@@ -73,6 +73,10 @@ static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// The sections' graph data is made (it stays made once wanted: a later switch-on then has data for every section meshed since).
 static WANTED: AtomicBool = AtomicBool::new(false);
 
+/// The faces on a section's box block too (SOD-6b: the vertices are seam-exact, `vk_watertight_seams`), and how often that switch changed.
+static SEAMS_BLOCK: AtomicBool = AtomicBool::new(false);
+static SEAMS_GEN: AtomicU64 = AtomicU64::new(0);
+
 /// Sections with a drawn list looked at, and those left out, since the start (the differential test and the benchmark read them).
 pub static TESTED: AtomicU64 = AtomicU64::new(0);
 pub static CULLED: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +91,20 @@ pub fn set_enabled(on: bool) {
 
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+/// Lets the faces with an edge on a section's box block (true: the renderer places the vertices seam-exact, so no crack can show what lies behind
+/// them) or not (false: the original's per-section matrices, the exact rule). The sections' data made under the other rule must be made again:
+/// see [`seams_generation`].
+pub fn set_seams_block(on: bool) {
+    if SEAMS_BLOCK.swap(on, Ordering::Relaxed) != on {
+        SEAMS_GEN.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// How many times the seam rule changed since the start (the owner of the sections' data makes it again when its copy of the number is old).
+pub fn seams_generation() -> u64 {
+    SEAMS_GEN.load(Ordering::Relaxed)
 }
 
 /// Whether the sections' graph data is made when their lists are.
@@ -249,11 +267,13 @@ fn layer_any(l: &Layer) -> bool {
 }
 
 /// The quads of each direction as cell sets (none: no quad).
-/// Whether the quads with an edge on a section's box are left out (always, but for `MC_SECTION_GRAPH_SEAMS=block`: a bench of what the graph
-/// would leave out if the seams could not crack; that picture is not exact).
-fn seams_open() -> bool {
+/// Whether the quads with an edge on a section's box are left out: always, but where the renderer places the vertices seam-exact
+/// ([`set_seams_block`], the Vulkan renderer's `vk_watertight_seams`), and with `MC_SECTION_GRAPH_SEAMS=block` (a bench of what the graph would
+/// leave out if the seams could not crack; that picture is not exact with the original's matrices).
+pub fn seams_open() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("MC_SECTION_GRAPH_SEAMS").map_or(true, |v| v != "block"))
+    let env_block = *S.get_or_init(|| std::env::var("MC_SECTION_GRAPH_SEAMS").is_ok_and(|v| v == "block"));
+    !env_block && !SEAMS_BLOCK.load(Ordering::Relaxed)
 }
 
 /// The quads that block, per direction: the drawn whole-cell opaque quads, without those with an edge on the section's box when `seams` (the
@@ -887,6 +907,8 @@ pub fn corner_dirs(proj: &[f32; 16], model: &[f32; 16]) -> Option<[[f64; 3]; 4]>
 /// What a walk needs, copied from the renderer: the window's slots (their sections' origins and components) and the quads of the sections the
 /// eye box touches.
 pub struct Job {
+    /// The seam rule the sections' data was made under ([`seams_open`]).
+    pub seams: bool,
     /// The renderer's count of changes when the job was made (see [`Done::seq`]).
     pub seq: u64,
     /// The window's layout number (a slot holds another section after the window moved).
@@ -936,6 +958,7 @@ impl Done {
 
 /// Runs a job's walk (on the worker, or inline).
 pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
+    walk.seams = job.seams;
     let (cx, cz) = job.count;
     let slot_of = |k: (i32, i32, i32)| -> Option<usize> {
         if cx <= 0 || !(0..16).contains(&k.1) {

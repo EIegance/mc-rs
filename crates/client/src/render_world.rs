@@ -364,6 +364,9 @@ pub struct WorldRenderer {
     opaque: Option<crate::occlusion::OpaqueMap>,
     /// SOD-6 (`section_graph`): the graph data of each section's lists, made when they are (re)made while the graph is wanted.
     graph: HashMap<(i32, i32, i32), crate::section_graph::Entry>,
+    /// SOD-6b: the seam rule `graph`'s data was made under (`section_graph::seams_open`) and its generation.
+    graph_seams: bool,
+    graph_seams_gen: u64,
     /// SOD-6: the camera of the next frame's passes (None: no graph this frame), the walk of the frame's first pass, and whether that walk
     /// holds for the frame's passes.
     graph_view: Option<GraphView>,
@@ -421,6 +424,8 @@ impl WorldRenderer {
             occ: HashMap::default(),
             opaque: wants_faces().then(|| crate::occlusion::OpaqueMap::from_atlas(atlas)),
             graph: HashMap::default(),
+            graph_seams: crate::section_graph::seams_open(),
+            graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
             walk: GraphRun::default(),
             reset_recycled: false,
@@ -815,6 +820,7 @@ impl WorldRenderer {
         }
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
+            self.remake_graph_for_seams();
             self.walk.used = match self.graph_view.take() {
                 Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view)),
                 _ => false,
@@ -932,6 +938,31 @@ impl WorldRenderer {
         good
     }
 
+    /// SOD-6b: when the seam rule changed (`vk_watertight_seams`, or the terrain moved to another sink), the sections' components are made again from
+    /// their faces under the new rule, and the walks made under the old one are dropped.
+    fn remake_graph_for_seams(&mut self) {
+        let generation = crate::section_graph::seams_generation();
+        if generation == self.graph_seams_gen {
+            return;
+        }
+        self.graph_seams_gen = generation;
+        self.graph_seams = crate::section_graph::seams_open();
+        let keys: Vec<(i32, i32, i32)> = self.graph.iter().filter(|(_, e)| e.vis.is_some()).map(|(k, _)| *k).collect();
+        for key in keys {
+            let vis = self.occ.get(&key).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+            if let Some(e) = self.graph.get_mut(&key) {
+                e.vis = vis;
+            }
+        }
+        for i in 0..self.slots.len() {
+            let o = self.slots[i].origin;
+            self.slots[i].graph = self.graph.get(&(o.0 >> 4, o.1 >> 4, o.2 >> 4)).cloned().unwrap_or_default();
+        }
+        // (the walks in use and in the making were made under the other rule)
+        self.walk.epoch += 1;
+        self.walk.done = None;
+    }
+
     /// SOD-6: a walk's copy of the window: the slots' sections and components, the quads of the sections the eye box touches.
     fn graph_job(&self, view: &GraphView, corners: &[[f64; 3]; 4]) -> crate::section_graph::Job {
         let radius = view.radius + crate::section_graph::margins().0;
@@ -947,6 +978,7 @@ impl WorldRenderer {
             }
         }
         crate::section_graph::Job {
+            seams: self.graph_seams,
             seq: self.walk.seq,
             epoch: self.walk.epoch,
             eye: view.eye,
@@ -1264,6 +1296,8 @@ mod tests {
             occ: HashMap::default(),
             opaque: None,
             graph: HashMap::default(),
+            graph_seams: crate::section_graph::seams_open(),
+            graph_seams_gen: crate::section_graph::seams_generation(),
             graph_view: None,
             walk: GraphRun::default(),
             reset_recycled: false,

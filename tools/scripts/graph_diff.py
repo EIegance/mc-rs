@@ -6,7 +6,8 @@ For each scene the Rust client loads the scene's world as screens.py does (`rend
 (any yaw and pitch, the position moved by up to `radius` blocks) once with the section graph held back and once with it, compares the two
 frames byte for byte and exits (crates/client/src/main.rs `gfx_diff`). Prints the client's summary line per scene and ends with
 `GRAPH DIFF OK n/n` or `GRAPH DIFF FAILED ...`. A scene passes when every camera is identical and the graph left sections out.
-The renderer's graph key is switched on for the run (`section_graph` / `section_graph_gl`).
+The renderer's graph key is switched on for the run (`section_graph` / `section_graph_gl`). `--watertight on|off` sets `vk_watertight_seams` (SOD-6b: with
+it on the Vulkan graph lets the faces on a section's box block, and the picture is still identical with and without the graph).
 """
 import argparse
 import os
@@ -25,6 +26,8 @@ def main():
     ap.add_argument("--renderer", choices=["vulkan", "gl"], default="vulkan")
     ap.add_argument("--n", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--watertight", choices=["on", "off"], default=None, help="vk_watertight_seams for the run (default: the client's default)")
+    ap.add_argument("--gpu-culling", choices=["on", "off"], default=None, help="gpu_culling for the run (off: the CPU draw lists, whose order is deterministic)")
     ap.add_argument("--radius", type=float, default=None)
     ap.add_argument("--vradius", type=float, default=None)
     ap.add_argument("scenes", nargs="+")
@@ -37,6 +40,10 @@ def main():
     os.environ["MC_GFX_DIFF"] = spec
     os.environ["MC_GFX_RENDERER"] = a.renderer
     os.environ["MC_GFX_SECTION_GRAPH" if a.renderer == "vulkan" else "MC_GFX_SECTION_GRAPH_GL"] = "on"
+    if a.watertight:
+        os.environ["MC_GFX_VK_WATERTIGHT_SEAMS"] = a.watertight
+    if a.gpu_culling:
+        os.environ["MC_GFX_GPU_CULLING"] = a.gpu_culling
     bad = []
     for name in a.scenes:
         try:
