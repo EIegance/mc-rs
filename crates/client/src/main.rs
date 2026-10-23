@@ -889,10 +889,7 @@ impl App {
             Err(e) => {
                 eprintln!("[client] the Vulkan renderer cannot start ({e}); using OpenGL");
                 gfx_options::fall_back_to_gl();
-                // (SOD-8: the lazy sprite uploads are on by default with Vulkan only)
-                if std::env::var_os("MC_LAZY_ANIMATION").is_none() {
-                    anim_lazy::set_enabled(false);
-                }
+                // (SOD-8: `fall_back_to_gl` re-resolves `lazy_animation` with the renderer at GL, which sets the lazy uploads)
                 None
             }
         }
@@ -4110,12 +4107,13 @@ fn main() {
     ext_options::apply_live(None, &ext);
     // the graphics options file (`--graphics <path>` / `MC_GRAPHICS`, the launcher's `rust-graphics.txt`) and its `MC_GFX_<KEY>` overrides
     gfx_options::init_from_args(&args);
-    // SOD-8 (not vanilla; invisible): `MC_LAZY_ANIMATION=on|off`: animated sprites are written to a texture only when a draw samples them
+    // SOD-8 (not vanilla; invisible): the `lazy_animation` option (the Rust Graphics screen or the file; `MC_LAZY_ANIMATION` wins): animated
+    // sprites are written to a texture only when a draw samples them. The options already set the switch (`gfx_options::apply_live`).
     {
-        let on = anim_lazy::parse(std::env::var("MC_LAZY_ANIMATION").ok().as_deref(), gfx_options::get().renderer == "vulkan" && anim_lazy::DEFAULT_ON_VULKAN);
+        let on = gfx_options::get().lazy_animation;
         anim_lazy::set_enabled(on);
         if on {
-            eprintln!("[client] lazy animated sprite uploads on (invisible; MC_LAZY_ANIMATION=0 turns it off)");
+            eprintln!("[client] lazy animated sprite uploads on (invisible; lazy_animation=off in the Rust Graphics options or MC_LAZY_ANIMATION=0 turns it off)");
         }
     }
     let uncapped = ext.uncapped_fps;

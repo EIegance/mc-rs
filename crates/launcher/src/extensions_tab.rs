@@ -58,6 +58,10 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
             // (the fishing-line fix defaults per renderer: it follows the choice unless it was set on purpose)
             s.graphics.rod_fix = game::rod_fix_default(&after);
         }
+        if after != before && s.graphics.lazy_animation == game::lazy_animation_default(&before) {
+            // (the lazy animated textures default per renderer too)
+            s.graphics.lazy_animation = game::lazy_animation_default(&after);
+        }
     });
     note(ui, "OpenGL is the original renderer. Vulkan needs a Vulkan 1.2 card; without one the client starts OpenGL.", false);
     toggle(ui, &mut s.skin_transparency, "Skin transparency", "Semi-transparent pixels of a skin and its hat layer blend. Deleted pixels stay invisible.",
@@ -89,6 +93,8 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "How far mobs, items and chests are drawn. 100 % is vanilla.", false);
     toggle(ui, &mut s.graphics.slab_shading_fix, "Slab shading fix", "Lights faces beside a top slab or upside-down stair with the open half under it, so slab ceilings lose the black band. Off: vanilla look.",
         "Not vanilla (off = exactly the original): vanilla lights the cell of a top slab or an upside-down stair as rock when the cells around it are rock, so a ceiling of slabs gets a black band along the walls (the wall layer beside the slabs and the slabs' rim). With this on the light of the open half under the slab is read as well, as vanilla already reads the air above a bottom slab; nothing else changes. Works with every renderer. Written to rust-graphics.txt (slab_shading_fix=on|off). Takes effect at the next start.");
+    toggle(ui, &mut s.graphics.lazy_animation, "Lazy animated textures", "Off: every animated texture is written to the graphics card each time it changes. Default: off with OpenGL, on with Vulkan.",
+        "Not vanilla, and you cannot see it: an animated texture (water, lava, fire, the portal, the clock and the compass) is written to the graphics card only when something drawn shows it. The picture is the same. Written to rust-graphics.txt as lazy_animation=on|off; the game's Rust Graphics screen has the same switch.");
     toggle(ui, &mut s.graphics.rod_fix, "Fishing line from the rod's tip", "Off: vanilla's approximate position. Default: off with OpenGL, on with Vulkan.",
         "Not vanilla (off = exactly the original): the fishing line leaves the tip of the rod as it is drawn - first person (any FOV, view bobbing, swing), third person (sneaking, riding, swing) and other players' rods - instead of vanilla's approximate place. Written to rust-graphics.txt (rod_fix=on|off); the default is off with the OpenGL renderer and on with the Vulkan one. Takes effect at the next start.");
     theme::collapsing(ui, "Particles", "ext_particles", |ui| {
