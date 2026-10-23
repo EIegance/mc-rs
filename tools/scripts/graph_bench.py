@@ -4,10 +4,9 @@
 
 Each run is `perf_bench.py run rust` at a place of the bench world (seed 4242: `surface` is the bench's own start, 100 blocks up, spin and
 fly; `cave` stands in a cave 50 blocks under the ground and looks round; `mountain` stands at the foot of the hills south-west of the spawn and
-looks round) with the render distance `MC_GFX_RENDER_DISTANCE`, `MC_GPU_TIMER=1` and `MC_GFX_SECTION_GRAPH=off|on`; the rounds alternate off
-and on. Printed per place, view and setting (medians over the rounds of the measured phase's means): frame ms (wall), main-thread CPU ms,
+looks round) with the render distance `MC_GFX_RENDER_DISTANCE`, `MC_GPU_TIMER=1` and `MC_GFX_SECTION_GRAPH=off|on` and `MC_GFX_VK_WATERTIGHT_SEAMS`; the rounds alternate the settings' order. Printed per place, view and setting (medians over the rounds of the measured phase's means): frame ms (wall), main-thread CPU ms,
 GPU ms, the sections the opaque pass drew (`#terrain_drawn`), the main thread's graph span (ms) and the sections the walks visited. `block` runs the graph
-with `MC_SECTION_GRAPH_SEAMS=block` (the quads at the section seams block): not exact, what the graph would give if the seams could not crack.
+with `vk_watertight_seams=on` (SOD-6b: the quads at the section seams block, exact because the seams cannot crack); `exact` is the graph under the original's matrices.
 """
 import argparse
 import os
@@ -80,7 +79,8 @@ def main():
     ap.add_argument("--views", default="16,24,32")
     ap.add_argument("--places", default="surface,cave,mountain")
     ap.add_argument("--renderer", default="vulkan")
-    ap.add_argument("--settings", default="off,on,block", help="off, on (exact), block (on with MC_SECTION_GRAPH_SEAMS=block: not exact, what watertight seams would allow)")
+    ap.add_argument("--settings", default="off,exact,block,wt", help="off: no graph, the original's matrices (vk_watertight_seams=off); exact: the graph on those matrices "
+                    "(the faces on a section's box do not block); block: the graph with watertight seams (the default); wt: watertight seams, no graph")
     a = ap.parse_args()
     res = {}
     for rnd in range(a.rounds):
@@ -94,7 +94,9 @@ def main():
                     cmd = [sys.executable, "-I", str(HERE / "perf_bench.py"), "run", "rust", "--exe", a.exe, "--tag", tag, "--view", "15", "--render", "0",
                            "--x", str(x), "--y", str(y), "--z", str(z), "--warm", str(warm), "--spin", str(spin), "--fly", str(fly), "--timeout", "900",
                            "--env", f"MC_GFX_RENDERER={a.renderer}", "--env", f"MC_GFX_RENDER_DISTANCE={view}", "--env", "MC_GPU_TIMER=1",
-                           "--env", f"{key}={'off' if setting == 'off' else 'on'}"] + (["--env", "MC_SECTION_GRAPH_SEAMS=block"] if setting == "block" else [])
+                           "--env", f"{key}={'on' if setting in ('exact', 'block') else 'off'}"]
+                    if a.renderer == "vulkan":
+                        cmd += ["--env", f"MC_GFX_VK_WATERTIGHT_SEAMS={'on' if setting in ('block', 'wt') else 'off'}"]
                     waited = wait_idle()
                     if waited:
                         print(f"{tag}: waited {waited} s for another client to finish" if waited > 0 else f"{tag}: another client still runs, measured anyway", flush=True)
