@@ -511,6 +511,8 @@ pub struct Settings {
     pub server_view_distance: u32,
     /// `announce-achievements` (EXT-ACH, not vanilla; default off): the single-player server announces a player's first achievement in chat.
     pub announce_achievements: bool,
+    /// `enchanting-rework` (ENCH-1, not vanilla; default off): the single-player server runs the enchanting / anvil / repair rework.
+    pub enchanting_rework: bool,
     /// The performance layer's chunk fill order (`MC_FILL_ORDER`, slice C2): false = "vanilla-like" (the default): new chunks fill in nearest-first,
     /// looking-direction-first like the original's (`DirtyChunkSorter`); true = "fastest": each section is meshed as its chunk arrives, which
     /// shows the server's square spiral as strips. Only matters with the performance layer on. The picture once filled is the same.
@@ -1168,6 +1170,7 @@ impl Default for Settings {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
+            enchanting_rework: false,
             fast_chunk_fill: false,
             share_skin: true,
             stats_per_world: true,

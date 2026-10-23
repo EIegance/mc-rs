@@ -90,5 +90,52 @@ class RepairTest(unittest.TestCase):
         self.assertIsNone(s.quote(200 * s.MICRO, 1561, 1561, 4.0, 1.58))
 
 
+def defaults_text():
+    """The canonical text of ench_ext::config::EnchConfig::default() derived from ench_sim.DEFAULTS (keys sorted, floats via repr)."""
+    D = s.DEFAULTS
+    nm = {e: n.lower().replace(" ", "_") for e, n in s.NAMES.items()}
+    o = {"table.cost.min": D["table_cost_min"], "table.cost.max": D["table_cost_max"], "table.cost.offer-cap": D["table_cost_offer_cap"]}
+    for i, lapis in enumerate(D["lapis"]):
+        o[f"table.lapis.{i + 1}"] = lapis
+    o["table.books"] = "false"
+    o["table.vanilla-clients"] = "inventory-lapis"
+    for e in s.NAMES:
+        o[f"weight.{nm[e]}"] = s.WEIGHT[e]
+        o[f"quality.value.{nm[e]}"] = repr(float(D["quality_value"][e]))
+        o[f"power.weight.{nm[e]}"] = repr(float(D["power_weight"][e]))
+    o["bias.candidates"] = D["bias_candidates"]
+    o["bias.beta-max"] = repr(float(D["bias_beta_max"]))
+    o["bias.start-level"] = D["bias_start_level"]
+    o["bias.full-level"] = D["bias_full_level"]
+    o["bias.exponent"] = D["bias_exponent"]
+    o["quality.level-exponent"] = D["quality_level_exponent"]
+    o["quality.extra-bonus"] = repr(float(D["quality_extra_bonus"]))
+    o["bonus.plus1"] = D["bonus_plus1_per10000"]
+    o["bonus.plus2"] = D["bonus_plus2_per10000"]
+    o["bonus.eligible"] = ",".join(nm[e] for e in sorted(D["bonus_eligible"]))
+    o["power.k"] = repr(float(D["power_k"]))
+    for m, k in (("diamond", "diamond"), ("iron_ingot", "iron"), ("gold_ingot", "gold"), ("leather", "leather"), ("planks", "planks"), ("cobblestone", "cobblestone")):
+        o[f"repair.m0.{m}"] = repr(float(D["m0"][k]))
+    o["repair.x0"] = repr(float(D["x0"]))
+    for a, b in (("repair.material.base-slope", "mat_base_mult_slope"), ("repair.material.growth-base", "mat_growth_base"),
+                 ("repair.material.growth-slope", "mat_growth_slope"), ("repair.xp.base-slope", "xp_base_mult_slope"),
+                 ("repair.xp.growth-base", "xp_growth_base"), ("repair.xp.growth-slope", "xp_growth_slope"), ("merge.debt", "merge_debt"),
+                 ("merge.material-growth", "mat_merge_growth"), ("merge.material-growth-max", "mat_merge_growth_max"),
+                 ("merge.xp-growth", "xp_merge_growth"), ("merge.xp-growth-max", "xp_merge_growth_max")):
+        o[a] = repr(float(D[b]))
+    for k in ("book-to-book", "book-to-item", "material-repair", "item-durability-repair", "item-enchant-merge"):
+        o[f"policy.{k}"] = "true"
+    o["anvil.vanilla-chat-quotes"] = "true"
+    o["display.lore-marker"] = "false"
+    return "".join(f"{k}={o[k]}\n" for k in sorted(o))
+
+
+class ConfigGoldenTest(unittest.TestCase):
+    def test_rust_defaults_golden_equals_the_sim_defaults(self):
+        """crates/mc-core/tests/ench_config_defaults.properties (pinned by the Rust test `defaults_text_is_the_golden`) == ench_sim.DEFAULTS."""
+        golden = Path(__file__).resolve().parents[2] / "crates" / "mc-core" / "tests" / "ench_config_defaults.properties"
+        self.assertEqual(golden.read_text(encoding="utf-8").replace("\r\n", "\n"), defaults_text())
+
+
 if __name__ == "__main__":
     unittest.main()

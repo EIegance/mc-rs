@@ -42,7 +42,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 17] = [
     "ctrl_sprint",
     "instant_travel",
     "stats_per_world",
@@ -56,6 +56,7 @@ pub const KEYS: [&str; 16] = [
     "simulation_distance",
     "server_view_distance",
     "announce_achievements",
+    "enchanting_rework",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -90,6 +91,9 @@ pub struct ExtOptions {
     pub server_view_distance: u32,
     /// The single-player server announces a player's first achievement in chat (`announce-achievements`, EXT-ACH; default off).
     pub announce_achievements: bool,
+    /// The single-player server runs the enchanting / anvil / repair rework (`enchanting-rework`, ENCH-1; default off). Its parameters are
+    /// `<game dir>/enchanting-rework.properties`.
+    pub enchanting_rework: bool,
     /// The flight recorder (`MC_FLIGHT_RECORDER`), the seconds it keeps (`MC_FLIGHT_SECONDS`) and the letter of F3 + letter (`MC_FLIGHT_KEY`).
     pub flight_recorder: bool,
     pub flight_seconds: u32,
@@ -113,6 +117,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
+            enchanting_rework: false,
             flight_recorder: true,
             flight_seconds: 30,
             flight_key: 'R',
@@ -153,6 +158,7 @@ impl ExtOptions {
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
             "announce_achievements" => on_off(self.announce_achievements),
+            "enchanting_rework" => on_off(self.enchanting_rework),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
             "flight_key" => self.flight_key.to_string(),
@@ -187,6 +193,7 @@ impl ExtOptions {
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "announce_achievements" => parse_bool(value).map(|v| self.announce_achievements = v).is_some(),
+            "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "flight_recorder" => parse_bool(value).map(|v| self.flight_recorder = v).is_some(),
             "flight_seconds" => parse_number(value, FLIGHT_SECONDS_RANGE).map(|v| self.flight_seconds = v).is_some(),
             "flight_key" => match value.chars().next().map(|c| c.to_ascii_uppercase()) {
@@ -472,6 +479,7 @@ mod tests {
             simulation_distance: 12,
             server_view_distance: 5,
             announce_achievements: false,
+            enchanting_rework: true,
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: 'M',
@@ -605,8 +613,8 @@ mod tests {
             }
             .to_string())
         };
-        // (an old file with other values is not looked at: the launcher's say wins)
-        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on")), sample());
+        // (an old file with other values is not looked at: the launcher's say wins; `enchanting_rework` has no flag, so it comes from the file)
+        assert_eq!(resolve(&args, &env, &parse_file("perf_layer=on\nflight_seconds=100\nshare_skin=on\nenchanting_rework=on")), sample());
     }
 
     #[test]

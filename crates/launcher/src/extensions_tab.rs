@@ -388,6 +388,8 @@ fn world(ui: &mut Ui, p: Palette, s: &mut Settings) {
     note(ui, "Chunks the integrated server sends around the player. Vanilla: 10. Next world load.", false);
     toggle(ui, &mut s.announce_achievements, "Announce achievements", "The chat tells everyone when a player earns an achievement for the first time. Vanilla: no line.",
         "Not vanilla: \"<player> has just earned the achievement [X]\" in the chat, for the first time each achievement is earned in the single-player world or on a server run with announce-achievements=true. Takes effect at the next world load.");
+    toggle(ui, &mut s.enchanting_rework, "Enchanting rework", "Reworks the enchanting table, the anvil and repair costs in the single-player world. Vanilla: off.",
+        "Not vanilla: a cheaper table with lapis in its own slot, quality-biased offers, rare levels above vanilla and repair costs that grow with wear. The numbers are in enchanting-rework.properties in the game folder (written on first use). Takes effect at the next world load.");
 }
 
 /// The flight recorder: for bugs that happen once in a while (the Rust client only).
