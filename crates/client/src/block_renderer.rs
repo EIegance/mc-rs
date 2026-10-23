@@ -78,6 +78,8 @@ pub struct ChunkMapView<'a> {
     /// The client relight's light (`client_light.rs`, option `client_relight`): read in place of the chunks' light where it has the
     /// chunk; `None` with the option off (vanilla's light).
     pub overlay: Option<crate::client_light::OverlayRef<'a>>,
+    /// SOD-1: the cells in and round the section being compiled, copied flat (`level_slice.rs`); a read inside is answered from it, the rest as before.
+    pub slice: Option<crate::level_slice::LevelSlice>,
 }
 
 /// What a copied part of the world holds (see [`ChunkMapView::bound`]), and whether a read went outside it.
@@ -90,7 +92,7 @@ pub struct ViewBound {
 impl<'a> ChunkMapView<'a> {
     /// A view of the map.
     pub fn new(chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>, has_sky: bool) -> Self {
-        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read() }
+        Self { chunks, has_sky, window: None, bound: None, overlay: crate::client_light::read(), slice: None }
     }
 
     /// A view with the chunks round (cx, cz) looked up once.
@@ -105,7 +107,7 @@ impl<'a> ChunkMapView<'a> {
             let (dx, dz) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
             *slot = chunks.get(&(cx.wrapping_add(dx), cz.wrapping_add(dz)));
         }
-        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay }
+        Self { chunks, has_sky, window: Some((cx.wrapping_sub(1), cz.wrapping_sub(1), w)), bound: None, overlay, slice: None }
     }
 
     /// A read of the section of block y (0..256) of a chunk that is there: flagged when a bounded view's copy does not
@@ -137,6 +139,9 @@ impl<'a> ChunkMapView<'a> {
 
     /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
     fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.light(sky, x, y, z)) {
+            return v;
+        }
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
         if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(if sky { Kind::Sky } else { Kind::Block }, x, y, z)) {
@@ -197,6 +202,9 @@ impl ChunkMapView<'_> {
         if y >= 256 {
             return 15;
         }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.raw(x, y, z)) {
+            return v;
+        }
         let Some(c) = self.chunk(x, z) else { return 0 };
         self.touch(y);
         if let Some(o) = self.overlay.as_ref() {
@@ -225,6 +233,9 @@ impl BlockView for ChunkMapView<'_> {
         if !(0..256).contains(&y) {
             return 0;
         }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.block(x, y, z)) {
+            return v;
+        }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_block(x & 15, y, z & 15))
     }
@@ -232,6 +243,9 @@ impl BlockView for ChunkMapView<'_> {
     fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
         if !(0..256).contains(&y) {
             return 0;
+        }
+        if let Some(v) = self.slice.as_ref().and_then(|s| s.metadata(x, y, z)) {
+            return v;
         }
         self.touch(y);
         self.chunk(x, z).map_or(0, |c| c.get_metadata(x & 15, y, z & 15))
@@ -253,6 +267,9 @@ impl BlockView for ChunkMapView<'_> {
     }
 
     fn biome(&self, x: i32, z: i32) -> &'static Biome {
+        if let Some(id) = self.slice.as_ref().and_then(|s| s.biome_id(x, z)) {
+            return Biome::by_id(id as i32).unwrap_or(Biome::get(1));
+        }
         let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
         Biome::by_id(id as i32).unwrap_or(Biome::get(1))
     }
@@ -279,6 +296,8 @@ pub struct BlockRenderer<'a, V: BlockView> {
     /// Option `slab_shading_fix` (VK-S, not vanilla): a hanging half block (a top slab, an upside-down stair) is lit by the cell under it as
     /// well (see [`Self::light_color`]). Off: vanilla's light, byte for byte. Taken from the option when the renderer is made.
     pub slab_fix: bool,
+    /// SOD-2: the light colour and ambient-occlusion light of the cells round the section being compiled, each computed once (see [`LightCache`]).
+    light_cache: Option<LightCache>,
     forced_sprite: Option<&'a Sprite>,
     /// `PistonHeadBlock.forcedSprite`: the face of a piston head that looks forwards (the moving base shows its own top).
     piston_head_forced: Option<&'a Sprite>,
@@ -320,6 +339,69 @@ struct Sample {
     light: i32,
 }
 
+/// SOD-2 (docs/research/SODIUM_PLAN.md): the answers of [`BlockRenderer::light_color`] and [`BlockRenderer::ao_light`] for the cells in and round the section
+/// being compiled. Not vanilla's data structure; a read gives what the direct computation gives, which depends on the (unchanging) world alone, so the
+/// mesh is vanilla's byte for byte. A face's samples and the samples of the blocks beside it reach the same cells again and again (the 3 x 3 corner
+/// samples of each face, the six faces, the neighbouring blocks), each answered by block lookups, the neighbour rule and the light reads.
+///
+/// The cells are the section widened by [`LightCache::MARGIN`] on every side (the samples are one cell away, the cell under a hanging half block with the
+/// slab shading fix and the neighbour rule's reads are inside the view's own work); a cell outside is computed as before. The storage is made on the
+/// first read, so a section that draws nothing pays nothing.
+struct LightCache {
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    cells: std::cell::OnceCell<Box<[CacheEntry]>>,
+}
+
+/// One cell: the light colour (valid when `flags & LIGHT`) and the ambient-occlusion light (valid when `flags & AO`; `SOLID` = 0.2, else 1.0).
+#[derive(Default)]
+struct CacheEntry {
+    light: std::cell::Cell<i32>,
+    flags: std::cell::Cell<u8>,
+}
+
+impl LightCache {
+    const MARGIN: i32 = 2;
+    const N: usize = 16 + 2 * Self::MARGIN as usize;
+    const LIGHT: u8 = 1;
+    const AO: u8 = 2;
+    const SOLID: u8 = 4;
+
+    #[inline(always)]
+    fn entry(&self, x: i32, y: i32, z: i32) -> Option<&CacheEntry> {
+        let (dx, dy, dz) = (x.wrapping_sub(self.x0) as u32 as usize, y.wrapping_sub(self.y0) as u32 as usize, z.wrapping_sub(self.z0) as u32 as usize);
+        if dx < Self::N && dy < Self::N && dz < Self::N {
+            let cells = self.cells.get_or_init(|| (0..Self::N * Self::N * Self::N).map(|_| CacheEntry::default()).collect());
+            Some(&cells[(dy * Self::N + dz) * Self::N + dx])
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether the cache of light and ambient-occlusion inputs is used by the chunk compile (tests and the bench flip it; the mesh is the same either way).
+static LIGHT_CACHE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(test)]
+pub fn set_light_cache(on: bool) {
+    LIGHT_CACHE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The slab shading fix as a test sets it for its own thread, in place of the option (which is global to the test process).
+    pub static SLAB_FIX_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn slab_fix_now() -> bool {
+    #[cfg(test)]
+    if let Some(v) = SLAB_FIX_TEST.with(|c| c.get()) {
+        return v;
+    }
+    crate::gfx_options::slab_shading_fix()
+}
+
 impl<'a, V: BlockView> BlockRenderer<'a, V> {
     pub fn new(world: &'a V, atlas: &'a Atlas, colors: &'a Colormaps, fancy: bool, ao_setting: i32) -> Self {
         Self {
@@ -329,7 +411,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             fancy,
             ao_setting,
             tess: Tesselator::new(),
-            slab_fix: crate::gfx_options::slab_shading_fix(),
+            slab_fix: slab_fix_now(),
+            light_cache: None,
             forced_sprite: None,
             piston_head_forced: None,
             render_flipped: false,
@@ -481,6 +564,46 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// of the cell above and the four beside it: for a top slab that is rock or other slabs, 0, so every face sampled there (the wall
     /// beside the slab's layer, the slab's own rim) goes black although the half under the slab is open air.
     fn light_color(&self, x: i32, y: i32, z: i32) -> i32 {
+        if let Some(e) = self.light_cache.as_ref().and_then(|c| c.entry(x, y, z)) {
+            return self.cached_light(e, x, y, z);
+        }
+        self.light_color_direct(x, y, z)
+    }
+
+    /// The entry's light colour, computed on the first read.
+    #[inline(always)]
+    fn cached_light(&self, e: &CacheEntry, x: i32, y: i32, z: i32) -> i32 {
+        let f = e.flags.get();
+        if f & LightCache::LIGHT != 0 {
+            return e.light.get();
+        }
+        let v = self.light_color_direct(x, y, z);
+        e.light.set(v);
+        e.flags.set(f | LightCache::LIGHT);
+        v
+    }
+
+    /// The entry's ambient-occlusion light, computed on the first read.
+    #[inline(always)]
+    fn cached_ao(&self, e: &CacheEntry, x: i32, y: i32, z: i32) -> f32 {
+        let f = e.flags.get();
+        if f & LightCache::AO != 0 {
+            return if f & LightCache::SOLID != 0 { 0.2 } else { 1.0 };
+        }
+        let solid = self.is_solid_block(x, y, z);
+        e.flags.set(f | LightCache::AO | if solid { LightCache::SOLID } else { 0 });
+        if solid { 0.2 } else { 1.0 }
+    }
+
+    /// Turns on the cache of light and ambient-occlusion inputs for a compile of the section whose lowest block is `(ox, oy, oz)`.
+    pub fn enable_light_cache(&mut self, ox: i32, oy: i32, oz: i32) {
+        if LIGHT_CACHE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            let m = LightCache::MARGIN;
+            self.light_cache = Some(LightCache { x0: ox.wrapping_sub(m), y0: oy.wrapping_sub(m), z0: oz.wrapping_sub(m), cells: std::cell::OnceCell::new() });
+        }
+    }
+
+    fn light_color_direct(&self, x: i32, y: i32, z: i32) -> i32 {
         let c = self.world.light_color(x, y, z, block::light(self.world.get_block(x, y, z)));
         if self.slab_fix && self.hangs_from_above(x, y, z) {
             let below = self.world.light_color(x, y - 1, z, block::light(self.world.get_block(x, y - 1, z)));
@@ -512,6 +635,9 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// `Block.getAmbientOcclusionLight(world, x, y, z)`.
     fn ao_light(&self, x: i32, y: i32, z: i32) -> f32 {
+        if let Some(e) = self.light_cache.as_ref().and_then(|c| c.entry(x, y, z)) {
+            return self.cached_ao(e, x, y, z);
+        }
         if self.is_solid_block(x, y, z) { 0.2 } else { 1.0 }
     }
 
@@ -1230,6 +1356,10 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
 
     /// The light colour and ambient-occlusion light of a cell, as the AO tesselators sample them.
     fn sample(&self, x: i32, y: i32, z: i32) -> Sample {
+        if let Some(e) = self.light_cache.as_ref().and_then(|c| c.entry(x, y, z)) {
+            // (one lookup for both: the light colour is read first, as below)
+            return Sample { light: self.cached_light(e, x, y, z), ao: self.cached_ao(e, x, y, z) };
+        }
         Sample { light: self.light_color(x, y, z), ao: self.ao_light(x, y, z) }
     }
 
@@ -3227,5 +3357,70 @@ mod slab_shading_tests {
         far.blocks.insert((5, 7, 5), (4, 0));
         far.light.insert((5, 6, 6), (3, 12));
         assert_eq!(wall(&far, false), wall(&far, true));
+    }
+
+    /// SOD-2: the cache of light and ambient-occlusion inputs answers every cell as the direct computation does, in and outside its window, read in any
+    /// order and more than once, in worlds full of slabs, stairs, farmland and other blocks the neighbour rules name, with the slab shading fix on and off.
+    #[test]
+    fn the_light_cache_gives_what_the_direct_computation_gives() {
+        const IDS: [i32; 16] = [0, 0, 1, 1, 20, 18, 44, 44, 126, 53, 67, 108, 60, 134, 9, 78];
+        let (a, c) = (atlas(), colors());
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as i32
+        };
+        let mut checked = 0;
+        for world in 0..40 {
+            let mut w = Cells::default();
+            for x in -6..22 {
+                for y in -6..22 {
+                    for z in -6..22 {
+                        if next(3) > 0 {
+                            let id = IDS[next(IDS.len() as u64) as usize];
+                            if id != 0 {
+                                w.blocks.insert((x, y, z), (id, next(16)));
+                            }
+                        }
+                        if next(2) == 0 {
+                            w.light.insert((x, y, z), (next(16), next(16)));
+                        }
+                    }
+                }
+            }
+            let origin = (next(3) - 1, next(3) - 1, next(3) - 1);
+            for fix in [false, true] {
+                let direct = renderer(&w, &a, &c, fix);
+                let mut cached = renderer(&w, &a, &c, fix);
+                cached.light_cache = Some(LightCache {
+                    x0: origin.0 - LightCache::MARGIN,
+                    y0: origin.1 - LightCache::MARGIN,
+                    z0: origin.2 - LightCache::MARGIN,
+                    cells: std::cell::OnceCell::new(),
+                });
+                for _ in 0..4000 {
+                    let (x, y, z) = (next(26) - 5, next(26) - 5, next(26) - 5);
+                    match next(3) {
+                        0 => assert_eq!(cached.light_color(x, y, z), direct.light_color(x, y, z), "light {x} {y} {z} world {world} fix {fix}"),
+                        1 => assert_eq!(cached.ao_light(x, y, z).to_bits(), direct.ao_light(x, y, z).to_bits(), "ao {x} {y} {z} world {world} fix {fix}"),
+                        _ => {
+                            let (s, d) = (cached.sample(x, y, z), direct.sample(x, y, z));
+                            assert_eq!((s.light, s.ao.to_bits()), (d.light, d.ao.to_bits()), "sample {x} {y} {z} world {world} fix {fix}");
+                        }
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 40 * 2 * 4000);
+        // the window is the section widened by the margin
+        let w = Cells::default();
+        let mut r = renderer(&w, &a, &c, false);
+        r.light_cache = Some(LightCache { x0: -2, y0: -2, z0: -2, cells: std::cell::OnceCell::new() });
+        let cache = r.light_cache.as_ref().unwrap();
+        assert!(cache.entry(-2, -2, -2).is_some() && cache.entry(17, 17, 17).is_some());
+        assert!(cache.entry(-3, 0, 0).is_none() && cache.entry(0, 18, 0).is_none() && cache.entry(0, 0, 18).is_none());
     }
 }

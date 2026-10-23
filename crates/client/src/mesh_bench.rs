@@ -1,0 +1,500 @@
+//! SOD-0 (docs/research/SODIUM_PLAN.md): the mesher's benchmark, and the fixed worlds the Sodium-technique slices are proved on.
+//!
+//! The client is a binary crate, so the bench is a test that does nothing unless `MC_MESH_BENCH=1` is set (an `examples/` file
+//! could not reach `render_world`). Run it on the VM:
+//! `python -I tools/scripts/remote.py test --vm aws -- --profile release --env MC_MESH_BENCH=1 -k mesh_bench`.
+//!
+//! Worlds (fixed seeds, generated and lit by the server's own start-up code): `explore` (seed 3's spawn area), `forest`, `jungle`,
+//! `ocean` (the first seed 1.. whose `findBiome` finds the biome near the origin; a 17 x 17 column window around the find),
+//! `superflat` (default superflat), and `cave` (the underground sections, y < 80, of `explore`: caves, ravines, mineshafts).
+//! Per world it prints `compile_all` (every section of the map, median of 7) and the ns of each section (compiled one by one,
+//! median of 7 per section) by kind: sections that draw nothing, solid-only sections and sections with a translucent layer.
+//! `MC_MESH_BENCH_MODES` compares ways of reading the world (see [`modes_from_env`]), rounds interleaved.
+
+use crate::atlas::Atlas;
+use crate::render_world::{self, Colormaps};
+use mc_core::biome_layer::WorldGeneratorType;
+use mc_core::chunk::Chunk;
+use mc_core::pos_hash::ChunkMap;
+use mc_core::world::{ChunkSource, World};
+use mc_jvm::JavaRandom;
+use std::time::Instant;
+
+/// A fixed world of the bench: the chunk map and the sections that are timed one by one.
+pub struct BenchWorld {
+    pub name: &'static str,
+    pub chunks: ChunkMap<Chunk>,
+    pub keys: Vec<(i32, i32, i32)>,
+}
+
+pub fn resources() -> Option<(Atlas, Colormaps)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // (a worktree under .claude/worktrees reads the main tree's jar)
+    let jar = [root.join("vendor-private/1.6.4/client.jar"), root.join("../../../vendor-private/1.6.4/client.jar")].into_iter().find(|j| j.exists())?;
+    let mut res = crate::resources::Resources::open(&jar).ok()?;
+    let atlas = Atlas::stitch(&mut res, 16384);
+    let colors = Colormaps::load(&mut res);
+    Some((atlas, colors))
+}
+
+/// The columns within `r` of (cx, cz) that the map holds, sections `0..=max_sy` of each: the sections that are timed.
+fn keys_around(chunks: &ChunkMap<Chunk>, cx: i32, cz: i32, r: i32, max_sy: i32) -> Vec<(i32, i32, i32)> {
+    let mut cols: Vec<(i32, i32)> = chunks.keys().copied().filter(|&(x, z)| (x - cx).abs() <= r && (z - cz).abs() <= r).collect();
+    cols.sort();
+    cols.iter().flat_map(|&(x, z)| (0..=max_sy).map(move |sy| (x, sy, z))).collect()
+}
+
+/// A world of the first seed that has `biome` near the origin, its window of (2 r + 1)^2 columns loaded round the find.
+pub fn biome_world(name: &'static str, biome: i32, r: i32) -> BenchWorld {
+    for seed in 1..200i64 {
+        let mut world = World::new(true);
+        world.source = Some(Box::new(ChunkSource::new(seed, WorldGeneratorType::Default, true)));
+        let found = world.source.as_mut().unwrap().generator.biome_source.find_biome(0, 0, 512, &[biome], &JavaRandom::new(seed));
+        let Some((bx, bz)) = found else { continue };
+        let (cx, cz) = (bx >> 4, bz >> 4);
+        for dx in -r..=r {
+            for dz in -r..=r {
+                world.load_chunk(cx + dx, cz + dz);
+            }
+        }
+        let chunks = world.chunk_map().clone();
+        let keys = keys_around(&chunks, cx, cz, r - 1, 15);
+        eprintln!("[mesh_bench] {name}: seed {seed}, biome {biome} at block ({bx}, {bz}), {} columns", chunks.len());
+        return BenchWorld { name, chunks, keys };
+    }
+    panic!("no seed with biome {biome} near the origin");
+}
+
+/// Every bench world (see the module docs), in the order they are reported. `r` is the window radius of the biome worlds in columns (8 for the bench)
+/// and `timed` the radius of the timed columns of `explore` / `superflat`.
+pub fn bench_worlds(r: i32, timed: i32) -> Vec<BenchWorld> {
+    let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+    let explore = started.world.chunk_map().clone();
+    let (sx, sz) = (started.spawn.0 >> 4, started.spawn.2 >> 4);
+    let keys = keys_around(&explore, sx, sz, timed, 15);
+    let cave_keys = keys_around(&explore, sx, sz, timed, 4);
+    let flat = mc_core::server::start_flat(42, "", true);
+    let (fx, fz) = (flat.spawn.0 >> 4, flat.spawn.2 >> 4);
+    let flat_chunks = flat.world.chunk_map().clone();
+    let flat_keys = keys_around(&flat_chunks, fx, fz, timed, 15);
+    vec![
+        BenchWorld { name: "explore", chunks: explore.clone(), keys },
+        biome_world("forest", 4, r),
+        biome_world("jungle", 21, r),
+        biome_world("ocean", 0, r),
+        BenchWorld { name: "cave", chunks: explore, keys: cave_keys },
+        BenchWorld { name: "superflat", chunks: flat_chunks, keys: flat_keys },
+    ]
+}
+
+fn median(v: &mut [u64]) -> u64 {
+    v.sort_unstable();
+    v[v.len() / 2]
+}
+
+/// The vertex bytes of a section's layers (28 bytes a vertex, 7 words).
+fn vertex_bytes(c: &render_world::CompiledChunk) -> usize {
+    c.layers.iter().flatten().map(|l| l.data.len() * 4).sum()
+}
+
+/// A way of reading the world: the level slice's mode and margin (`level_slice.rs`).
+#[derive(Clone, Copy)]
+pub struct ReadMode {
+    pub mode: u8,
+    pub margin: i32,
+    /// SOD-2: the light / AO input cache of the block renderer.
+    pub cache: bool,
+}
+
+impl ReadMode {
+    pub fn apply(self) {
+        crate::level_slice::set_mode(self.mode);
+        crate::level_slice::set_margin(self.margin);
+        crate::block_renderer::set_light_cache(self.cache);
+    }
+
+    fn label(self) -> String {
+        let c = if self.cache { "+lc" } else { "" };
+        if self.mode == 0 { format!("direct{c}") } else { format!("slice{}m{}{c}", self.mode, self.margin) }
+    }
+}
+
+/// `MC_MESH_BENCH_MODES=2:1:0,2:1:1`: the modes compared, `mode[:margin[:cache]]` each (default `2:1:0,2:1:1`: the level slice without and with SOD-2's light cache).
+fn modes_from_env() -> Vec<ReadMode> {
+    let spec = std::env::var("MC_MESH_BENCH_MODES").unwrap_or_else(|_| "2:1:0,2:1:1".to_string());
+    spec.split(',')
+        .map(|m| {
+            let mut it = m.split(':');
+            let mode = it.next().unwrap().parse().unwrap();
+            let margin = it.next().map_or(1, |x| x.parse().unwrap());
+            ReadMode { mode, margin, cache: it.next().is_some_and(|x| x == "1") }
+        })
+        .collect()
+}
+
+/// What one pass over the world's timed sections gives.
+struct Pass {
+    /// ns per section, in `keys` order.
+    ns: Vec<u64>,
+    /// 0: draws nothing, 1: layer 0 only, 2: has a translucent layer.
+    kind: Vec<u8>,
+    bytes: usize,
+}
+
+fn pass(w: &BenchWorld, atlas: &Atlas, colors: &Colormaps) -> Pass {
+    let (mut ns, mut kind, mut bytes) = (Vec::with_capacity(w.keys.len()), Vec::with_capacity(w.keys.len()), 0);
+    for &k in &w.keys {
+        let t = Instant::now();
+        let c = render_world::compile_chunk(&w.chunks, atlas, colors, true, 2, true, k);
+        ns.push(t.elapsed().as_nanos() as u64);
+        kind.push(match &c {
+            None => 0,
+            Some(c) if c.layers[1].is_some() => 2,
+            Some(_) => 1,
+        });
+        bytes += c.as_ref().map_or(0, vertex_bytes);
+    }
+    Pass { ns, kind, bytes }
+}
+
+const ROUNDS: usize = 7;
+
+/// The read modes are process-wide switches: the tests that flip them run one at a time.
+static MODES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What a mode accumulates over the rounds.
+struct Acc {
+    per_key: Vec<Vec<u64>>,
+    totals: Vec<u64>,
+    all_us: Vec<u64>,
+    kind: Vec<u8>,
+    bytes: usize,
+    compiled: usize,
+}
+
+/// The numbers of one world for each mode, rounds interleaved (the order of the modes alternates every round): `compile_all` (us, median) and the
+/// per-section statistics (ns, medians over the rounds).
+fn measure(w: &BenchWorld, atlas: &Atlas, colors: &Colormaps, modes: &[ReadMode]) {
+    let present = w.keys.iter().filter(|&&(x, sy, z)| w.chunks.get(&(x, z)).is_some_and(|c| c.sections[sy as usize].is_some())).count();
+    let mut accs: Vec<Acc> = modes
+        .iter()
+        .map(|_| Acc { per_key: vec![Vec::new(); w.keys.len()], totals: Vec::new(), all_us: Vec::new(), kind: Vec::new(), bytes: 0, compiled: 0 })
+        .collect();
+    // round 0 is the warm-up (page-in, allocator and pool), not counted
+    for round in 0..=ROUNDS {
+        let order: Vec<usize> = if round % 2 == 0 { (0..modes.len()).collect() } else { (0..modes.len()).rev().collect() };
+        for &mi in &order {
+            modes[mi].apply();
+            let p = pass(w, atlas, colors);
+            let t = Instant::now();
+            let v = render_world::compile_all(&w.chunks, atlas, colors, true, 2, true);
+            let all_us = t.elapsed().as_micros() as u64;
+            if round == 0 {
+                continue;
+            }
+            let a = &mut accs[mi];
+            for (v, &n) in a.per_key.iter_mut().zip(&p.ns) {
+                v.push(n);
+            }
+            a.totals.push(p.ns.iter().sum());
+            a.all_us.push(all_us);
+            a.kind = p.kind;
+            a.bytes = p.bytes;
+            a.compiled = v.len();
+        }
+    }
+    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    let mut base: Option<(u64, u64)> = None;
+    for (mode, a) in modes.iter().zip(&mut accs) {
+        let med: Vec<u64> = a.per_key.iter_mut().map(|v| median(v)).collect();
+        let total_med = median(&mut a.totals);
+        let all_us = median(&mut a.all_us);
+        let stat = |sel: &dyn Fn(u8) -> bool| -> (usize, u64, u64, u64) {
+            let mut v: Vec<u64> = med.iter().zip(&a.kind).filter(|&(_, &k)| sel(k)).map(|(&n, _)| n).collect();
+            if v.is_empty() {
+                return (0, 0, 0, 0);
+            }
+            let n = v.len();
+            let mean = v.iter().sum::<u64>() / n as u64;
+            v.sort_unstable();
+            (n, mean, v[n / 2], v[(n * 9 / 10).min(n - 1)])
+        };
+        let (n_all, mean_all, p50_all, p90_all) = stat(&|_| true);
+        let (n_e, mean_e, ..) = stat(&|k| k == 0);
+        let (n_s, mean_s, p50_s, _) = stat(&|k| k == 1);
+        let (n_f, mean_f, p50_f, _) = stat(&|k| k == 2);
+        eprintln!(
+            "MESHBENCH {:<9} {:<9} cols {:>4} sections {:>5} (present {:>5}) | compile_all {:>8} us ({} drawn) | per section ns: sum {:>10} mean {:>7} p50 {:>7} p90 {:>7} | none {:>5} x {:>6} | solid {:>5} x {:>6} (p50 {:>6}) | fluid {:>4} x {:>6} (p50 {:>6}) | vertex bytes {}",
+            w.name,
+            mode.label(),
+            w.chunks.len(),
+            n_all,
+            present,
+            all_us,
+            a.compiled,
+            total_med,
+            mean_all,
+            p50_all,
+            p90_all,
+            n_e,
+            mean_e,
+            n_s,
+            mean_s,
+            p50_s,
+            n_f,
+            mean_f,
+            p50_f,
+            a.bytes
+        );
+        match base {
+            None => base = Some((all_us, total_med)),
+            Some((b_all, b_sum)) => eprintln!(
+                "MESHBENCH {:<9} {:<9} vs {}: compile_all {:+.1} %, per-section sum {:+.1} %",
+                w.name,
+                mode.label(),
+                modes[0].label(),
+                (all_us as f64 / b_all as f64 - 1.0) * 100.0,
+                (total_med as f64 / b_sum as f64 - 1.0) * 100.0
+            ),
+        }
+    }
+}
+
+/// `MC_MESH_BENCH=1`: prints the numbers of every bench world (see the module docs).
+#[test]
+fn mesh_bench() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var("MC_MESH_BENCH").is_err() {
+        return;
+    }
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let modes = modes_from_env();
+    for w in bench_worlds(8, 8) {
+        measure(&w, &atlas, &colors, &modes);
+    }
+}
+
+fn same_layer(x: &Option<render_gl::TessBuffer>, y: &Option<render_gl::TessBuffer>) -> bool {
+    match (x, y) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.data == y.data
+                && x.vertex_count == y.vertex_count
+                && x.mode == y.mode
+                && (x.textured, x.colored, x.has_brightness, x.has_normals) == (y.textured, y.colored, y.has_brightness, y.has_normals)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two compiles gave the same section: the same layers with the same vertex words and flags.
+pub fn same_mesh(a: &Option<render_world::CompiledChunk>, b: &Option<render_world::CompiledChunk>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.key == b.key && same_layer(&a.layers[0], &b.layers[0]) && same_layer(&a.layers[1], &b.layers[1]),
+        _ => false,
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Random edits of a world, the kinds that move what the mesher reads: blocks (the ids of the special renderers, ids above 255 and ids no block has),
+/// metadata, block and sky light, a section that is gone, a height map entry and a biome.
+fn edit(chunks: &mut ChunkMap<Chunk>, keys: &[(i32, i32, i32)], rng: &mut Rng, edits: usize) {
+    const IDS: [i32; 40] = [
+        0, 1, 2, 3, 8, 9, 10, 11, 12, 17, 18, 20, 26, 31, 37, 44, 50, 53, 54, 55, 60, 64, 65, 67, 78, 85, 95, 96, 101, 106, 107, 108, 109, 126, 128, 134, 156, 160, 300, 1000,
+    ];
+    for _ in 0..edits {
+        let (cx, sy, cz) = keys[rng.below(keys.len())];
+        let Some(c) = chunks.get_mut(&(cx, cz)) else { continue };
+        let (x, y, z) = (rng.below(16) as i32, rng.below(16) as i32, rng.below(16) as i32);
+        match rng.below(10) {
+            0..=3 => {
+                if let Some(s) = c.sections[sy as usize].as_mut() {
+                    s.set_block(x, y, z, IDS[rng.below(IDS.len())]);
+                }
+            }
+            4 | 5 => {
+                if let Some(s) = c.sections[sy as usize].as_mut() {
+                    s.set_metadata(x, y, z, rng.below(16) as i32);
+                }
+            }
+            6 => {
+                if let Some(s) = c.sections[sy as usize].as_mut() {
+                    s.set_block_light(x, y, z, rng.below(16) as i32);
+                }
+            }
+            7 => {
+                if let Some(s) = c.sections[sy as usize].as_mut() {
+                    if s.sky_light.is_some() {
+                        s.set_sky_light(x, y, z, rng.below(16) as i32);
+                    }
+                }
+            }
+            8 => {
+                if rng.below(3) == 0 {
+                    c.sections[sy as usize] = None;
+                } else {
+                    c.height_map[z as usize * 16 + x as usize] = (sy * 16 + y) + rng.below(5) as i32 - 2;
+                }
+            }
+            _ => c.biomes[(z * 16 + x) as usize] = rng.below(23) as u8,
+        }
+    }
+}
+
+/// The part of the world `mesh_ahead::MeshInput` copies for section `key`: the 9 columns with the sections `sy - 1 ..= sy + 1`, height maps and
+/// biomes. (`MeshInput` itself is in the performance layer's build only.)
+fn copy_for(live: &ChunkMap<Chunk>, key: (i32, i32, i32)) -> (ChunkMap<Chunk>, crate::block_renderer::ViewBound) {
+    let (cx, sy, cz) = key;
+    let (lo, hi) = ((sy - 1).max(0), (sy + 1).min(15));
+    let mut chunks = ChunkMap::default();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let (x, z) = (cx + dx, cz + dz);
+            if let Some(c) = live.get(&(x, z)) {
+                let mut t = Chunk::empty(x, z);
+                for s in lo..=hi {
+                    t.sections[s as usize] = c.sections[s as usize].clone();
+                }
+                t.height_map = c.height_map.clone();
+                t.biomes = c.biomes.clone();
+                chunks.insert((x, z), t);
+            }
+        }
+    }
+    (chunks, crate::block_renderer::ViewBound { lo, hi, escaped: std::cell::Cell::new(false) })
+}
+
+/// SOD-1's gate: every section of every bench world, and of each world after random edits, is meshed byte for byte as without the slice, in every mode
+/// and margin, from the world and from a `MeshInput`-style copy (whose escaped-read flag must also be the same).
+#[test]
+fn level_slice_meshes_are_identical() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    // (the sections compared per world after the edits)
+    let samples = if release { 1700 } else { 120 };
+    let variants = [ReadMode { mode: 2, margin: 1, cache: false }, ReadMode { mode: 1, margin: 1, cache: false }, ReadMode { mode: 2, margin: 0, cache: false }, ReadMode { mode: 2, margin: 2, cache: false }, ReadMode { mode: 2, margin: 16, cache: false }];
+    let (mut compared, mut drawn, mut escapes) = (0usize, 0usize, 0usize);
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for w in &worlds {
+        let mut edited = w.chunks.clone();
+        edit(&mut edited, &w.keys, &mut rng, w.keys.len() / 8 + 200);
+        for (label, chunks, picks) in [("plain", &w.chunks, w.keys.len().min(samples / 2)), ("edited", &edited, samples)] {
+            for _ in 0..picks {
+                let key = w.keys[rng.below(w.keys.len())];
+                let (fancy, ao) = [(true, 2), (false, 0), (true, 1)][rng.below(3)];
+                let has_sky = w.name != "cave" || rng.below(2) == 0;
+                ReadMode { mode: 0, margin: 2, cache: false }.apply();
+                let direct = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                let (copy, bound) = copy_for(chunks, key);
+                let direct_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                let direct_escaped = bound.escaped.get();
+                for v in variants {
+                    v.apply();
+                    let sliced = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                    assert!(same_mesh(&direct, &sliced), "{} {label}: section {key:?} (fancy {fancy}, ao {ao}, sky {has_sky}) differs with the slice (mode {}, margin {})", w.name, v.mode, v.margin);
+                    let (copy, bound) = copy_for(chunks, key);
+                    let sliced_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                    assert_eq!(direct_escaped, bound.escaped.get(), "{} {label}: section {key:?} reads outside its copy differently with the slice", w.name);
+                    if !direct_escaped {
+                        assert!(same_mesh(&direct_copy, &sliced_copy), "{} {label}: section {key:?} differs from its copy with the slice (mode {}, margin {})", w.name, v.mode, v.margin);
+                    }
+                }
+                compared += 1;
+                drawn += direct.is_some() as usize;
+                escapes += direct_escaped as usize;
+            }
+        }
+    }
+    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    eprintln!("level slice: {compared} sections identical in {} modes ({drawn} drawn, {escapes} reads outside their copy)", variants.len());
+    assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
+}
+
+/// SOD-2's gate: the light / AO input cache changes no byte. Every bench world, plain and after random edits, meshed without the cache (reads direct) and with
+/// it (over direct reads and over the level slice's modes), with AO off / minimum / maximum, fast and fancy graphics, the slab shading fix on and off, and
+/// from the world and from a `MeshInput`-style copy with the client relight's overlay on and off.
+#[test]
+fn light_cache_meshes_are_identical() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    let samples = if release { 1700 } else { 120 };
+    let variants = [ReadMode { mode: 0, margin: 1, cache: true }, ReadMode { mode: 2, margin: 1, cache: true }, ReadMode { mode: 1, margin: 1, cache: true }];
+    let (mut compared, mut drawn, mut with_fix, mut with_overlay) = (0usize, 0usize, 0usize, 0usize);
+    let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F);
+    for w in &worlds {
+        let mut edited = w.chunks.clone();
+        edit(&mut edited, &w.keys, &mut rng, w.keys.len() / 8 + 200);
+        for (label, chunks, picks) in [("plain", &w.chunks, w.keys.len().min(samples / 2)), ("edited", &edited, samples)] {
+            // the client relight's light of the same blocks
+            let mut overlay = crate::client_light::LightMap::new(true);
+            for &(x, z) in chunks.keys() {
+                overlay.chunk_loaded(chunks, x, z);
+            }
+            for _ in 0..picks {
+                let key = w.keys[rng.below(w.keys.len())];
+                let (fancy, ao) = [(true, 2), (false, 0), (true, 1), (false, 2)][rng.below(4)];
+                let has_sky = w.name != "cave" || rng.below(2) == 0;
+                let fix = rng.below(2) == 0;
+                let relight = rng.below(2) == 0;
+                crate::block_renderer::SLAB_FIX_TEST.with(|c| c.set(Some(fix)));
+                ReadMode { mode: 0, margin: 2, cache: false }.apply();
+                let (copy, bound) = copy_for(chunks, key);
+                let win = overlay.window(key.0, key.2, (key.1 - 1).max(0), (key.1 + 1).min(15));
+                let ov = if relight { Some(&win) } else { None };
+                let direct = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                let direct_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), ov);
+                let direct_escaped = bound.escaped.get();
+                for v in variants {
+                    v.apply();
+                    let cached = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                    assert!(same_mesh(&direct, &cached), "{} {label}: section {key:?} (fancy {fancy}, ao {ao}, sky {has_sky}, slab fix {fix}) differs with the light cache ({})", w.name, v.label());
+                    let (copy, bound) = copy_for(chunks, key);
+                    let cached_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), ov);
+                    assert_eq!(direct_escaped, bound.escaped.get(), "{} {label}: section {key:?} reads outside its copy differently with the light cache", w.name);
+                    assert!(
+                        same_mesh(&direct_copy, &cached_copy),
+                        "{} {label}: section {key:?} (fancy {fancy}, ao {ao}, sky {has_sky}, slab fix {fix}, relight {relight}) differs from its copy with the light cache ({})",
+                        w.name,
+                        v.label()
+                    );
+                }
+                compared += 1;
+                drawn += direct.is_some() as usize;
+                with_fix += fix as usize;
+                with_overlay += relight as usize;
+            }
+        }
+    }
+    crate::block_renderer::SLAB_FIX_TEST.with(|c| c.set(None));
+    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    eprintln!("light cache: {compared} sections identical in {} modes ({drawn} drawn, {with_fix} with the slab fix, {with_overlay} with the relight overlay)", variants.len());
+    assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
+}
