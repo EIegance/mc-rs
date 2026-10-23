@@ -252,6 +252,11 @@ impl Layout {
             cmd.arg("--stats-dir").arg(&stats_dir);
             cmd.args(["--stats-per-world", if settings.stats_per_world { "on" } else { "off" }]);
             cmd.env("MC_STATS_PER_WORLD", if settings.stats_per_world { "1" } else { "0" });
+            // the modern statistics screen (EXT-STATS, not vanilla; off unless the checkbox says so): the variable always, the flag only when on
+            cmd.env("MC_MODERN_STATS_SCREEN", if settings.modern_stats_screen { "1" } else { "0" });
+            if settings.modern_stats_screen {
+                cmd.arg("--modern-stats-screen");
+            }
             // the integrated server's simulation and view distance (D1): always set (7 and 10 are vanilla), so the launcher's own
             // environment never leaks into an instance
             let sim = settings.simulation_distance.clamp(*SIMULATION_DISTANCE_RANGE.start(), *SIMULATION_DISTANCE_RANGE.end());
@@ -525,6 +530,9 @@ pub struct Settings {
     /// (`profiles/<profile>/stats/<scope>.dat`), and the profile's combined view leaves creative mode out. On by default; off is vanilla
     /// 1.6.4's one record per user in the game folder (`stats/stats_<user>_unsent.dat`).
     pub stats_per_world: bool,
+    /// EXT-STATS (an extension, default off; `--modern-stats-screen`, `MC_MODERN_STATS_SCREEN`): the Statistics button opens the modern-style
+    /// statistics screen (tabs General / Items / Mobs) instead of vanilla's.
+    pub modern_stats_screen: bool,
     /// The Rust client's graphics options (client performance / Vulkan track): written to `rust-graphics.txt` for each Rust launch.
     pub graphics: GraphicsSettings,
     /// The launcher's own look: false = the light content panel (the default), true = the dark one. Only the launcher reads it.
@@ -1174,6 +1182,7 @@ impl Default for Settings {
             fast_chunk_fill: false,
             share_skin: true,
             stats_per_world: true,
+            modern_stats_screen: false,
             graphics: GraphicsSettings::default(),
             launcher_dark: false,
         }
@@ -1367,6 +1376,20 @@ pub(crate) mod tests {
             let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
             assert_eq!(env_of(&cmd, "MC_CTRL_SPRINT"), vec![Some(std::ffi::OsString::from(want))]);
             assert_eq!(args_of(&cmd).iter().any(|a| a == "--ctrl-sprint"), on, "the flag only when on");
+        }
+        let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    /// EXT-STATS: the modern statistics screen reaches the Rust client as the variable (always set) and the flag (only when on); off is vanilla.
+    #[test]
+    fn the_rust_client_gets_the_modern_stats_screen_switch() {
+        assert!(!Settings::default().modern_stats_screen);
+        let layout = scratch_layout("modern-stats");
+        for (on, want) in [(false, "0"), (true, "1")] {
+            let settings = Settings { modern_stats_screen: on, ..Settings::default() };
+            let cmd = layout.client_command(Build::Rust, &settings, None, None).expect("command");
+            assert_eq!(env_of(&cmd, "MC_MODERN_STATS_SCREEN"), vec![Some(std::ffi::OsString::from(want))]);
+            assert_eq!(args_of(&cmd).iter().any(|a| a == "--modern-stats-screen"), on, "the flag only when on");
         }
         let _ = std::fs::remove_dir_all(&layout.root);
     }

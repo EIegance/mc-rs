@@ -44,6 +44,7 @@ mod block_renderer;
 mod chat;
 mod client_light;
 mod client_stats;
+mod modern_stats;
 mod stats_screens;
 mod flat_screens;
 mod clipboard;
@@ -1201,7 +1202,7 @@ impl App {
                     if let Some(screen) = sc.screen.as_ref() {
                         let screen: Box<dyn Screen> = match screen {
                             worlds::SceneScreen::Achievements => Box::new(stats_screens::AchievementsScreen::new()),
-                            worlds::SceneScreen::Stats(tab) => Box::new(stats_screens::StatsScreen::with_tab(tab)),
+                            worlds::SceneScreen::Stats(tab) => stats_screens::open(tab),
                         };
                         self.pinned_mouse = Some((-1, -1));
                         self.handle(Action::Open(screen), event_loop);

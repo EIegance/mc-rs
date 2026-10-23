@@ -564,7 +564,7 @@ impl StatsScreen {
     }
 
     /// `renderSlot(x, y, u, v)`: a square of the stats icons sheet.
-    fn render_slot(ctx: &mut Ctx, x: i32, y: i32, u: i32, v: i32) {
+    pub(crate) fn render_slot(ctx: &mut Ctx, x: i32, y: i32, u: i32, v: i32) {
         unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
         ctx.bind("textures/gui/container/stats_icons.png");
         let s = 0.0078125f32;
@@ -578,7 +578,7 @@ impl StatsScreen {
     }
 
     /// `renderStatIcon(x, y, icon)`: the slot and the item.
-    fn render_stat_icon(ctx: &mut Ctx, x: i32, y: i32, icon: i32) {
+    pub(crate) fn render_stat_icon(ctx: &mut Ctx, x: i32, y: i32, icon: i32) {
         Self::render_slot(ctx, x + 1, y + 1, 0, 0);
         unsafe { gl::Enable(RESCALE_NORMAL) };
         lighting::turn_on_gui();
@@ -702,6 +702,16 @@ impl StatsScreen {
         };
         let mut decor = |ctx: &mut Ctx| Self::render_decorations(ctx, st, under, bounds, size.0, mouse_x, mouse_y);
         l.list.draw_ext(ctx, count, content, None, Some(&mut header), &mut entry, Some(&mut decor));
+    }
+}
+
+/// The statistics screen the Statistics button (and a scene's `screen=stats:<tab>`) opens: vanilla's `StatsScreen`, or with the extension
+/// `modern_stats_screen` on the modern-style one (`modern_stats.rs`). The parity mode `vanilla_menus` always gets vanilla's.
+pub fn open(tab: &str) -> Box<dyn Screen> {
+    if crate::ext_options::current().modern_stats_screen && !crate::options::vanilla_menus() {
+        Box::new(crate::modern_stats::ModernStatsScreen::with_tab(crate::modern_stats::Tab::from_scene(tab)))
+    } else {
+        Box::new(StatsScreen::with_tab(tab))
     }
 }
 

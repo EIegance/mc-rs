@@ -44,6 +44,7 @@ impl Settings {
         line("ctrl_sprint", word(self.ctrl_sprint).into());
         line("instant_travel", word(self.instant_dimension_travel).into());
         line("stats_per_world", word(self.stats_per_world).into());
+        line("modern_stats_screen", word(self.modern_stats_screen).into());
         line("share_skin", word(self.share_skin).into());
         line("entity_distance", clamp(self.entity_distance_percent, &ENTITY_DISTANCE_RANGE).to_string());
         line("perf_layer", word(self.perf_layer).into());
@@ -77,6 +78,7 @@ impl Settings {
                 "ctrl_sprint" => self.ctrl_sprint = on.unwrap_or(self.ctrl_sprint),
                 "instant_travel" => self.instant_dimension_travel = on.unwrap_or(self.instant_dimension_travel),
                 "stats_per_world" => self.stats_per_world = on.unwrap_or(self.stats_per_world),
+                "modern_stats_screen" => self.modern_stats_screen = on.unwrap_or(self.modern_stats_screen),
                 "share_skin" => self.share_skin = on.unwrap_or(self.share_skin),
                 "entity_distance" => self.entity_distance_percent = number.map_or(self.entity_distance_percent, |n| clamp(n, &ENTITY_DISTANCE_RANGE)),
                 "perf_layer" => self.perf_layer = on.unwrap_or(self.perf_layer),
@@ -143,6 +145,7 @@ mod tests {
             ctrl_sprint: true,
             instant_dimension_travel: false,
             stats_per_world: false,
+            modern_stats_screen: true,
             share_skin: false,
             entity_distance_percent: 250,
             perf_layer: false,
