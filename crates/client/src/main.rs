@@ -1221,9 +1221,26 @@ impl App {
                         }
                     }
                     container_screens::enchanting_table::pin_book(Some(e.book));
-                    g.open_scene_enchant(e.costs, e.seed, e.item, e.level);
+                    g.open_scene_enchant(e.costs, e.seed, e.item, e.level, e.rework);
                     g.take_screen_request();
                     self.pinned_mouse = Some(e.mouse);
+                    self.open_container_screen(event_loop);
+                }
+                // a scene's `anvilgui=<mouseX>:<mouseY>` (ENCH-6, Rust-only): the anvil's screen over the world with the scene's inputs
+                if let (Some(a), Some(g)) = (self.scene.as_ref().and_then(|s| s.extra.anvil.clone()), self.game.as_mut()) {
+                    let items = self.scene.as_ref().map_or_else(Vec::new, |s| s.extra.inv_items.clone());
+                    {
+                        let mut p = g.player.borrow_mut();
+                        p.creative = a.creative;
+                        p.inv = Default::default();
+                        for (slot, id, count, damage) in items {
+                            p.inv.items[slot] = Some(mc_core::item::ItemStack::new(id, count, damage));
+                        }
+                    }
+                    let mouse = a.mouse;
+                    g.open_scene_anvil(a);
+                    g.take_screen_request();
+                    self.pinned_mouse = Some(mouse);
                     self.open_container_screen(event_loop);
                 }
                 // a scene's `respacks=<mouseX>:<mouseY>`: the Resource Packs screen over the world, the mouse pinned
@@ -2972,12 +2989,35 @@ fn read_scene(file: &str, game_dir: &std::path::Path) -> worlds::SceneSpec {
             let costs: Vec<i32> = keys.get("enchcosts").map_or_else(|| vec![0, 0, 0], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0)).collect());
             let book: Vec<f32> = keys.get("enchbook").map_or_else(|| vec![0.0; 4], |c| c.split(':').map(|n| n.trim().parse().unwrap_or(0.0)).collect());
             Some(worlds::SceneEnch {
+                rework: keys.get("enchrework").and_then(|n| n.trim().parse().ok()),
                 mouse: (a.trim().parse().ok()?, b.trim().parse().ok()?),
                 costs: [costs[0], costs[1], costs[2]],
                 seed: keys.get("enchseed").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
                 item: keys.get("enchitem").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
                 level: keys.get("enchlevel").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
                 book: [book[0], book[1], book[2], book[3]],
+            })
+        }),
+        anvil: keys.get("anvilgui").and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            // `<id>:<count or damage>...[:<ench>-<level>,...]`
+            let enchants = |t: Option<&str>| -> Vec<(i32, i32)> {
+                t.map_or_else(Vec::new, |t| t.split(',').filter_map(|e| e.split_once('-')).filter_map(|(i, l)| Some((i.trim().parse().ok()?, l.trim().parse().ok()?))).collect())
+            };
+            let mut l = keys.get("anvilleft")?.split(':');
+            let left = (l.next()?.trim().parse().ok()?, l.next()?.trim().parse().ok()?, enchants(l.next()));
+            let right = keys.get("anvilright").and_then(|r| {
+                let mut r = r.split(':');
+                Some((r.next()?.trim().parse().ok()?, r.next()?.trim().parse().ok()?, r.next().and_then(|d| d.trim().parse().ok()).unwrap_or(0), enchants(r.next())))
+            });
+            Some(worlds::SceneAnvil {
+                mouse: (a.trim().parse().ok()?, b.trim().parse().ok()?),
+                left,
+                right,
+                name: keys.get("anvilname").cloned(),
+                level: keys.get("anvillevel").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
+                rework: keys.get("anvilrework").is_some_and(|v| v != "0"),
+                creative: keys.get("anvilcreative").is_some_and(|v| v != "0"),
             })
         }),
         moving: (1..)

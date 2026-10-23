@@ -77,6 +77,8 @@ pub(super) struct RemoteGame {
 impl RemoteGame {
     /// A game on a connection that has logged in.
     pub(super) fn new(net: Box<Remote>, info: LoginInfo) -> Self {
+        // (the purple levels belong to the rework's servers: this connection's Config has not come yet)
+        crate::item_render::set_rework_tooltips(false);
         RemoteGame {
                 net,
                 inter: Interaction::new(info.entity_id),
@@ -105,6 +107,12 @@ impl RemoteGame {
                 script_sneak: false,
                 settings_saves: crate::options::saves(),
         }
+    }
+}
+
+impl Drop for RemoteGame {
+    fn drop(&mut self) {
+        crate::item_render::set_rework_tooltips(false);
     }
 }
 
@@ -1867,6 +1875,16 @@ impl Game {
                         let mut o = crate::player::OpenContainer::new(k, &title);
                         o.network_id = id;
                         o.menu.client = true;
+                        // (the rework: the table of a server that gave this client the lapis slot has two slots; the anvil follows the same
+                        // pure functions as the server's, so the client's own prediction and panel are the server's numbers)
+                        let cfg = self.player.borrow().ench_cfg.clone();
+                        if let Some(cfg) = cfg {
+                            match kind {
+                                4 => o.menu.ench_ext = Some(mc_core::menu::EnchExt { cfg, capable: slots == 2 }),
+                                8 => o.menu.ench_ext = Some(mc_core::menu::EnchExt { cfg, capable: true }),
+                                _ => {}
+                            }
+                        }
                         o.preview = horse.map(|(e, _)| Box::new(e));
                         self.player.borrow_mut().open = Some(o);
                         self.screen_request = true;
@@ -1884,8 +1902,14 @@ impl Game {
                     }
                 }
             }
-            // the rework's Config (ENCH-4): the table and anvil screens that use it are ENCH-6; nothing reads it before
-            Event::EnchConfig { .. } => {}
+            // the rework's Config (ENCH-4, used by the table and anvil screens and the tooltips from ENCH-6 on): from here the windows
+            // this server opens are the rework's, and the purple levels and the roman numerals past X apply
+            Event::EnchConfig { text } => {
+                if let Ok(cfg) = mc_core::ench_ext::EnchConfig::parse(&text) {
+                    self.player.borrow_mut().ench_cfg = Some(std::sync::Arc::new(cfg));
+                    crate::item_render::set_rework_tooltips(true);
+                }
+            }
             Event::Skin { name, rgba } => {
                 let mut inbox = ctx.skin_inbox.borrow_mut();
                 // (a server could send without end; the inbox is emptied by every texture bind)

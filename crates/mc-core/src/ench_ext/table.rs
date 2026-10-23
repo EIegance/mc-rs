@@ -27,6 +27,36 @@ pub fn lapis_cost(cfg: &EnchConfig, option: usize) -> i32 {
     cfg.table_lapis[option]
 }
 
+/// What one option of the table asks and what the player has (the client's disabled state and tooltip; the server's click checks the same
+/// two numbers: `table_cost` levels, `lapis_cost` lapis; a creative player pays neither).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionCheck {
+    pub levels: i32,
+    pub lapis: i32,
+    pub have_levels: i32,
+    pub have_lapis: i32,
+    pub creative: bool,
+}
+
+impl OptionCheck {
+    pub fn levels_ok(&self) -> bool {
+        self.creative || self.have_levels >= self.levels
+    }
+
+    pub fn lapis_ok(&self) -> bool {
+        self.creative || self.have_lapis >= self.lapis
+    }
+
+    pub fn ok(&self) -> bool {
+        self.levels_ok() && self.lapis_ok()
+    }
+}
+
+/// [`OptionCheck`] of option `option` offering level `offer` for a player with `have_levels` levels and `have_lapis` lapis in reach.
+pub fn option_check(cfg: &EnchConfig, offer: i32, option: usize, have_levels: i32, have_lapis: i32, creative: bool) -> OptionCheck {
+    OptionCheck { levels: table_cost(cfg, offer), lapis: lapis_cost(cfg, option), have_levels, have_lapis, creative }
+}
+
 /// `is_enchantable(stack)` and not a book (unless `table.books`): a refused stack gets costs `[0, 0, 0]` (design 2.4).
 pub fn table_accepts(cfg: &EnchConfig, stack: &ItemStack) -> bool {
     enchant::is_enchantable(stack) && (cfg.table_books || stack.id != BOOK)
