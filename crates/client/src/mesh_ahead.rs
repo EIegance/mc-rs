@@ -28,7 +28,24 @@ use crate::terrain_sink::SectionPreparer;
 use mc_core::chunk::{Chunk, Section};
 use mc_core::perf::pool::Pool;
 use mc_core::pos_hash::ChunkMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+// SOD-12 (docs/research/SODIUM_PLAN.md): how the guesses are made. None of it changes which section is meshed in which frame or what a mesh holds.
+// The bench (`ahead_bench`) flips them to compare; they are on in the game.
+
+/// The clone cache: the nine columns of a copy are snapshots shared with the copies of the neighbouring sections ([`ColumnCache`]), not cloned again for each.
+static CLONE_CACHE: AtomicBool = AtomicBool::new(true);
+/// The depth of the guesses follows the sections the last frames picked ([`MeshAhead::depth`]), not a fixed four per worker.
+static ADAPTIVE_DEPTH: AtomicBool = AtomicBool::new(true);
+/// The most jobs per worker that may be queued or running.
+const MAX_DEPTH: usize = 16;
+
+#[cfg(test)]
+pub fn set_options(clone_cache: bool, adaptive_depth: bool) {
+    CLONE_CACHE.store(clone_cache, Ordering::Relaxed);
+    ADAPTIVE_DEPTH.store(adaptive_depth, Ordering::Relaxed);
+}
 
 /// What a mesh depends on besides the world.
 #[derive(Clone)]
@@ -53,10 +70,87 @@ pub struct MeshInput {
     key: Key,
     lo: i32,
     hi: i32,
-    /// The columns that are there, trimmed to the copied sections, height map and biomes.
-    chunks: ChunkMap<Chunk>,
+    /// The window's columns that are there (index `(dz + 1) * 3 + dx + 1`): snapshots holding at least the copied sections `lo..=hi`, the height
+    /// map and the biomes (the cache's snapshots hold every section; the reads outside `lo..=hi` are flagged all the same).
+    cols: [Option<Arc<Snap>>; 9],
     /// The client relight's light of the same window (`None`: the option was off).
     light: Option<crate::client_light::LightMap>,
+}
+
+/// A copy of a column, never changed after it is made; shared by the copies that need it.
+pub struct Snap(Chunk);
+
+// SAFETY: a `Chunk` is not `Sync` only because of `Cell`s inside the lists of its block entities (and the like); a snapshot is `Chunk::empty` plus
+// clones of the sections, the height map and the biomes, so it holds none, and nothing changes it after `snapshot`: the threads only read its plain
+// arrays (the mesher through `Chunk::get_block` / `has_sky_access_at`, the main thread in `MeshInput::matches`).
+unsafe impl Sync for Snap {}
+
+/// The columns copied for the nearby guesses, kept while the sections they hold may be asked for again (Sodium's clone cache; SOD-1 left it for this
+/// slice). A section's copy reads 3 x 3 columns, so the copies of the sections beside it, above it and below it need nearly the same data: this
+/// clones each column once (all its sections), not once for each copy. Least recently used out beyond [`ColumnCache::CAP`].
+///
+/// A snapshot is dropped when a section of its column is marked (`MeshAhead::forget`), so a column that changed is copied again. The check that
+/// decides whether a mesh is used ([`MeshInput::matches`]) compares the copy with the world, so a stale snapshot could only cost a mesh.
+pub struct ColumnCache {
+    cols: ChunkMap<(Arc<Snap>, u64)>,
+    clock: u64,
+    /// Counters for the bench: columns copied, columns reused.
+    pub copied: u64,
+    pub reused: u64,
+}
+
+impl ColumnCache {
+    /// Columns kept (about 150 KB each): the guesses lie within a few columns of each other, 9 of them per copy.
+    const CAP: usize = 256;
+
+    pub fn new() -> Self {
+        Self { cols: ChunkMap::default(), clock: 0, copied: 0, reused: 0 }
+    }
+
+    /// The snapshot of the live column `c` at `pos`: the cached one or a new one.
+    fn column(&mut self, pos: (i32, i32), c: &Chunk) -> Arc<Snap> {
+        self.clock += 1;
+        if let Some((a, used)) = self.cols.get_mut(&pos) {
+            *used = self.clock;
+            self.reused += 1;
+            return a.clone();
+        }
+        self.copied += 1;
+        if self.cols.len() >= Self::CAP {
+            if let Some(&old) = self.cols.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k) {
+                self.cols.remove(&old);
+            }
+        }
+        let a = Arc::new(Snap(snapshot(c, 0, 15)));
+        self.cols.insert(pos, (a.clone(), self.clock));
+        a
+    }
+
+    /// Forgets the snapshot of a column (its data changed).
+    pub fn invalidate(&mut self, pos: (i32, i32)) {
+        self.cols.remove(&pos);
+    }
+
+    pub fn clear(&mut self) {
+        self.cols.clear();
+    }
+
+    /// Columns held now (the bench).
+    #[cfg(test)]
+    pub fn held(&self) -> usize {
+        self.cols.len()
+    }
+}
+
+/// The copy of a column `MeshInput` needs: the sections `lo..=hi`, the height map and the biomes (a `Chunk::empty` otherwise).
+fn snapshot(c: &Chunk, lo: i32, hi: i32) -> Chunk {
+    let mut t = Chunk::empty(c.x, c.z);
+    for s in lo..=hi {
+        t.sections[s as usize] = c.sections[s as usize].clone();
+    }
+    t.height_map = c.height_map.clone();
+    t.biomes = c.biomes.clone();
+    t
 }
 
 fn same_section(a: &Option<Box<Section>>, b: &Option<Box<Section>>) -> bool {
@@ -69,25 +163,25 @@ fn same_section(a: &Option<Box<Section>>, b: &Option<Box<Section>>) -> bool {
 
 impl MeshInput {
     /// The copy for section `key` of the world `live`.
-    pub fn capture(live: &ChunkMap<Chunk>, key: Key) -> Self {
+    pub fn capture(live: &ChunkMap<Chunk>, key: Key, cache: &mut ColumnCache) -> Self {
         let (cx, sy, cz) = key;
         let (lo, hi) = ((sy - 1).max(0), (sy + 1).min(15));
-        let mut chunks = ChunkMap::default();
+        let shared = CLONE_CACHE.load(Ordering::Relaxed);
+        let mut cols: [Option<Arc<Snap>>; 9] = Default::default();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let (x, z) = (cx.wrapping_add(dx), cz.wrapping_add(dz));
-                if let Some(c) = live.get(&(x, z)) {
-                    let mut t = Chunk::empty(x, z);
-                    for s in lo..=hi {
-                        t.sections[s as usize] = c.sections[s as usize].clone();
-                    }
-                    t.height_map = c.height_map.clone();
-                    t.biomes = c.biomes.clone();
-                    chunks.insert((x, z), t);
+                let pos = (cx.wrapping_add(dx), cz.wrapping_add(dz));
+                if let Some(c) = live.get(&pos) {
+                    cols[((dz + 1) * 3 + dx + 1) as usize] = Some(if shared { cache.column(pos, c) } else { Arc::new(Snap(snapshot(c, lo, hi))) });
                 }
             }
         }
-        Self { key, lo, hi, chunks, light: crate::client_light::window(cx, cz, lo, hi) }
+        Self { key, lo, hi, cols, light: crate::client_light::window(cx, cz, lo, hi) }
+    }
+
+    /// The window's columns as the mesher takes them.
+    fn window(&self) -> [Option<&Chunk>; 9] {
+        std::array::from_fn(|i| self.cols[i].as_ref().map(|s| &s.0))
     }
 
     /// Whether the copy still equals the world `live` (everything the mesh may read).
@@ -99,7 +193,7 @@ impl MeshInput {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let pos = (cx.wrapping_add(dx), cz.wrapping_add(dz));
-                match (self.chunks.get(&pos), live.get(&pos)) {
+                match (self.cols[((dz + 1) * 3 + dx + 1) as usize].as_deref().map(|s| &s.0), live.get(&pos)) {
                     (None, None) => {}
                     (Some(t), Some(c)) => {
                         if t.height_map != c.height_map || t.biomes != c.biomes {
@@ -144,33 +238,82 @@ struct Done {
     mesh: Option<Option<CompiledChunk>>,
 }
 
+/// Frames of picks remembered for the depth of the guesses.
+const HISTORY: usize = 8;
+
+/// [`MeshAhead::depth`] for `workers` and the sections picked in the last frames.
+fn depth_for(workers: usize, picks: &[u32], adaptive: bool) -> usize {
+    let base = 4 * workers;
+    if !adaptive {
+        return base;
+    }
+    let recent = picks.iter().copied().max().unwrap_or(0) as usize;
+    (recent + recent / 2).clamp(base, MAX_DEPTH * workers)
+}
+
 /// The workers and their results, keyed by section.
 pub struct MeshAhead {
     pool: Pool<Key, Job, Done>,
     workers: usize,
+    /// The clone cache of the copies (see [`ColumnCache`]).
+    cache: ColumnCache,
+    /// The sections picked in each of the last frames (the `take` calls between two `predict` calls); `frame` is the current one.
+    picks: [u32; HISTORY],
+    frame: usize,
     /// Counters for the frame log: meshes used, refused (changed / escaped / other settings), not done in time.
     pub used: u64,
     pub refused: u64,
     pub late: u64,
+    /// Guesses dropped because the section was marked since (a hint), and sections not copied because they have no block.
+    pub forgotten: u64,
+    pub skipped_empty: u64,
+    /// Seconds spent in `likely_next`, in copying and in submitting (the bench).
+    #[cfg(test)]
+    pub t: [f64; 3],
 }
 
 impl MeshAhead {
     pub fn new(workers: usize, jitter: Option<u64>) -> Self {
-        let pool = Pool::new("mesh-ahead", workers, 4 * workers + 64, jitter, below_normal_priority, |_, key: Key, job: Job| {
+        // (for A/B runs: `MC_SOD12_CACHE=0` copies the 27 sections for each guess, `MC_SOD12_DEPTH=0` keeps the guesses four per worker,
+        // `MC_SOD12_SCRATCH=0` allocates the mesher's caches anew for each compile)
+        if std::env::var("MC_SOD12_CACHE").is_ok_and(|v| v == "0") {
+            CLONE_CACHE.store(false, Ordering::Relaxed);
+        }
+        if std::env::var("MC_SOD12_DEPTH").is_ok_and(|v| v == "0") {
+            ADAPTIVE_DEPTH.store(false, Ordering::Relaxed);
+        }
+        if std::env::var("MC_SOD12_SCRATCH").is_ok_and(|v| v == "0") {
+            crate::block_renderer::set_scratch(false);
+        }
+        let pool = Pool::new("mesh-ahead", workers, MAX_DEPTH * workers + 64, jitter, below_normal_priority, |_, key: Key, job: Job| {
             let bound = ViewBound { lo: job.input.lo, hi: job.input.hi, escaped: std::cell::Cell::new(false) };
             let e = &job.env;
-            let mut mesh = render_world::compile_chunk_in(&job.input.chunks, &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, Some(&bound), job.input.light.as_ref());
+            let mut mesh = render_world::compile_chunk_window(job.input.window(), &e.atlas, &e.colors, e.fancy, e.ao, e.has_sky, key, &bound, job.input.light.as_ref());
             if let (Some(p), Some(m)) = (e.preparer.as_ref(), mesh.as_mut()) {
                 m.prepared = p.prepare([m.layers[0].as_ref(), m.layers[1].as_ref()]);
             }
             Done { env: job.env, input: job.input, mesh: (!bound.escaped.get()).then_some(mesh) }
         });
-        Self { pool, workers, used: 0, refused: 0, late: 0 }
+        Self {
+            pool,
+            workers,
+            cache: ColumnCache::new(),
+            picks: [0; HISTORY],
+            frame: 0,
+            used: 0,
+            refused: 0,
+            late: 0,
+            forgotten: 0,
+            skipped_empty: 0,
+            #[cfg(test)]
+            t: [0.0; 3],
+        }
     }
 
     /// The mesh of section `key` made ahead, if it is the one `compile_chunk` would make now from `live` with `env`
     /// (the module docs); None: mesh it inline. Forgets the key either way.
     pub fn take(&mut self, key: Key, live: &ChunkMap<Chunk>, env: &MeshEnv) -> Option<Option<CompiledChunk>> {
+        self.picks[self.frame] += 1;
         if !self.pool.knows(&key) {
             return None;
         }
@@ -183,7 +326,8 @@ impl MeshAhead {
         }
         match self.pool.take_or_withdraw(&key) {
             Ok(d) => {
-                if d.env.same(env) && d.input.matches(live) {
+                // (a mesh that read outside its copy is no use whatever the copy holds)
+                if d.mesh.is_some() && d.env.same(env) && d.input.matches(live) {
                     if let Some(m) = d.mesh {
                         self.used += 1;
                         return Some(m);
@@ -200,27 +344,50 @@ impl MeshAhead {
     /// the check in [`MeshAhead::take`] decides.
     pub fn forget(&mut self, keys: impl IntoIterator<Item = Key>) {
         for k in keys {
+            // (the section's column changed: its snapshot is copied again when a guess needs it)
+            self.cache.invalidate((k.0, k.2));
             if self.pool.knows(&k) {
                 self.pool.discard(&k);
+                self.forgotten += 1;
             }
         }
     }
 
+    /// How many jobs may be queued or running: four per worker, and, when the last frames picked more sections than that, one and a half times
+    /// the most they picked (up to [`MAX_DEPTH`] per worker). A frame whose picks outnumber the guesses meshes the rest inline on the main thread,
+    /// however idle the workers are.
+    fn depth(&self) -> usize {
+        depth_for(self.workers, &self.picks, ADAPTIVE_DEPTH.load(Ordering::Relaxed))
+    }
+
     /// Queues the sections `MeshQueue` is likely to pick next (its order: visible first, then the nearer, then the
-    /// lower id) while the workers have room.
+    /// lower id) while the workers have room (see [`MeshAhead::depth`]). A section with no block is not copied: the compile
+    /// scans it faster than a worker could be handed the copy.
     pub fn predict(&mut self, queue: &MeshQueue, cam: (f64, f64, f64), live: &ChunkMap<Chunk>, env: &MeshEnv) {
+        let depth = self.depth();
+        // (the next frame's picks are counted from here)
+        self.frame = (self.frame + 1) % HISTORY;
+        self.picks[self.frame] = 0;
         let (queued, running, held) = self.pool.sizes();
         let busy = queued + running;
-        let room = (4 * self.workers).saturating_sub(busy);
+        let room = depth.saturating_sub(busy);
         if room == 0 || queue.is_empty() {
             return;
         }
         // results nobody took (sections that left the queue another way, or a guess that did not come true)
-        if held > 2 * self.workers + 32 {
-            self.pool.evict_to(self.workers + 16);
+        let extra = depth - 4 * self.workers;
+        if held > 2 * self.workers + 32 + extra {
+            self.pool.evict_to(self.workers + 16 + extra / 2);
+        }
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        let guesses = queue.likely_next(cam, room + busy + held.min(depth));
+        #[cfg(test)]
+        {
+            self.t[0] += t0.elapsed().as_secs_f64();
         }
         let mut n = 0;
-        for key in queue.likely_next(cam, room + busy + held.min(4 * self.workers)) {
+        for key in guesses {
             if n == room {
                 break;
             }
@@ -228,11 +395,27 @@ impl MeshAhead {
                 continue;
             }
             // (a section that is not there draws nothing: no job)
-            if live.get(&(key.0, key.2)).is_none_or(|c| c.sections[key.1 as usize].is_none()) {
+            let Some(sec) = live.get(&(key.0, key.2)).and_then(|c| c.sections[key.1 as usize].as_deref()) else { continue };
+            // (a section without a block draws nothing either, and the compile only scans it)
+            if sec.blocks.iter().all(|&b| b == 0) {
+                self.skipped_empty += 1;
                 continue;
             }
-            let job = Job { env: env.clone(), input: MeshInput::capture(live, key) };
-            if self.pool.submit(key, job) {
+            #[cfg(test)]
+            let t1 = std::time::Instant::now();
+            let job = Job { env: env.clone(), input: MeshInput::capture(live, key, &mut self.cache) };
+            #[cfg(test)]
+            {
+                self.t[1] += t1.elapsed().as_secs_f64();
+            }
+            #[cfg(test)]
+            let t2 = std::time::Instant::now();
+            let ok = self.pool.submit(key, job);
+            #[cfg(test)]
+            {
+                self.t[2] += t2.elapsed().as_secs_f64();
+            }
+            if ok {
                 n += 1;
             }
         }
@@ -244,6 +427,13 @@ impl MeshAhead {
         if held > 0 {
             self.pool.evict_to(0);
         }
+        self.cache.clear();
+    }
+
+    /// Counters of the clone cache for the bench: columns copied, reused, and held now.
+    #[cfg(test)]
+    pub fn cache_stats(&self) -> (u64, u64, usize) {
+        (self.cache.copied, self.cache.reused, self.cache.held())
     }
 }
 
@@ -293,15 +483,18 @@ mod tests {
         let mut cols: Vec<(i32, i32)> = live.keys().copied().filter(|&(x, z)| (x - sx).abs() >= 11 || ((x - sx).abs() <= 1 && (z - sz).abs() <= 1)).collect();
         cols.sort();
         let (mut checked, mut escaped, mut drawn) = (0, 0, 0);
+        let mut cache = ColumnCache::new();
         for (i, &(cx, cz)) in cols.iter().enumerate() {
             let (fancy, ao) = [(true, 2), (false, 0), (true, 1)][i % 3];
             for sy in 0..16 {
                 let key = (cx, sy, cz);
                 let inline = render_world::compile_chunk(&live, &atlas, &colors, fancy, ao, true, key);
-                let input = MeshInput::capture(&live, key);
+                // (the clone cache on for most sections, so the copies share their columns, and off for the rest)
+                set_options(i % 4 != 3, i % 3 != 0);
+                let input = MeshInput::capture(&live, key, &mut cache);
                 assert!(input.matches(&live));
                 let bound = ViewBound { lo: input.lo, hi: input.hi, escaped: std::cell::Cell::new(false) };
-                let copy = render_world::compile_chunk_in(&input.chunks, &atlas, &colors, fancy, ao, true, key, Some(&bound), input.light.as_ref());
+                let copy = render_world::compile_chunk_window(input.window(), &atlas, &colors, fancy, ao, true, key, &bound, input.light.as_ref());
                 if bound.escaped.get() {
                     escaped += 1;
                     continue;
@@ -318,8 +511,10 @@ mod tests {
         // changes the copy holds: a block of the section above in a neighbour column, a light value of the section below,
         // metadata, a height map entry, a biome, a column that leaves, a section that leaves; and changes it does not
         // hold (two sections down, two columns away)
+        set_options(true, true);
+        assert!(cache.reused > cache.copied, "the copies share their columns: {} reused, {} copied", cache.reused, cache.copied);
         let key = (sx, 3, sz);
-        let input = MeshInput::capture(&live, key);
+        let input = MeshInput::capture(&live, key, &mut cache);
         let matches_after = |f: &dyn Fn(&mut ChunkMap<Chunk>)| {
             let mut w = live.clone();
             f(&mut w);
@@ -338,5 +533,218 @@ mod tests {
             w.get_mut(&(sx, sz)).unwrap().sections[1].as_mut().unwrap().blocks[0] ^= 1;
         }));
         assert!(matches_after(&|w| w.get_mut(&(sx + 2, sz)).unwrap().sections[3].as_mut().unwrap().blocks[0] ^= 1));
+
+        // a cached snapshot goes stale when its column changes: a copy made from it is refused, and one made after `invalidate` (what
+        // `MeshAhead::forget` does for a marked section) holds the change
+        let mut changed = live.clone();
+        changed.get_mut(&(sx, sz)).unwrap().sections[3].as_mut().unwrap().blocks[5] ^= 1;
+        assert!(!MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the stale snapshot is refused");
+        cache.invalidate((sx, sz));
+        assert!(MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the copy made after the invalidation matches");
+        // (and the uncached copy of the unchanged world still matches the world)
+        set_options(false, true);
+        assert!(MeshInput::capture(&live, key, &mut cache).matches(&live));
+        set_options(true, true);
+    }
+
+    #[test]
+    fn the_depth_follows_the_picks() {
+        // four jobs per worker until the frames pick more than that, then one and a half times the most, up to sixteen per worker
+        assert_eq!(depth_for(8, &[0; HISTORY], true), 32);
+        assert_eq!(depth_for(8, &[3, 0, 20, 0, 0, 0, 0, 0], true), 32);
+        assert_eq!(depth_for(8, &[3, 0, 40, 0, 0, 0, 0, 0], true), 60);
+        assert_eq!(depth_for(8, &[0, 0, 0, 0, 0, 0, 0, 500], true), 128);
+        assert_eq!(depth_for(2, &[12, 0, 0, 0, 0, 0, 0, 0], true), 18);
+        assert_eq!(depth_for(8, &[500; HISTORY], false), 32);
+        assert_eq!(depth_for(1, &[1; HISTORY], true), 4);
+    }
+
+    /// The whole pipeline of a storm, with the clone cache and the adaptive depth on: sections are predicted and meshed by the workers while the
+    /// world is edited under them. A mesh `take` hands over equals the inline mesh of the same section at that moment, whether the edit was
+    /// announced (`forget`, as the dirty marks do in the game) or not (the cache's snapshot is stale and the check must refuse the mesh).
+    #[test]
+    fn meshes_made_ahead_are_the_inline_meshes() {
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+        let mut live = started.world.chunk_map().clone();
+        let (sx, sz) = (started.spawn.0 >> 4, started.spawn.2 >> 4);
+        let (atlas, colors) = (Arc::new(atlas), Arc::new(colors));
+        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, preparer: None };
+        set_options(true, true);
+        let mut q = MeshQueue::new(33);
+        for &(x, z) in live.keys() {
+            for sy in 0..16 {
+                q.mark_section((x, sy, z));
+            }
+        }
+        let mut a = MeshAhead::new(4, None);
+        let mut cam = (sx as f64 * 16.0 + 8.0, 80.0, sz as f64 * 16.0 + 8.0);
+        let (mut used, mut inline, mut edits) = (0, 0, 0);
+        for frame in 0..260 {
+            let (take, _) = q.take_next(cam, false);
+            // frames 40, 100 and 170 edit a section the guesses are about to take: announced, unannounced, announced
+            if [40, 100, 170].contains(&frame) {
+                let target = q.likely_next(cam, 24).into_iter().find(|k| live.get(&(k.0, k.2)).is_some_and(|c| c.sections[k.1 as usize].as_ref().is_some_and(|s| s.blocks.iter().any(|&b| b != 0))));
+                if let Some(k) = target {
+                    let sec = live.get_mut(&(k.0, k.2)).unwrap().sections[k.1 as usize].as_mut().unwrap();
+                    let i = sec.blocks.iter().position(|&b| b != 0).unwrap();
+                    sec.blocks[i] = if sec.blocks[i] == 20 { 1 } else { 20 };
+                    if frame != 100 {
+                        a.forget([k]);
+                    }
+                    edits += 1;
+                }
+            }
+            for &k in &take {
+                let want = render_world::compile_chunk(&live, &atlas, &colors, true, 2, true, k);
+                match a.take(k, &live, &env) {
+                    Some(got) => {
+                        assert!(same_mesh(&want, &got), "frame {frame}: section {k:?} made ahead differs from the inline mesh");
+                        used += 1;
+                    }
+                    None => inline += 1,
+                }
+            }
+            a.predict(&q, cam, &live, &env);
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            cam.0 += 0.5;
+        }
+        eprintln!("{used} meshes made ahead equal the inline ones, {inline} meshed inline, {edits} edits ({} refused, {} forgotten), {:?} columns copied / reused / held", a.refused, a.forgotten, a.cache_stats());
+        assert!(used > 150 && edits == 3, "{used} used, {edits} edits");
+    }
+
+    /// `MC_AHEAD_BENCH=1` (with `--nocapture`): the main thread's cost of meshing in a chunk-load storm, with and without the workers. Every
+    /// section of a generated area is dirty; each simulated frame picks a few sections with `take_next`, takes their meshes made ahead (or
+    /// compiles them inline), then predicts the next picks while the rest of the frame (a sleep) lets the workers run. The camera flies on.
+    /// Prints the main thread's milliseconds per picked section, split into predict / take / inline compile, and the workers' hit counts.
+    #[test]
+    fn ahead_bench() {
+        if std::env::var("MC_AHEAD_BENCH").is_err() {
+            return;
+        }
+        let Some((atlas, colors)) = crate::mesh_bench::resources() else {
+            eprintln!("no client jar: skipped");
+            return;
+        };
+        // the world: the spawn area of seed 3, or a window round the first find of a biome (`MC_AHEAD_WORLD=jungle`, `ocean`, `forest`)
+        let (live, (sx, sz)) = match std::env::var("MC_AHEAD_WORLD").as_deref() {
+            Ok(name @ ("jungle" | "ocean" | "forest")) => {
+                let biome = match name {
+                    "jungle" => 21,
+                    "ocean" => 0,
+                    _ => 4,
+                };
+                let w = crate::mesh_bench::biome_world("bench", biome, 8);
+                let mid = w.keys[w.keys.len() / 2];
+                (w.chunks, (mid.0, mid.2))
+            }
+            _ => {
+                let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
+                (started.world.chunk_map().clone(), (started.spawn.0 >> 4, started.spawn.2 >> 4))
+            }
+        };
+        let (atlas, colors) = (Arc::new(atlas), Arc::new(colors));
+        let env = MeshEnv { atlas: atlas.clone(), colors: colors.clone(), fancy: true, ao: 2, has_sky: true, preparer: None };
+        let workers: usize = std::env::var("MC_PERF_WORKERS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let frames: usize = std::env::var("MC_AHEAD_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        let rounds: usize = std::env::var("MC_AHEAD_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        let picks_per_frame: usize = std::env::var("MC_AHEAD_PICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+        let speed: f64 = std::env::var("MC_AHEAD_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+        let variants: Vec<String> = std::env::var("MC_AHEAD_VARIANTS").unwrap_or_else(|_| "inline,ahead".to_string()).split(',').map(str::to_string).collect();
+        let mut table: Vec<(String, Vec<[f64; 9]>)> = variants.iter().map(|v| (v.clone(), Vec::new())).collect();
+        for round in 0..rounds + 1 {
+            for (name, rows) in table.iter_mut() {
+                let mut q = MeshQueue::new(33);
+                for &(x, z) in live.keys() {
+                    for sy in 0..16 {
+                        q.mark_section((x, sy, z));
+                    }
+                }
+                let mut ahead = (name != "inline").then(|| {
+                    apply_variant(name);
+                    MeshAhead::new(workers, None)
+                });
+                let (mut t_predict, mut t_take, mut t_inline) = (0.0f64, 0.0f64, 0.0f64);
+                let (mut picked, mut inline_n) = (0usize, 0usize);
+                let mut cam = (sx as f64 * 16.0 + 8.0, 80.0, sz as f64 * 16.0 + 8.0);
+                for _ in 0..frames {
+                    // (each `take_next` call is a `compileChunks` call: its picks are taken together, as the game does)
+                    let mut got = 0;
+                    while got < picks_per_frame {
+                        let (take, done) = q.take_next(cam, false);
+                        let t = std::time::Instant::now();
+                        let made: Vec<Option<Option<CompiledChunk>>> = match ahead.as_mut() {
+                            Some(a) => take.iter().map(|&k| a.take(k, &live, &env)).collect(),
+                            None => take.iter().map(|_| None).collect(),
+                        };
+                        t_take += t.elapsed().as_secs_f64();
+                        for (&k, made) in take.iter().zip(made) {
+                            if made.is_none() {
+                                let t = std::time::Instant::now();
+                                let m = render_world::compile_chunk(&live, &atlas, &colors, true, 2, true, k);
+                                std::hint::black_box(&m);
+                                t_inline += t.elapsed().as_secs_f64();
+                                inline_n += 1;
+                            }
+                        }
+                        got += take.len();
+                        picked += take.len();
+                        if done {
+                            break;
+                        }
+                    }
+                    if let Some(a) = ahead.as_mut() {
+                        let t = std::time::Instant::now();
+                        a.predict(&q, cam, &live, &env);
+                        t_predict += t.elapsed().as_secs_f64();
+                    }
+                    cam.0 += speed;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if round > 0 {
+                    let per = |t: f64| t * 1000.0 / picked as f64;
+                    let (used, refused, late) = ahead.as_ref().map_or((0, 0, 0), |a| (a.used, a.refused, a.late));
+                    let submitted = ahead.as_ref().map_or(0, |a| a.pool.stats.submitted);
+                    if let Some(a) = ahead.as_ref() {
+                        eprintln!("[ahead_bench] {name} timers ms/section: likely_next {:.4} capture {:.4} submit {:.4}; cache {:?}", per(a.t[0]), per(a.t[1]), per(a.t[2]), a.cache_stats());
+                    }
+                    rows.push([per(t_predict + t_take + t_inline), per(t_predict), per(t_take), per(t_inline), used as f64, refused as f64, late as f64, inline_n as f64, submitted as f64]);
+                }
+            }
+        }
+        for (name, rows) in &table {
+            let med = |i: usize| {
+                let mut v: Vec<f64> = rows.iter().map(|r| r[i]).collect();
+                v.sort_by(|a, b| a.total_cmp(b));
+                v[v.len() / 2]
+            };
+            eprintln!(
+                "[ahead_bench] {name:14} main ms/section {:.4} (predict {:.4}, take {:.4}, inline {:.4}); used {:.0} refused {:.0} late {:.0} inline {:.0} submitted {:.0}",
+                med(0),
+                med(1),
+                med(2),
+                med(3),
+                med(4),
+                med(5),
+                med(6),
+                med(7),
+                med(8)
+            );
+        }
+    }
+
+    /// Sets the options a bench variant names: `base` (none of SOD-12: the 27 sections cloned for each copy, four jobs per worker), `cache` (the clone
+    /// cache), `depth` (the depth that follows the picks), `all` (both).
+    fn apply_variant(name: &str) {
+        match name {
+            "base" => set_options(false, false),
+            "cache" => set_options(true, false),
+            "depth" => set_options(false, true),
+            "all" => set_options(true, true),
+            other => panic!("no variant {other}"),
+        }
     }
 }

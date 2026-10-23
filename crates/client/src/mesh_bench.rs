@@ -795,3 +795,91 @@ fn animated_sprite_sets_match_a_brute_force_scan() {
     // (water, lava and fire / portal, at least, were met)
     assert!(bits_seen.count_ones() >= 4, "{bits_seen:#b}");
 }
+
+/// SOD-12's gate for the per-thread scratch: the caches' storage kept between compiles (`block_renderer::scratch`) changes no byte. Every bench world,
+/// plain and after random edits, meshed with the storage allocated anew for each compile and then with it kept and reset, the sections in a random
+/// order of kinds (a fluid section after a plain one, so a stale cell would show), fast and fancy graphics, AO 0 / 1 / 2, and from a `MeshInput`-style
+/// copy (the escaped-read flag equal too).
+#[test]
+fn scratch_meshes_are_identical() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    let samples = if release { 1500 } else { 120 };
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    let (mut compared, mut drawn) = (0usize, 0usize);
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for w in &worlds {
+        let mut edited = w.chunks.clone();
+        edit(&mut edited, &w.keys, &mut rng, w.keys.len() / 8 + 200);
+        for (label, chunks, picks) in [("plain", &w.chunks, samples / 2), ("edited", &edited, samples)] {
+            let jobs: Vec<((i32, i32, i32), bool, i32)> = (0..picks)
+                .map(|_| {
+                    let (fancy, ao) = [(true, 2), (false, 0), (true, 1), (false, 2)][rng.below(4)];
+                    (w.keys[rng.below(w.keys.len())], fancy, ao)
+                })
+                .collect();
+            let has_sky = w.name != "cave";
+            crate::block_renderer::set_scratch(false);
+            let fresh: Vec<_> = jobs
+                .iter()
+                .map(|&(key, fancy, ao)| {
+                    let (copy, bound) = copy_for(chunks, key);
+                    let m = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                    (render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key), m, bound.escaped.get())
+                })
+                .collect();
+            crate::block_renderer::set_scratch(true);
+            // (twice: the second pass starts with arrays the first one left behind)
+            for pass in 0..2 {
+                for (&(key, fancy, ao), want) in jobs.iter().zip(&fresh) {
+                    let got = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                    assert!(same_mesh(&want.0, &got), "{} {label} pass {pass}: section {key:?} (fancy {fancy}, ao {ao}) differs with the kept storage", w.name);
+                    let (copy, bound) = copy_for(chunks, key);
+                    let got = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                    assert_eq!(want.2, bound.escaped.get(), "{} {label}: section {key:?} reads outside its copy differently with the kept storage", w.name);
+                    assert!(same_mesh(&want.1, &got), "{} {label} pass {pass}: section {key:?} differs from its copy with the kept storage", w.name);
+                    compared += 1;
+                    drawn += want.0.is_some() as usize;
+                }
+            }
+        }
+    }
+    eprintln!("scratch: {compared} sections identical ({drawn} drawn)");
+    assert!(compared > if release { 10000 } else { 300 } && drawn * 4 > compared);
+}
+
+/// `MC_MESH_BENCH=1` (with `--nocapture`): what the kept storage saves a compile. Every section of the first bench worlds meshed one after the other,
+/// with the storage allocated anew each time and kept, the rounds interleaved; the sum of the per-section times (median of the rounds).
+#[test]
+fn scratch_bench() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var("MC_MESH_BENCH").is_err() {
+        return;
+    }
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    for w in bench_worlds(8, 8).into_iter().filter(|w| ["explore", "ocean", "jungle", "fluid_soup", "superflat"].contains(&w.name)) {
+        let mut totals = [Vec::new(), Vec::new()];
+        for round in 0..=ROUNDS + 2 {
+            let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+            for on in order {
+                crate::block_renderer::set_scratch(on == 1);
+                let p = pass(&w, &atlas, &colors);
+                if round > 0 {
+                    totals[on].push(p.ns.iter().sum::<u64>());
+                }
+            }
+        }
+        crate::block_renderer::set_scratch(true);
+        let (off, on) = (median(&mut totals[0]), median(&mut totals[1]));
+        eprintln!("[scratch_bench] {:10} allocated anew {:9} us, kept {:9} us ({:+.2} %)", w.name, off / 1000, on / 1000, (on as f64 / off as f64 - 1.0) * 100.0);
+    }
+}

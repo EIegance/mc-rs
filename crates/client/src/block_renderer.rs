@@ -376,7 +376,7 @@ impl LightCache {
     fn entry(&self, x: i32, y: i32, z: i32) -> Option<&CacheEntry> {
         let (dx, dy, dz) = (x.wrapping_sub(self.x0) as u32 as usize, y.wrapping_sub(self.y0) as u32 as usize, z.wrapping_sub(self.z0) as u32 as usize);
         if dx < Self::N && dy < Self::N && dz < Self::N {
-            let cells = self.cells.get_or_init(|| (0..Self::N * Self::N * Self::N).map(|_| CacheEntry::default()).collect());
+            let cells = self.cells.get_or_init(scratch::light);
             Some(&cells[(dy * Self::N + dz) * Self::N + dx])
         } else {
             None
@@ -416,12 +416,7 @@ impl TintCache {
     const WATER: usize = 2;
 
     fn tables(&self) -> &TintTables {
-        self.tables.get_or_init(|| {
-            Box::new(TintTables {
-                raw: std::array::from_fn(|_| std::array::from_fn(|_| std::cell::Cell::new(Self::UNSET))),
-                avg: std::array::from_fn(|_| std::array::from_fn(|_| std::cell::Cell::new(Self::UNSET))),
-            })
-        })
+        self.tables.get_or_init(scratch::tint)
     }
 
     /// The index of the column in the section's 16 x 16, if it is one.
@@ -483,7 +478,7 @@ impl FluidCache {
     }
 
     fn heights(&self, kind: usize) -> &[HeightEntry] {
-        self.heights[kind].get_or_init(|| (0..Self::HX * Self::HY * Self::HX).map(|_| HeightEntry::default()).collect())
+        self.heights[kind].get_or_init(scratch::fluid_heights)
     }
 
     #[inline(always)]
@@ -497,8 +492,128 @@ impl FluidCache {
     }
 
     fn light(&self) -> &[std::cell::Cell<i32>] {
-        self.light.get_or_init(|| (0..Self::LN * Self::LN * Self::LN).map(|_| std::cell::Cell::new(Self::UNSET)).collect())
+        self.light.get_or_init(scratch::fluid_light)
     }
+}
+
+/// SOD-12 (docs/research/SODIUM_PLAN.md): the storage of the three caches above, kept per thread between compiles. A compile used to allocate and fill
+/// them anew (a 64 KB array of light entries, 7 KB of tint tables, two 37 KB arrays of fluid corner heights, a 23 KB array of fluid light); each worker
+/// thread (and the main thread, for the sections it meshes inline) now keeps the last ones its caches gave back and fills them again. The cells are
+/// reset to what a new array holds, so a cache reads the same as before.
+mod scratch {
+    use super::{CacheEntry, FluidCache, HeightEntry, LightCache, TintCache, TintTables};
+    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Whether the storage is kept (tests and the bench flip it; `MC_SOD12_SCRATCH=0` for an A/B run).
+    pub static ON: AtomicBool = AtomicBool::new(true);
+
+    /// Arrays kept per kind and thread (a compile holds one light array, one tint table, two height arrays and one fluid light array at most).
+    const KEEP: usize = 2;
+
+    thread_local! {
+        static LIGHT: RefCell<Vec<Box<[CacheEntry]>>> = const { RefCell::new(Vec::new()) };
+        static TINT: RefCell<Vec<Box<TintTables>>> = const { RefCell::new(Vec::new()) };
+        static HEIGHTS: RefCell<Vec<Box<[HeightEntry]>>> = const { RefCell::new(Vec::new()) };
+        static FLUID_LIGHT: RefCell<Vec<Box<[Cell<i32>]>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn take<T>(pool: &'static std::thread::LocalKey<RefCell<Vec<T>>>) -> Option<T> {
+        if ON.load(Ordering::Relaxed) {
+            pool.with(|p| p.borrow_mut().pop())
+        } else {
+            None
+        }
+    }
+
+    fn give<T>(pool: &'static std::thread::LocalKey<RefCell<Vec<T>>>, v: T) {
+        if ON.load(Ordering::Relaxed) {
+            pool.with(|p| {
+                let mut p = p.borrow_mut();
+                if p.len() < KEEP {
+                    p.push(v);
+                }
+            });
+        }
+    }
+
+    pub fn light() -> Box<[CacheEntry]> {
+        match take(&LIGHT) {
+            Some(mut b) => {
+                b.iter_mut().for_each(|e| *e = CacheEntry::default());
+                b
+            }
+            None => (0..LightCache::N * LightCache::N * LightCache::N).map(|_| CacheEntry::default()).collect(),
+        }
+    }
+
+    pub fn tint() -> Box<TintTables> {
+        let fresh = || TintTables {
+            raw: std::array::from_fn(|_| std::array::from_fn(|_| Cell::new(TintCache::UNSET))),
+            avg: std::array::from_fn(|_| std::array::from_fn(|_| Cell::new(TintCache::UNSET))),
+        };
+        match take(&TINT) {
+            Some(mut b) => {
+                *b = fresh();
+                b
+            }
+            None => Box::new(fresh()),
+        }
+    }
+
+    pub fn fluid_heights() -> Box<[HeightEntry]> {
+        match take(&HEIGHTS) {
+            Some(mut b) => {
+                b.iter_mut().for_each(|e| *e = HeightEntry::default());
+                b
+            }
+            None => (0..FluidCache::HX * FluidCache::HY * FluidCache::HX).map(|_| HeightEntry::default()).collect(),
+        }
+    }
+
+    pub fn fluid_light() -> Box<[Cell<i32>]> {
+        match take(&FLUID_LIGHT) {
+            Some(mut b) => {
+                b.iter_mut().for_each(|e| e.set(FluidCache::UNSET));
+                b
+            }
+            None => (0..FluidCache::LN * FluidCache::LN * FluidCache::LN).map(|_| Cell::new(FluidCache::UNSET)).collect(),
+        }
+    }
+
+    impl Drop for LightCache {
+        fn drop(&mut self) {
+            if let Some(b) = self.cells.take() {
+                give(&LIGHT, b);
+            }
+        }
+    }
+
+    impl Drop for TintCache {
+        fn drop(&mut self) {
+            if let Some(b) = self.tables.take() {
+                give(&TINT, b);
+            }
+        }
+    }
+
+    impl Drop for FluidCache {
+        fn drop(&mut self) {
+            for h in &mut self.heights {
+                if let Some(b) = h.take() {
+                    give(&HEIGHTS, b);
+                }
+            }
+            if let Some(b) = self.light.take() {
+                give(&FLUID_LIGHT, b);
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "perf-layer"))]
+pub fn set_scratch(on: bool) {
+    scratch::ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether the cache of light and ambient-occlusion inputs is used by the chunk compile (tests and the bench flip it; the mesh is the same either way).
