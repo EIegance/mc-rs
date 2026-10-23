@@ -58,6 +58,7 @@ impl Settings {
         line("flight_recorder", word(self.flight_recorder).into());
         line("flight_seconds", clamp(self.flight_seconds, &FLIGHT_SECONDS_RANGE).to_string());
         line("flight_key", flight_key_letter(&self.flight_key).to_string());
+        line("skin_transparency", word(self.skin_transparency).into());
         out
     }
 
@@ -92,6 +93,7 @@ impl Settings {
                 "server_view_distance" => self.server_view_distance = number.map_or(self.server_view_distance, |n| clamp(n, &SERVER_VIEW_DISTANCE_RANGE)),
                 "announce_achievements" => self.announce_achievements = on.unwrap_or(self.announce_achievements),
                 "enchanting_rework" => self.enchanting_rework = on.unwrap_or(self.enchanting_rework),
+                "skin_transparency" => self.skin_transparency = on.unwrap_or(self.skin_transparency),
                 "flight_recorder" => self.flight_recorder = on.unwrap_or(self.flight_recorder),
                 "flight_seconds" => self.flight_seconds = number.map_or(self.flight_seconds, |n| clamp(n, &FLIGHT_SECONDS_RANGE)),
                 "flight_key" if value.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => self.flight_key = flight_key_letter(value).to_string(),
@@ -157,6 +159,7 @@ mod tests {
             flight_recorder: false,
             flight_seconds: 60,
             flight_key: "M".into(),
+            skin_transparency: true,
             ..Settings::default()
         }
     }
@@ -195,6 +198,7 @@ mod tests {
             "flight_recorder=on",
             "flight_seconds=30",
             "flight_key=R",
+            "skin_transparency=off",
         ] {
             assert!(text.lines().any(|l| l == want), "{want} in {text}");
         }

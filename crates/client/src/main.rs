@@ -118,6 +118,7 @@ mod resources;
 mod net_client;
 mod scene_entities;
 mod screen;
+mod skin_alpha;
 mod skins;
 mod book_screen;
 mod sign_screen;
@@ -3716,6 +3717,10 @@ fn main() {
     // entities wholly behind drawn terrain are not drawn
     if ext.occlusion_culling {
         eprintln!("[client] occlusion culling on (invisible; --occlusion-culling off / MC_OCCLUSION_CULLING=0 turns it off)");
+    }
+    // `--skin-transparency on|off` / `MC_SKIN_TRANSPARENCY` (not vanilla; off by default): semi-transparent skin pixels of the players blend
+    if ext.skin_transparency {
+        eprintln!("[client] semi-transparent skin pixels blend (not vanilla; --skin-transparency off / MC_SKIN_TRANSPARENCY=0 turns it off)");
     }
     // `--vanilla-dimension-screen` / `MC_INSTANT_TRAVEL=0` (not vanilla; the default is instant travel): vanilla's downloading screen on a dimension change
     if !ext.instant_travel {

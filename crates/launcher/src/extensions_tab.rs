@@ -58,6 +58,8 @@ fn graphics(ui: &mut Ui, p: Palette, s: &mut Settings) {
         }
     });
     note(ui, "OpenGL is the original renderer. Vulkan needs a Vulkan 1.2 card; without one the client starts OpenGL.", false);
+    toggle(ui, &mut s.skin_transparency, "Skin transparency", "Semi-transparent pixels of a skin and its hat layer blend. Deleted pixels stay invisible.",
+        "Not vanilla: 1.6.4 draws every visible skin pixel opaque (a texel under alpha 10 % is left out, the rest is solid). With this on, the Rust client blends the semi-transparent pixels of the players' skin and hat layers with what is behind them (the body under the hat, the world), in both renderers; fully deleted pixels (alpha 0) stay invisible as before. Off is vanilla's draw (--skin-transparency on|off, MC_SKIN_TRANSPARENCY). Can be switched in the game at once (Options > Extensions > Graphics).");
     ui.add_enabled_ui(s.graphics.renderer == "vulkan", |ui| {
         ui.horizontal(|ui| {
             ui.label("Render distance (Vulkan)");
