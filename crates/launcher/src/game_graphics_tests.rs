@@ -22,6 +22,8 @@ fn sample_settings() -> GraphicsSettings {
         frame_limiter: FrameLimiter::Vanilla,
         limiter_point: LimiterPoint::AfterPresent,
         gpu_culling: false,
+        section_graph: !SECTION_GRAPH_DEFAULT,
+        section_graph_gl: true,
         emu_thread: false,
         render_distance: 24,
         render_distance_gl: Some(12),

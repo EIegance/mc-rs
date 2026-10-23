@@ -14,7 +14,7 @@
 //! - `gpu_culling=on|off` (VK11, `renderer=vulkan` only): the native terrain's frustum and facing tests run in a compute pass and the opaque draws are
 //!   `vkCmdDrawIndexedIndirectCount` (`render-vk`'s `gpucull`); `off` keeps VK10's CPU draw lists. The picture is the same; default [`GPU_CULLING_DEFAULT`].
 //! - `section_graph=on|off` (SOD-6, `renderer=vulkan`): sections that no line of sight from the eye reaches past the drawn opaque faces are
-//!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`]. `section_graph_gl=on|off`:
+//!   left out of the terrain passes (`section_graph.rs`). The picture is the same; default [`SECTION_GRAPH_DEFAULT`] (off). `section_graph_gl=on|off`:
 //!   the same for the `gl` renderer, default off (the GL renderer's call sequence is the parity reference). Both apply at once.
 //! - `emu_thread=on|off` (EP2, `renderer=vulkan` only): the GL emulator's work (state, batching, Vulkan recording) runs on a worker thread,
 //!   which also submits and presents the frames (EMU-RT); the main thread only queues the GL calls and goes on to the next frame. The picture
@@ -651,8 +651,9 @@ fn resolve_entity_path(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Ve
 
 // ---- SOD-6: the section graph (a separate block; docs/decisions/pending/<branch>.md) ----
 
-/// The default of `section_graph` (the Vulkan renderer's): on; `MC_GFX_DIFF=section_graph` proves the picture the same.
-pub const SECTION_GRAPH_DEFAULT: bool = true;
+/// The default of `section_graph` (the Vulkan renderer's): off. `MC_GFX_DIFF=section_graph` proves the picture the same, but the walk costs the
+/// main thread more than the terrain it leaves out saves where the frame is bound by the CPU (the bench of `docs/decisions/pending/sod6-section-graph.md`).
+pub const SECTION_GRAPH_DEFAULT: bool = false;
 
 /// An on / off key from the file / environment value: a bad value warns and keeps the default.
 fn resolve_switch(value: &dyn Fn(&str) -> Option<String>, key: &str, default: bool, warnings: &mut Vec<String>) -> bool {
@@ -1594,7 +1595,8 @@ particle_culling=off", &[]);
         let (o, w) = options("section_graph_gl=maybe", &[]);
         assert_eq!((o.section_graph_gl, w.len()), (false, 1));
         let e = entries(&GfxOptions::default());
-        assert!(e.contains(&("section_graph".to_string(), "on".to_string())) && e.contains(&("section_graph_gl".to_string(), "off".to_string())));
+        let word = if SECTION_GRAPH_DEFAULT { "on" } else { "off" };
+        assert!(e.contains(&("section_graph".to_string(), word.to_string())) && e.contains(&("section_graph_gl".to_string(), "off".to_string())));
     }
 
     #[test]

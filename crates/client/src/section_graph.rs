@@ -452,7 +452,7 @@ pub fn spill(layers: &[Option<&TessBuffer>]) -> u8 {
         if b.data.len() != b.vertex_count as usize * 8 {
             return 0x3F;
         }
-        for v in b.data.chunks_exact(8) {
+        for v in b.data.as_chunks::<8>().0 {
             for (a, &w) in v[..3].iter().enumerate() {
                 let p = f32::from_bits(w);
                 if p.is_nan() {
@@ -478,8 +478,6 @@ pub struct Section<'a> {
     pub slot: usize,
     /// The section's components; None: it blocks nothing (no drawn list, no data).
     pub vis: Option<&'a SectionVis>,
-    /// The quads of its drawn list (the start sections are flooded from them).
-    pub masks: Option<&'a FaceMasks>,
 }
 
 /// The near plane's reach from the eye in world units, from the camera's matrices (column-major): the largest distance from the eye of a
@@ -529,6 +527,7 @@ pub struct Walk {
     sent: Vec<u64>,
     touched: Vec<bool>,
     queued: Vec<bool>,
+    enter: Vec<u8>,
     queue: std::collections::VecDeque<(i32, i32, i32)>,
     /// The start sections: key, reached cells, cells handed on.
     starts: Vec<((i32, i32, i32), Bits, Bits)>,
@@ -538,7 +537,7 @@ pub struct Walk {
 
 impl Default for Walk {
     fn default() -> Self {
-        Self { seams: true, reached: Vec::new(), sent: Vec::new(), touched: Vec::new(), queued: Vec::new(), queue: Default::default(), starts: Vec::new(), visited: 0 }
+        Self { seams: true, reached: Vec::new(), sent: Vec::new(), touched: Vec::new(), queued: Vec::new(), enter: Vec::new(), queue: Default::default(), starts: Vec::new(), visited: 0 }
     }
 }
 
@@ -550,12 +549,14 @@ impl Walk {
 
     /// The walk from the eye: `lookup` gives a section of the render window (None: outside it, or above / below the world), `enter` whether
     /// the walk may go into a section (the frustum). Returns false (nothing touched) when the eye's own section is not in the window.
+    /// `masks` gives the quads of a section with components (the start sections are flooded cell by cell from them).
     pub fn run<'a>(
         &mut self,
         eye: [f64; 3],
         radius: f64,
         slots: usize,
         lookup: impl Fn((i32, i32, i32)) -> Option<Section<'a>>,
+        masks: impl Fn((i32, i32, i32)) -> Option<&'a FaceMasks>,
         enter: impl Fn((i32, i32, i32)) -> bool,
     ) -> bool {
         for v in [&mut self.reached, &mut self.sent] {
@@ -566,6 +567,9 @@ impl Walk {
             v.clear();
             v.resize(slots, false);
         }
+        // (whether the walk may go into a slot's section: 0 not asked yet, 1 yes, 2 no; the frustum test is asked once per section)
+        self.enter.clear();
+        self.enter.resize(slots, 0);
         self.queue.clear();
         self.starts.clear();
         self.visited = 0;
@@ -596,7 +600,7 @@ impl Walk {
                         }
                     }
                     let cells = match sec.vis {
-                        Some(_) => flood(&seed, &entry_masks(&quads(sec.masks, self.seams))),
+                        Some(_) => flood(&seed, &entry_masks(&quads(masks(key), self.seams))),
                         None => [!0; 64],
                     };
                     self.touched[sec.slot] = true;
@@ -648,8 +652,14 @@ impl Walk {
                 let nkey = (n[0], n[1], n[2]);
                 let face = d ^ 1;
                 let Some(nsec) = lookup(nkey) else { continue };
-                if !self.touched[nsec.slot] && !enter(nkey) {
-                    continue;
+                if !self.touched[nsec.slot] {
+                    let e = &mut self.enter[nsec.slot];
+                    if *e == 0 {
+                        *e = if enter(nkey) { 1 } else { 2 };
+                    }
+                    if *e == 2 {
+                        continue;
+                    }
                 }
                 self.touched[nsec.slot] = true;
                 let grew = if let Some(i) = self.starts.iter().position(|s| s.0 == nkey) {
@@ -663,7 +673,7 @@ impl Walk {
                         let mut s = *cells;
                         or_into(&mut s, &seed);
                         *cells = match nsec.vis {
-                            Some(_) => flood(&s, &entry_masks(&quads(nsec.masks, self.seams))),
+                            Some(_) => flood(&s, &entry_masks(&quads(masks(nkey), self.seams))),
                             None => [!0; 64],
                         };
                         true
@@ -890,8 +900,9 @@ mod tests {
                         return None;
                     }
                     let vis = if seams { self.vis.get(&k) } else { self.vis_closed.get(&k) };
-                    Some(Section { slot: ((k.0 * n + k.1) * n + k.2) as usize, vis, masks: self.masks.get(&k).map(|b| &**b) })
+                    Some(Section { slot: ((k.0 * n + k.1) * n + k.2) as usize, vis })
                 },
+                |k| self.masks.get(&k).map(|b| &**b),
                 |_| true,
             );
             assert!(ok);
@@ -900,6 +911,7 @@ mod tests {
 
         /// Walks the segment from `a` to `b` cell by cell (exact in `f64`): whether a crossing outside the eye box is blocked before the
         /// segment reaches the closed box `[lo, hi]` of a section. Returns true when the box is reached unblocked.
+        #[allow(clippy::too_many_arguments)]
         fn reaches(&self, a: [f64; 3], b: [f64; 3], eye_lo: [f64; 3], eye_hi: [f64; 3], lo: [f64; 3], hi: [f64; 3], seams: bool) -> bool {
             let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let mut c = a.map(|v| v.floor() as i32);

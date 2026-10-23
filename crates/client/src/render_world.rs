@@ -648,8 +648,10 @@ impl WorldRenderer {
         }
         if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
-            let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
-            let spill = crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]);
+            let (vis, spill) = crate::frame_log::span("graph_build", || {
+                let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(f))));
+                (vis, crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
+            });
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
         }
         if let Some(old) = self.sections.remove(&key) {
@@ -786,7 +788,7 @@ impl WorldRenderer {
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
             self.walk_ok = match self.graph_view.take() {
-                Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view, visible)),
+                Some(view) if crate::section_graph::active() && self.window_sorted => crate::frame_log::span("graph", || self.walk_graph(&view)),
                 _ => false,
             };
             if self.walk_ok {
@@ -823,7 +825,12 @@ impl WorldRenderer {
             }
         }
         self.sink.draw_pass(&PassDraw { layer: pass, depth_only: self.depth_only, view: self.view.as_ref(), cam, atlas: self.atlas, sections: &draws });
-        let count = (draws.len() as u64 - graph_culled) as i32;
+        // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
+        let count = draws.len() as i32;
+        if pass == 0 {
+            // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
+            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled);
+        }
         self.pass_scratch = draws;
         count
     }
@@ -852,9 +859,10 @@ impl WorldRenderer {
     }
 
     /// SOD-6: walks the graph of the window's sections from the eye (`section_graph::Walk::run`). A section blocks with the quads of its
-    /// layer-0 list only while that list is drawn this frame (it has one and the frustum flag `visible` is on); the walk enters the sections
-    /// whose box, widened by 2 blocks, the frustum holds. False: the eye's section is not in the window, nothing is left out.
-    fn walk_graph(&mut self, view: &GraphView, visible: &dyn Fn((i32, i32, i32)) -> bool) -> bool {
+    /// layer-0 list; the walk enters the sections whose box, widened by 2 blocks, the frustum holds. (Such a section with a list is drawn this
+    /// frame: its `visible` flag is on. `cullChunks` tests a flag that is off again every frame, with the same frustum and a box 6 blocks
+    /// wider; a flag that is on and stale only draws more.) False: the eye's section is not in the window, nothing is left out.
+    fn walk_graph(&mut self, view: &GraphView) -> bool {
         let mut walk = std::mem::take(&mut self.walk);
         let this = &*self;
         let ok = walk.run(
@@ -864,11 +872,10 @@ impl WorldRenderer {
             |key| {
                 let i = this.slot_of(key)?;
                 let slot = &this.slots[i];
-                let drawn = slot.lists[0] != 0 && visible(key);
-                let vis = if drawn { slot.graph.vis.as_deref() } else { None };
-                let masks = if vis.is_some() { this.occ.get(&key).map(|b| &**b) } else { None };
-                Some(crate::section_graph::Section { slot: i, vis, masks })
+                let vis = if slot.lists[0] != 0 { slot.graph.vis.as_deref() } else { None };
+                Some(crate::section_graph::Section { slot: i, vis })
             },
+            |key| this.occ.get(&key).map(|b| &**b),
             |key| {
                 let (x, y, z) = (key.0 as f64 * 16.0, key.1 as f64 * 16.0, key.2 as f64 * 16.0);
                 view.frustum.is_visible(view.cam, [x - 2.0, y - 2.0, z - 2.0], [x + 18.0, y + 18.0, z + 18.0])
