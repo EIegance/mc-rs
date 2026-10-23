@@ -399,8 +399,7 @@ fn a_vanilla_client_gets_the_level_cost_a_chat_line_and_pays_lapis_from_its_inve
 #[test]
 fn the_vanilla_client_policies_refuse_and_vanilla() {
     // refuse: no window for a vanilla client, one chat line; a capable client still gets it
-    let mut cfg = EnchConfig::default();
-    cfg.table_vanilla_clients = VanillaClients::Refuse;
+    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Refuse, ..Default::default() };
     let mut server = server(Some(cfg));
     let (van, table) = join(&mut server, "van", false);
     let (rust, _) = join(&mut server, "rust", true);
@@ -415,8 +414,7 @@ fn the_vanilla_client_policies_refuse_and_vanilla() {
     assert_eq!(opens(&since(&mut server, rust, from)).len(), 1);
 
     // vanilla: the vanilla table for a vanilla client (1 slot, the offer level, 30 levels), the lapis slot for a capable one
-    let mut cfg = EnchConfig::default();
-    cfg.table_vanilla_clients = VanillaClients::Vanilla;
+    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Vanilla, ..Default::default() };
     let mut server = server_with(cfg);
     let (van, table) = join(&mut server, "van", false);
     let (rust, _) = join(&mut server, "rust", true);
