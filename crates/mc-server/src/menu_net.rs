@@ -213,6 +213,7 @@ impl Net {
                     self.menu_update_slots(idx, &cur, false, true, true);
                     self.enchant_data(idx, costs);
                 }
+                MenuEvent::EnchantNotice { code, text } => self.ench_notice(idx, code, &text),
                 MenuEvent::AddLevels(n) => {
                     with_player(world, eid, |w, p| w.player_add_levels(p, n));
                     // ServerPlayerEntity.addXp: lastSentXp = -1 (the experience packet follows in the player's tick)
@@ -354,7 +355,7 @@ impl Net {
             self.brewing_properties(world, idx, &pl, 0);
             // EnchantingTableMenu.updateListeners (the cooldown holds back the slots only): the three costs
             if let Some(m) = pl.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Enchant(..))) {
-                self.enchant_data(idx, m.enchant.costs);
+                self.enchant_data(idx, m.window_costs());
             }
         } else {
             self.players[idx].transactions.retain(|t| t.0 != id);
@@ -899,14 +900,32 @@ impl Net {
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
         let tick = self.ticks;
+        // the rework (ENCH-4): off = no state at all. A client that acknowledged the Config gets the lapis slot; a vanilla one pays
+        // from its inventory (`table.vanilla-clients`), is refused, or gets the vanilla table.
+        let capable = self.players[idx].ench_capable;
+        let mut ext = self.ench_config.clone().map(|cfg| mc_core::menu::EnchExt { cfg, capable });
+        if let Some(e) = ext.as_ref().filter(|e| !e.capable) {
+            match e.cfg.table_vanilla_clients {
+                mc_core::ench_ext::VanillaClients::InventoryLapis => {}
+                mc_core::ench_ext::VanillaClients::Vanilla => ext = None,
+                mc_core::ench_ext::VanillaClients::Refuse => {
+                    self.ench_chat(idx, "This server's enchanting table needs the Rust client.");
+                    return;
+                }
+            }
+        }
+        let lapis_slot = ext.as_ref().is_some_and(|e| e.capable);
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
         let id = sp.menu_counter;
         let custom = name.is_some();
-        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 4, displayName: name.unwrap_or_else(|| mc_net::JString::from("")), size: 9, hasCustomName: custom, ownerId: 0 });
+        let size = if lapis_slot { 2 } else { 9 };
+        self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 4, displayName: name.unwrap_or_else(|| mc_net::JString::from("")), size, hasCustomName: custom, ownerId: 0 });
         let eid = self.players[idx].eid;
+        let hint = ext.as_ref().filter(|e| !e.capable).map(|e| e.cfg.table_lapis);
         with_player(world, eid, |w, p| {
             let mut m = PlayerMenu::new(MenuKind::Enchant(pos.0, pos.1, pos.2));
+            m.ench_ext = ext;
             w.enchant_prepare(&mut m);
             p.open_menu = Some(m);
         });
@@ -916,10 +935,13 @@ impl Net {
         }
         sp.menu_synced = true;
         sp.open_id = id;
-        sp.open_tracked = vec![None; 37];
+        sp.open_tracked = vec![None; 37 + usize::from(lapis_slot)];
         self.send_menu_contents(world, idx);
         self.menu_update_listeners(world, idx);
         self.enchant_data(idx, [0; 3]);
+        if let Some([a, b, c]) = hint {
+            self.ench_chat(idx, &format!("Enchanting: options cost {a} / {b} / {c} lapis lazuli from your inventory; the green number is the level cost."));
+        }
     }
 
     /// `handleMenuClickButton(packet)`: `menu.onButtonClick(player, buttonId)`, then `menu.updateListeners()`.

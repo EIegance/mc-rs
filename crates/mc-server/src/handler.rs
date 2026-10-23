@@ -619,7 +619,12 @@ impl Net {
                 }
                 // the Rust port's own skin channel (extension; any other channel is ignored, as `handleCustomPayload` does)
                 if ch == mc_net::skin_channel::REGISTER {
+                    // (one REGISTER lists every channel the client listens on: the rework's too, ignored with the switch off)
+                    self.ench_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
+                }
+                if ch == mc_net::ench_channel::CHANNEL {
+                    return self.ench_message(idx, p.data.as_deref());
                 }
                 if ch == mc_net::skin_channel::CHANNEL {
                     return self.skin_upload(idx, p.data.as_deref());

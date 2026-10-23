@@ -8,3 +8,14 @@ pub mod power;
 pub mod table;
 
 pub use config::{ConfigError, EnchConfig, Parsed, VanillaClients};
+
+/// The codes of a refusal notice (`MCRS|Ench` kind 1; `mc_net::ench_channel` re-exports them).
+pub mod notice {
+    pub const OTHER: u8 = 0;
+    /// The table: not enough lapis lazuli.
+    pub const LAPIS: u8 = 1;
+    /// The table: not enough experience levels.
+    pub const LEVELS: u8 = 2;
+    /// A book was refused (anvil, ENCH-5).
+    pub const BOOK: u8 = 3;
+}

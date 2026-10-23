@@ -809,7 +809,7 @@ impl Net {
         self.menu_update_player(&pl, idx, false);
         // EnchantingTableMenu.updateListeners (the cooldown holds back the slots only): the three costs
         if let Some(m) = pl.open_menu.as_ref().filter(|m| matches!(m.kind, mc_core::menu::MenuKind::Enchant(..))) {
-            self.enchant_data(idx, m.enchant.costs);
+            self.enchant_data(idx, m.window_costs());
         }
         let cur = pl.inventory.items[sel].as_ref();
         // the slot of the current menu that shows the held item
