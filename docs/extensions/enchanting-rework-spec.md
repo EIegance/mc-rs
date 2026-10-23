@@ -440,7 +440,9 @@ The UI must:
 
 The quote should be calculated by the same authoritative code used to validate the final anvil transaction. The client and server must not maintain separate competing cost calculations.
 
-## 8. Undecided feature: combining two items for enchantments
+## 8. (SUPERSEDED, old draft) Undecided feature: combining two items for enchantments
+
+> Superseded by the later section 8 "Item-to-item enchantment merging" (user, 2026-10-22: "that was an old piece of writing, i do want merging"). Only its idea of separate per-path policy switches still applies.
 
 Do not silently implement unrestricted item-to-item enchantment merging.
 
