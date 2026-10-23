@@ -65,6 +65,86 @@ pub fn biome_world(name: &'static str, biome: i32, r: i32) -> BenchWorld {
     panic!("no seed with biome {biome} near the origin");
 }
 
+/// What a synthetic world is full of.
+#[derive(Clone, Copy)]
+pub enum Soup {
+    /// Grass, leaves of every kind, tall grass, vines, lily pads and water over columns whose biomes change every few blocks (biome borders everywhere).
+    Tint,
+    /// Water and lava of every metadata (sources, flowing, falling) among rock and sand, with long falls: every corner-height case.
+    Fluid,
+}
+
+/// A synthetic world: the default superflat's columns round `(cx, cz)` (7 x 7 of them, sections 0..=2) filled with random blocks of the `kind`.
+pub fn soup_world(name: &'static str, flat: &ChunkMap<Chunk>, (cx, cz): (i32, i32), kind: Soup) -> BenchWorld {
+    use mc_core::chunk::Section;
+    let mut chunks = flat.clone();
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03 ^ (name.len() as u64) << 32);
+    let r = 3;
+    for dx in -r..=r {
+        for dz in -r..=r {
+            let Some(c) = chunks.get_mut(&(cx + dx, cz + dz)) else { continue };
+            for sy in 0..3usize {
+                if c.sections[sy].is_none() {
+                    c.sections[sy] = Some(Box::new(Section::new(sy as i32 * 16, true)));
+                }
+            }
+            // a falling run is a column of the same liquid, the metadata of a fall (8) or a source (0)
+            let mut falls = Vec::new();
+            for _ in 0..10 {
+                falls.push((rng.below(16), rng.below(16), 4 + rng.below(30), 3 + rng.below(18), [8, 10][rng.below(2)], [0, 8][rng.below(2)]));
+            }
+            for x in 0..16usize {
+                for z in 0..16usize {
+                    // the biome patches: 3 x 3 blocks, a new biome from a small set each
+                    let patch = ((cx + dx) * 16 + x as i32).div_euclid(3).wrapping_mul(31).wrapping_add(((cz + dz) * 16 + z as i32).div_euclid(3).wrapping_mul(17));
+                    if let Soup::Tint = kind {
+                        c.biomes[z * 16 + x] = [1, 4, 6, 7, 21, 2, 0, 5, 12, 3][(patch.rem_euclid(10)) as usize] as u8;
+                    }
+                    for y in 1..48usize {
+                        let (sy, ly) = (y / 16, (y % 16) as i32);
+                        let (id, meta) = match kind {
+                            Soup::Tint => match rng.below(14) {
+                                0 | 1 => (2, 0),
+                                2 | 3 => (18, rng.below(16) as i32),
+                                4 => (31, rng.below(3) as i32),
+                                5 => (106, rng.below(16) as i32),
+                                6 | 7 => (8 + rng.below(2) as i32, rng.below(16) as i32),
+                                8 => (111, 0),
+                                9 => (1, 0),
+                                _ => (0, 0),
+                            },
+                            Soup::Fluid => match rng.below(20) {
+                                0..=3 => (8 + rng.below(2) as i32, [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15][rng.below(12)]),
+                                4..=7 => (10 + rng.below(2) as i32, [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15][rng.below(12)]),
+                                8..=11 => ([1, 3, 13][rng.below(3)], 0),
+                                12 => (12, 0),
+                                _ => (0, 0),
+                            },
+                        };
+                        let s = c.sections[sy].as_mut().unwrap();
+                        s.set_block(x as i32, ly, z as i32, id);
+                        s.set_metadata(x as i32, ly, z as i32, meta);
+                    }
+                    if let Soup::Fluid = kind {
+                        for &(fx, fz, y0, len, id, meta) in &falls {
+                            if (fx, fz) == (x, z) {
+                                for y in y0..(y0 + len).min(48) {
+                                    let s = c.sections[y / 16].as_mut().unwrap();
+                                    s.set_block(x as i32, (y % 16) as i32, z as i32, id);
+                                    s.set_metadata(x as i32, (y % 16) as i32, z as i32, meta);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let keys = keys_around(&chunks, cx, cz, r - 1, 2);
+    eprintln!("[mesh_bench] {name}: synthetic, {} columns", chunks.len());
+    BenchWorld { name, chunks, keys }
+}
+
 /// Every bench world (see the module docs), in the order they are reported. `r` is the window radius of the biome worlds in columns (8 for the bench)
 /// and `timed` the radius of the timed columns of `explore` / `superflat`.
 pub fn bench_worlds(r: i32, timed: i32) -> Vec<BenchWorld> {
@@ -82,6 +162,10 @@ pub fn bench_worlds(r: i32, timed: i32) -> Vec<BenchWorld> {
         biome_world("forest", 4, r),
         biome_world("jungle", 21, r),
         biome_world("ocean", 0, r),
+        biome_world("swamp", 6, r),
+        biome_world("river", 7, r),
+        soup_world("tint_soup", &flat_chunks, (fx, fz), Soup::Tint),
+        soup_world("fluid_soup", &flat_chunks, (fx, fz), Soup::Fluid),
         BenchWorld { name: "cave", chunks: explore, keys: cave_keys },
         BenchWorld { name: "superflat", chunks: flat_chunks, keys: flat_keys },
     ]
@@ -104,6 +188,10 @@ pub struct ReadMode {
     pub margin: i32,
     /// SOD-2: the light / AO input cache of the block renderer.
     pub cache: bool,
+    /// SOD-3: the biome tint cache.
+    pub tint: bool,
+    /// SOD-4: the fluid corner height / fluid light cache.
+    pub fluid: bool,
 }
 
 impl ReadMode {
@@ -111,23 +199,28 @@ impl ReadMode {
         crate::level_slice::set_mode(self.mode);
         crate::level_slice::set_margin(self.margin);
         crate::block_renderer::set_light_cache(self.cache);
+        crate::block_renderer::set_tint_cache(self.tint);
+        crate::block_renderer::set_fluid_cache(self.fluid);
     }
 
     fn label(self) -> String {
-        let c = if self.cache { "+lc" } else { "" };
+        let c = format!("{}{}{}", if self.cache { "+lc" } else { "" }, if self.tint { "+tc" } else { "" }, if self.fluid { "+fc" } else { "" });
         if self.mode == 0 { format!("direct{c}") } else { format!("slice{}m{}{c}", self.mode, self.margin) }
     }
 }
 
-/// `MC_MESH_BENCH_MODES=2:1:0,2:1:1`: the modes compared, `mode[:margin[:cache]]` each (default `2:1:0,2:1:1`: the level slice without and with SOD-2's light cache).
+/// `MC_MESH_BENCH_MODES=2:1:1:1:0,2:1:1:1:1`: the modes compared, `mode[:margin[:light cache[:tint cache[:fluid cache]]]]` each (default `2:1:1:1:0,2:1:1:1:1`: the level slice
+/// with SOD-2's light cache and SOD-3's biome tint cache, without and with SOD-4's fluid cache).
 fn modes_from_env() -> Vec<ReadMode> {
-    let spec = std::env::var("MC_MESH_BENCH_MODES").unwrap_or_else(|_| "2:1:0,2:1:1".to_string());
+    let spec = std::env::var("MC_MESH_BENCH_MODES").unwrap_or_else(|_| "2:1:1:1:0,2:1:1:1:1".to_string());
     spec.split(',')
         .map(|m| {
             let mut it = m.split(':');
             let mode = it.next().unwrap().parse().unwrap();
             let margin = it.next().map_or(1, |x| x.parse().unwrap());
-            ReadMode { mode, margin, cache: it.next().is_some_and(|x| x == "1") }
+            let cache = it.next().is_some_and(|x| x == "1");
+            let tint = it.next().is_some_and(|x| x == "1");
+            ReadMode { mode, margin, cache, tint, fluid: it.next().is_some_and(|x| x == "1") }
         })
         .collect()
 }
@@ -203,7 +296,7 @@ fn measure(w: &BenchWorld, atlas: &Atlas, colors: &Colormaps, modes: &[ReadMode]
             a.compiled = v.len();
         }
     }
-    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
     let mut base: Option<(u64, u64)> = None;
     for (mode, a) in modes.iter().zip(&mut accs) {
         let med: Vec<u64> = a.per_key.iter_mut().map(|v| median(v)).collect();
@@ -395,7 +488,7 @@ fn level_slice_meshes_are_identical() {
     let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
     // (the sections compared per world after the edits)
     let samples = if release { 1700 } else { 120 };
-    let variants = [ReadMode { mode: 2, margin: 1, cache: false }, ReadMode { mode: 1, margin: 1, cache: false }, ReadMode { mode: 2, margin: 0, cache: false }, ReadMode { mode: 2, margin: 2, cache: false }, ReadMode { mode: 2, margin: 16, cache: false }];
+    let variants = [ReadMode { mode: 2, margin: 1, cache: false, tint: false, fluid: false }, ReadMode { mode: 1, margin: 1, cache: false, tint: false, fluid: false }, ReadMode { mode: 2, margin: 0, cache: false, tint: false, fluid: false }, ReadMode { mode: 2, margin: 2, cache: false, tint: false, fluid: false }, ReadMode { mode: 2, margin: 16, cache: false, tint: false, fluid: false }];
     let (mut compared, mut drawn, mut escapes) = (0usize, 0usize, 0usize);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     for w in &worlds {
@@ -406,7 +499,7 @@ fn level_slice_meshes_are_identical() {
                 let key = w.keys[rng.below(w.keys.len())];
                 let (fancy, ao) = [(true, 2), (false, 0), (true, 1)][rng.below(3)];
                 let has_sky = w.name != "cave" || rng.below(2) == 0;
-                ReadMode { mode: 0, margin: 2, cache: false }.apply();
+                ReadMode { mode: 0, margin: 2, cache: false, tint: false, fluid: false }.apply();
                 let direct = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
                 let (copy, bound) = copy_for(chunks, key);
                 let direct_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
@@ -428,7 +521,7 @@ fn level_slice_meshes_are_identical() {
             }
         }
     }
-    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
     eprintln!("level slice: {compared} sections identical in {} modes ({drawn} drawn, {escapes} reads outside their copy)", variants.len());
     assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
 }
@@ -446,7 +539,7 @@ fn light_cache_meshes_are_identical() {
     let release = !cfg!(debug_assertions);
     let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
     let samples = if release { 1700 } else { 120 };
-    let variants = [ReadMode { mode: 0, margin: 1, cache: true }, ReadMode { mode: 2, margin: 1, cache: true }, ReadMode { mode: 1, margin: 1, cache: true }];
+    let variants = [ReadMode { mode: 0, margin: 1, cache: true, tint: false, fluid: false }, ReadMode { mode: 2, margin: 1, cache: true, tint: false, fluid: false }, ReadMode { mode: 1, margin: 1, cache: true, tint: false, fluid: false }];
     let (mut compared, mut drawn, mut with_fix, mut with_overlay) = (0usize, 0usize, 0usize, 0usize);
     let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F);
     for w in &worlds {
@@ -465,7 +558,7 @@ fn light_cache_meshes_are_identical() {
                 let fix = rng.below(2) == 0;
                 let relight = rng.below(2) == 0;
                 crate::block_renderer::SLAB_FIX_TEST.with(|c| c.set(Some(fix)));
-                ReadMode { mode: 0, margin: 2, cache: false }.apply();
+                ReadMode { mode: 0, margin: 2, cache: false, tint: false, fluid: false }.apply();
                 let (copy, bound) = copy_for(chunks, key);
                 let win = overlay.window(key.0, key.2, (key.1 - 1).max(0), (key.1 + 1).min(15));
                 let ov = if relight { Some(&win) } else { None };
@@ -494,9 +587,125 @@ fn light_cache_meshes_are_identical() {
         }
     }
     crate::block_renderer::SLAB_FIX_TEST.with(|c| c.set(None));
-    ReadMode { mode: 2, margin: 1, cache: true }.apply();
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
     eprintln!("light cache: {compared} sections identical in {} modes ({drawn} drawn, {with_fix} with the slab fix, {with_overlay} with the relight overlay)", variants.len());
     assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
+}
+
+/// SOD-3's gate: the biome tint cache changes no byte. Every bench world (the swamp, the river and the synthetic worlds with a new biome every few blocks
+/// included), plain and after random edits (biome edits among them), meshed without the cache and with it (over direct reads and over the level slice's
+/// modes), fast and fancy graphics, from the world and from a `MeshInput`-style copy (the escaped-read flag equal too).
+#[test]
+fn tint_cache_meshes_are_identical() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    let samples = if release { 1700 } else { 120 };
+    let variants = [ReadMode { mode: 0, margin: 1, cache: false, tint: true, fluid: false }, ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: false }, ReadMode { mode: 1, margin: 1, cache: false, tint: true, fluid: false }];
+    let (mut compared, mut drawn, mut tinted) = (0usize, 0usize, 0usize);
+    let mut rng = Rng(0x1656_67B1_9E37_79F9);
+    for w in &worlds {
+        let mut edited = w.chunks.clone();
+        edit(&mut edited, &w.keys, &mut rng, w.keys.len() / 8 + 200);
+        for (label, chunks, picks) in [("plain", &w.chunks, w.keys.len().min(samples / 2)), ("edited", &edited, samples)] {
+            for _ in 0..picks {
+                let key = w.keys[rng.below(w.keys.len())];
+                let (fancy, ao) = [(true, 2), (false, 0), (true, 1), (false, 2)][rng.below(4)];
+                let has_sky = w.name != "cave" || rng.below(2) == 0;
+                ReadMode { mode: 0, margin: 2, cache: false, tint: false, fluid: false }.apply();
+                let (copy, bound) = copy_for(chunks, key);
+                let direct = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                let direct_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                let direct_escaped = bound.escaped.get();
+                for v in variants {
+                    v.apply();
+                    let cached = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                    assert!(same_mesh(&direct, &cached), "{} {label}: section {key:?} (fancy {fancy}, ao {ao}, sky {has_sky}) differs with the tint cache ({})", w.name, v.label());
+                    let (copy, bound) = copy_for(chunks, key);
+                    let cached_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), None);
+                    assert_eq!(direct_escaped, bound.escaped.get(), "{} {label}: section {key:?} reads outside its copy differently with the tint cache", w.name);
+                    assert!(same_mesh(&direct_copy, &cached_copy), "{} {label}: section {key:?} differs from its copy with the tint cache ({})", w.name, v.label());
+                }
+                compared += 1;
+                drawn += direct.is_some() as usize;
+                tinted += direct.as_ref().is_some_and(|c| c.layers.iter().flatten().any(|l| l.colored)) as usize;
+            }
+        }
+    }
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    eprintln!("tint cache: {compared} sections identical in {} modes ({drawn} drawn, {tinted} coloured)", variants.len());
+    assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared);
+}
+
+/// SOD-4's gate: the fluid cache changes no byte. Every bench world (the ocean, the river and the synthetic `fluid_soup` of sources, flowing and falling water and
+/// lava among rock, plus lava lakes of the caves), plain and after random edits, meshed without the cache and with it (over direct reads and over the level
+/// slice's modes), fast and fancy graphics, AO off / minimum / maximum, from the world and from a `MeshInput`-style copy with the client relight's overlay on and
+/// off (the escaped-read flag equal too).
+#[test]
+fn fluid_cache_meshes_are_identical() {
+    let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((atlas, colors)) = resources() else {
+        eprintln!("no client jar: skipped");
+        return;
+    };
+    let release = !cfg!(debug_assertions);
+    let worlds = if release { bench_worlds(5, 5) } else { bench_worlds(3, 2) };
+    let samples = if release { 1700 } else { 120 };
+    let variants = [
+        ReadMode { mode: 0, margin: 1, cache: false, tint: false, fluid: true },
+        ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true },
+        ReadMode { mode: 1, margin: 1, cache: false, tint: false, fluid: true },
+    ];
+    let (mut compared, mut drawn, mut translucent, mut with_overlay) = (0usize, 0usize, 0usize, 0usize);
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for w in &worlds {
+        let mut edited = w.chunks.clone();
+        edit(&mut edited, &w.keys, &mut rng, w.keys.len() / 8 + 200);
+        for (label, chunks, picks) in [("plain", &w.chunks, w.keys.len().min(samples / 2)), ("edited", &edited, samples)] {
+            let mut overlay = crate::client_light::LightMap::new(true);
+            for &(x, z) in chunks.keys() {
+                overlay.chunk_loaded(chunks, x, z);
+            }
+            for _ in 0..picks {
+                let key = w.keys[rng.below(w.keys.len())];
+                let (fancy, ao) = [(true, 2), (false, 0), (true, 1), (false, 2)][rng.below(4)];
+                let has_sky = w.name != "cave" || rng.below(2) == 0;
+                let relight = rng.below(2) == 0;
+                ReadMode { mode: 0, margin: 2, cache: false, tint: false, fluid: false }.apply();
+                let (copy, bound) = copy_for(chunks, key);
+                let win = overlay.window(key.0, key.2, (key.1 - 1).max(0), (key.1 + 1).min(15));
+                let ov = if relight { Some(&win) } else { None };
+                let direct = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                let direct_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), ov);
+                let direct_escaped = bound.escaped.get();
+                for v in variants {
+                    v.apply();
+                    let cached = render_world::compile_chunk(chunks, &atlas, &colors, fancy, ao, has_sky, key);
+                    assert!(same_mesh(&direct, &cached), "{} {label}: section {key:?} (fancy {fancy}, ao {ao}, sky {has_sky}) differs with the fluid cache ({})", w.name, v.label());
+                    let (copy, bound) = copy_for(chunks, key);
+                    let cached_copy = render_world::compile_chunk_in(&copy, &atlas, &colors, fancy, ao, has_sky, key, Some(&bound), ov);
+                    assert_eq!(direct_escaped, bound.escaped.get(), "{} {label}: section {key:?} reads outside its copy differently with the fluid cache", w.name);
+                    assert!(
+                        same_mesh(&direct_copy, &cached_copy),
+                        "{} {label}: section {key:?} (relight {relight}) differs from its copy with the fluid cache ({})",
+                        w.name,
+                        v.label()
+                    );
+                }
+                compared += 1;
+                drawn += direct.is_some() as usize;
+                translucent += direct.as_ref().is_some_and(|c| c.layers[1].is_some()) as usize;
+                with_overlay += relight as usize;
+            }
+        }
+    }
+    ReadMode { mode: 2, margin: 1, cache: true, tint: true, fluid: true }.apply();
+    eprintln!("fluid cache: {compared} sections identical in {} modes ({drawn} drawn, {translucent} with a translucent layer, {with_overlay} with the relight overlay)", variants.len());
+    assert!(compared > if release { 8000 } else { 300 } && drawn * 4 > compared && translucent * 10 > compared);
 }
 
 /// SOD-8's gate: the animated sprites a compiled section reports per layer (`CompiledChunk::anim`, `AnimGrid::scan` on the mesher's vertices) are exactly
