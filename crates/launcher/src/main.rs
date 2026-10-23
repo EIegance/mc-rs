@@ -30,16 +30,19 @@ use profiles::ProfileStore;
 fn main() -> eframe::Result {
     shots::mark_start();
     let shots = std::env::var_os("MC_LAUNCHER_SHOTS").is_some();
-    let options = eframe::NativeOptions {
-        persist_window: !shots,
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Minecraft 1.6.4 Remake Launcher - {}", version::label()))
-            .with_inner_size([860.0, 640.0])
-            .with_min_inner_size([600.0, 420.0]),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(format!("Minecraft 1.6.4 Remake Launcher - {}", version::label()))
+        .with_inner_size([860.0, 640.0])
+        .with_min_inner_size([600.0, 420.0]);
+    #[cfg(mcrs_window_icon)]
+    let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
+    let options = eframe::NativeOptions { persist_window: !shots, viewport, ..Default::default() };
     eframe::run_native("mc-launcher", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
+
+/// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
+#[cfg(mcrs_window_icon)]
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {

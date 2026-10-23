@@ -164,6 +164,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+/// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
+#[cfg(mcrs_window_icon)]
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
+
 /// What the GUI code needs: resources, the tesselator, the font, translations, textures, the timer, the display
 /// size, the options and the input state screens poll (LWJGL's `Mouse.isButtonDown`, `Keyboard.isKeyDown`).
 pub struct Ctx {
@@ -3759,6 +3763,8 @@ impl ApplicationHandler for App {
             .with_title("Minecraft 1.6.4")
             .with_active(!self.no_focus)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
+        #[cfg(mcrs_window_icon)]
+        let attrs = attrs.with_window_icon(winit::window::Icon::from_rgba(WINDOW_ICON_RGBA.to_vec(), 256, 256).ok());
         // `renderer=vulkan` (the options file): the Vulkan renderer when this build and this machine have one, else the log says why and GL starts
         let vk = self.create_vk(event_loop, &attrs);
         let gl = if vk.is_some() { None } else { Some(self.create_gl(event_loop, attrs)) };

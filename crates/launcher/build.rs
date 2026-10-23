@@ -1,8 +1,12 @@
 //! Bakes the build version (VERSION at the repo root, see docs/BUILDS.md) into the launcher as MC_VERSION.
 
+#[path = "../../build-support/icon.rs"]
+mod icon;
+
 use std::path::PathBuf;
 
 fn main() {
+    icon::apply("launcher");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let version_file = manifest.join("..").join("..").join("VERSION");
     let text = std::fs::read_to_string(&version_file).unwrap_or_else(|e| panic!("{}: {e}", version_file.display()));

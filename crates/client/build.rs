@@ -3,7 +3,11 @@
 //! the End's island overflow the main thread's default stack on Windows (1 MiB). The world loader's worker has 64 MiB; the main
 //! thread gets 256 MiB (reserved address space, committed as it is used).
 
+#[path = "../../build-support/icon.rs"]
+mod icon;
+
 fn main() {
+    icon::apply("client");
     // the build version (VERSION at the repo root, docs/BUILDS.md) for the start-up log line: MC_VERSION
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let version_file = manifest.join("..").join("..").join("VERSION");

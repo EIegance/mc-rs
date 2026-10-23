@@ -36,15 +36,19 @@ const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 const ERR: Color32 = Color32::LIGHT_RED;
 
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Minecraft 1.6.4 Remake - Server Manager")
-            .with_inner_size([1040.0, 680.0])
-            .with_min_inner_size([640.0, 400.0]),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Minecraft 1.6.4 Remake - Server Manager")
+        .with_inner_size([1040.0, 680.0])
+        .with_min_inner_size([640.0, 400.0]);
+    #[cfg(mcrs_window_icon)]
+    let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("mc-server-manager", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
+
+/// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
+#[cfg(mcrs_window_icon)]
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.rgba"));
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
