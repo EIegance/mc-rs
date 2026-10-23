@@ -339,8 +339,7 @@ fn the_extension_off_is_vanilla_too_expensive_and_sends_nothing_extra() {
 
 #[test]
 fn chat_quotes_are_at_most_one_a_second_and_can_be_switched_off() {
-    let mut cfg = EnchConfig::default();
-    cfg.anvil_vanilla_chat_quotes = false;
+    let cfg = EnchConfig { anvil_vanilla_chat_quotes: false, ..EnchConfig::default() };
     let mut server = server(Some(cfg));
     let (idx, anvil) = join(&mut server, "vanilla", false);
     give(&mut server, idx, 0, heavy(1561));

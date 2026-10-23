@@ -225,7 +225,7 @@ fn row3_item_repair_uses_vanillas_amounts_and_the_xp_quote_and_keeps_the_history
     assert_eq!(op.kind, OpKind::ItemRepair { merge_refused: false });
     let res = out.result.as_ref().unwrap();
     // vanilla: min(damage, R remaining + 12 % of the maximum)
-    let want = 1000.min((1561 - 600) + 1561 * 12 / 100);
+    let want = 1000; // R's 961 remaining + 187 (12 %) cover all of it
     assert_eq!(out.restored, want);
     assert_eq!(res.metadata, 1000 - want);
     assert_eq!(out.material_units, 0, "the donor is consumed whole");
@@ -239,6 +239,15 @@ fn row3_item_repair_uses_vanillas_amounts_and_the_xp_quote_and_keeps_the_history
     let (st, p) = state_of(&c, &l);
     let q = repair::quote(&c, &st, Kind::Xp, 0, p, want, 1561).units().unwrap() as i32;
     assert_eq!(out.levels, q);
+}
+
+#[test]
+fn row3_the_donor_restores_its_remaining_durability_plus_12_percent_at_most() {
+    let c = cfg();
+    // L is nearly new-broken (1500 of 1561 used), the donor has 61 left: 61 + 187 = 248 points
+    let (_, out) = run(&c, &tool(DIAMOND_PICKAXE, 1500, &[]), Some(&tool(DIAMOND_PICKAXE, 1500, &[])), None, false, 100);
+    assert_eq!(out.restored, 248);
+    assert_eq!(out.result.unwrap().metadata, 1500 - 248);
 }
 
 #[test]
@@ -331,7 +340,7 @@ fn row4_merge_of_a_damaged_target_also_restores_and_prices_the_durability() {
     let r = tool(DIAMOND_PICKAXE, 200, &[(UNBREAKING, 2)]);
     let (op, out) = run(&c, &l, Some(&r), None, false, 100);
     assert_eq!(op.kind, OpKind::ItemMerge);
-    let want = 700.min((1561 - 200) + 1561 * 12 / 100);
+    let want = 700; // 1361 + 187 cover all of it
     assert_eq!(out.restored, want);
     let res = out.result.as_ref().unwrap();
     assert_eq!(res.metadata, 700 - want);

@@ -805,10 +805,10 @@ impl Menu<'_> {
     }
 
     /// The rework's `EnchantingTableMenu.onButtonClick` (design 2.1), in this order, nothing consumed before the last step:
-    /// 1. the offer exists and the table accepts the item (no books); 2. the player has the levels the offer costs
-    /// (`table_cost`); 3. the lapis is there; 4. the quality-biased generator (the menu's Random) and the above-vanilla roll
-    /// find something; 5. levels and lapis are taken, the enchantments applied, then vanilla's `onContentsChanged` (a new seed and
-    /// three new offers). Creative players pay neither.
+    /// the offer exists and the table accepts the item (no books); the player has the levels the offer costs (`table_cost`);
+    /// the lapis is there; the quality-biased generator (the menu's Random) and the above-vanilla roll find something; levels and
+    /// lapis are taken, the enchantments applied, then vanilla's `onContentsChanged` (a new seed and three new offers).
+    /// Creative players pay neither.
     fn button_click_ext(&mut self, id: i32, xp_level: i32) -> bool {
         use crate::ench_ext::table;
         let cfg = self.menu.ench_ext.as_ref().expect("the rework's state").cfg.clone();
