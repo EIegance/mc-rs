@@ -286,6 +286,20 @@ pub fn panel(cfg: &mc_core::ench_ext::EnchConfig, lang: &Lang, left: &ItemStack,
     Panel { lines, tooltip, op, outcome: out }
 }
 
+impl Panel {
+    /// The panel with `enchanting_hints` off: only what vanilla shows. A result with a cost has the vanilla "Enchantment Cost: N" line (the
+    /// real cost, green when the player can pay and red when not, never "Too Expensive!"); no quote, no refusal text, no tooltip lines.
+    pub fn without_hints(mut self, lang: &Lang) -> Panel {
+        self.lines.clear();
+        self.tooltip.clear();
+        if self.outcome.result.is_some() && self.outcome.levels > 0 {
+            let color = if self.outcome.affordable { GREEN } else { RED };
+            self.lines.push((lang.translate_format("container.repair.cost", &[&self.outcome.levels.to_string()]), color));
+        }
+        self
+    }
+}
+
 /// The y of the panel's lines: one at the vanilla cost line's 67, two at 65 and 74 (the band between the inputs and the inventory).
 pub fn line_y(n: usize, i: usize) -> i32 {
     if n == 1 {
@@ -302,7 +316,8 @@ pub fn open_panel(ctx: &Ctx, player: &SharedPlayer) -> Option<Panel> {
     let cfg = o.menu.ench_ext.as_ref()?.cfg.clone();
     let left = p.open_slot(0)?;
     let right = p.open_slot(1);
-    Some(panel(&cfg, &ctx.lang, &left, right.as_ref(), &o.menu.anvil.item_name, p.creative, p.xp_level, &|t| ctx.font.width(t)))
+    let panel = panel(&cfg, &ctx.lang, &left, right.as_ref(), &o.menu.anvil.item_name, p.creative, p.xp_level, &|t| ctx.font.width(t));
+    Some(if crate::ext_options::enchanting_hints() { panel } else { panel.without_hints(&ctx.lang) })
 }
 
 #[cfg(test)]
@@ -430,6 +445,37 @@ mod tests {
         assert_eq!(wrap("aa bb cc dd", 5, &|t| t.len() as i32, 3), vec!["aa bb", "cc dd"]);
         assert_eq!(wrap("aaaaaaaaaa b", 3, &|t| t.len() as i32, 5), vec!["aaaaaaaaaa", "b"]);
         assert_eq!(wrap("a b c d", 1, &|t| t.len() as i32, 2), vec!["a", "b"]);
+    }
+
+    /// `enchanting_hints` off: the panel is vanilla's single "Enchantment Cost: N" line (the real cost, green when payable, red when not, never
+    /// "Too Expensive!") when there is a result; no quote, no refusal text, no tooltip line, and nothing at all without a result.
+    #[test]
+    fn without_hints_the_panel_is_the_vanilla_line() {
+        let cfg = mc_core::ench_ext::EnchConfig::default();
+        let lang = lang_en();
+        let (pick, mats) = (ench_pick(900, &[(32, 3)]), ItemStack::new(264, 8, 0));
+        let full = panel(&cfg, &lang, &pick, Some(&mats), &None, false, 100, &five);
+        let plain = full.without_hints(&lang);
+        let levels = plain.outcome.levels;
+        assert_eq!(plain.lines, vec![(format!("Enchantment Cost: {levels}"), GREEN)]);
+        assert!(plain.tooltip.is_empty());
+        // too few levels: the same line, red
+        let poor = panel(&cfg, &lang, &pick, Some(&mats), &None, false, 0, &five).without_hints(&lang);
+        assert_eq!(poor.lines, vec![(format!("Enchantment Cost: {levels}"), RED)]);
+        // 40 levels or more: still the cost, never "Too Expensive!"
+        let mut worn = ench_pick(0, &[]);
+        mc_core::anvil::set_repair_cost(&mut worn, 63);
+        let mut book = ItemStack::new(403, 1, 0);
+        mc_core::enchant::add_stored_enchantment(&mut book, 35, 3);
+        let big = panel(&cfg, &lang, &worn, Some(&book), &None, false, 100, &five).without_hints(&lang);
+        assert!(big.outcome.levels >= 40 && big.lines.len() == 1 && !big.lines[0].0.contains("Expensive"), "{:?}", big.lines);
+        // the item alone (a preview), and a refusal: no line, as in vanilla when the items do not combine
+        assert!(panel(&cfg, &lang, &pick, None, &None, false, 100, &five).without_hints(&lang).lines.is_empty());
+        let exceptional = ench_pick(0, &[(32, 7)]);
+        let mut book = ItemStack::new(403, 1, 0);
+        mc_core::enchant::add_stored_enchantment(&mut book, 35, 1);
+        let refused = panel(&cfg, &lang, &exceptional, Some(&book), &None, false, 100, &five).without_hints(&lang);
+        assert!(refused.outcome.result.is_none() && refused.lines.is_empty() && refused.tooltip.is_empty());
     }
 
     fn player_with_anvil(xp: i32) -> SandboxPlayer {

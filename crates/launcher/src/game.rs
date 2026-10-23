@@ -524,6 +524,8 @@ pub struct Settings {
     pub announce_achievements: bool,
     /// `enchanting-rework` (ENCH-1, not vanilla; default off): the single-player server runs the enchanting / anvil / repair rework.
     pub enchanting_rework: bool,
+    /// `enchanting_hints` (not vanilla; default off): the rework's extra texts (costs, quotes, refusals, repair debt) are shown in the Rust client.
+    pub enchanting_hints: bool,
     /// The performance layer's chunk fill order (`MC_FILL_ORDER`, slice C2): false = "vanilla-like" (the default): new chunks fill in nearest-first,
     /// looking-direction-first like the original's (`DirtyChunkSorter`); true = "fastest": each section is meshed as its chunk arrives, which
     /// shows the server's square spiral as strips. Only matters with the performance layer on. The picture once filled is the same.
@@ -1186,6 +1188,7 @@ impl Default for Settings {
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
             announce_achievements: false,
             enchanting_rework: false,
+            enchanting_hints: false,
             fast_chunk_fill: false,
             share_skin: true,
             stats_per_world: true,

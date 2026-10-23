@@ -73,6 +73,7 @@ pub const GAMEPLAY: &[Row] = &[
     row("instant_travel", "Instant Travel", Control::Toggle, When::Now, None, "No \"Downloading terrain\" screen when you change dimension (the Nether, the End, the way out of the End); the new dimension is drawn at once and fills in as its chunks arrive. Off is vanilla's screen."),
     row("stats_per_world", "Stats per World", Control::Toggle, When::NextWorld, None, "Each single-player world and each server keeps its own achievements and statistics screen, in the profile's folder. Off is vanilla: one record per user. Applies when the next world or server is opened."),
     row("modern_stats_screen", "Modern Stats Screen", Control::Toggle, When::Now, None, "The Statistics button of the game menu opens a modern-style screen (General, Items and Mobs tabs, item icons, columns you sort by clicking a header) instead of vanilla's three lists. It shows the same statistics, only those 1.6.4 keeps. Off is vanilla's screen."),
+    row("enchanting_hints", "Enchanting Hints", Control::Toggle, When::Now, None, "With the enchanting rework on, the table and the anvil spell out what the rework changes: the cost and lapis lines of a table option, the anvil's material and experience quote, \"Too Expensive!\", the refusal texts, the extra lines of the result and of a worn item. Off (the default): the screens show only what vanilla shows and you read the rest from the GUI. Applies at once."),
     row("share_skin", "Share My Skin", Control::Toggle, When::NextWorld, None, "With this on the game sends your profile's skin to the server, which hands it to the other Rust players; vanilla clients never see it. Off sends nothing. Applies when you next join a server."),
 ];
 
@@ -241,6 +242,7 @@ mod tests {
             ("server_view_distance", "server_view_distance"),
             ("announce_achievements", "announce_achievements"),
             ("enchanting_rework", "enchanting_rework"),
+            ("enchanting_hints", "enchanting_hints"),
             ("flight_recorder", "flight_recorder"),
             ("flight_seconds", "flight_seconds"),
             ("flight_key", "flight_key"),

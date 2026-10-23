@@ -337,8 +337,8 @@ impl Container for ContainerScreen {
     }
 
     fn render_overlay(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
-        if self.lapis {
-            // the rework's table: the hover of an option (its levels and lapis) and of the empty lapis slot
+        // (the rework's table: the hover of an option (its levels and lapis) and of the empty lapis slot; these are the `enchanting_hints`)
+        if self.lapis && crate::ext_options::enchanting_hints() {
             let cursor_free = self.cursor().is_none();
             let mut text = None;
             if let Some(k) = enchanting_table::button_at(&self.st, mouse_x, mouse_y) {

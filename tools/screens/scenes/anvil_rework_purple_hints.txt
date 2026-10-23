@@ -1,0 +1,22 @@
+# ENCH hints variant of anvil_rework_purple: the same scene with the client option enchanting_hints on (cost / lapis tooltips, anvil quotes, refusal texts, result lines). anvil_rework_purple itself is the default, hints off (vanilla texts only).
+# ENCH-6: Rust-only: a repair of an Efficiency VII pickaxe (the result's tooltip has the purple "Efficiency VII" line) at level 60: a quote of 40 or
+# more levels is offered and shown (no "Too Expensive!"); the result slot hovered.
+world=ents_survival
+golden=ench_gui_15
+rustonly=1
+seed=1
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+time=18000
+weather=clear
+wait=200
+anvilgui=267:92
+anvilleft=278:1500:32-7
+anvilright=264:2
+anvillevel=60
+anvilrework=1
+invitems=0:276:1:0,1:257:1:0,2:340:3:0,3:307:1:0
+env.MC_ENCHANTING_HINTS=1

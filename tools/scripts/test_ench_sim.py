@@ -127,6 +127,7 @@ def defaults_text():
         o[f"policy.{k}"] = "true"
     o["anvil.vanilla-chat-quotes"] = "true"
     o["display.lore-marker"] = "false"
+    o["messages.hints"] = "false"
     return "".join(f"{k}={o[k]}\n" for k in sorted(o))
 
 
