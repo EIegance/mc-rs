@@ -22,6 +22,36 @@ pub fn slot_pos(i: usize) -> (i32, i32) {
     }
 }
 
+/// The menu slot of the rework's lapis slot (after the hotbar).
+pub const LAPIS_SLOT: usize = 37;
+
+/// The rework's layout (design 6.2, 1.8 style on the 1.6.4 texture): the item slot moves to (15, 47), the lapis slot is at (35, 47).
+pub fn slot_pos_lapis(i: usize) -> (i32, i32) {
+    match i {
+        0 => (15, 47),
+        LAPIS_SLOT => (35, 47),
+        _ => slot_pos(i),
+    }
+}
+
+/// Lapis lazuli: the dye with damage 4.
+pub fn is_lapis(s: &ItemStack) -> bool {
+    s.id == 351 && s.metadata == 4
+}
+
+/// The hover text of an option of the rework's table (design 6.2): `10 levels, 3 Lapis Lazuli` in grey, the part the player lacks in
+/// red with what they have: `3 Lapis Lazuli (you have 1)`. A creative player pays neither.
+pub fn option_tooltip(c: &mc_core::ench_ext::table::OptionCheck, lapis_name: &str) -> String {
+    if c.creative {
+        return "\u{a7}7No cost in creative mode".to_string();
+    }
+    let levels = format!("{} level{}", c.levels, if c.levels == 1 { "" } else { "s" });
+    let levels = if c.levels_ok() { format!("\u{a7}7{levels}") } else { format!("\u{a7}c{levels} (you have {})", c.have_levels) };
+    let lapis = format!("{} {lapis_name}", c.lapis);
+    let lapis = if c.lapis_ok() { format!("\u{a7}7{lapis}") } else { format!("\u{a7}c{lapis} (you have {})", c.have_lapis) };
+    format!("{levels}\u{a7}7, {lapis}")
+}
+
 /// `EnchantingPhrases.words`.
 const WORDS: &str = "the elder scrolls klaatu berata niktu xyzzy bless curse light darkness fire air earth water hot dry cold wet ignite snuff embiggen twist shorten stretch fiddle destroy imbue galvanize enchant free limited range of towards inside sphere cube self other ball mental physical grow shrink demon elemental spirit animal creature beast humanoid undead fresh stale";
 
@@ -257,16 +287,23 @@ pub fn button_at(st: &ContainerState, mouse_x: i32, mouse_y: i32) -> Option<i32>
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_background(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlayer, phrases: &mut Phrases, book: &BookState, tick_delta: f32, mouse_x: i32, mouse_y: i32) {
+pub fn render_background(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlayer, phrases: &mut Phrases, book: &BookState, lapis: bool, tick_delta: f32, mouse_x: i32, mouse_y: i32) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     ctx.bind("textures/gui/container/enchanting_table.png");
     let (x, y) = (st.x, st.y);
     crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x, y, 0, 0, st.background_width, st.background_height);
+    if lapis {
+        // (the rework: the vanilla item slot's frame is covered with the texture's own plain background, then the two frames are
+        // blitted from that same frame: no new art)
+        crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x + 24, y + 46, 8, 26, 18, 18);
+        crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x + 14, y + 46, 24, 46, 18, 18);
+        crate::gui::draw_texture(&mut ctx.tess, st.draw_offset, x + 34, y + 46, 24, 46, 18, 18);
+    }
     book.render(ctx, tick_delta);
-    let (costs, seed, level, creative) = {
+    let (costs, seed, level, creative, checks) = {
         let p = player.borrow();
         let m = &p.open.as_ref().expect("an open enchanting table menu").menu;
-        (m.enchant.costs, m.enchant.seed, p.xp_level, p.creative)
+        (m.enchant.costs, m.enchant.seed, p.xp_level, p.creative, [p.ench_option(0), p.ench_option(1), p.ench_option(2)])
     };
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     phrases.set_seed(seed);
@@ -282,7 +319,12 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, player: &SharedPlay
         }
         let text = cost.to_string();
         let mut color = 6839882;
-        if level < cost && !creative {
+        // (the rework: the option is too dear when the player lacks the levels it costs or its lapis; the green number stays the offer level)
+        let too_dear = match checks[k as usize] {
+            Some(c) => !c.ok(),
+            None => level < cost && !creative,
+        };
+        if too_dear {
             // too dear: the dark button, the phrase dimmed, the cost in red
             crate::gui::draw_texture(&mut ctx.tess, 0.0, x + 60, top, 0, 185, 108, 19);
             ctx.galactic.split_and_draw(&mut ctx.res, &mut ctx.tess, &phrase, x + 62, y + 16 + 19 * k, 104, (color & 16711422) >> 1);
@@ -370,6 +412,29 @@ mod tests {
         pin_book(None);
         p.tick(None, [0, 0, 0]);
         assert_eq!((p.page_angle, p.next_page_angle, p.turning_speed, p.next_turning_speed, p.ticks_open), (1.5, 1.7, 1.0, 1.0, 0));
+    }
+
+    /// The rework's layout (design 6.2): the item slot at (15, 47), the lapis slot at (35, 47), everything else as vanilla.
+    #[test]
+    fn the_lapis_layout() {
+        assert_eq!((slot_pos_lapis(0), slot_pos_lapis(LAPIS_SLOT)), ((15, 47), (35, 47)));
+        for i in 1..=36 {
+            assert_eq!(slot_pos_lapis(i), slot_pos(i));
+        }
+        assert!(is_lapis(&ItemStack::new(351, 5, 4)) && !is_lapis(&ItemStack::new(351, 1, 3)) && !is_lapis(&ItemStack::new(22, 1, 0)));
+    }
+
+    /// The hover text of an option: grey when payable, the missing part red with what the player has, free in creative mode.
+    #[test]
+    fn the_option_tooltip() {
+        use mc_core::ench_ext::table::OptionCheck;
+        let c = OptionCheck { levels: 10, lapis: 3, have_levels: 12, have_lapis: 3, creative: false };
+        assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}710 levels\u{a7}7, \u{a7}73 Lapis Lazuli");
+        let c = OptionCheck { have_lapis: 1, ..c };
+        assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}710 levels\u{a7}7, \u{a7}c3 Lapis Lazuli (you have 1)");
+        let c = OptionCheck { levels: 1, have_levels: 0, lapis: 1, have_lapis: 9, creative: false };
+        assert_eq!(option_tooltip(&c, "Lapis Lazuli"), "\u{a7}c1 level (you have 0)\u{a7}7, \u{a7}71 Lapis Lazuli");
+        assert_eq!(option_tooltip(&OptionCheck { creative: true, ..c }, "Lapis Lazuli"), "\u{a7}7No cost in creative mode");
     }
 
     /// The buttons are 108 x 19 at (60, 14 + 19 k) of the panel.

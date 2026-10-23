@@ -292,9 +292,9 @@ pub struct Remote {
     #[cfg(test)]
     vanilla: bool,
     /// `MCRS|Ench` (the enchanting rework, ENCH-4): acknowledge the server's Config, which makes this client "ext-capable" (the
-    /// table window with a lapis slot at menu slot 37, offer levels as window properties). The table screen of the Rust client does
-    /// not draw that layout yet (ENCH-6 switches this on), so by default the client stays a vanilla-like one at an extended table:
-    /// lapis from the inventory, the level cost as the green number.
+    /// table window with a lapis slot at menu slot 37, offer levels as window properties). The table screen of the Rust client has
+    /// that layout (ENCH-6), so the acknowledgement is on by default; a test can clear it to be a vanilla-like client at an extended
+    /// table (lapis from the inventory, the level cost as the green number).
     pub ench_ack: bool,
 }
 
@@ -378,7 +378,7 @@ impl Remote {
             random: mc_jvm::JavaRandom::new(crate::clock_seed()),
             #[cfg(test)]
             vanilla: false,
-            ench_ack: false,
+            ench_ack: true,
         }
     }
 

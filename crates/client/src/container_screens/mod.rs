@@ -187,6 +187,8 @@ pub struct ContainerScreen {
     anvil: Option<anvil::State>,
     /// The beacon screen's buttons and its copy of the beacon.
     beacon: Option<beacon::State>,
+    /// The enchanting rework's table of an ext-capable client: a second container slot (the lapis, menu slot 37) and the 1.8-style layout.
+    lapis: bool,
 }
 
 impl ContainerScreen {
@@ -201,7 +203,8 @@ impl ContainerScreen {
             Some(MenuKind::Trade(ctx)) => ctx.offer_index,
             _ => 0,
         };
-        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None }
+        let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
+        Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, anvil: None, beacon: None, lapis }
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -233,9 +236,12 @@ impl Container for ContainerScreen {
         self.player.clone()
     }
     fn slot_count(&self) -> usize {
-        self.kind.slot_count()
+        self.kind.slot_count() + usize::from(self.lapis)
     }
     fn slot_pos(&self, i: usize) -> (i32, i32) {
+        if self.lapis {
+            return enchanting_table::slot_pos_lapis(i);
+        }
         self.kind.slot_pos(i)
     }
     fn slot_item(&self, i: usize) -> Option<ItemStack> {
@@ -248,6 +254,10 @@ impl Container for ContainerScreen {
         // HorseMenu's saddle slot: `&& !this.hasItem()`
         if matches!(self.kind, Kind::Horse { .. }) && i == 0 && self.slot_item(0).is_some() {
             return false;
+        }
+        // the rework's lapis slot takes lapis lazuli only
+        if self.lapis && i == enchanting_table::LAPIS_SLOT {
+            return enchanting_table::is_lapis(s);
         }
         self.kind.slot_allows(i, s)
     }
@@ -267,7 +277,9 @@ impl Container for ContainerScreen {
         !(self.kind == Kind::CraftingTable && i == 0)
     }
     fn same_inventory(&self, a: usize, b: usize) -> bool {
-        self.kind.slot_inventory(a) == self.kind.slot_inventory(b)
+        // (the lapis slot, after the hotbar, belongs to the table's container with the item slot)
+        let inv = |i: usize| if self.lapis && i == enchanting_table::LAPIS_SLOT { self.kind.slot_inventory(0) } else { self.kind.slot_inventory(i) };
+        inv(a) == inv(b)
     }
 
     fn click_slot(&mut self, slot: Option<usize>, id: i32, click_data: i32, action: i32) {
@@ -285,7 +297,7 @@ impl Container for ContainerScreen {
             }
             Kind::Dispenser => dispenser::render_background(ctx, &self.st),
             Kind::Hopper => hopper::render_background(ctx, &self.st),
-            Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, &self.book, delta, mouse_x, mouse_y),
+            Kind::Enchant => enchanting_table::render_background(ctx, &self.st, &self.player, &mut self.phrases, &self.book, self.lapis, delta, mouse_x, mouse_y),
             // (the brew time is the stand's window property 0, kept in the first of the furnace fields)
             Kind::Brewing => {
                 let timer = self.player.borrow().open.as_ref().map_or(0, |o| o.furnace.0);
@@ -313,7 +325,38 @@ impl Container for ContainerScreen {
         }
     }
 
+    /// The anvil's result slot of the rework also lists what the take does (design 6.1): grey lines after the item's own.
+    fn render_item_tooltip(&mut self, ctx: &mut Ctx, stack: &ItemStack, x: i32, y: i32) {
+        let mut lines = crate::container::item_tooltip_lines(ctx, stack);
+        if self.kind == Kind::Anvil && self.st.hovered == Some(2) {
+            if let Some(panel) = anvil::open_panel(ctx, &self.player) {
+                lines.extend(panel.tooltip.iter().map(|l| format!("\u{a7}7{l}")));
+            }
+        }
+        crate::container::render_tooltip(ctx, &mut self.st, &lines, x, y);
+    }
+
     fn render_overlay(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32) {
+        if self.lapis {
+            // the rework's table: the hover of an option (its levels and lapis) and of the empty lapis slot
+            let cursor_free = self.cursor().is_none();
+            let mut text = None;
+            if let Some(k) = enchanting_table::button_at(&self.st, mouse_x, mouse_y) {
+                let (cost, check) = {
+                    let p = self.player.borrow();
+                    (p.open.as_ref().map_or(0, |o| o.menu.enchant.costs[k as usize]), p.ench_option(k as usize))
+                };
+                if let (true, Some(c)) = (cost > 0, check) {
+                    let lapis = crate::item_render::hover_name(&ItemStack::new(351, 1, 4), &ctx.lang);
+                    text = Some(enchanting_table::option_tooltip(&c, &lapis));
+                }
+            } else if cursor_free && self.st.hovered == Some(enchanting_table::LAPIS_SLOT) && self.slot_item(enchanting_table::LAPIS_SLOT).is_none() {
+                text = Some(crate::item_render::hover_name(&ItemStack::new(351, 1, 4), &ctx.lang));
+            }
+            if let Some(t) = text {
+                crate::container::render_tooltip(ctx, &mut self.st, &[t], mouse_x, mouse_y);
+            }
+        }
         if self.kind == Kind::Trade {
             trade::render_overlay(ctx, &mut self.st, &self.player, &self.trade, mouse_x, mouse_y);
         }
@@ -772,6 +815,74 @@ mod tests {
             assert_eq!(screen.slot_allows(1, &armour), armor);
             assert!(!screen.slot_allows(1, &saddle));
         }
+    }
+
+    /// ENCH-6: the rework's table of an ext-capable client has the lapis slot after the hotbar (menu slot 37, at (35, 47)), the item slot
+    /// moved to (15, 47); a shift-click sends lapis there and the item to the item slot; a click on an option is sent only when the player
+    /// has the levels it costs AND its lapis (the same two numbers the server checks), else it is the disabled state.
+    #[test]
+    fn the_rework_table_has_a_lapis_slot_and_checks_levels_and_lapis() {
+        use crate::player::{NetOut, OpenContainer, SandboxPlayer};
+        use mc_core::ench_ext::{table, EnchConfig};
+        use mc_core::menu::EnchExt;
+        use std::{cell::RefCell, rc::Rc};
+        let cfg = std::sync::Arc::new(EnchConfig::default());
+        let mut p = SandboxPlayer::new();
+        p.creative = false;
+        p.net = true;
+        p.inv.items[0] = Some(ItemStack::new(351, 5, 4));
+        p.inv.items[1] = Some(ItemStack::new(276, 1, 0));
+        p.inv.items[2] = Some(ItemStack::new(1, 1, 0));
+        let mut o = OpenContainer::new(MenuKind::Enchant(0, 0, 0), "container.enchant");
+        o.menu.client = true;
+        o.menu.ench_ext = Some(EnchExt { cfg: cfg.clone(), capable: true });
+        o.menu.enchant.costs = [5, 15, 30];
+        p.open = Some(o);
+        let player = Rc::new(RefCell::new(p));
+        let mut screen = ContainerScreen::new(player.clone());
+        screen.st.init(320, 240);
+        assert!(screen.lapis);
+        assert_eq!(screen.slot_count(), 38);
+        let (px, py) = (screen.st.x, screen.st.y);
+        assert_eq!(screen.slot_at(px + 35 + 4, py + 47 + 4), Some(37));
+        assert_eq!(screen.slot_at(px + 15 + 4, py + 47 + 4), Some(0));
+        assert_eq!(screen.slot_at(px + 33, py + 47 + 4), None, "between the two frames");
+        assert_eq!(screen.slot_at(px + 8 + 4, py + 142 + 4), Some(28), "the hotbar is where it was");
+        // the lapis slot takes lapis only and is part of the table's container
+        assert!(screen.slot_allows(37, &ItemStack::new(351, 1, 4)) && !screen.slot_allows(37, &ItemStack::new(1, 1, 0)));
+        assert!(screen.same_inventory(0, 37) && !screen.same_inventory(37, 28));
+        // shift-click: the lapis goes to the lapis slot, the sword to the item slot
+        player.borrow_mut().click_open_menu(28, 0, 1);
+        player.borrow_mut().click_open_menu(29, 0, 1);
+        assert_eq!(player.borrow().open_slot(37).map(|s| (s.id, s.size)), Some((351, 5)));
+        assert_eq!(player.borrow().open_slot(0).map(|s| s.id), Some(276));
+        // the options: option 0 asks table_cost(5) levels and 1 lapis, option 2 asks table_cost(30) levels and 3
+        let (c0, c2) = (table::table_cost(&cfg, 5), table::table_cost(&cfg, 30));
+        assert!(c2 > c0);
+        let buttons = |p: &SandboxPlayer| p.net_out.iter().filter(|n| matches!(n, NetOut::Button { .. })).count();
+        let mut pl = player.borrow_mut();
+        pl.xp_level = c0;
+        assert_eq!(pl.ench_option(0).map(|c| (c.levels, c.lapis, c.ok())), Some((c0, 1, true)));
+        assert_eq!(pl.ench_option(2).map(|c| (c.levels, c.lapis, c.levels_ok(), c.lapis_ok())), Some((c2, 3, false, true)));
+        pl.click_open_menu_button(2);
+        assert_eq!(buttons(&pl), 0, "not enough levels: not sent");
+        pl.click_open_menu_button(0);
+        assert_eq!(buttons(&pl), 1);
+        // without its lapis an option is disabled however many levels the player has
+        pl.xp_level = 50;
+        pl.open.as_mut().unwrap().menu.lapis = Some(ItemStack::new(351, 2, 4));
+        assert_eq!(pl.ench_option(2).map(|c| (c.levels_ok(), c.lapis_ok())), Some((true, false)));
+        pl.click_open_menu_button(2);
+        assert_eq!(buttons(&pl), 1, "not enough lapis: not sent");
+        pl.click_open_menu_button(1);
+        assert_eq!(buttons(&pl), 2);
+        // creative players pay neither
+        pl.creative = true;
+        pl.open.as_mut().unwrap().menu.lapis = None;
+        assert_eq!(pl.ench_option(2).map(|c| c.ok()), Some(true));
+        // a vanilla-like table (no rework state) is the vanilla check
+        pl.open.as_mut().unwrap().menu.ench_ext = None;
+        assert!(pl.ench_option(0).is_none());
     }
 
     #[test]

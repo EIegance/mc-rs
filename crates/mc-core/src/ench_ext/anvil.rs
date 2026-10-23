@@ -240,7 +240,8 @@ fn apply_name(result: &mut ItemStack, change: &NameChange) {
     }
 }
 
-fn pct(restored: i32, max: i32) -> i64 {
+/// `restored / max` as a rounded percentage (the quote lines, the client's panel).
+pub fn pct(restored: i32, max: i32) -> i64 {
     (i64::from(restored) * 100 + i64::from(max) / 2) / i64::from(max)
 }
 
@@ -386,6 +387,33 @@ fn item_merge(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     let dur = if restored > 0 { format!(", +{} % durability", pct(restored, d)) } else { String::new() };
     let line = format!("Anvil: enchantment merge{dur}, {}{}; future repairs cost more", levels_word(levels), too_expensive_note(levels, "the merge"));
     AnvilOutcome { result: Some(result), levels, restored, repair_debt_delta: delta, merge: true, quote_line: Some(line), ..AnvilOutcome::none(true) }
+}
+
+/// What restoring ALL the damage of `left` with its repair material would take at its state now (the client's preview when only the
+/// item is in the anvil, and the "full repair" figure of a partial one): the material item, the units, the levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FullRepair {
+    pub material: i32,
+    pub units: i64,
+    pub levels: i64,
+    /// The durability points that would be restored (the item's damage).
+    pub restored: i32,
+}
+
+/// [`FullRepair`] of a damaged item with a repair material when `policy.material-repair` is on; `None` otherwise (and for a price beyond
+/// the exact range).
+pub fn full_repair(cfg: &EnchConfig, left: &ItemStack) -> Option<FullRepair> {
+    if !cfg.policy_material_repair || !anvil::is_damageable(left.id) || left.metadata <= 0 {
+        return None;
+    }
+    let material = anvil::repair_ingredient(left.id)?;
+    let d = anvil::max_damage(left.id);
+    let idx = material_index(material);
+    let (state, p) = state_of(cfg, left);
+    let (Quote::Units(units), Quote::Units(levels)) = (repair::quote(cfg, &state, Kind::Material, idx, p, left.metadata, d), repair::quote(cfg, &state, Kind::Xp, idx, p, left.metadata, d)) else {
+        return None;
+    };
+    Some(FullRepair { material, units, levels, restored: left.metadata })
 }
 
 /// The `MenuKind::Anvil` entry point: classify and evaluate the slots exactly as the menu holds them.

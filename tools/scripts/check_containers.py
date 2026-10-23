@@ -207,8 +207,71 @@ def armor_groups():
     ]
 
 
+def table_cost(offer):
+    """`ench_ext::table::table_cost` with the default Config (1 level at offer 1, 10 at offer 30): the levels an option of that offer level takes."""
+    l = max(1, min(30, offer))
+    return (2 * (29 * 1 + 9 * (l - 1)) + 29) // 58
+
+
+def enchantx_groups():
+    # menu (the rework's table of an ext-capable client): 0 item, 1-27 main, 28-36 hotbar, 37 lapis: iron pickaxe, diamond pickaxe, 8 lapis lazuli, ...
+    return [
+        ("shiftin", [C(28, 0, 1), "wait:6", C(30, 0, 1), "wait:6"]),
+        ("costs", ["wait:12"]),
+        ("button", ["screen:enchant:0", "wait:15"]),
+        ("rules", [C(29), C(37), C(37), C(29)]),
+        ("shiftout", [C(0, 0, 1), C(37, 0, 1)]),
+    ]
+
+
+def anvilx_groups():
+    # menu: 0, 1 inputs, 2 result, 3-29 main, 30-38 hotbar: a diamond pickaxe with 700 damage, 16 diamonds
+    return [
+        ("load", [C(30, 0, 1), C(31, 0, 1), "wait:14"]),
+        ("take", [C(2, 0, 1), "wait:10"]),
+    ]
+
+
+def check_enchantx(run, d, text):
+    """The rework's table with the Rust client: the lapis slot (37) carries the lapis, the click takes exactly the levels and lapis the Config
+    asks (default: option 0 = 1 lapis and `table_cost(offer)` levels), the item is enchanted (no offers any more)."""
+    costs = re.search(r"dump costs: .* ench=\[(\d+), (\d+), (\d+)\]", text)
+    after = re.search(r"dump button: .* ench=\[(\d+), (\d+), (\d+)\]", text)
+    run.check(bool(costs and after), "enchantx: the dumps carry the offers")
+    if not (costs and after):
+        return
+    offers = [int(x) for x in costs.groups()]
+    run.check(d["costs"]["open"].get("37") == "351*8@4" and d["costs"]["open"].get("0", "").startswith("267*1"), f"enchantx: the item and the 8 lapis are in the table ({d['costs']['open'].get('0')}, {d['costs']['open'].get('37')})")
+    run.check(offers[0] > 0, f"enchantx: the table offers {offers}")
+    lv0, lv1 = d["costs"]["xp"][1], d["button"]["xp"][1]
+    run.check(lv0 == 30, f"enchantx: 30 levels before ({lv0})")
+    run.check(lv0 - lv1 == table_cost(offers[0]), f"enchantx: option 0 of offer {offers[0]} took {lv0 - lv1} levels (want {table_cost(offers[0])})")
+    run.check(d["button"]["open"].get("37") == "351*7@4", f"enchantx: option 0 took 1 lapis ({d['button']['open'].get('37')})")
+    run.check([int(x) for x in after.groups()] == [0, 0, 0], f"enchantx: the enchanted item has no offers any more ({after.groups()})")
+    run.check("[ench]" not in text, "enchantx: the client logged no mismatch")
+
+
+def check_anvilx(run, d, text):
+    """The rework's anvil with the Rust client at 50 levels: the repair result appears, the take costs levels and diamonds, the client's own
+    quote (`ench_ext::anvil::update` on the synced slots) never differed from the server's window property (MC_ENCH_DEBUG logs a difference)."""
+    res = d["load"]["open"].get("2", "")
+    run.check(res.startswith("278*1@") and int(res.split("@")[1]) < 700, f"anvilx: the repaired pickaxe is offered ({res})")
+    lv0, lv1 = d["load"]["xp"][1], d["take"]["xp"][1]
+    left = d["take"]["open"].get("1", "")
+    used = 16 - (int(left.split("*")[1].split("@")[0]) if left else 0)
+    run.check(lv0 == 50 and lv1 < lv0, f"anvilx: the take costs levels ({lv0} -> {lv1})")
+    run.check(used > 0, f"anvilx: the take used {used} diamonds")
+    got = [v for k, v in d["take"]["w0"].items() if v.startswith("278*1@")]
+    run.check(len(got) == 1 and int(got[0].split("@")[1]) == int(res.split("@")[1]), f"anvilx: the repaired pickaxe is in the inventory ({got})")
+    print(f"note    anvilx: pickaxe 700 -> {res.split('@')[1]} damage for {lv0 - lv1} levels and {used} diamonds")
+    run.check("[ench]" not in text, "anvilx: the client's quote was the server's (no mismatch logged)")
+
+
+EXTRA_CHECKS = {"enchantx": check_enchantx, "anvilx": check_anvilx}
+
+
 # name -> (opener steps, gives, console lines (xp ...), groups, the kind the dump should show, second session check)
-def scenarios(drops):
+def scenarios(drops, ench=False):
     open_ = lambda block: [*M.at(block), "use", "untilopen", "wait:12"]
     gives_furnace = [(4, 64), (5, 16), (263, 8), (15, 8), (280, 40), (319, 4), (276, 1), (260, 5), (327, 1)]
     gives_brew = [(373, 3), (372, 8), (374, 4), (353, 8), (375, 4), (276, 1), (260, 5), (35, 10), (373, 1, 8193)]
@@ -218,7 +281,7 @@ def scenarios(drops):
     gives_bench = [(5, 64), (17, 8), (280, 40), (4, 64), (35, 20), (35, 10, 14), (267, 1, 100), (267, 1, 200), (264, 2)]
     gives_trader = [(4, 64), (280, 40), (263, 16), (5, 16), (276, 1), (260, 5), (35, 20), (332, 16), (265, 10)]
     gives_player = [(298, 1), (299, 1), (309, 1), (86, 1), (310, 1), (5, 16), (276, 1), (280, 40), (4, 64)]
-    return {
+    plans = {
         "chest": (open_("chest"), STAND_ITEMS, [], plain_groups(27, drops), "Chest", not drops),
         "dchest": (open_("dchest"), STAND_ITEMS, [], plain_groups(54, drops), "Chest", not drops),
         "ender": (open_("ender"), STAND_ITEMS, [], plain_groups(27, False), "Chest", True),
@@ -237,6 +300,11 @@ def scenarios(drops):
         "player": (["inv", "wait:5"], gives_player, [], player_groups(), None, True),
         "armor": (["inv", "wait:5"], [(307, 1), (299, 1), (310, 1), (306, 1), (309, 1), (301, 1), (86, 1), (260, 5), (1, 8)], [], armor_groups(), None, True),
     }
+    if ench:
+        # (ENCH-6: the rework's table and anvil as the Rust client plays them: lapis in slot 37, the quote of ench_ext::anvil)
+        plans["enchantx"] = (open_("enchant"), [(267, 1), (278, 1), (351, 8, 4), (260, 5), (280, 10), (4, 32), (35, 10), (5, 16), (298, 1)], ["xp 30L {name}"], enchantx_groups(), "Enchant", True)
+        plans["anvilx"] = (open_("anvil"), [(278, 1, 700), (264, 16), (260, 5), (4, 32), (280, 10), (35, 10), (5, 16), (298, 1), (265, 4)], ["xp 50L {name}"], anvilx_groups(), "Anvil", True)
+    return plans
 
 
 def run_one(run, name, plan, transcript):
@@ -247,7 +315,7 @@ def run_one(run, name, plan, transcript):
     for label, clicks in groups:
         steps += [*clicks, "wait:8", f"dump:{label}", "resync", "wait:8", f"dump:{label}T"]
     steps += ["esc", "wait:10", "dump:closed", "quit"]
-    a = run.spawn(pname, "|".join([*M.arrive(), *steps]), f"{name}-a.log")
+    a = run.spawn(pname, "|".join([*M.arrive(), *steps]), f"{name}-a.log", env={"MC_ENCH_DEBUG": "1"})
     run.check(M.wait_login(run, pname), f"{pname}: the client is in")
     if not a.wait_for("step: look", 90) or "[client] DEAD" in a.text():
         raise M.Abort(f"{pname} did not reach the fixed spot alive (harness failure): " + a.text()[-400:])
@@ -291,6 +359,8 @@ def run_one(run, name, plan, transcript):
             e = d[k]
             tr[k] = {"w0": M.steady(e["w0"]), "open": e["open"], "cursor": e["cursor"], "kind": e["kind"]}
     transcript[name] = tr
+    if name in EXTRA_CHECKS:
+        EXTRA_CHECKS[name](run, d, text)
     last = groups[-1][0] + "T"
     if second and d.get(last, {}).get("cursor"):
         # (the client's close empties its cursor, the server's close drops the stack, and the player who comes back picks it up again)
@@ -360,7 +430,7 @@ def main():
         if not f.exists():
             print(f"missing {f}", file=sys.stderr)
             return 2
-    plans = scenarios(a.drops)
+    plans = scenarios(a.drops, a.ench)
     names = a.only.split(",") if a.only else list(plans)
     for n in names:
         M.WORLD_OF[n] = "mp_containers"
