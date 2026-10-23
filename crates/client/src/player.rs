@@ -110,6 +110,8 @@ pub struct SandboxPlayer {
     pub beacon_choices: Vec<(i32, i32, i32, i32, i32)>,
     /// `getStatusEffects()` of the body (id, amplifier, duration), in the order of the effect map: the inventory screens list them.
     pub effects: Vec<(i32, i32, i32, bool)>,
+    /// The server's enchanting-rework Config (`MCRS|Ench`, ENCH-6); `None` = vanilla behaviour everywhere (always so without the extension).
+    pub ench_cfg: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
 }
 
 pub type SharedPlayer = Rc<RefCell<SandboxPlayer>>;
@@ -151,7 +153,18 @@ impl SandboxPlayer {
             anvil_used: Vec::new(),
             beacon_choices: Vec::new(),
             effects: Vec::new(),
+            ench_cfg: None,
         }
+    }
+
+    /// The rework's check of the open table's option `k` (ENCH-6): its level cost and lapis against what the player has, with the
+    /// lapis slot's stack; `None` when the open menu is not the rework's table of an ext-capable client (the vanilla check applies).
+    pub fn ench_option(&self, k: usize) -> Option<mc_core::ench_ext::table::OptionCheck> {
+        let o = self.open.as_ref()?;
+        let e = o.menu.ench_ext.as_ref().filter(|e| e.capable)?;
+        let offer = *o.menu.enchant.costs.get(k)?;
+        let lapis = o.menu.lapis.as_ref().filter(|s| s.id == 351 && s.metadata == 4).map_or(0, |s| s.size);
+        Some(mc_core::ench_ext::table::option_check(&e.cfg, offer, k, self.xp_level, lapis, self.creative))
     }
 
     /// `inventory.getSelectedItem()`.
@@ -445,10 +458,18 @@ impl SandboxPlayer {
     pub fn click_open_menu_button(&mut self, id: i32) {
         let creative = self.creative;
         let xp = self.xp_level;
+        let ench = usize::try_from(id).ok().and_then(|k| self.ench_option(k));
         let Some(open) = self.open.as_mut() else { return };
         if self.net {
             // EnchantingTableMenu.onButtonClick on a client (`world.isMultiplayer`): the check only, the server enchants
             let cost = open.menu.enchant.costs.get(id as usize).copied().unwrap_or(0);
+            if let Some(check) = ench {
+                // (the rework: the level cost and the lapis of the option, the same numbers the server checks)
+                if cost > 0 && open.menu.grid.first().is_some_and(|g| g.is_some()) && check.ok() {
+                    self.net_out.push(NetOut::Button { window: open.network_id, button: id });
+                }
+                return;
+            }
             if cost > 0 && open.menu.grid.first().is_some_and(|g| g.is_some()) && (xp >= cost || creative) {
                 self.net_out.push(NetOut::Button { window: open.network_id, button: id });
             }

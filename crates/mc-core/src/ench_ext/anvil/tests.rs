@@ -700,3 +700,20 @@ fn gold_pickaxe_smoke() {
     let (_, out) = run(&c, &l, Some(&ItemStack::new(266, 8, 0)), None, false, 100);
     assert!(out.result.is_some() && out.restored == 32 || out.restored > 0);
 }
+
+/// The client's "full repair" figure and preview: the units and levels of restoring all the damage are exactly what a stack big enough
+/// for it gets quoted by `evaluate` (same arithmetic), and nothing is offered without damage, material or the policy.
+#[test]
+fn full_repair_is_what_a_big_enough_stack_is_quoted() {
+    let c = cfg();
+    let pick = tool(DIAMOND_PICKAXE, 900, &[(EFFICIENCY, 3)]);
+    let full = full_repair(&c, &pick).expect("a damaged pickaxe");
+    assert_eq!((full.material, full.restored), (DIAMOND, 900));
+    let (_op, out) = run(&c, &pick, Some(&mat(64)), None, false, 100);
+    assert_eq!((i64::from(out.material_units), i64::from(out.levels), out.restored), (full.units, full.levels, 900));
+    assert!(full_repair(&c, &tool(DIAMOND_PICKAXE, 0, &[])).is_none(), "undamaged");
+    assert!(full_repair(&c, &ItemStack::new(1, 1, 0)).is_none(), "no durability");
+    assert!(full_repair(&c, &ItemStack::new(290, 1, 5)).is_none(), "a hoe has no repair material");
+    let off = EnchConfig { policy_material_repair: false, ..EnchConfig::default() };
+    assert!(full_repair(&off, &pick).is_none());
+}

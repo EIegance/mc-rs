@@ -256,6 +256,11 @@ pub struct SceneExtra {
     /// (EN): the enchanting table's screen open with these costs, seed and item in its slot, the player's level and the book's animation
     /// fields (the oracle pins them on its screen after every tick: the screen's own `Random` is unseeded).
     pub ench: Option<SceneEnch>,
+    /// `anvilgui=<mouseX>:<mouseY>`, `anvilleft=<id>:<damage>[:<ench>-<level>,...]`, `anvilright=<id>:<count>[:<damage>[:<ench>-<level>,...]]`,
+    /// `anvilname=<text>`, `anvillevel=<n>`, `anvilrework=1` (ENCH-6, Rust-only scenes: the original has no rework): the anvil's screen open with
+    /// those inputs, the player at that level, the mouse pinned; with `anvilrework=1` the extension's quote panel and tooltips (the default
+    /// Config), without it the vanilla anvil.
+    pub anvil: Option<SceneAnvil>,
     /// `signgui=<x>:<y>:<z>:<row>:<ticks>:<mouseX>:<mouseY>` (Q6): the sign editor open on the sign block entity at that place, with its
     /// `row` and `ticks` and the mouse pinned (the oracle pins the screen's fields after every tick).
     pub sign: Option<SceneSign>,
@@ -318,9 +323,25 @@ pub enum SceneScreen {
     Stats(String),
 }
 
+/// A scene's open anvil screen (see [`SceneExtra::anvil`]).
+#[derive(Clone, Debug, Default)]
+pub struct SceneAnvil {
+    pub mouse: (i32, i32),
+    /// (id, damage, enchantments): the right one's enchantments are the stored ones of an enchanted book.
+    pub left: (i32, i32, Vec<(i32, i32)>),
+    pub right: Option<(i32, i32, i32, Vec<(i32, i32)>)>,
+    pub name: Option<String>,
+    pub level: i32,
+    pub rework: bool,
+    pub creative: bool,
+}
+
 /// A scene's open enchanting screen (see [`SceneExtra::ench`]).
 #[derive(Clone, Debug, Default)]
 pub struct SceneEnch {
+    /// `enchrework=<lapis>` (ENCH-6, Rust-only scenes): the table of the extension (the default Config, an ext-capable client) with that many
+    /// lapis lazuli in its lapis slot; `None` is the vanilla table.
+    pub rework: Option<i32>,
     pub mouse: (i32, i32),
     pub costs: [i32; 3],
     pub seed: i64,

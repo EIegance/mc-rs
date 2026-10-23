@@ -1925,7 +1925,7 @@ impl Game {
 
     /// A scene's `enchgui=` (EN): the enchanting table's menu open with `costs`, `seed` and `item` (0: none) in its slot and the player at `level`; a
     /// table stands five blocks behind the camera (the menu closes when its block is gone).
-    pub fn open_scene_enchant(&mut self, costs: [i32; 3], seed: i64, item: i32, level: i32) {
+    pub fn open_scene_enchant(&mut self, costs: [i32; 3], seed: i64, item: i32, level: i32, rework: Option<i32>) {
         let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32 - 5);
         let mut o = OpenContainer::new(MenuKind::Enchant(x, y, z), "container.enchant");
         // (a scene's viewed world has no `World` to hold the table: its menu then is never checked for validity)
@@ -1936,9 +1936,45 @@ impl Game {
         o.menu.enchant.costs = costs;
         o.menu.enchant.seed = seed;
         o.menu.grid = vec![if item == 0 { None } else { Some(ItemStack::new(item, 1, 0)) }];
+        // (ENCH-6, Rust-only scenes: the extension's table of an ext-capable client, the lapis in its own slot)
+        if let Some(lapis) = rework {
+            o.menu.ench_ext = Some(mc_core::menu::EnchExt { cfg: std::sync::Arc::new(mc_core::ench_ext::EnchConfig::default()), capable: true });
+            o.menu.lapis = (lapis > 0).then(|| ItemStack::new(351, lapis, 4));
+            crate::item_render::set_rework_tooltips(true);
+        }
         let mut p = self.player.borrow_mut();
         p.open = Some(o);
         p.xp_level = level;
+        self.screen_request = true;
+    }
+
+    /// A scene's `anvilgui=` (ENCH-6, Rust-only): the anvil's menu open with the scene's inputs (and `anvilrework=1`: the extension's state,
+    /// so the result, the quote panel and the tooltips are the rework's), the player at `level`.
+    pub fn open_scene_anvil(&mut self, a: crate::worlds::SceneAnvil) {
+        let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32 - 1, self.pos.2.floor() as i32 - 5);
+        let mut o = OpenContainer::new(MenuKind::Anvil(x, y, z), "container.repair");
+        let stack = |id: i32, count: i32, damage: i32, ench: &[(i32, i32)]| {
+            let mut s = ItemStack::new(id, count, damage);
+            for &(e, l) in ench {
+                if id == mc_core::item::ENCHANTED_BOOK {
+                    mc_core::enchant::add_stored_enchantment(&mut s, e, l);
+                } else {
+                    mc_core::enchant::add_enchantment(&mut s, e, l);
+                }
+            }
+            s
+        };
+        o.menu.grid[0] = Some(stack(a.left.0, 1, a.left.1, &a.left.2));
+        o.menu.grid[1] = a.right.as_ref().map(|r| stack(r.0, r.1, r.2, &r.3));
+        if a.rework {
+            o.menu.ench_ext = Some(mc_core::menu::EnchExt { cfg: std::sync::Arc::new(mc_core::ench_ext::EnchConfig::default()), capable: true });
+            crate::item_render::set_rework_tooltips(true);
+        }
+        let mut p = self.player.borrow_mut();
+        p.xp_level = a.level;
+        p.open = Some(o);
+        // (the screen's own rename calls: the menu works the result out from the inputs)
+        p.anvil_item_name(a.name.as_deref().unwrap_or(""));
         self.screen_request = true;
     }
 
