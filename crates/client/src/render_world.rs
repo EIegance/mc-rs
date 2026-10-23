@@ -140,6 +140,10 @@ pub fn compile_chunk_in(
     let mut r = BlockRenderer::new(&view, atlas, colors, fancy, ao);
     // SOD-2: the light and ambient-occlusion inputs of the cells round the section, each worked out once
     r.enable_light_cache(cx.wrapping_mul(16), sy * 16, cz.wrapping_mul(16));
+    // SOD-3: the biome averages of the section's columns, each worked out once
+    r.enable_tint_cache(cx.wrapping_mul(16), cz.wrapping_mul(16));
+    // SOD-4: the fluid corner heights and the fluid light of the section's cells, each worked out once
+    r.enable_fluid_cache(cx.wrapping_mul(16), sy * 16, cz.wrapping_mul(16));
     // (the vertex buffers come from the pool and go back to it: `CompiledChunk` gives its layers' back when it is dropped)
     drop(r.tess.set_buffer(crate::buf_pool::take()));
     let (ox, oy, oz) = (cx * 16, sy * 16, cz * 16);

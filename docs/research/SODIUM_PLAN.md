@@ -227,8 +227,8 @@ Each slice keeps the GL scenes at 0.000 % and `gltrace.py` at `GLTRACE OK`. Vulk
 | **SOD-0** | S | **Measurement first.** A `mesh_bench` example: `compile_all` and per-section ns over fixed worlds (explore, forest, jungle, ocean, cave, superflat), median of 7. The cave / mountain occlusion scenes and view 16 / 24 / 32 fly paths of section 5. F3 / stats: sections listed vs drawn, vertex bytes, arena slack | - | - | numbers only. **Done 2026-10-23: the mesher part** (`mesh_bench.rs`, section 5.1); the fly paths and F3 counters are left |
 | **SOD-1** | M | **Level slice for the mesher.** Flat arrays for the 3 x 3 x 3 sections around the built one (ids, metadata, block and sky light, biome ids). Built once per compile, from the world or from `MeshInput`; `ChunkMapView` reads go through it, with the out-of-slice escape fallback. Also a **clone cache** shared by neighbouring `MeshInput`s (Sodium's LRU idea) | both | SOD-0 | `CompiledChunk` byte-identical old vs new over every scene world and 10 k random sections; `gltrace` 40/40; screens 0.000 % **Done 2026-10-23** (`level_slice.rs`: ids, metadata, the light values the mesher asks for and biome ids of the section plus 1 cell; -15 % per section on terrain, -6 % superflat; byte-identical over 15 055 sections in 5 modes; section 5.1). The clone cache is left for SOD-12 |
 | **SOD-2** | S-M | **Light / AO input cache** (20^3 lazily filled `i32`s: `light_color` with the neighbour rule, `ao_light`, flags) **+ per-face corner reuse**. 1.6.4 maths unchanged | both | SOD-1 | as SOD-1, plus a unit test: cache vs direct over random worlds with slabs, stairs, farmland, `slab_shading_fix` on / off, relight overlay on / off **Done 2026-10-23** (`LightCache` in `block_renderer.rs`: 20^3 lazily filled entries of `light_color` and `ao_light`, one lookup per `sample`; -16.6 to -21.2 % `compile_all` on top of SOD-1, byte-identical over the bench worlds with every AO / fast-fancy / `slab_shading_fix` / relight-overlay combination; section 5.1). A separate per-face corner reuse was not needed: vanilla's corner rules reuse already, and the cache serves every other repeat |
-| **SOD-3** | S | **Biome tint cache** (grass, foliage, water; 18 x 18 per compile; 1.6.4's 3 x 3 integer average) | both | SOD-1 | as SOD-1 (biome-border worlds) |
-| **SOD-4** | S | **Fluid corner-height cache** | both | SOD-1 | as SOD-1 (oceans, rivers, lava falls) |
+| **SOD-3** | S | **Biome tint cache** (grass, foliage, water; 18 x 18 per compile; 1.6.4's 3 x 3 integer average) | both | SOD-1 | as SOD-1 (biome-border worlds) **Done 2026-10-23** (`TintCache` in `block_renderer.rs`: per kind the colour of each biome column of the 18 x 18 window and the average of each of the 16 x 16 columns, filled on first read; -0.4 to -1.7 % `compile_all` on top of SOD-2, small: the 3 x 3 average was a minor cost; byte-identical over 20 k+ sections incl. swamp, river and a synthetic world with a new biome every 3 blocks; section 5.1) |
+| **SOD-4** | S | **Fluid corner-height cache** | both | SOD-1 | as SOD-1 (oceans, rivers, lava falls) **Done 2026-10-23** (`FluidCache`: corner heights per (corner, water / lava) and the raw light of the fluid face per cell, lazily; -0.3 to -0.7 % in real worlds, -8 % per section in the synthetic fluid world; `liquid_light_color` moved onto the cache; byte-identical over 23 k sections; section 5.1) |
 | **SOD-5** | M | **Exact palette vertex** (16-20 B): per-section `f32` palettes in a storage buffer; the vertex holds u16 indices + colour + light. The encoder self-checks and falls back to 28 B per section. M1's buffer device address / vertex pulling reads it; the VK11 cull table is unchanged | Vulkan | VKDIFF landed | Vulkan frames byte-identical to the 28 B path (`MC_GFX_DIFF=vertex_palette`, look gate unchanged per scene); vertex bytes / section in stats |
 | **SOD-6** | L | **Exact visibility-graph culling** (details below) | Vulkan; GL opt-in perf-layer key, default off | SOD-0; C1 `FaceMasks` | `MC_GFX_DIFF=section_graph:2000:seed` on cave / mountain / village worlds; a brute-force ray test; F3 counters unchanged; compile order unchanged (`mesh_order_log`) |
 | **SOD-7** | M | **Translucent pass on the GPU in vanilla order**: a prefix-sum compaction over the game's list (3 small dispatches), command order = list order across region arenas | Vulkan | VK11 | translucent scenes (`water`, `view_water`, ice) byte-identical to VK11's CPU path |
@@ -404,6 +404,26 @@ SOD-2 (light / AO input cache over the SOD-1 level slice), VM idle, two runs 7 r
 
 Solid-only sections (explore p50) 579 -> 529 us; sections that draw nothing 22.3 -> 22.8 us (noise). The identity test is `light_cache_meshes_are_identical`;
 the bench modes are now `mode:margin:cache` (`MC_MESH_BENCH_MODES`, default `2:1:0,2:1:1`).
+
+SOD-3 (biome tint cache) and SOD-4 (fluid cache), each against the state before it, interleaved, 7 rounds, aws (shared, load 15-55), two runs each (within 0.5 point; the signs
+identical). The bench now has the worlds `swamp`, `river`, `tint_soup` and `fluid_soup` (synthetic: biome change every 3 blocks with grass / leaves / vines / water;
+sources, flowing and falling water and lava) and the modes are `mode:margin:light:tint:fluid` (default `2:1:1:1:0,2:1:1:1:1`).
+
+| world | SOD-3 `compile_all` | SOD-4 per-section sum |
+|---|---|---|
+| explore | -1.1 / -1.0 % | -0.0 / -0.4 % |
+| forest | -0.5 / -0.6 % | +0.1 / +0.0 % |
+| jungle | -0.8 / -0.8 % | -0.3 / -0.4 % |
+| ocean | -0.8 / -0.9 % | -0.6 / -0.5 % |
+| swamp | -0.4 / -0.8 % | -0.7 / -0.5 % |
+| river | -0.6 / -0.7 % | -0.6 / -0.6 % |
+| tint_soup | -1.5 / -1.5 % | -1.4 / -1.8 % |
+| fluid_soup | -1.2 / -1.1 % | -8.2 / -8.1 % |
+| cave | -1.0 / -1.1 % | -0.3 / -0.3 % |
+| superflat | -1.7 / -1.7 % | +0.3 / +0.2 % |
+
+Both are small: the plan's 5-10 % / 5-15 % estimates did not hold (the tint average and the corner heights are a small part of a section's cost; the SOD-1/2 reads
+and the tesselation are the rest). Identity tests: `tint_cache_meshes_are_identical`, `fluid_cache_meshes_are_identical`.
 
 ---
 
